@@ -39,19 +39,19 @@ export function formatSessionOriginLabel(origin: SessionOriginKind): string {
 }
 
 /**
- * 将云端会话同步状态映射为简体中文文案。
+ * 将云端会话连接状态映射为简体中文文案（正常态返回空字符串，仅异常态展示）。
  * @author ding.shichen
  */
 export function formatSessionSyncStatusLabel(status: SessionSyncStatus): string {
   switch (status) {
     case "synced":
-      return "已同步";
+      return "";
     case "syncing":
-      return "同步中";
+      return "加载中";
     case "error":
-      return "同步失败";
+      return "连接失败";
     case "offline":
-      return "离线只读";
+      return "已离线";
     case "conflict":
       return "存在冲突";
   }
@@ -85,11 +85,10 @@ export interface ResolveSessionSyncContext {
   lastCloudSyncedAt: string | null;
   sessionSyncById: Record<string, Partial<SessionSyncMeta>>;
   sessionSyncConflict: SessionSyncConflict | null;
-  localContinueSessionIds: Record<string, boolean>;
 }
 
 /**
- * 综合工作区同步状态、单会话覆盖与冲突信息，解析会话列表项展示用的来源与同步元数据。
+ * 综合工作区连接状态、单会话覆盖与冲突信息，解析会话列表项展示用的来源与异常状态元数据。
  * @author ding.shichen
  */
 export function resolveSessionSyncMeta(
@@ -97,22 +96,20 @@ export function resolveSessionSyncMeta(
   ctx: ResolveSessionSyncContext
 ): SessionSyncMeta {
   const override = ctx.sessionSyncById[session.id];
-  const isLocalContinue = Boolean(ctx.localContinueSessionIds[session.id]);
   const hasConflict = ctx.sessionSyncConflict?.sessionId === session.id;
 
-  const origin: SessionOriginKind = isLocalContinue
-    ? "local"
-    : (override?.origin ??
-      (hasConflict
-        ? "other_device"
-        : ctx.executionMode === "cloud"
-          ? "cloud"
-          : "local"));
+  const origin: SessionOriginKind =
+    override?.origin ??
+    (hasConflict
+      ? "other_device"
+      : ctx.executionMode === "cloud"
+        ? "cloud"
+        : "local");
 
   let syncStatus: SessionSyncStatus;
   if (hasConflict) {
     syncStatus = "conflict";
-  } else if (ctx.cloudSyncStatus === "offline" && !isLocalContinue) {
+  } else if (ctx.cloudSyncStatus === "offline" && ctx.executionMode === "cloud") {
     syncStatus = "offline";
   } else if (override?.syncStatus) {
     syncStatus = override.syncStatus;
@@ -147,7 +144,7 @@ export function resolveSessionSyncMeta(
 }
 
 /**
- * 构造会话行悬停完整 title，确保长标题与来源/同步详情可完整查看。
+ * 构造会话行悬停完整 title，正常态仅展示标题与来源，异常态追加状态与错误原因。
  * @author ding.shichen
  */
 export function buildSessionRowTooltip(
@@ -156,12 +153,14 @@ export function buildSessionRowTooltip(
 ): string {
   if (!meta) return displayTitle;
   const originLabel = formatSessionOriginLabel(meta.origin);
-  const statusLabel = formatSessionSyncStatusLabel(meta.syncStatus);
-  const relTime = formatRelativeSyncTime(meta.lastSyncedAt);
+  const isAbnormal =
+    meta.syncStatus === "error" ||
+    meta.syncStatus === "offline" ||
+    meta.syncStatus === "conflict";
+  const statusLabel = isAbnormal ? formatSessionSyncStatusLabel(meta.syncStatus) : "";
   const details = [
     `来源：${meta.deviceLabel ? `${originLabel} (${meta.deviceLabel})` : originLabel}`,
-    `状态：${statusLabel}`,
-    relTime ? `同步：${relTime}` : ""
+    statusLabel ? `状态：${statusLabel}` : ""
   ]
     .filter(Boolean)
     .join(" · ");

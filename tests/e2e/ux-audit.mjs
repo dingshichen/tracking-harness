@@ -7087,6 +7087,21 @@ async function main() {
             `10i 会话行悬停 title 缺少云端来源详情: title=${firstBtnTitle}`
           );
         }
+        if (
+          firstBtnTitle.includes("已同步") ||
+          firstBtnTitle.includes("同步中") ||
+          firstBtnTitle.includes("同步：")
+        ) {
+          throw new Error(`10i 正常态悬停 title 不得出现同步文案: title=${firstBtnTitle}`);
+        }
+        const sidebarTextNormal = (await sidebar.textContent()) ?? "";
+        if (
+          sidebarTextNormal.includes("已同步") ||
+          sidebarTextNormal.includes("同步中") ||
+          sidebarTextNormal.includes("云端同步")
+        ) {
+          throw new Error(`10i 正常态侧栏不得出现同步文案: ${sidebarTextNormal}`);
+        }
 
         // #196：新建草稿空会话页不应显示「最近云端会话」或「尚无可恢复的云端会话」续会卡片，可从侧栏点击进入已有会话
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
@@ -7148,7 +7163,7 @@ async function main() {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 10_000 });
 
-        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」，以及异常态侧栏同步条
+        // #222：模拟连接失败，验证错误横幅与「重试连接」「稍后查看」（不含「在本机继续」与「同步失败」）
         syncFailInterceptActive = true;
         await page.route("**/rpc", async (route) => {
           const req = route.request();
@@ -7165,7 +7180,7 @@ async function main() {
               body: JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
-                error: { code: -32000, message: "模拟云端同步超时 (503)" }
+                error: { code: -32000, message: "模拟云端连接超时 (503)" }
               })
             });
             return;
@@ -7177,10 +7192,20 @@ async function main() {
         const errBanner = page.getByTestId("session-sync-banner");
         await errBanner.waitFor({ state: "visible", timeout: 8_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "error") {
-          throw new Error(`10i 同步失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+          throw new Error(`10i 失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        const errBannerText = (await errBanner.textContent()) ?? "";
+        if (
+          errBannerText.includes("同步失败") ||
+          errBannerText.includes("在本机继续") ||
+          errBannerText.includes("云端同步")
+        ) {
+          throw new Error(`10i 失败横幅残留禁止文案: ${errBannerText}`);
         }
         await page.getByTestId("sync-banner-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
-        await page.getByTestId("sync-banner-continue-local-btn").waitFor({ state: "visible", timeout: 3_000 });
+        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
+          throw new Error("10i #222 不得再渲染 sync-banner-continue-local-btn");
+        }
         await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
 
         await page.locator('button[title="切换到深色主题"]').click();
@@ -7198,20 +7223,38 @@ async function main() {
           { timeout: 8_000 }
         );
 
-        // 离线只读与「在本机继续」，验证异常态侧栏同步条显示与重试按钮存在
+        // #222：离线只读验证（无「在本机继续」、稍后查看不解锁输入、恢复 online 后重新查询解除只读）
         await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         await errBanner.waitFor({ state: "visible", timeout: 5_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "offline") {
           throw new Error(`10i 离线横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
         }
+        const offlineBannerText = (await errBanner.textContent()) ?? "";
+        if (
+          offlineBannerText.includes("已同步") ||
+          offlineBannerText.includes("在本机继续") ||
+          offlineBannerText.includes("重新同步")
+        ) {
+          throw new Error(`10i 离线横幅残留同步或本机继续文案: ${offlineBannerText}`);
+        }
+        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
+          throw new Error("10i 离线态不得存在「在本机继续」按钮");
+        }
         await sidebar
           .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="offline"]')
           .waitFor({ state: "visible", timeout: 5_000 });
-        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "visible", timeout: 5_000 });
-        await page.getByTestId("sync-banner-continue-local-btn").click();
+        const offlineGuard = page.getByTestId("composer-offline-readonly-guard");
+        await offlineGuard.waitFor({ state: "visible", timeout: 5_000 });
+        const offlineGuardText = (await offlineGuard.textContent()) ?? "";
+        if (offlineGuardText.includes("在本机继续")) {
+          throw new Error(`10i 离线输入守卫不得出现「在本机继续」: ${offlineGuardText}`);
+        }
+        await page.getByTestId("sync-banner-defer-btn").click();
         await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
-        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "hidden", timeout: 5_000 });
+        await offlineGuard.waitFor({ state: "visible", timeout: 5_000 });
+
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await offlineGuard.waitFor({ state: "hidden", timeout: 8_000 });
         await page.waitForFunction(
           () => document.querySelector('[data-testid="sidebar-cloud-sync-bar"]') === null,
           undefined,
@@ -8063,6 +8106,1047 @@ async function main() {
         }
         if (switchedModel && origSettings?.activeModelId) {
           await rpc18Raw("settings.update", { activeModelId: origSettings.activeModelId }, "18-restore-model").catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 20. Issue #210：关闭默认远程接管后，第二设备接手运行中会话的拒绝路径与原设备保持控制权门禁
+    await runScenario(scenarios, "20-remote-takeover-denied-when-disabled", async () => {
+      const rpc20Raw = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        return { status: res.status, text, json };
+      };
+
+      const rpc20 = async (method, params, id, extraHeaders = {}) => {
+        const res = await rpc20Raw(method, params, id, extraHeaders);
+        if (!res.json || res.json.error) {
+          throw new Error(`RPC ${method} 失败 (HTTP ${res.status}): ${res.text}`);
+        }
+        return res.json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const pollSessionUntil = async (predicate, label, timeoutMs = 12_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const list = await rpc20("session.list", {}, `20-poll-${Date.now()}`);
+          const hit = Array.isArray(list) ? list.find(predicate) : null;
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`20 轮询会话超时: ${label}`);
+      };
+
+      const origSettings = await rpc20("settings.get", {}, "20-orig-settings");
+      const origWorktreePrefs = origSettings?.worktreePreferences ?? {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      };
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      let sDeniedId = "";
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b-20");
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded(page);
+
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          await rpc20("settings.update", { activeModelId: mockModel.id }, "20-set-mock-model");
+          switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+          await expandSidebarIfNeeded(page);
+        }
+
+        // 1. 设备 B 独立上下文完成同账号 SSO 登录
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(pageB);
+
+        // 2. 通过设置面板关闭「新建会话默认允许远程接管」并保存，校验持久化生效
+        await page.locator('button[title="设置"]').click();
+        const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.getByTestId("settings-nav-worktree").click();
+        const worktreeSection = settingsDialog.getByTestId("settings-worktree-preferences-section");
+        await worktreeSection.waitFor({ state: "visible", timeout: 5_000 });
+
+        const remoteControlSwitch = worktreeSection.getByTestId("default-remote-control-toggle");
+        if ((await remoteControlSwitch.getAttribute("aria-checked")) !== "true") {
+          throw new Error("20 默认远程接管开关初始态应为开启 (aria-checked=true)");
+        }
+        await remoteControlSwitch.click();
+        if ((await remoteControlSwitch.getAttribute("aria-checked")) !== "false") {
+          throw new Error("20 点击默认远程接管开关后未切换为关闭");
+        }
+        const savePrefsBtn = worktreeSection.getByTestId("save-worktree-preferences-btn");
+        await savePrefsBtn.click();
+        const feedbackEl = worktreeSection.getByTestId("worktree-preferences-feedback");
+        await feedbackEl.waitFor({ state: "visible", timeout: 8_000 });
+        const feedbackText = (await feedbackEl.textContent()) ?? "";
+        if (!feedbackText.includes("默认关闭远程接管")) {
+          throw new Error(`20 设置保存反馈未反映默认关闭远程接管: ${feedbackText}`);
+        }
+        await page.waitForFunction(
+          () => Boolean(document.querySelector('[data-testid="save-worktree-preferences-btn"]')?.hasAttribute("disabled")),
+          undefined,
+          { timeout: 5_000 }
+        );
+
+        const settingsTelemetry = await collectDomTelemetry(page);
+        if (settingsTelemetry.horizontalOverflowPx > 0 || settingsTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`20 设置界面遥测异常: ${JSON.stringify(settingsTelemetry)}`);
+        }
+        const settingsShot = await snap(page, "20a-remote-takeover-disabled-settings.png");
+        await closeAnyModal(page);
+        await settingsDialog.waitFor({ state: "hidden", timeout: 5_000 });
+
+        const persistedSettings = await rpc20("settings.get", {}, "20-check-settings-persisted");
+        if (persistedSettings?.worktreePreferences?.defaultAllowRemoteControl !== false) {
+          throw new Error(
+            `20 设置保存后 settings.get 返回 defaultAllowRemoteControl=${String(
+              persistedSettings?.worktreePreferences?.defaultAllowRemoteControl
+            )}`
+          );
+        }
+
+        // 3. 设备 A 新建云端会话并发起慢速运行任务，验证继承 allowRemoteControl=false
+        const knownBefore20 = new Set((await rpc20("session.list", {}, "20-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[slow-tool:5000] 关闭远程接管拒绝门禁验证");
+
+        const sDenied = await pollSessionUntil(
+          (s) => !knownBefore20.has(s.id) && s.status === "running",
+          "sDenied running"
+        );
+        sDeniedId = sDenied.id;
+        const origControllerA = sDenied.control?.controllerClientId ?? "";
+        if (!origControllerA) {
+          throw new Error("20 设备 A 新建运行中会话缺少 controllerClientId");
+        }
+        if (sDenied.control?.allowRemoteControl !== false || sDenied.control?.controlEpoch !== 1) {
+          throw new Error(`20 新建会话未继承关闭远程接管策略: ${JSON.stringify(sDenied.control)}`);
+        }
+
+        const activeRes = await fetch(
+          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
+        );
+        const activeRows = await activeRes.json();
+        const activeMatch = Array.isArray(activeRows) ? activeRows.find((r) => r?.session?.id === sDeniedId) : null;
+        if (!activeMatch || activeMatch.session?.control?.allowRemoteControl !== false) {
+          throw new Error(`20 /api/me/active-sessions 未暴露 allowRemoteControl=false: ${JSON.stringify(activeMatch)}`);
+        }
+
+        // 4. 在 5000ms 运行窗口内先通过后端 RPC 验证硬拒绝（Node fetch 避免污染浏览器 httpErrors）
+        const expectedDeniedMsg = "该会话未开启远程接管，无法从其他窗口接手。";
+        const devBHeaders = { "X-Harness-Client-Id": "e2e-210-device-b" };
+        for (const [method, params, id] of [
+          ["session.takeoverControl", { sessionId: sDeniedId, clientId: "e2e-210-device-b", deviceLabel: "设备 B" }, "20-deny-takeover"],
+          ["session.steer", { sessionId: sDeniedId, content: "非法跨设备纠偏210" }, "20-deny-steer"],
+          ["session.abort", { sessionId: sDeniedId }, "20-deny-abort"]
+        ]) {
+          const deniedRes = await rpc20Raw(method, params, id, devBHeaders);
+          const errMsg = deniedRes.json?.error?.message ?? "";
+          if (!errMsg.includes(expectedDeniedMsg)) {
+            throw new Error(`20 第二设备调用 ${method} 未按预期被拒绝: ${deniedRes.text}`);
+          }
+        }
+
+        const detailAfterRpcDeny = await rpc20("session.get", { sessionId: sDeniedId }, "20-after-rpc-deny");
+        if (
+          detailAfterRpcDeny?.session?.status !== "running" ||
+          detailAfterRpcDeny?.session?.control?.controllerClientId !== origControllerA ||
+          detailAfterRpcDeny?.session?.control?.controlEpoch !== 1 ||
+          detailAfterRpcDeny?.session?.control?.allowRemoteControl !== false
+        ) {
+          throw new Error(`20 拒绝后会话控制权或状态异常: ${JSON.stringify(detailAfterRpcDeny?.session)}`);
+        }
+
+        const auditRes = await fetch(`${controlPlaneUrl}/api/admin/audit-logs?action=session.control.takeover&limit=50`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        if (!auditRes.ok) {
+          throw new Error(`20 查询审计日志失败: HTTP ${auditRes.status}`);
+        }
+        const auditData = await auditRes.json();
+        const falseTakeoverAudit = (auditData?.items ?? []).find((item) => item?.targetId === sDeniedId);
+        if (falseTakeoverAudit) {
+          throw new Error(`20 被拒绝的接管不应产生成功审计日志: ${JSON.stringify(falseTakeoverAudit)}`);
+        }
+
+        // 5. 设备 B 前端界面发现运行中会话并打开，验证显示「未开放接管」且无任何接管/操控入口
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const deniedItemB = pageB.getByTestId(`sidebar-running-item-${sDeniedId}`);
+        await deniedItemB.waitFor({ state: "visible", timeout: 8_000 });
+        const sidebarItemTextB = (await deniedItemB.textContent()) ?? "";
+        if (!sidebarItemTextB.includes("未开放接管") || sidebarItemTextB.includes("可接管")) {
+          throw new Error(`20 设备 B 侧边栏状态标签异常: ${sidebarItemTextB}`);
+        }
+        await deniedItemB.click();
+
+        const observerBannerB = pageB.getByTestId("remote-control-observer-banner");
+        await observerBannerB.waitFor({ state: "visible", timeout: 8_000 });
+        const observerBannerTextB = (await observerBannerB.textContent()) ?? "";
+        if (!observerBannerTextB.includes("未开放远程接管")) {
+          throw new Error(`20 设备 B 横幅未展示「未开放远程接管」: ${observerBannerTextB}`);
+        }
+        if (
+          (await pageB.getByTestId("remote-control-takeover-btn").count()) !== 0 ||
+          (await pageB.getByTestId("remote-control-confirm-bar").count()) !== 0 ||
+          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('button:has-text("停止")').count()) !== 0
+        ) {
+          throw new Error("20 未开放远程接管时设备 B 不得展示接管按钮、确认条、纠偏输入框或停止按钮");
+        }
+
+        const composerB = pageB.getByTestId("composer-input");
+        await composerB.fill("未开放接管不可发送");
+        if (!(await pageB.locator('button[aria-label="发送消息"]').isDisabled())) {
+          throw new Error("20 设备 B 在未开放远程接管只读态下发送按钮未禁用");
+        }
+        await composerB.fill("");
+
+        const deniedDeviceBTelemetry = await collectDomTelemetry(pageB);
+        if (deniedDeviceBTelemetry.horizontalOverflowPx > 0 || deniedDeviceBTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`20 设备 B 未开放接管界面遥测异常: ${JSON.stringify(deniedDeviceBTelemetry)}`);
+        }
+        const deniedDeviceBShot = await snap(pageB, "20b-remote-takeover-denied-device-b.png");
+
+        // 6. 原设备 A 保持唯一控制权并发送纠偏，双端同步完成且不包含非法跨设备指令
+        if ((await page.getByTestId("remote-control-taken-over-banner").count()) !== 0) {
+          throw new Error("20 原设备 A 不应出现被接管横幅");
+        }
+        const steerInputA = page.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        await steerInputA.waitFor({ state: "visible", timeout: 5_000 });
+        await steerInputA.fill("原设备保持控制权210");
+        await page.locator('button[aria-label="发送补充指令"]').click();
+
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备保持控制权210" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备保持控制权210" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await page
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 10_000 });
+
+        const finalTextA = (await page.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        const finalTextB = (await pageB.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        if (finalTextA.includes("非法跨设备纠偏210") || finalTextB.includes("非法跨设备纠偏210")) {
+          throw new Error("20 非法跨设备纠偏文本竟出现在助手回复中");
+        }
+
+        const detailAfterFinish = await rpc20("session.get", { sessionId: sDeniedId }, "20-after-finish");
+        if (
+          detailAfterFinish?.session?.status !== "idle" ||
+          detailAfterFinish?.session?.control?.controllerClientId !== origControllerA ||
+          detailAfterFinish?.session?.control?.controlEpoch !== 1 ||
+          detailAfterFinish?.session?.control?.allowRemoteControl !== false
+        ) {
+          throw new Error(`20 完成后会话控制权或状态异常: ${JSON.stringify(detailAfterFinish?.session)}`);
+        }
+        const finishedDeviceAShot = await snap(page, "20c-remote-takeover-denied-device-a-finished.png");
+
+        // 7. 会话回到 idle 后，第二设备尝试 session.send 仍必须被拒绝且 epoch 不递增
+        const idleDeniedSend = await rpc20Raw(
+          "session.send",
+          { sessionId: sDeniedId, content: "空窗期跨设备发送210" },
+          "20-idle-deny-send",
+          devBHeaders
+        );
+        if (!(idleDeniedSend.json?.error?.message ?? "").includes(expectedDeniedMsg)) {
+          throw new Error(`20 会话 idle 后第二设备 send 未被拒绝: ${idleDeniedSend.text}`);
+        }
+        const detailAfterIdleDeny = await rpc20("session.get", { sessionId: sDeniedId }, "20-after-idle-deny");
+        if (detailAfterIdleDeny?.session?.control?.controlEpoch !== 1) {
+          throw new Error(`20 idle 拒绝后 controlEpoch 异常递增: ${JSON.stringify(detailAfterIdleDeny?.session?.control)}`);
+        }
+
+        return {
+          settingsShot,
+          deniedDeviceBShot,
+          finishedDeviceAShot,
+          telemetry: deniedDeviceBTelemetry,
+          settingsTelemetry,
+          deniedSessionId: sDeniedId
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        if (sDeniedId) {
+          await rpc20Raw("session.delete", { sessionId: sDeniedId }, `20-del-${sDeniedId}`).catch(() => {});
+        }
+        await rpc20Raw(
+          "settings.update",
+          {
+            worktreePreferences: {
+              worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+              defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+              defaultAllowRemoteControl: origWorktreePrefs.defaultAllowRemoteControl ?? true
+            },
+            ...(switchedModel && origSettings?.activeModelId ? { activeModelId: origSettings.activeModelId } : {})
+          },
+          "20-restore-settings"
+        ).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 21. Issue #211：关闭远程接管后，跨设备仍可完成 Human Takeover 的交还与取消（运行态仍禁抢权）
+    await runScenario(scenarios, "21-human-takeover-when-remote-control-disabled", async () => {
+      const rpc21Raw = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        return { status: res.status, text, json };
+      };
+
+      const rpc21 = async (method, params, id, extraHeaders = {}) => {
+        const res = await rpc21Raw(method, params, id, extraHeaders);
+        if (!res.json || res.json.error) {
+          throw new Error(`RPC ${method} 失败 (HTTP ${res.status}): ${res.text}`);
+        }
+        return res.json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const pollSessionUntil = async (predicate, label, timeoutMs = 15_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const list = await rpc21("session.list", {}, `21-poll-${Date.now()}`);
+          const hit = Array.isArray(list) ? list.find(predicate) : null;
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`21 轮询会话超时: ${label}`);
+      };
+
+      const pollDetailUntil = async (sessionId, predicate, label, timeoutMs = 15_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const detail = await rpc21("session.get", { sessionId }, `21-detail-${Date.now()}`);
+          if (predicate(detail)) return detail;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`21 轮询会话详情超时: ${label}`);
+      };
+
+      const origSettings = await rpc21("settings.get", {}, "21-orig-settings");
+      const origWorktreePrefs = origSettings?.worktreePreferences ?? {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      };
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      let takeoverSessionId = "";
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b-21");
+
+      const resumePayloadsB = [];
+      pageB.on("request", (req) => {
+        if (req.url().endsWith("/rpc") && req.postData()?.includes("session.resumeTakeover")) {
+          try {
+            resumePayloadsB.push(JSON.parse(req.postData() || "{}").params ?? null);
+          } catch {
+            // 忽略非 JSON 请求
+          }
+        }
+      });
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await expandSidebarIfNeeded(page);
+
+        await rpc21(
+          "settings.update",
+          {
+            worktreePreferences: {
+              worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+              defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+              defaultAllowRemoteControl: false
+            },
+            ...(mockModel && origSettings?.activeModelId !== mockModel.id
+              ? { activeModelId: mockModel.id }
+              : {})
+          },
+          "21-disable-remote-control"
+        );
+        if (mockModel && origSettings?.activeModelId !== mockModel.id) {
+          switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+          await expandSidebarIfNeeded(page);
+        }
+
+        // 1. 设备 B 独立上下文完成同账号 SSO 登录
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(pageB);
+
+        // 2. 设备 A 新建云端会话（继承 allowRemoteControl=false）并触发 Human Takeover
+        const knownBefore21 = new Set((await rpc21("session.list", {}, "21-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[takeover] 关闭远程接管下的跨设备人工接管交还");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        const sTakeover = await pollSessionUntil(
+          (s) => !knownBefore21.has(s.id) && s.status === "awaiting_takeover",
+          "awaiting_takeover with allowRemoteControl=false"
+        );
+        takeoverSessionId = sTakeover.id;
+        const origControllerA = sTakeover.control?.controllerClientId ?? "";
+        if (!origControllerA || sTakeover.control?.allowRemoteControl !== false || sTakeover.control?.controlEpoch !== 1) {
+          throw new Error(`21 会话控制策略未正确继承 allowRemoteControl=false: ${JSON.stringify(sTakeover.control)}`);
+        }
+
+        // 3. 设备 B 打开该会话，校验仅展示「待接管」且无观察者抢权横幅；只关闭接管面板不得提交 resumeTakeover
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const takeoverRowB = pageB.getByTestId(`sidebar-running-item-${takeoverSessionId}`);
+        await takeoverRowB.waitFor({ state: "visible", timeout: 10_000 });
+        const rowTextB = (await takeoverRowB.textContent()) ?? "";
+        if (!rowTextB.includes("待接管") || rowTextB.includes("未开放接管")) {
+          throw new Error(`21 设备 B 侧边栏 awaiting_takeover 标签异常: ${rowTextB}`);
+        }
+        await takeoverRowB.click();
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        if ((await pageB.getByTestId("remote-control-observer-banner").count()) !== 0) {
+          throw new Error("21 awaiting_takeover 下不应出现 remote-control-observer-banner 阻断接管操作");
+        }
+
+        await pageB.locator('[data-testid="takeover-close-pane-btn"]').click();
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 5_000 });
+        if (resumePayloadsB.length !== 0) {
+          throw new Error(`21 仅收起接管面板不应发送 session.resumeTakeover: ${JSON.stringify(resumePayloadsB)}`);
+        }
+        const detailAfterClosePane = await rpc21("session.get", { sessionId: takeoverSessionId }, "21-after-close-pane");
+        if (detailAfterClosePane?.session?.status !== "awaiting_takeover") {
+          throw new Error(`21 仅收起面板后后端状态应维持 awaiting_takeover: ${JSON.stringify(detailAfterClosePane?.session)}`);
+        }
+        if (!(await page.locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]').isVisible())) {
+          throw new Error("21 设备 B 收起面板后设备 A 接管界面应仍保持挂起");
+        }
+
+        await pageB.locator('[data-testid="composer-reopen-takeover-btn"]').click();
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 5_000 });
+
+        const completeBtnB = pageB.locator('[data-testid="takeover-complete-btn"]');
+        const cancelBtnB = pageB.locator('[data-testid="takeover-cancel-btn"]');
+        await completeBtnB.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await completeBtnB.isDisabled()) || (await cancelBtnB.isDisabled())) {
+          throw new Error("21 关闭远程接管时设备 B 的交还与取消按钮均不应禁用");
+        }
+        const completeTextB = (await completeBtnB.textContent()) ?? "";
+        const cancelTextB = (await cancelBtnB.textContent()) ?? "";
+        if (!completeTextB.includes("我已完成，交还 Agent") || !cancelTextB.includes("取消接管")) {
+          throw new Error(`21 接管按钮文案不符合 #166: complete=${completeTextB}, cancel=${cancelTextB}`);
+        }
+
+        const deviceBTelemetry = await collectDomTelemetry(pageB);
+        if (deviceBTelemetry.horizontalOverflowPx > 0 || deviceBTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`21 设备 B 接管画面遥测异常: ${JSON.stringify(deviceBTelemetry)}`);
+        }
+        const deviceBShot = await snap(pageB, "21a-human-takeover-remote-closed-device-b.png");
+
+        // Node fetch 确认 awaiting_takeover 下 session.takeoverControl 仍被拒绝
+        const expectedDeniedMsg = "该会话未开启远程接管，无法从其他窗口接手。";
+        const devBHeaders = { "X-Harness-Client-Id": "e2e-211-device-b" };
+        const deniedControlTakeover = await rpc21Raw(
+          "session.takeoverControl",
+          { sessionId: takeoverSessionId, clientId: "e2e-211-device-b", deviceLabel: "设备 B" },
+          "21-deny-takeover-control",
+          devBHeaders
+        );
+        if (!(deniedControlTakeover.json?.error?.message ?? "").includes(expectedDeniedMsg)) {
+          throw new Error(`21 关闭远程接管时 session.takeoverControl 未被拒绝: ${deniedControlTakeover.text}`);
+        }
+
+        // 4. 设备 B 点击「我已完成，交还 Agent」-> 两端同步收起且原设备 A 保持控制权
+        await completeBtnB.click();
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        await page.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        await page
+          .locator('[data-testid="composer-interrupt-guard"]')
+          .waitFor({ state: "detached", timeout: 10_000 });
+
+        if (resumePayloadsB.length !== 1 || resumePayloadsB[0]?.resolution !== "resumed") {
+          throw new Error(`21 设备 B 交还载荷异常: ${JSON.stringify(resumePayloadsB)}`);
+        }
+
+        const detailAfterResumed = await pollDetailUntil(
+          takeoverSessionId,
+          (d) => d?.session?.status === "idle",
+          "idle after resumed"
+        );
+        if (
+          detailAfterResumed.session.control?.controllerClientId !== origControllerA ||
+          detailAfterResumed.session.control?.controlEpoch !== 1 ||
+          detailAfterResumed.session.control?.allowRemoteControl !== false ||
+          !detailAfterResumed.events?.some(
+            (e) => e.event?.type === "takeover.resolved" && e.event?.resolution === "resumed"
+          )
+        ) {
+          throw new Error(`21 交还后控制权或 takeover.resolved 事件异常: ${JSON.stringify(detailAfterResumed.session)}`);
+        }
+        if ((await page.getByTestId("remote-control-taken-over-banner").count()) !== 0) {
+          throw new Error("21 交还后原设备 A 不应误进入被接管态");
+        }
+
+        const deviceASyncedTelemetry = await collectDomTelemetry(page);
+        if (deviceASyncedTelemetry.horizontalOverflowPx > 0 || deviceASyncedTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`21 设备 A 交还同步后遥测异常: ${JSON.stringify(deviceASyncedTelemetry)}`);
+        }
+        const deviceASyncedShot = await snap(page, "21b-human-takeover-remote-closed-device-a-synced.png");
+
+        // 5. 原设备 A 再次触发登录接管 -> 设备 B 点击「取消接管」(aborted)，两端同步收起并恢复空闲
+        await sendPrompt(page, "[takeover:login] 关闭远程接管下的跨设备人工接管取消");
+        await page
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+        await pageB
+          .locator('[data-testid="browser-takeover-pane"][data-takeover-active="true"]')
+          .waitFor({ state: "visible", timeout: 15_000 });
+
+        await cancelBtnB.click();
+        await pageB.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+        await page.locator('[data-testid="browser-takeover-pane"]').waitFor({ state: "hidden", timeout: 15_000 });
+
+        if (resumePayloadsB.length !== 2 || resumePayloadsB[1]?.resolution !== "aborted") {
+          throw new Error(`21 设备 B 取消接管载荷异常: ${JSON.stringify(resumePayloadsB)}`);
+        }
+
+        const detailAfterAborted = await pollDetailUntil(
+          takeoverSessionId,
+          (d) =>
+            d?.session?.status === "idle" &&
+            d.events?.some(
+              (e) =>
+                e.event?.type === "takeover.resolved" && e.event?.resolution === "aborted"
+            ),
+          "idle with takeover.resolved(aborted)"
+        );
+        const abortToolCompleted = [...(detailAfterAborted.events ?? [])]
+          .reverse()
+          .find((e) => e.event?.type === "tool.completed" && e.event?.toolName === "browser_request_takeover");
+        if (!String(abortToolCompleted?.event?.result ?? "").includes("takeover_aborted")) {
+          throw new Error(`21 取消接管未记录 takeover_aborted 结果: ${JSON.stringify(abortToolCompleted)}`);
+        }
+        if (
+          detailAfterAborted.session.control?.controllerClientId !== origControllerA ||
+          detailAfterAborted.session.control?.controlEpoch !== 1 ||
+          detailAfterAborted.session.control?.allowRemoteControl !== false
+        ) {
+          throw new Error(`21 取消接管后原控制权受损: ${JSON.stringify(detailAfterAborted.session.control)}`);
+        }
+
+        // 6. 确认关闭远程接管时运行中会话仍严格禁止第二设备远程抢权
+        await sendPrompt(page, "[slow-tool:2500] 确认关闭远程接管下运行中仍禁抢权");
+        await pollSessionUntil(
+          (s) => s.id === takeoverSessionId && s.status === "running",
+          "running session still blocks remote takeover"
+        );
+        for (const [method, params, id] of [
+          ["session.takeoverControl", { sessionId: takeoverSessionId, clientId: "e2e-211-device-b", deviceLabel: "设备 B" }, "21-run-deny-takeover"],
+          ["session.steer", { sessionId: takeoverSessionId, content: "运行中非法纠偏211" }, "21-run-deny-steer"],
+          ["session.abort", { sessionId: takeoverSessionId }, "21-run-deny-abort"]
+        ]) {
+          const deniedRes = await rpc21Raw(method, params, id, devBHeaders);
+          if (!(deniedRes.json?.error?.message ?? "").includes(expectedDeniedMsg)) {
+            throw new Error(`21 运行中第二设备调用 ${method} 未按预期被拒绝: ${deniedRes.text}`);
+          }
+        }
+        await pollDetailUntil(takeoverSessionId, (d) => d?.session?.status === "idle", "idle after slow-tool");
+        const abortedSyncedShot = await snap(page, "21c-human-takeover-remote-closed-aborted-synced.png");
+
+        return {
+          deviceBShot,
+          deviceASyncedShot,
+          abortedSyncedShot,
+          deviceBTelemetry,
+          deviceASyncedTelemetry,
+          takeoverSessionId,
+          resumePayloadsB
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        if (takeoverSessionId) {
+          await rpc21Raw("session.delete", { sessionId: takeoverSessionId }, `21-del-${takeoverSessionId}`).catch(() => {});
+        }
+        await rpc21Raw(
+          "settings.update",
+          {
+            worktreePreferences: {
+              worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+              defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+              defaultAllowRemoteControl: origWorktreePrefs.defaultAllowRemoteControl ?? true
+            },
+            ...(switchedModel && origSettings?.activeModelId ? { activeModelId: origSettings.activeModelId } : {})
+          },
+          "21-restore-settings"
+        ).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 22. Issue #212：被接管后原设备收回控制权的反向互斥与实时同步门禁
+    await runScenario(scenarios, "22-remote-control-reclaim-mutex", async () => {
+      const rpc22Raw = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        return { status: res.status, text, json };
+      };
+
+      const rpc22 = async (method, params, id, extraHeaders = {}) => {
+        const res = await rpc22Raw(method, params, id, extraHeaders);
+        if (!res.json || res.json.error) {
+          throw new Error(`RPC ${method} 失败 (HTTP ${res.status}): ${res.text}`);
+        }
+        return res.json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const expandInspectorIfNeeded = async (targetPage) => {
+        const inspector = targetPage.locator('aside[aria-label="右侧检查器"]');
+        if (!(await inspector.isVisible().catch(() => false))) {
+          await targetPage.locator('button[title="展开右侧检查器"]').click();
+          await inspector.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return inspector;
+      };
+
+      const pollSessionUntil = async (predicate, label, timeoutMs = 12_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const list = await rpc22("session.list", {}, `22-poll-${Date.now()}`);
+          const hit = Array.isArray(list) ? list.find(predicate) : null;
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`22 轮询会话超时: ${label}`);
+      };
+
+      const pollDetailUntil = async (sid, predicate, label, timeoutMs = 16_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const detail = await rpc22("session.get", { sessionId: sid }, `22-detail-${Date.now()}`);
+          if (predicate(detail)) return detail;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error(`22 轮询会话详情超时: ${label}`);
+      };
+
+      const origSettings = await rpc22("settings.get", {}, "22-orig-settings");
+      const origWorktreePrefs = origSettings?.worktreePreferences ?? {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      };
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      let switchedAllowRemote = false;
+      let reclaimSessionId = "";
+
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b-22");
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        if (origWorktreePrefs.defaultAllowRemoteControl === false || (mockModel && origSettings?.activeModelId !== mockModel.id)) {
+          await rpc22(
+            "settings.update",
+            {
+              worktreePreferences: {
+                worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+                defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+                defaultAllowRemoteControl: true
+              },
+              ...(mockModel && origSettings?.activeModelId !== mockModel.id ? { activeModelId: mockModel.id } : {})
+            },
+            "22-enable-mock-and-remote"
+          );
+          if (origWorktreePrefs.defaultAllowRemoteControl === false) switchedAllowRemote = true;
+          if (mockModel && origSettings?.activeModelId !== mockModel.id) switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        }
+        await expandSidebarIfNeeded(page);
+
+        // 1. 设备 B 完成同账号 SSO 登录
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(pageB);
+
+        // 2. 设备 A 新建云端会话并发起慢速运行中任务（epoch 1）
+        const knownBefore22 = new Set((await rpc22("session.list", {}, "22-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[slow-tool:10000] 原设备收回控制权互斥与实时同步验证");
+
+        const s22 = await pollSessionUntil(
+          (s) => !knownBefore22.has(s.id) && s.status === "running",
+          "s22 running"
+        );
+        reclaimSessionId = s22.id;
+        const origControllerA = s22.control?.controllerClientId ?? "";
+        if (!origControllerA || s22.control?.controlEpoch !== 1) {
+          throw new Error(`22 设备 A 初始控制权异常: ${JSON.stringify(s22.control)}`);
+        }
+
+        // 3. 设备 B 聚焦发现运行中会话并接管（epoch 2），设备 A 实时进入被接管只读态
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const runningItemB = pageB.getByTestId(`sidebar-running-item-${reclaimSessionId}`);
+        await runningItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await runningItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+        await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("remote-control-reclaim-btn").waitFor({ state: "visible", timeout: 5_000 });
+        await expandInspectorIfNeeded(page);
+        const holderATakenOver = (await page.getByTestId("environment-control-holder").textContent())?.trim() ?? "";
+        if (holderATakenOver !== "已在其他设备被接管") {
+          throw new Error(`22 设备 A 被接管检查器文本异常: ${holderATakenOver}`);
+        }
+        const detailEpoch2 = await pollDetailUntil(
+          reclaimSessionId,
+          (d) => d?.session?.control?.controlEpoch === 2,
+          "controlEpoch=2 after B takeover"
+        );
+        const controllerB = detailEpoch2.session.control?.controllerClientId ?? "";
+        if (!controllerB || controllerB === origControllerA) {
+          throw new Error(`22 设备 B 接管后 controllerClientId 异常: ${JSON.stringify(detailEpoch2.session.control)}`);
+        }
+        const deviceATakenOverShot = await snap(page, "22a-reclaim-device-a-taken-over.png");
+
+        // 4. 设备 A 点击收回 -> 先取消维持 epoch 2 -> 再确认收回（epoch 3）
+        await page.getByTestId("remote-control-reclaim-btn").click();
+        await page.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await page.getByTestId("remote-control-cancel-btn").click();
+        await page.getByTestId("remote-control-confirm-bar").waitFor({ state: "hidden", timeout: 5_000 });
+        const detailStillEpoch2 = await rpc22("session.get", { sessionId: reclaimSessionId }, "22-check-cancel-epoch");
+        if (detailStillEpoch2?.session?.control?.controlEpoch !== 2) {
+          throw new Error(`22 取消收回不应改变 controlEpoch: ${JSON.stringify(detailStillEpoch2?.session?.control)}`);
+        }
+
+        await page.getByTestId("remote-control-reclaim-btn").click();
+        await page.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await page.getByTestId("remote-control-confirm-btn").click();
+
+        // 5. 校验双向实时同步：设备 A 恢复唯一控制权，设备 B 实时退回「已在其他设备被接管」只读跟随
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "hidden", timeout: 8_000 });
+        await page.locator('input[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.locator('button:has-text("停止")').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await page.locator('[data-testid="environment-control-holder"]').count()) > 0) {
+          throw new Error("22 设备 A 收回控制权后，检查器控制权异常徽章应隐藏");
+        }
+
+        await pageB.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-reclaim-btn").waitFor({ state: "visible", timeout: 5_000 });
+        await expandInspectorIfNeeded(pageB);
+        const holderBDisplaced = (await pageB.getByTestId("environment-control-holder").textContent())?.trim() ?? "";
+        if (holderBDisplaced !== "已在其他设备被接管") {
+          throw new Error(`22 设备 B 失权检查器文本异常: ${holderBDisplaced}`);
+        }
+        if (
+          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('button:has-text("停止")').count()) !== 0
+        ) {
+          throw new Error("22 设备 B 被收回后不得保留纠偏输入框或停止按钮");
+        }
+        const composerB = pageB.getByTestId("composer-input");
+        await composerB.fill("被收回后禁止发送");
+        if (!(await pageB.locator('button[aria-label="发送消息"]').isDisabled())) {
+          throw new Error("22 设备 B 被收回后发送按钮未禁用");
+        }
+        await composerB.fill("");
+
+        const deviceBDisplacedTelemetry = await collectDomTelemetry(pageB);
+        if (deviceBDisplacedTelemetry.horizontalOverflowPx > 0 || deviceBDisplacedTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`22 设备 B 失权界面遥测异常: ${JSON.stringify(deviceBDisplacedTelemetry)}`);
+        }
+        const deviceBDisplacedShot = await snap(pageB, "22b-reclaim-device-b-displaced.png");
+
+        // 6. 校验 epoch=3、控制者回到 origControllerA，且审计日志留存 epoch 2 & epoch 3 两次接管记录
+        const detailEpoch3 = await pollDetailUntil(
+          reclaimSessionId,
+          (d) =>
+            d?.session?.control?.controllerClientId === origControllerA &&
+            d?.session?.control?.controlEpoch === 3,
+          "controlEpoch=3 under origControllerA"
+        );
+        if (detailEpoch3?.session?.status !== "running") {
+          throw new Error(`22 收回后会话应仍在运行: ${JSON.stringify(detailEpoch3?.session)}`);
+        }
+
+        const auditRes = await fetch(`${controlPlaneUrl}/api/admin/audit-logs?action=session.control.takeover&limit=50`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        if (!auditRes.ok) {
+          throw new Error(`22 查询审计日志失败: HTTP ${auditRes.status}`);
+        }
+        const auditData = await auditRes.json();
+        const sessionTakeoverAudits = (auditData?.items ?? []).filter((item) => item?.targetId === reclaimSessionId);
+        const epochsRecorded = new Set(
+          sessionTakeoverAudits.map((item) => (item?.detailJson ?? item?.detail)?.controlEpoch)
+        );
+        if (!epochsRecorded.has(2) || !epochsRecorded.has(3)) {
+          throw new Error(`22 审计日志缺少 epoch 2/3 记录: ${JSON.stringify(sessionTakeoverAudits)}`);
+        }
+
+        // 7. 互斥门禁（Node fetch 避免污染浏览器 httpErrors）：失权设备 B 调用 steer/abort/send 均被拒且 epoch 保持 3
+        const devBHeaders = { "X-Harness-Client-Id": controllerB };
+        const expectedMutexMsg = "当前会话正由其他设备控制，请先接管此会话后再操作。";
+        for (const [method, params, id] of [
+          ["session.steer", { sessionId: reclaimSessionId, content: "非法失权纠偏212" }, "22-b-deny-steer"],
+          ["session.abort", { sessionId: reclaimSessionId }, "22-b-deny-abort"]
+        ]) {
+          const denied = await rpc22Raw(method, params, id, devBHeaders);
+          if (!(denied.json?.error?.message ?? "").includes(expectedMutexMsg)) {
+            throw new Error(`22 失权设备 B 调用 ${method} 未按互斥拒绝: ${denied.text}`);
+          }
+        }
+        const deniedSend = await rpc22Raw(
+          "session.send",
+          { sessionId: reclaimSessionId, content: "非法失权发送212" },
+          "22-b-deny-send",
+          devBHeaders
+        );
+        if (!deniedSend.json?.error?.message) {
+          throw new Error(`22 失权设备 B 调用 session.send 应被拒绝: ${deniedSend.text}`);
+        }
+        const detailAfterDeny = await rpc22("session.get", { sessionId: reclaimSessionId }, "22-check-epoch-after-deny");
+        if (
+          detailAfterDeny?.session?.control?.controllerClientId !== origControllerA ||
+          detailAfterDeny?.session?.control?.controlEpoch !== 3
+        ) {
+          throw new Error(`22 拒绝非法请求后控制权变化: ${JSON.stringify(detailAfterDeny?.session?.control)}`);
+        }
+
+        // 8. 原设备 A 发送合法纠偏指令，双端实时同步完成且不含非法指令
+        const steerInputA = page.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        await steerInputA.fill("原设备收回控制权成功212");
+        await page.locator('button[aria-label="发送补充指令"]').click();
+
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备收回控制权成功212" })
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备收回控制权成功212" })
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await page
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+
+        const finalTextA = (await page.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        const finalTextB = (await pageB.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        if (finalTextA.includes("非法失权纠偏212") || finalTextB.includes("非法失权纠偏212")) {
+          throw new Error("22 失权设备非法纠偏竟出现在助手最终回复中");
+        }
+        const finalDetail = await pollDetailUntil(
+          reclaimSessionId,
+          (d) => d?.session?.status === "idle",
+          "idle after reclaim completion"
+        );
+        if (
+          finalDetail?.session?.control?.controllerClientId !== origControllerA ||
+          finalDetail?.session?.control?.controlEpoch !== 3
+        ) {
+          throw new Error(`22 完成后控制权或 epoch 异常: ${JSON.stringify(finalDetail?.session?.control)}`);
+        }
+
+        const deviceACompletedTelemetry = await collectDomTelemetry(page);
+        if (deviceACompletedTelemetry.horizontalOverflowPx > 0 || deviceACompletedTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`22 设备 A 完成界面遥测异常: ${JSON.stringify(deviceACompletedTelemetry)}`);
+        }
+        const deviceACompletedShot = await snap(page, "22c-reclaim-device-a-completed.png");
+
+        return {
+          deviceATakenOverShot,
+          deviceBDisplacedShot,
+          deviceACompletedShot,
+          deviceBDisplacedTelemetry,
+          deviceACompletedTelemetry,
+          reclaimSessionId
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        if (reclaimSessionId) {
+          await rpc22Raw("session.delete", { sessionId: reclaimSessionId }, `22-del-${reclaimSessionId}`).catch(() => {});
+        }
+        if (switchedModel || switchedAllowRemote) {
+          await rpc22Raw(
+            "settings.update",
+            {
+              ...(switchedAllowRemote
+                ? {
+                    worktreePreferences: {
+                      worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+                      defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+                      defaultAllowRemoteControl: origWorktreePrefs.defaultAllowRemoteControl ?? true
+                    }
+                  }
+                : {}),
+              ...(switchedModel && origSettings?.activeModelId ? { activeModelId: origSettings.activeModelId } : {})
+            },
+            "22-restore-settings"
+          ).catch(() => {});
         }
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
