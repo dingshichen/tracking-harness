@@ -199,6 +199,23 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
   }
 
   /**
+   * 获取沙箱卷内单个文件或目录的基础元数据，并在访问前强制执行路径越界校验。
+   * @author ding.shichen
+   */
+  async stat(filePath: string): Promise<FileEntryInfo> {
+    const { abs, relPosix } = this.resolveSafe(filePath);
+    const st = await fs.stat(abs);
+    const baseName = relPosix === "/" ? "/" : path.basename(abs);
+    return {
+      path: relPosix,
+      name: baseName,
+      isDir: st.isDirectory(),
+      size: st.isDirectory() ? 0 : st.size,
+      modifiedAt: st.mtime.toISOString()
+    };
+  }
+
+  /**
    * 安全删除沙箱卷内的指定文件，用于检查点回退还原新建文件快照。
    * @author ding.shichen
    */

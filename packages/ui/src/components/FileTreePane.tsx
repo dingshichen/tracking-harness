@@ -1,15 +1,40 @@
-import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, FileText, Folder, RefreshCw, X } from "lucide-react";
-import type { WorkspaceTreeNode } from "@tracking-harness/protocol";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileText,
+  Folder,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  RefreshCw,
+  X
+} from "lucide-react";
+import {
+  inferPreviewableImageMimeTypeFromFilename,
+  isMarkdownFilename,
+  type WorkspaceFilePreviewResult,
+  type WorkspaceTreeNode
+} from "@tracking-harness/protocol";
 import { resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  buildImagePreviewDataUrl,
+  formatPreviewFileSize,
+  loadWorkspaceFilePreview
+} from "../utils/file-preview.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import { MarkdownContent } from "./MarkdownContent.js";
 
 const TreeNodeItem: React.FC<{
   node: WorkspaceTreeNode;
   depth: number;
+  selectedPath: string | null;
   onSelectFile: (path: string) => void;
+  onOpenFileModal: (path: string) => void;
   onRefresh: () => void;
-}> = ({ node, depth, onSelectFile, onRefresh }) => {
+}> = ({ node, depth, selectedPath, onSelectFile, onOpenFileModal, onRefresh }) => {
   const [open, setOpen] = useState(depth < 1);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
@@ -65,7 +90,9 @@ const TreeNodeItem: React.FC<{
               key={child.path}
               node={child}
               depth={depth + 1}
+              selectedPath={selectedPath}
               onSelectFile={onSelectFile}
+              onOpenFileModal={onOpenFileModal}
               onRefresh={onRefresh}
             />
           ))}
@@ -73,9 +100,13 @@ const TreeNodeItem: React.FC<{
     );
   }
 
+  const isSelected = selectedPath === node.path;
+  const isImageNode = Boolean(inferPreviewableImageMimeTypeFromFilename(node.name));
+
   return (
     <button
       type="button"
+      data-file-tree-path={node.path}
       onClick={() => onSelectFile(node.path)}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
@@ -84,6 +115,11 @@ const TreeNodeItem: React.FC<{
             id: "ft-file-preview",
             label: "预览文件内容",
             onSelect: () => onSelectFile(node.path)
+          },
+          {
+            id: "ft-file-modal-preview",
+            label: "放大预览",
+            onSelect: () => onOpenFileModal(node.path)
           },
           {
             id: "ft-file-mention",
@@ -109,9 +145,15 @@ const TreeNodeItem: React.FC<{
         ]);
       }}
       style={{ paddingLeft: `${22 + depth * 12}px` }}
-      className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-hover"
+      className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs transition ${
+        isSelected ? "bg-active text-fg font-medium" : "hover:bg-hover"
+      }`}
     >
-      <FileText className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+      {isImageNode ? (
+        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+      ) : (
+        <FileText className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+      )}
       <span className="truncate">{node.name}</span>
     </button>
   );
@@ -125,38 +167,103 @@ export const FileTreePane: React.FC = () => {
     activeEphemeralSession,
     refreshWorkspaceTree,
     togglePanel,
+    openFilePreview,
+    showToast,
     client
   } = useHarnessStore();
   const [previewPath, setPreviewPath] = useState<string | null>(null);
-  const [previewText, setPreviewText] = useState<string>("");
+  const [previewResult, setPreviewResult] = useState<WorkspaceFilePreviewResult | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewImgError, setPreviewImgError] = useState(false);
+  const [markdownMode, setMarkdownMode] = useState<"preview" | "code">("preview");
+  const requestSeqRef = useRef(0);
   const ctxMenu = useOptionalContextMenu();
   const activeSession = resolveActiveSession({
     sessions,
     activeSessionId,
     activeEphemeralSession
   });
-  const worktreeSessionId = activeSession?.worktree ? activeSession.id : undefined;
+  const previewSessionId = activeSession?.id ?? activeSessionId ?? undefined;
 
   // 每次展开打开文件浏览器或切换 Worktree 会话时主动拉取最新目录树
   useEffect(() => {
+    requestSeqRef.current += 1;
     setPreviewPath(null);
+    setPreviewResult(null);
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setPreviewImgError(false);
     void refreshWorkspaceTree();
   }, [refreshWorkspaceTree, activeSessionId, activeSession?.worktree?.path]);
 
   const handleSelectFile = async (filePath: string) => {
+    const seq = requestSeqRef.current + 1;
+    requestSeqRef.current = seq;
     setPreviewPath(filePath);
+    setPreviewResult(null);
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setPreviewImgError(false);
+    setMarkdownMode("preview");
     try {
-      const res = await client.call(
-        "workspace.readFile",
-        worktreeSessionId
-          ? { sessionId: worktreeSessionId, path: filePath, limit: 200 }
-          : { path: filePath, limit: 200 }
-      );
-      setPreviewText(res.content);
+      const res = await loadWorkspaceFilePreview(client, {
+        path: filePath,
+        sessionId: previewSessionId,
+        maxLines: 200,
+        bypassCache: true
+      });
+      if (requestSeqRef.current !== seq) return;
+      if (res) {
+        setPreviewResult(res);
+      } else {
+        const baseName = filePath.split("/").filter(Boolean).pop() ?? filePath;
+        setPreviewResult({
+          path: filePath,
+          name: baseName,
+          kind: "unsupported",
+          mimeType: "application/octet-stream",
+          sizeBytes: 0,
+          reason: "暂不支持预览此文件类型。"
+        });
+      }
     } catch (err) {
-      setPreviewText(err instanceof Error ? err.message : String(err));
+      if (requestSeqRef.current !== seq) return;
+      setPreviewError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (requestSeqRef.current === seq) {
+        setPreviewLoading(false);
+      }
     }
   };
+
+  const handleOpenExpandedModal = (targetPath: string) => {
+    const useCurrentResult =
+      previewResult && (previewResult.path === targetPath || targetPath === previewPath);
+    openFilePreview({
+      path: targetPath,
+      name: useCurrentResult ? previewResult.name : undefined,
+      mimeType: useCurrentResult ? previewResult.mimeType : undefined,
+      sizeBytes: useCurrentResult ? previewResult.sizeBytes : undefined,
+      sessionId: previewSessionId,
+      ...(useCurrentResult ? { initialData: previewResult } : {})
+    });
+  };
+
+  const closeInlinePreview = () => {
+    requestSeqRef.current += 1;
+    setPreviewPath(null);
+    setPreviewResult(null);
+    setPreviewLoading(false);
+    setPreviewError(null);
+    setPreviewImgError(false);
+  };
+
+  const imageDataUrl = buildImagePreviewDataUrl(previewResult);
+  const isMarkdownPreview =
+    previewResult?.kind === "text" &&
+    isMarkdownFilename(previewResult.name, previewResult.mimeType);
+  const previewSizeLabel = formatPreviewFileSize(previewResult?.sizeBytes);
 
   return (
     <section
@@ -217,7 +324,9 @@ export const FileTreePane: React.FC = () => {
               key={node.path}
               node={node}
               depth={0}
+              selectedPath={previewPath}
               onSelectFile={(p) => void handleSelectFile(p)}
+              onOpenFileModal={(p) => handleOpenExpandedModal(p)}
               onRefresh={() => {
                 void refreshWorkspaceTree();
               }}
@@ -228,22 +337,139 @@ export const FileTreePane: React.FC = () => {
 
       {previewPath && (
         <div
-          className="flex h-52 flex-col border-t border-subtle bg-elevated"
+          data-testid="file-tree-preview-pane"
+          data-preview-kind={
+            previewLoading ? "loading" : previewError ? "error" : previewResult?.kind ?? "unknown"
+          }
+          className="flex h-56 flex-col border-t border-subtle bg-elevated"
         >
-          <div className="flex items-center justify-between px-2.5 py-1 text-[11px] border-b border-subtle">
-            <span className="font-code truncate">{previewPath}</span>
-            <button
-              type="button"
-              title="关闭文件预览"
-              aria-label="关闭文件预览"
-              onClick={() => setPreviewPath(null)}
-            >
-              <X className="h-3 w-3" />
-            </button>
+          <div className="flex items-center justify-between gap-1.5 border-b border-subtle px-2.5 py-1 text-[11px]">
+            <span className="font-code min-w-0 flex-1 truncate" title={previewPath}>
+              {previewPath}
+            </span>
+            <div className="flex shrink-0 items-center gap-0.5">
+              {isMarkdownPreview && (
+                <button
+                  type="button"
+                  aria-label={markdownMode === "preview" ? "查看源码" : "查看预览"}
+                  title={markdownMode === "preview" ? "查看源码" : "查看预览"}
+                  onClick={() =>
+                    setMarkdownMode((mode) => (mode === "preview" ? "code" : "preview"))
+                  }
+                  className="rounded px-1.5 py-0.5 text-[10px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                >
+                  {markdownMode === "preview" ? "源码" : "预览"}
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="file-tree-preview-expand-btn"
+                title="放大预览"
+                aria-label="放大预览文件"
+                onClick={() => handleOpenExpandedModal(previewPath)}
+                className="rounded p-1 text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <Maximize2 className="h-3 w-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="关闭文件预览"
+                aria-label="关闭文件预览"
+                onClick={closeInlinePreview}
+                className="rounded p-1 text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </div>
           </div>
-          <pre className="font-code slim-scroll flex-1 overflow-auto p-2.5 text-[11px] leading-relaxed">
-            {previewText}
-          </pre>
+
+          {previewLoading ? (
+            <div
+              data-testid="file-tree-preview-loading"
+              className="flex flex-1 flex-col items-center justify-center gap-1.5 text-[11px] text-fg-muted"
+            >
+              <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+              <span>正在加载预览...</span>
+            </div>
+          ) : previewError ? (
+            <div
+              data-testid="file-tree-preview-error"
+              className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center text-[11px] text-danger"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="break-words">{previewError}</span>
+            </div>
+          ) : previewResult?.kind === "image" ? (
+            imageDataUrl && !previewImgError ? (
+              <div className="flex flex-1 items-center justify-center overflow-hidden bg-sidebar p-2.5">
+                <button
+                  type="button"
+                  aria-label={`放大查看图片 ${previewResult.name}`}
+                  title="点击放大查看"
+                  onClick={() => handleOpenExpandedModal(previewPath)}
+                  className="flex max-h-full max-w-full cursor-pointer items-center justify-center rounded-lg border border-subtle bg-canvas p-1 transition hover:border-accent"
+                >
+                  <img
+                    data-testid="file-tree-preview-image"
+                    src={imageDataUrl}
+                    alt={previewResult.name}
+                    onError={() => setPreviewImgError(true)}
+                    className="max-h-36 max-w-full rounded object-contain"
+                  />
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="file-tree-preview-unsupported"
+                className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center text-[11px] text-fg-secondary"
+              >
+                <AlertCircle className="h-4 w-4 text-fg-muted" aria-hidden="true" />
+                <span className="font-medium text-fg">暂不支持预览</span>
+                <span className="text-fg-muted">图片内容异常，暂不支持预览。</span>
+              </div>
+            )
+          ) : previewResult?.kind === "text" ? (
+            isMarkdownPreview && markdownMode === "preview" ? (
+              <div
+                data-testid="file-tree-preview-markdown"
+                className="slim-scroll flex-1 overflow-auto p-2.5 text-xs leading-relaxed text-fg"
+              >
+                <MarkdownContent content={previewResult.textContent ?? ""} />
+              </div>
+            ) : (
+              <pre
+                data-testid="file-tree-preview-text"
+                className="font-code slim-scroll flex-1 overflow-auto p-2.5 text-[11px] leading-relaxed text-fg"
+              >
+                {previewResult.textContent ?? ""}
+              </pre>
+            )
+          ) : (
+            <div
+              data-testid="file-tree-preview-unsupported"
+              className="flex flex-1 flex-col items-center justify-center gap-2 px-3 text-center"
+            >
+              <FileText className="h-5 w-5 text-fg-muted" aria-hidden="true" />
+              <div className="space-y-0.5">
+                <div className="text-xs font-medium text-fg">暂不支持预览</div>
+                <div className="text-[11px] text-fg-secondary">
+                  {previewResult?.reason || "暂不支持预览此文件类型。"}
+                </div>
+                {previewSizeLabel && (
+                  <div className="text-[10px] text-fg-muted">{previewSizeLabel}</div>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="复制文件路径"
+                onClick={() => void copyTextToClipboard(previewPath, showToast, "已复制文件路径")}
+                className="inline-flex items-center gap-1 rounded-md border border-subtle bg-sidebar px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <Copy className="h-3 w-3" aria-hidden="true" />
+                <span>复制路径</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

@@ -408,6 +408,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     sendSideChat,
     pendingComposerInsertion,
     clearPendingComposerInsertion,
+    openFilePreview,
     showToast,
     client
   } = useHarnessStore();
@@ -1947,23 +1948,47 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       {/* Pending Attachments & Upload Progress Bar */}
       {(pendingAttachments.length > 0 || uploadingCount > 0) && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-attachments-bar">
-          {pendingAttachments.map((att) => (
-            <span
-              key={att.id}
-              title={att.name}
-              className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle"
-            >
-              <span className="min-w-0 truncate">{att.name}</span>
-              <button
-                type="button"
-                aria-label={`移除附件 ${att.name}`}
-                title={`移除附件 ${att.name}`}
-                onClick={() => removePendingAttachment(att.id)}
+          {pendingAttachments.map((att) => {
+            const canPreview = att.kind === "image" || att.kind === "file";
+            return (
+              <span
+                key={att.id}
+                title={att.name}
+                className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle"
               >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </span>
-          ))}
+                {canPreview ? (
+                  <button
+                    type="button"
+                    data-testid="composer-attachment-preview-btn"
+                    aria-label={`预览附件 ${att.name}`}
+                    title={`预览 ${att.name}`}
+                    onClick={() =>
+                      openFilePreview({
+                        path: att.path,
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                        sessionId: activeSessionId ?? undefined
+                      })
+                    }
+                    className="min-w-0 cursor-pointer truncate text-left transition hover:text-accent"
+                  >
+                    {att.name}
+                  </button>
+                ) : (
+                  <span className="min-w-0 truncate">{att.name}</span>
+                )}
+                <button
+                  type="button"
+                  aria-label={`移除附件 ${att.name}`}
+                  title={`移除附件 ${att.name}`}
+                  onClick={() => removePendingAttachment(att.id)}
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
           {uploadingCount > 0 && (
             <span
               role="status"

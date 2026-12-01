@@ -1650,4 +1650,26 @@ describe("driver-local", () => {
     expect(await fsDriver.exists("/.tracking-harness/uploads/doc.pdf")).toBe(false);
     expect(Buffer.from(await wtFs.readBinary!("/.tracking-harness/uploads/doc.pdf")).equals(Buffer.from(pdfBytes))).toBe(true);
   });
+
+  it("stats files and directories safely while rejecting path traversal (#179)", async () => {
+    const baseDir = resources.trackDir(await fs.mkdtemp(path.join(os.tmpdir(), "th-local-stat-179-")));
+    const fsDriver = new LocalFileSystemDriver(baseDir);
+
+    await fsDriver.write("/docs/readme.md", "hello stat\n");
+    const fileStat = await fsDriver.stat("/docs/readme.md");
+    expect(fileStat.path).toBe("/docs/readme.md");
+    expect(fileStat.name).toBe("readme.md");
+    expect(fileStat.isDir).toBe(false);
+    expect(fileStat.size).toBe(11);
+    expect(typeof fileStat.modifiedAt).toBe("string");
+
+    const dirStat = await fsDriver.stat("/docs");
+    expect(dirStat.path).toBe("/docs");
+    expect(dirStat.name).toBe("docs");
+    expect(dirStat.isDir).toBe(true);
+    expect(dirStat.size).toBe(0);
+
+    await expect(fsDriver.stat("../../outside.txt")).rejects.toThrow(/traversal denied/);
+    await expect(fsDriver.stat("/missing.txt")).rejects.toThrow(/ENOENT/);
+  });
 });

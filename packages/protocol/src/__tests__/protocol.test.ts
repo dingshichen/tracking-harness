@@ -70,8 +70,13 @@ import {
   inferBinaryMimeTypeFromFilename,
   inferImageMimeTypeFromFilename,
   inferMimeTypeFromFilename,
+  inferPreviewableImageMimeTypeFromFilename,
+  inferPreviewFileKindFromFilename,
   inferWorkspaceReadMimeType,
-  resolveAttachmentMimeAndKind
+  isMarkdownFilename,
+  isPreviewableImageMimeType,
+  resolveAttachmentMimeAndKind,
+  WorkspaceFilePreviewResultSchema
 } from "../index.js";
 
 describe("protocol state machine & schemas", () => {
@@ -1658,5 +1663,54 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
 
     expect(inferMimeTypeFromFilename("bundle.zip")).toBe("application/zip");
     expect(inferMimeTypeFromFilename("archive.bin")).toBe("application/octet-stream");
+  });
+
+  it("classifies previewable images, markdown/text, and unsupported files and validates workspace.previewFile (#179)", () => {
+    expect(inferPreviewableImageMimeTypeFromFilename("shot.PNG")).toBe("image/png");
+    expect(inferPreviewableImageMimeTypeFromFilename("icon.svg")).toBe("image/svg+xml");
+    expect(inferPreviewableImageMimeTypeFromFilename("favicon.ico")).toBe("image/x-icon");
+    expect(inferPreviewableImageMimeTypeFromFilename("manual.pdf")).toBeUndefined();
+
+    expect(isPreviewableImageMimeType("image/png")).toBe(true);
+    expect(isPreviewableImageMimeType("image/svg+xml; charset=utf-8")).toBe(true);
+    expect(isPreviewableImageMimeType("application/pdf")).toBe(false);
+
+    expect(isMarkdownFilename("README.MD")).toBe(true);
+    expect(isMarkdownFilename("notes.mdx")).toBe(true);
+    expect(isMarkdownFilename("unknown-ext", "text/markdown")).toBe(true);
+    expect(isMarkdownFilename("app.ts", "text/plain")).toBe(false);
+
+    expect(inferPreviewFileKindFromFilename("photo.webp")).toBe("image");
+    expect(inferPreviewFileKindFromFilename("diagram.svg")).toBe("image");
+    expect(inferPreviewFileKindFromFilename("report.pdf")).toBe("unsupported");
+    expect(inferPreviewFileKindFromFilename("sheet.xlsx")).toBe("unsupported");
+    expect(inferPreviewFileKindFromFilename("archive.zip")).toBe("unsupported");
+    expect(inferPreviewFileKindFromFilename("clip.mp4")).toBe("unsupported");
+    expect(inferPreviewFileKindFromFilename("notes.md")).toBe("text");
+    expect(inferPreviewFileKindFromFilename("index.ts")).toBe("text");
+    expect(inferPreviewFileKindFromFilename("config.json")).toBe("text");
+    expect(inferPreviewFileKindFromFilename("blob", "application/pdf")).toBe("unsupported");
+
+    const parsedParams = RpcMethodSchemas["workspace.previewFile"].params.parse({
+      sessionId: "sess-179",
+      path: "/.tracking-harness/uploads/shot.png",
+      maxLines: 200,
+      maxBytes: 1024 * 1024
+    });
+    expect(parsedParams.path).toBe("/.tracking-harness/uploads/shot.png");
+
+    expect(() =>
+      RpcMethodSchemas["workspace.previewFile"].params.parse({ path: "   " })
+    ).toThrow();
+
+    const parsedResult = WorkspaceFilePreviewResultSchema.parse({
+      path: "/.tracking-harness/uploads/shot.png",
+      name: "shot.png",
+      kind: "image",
+      mimeType: "image/png",
+      sizeBytes: 68,
+      contentBase64: "AAAA"
+    });
+    expect(parsedResult.kind).toBe("image");
   });
 });

@@ -75,6 +75,7 @@ import {
   type UsageDashboardStats,
   type UsageLogRecord,
   type ViewDensity,
+  type WorkspaceFilePreviewResult,
   type WorkspaceSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
@@ -439,6 +440,15 @@ export interface WorktreeCleanupModalState {
   mode: "delete" | "archive" | "cleanup";
 }
 
+export interface FilePreviewTarget {
+  path: string;
+  name?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  sessionId?: string;
+  initialData?: WorkspaceFilePreviewResult;
+}
+
 export type SessionControlRole = "controller" | "observer" | "taken_over";
 
 export interface TakenOverByInfo {
@@ -642,6 +652,7 @@ export interface HarnessUiState {
   settingsModalOpen: boolean;
   settingsFocusSection: SettingsSection | null;
   worktreeCleanupModal: WorktreeCleanupModalState | null;
+  filePreviewTarget: FilePreviewTarget | null;
   shareModalOpen: boolean;
   shareModalKind: OrgShareKind;
   shareTargetArtifactId: string | null;
@@ -834,6 +845,8 @@ export interface HarnessUiState {
     mode: "delete" | "archive" | "cleanup"
   ) => void;
   closeWorktreeCleanupModal: () => void;
+  openFilePreview: (target: FilePreviewTarget) => void;
+  closeFilePreview: () => void;
 
   createNewSession: (options?: {
     groupId?: string;
@@ -2904,6 +2917,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   settingsModalOpen: false,
   settingsFocusSection: null,
   worktreeCleanupModal: null,
+  filePreviewTarget: null,
   shareModalOpen: false,
   shareModalKind: "session",
   shareTargetArtifactId: null,
@@ -5713,6 +5727,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set({ worktreeCleanupModal: { session, mode } }),
 
   closeWorktreeCleanupModal: () => set({ worktreeCleanupModal: null }),
+
+  openFilePreview: (target) => set({ filePreviewTarget: target }),
+
+  closeFilePreview: () => set({ filePreviewTarget: null }),
 
   setPendingSessionUseWorktree: (enabled: boolean) => set({ pendingSessionUseWorktree: enabled }),
 
