@@ -213,7 +213,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionSyncById,
     sessionSyncConflict,
     dismissedSyncBannerSessionId,
-    localContinueSessionIds,
     retrySessionSync,
     resolveSessionSyncConflict,
     setCloudSyncOffline
@@ -776,8 +775,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isOfflineSyncBanner =
     executionMode === "cloud" &&
     !isConflictSyncBanner &&
-    (cloudSyncStatus === "offline" || activeSessionSync?.syncStatus === "offline") &&
-    !localContinueSessionIds[syncBannerTargetId];
+    (cloudSyncStatus === "offline" || activeSessionSync?.syncStatus === "offline");
   const isErrorSyncBanner =
     executionMode === "cloud" &&
     !isConflictSyncBanner &&
@@ -1071,30 +1069,30 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                           {syncBannerKind === "conflict"
                             ? `检测到多设备同时打开此会话${sessionSyncConflict?.deviceLabel ? `（${sessionSyncConflict.deviceLabel}）` : ""}`
                             : syncBannerKind === "offline"
-                              ? "当前网络已离线，云端会话处于只读状态"
-                              : "云端会话同步失败"}
+                              ? "当前网络已离线，仅可查看已加载内容"
+                              : "无法连接云端会话"}
                         </div>
                         <div
                           className="mt-0.5 truncate text-[11px] text-fg-secondary"
                           title={
                             syncBannerKind === "conflict"
                               ? sessionSyncConflict?.message ||
-                                "另一台设备已更新此会话，继续发送可能造成记录冲突，建议先重新同步。"
+                                "另一台设备已更新此会话，建议先重新加载最新内容。"
                               : syncBannerKind === "offline"
-                                ? "仅可查看已同步的历史记录；恢复网络后可重试连接，或在本机继续草拟。"
+                                ? "当前仅可查看已加载的历史记录；恢复网络后可重试连接。"
                                 : activeSessionSync?.errorMessage ||
                                   cloudSyncError ||
-                                  "无法拉取云端最新会话记录，请检查连接后重试。"
+                                  "无法查询云端会话，请检查连接后重试。"
                           }
                         >
                           {syncBannerKind === "conflict"
                             ? sessionSyncConflict?.message ||
-                              "另一台设备已更新此会话，继续发送可能造成记录冲突，建议先重新同步。"
+                              "另一台设备已更新此会话，建议先重新加载最新内容。"
                             : syncBannerKind === "offline"
-                              ? "仅可查看已同步的历史记录；恢复网络后可重试连接，或在本机继续草拟。"
+                              ? "当前仅可查看已加载的历史记录；恢复网络后可重试连接。"
                               : activeSessionSync?.errorMessage ||
                                 cloudSyncError ||
-                                "无法拉取云端最新会话记录，请检查连接后重试。"}
+                                "无法查询云端会话，请检查连接后重试。"}
                         </div>
                       </div>
                     </div>
@@ -1114,22 +1112,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                       >
                         <RefreshCw className="h-3 w-3" aria-hidden="true" />
                         <span>
-                          {syncBannerKind === "conflict"
-                            ? "重新同步最新状态"
-                            : syncBannerKind === "offline"
-                              ? "重试连接"
-                              : "重试同步"}
+                          {syncBannerKind === "conflict" ? "重新加载" : "重试连接"}
                         </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="sync-banner-continue-local-btn"
-                        onClick={() =>
-                          void resolveSessionSyncConflict("continue_local", syncBannerDismissKey)
-                        }
-                        className="rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg transition hover:bg-hover"
-                      >
-                        在本机继续
                       </button>
                       <button
                         type="button"

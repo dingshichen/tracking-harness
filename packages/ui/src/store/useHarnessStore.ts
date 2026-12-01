@@ -618,7 +618,6 @@ export interface HarnessUiState {
   sessionSyncById: Record<string, Partial<SessionSyncMeta>>;
   sessionSyncConflict: SessionSyncConflict | null;
   dismissedSyncBannerSessionId: string | null;
-  localContinueSessionIds: Record<string, boolean>;
   managedTokenExpiresAt: string | null;
   effectiveCatalog: EffectiveCatalogResponse | null;
   myUsageRange: "today" | "7d" | "30d";
@@ -787,7 +786,7 @@ export interface HarnessUiState {
   setSessionSyncState: (sessionId: string, patch: Partial<SessionSyncMeta>) => void;
   setSessionSyncConflict: (conflict: SessionSyncConflict | null) => void;
   resolveSessionSyncConflict: (
-    action: "retry" | "continue_local" | "defer",
+    action: "retry" | "defer",
     sessionId?: string
   ) => Promise<void>;
   setCloudSyncOffline: (offline: boolean) => void;
@@ -2530,8 +2529,7 @@ const UNAUTHENTICATED_AUTH_RESET = {
   lastCloudSyncedAt: null as string | null,
   sessionSyncById: {} as Record<string, Partial<SessionSyncMeta>>,
   sessionSyncConflict: null as SessionSyncConflict | null,
-  dismissedSyncBannerSessionId: null as string | null,
-  localContinueSessionIds: {} as Record<string, boolean>
+  dismissedSyncBannerSessionId: null as string | null
 };
 
 /**
@@ -2887,7 +2885,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sessionSyncById: {},
   sessionSyncConflict: null,
   dismissedSyncBannerSessionId: null,
-  localContinueSessionIds: {},
   managedTokenExpiresAt: null,
   effectiveCatalog: null,
   myUsageRange: "30d",
@@ -3996,6 +3993,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             desktopVncConnecting: false,
             desktopVncError: null,
             browserAutoOpenedForTakeover: false,
+            cloudSyncStatus: "syncing" as const,
+            cloudSyncError: null,
+            lastCloudSyncedAt: null,
+            sessionSyncById: {},
+            sessionSyncConflict: null,
+            dismissedSyncBannerSessionId: null,
             ...EMPTY_ACTIVE_SESSION_STATE
           }
         : {})
@@ -4070,7 +4073,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sessionSyncById: {},
       sessionSyncConflict: null,
       dismissedSyncBannerSessionId: null,
-      localContinueSessionIds: {},
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
@@ -4112,6 +4114,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       desktopVncConnecting: false,
       desktopVncError: null,
       browserAutoOpenedForTakeover: false,
+      cloudSyncStatus: "syncing",
+      cloudSyncError: null,
+      lastCloudSyncedAt: null,
+      sessionSyncById: {},
+      sessionSyncConflict: null,
+      dismissedSyncBannerSessionId: null,
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
@@ -4146,6 +4154,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       desktopVncConnecting: false,
       desktopVncError: null,
       browserAutoOpenedForTakeover: false,
+      cloudSyncStatus: "synced",
+      cloudSyncError: null,
+      lastCloudSyncedAt: null,
+      sessionSyncById: {},
+      sessionSyncConflict: null,
+      dismissedSyncBannerSessionId: null,
       ...EMPTY_ACTIVE_SESSION_STATE
     });
     inFlightInit = null;
@@ -4292,7 +4306,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   clearDeepLinkError: () => set({ deepLinkError: null }),
 
   /**
-   * 主动拉取当前云端工作区会话列表并刷新同步状态与时间戳。
+   * 主动查询当前云端工作区会话列表并刷新连接状态。
    * @author ding.shichen
    */
   refreshCloudSessions: async () => {
@@ -4304,7 +4318,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (isOffline) {
       set({
         cloudSyncStatus: "offline",
-        cloudSyncError: "当前网络已断开，无法同步云端会话。"
+        cloudSyncError: "当前网络已断开，无法查询云端会话。"
       });
       return;
     }
@@ -4326,7 +4340,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             syncStatus:
               s.sessionSyncConflict?.sessionId === item.id
                 ? "conflict"
-                : offlineNow && !s.localContinueSessionIds[item.id]
+                : offlineNow
                   ? "offline"
                   : "synced",
             lastSyncedAt: nowIso,
@@ -4344,7 +4358,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         };
       });
       if (!connected && get().cloudSyncStatus === "synced") {
-        get().showToast("已重新连接云端工作区并同步会话列表");
+        get().showToast("已重新连接云端工作区");
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -4360,7 +4374,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   /**
-   * 重试同步当前云端会话或工作区会话列表；自动过滤 `__workspace__` 哨兵键避免误请求。
+   * 重试查询当前云端会话或工作区会话列表；自动过滤 `__workspace__` 哨兵键避免误请求。
    * @author ding.shichen
    */
   retrySessionSync: async (sessionId?: string) => {
@@ -4434,33 +4448,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const targetId = rawTargetId;
     if (action === "defer") {
       set({ dismissedSyncBannerSessionId: targetId });
-      get().showToast("已保留当前视图，稍后可随时重试同步");
-      return;
+      get().showToast("已收起提示，稍后可随时重试连接");
     }
-    set((s) => ({
-      localContinueSessionIds: {
-        ...s.localContinueSessionIds,
-        [targetId]: true
-      },
-      dismissedSyncBannerSessionId: targetId,
-      sessionSyncConflict:
-        s.sessionSyncConflict?.sessionId === targetId ? null : s.sessionSyncConflict,
-      ...(targetId !== "__workspace__"
-        ? {
-            sessionSyncById: {
-              ...s.sessionSyncById,
-              [targetId]: {
-                ...s.sessionSyncById[targetId],
-                origin: "local",
-                syncStatus:
-                  s.cloudSyncStatus === "offline" ? "offline" : "synced",
-                errorMessage: undefined
-              }
-            }
-          }
-        : {})
-    }));
-    get().showToast("已切换为在本机继续编辑与对话，连线恢复后可重新同步");
   },
 
   setCloudSyncOffline: (offline) =>
@@ -4470,7 +4459,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? {
             dismissedSyncBannerSessionId: null,
             cloudSyncError:
-              s.cloudSyncError || "当前网络已离线，云端会话处于只读状态。"
+              s.cloudSyncError || "当前网络已离线，仅可查看已加载内容。"
           }
         : { cloudSyncError: null })
     })),
@@ -4542,7 +4531,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sessionSyncById: {},
       sessionSyncConflict: null,
       dismissedSyncBannerSessionId: null,
-      localContinueSessionIds: {},
       ...EMPTY_ACTIVE_SESSION_STATE
     });
 
@@ -4858,12 +4846,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             const isConflicted = s.sessionSyncConflict?.sessionId === item.id;
             nextSyncById[item.id] = {
               ...prevMeta,
-              origin: s.localContinueSessionIds[item.id]
-                ? "local"
-                : (prevMeta?.origin ?? (isCloud ? "cloud" : "local")),
+              origin: prevMeta?.origin ?? (isCloud ? "cloud" : "local"),
               syncStatus: isConflicted
                 ? "conflict"
-                : isCloud && isOffline && !s.localContinueSessionIds[item.id]
+                : isCloud && isOffline
                   ? "offline"
                   : "synced",
               lastSyncedAt: syncedAtIso,
@@ -5986,27 +5972,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     } catch (err) {
       if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
       const errMsg = err instanceof Error ? err.message : String(err);
-      const offlineNow =
-        get().cloudSyncStatus === "offline" ||
-        (typeof navigator !== "undefined" && navigator.onLine === false);
-      const nextSyncStatus: SessionSyncStatus = offlineNow ? "offline" : "error";
-      set((s) => ({
-        cloudSyncStatus: nextSyncStatus,
-        cloudSyncError: errMsg,
-        dismissedSyncBannerSessionId: null,
-        sessionSyncById: {
-          ...s.sessionSyncById,
-          [sessionId]: {
-            ...s.sessionSyncById[sessionId],
-            origin:
-              s.sessionSyncById[sessionId]?.origin ??
-              (s.executionMode === "cloud" ? "cloud" : "local"),
-            syncStatus: nextSyncStatus,
-            errorMessage: errMsg
+      const isCloudMode = get().executionMode === "cloud";
+      if (isCloudMode) {
+        const offlineNow =
+          get().cloudSyncStatus === "offline" ||
+          (typeof navigator !== "undefined" && navigator.onLine === false);
+        const nextSyncStatus: SessionSyncStatus = offlineNow ? "offline" : "error";
+        set((s) => ({
+          cloudSyncStatus: nextSyncStatus,
+          cloudSyncError: errMsg,
+          dismissedSyncBannerSessionId: null,
+          sessionSyncById: {
+            ...s.sessionSyncById,
+            [sessionId]: {
+              ...s.sessionSyncById[sessionId],
+              origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
+              syncStatus: nextSyncStatus,
+              errorMessage: errMsg
+            }
           }
-        }
-      }));
-      get().showToast(`云端会话同步失败：${errMsg}`);
+        }));
+      }
+      get().showToast(
+        isCloudMode ? `无法加载云端会话：${errMsg}` : `加载会话失败：${errMsg}`
+      );
       return;
     }
     if (reqSeq !== selectSessionSeq || startEpoch !== serverEpoch) return;
@@ -6225,17 +6214,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ...s.sessionSyncById,
           [sessionId]: {
             ...s.sessionSyncById[sessionId],
-            origin: s.localContinueSessionIds[sessionId]
-              ? "local"
-              : (s.sessionSyncById[sessionId]?.origin ??
-                  (s.executionMode === "cloud" ? "cloud" : "local")),
+            origin:
+              s.sessionSyncById[sessionId]?.origin ??
+              (s.executionMode === "cloud" ? "cloud" : "local"),
             syncStatus:
               s.sessionSyncConflict?.sessionId === sessionId
                 ? "conflict"
                 : (s.cloudSyncStatus === "offline" ||
                       (typeof navigator !== "undefined" && navigator.onLine === false)) &&
-                    s.executionMode === "cloud" &&
-                    !s.localContinueSessionIds[sessionId]
+                    s.executionMode === "cloud"
                   ? "offline"
                   : "synced",
             lastSyncedAt: syncedAtNow,
@@ -6852,15 +6839,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   sendMessage: async (content: string, options?: { skillId?: string }) => {
     const preState = get();
-    const syncKey = preState.activeSessionId ?? "__workspace__";
     const offlineLocked =
       preState.executionMode === "cloud" &&
       (preState.cloudSyncStatus === "offline" ||
         (preState.activeSessionId !== null &&
-          preState.sessionSyncById[preState.activeSessionId]?.syncStatus === "offline")) &&
-      !preState.localContinueSessionIds[syncKey];
+          preState.sessionSyncById[preState.activeSessionId]?.syncStatus === "offline"));
     if (offlineLocked) {
-      preState.showToast("当前网络已离线且会话处于只读状态，请恢复连线或选择「在本机继续」。");
+      preState.showToast("当前网络已离线，恢复连接后可继续发送。");
       return false;
     }
     if (preState.activeSessionId && !assertControllerForAction(preState)) {
