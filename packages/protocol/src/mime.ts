@@ -8,6 +8,25 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   avif: "image/avif"
 };
 
+const PREVIEWABLE_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ...IMAGE_MIME_BY_EXT,
+  ico: "image/x-icon",
+  svg: "image/svg+xml"
+};
+
+const PREVIEWABLE_IMAGE_MIME_SET = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/avif",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/svg+xml"
+]);
+
 const BINARY_MIME_BY_EXT: Record<string, string> = {
   ...IMAGE_MIME_BY_EXT,
   heic: "image/heic",
@@ -185,4 +204,93 @@ export function resolveAttachmentMimeAndKind(
     kind: "file",
     ...(trimmedMime ? { mimeType: trimmedMime } : {})
   };
+}
+
+/**
+ * 工作区文件在线预览分类结果。
+ * @author ding.shichen
+ */
+export type WorkspacePreviewFileKind = "image" | "text" | "unsupported";
+
+const UNSUPPORTED_PREVIEW_EXACT_MIMES = new Set([
+  "application/pdf",
+  "application/zip",
+  "application/x-zip-compressed",
+  "application/gzip",
+  "application/x-tar",
+  "application/x-bzip2",
+  "application/x-xz",
+  "application/x-7z-compressed",
+  "application/vnd.rar",
+  "application/java-archive",
+  "application/msword",
+  "application/epub+zip",
+  "application/wasm",
+  "application/octet-stream"
+]);
+
+/**
+ * 推断前端安全可预览图片（含 PNG/JPEG/GIF/WebP/BMP/AVIF/ICO/SVG）的 MIME 类型。
+ * @author ding.shichen
+ */
+export function inferPreviewableImageMimeTypeFromFilename(filename: string): string | undefined {
+  const ext = extractFileExtension(filename);
+  return ext ? PREVIEWABLE_IMAGE_MIME_BY_EXT[ext] : undefined;
+}
+
+/**
+ * 判断指定 MIME 类型是否属于前端 `<img src="data:...">` 可安全直接预览的图片白名单。
+ * @author ding.shichen
+ */
+export function isPreviewableImageMimeType(mimeType?: string): boolean {
+  if (!mimeType) return false;
+  const clean = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return PREVIEWABLE_IMAGE_MIME_SET.has(clean);
+}
+
+/**
+ * 判断文件是否为 Markdown 文档，用于前端在预览模式与源码模式之间切换。
+ * @author ding.shichen
+ */
+export function isMarkdownFilename(filename: string, mimeType?: string): boolean {
+  const ext = extractFileExtension(filename);
+  if (ext === "md" || ext === "markdown" || ext === "mdx") return true;
+  const cleanMime = mimeType?.split(";")[0]?.trim().toLowerCase();
+  return cleanMime === "text/markdown";
+}
+
+/**
+ * 按文件名与可选 MIME 类型预判文件预览类别（image / text / unsupported）；
+ * 对未知扩展名保守归为 text，由服务端读取真实字节再进一步嗅探二进制魔数与 UTF-8 合法性。
+ * @author ding.shichen
+ */
+export function inferPreviewFileKindFromFilename(
+  filename: string,
+  rawMimeType?: string
+): WorkspacePreviewFileKind {
+  if (inferPreviewableImageMimeTypeFromFilename(filename)) {
+    return "image";
+  }
+  if (inferBinaryMimeTypeFromFilename(filename)) {
+    return "unsupported";
+  }
+  const cleanMime = rawMimeType?.split(";")[0]?.trim().toLowerCase();
+  if (cleanMime) {
+    if (isPreviewableImageMimeType(cleanMime)) {
+      return "image";
+    }
+    if (
+      cleanMime.startsWith("image/") ||
+      cleanMime.startsWith("audio/") ||
+      cleanMime.startsWith("video/") ||
+      cleanMime.startsWith("font/") ||
+      cleanMime.startsWith("application/vnd.ms-") ||
+      cleanMime.startsWith("application/vnd.openxmlformats-") ||
+      cleanMime.startsWith("application/vnd.oasis.opendocument.") ||
+      UNSUPPORTED_PREVIEW_EXACT_MIMES.has(cleanMime)
+    ) {
+      return "unsupported";
+    }
+  }
+  return "text";
 }

@@ -396,4 +396,25 @@ describe("driver-sandbox", () => {
     expect(await fsDriver.exists("/.tracking-harness/uploads/wt.pdf")).toBe(false);
     expect(Buffer.from(await wtFs.readBinary!("/.tracking-harness/uploads/wt.pdf")).equals(Buffer.from(rawBytes))).toBe(true);
   });
+
+  it("stats sandbox files and directories safely while blocking traversal (#179)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-stat-179-"));
+    tmpDirs.push(base);
+
+    const fsDriver = new SandboxVolumeFsDriver(base);
+    await fsDriver.write("/assets/note.txt", "sandbox stat");
+
+    const fileStat = await fsDriver.stat("/assets/note.txt");
+    expect(fileStat.path).toBe("/assets/note.txt");
+    expect(fileStat.name).toBe("note.txt");
+    expect(fileStat.isDir).toBe(false);
+    expect(fileStat.size).toBe(12);
+
+    const dirStat = await fsDriver.stat("/assets");
+    expect(dirStat.isDir).toBe(true);
+    expect(dirStat.size).toBe(0);
+
+    await expect(fsDriver.stat("../../etc/passwd")).rejects.toThrow(/traversal denied/);
+    await expect(fsDriver.stat("/non-existent.txt")).rejects.toThrow(/ENOENT/);
+  });
 });

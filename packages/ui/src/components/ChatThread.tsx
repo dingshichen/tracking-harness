@@ -38,7 +38,8 @@ import {
   getEnabledModels,
   type AttachmentRef,
   type ClarifyingQuestion,
-  type FileDiffRecord
+  type FileDiffRecord,
+  type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
@@ -63,6 +64,7 @@ import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import { Badge, Button } from "../primitives/index.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
+import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -495,6 +497,98 @@ function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
   return <FileText className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
 }
 
+/**
+ * 用户消息中的图片附件缩略图卡片：按原始字节异步拉取缩略图并支持点击放大预览，加载异常时优雅回退为图标占位。
+ *
+ * @author ding.shichen
+ */
+const UserImageAttachmentCard: React.FC<{
+  attachment: AttachmentRef;
+  sessionId?: string;
+  onOpenPreview: (initialData?: WorkspaceFilePreviewResult | null) => void;
+}> = ({ attachment, sessionId, onOpenPreview }) => {
+  const client = useHarnessStore((s) => s.client);
+  const [preview, setPreview] = useState<WorkspaceFilePreviewResult | null>(null);
+  const [loading, setLoading] = useState(Boolean(attachment.path));
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setImgError(false);
+    if (!attachment.path) {
+      setPreview(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    void loadWorkspaceFilePreview(client, {
+      path: attachment.path,
+      sessionId
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setPreview(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPreview(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [attachment.path, client, sessionId]);
+
+  const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
+  const dataUrl = buildImagePreviewDataUrl(preview);
+
+  return (
+    <button
+      type="button"
+      title={attachment.name}
+      aria-label={`预览图片 ${attachment.name}`}
+      data-testid="chat-image-attachment"
+      data-attachment-id={attachment.id}
+      data-attachment-kind={attachment.kind}
+      onClick={() => onOpenPreview(preview)}
+      className="group/att flex w-44 max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-strong bg-sidebar text-left text-xs text-fg transition hover:border-accent"
+    >
+      <span className="relative flex h-24 w-full items-center justify-center overflow-hidden border-b border-subtle bg-canvas">
+        {dataUrl && !imgError ? (
+          <img
+            data-testid="chat-image-thumbnail"
+            src={dataUrl}
+            alt={attachment.name}
+            onError={() => setImgError(true)}
+            className="h-full w-full object-cover transition-transform duration-200 group-hover/att:scale-[1.03]"
+          />
+        ) : (
+          <span
+            data-testid="chat-image-fallback"
+            className="flex flex-col items-center justify-center gap-1 text-fg-muted"
+          >
+            <ImageIcon className="h-5 w-5 text-accent" aria-hidden="true" />
+            <span className="text-[10px]">{loading ? "加载中..." : "图片"}</span>
+          </span>
+        )}
+      </span>
+      <span className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-1.5">
+        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate font-medium">{attachment.name}</span>
+        {sizeLabel && (
+          <span className="shrink-0 text-[10px] text-fg-muted">{sizeLabel}</span>
+        )}
+      </span>
+    </button>
+  );
+};
+
 interface AffectedFileSummary {
   filePath: string;
   additions: number;
@@ -856,6 +950,7 @@ const UserMessageRow: React.FC = () => {
   const sendShortcut = useHarnessStore((s) => s.sendShortcut);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const openFilePreview = useHarnessStore((s) => s.openFilePreview);
   const showToast = useHarnessStore((s) => s.showToast);
   const actions = useContext(MessageActionsContext);
 
@@ -1044,10 +1139,60 @@ const UserMessageRow: React.FC = () => {
         {attachments.length > 0 && (
           <div
             data-testid="user-message-attachments"
-            className="flex min-w-0 flex-wrap gap-1.5"
+            className="flex min-w-0 flex-wrap items-start gap-1.5"
           >
             {attachments.map((att) => {
               const sizeLabel = formatAttachmentSize(att.sizeBytes);
+              if (isImageAttachment(att)) {
+                return (
+                  <UserImageAttachmentCard
+                    key={att.id}
+                    attachment={att}
+                    sessionId={activeSessionId ?? undefined}
+                    onOpenPreview={(initialData) =>
+                      openFilePreview({
+                        path: att.path,
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                        sessionId: activeSessionId ?? undefined,
+                        ...(initialData ? { initialData } : {})
+                      })
+                    }
+                  />
+                );
+              }
+              if (att.kind === "file") {
+                return (
+                  <button
+                    key={att.id}
+                    type="button"
+                    title={att.name}
+                    aria-label={`预览附件 ${att.name}`}
+                    data-testid="chat-file-attachment"
+                    data-attachment-id={att.id}
+                    data-attachment-kind={att.kind}
+                    onClick={() =>
+                      openFilePreview({
+                        path: att.path,
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                        sessionId: activeSessionId ?? undefined
+                      })
+                    }
+                    className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-strong bg-sidebar px-2.5 py-1 text-xs text-fg transition hover:border-accent hover:bg-hover"
+                  >
+                    {renderAttachmentIcon(att)}
+                    <span className="min-w-0 truncate font-medium">{att.name}</span>
+                    {sizeLabel && (
+                      <span className="shrink-0 text-[10px] text-fg-muted">
+                        {sizeLabel}
+                      </span>
+                    )}
+                  </button>
+                );
+              }
               return (
                 <span
                   key={att.id}

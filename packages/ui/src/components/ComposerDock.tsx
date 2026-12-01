@@ -51,7 +51,15 @@ import {
   formatCompactTokens,
   formatContextPercent
 } from "../utils/context-metrics.js";
-import { arrayBufferToBase64 } from "../utils/file-encoding.js";
+import {
+  extractFilesFromClipboardData,
+  extractFilesFromDataTransfer,
+  formatUploadFailureReason,
+  hasDraggableFiles,
+  prepareBrowserFileForUpload,
+  resolveBrowserUploadFileName,
+  shouldPreventPasteDefault
+} from "../utils/attachment-upload.js";
 import {
   formatPermissionModeLabel,
   formatReasoningEffortLabel
@@ -325,8 +333,25 @@ export const ContextRingGauge: React.FC<{
   );
 };
 
-export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
-  platformBridge
+export interface ComposerAttachmentIngress {
+  uploadBrowserFiles: (
+    files: File[],
+    options?: { preflightFailures?: string[]; originSessionId?: string | null }
+  ) => Promise<void>;
+}
+
+export interface ComposerDockProps {
+  platformBridge: IPlatformBridge;
+  isDropTargetActive?: boolean;
+  dropZoneManagedByParent?: boolean;
+  attachmentIngressRef?: React.MutableRefObject<ComposerAttachmentIngress | null>;
+}
+
+export const ComposerDock: React.FC<ComposerDockProps> = ({
+  platformBridge,
+  isDropTargetActive = false,
+  dropZoneManagedByParent = false,
+  attachmentIngressRef
 }) => {
   const {
     activeSessionStatus,
@@ -385,6 +410,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sendSideChat,
     pendingComposerInsertion,
     clearPendingComposerInsertion,
+    openFilePreview,
     showToast,
     client
   } = useHarnessStore();
@@ -409,6 +435,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [folderError, setFolderError] = useState<string | null>(null);
   const [uploadingBySession, setUploadingBySession] = useState<Record<string, number>>({});
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [localDragActive, setLocalDragActive] = useState(false);
+  const localDragDepthRef = useRef(0);
   const currentSessionKey = activeSessionId ?? "__none__";
   const uploadingCount = uploadingBySession[currentSessionKey] ?? 0;
   const [sendingAttachmentsBySession, setSendingAttachmentsBySession] = useState<
@@ -849,10 +877,12 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
   }, [folderPromptOpen]);
 
-  // 切换会话时清除前序会话的瞬态上传与挂载错误提示
+  // 切换会话时清除前序会话的瞬态上传、拖放高亮与挂载错误提示
   useEffect(() => {
     setUploadError(null);
     setFolderError(null);
+    localDragDepthRef.current = 0;
+    setLocalDragActive(false);
   }, [activeSessionId]);
 
   useEffect(() => {
@@ -868,16 +898,25 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     items: T[],
     resolvePayload: (item: T) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
     getItemName: (item: T) => string,
-    originSessionId: string | null = useHarnessStore.getState().activeSessionId
+    originSessionId: string | null = useHarnessStore.getState().activeSessionId,
+    preflightFailures: string[] = []
   ) => {
-    if (items.length === 0) return;
+    if (items.length === 0) {
+      if (
+        preflightFailures.length > 0 &&
+        useHarnessStore.getState().activeSessionId === originSessionId
+      ) {
+        setUploadError(`上传失败：${preflightFailures.join("；")}`);
+      }
+      return;
+    }
     const originKey = originSessionId ?? "__none__";
     setUploadError(null);
     setUploadingBySession((prev) => ({
       ...prev,
       [originKey]: (prev[originKey] ?? 0) + items.length
     }));
-    const failures: string[] = [];
+    const failures: string[] = [...preflightFailures];
     for (const item of items) {
       try {
         const payload = await resolvePayload(item);
@@ -887,8 +926,8 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         });
         addPendingAttachment(ref, originSessionId);
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        failures.push(`${getItemName(item)}（${reason || "上传失败"}）`);
+        const reason = formatUploadFailureReason(err);
+        failures.push(`${getItemName(item)}（${reason}）`);
       } finally {
         setUploadingBySession((prev) => {
           const nextCount = Math.max(0, (prev[originKey] ?? 0) - 1);
@@ -906,6 +945,58 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       setUploadError(`上传失败：${failures.join("；")}`);
     }
   };
+
+  /**
+   * 浏览器端文件上传统一入口（文件选择、剪贴板粘贴与拖放共用同一上传队列与会话归属逻辑）。
+   *
+   * @author ding.shichen
+   */
+  const uploadBrowserFiles = async (
+    files: File[],
+    options?: { preflightFailures?: string[]; originSessionId?: string | null }
+  ) => {
+    const preflightFailures = options?.preflightFailures ?? [];
+    if (files.length === 0 && preflightFailures.length === 0) return;
+    const originSessionId =
+      options?.originSessionId !== undefined
+        ? options.originSessionId
+        : useHarnessStore.getState().activeSessionId;
+
+    if (isCloudOfflineReadOnly) {
+      if (useHarnessStore.getState().activeSessionId === originSessionId) {
+        setUploadError("当前处于离线只读状态，请先恢复连线或选择「在本机继续」后再上传附件。");
+      }
+      return;
+    }
+    if (isRemoteReadOnly && awaitingKind !== "takeover") {
+      if (useHarnessStore.getState().activeSessionId === originSessionId) {
+        setUploadError("当前会话正由其他设备控制，请先接管此会话后再上传附件。");
+      }
+      return;
+    }
+
+    const batchNow = Date.now();
+    const indexedFiles = files.map((file, idx) => ({ file, idx }));
+    await uploadAttachmentBatch(
+      indexedFiles,
+      ({ file, idx }) => prepareBrowserFileForUpload(file, { now: batchNow, index: idx }),
+      ({ file, idx }) => resolveBrowserUploadFileName(file, { now: batchNow, index: idx }),
+      originSessionId,
+      preflightFailures
+    );
+  };
+
+  const uploadBrowserFilesRef = useRef(uploadBrowserFiles);
+  uploadBrowserFilesRef.current = uploadBrowserFiles;
+  useLayoutEffect(() => {
+    if (!attachmentIngressRef) return;
+    attachmentIngressRef.current = {
+      uploadBrowserFiles: (files, options) => uploadBrowserFilesRef.current(files, options)
+    };
+    return () => {
+      attachmentIngressRef.current = null;
+    };
+  }, [attachmentIngressRef]);
 
   const handlePickFiles = async () => {
     closePlusMenu();
@@ -926,7 +1017,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         );
       } catch (err) {
         if (useHarnessStore.getState().activeSessionId === originSessionId) {
-          const reason = err instanceof Error ? err.message : String(err);
+          const reason = formatUploadFailureReason(err);
           setUploadError(`选择文件失败：${reason || "未知错误"}`);
         }
       }
@@ -940,16 +1031,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     const inputEl = e.currentTarget ?? e.target;
     const files = Array.from(inputEl.files ?? []);
     inputEl.value = "";
-    await uploadAttachmentBatch(
-      files,
-      async (file) => ({
-        name: file.name,
-        contentBase64: arrayBufferToBase64(await file.arrayBuffer()),
-        mimeType: file.type
-      }),
-      (file) => file.name,
-      originSessionId
-    );
+    await uploadBrowserFiles(files, { originSessionId });
   };
 
   const handlePickFolder = async () => {
@@ -1632,8 +1714,78 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
     </div>
   ) : null;
 
+  const effectiveDropActive = Boolean(isDropTargetActive || localDragActive);
+
+  const handleLocalDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (dropZoneManagedByParent || !hasDraggableFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    localDragDepthRef.current += 1;
+    setLocalDragActive(true);
+  };
+
+  const handleLocalDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (dropZoneManagedByParent || !hasDraggableFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+    if (!localDragActive) {
+      setLocalDragActive(true);
+    }
+  };
+
+  const handleLocalDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (dropZoneManagedByParent || (!localDragActive && localDragDepthRef.current === 0)) return;
+    localDragDepthRef.current = Math.max(0, localDragDepthRef.current - 1);
+    const related = e.relatedTarget as Node | null;
+    if (localDragDepthRef.current === 0 || !related || !e.currentTarget.contains(related)) {
+      localDragDepthRef.current = 0;
+      setLocalDragActive(false);
+    }
+  };
+
+  const handleLocalDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (dropZoneManagedByParent) return;
+    localDragDepthRef.current = 0;
+    setLocalDragActive(false);
+    if (!hasDraggableFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const extracted = extractFilesFromDataTransfer(e.dataTransfer);
+    if (extracted.hasAttachmentPayload) {
+      void uploadBrowserFiles(extracted.files, { preflightFailures: extracted.failures });
+    }
+  };
+
+  const handleLocalPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (dropZoneManagedByParent) return;
+    const target = e.target;
+    const isComposerInput =
+      target instanceof Element && Boolean(target.closest('[data-testid="composer-input"]'));
+    const isOtherEditable =
+      !isComposerInput &&
+      (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement);
+    if (isOtherEditable) return;
+    const extracted = extractFilesFromClipboardData(e.clipboardData);
+    if (!extracted.hasAttachmentPayload) return;
+    if (shouldPreventPasteDefault(e.clipboardData, extracted, isComposerInput)) {
+      e.preventDefault();
+    }
+    void uploadBrowserFiles(extracted.files, { preflightFailures: extracted.failures });
+  };
+
   return (
-    <div data-testid="composer-dock" className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1">
+    <div
+      data-testid="composer-dock"
+      onDragEnter={dropZoneManagedByParent ? undefined : handleLocalDragEnter}
+      onDragOver={dropZoneManagedByParent ? undefined : handleLocalDragOver}
+      onDragLeave={dropZoneManagedByParent ? undefined : handleLocalDragLeave}
+      onDrop={dropZoneManagedByParent ? undefined : handleLocalDrop}
+      onPaste={dropZoneManagedByParent ? undefined : handleLocalPaste}
+      className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1"
+    >
       <input
         ref={fileInputRef}
         type="file"
@@ -1843,23 +1995,47 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
       {/* Pending Attachments & Upload Progress Bar */}
       {(pendingAttachments.length > 0 || uploadingCount > 0) && (
         <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-attachments-bar">
-          {pendingAttachments.map((att) => (
-            <span
-              key={att.id}
-              title={att.name}
-              className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle"
-            >
-              <span className="min-w-0 truncate">{att.name}</span>
-              <button
-                type="button"
-                aria-label={`移除附件 ${att.name}`}
-                title={`移除附件 ${att.name}`}
-                onClick={() => removePendingAttachment(att.id)}
+          {pendingAttachments.map((att) => {
+            const canPreview = att.kind === "image" || att.kind === "file";
+            return (
+              <span
+                key={att.id}
+                title={att.name}
+                className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle"
               >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            </span>
-          ))}
+                {canPreview ? (
+                  <button
+                    type="button"
+                    data-testid="composer-attachment-preview-btn"
+                    aria-label={`预览附件 ${att.name}`}
+                    title={`预览 ${att.name}`}
+                    onClick={() =>
+                      openFilePreview({
+                        path: att.path,
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                        sessionId: activeSessionId ?? undefined
+                      })
+                    }
+                    className="min-w-0 cursor-pointer truncate text-left transition hover:text-accent"
+                  >
+                    {att.name}
+                  </button>
+                ) : (
+                  <span className="min-w-0 truncate">{att.name}</span>
+                )}
+                <button
+                  type="button"
+                  aria-label={`移除附件 ${att.name}`}
+                  title={`移除附件 ${att.name}`}
+                  onClick={() => removePendingAttachment(att.id)}
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            );
+          })}
           {uploadingCount > 0 && (
             <span
               role="status"
@@ -2109,7 +2285,14 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
           data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
-          className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${isAwaitingInterrupt ? "border-subtle" : "border-strong"}`}
+          data-drag-active={effectiveDropActive ? "true" : "false"}
+          className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${
+            effectiveDropActive
+              ? "border-accent ring-2 ring-accent/25"
+              : isAwaitingInterrupt
+                ? "border-subtle"
+                : "border-strong"
+          }`}
         >
           <button
             type="button"
@@ -2134,6 +2317,7 @@ export const ComposerDock: React.FC<{ platformBridge: IPlatformBridge }> = ({
             data-testid="composer-input"
             data-send-shortcut={sendShortcut}
             submitMode={sendShortcut === "ctrl_enter" ? "ctrlEnter" : "enter"}
+            addAttachmentOnPaste={false}
             placeholder={composerPlaceholder}
             rows={1}
             onCompositionStart={() => {

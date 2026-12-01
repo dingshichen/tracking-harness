@@ -354,14 +354,14 @@ export const ModalBackdrop: React.FC<{
         className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl outline-none bg-elevated text-fg border border-strong shadow-popover ${dialogClassName}`}
       >
         <header
-          className="flex shrink-0 items-center justify-between px-5 py-3.5 border-b border-subtle"
+          className="flex shrink-0 items-center justify-between gap-2 px-5 py-3.5 border-b border-subtle"
         >
-          <h2 className="text-sm font-semibold">{title}</h2>
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={title}>{title}</h2>
           <button
             type="button"
             aria-label="关闭弹窗"
             onClick={onClose}
-            className="rounded-lg p-1 hover:bg-hover"
+            className="shrink-0 rounded-lg p-1 hover:bg-hover"
           >
             <X className="h-4 w-4" />
           </button>
