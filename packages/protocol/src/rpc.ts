@@ -320,6 +320,7 @@ export const RpcMethodSchemas = {
       modelId: z.string().optional(),
       permissionMode: PermissionModeSchema.optional(),
       reasoningEffort: ReasoningEffortSchema.nullable().optional(),
+      skillId: z.string().trim().min(1).optional(),
       clientId: z.string().min(1).optional(),
       deviceLabel: z.string().max(120).optional()
     }),
@@ -641,7 +642,8 @@ export const RpcMethodSchemas = {
     result: z.object({
       id: z.string(),
       path: z.string(),
-      content: z.string()
+      content: z.string(),
+      allowedTools: z.array(z.string().trim().min(1)).optional()
     })
   },
   "skills.toggle": {

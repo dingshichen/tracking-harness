@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   checkoutGitBranch,
+  collectSkillsFromDirectories,
   createGitWorktree,
   createLocalDriver,
   detectGitContext,
@@ -1671,5 +1672,76 @@ describe("driver-local", () => {
 
     await expect(fsDriver.stat("../../outside.txt")).rejects.toThrow(/traversal denied/);
     await expect(fsDriver.stat("/missing.txt")).rejects.toThrow(/ENOENT/);
+  });
+
+  it("parses SKILL.md allowed-tools across YAML formats and omits field when absent (#207)", async () => {
+    const wsDir = await makeTempWorkspace();
+    const skillsRoot = path.join(wsDir, ".agents", "skills");
+
+    await fs.mkdir(path.join(skillsRoot, "yaml-list-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsRoot, "yaml-list-skill", "SKILL.md"),
+      [
+        "---",
+        "name: yaml-list-skill",
+        "description: YAML list allowed-tools",
+        "allowed-tools:",
+        "  - read_file",
+        "  - grep",
+        "---",
+        "",
+        "# YAML List Skill"
+      ].join("\n"),
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsRoot, "scalar-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsRoot, "scalar-skill", "SKILL.md"),
+      [
+        "---",
+        "name: scalar-skill",
+        "description: Comma and space separated allowed-tools",
+        "allowed-tools: read_file, glob ls",
+        "---",
+        "",
+        "# Scalar Skill"
+      ].join("\n"),
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsRoot, "open-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsRoot, "open-skill", "SKILL.md"),
+      [
+        "---",
+        "name: open-skill",
+        "description: Unrestricted skill",
+        "---",
+        "",
+        "# Open Skill",
+        "allowed-tools: execute"
+      ].join("\n"),
+      "utf8"
+    );
+
+    expect(
+      parseSkillFrontmatter(
+        "---\nname: inline\ndescription: d\nallowed-tools: [read_file, write_file]\n---\nBody"
+      )
+    ).toEqual({
+      name: "inline",
+      description: "d",
+      allowedTools: ["read_file", "write_file"]
+    });
+
+    const collected = await collectSkillsFromDirectories([
+      { dir: skillsRoot, scope: "project" }
+    ]);
+    const byId = new Map(collected.map((item) => [item.id, item]));
+    expect(byId.get("yaml-list-skill")?.allowedTools).toEqual(["read_file", "grep"]);
+    expect(byId.get("scalar-skill")?.allowedTools).toEqual(["read_file", "glob", "ls"]);
+    expect(byId.get("open-skill")?.allowedTools).toBeUndefined();
+    expect("allowedTools" in (byId.get("open-skill") ?? {})).toBe(false);
   });
 });

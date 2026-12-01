@@ -254,7 +254,8 @@ export const SkillSummarySchema = z.object({
   path: z.string(),
   scope: AssetScopeSchema.default("project"),
   enabled: z.boolean().default(true),
-  tokensEstimate: z.number().int().nonnegative().default(0)
+  tokensEstimate: z.number().int().nonnegative().default(0),
+  allowedTools: z.array(z.string().trim().min(1)).optional()
 });
 /**
  * 技能（Skill）摘要信息类型。
@@ -851,18 +852,25 @@ export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 判定单个工具在当前权限模式、用户规则与组织强制黑名单下的执行决策。
- * 优先级：组织强制黑名单 > 用户拒绝黑名单 > 用户审批列表 > 用户允许白名单 > 权限模式默认策略。
+ * 判定单个工具在当前权限模式、用户规则、组织强制黑名单与显式选中技能白名单下的执行决策。
+ * 优先级：组织强制黑名单 > 用户拒绝黑名单 > 显式选中技能 `allowed-tools` 白名单 > 用户审批列表 > 用户允许白名单 > 权限模式默认策略。
  * @author ding.shichen
  */
 export function resolveToolPermissionDecision(
   toolName: string,
   permissionMode: PermissionMode,
   rules?: Partial<ToolPermissionRules> | null,
-  orgDeniedTools?: readonly string[] | null
+  orgDeniedTools?: readonly string[] | null,
+  skillAllowedTools?: readonly string[] | null
 ): {
   decision: ToolPermissionDecision;
-  source: "organization" | "user-deny" | "user-ask" | "user-allow" | "mode-default";
+  source:
+    | "organization"
+    | "user-deny"
+    | "skill-allowed-tools"
+    | "user-ask"
+    | "user-allow"
+    | "mode-default";
 } {
   const cleanOrgDenied = normalizeToolRulePatternList(orgDeniedTools);
   if (cleanOrgDenied.some((p) => matchToolPermissionPattern(toolName, p))) {
@@ -873,6 +881,15 @@ export function resolveToolPermissionDecision(
   if (normalizedRules.deny.some((p) => matchToolPermissionPattern(toolName, p))) {
     return { decision: "deny", source: "user-deny" };
   }
+
+  const cleanSkillAllowed = normalizeToolRulePatternList(skillAllowedTools);
+  if (
+    cleanSkillAllowed.length > 0 &&
+    !cleanSkillAllowed.some((p) => matchToolPermissionPattern(toolName, p))
+  ) {
+    return { decision: "deny", source: "skill-allowed-tools" };
+  }
+
   if (normalizedRules.ask.some((p) => matchToolPermissionPattern(toolName, p))) {
     return { decision: "ask", source: "user-ask" };
   }
