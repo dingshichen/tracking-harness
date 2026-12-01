@@ -11751,6 +11751,33 @@ async function main() {
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
 
+        // #181: 在界面内新建项目技能并编辑保存，验证列表与预览同步更新
+        await dialog.getByRole("button", { name: "新建技能" }).click();
+        await dialog.getByLabel("技能标识").fill("e2e-created-skill");
+        await dialog
+          .getByLabel("新建技能 SKILL.md 编辑器")
+          .fill("---\nname: e2e-created-skill\ndescription: E2E Created Skill\n---\n\n# Created V1");
+        await dialog.getByRole("button", { name: "创建技能" }).click();
+        await dialog.getByTestId("skill-item-e2e-created-skill").waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.getByRole("button", { name: "编辑 e2e-created-skill 的 SKILL.md" }).click();
+        const editBox181 = dialog.getByLabel("编辑 e2e-created-skill 的 SKILL.md 内容");
+        await editBox181.waitFor({ state: "visible", timeout: 5_000 });
+        await editBox181.fill("---\nname: e2e-created-skill\ndescription: E2E Edited Skill\n---\n\n# Edited V2 Content");
+        await dialog.getByRole("button", { name: "保存技能" }).click();
+        await dialog.getByTestId("skill-editor-e2e-created-skill").waitFor({ state: "hidden", timeout: 8_000 });
+        await dialog.getByRole("button", { name: "预览 e2e-created-skill 的 SKILL.md" }).click();
+        const preview181 = dialog.getByTestId("skill-preview-e2e-created-skill");
+        await preview181.waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await preview181.innerText()).includes("# Edited V2 Content")) {
+          throw new Error("15g #181 编辑后的 SKILL.md 正文未同步到预览面板");
+        }
+        await dialog.getByTestId("skill-item-e2e-created-skill").scrollIntoViewIfNeeded();
+        const skillEditTelemetry = await collectDomTelemetry(desktopPage);
+        if (skillEditTelemetry.horizontalOverflowPx > 0 || skillEditTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15g #181 技能编辑遥测异常: ${JSON.stringify(skillEditTelemetry)}`);
+        }
+        const skillCreateEditShot = await snap(desktopPage, "15h3-customize-skill-create-edit.png");
+
         // 关闭弹窗并还原浅色后校验工作台主区与 Composer 无遮挡遥测
         await closeAnyModal(desktopPage);
         await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
@@ -11839,6 +11866,7 @@ async function main() {
         return {
           screenshot,
           darkScreenshot,
+          skillCreateEditShot,
           displayNameShot,
           beforeSkillsTok,
           afterDisableSkillTok,
@@ -11848,7 +11876,8 @@ async function main() {
           telemetry,
           modalLightTelemetry,
           modalDarkTelemetry,
-          modalCompactTelemetry
+          modalCompactTelemetry,
+          skillEditTelemetry
         };
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});

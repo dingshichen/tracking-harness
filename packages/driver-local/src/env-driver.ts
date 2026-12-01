@@ -13,7 +13,8 @@ import type {
   SessionWorktreeStatus,
   SkillSummary,
   WorkspaceMcpLoadResult,
-  WorkspaceStorageStats
+  WorkspaceStorageStats,
+  WriteSkillFileInput
 } from "@tracking-harness/protocol";
 
 import {
@@ -34,7 +35,9 @@ import {
   collectSkillsFromDirectories,
   listSkillEntriesFromDirectories,
   readSkillFileFromDirectories,
-  resolveScopedSkillDirectories
+  resolveScopedSkillDirectories,
+  writeSkillToScopedDirectories,
+  type ScopedSkillDirectory
 } from "./skills-loader.js";
 import {
   isPathSameOrInside,
@@ -140,28 +143,52 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
     ];
   }
 
-  async listSkills(workspaceRoot: string): Promise<SkillSummary[]> {
-    const dirs = resolveScopedSkillDirectories({
+  private getSkillDirs(workspaceRoot: string): ScopedSkillDirectory[] {
+    if (this.envOptions.mode === "sandbox") {
+      return resolveScopedSkillDirectories({
+        workspaceRoot,
+        homeDir: this.homeDir,
+        extraDirs: [path.join(this.resolveEffectiveDataDir(), "skills")],
+        extraDirsScope: "global"
+      });
+    }
+    return resolveScopedSkillDirectories({
       workspaceRoot,
       homeDir: this.homeDir
     });
-    return collectSkillsFromDirectories(dirs, "Local workspace skill");
+  }
+
+  private getWritableSkillDirs(workspaceRoot: string): ScopedSkillDirectory[] {
+    if (this.envOptions.mode === "sandbox") {
+      const resolvedWs = path.resolve(workspaceRoot);
+      const resolvedData = this.resolveEffectiveDataDir();
+      return [
+        { dir: path.join(resolvedWs, ".tracking-harness", "skills"), scope: "project" },
+        { dir: path.join(resolvedWs, ".agents", "skills"), scope: "project" },
+        { dir: path.join(resolvedData, "skills"), scope: "global" }
+      ];
+    }
+    return this.getSkillDirs(workspaceRoot);
+  }
+
+  async listSkills(workspaceRoot: string): Promise<SkillSummary[]> {
+    return collectSkillsFromDirectories(this.getSkillDirs(workspaceRoot), "Local workspace skill");
   }
 
   async listSkillEntries(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null> {
-    const dirs = resolveScopedSkillDirectories({
-      workspaceRoot,
-      homeDir: this.homeDir
-    });
-    return listSkillEntriesFromDirectories(dirs, relativePath);
+    return listSkillEntriesFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
   }
 
   async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {
-    const dirs = resolveScopedSkillDirectories({
-      workspaceRoot,
-      homeDir: this.homeDir
-    });
-    return readSkillFileFromDirectories(dirs, relativePath);
+    return readSkillFileFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
+  }
+
+  async writeSkillFile(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary> {
+    return writeSkillToScopedDirectories(
+      this.getWritableSkillDirs(workspaceRoot),
+      input,
+      "Local workspace skill"
+    );
   }
 
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {

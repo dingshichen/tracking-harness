@@ -51,6 +51,7 @@ import {
   shouldAutoArchiveSession,
   stripProjectMcpTransientFields,
   WORKSPACE_MCP_RELATIVE_PATH,
+  type AssetScope,
   type AttachmentRef,
   type ContextAssetItem,
   type ContextSnapshot,
@@ -88,6 +89,7 @@ import {
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
+  type SkillImportFileEntry,
   type SessionGroup,
   type SessionGroupReference,
   type SessionGroupUpdatePatch,
@@ -1067,6 +1069,66 @@ export class HarnessEngine {
     return {
       ...target,
       scope: target.scope ?? "project",
+      enabled
+    };
+  }
+
+  /**
+   * 在指定作用域创建或编辑技能的 SKILL.md，清除 Agent 缓存并同步刷新上下文快照。
+   * @author ding.shichen
+   */
+  async writeSkill(input: {
+    id: string;
+    scope?: AssetScope;
+    content: string;
+    mode?: "create" | "edit";
+  }): Promise<SkillSummary> {
+    if (!this.driver.env.writeSkillFile) {
+      throw new Error("当前驱动不支持创建或编辑技能。");
+    }
+    const saved = await this.driver.env.writeSkillFile(this.driver.fs.getRootPath(), {
+      id: input.id,
+      scope: input.scope ?? "project",
+      content: input.content,
+      mode: input.mode
+    });
+    const settings = await this.getRawSettings();
+    const enabled = !(settings.disabledSkillIds ?? []).includes(saved.id);
+    this.activeAgents.clear();
+    await this.refreshSessionContextSnapshots(settings);
+    return {
+      ...saved,
+      scope: saved.scope ?? input.scope ?? "project",
+      enabled
+    };
+  }
+
+  /**
+   * 在指定作用域导入包含 SKILL.md 的本地技能目录，清除 Agent 缓存并同步刷新上下文快照。
+   * @author ding.shichen
+   */
+  async importSkill(input: {
+    id: string;
+    scope?: AssetScope;
+    files: SkillImportFileEntry[];
+    overwrite?: boolean;
+  }): Promise<SkillSummary> {
+    if (!this.driver.env.writeSkillFile) {
+      throw new Error("当前驱动不支持导入技能目录。");
+    }
+    const saved = await this.driver.env.writeSkillFile(this.driver.fs.getRootPath(), {
+      id: input.id,
+      scope: input.scope ?? "project",
+      files: input.files,
+      overwrite: input.overwrite
+    });
+    const settings = await this.getRawSettings();
+    const enabled = !(settings.disabledSkillIds ?? []).includes(saved.id);
+    this.activeAgents.clear();
+    await this.refreshSessionContextSnapshots(settings);
+    return {
+      ...saved,
+      scope: saved.scope ?? input.scope ?? "project",
       enabled
     };
   }

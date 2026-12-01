@@ -1,12 +1,54 @@
-import React, { useEffect, useState } from "react";
-import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, X } from "lucide-react";
-import type { AssetScope, MemoryFileSummary, SkillSummary } from "@tracking-harness/protocol";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, Upload, X } from "lucide-react";
+import type {
+  AssetScope,
+  MemoryFileSummary,
+  SkillImportFileEntry,
+  SkillSummary
+} from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Switch } from "../primitives/index.js";
 
 function estimateDraftTokens(text: string): number {
   if (!text) return 0;
   return Math.max(1, Math.ceil(text.length / 4));
+}
+
+const CLIENT_SKILL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function validateClientSkillId(rawId: string): string | null {
+  const trimmed = rawId.trim();
+  if (!trimmed) {
+    return "请输入技能标识（仅允许字母、数字、点、下划线与连字符）。";
+  }
+  if (
+    trimmed.includes("\0") ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("..") ||
+    trimmed === "." ||
+    trimmed.endsWith(".") ||
+    !CLIENT_SKILL_ID_PATTERN.test(trimmed)
+  ) {
+    return "技能标识包含非法字符或路径穿越，仅允许字母、数字、点、下划线与连字符。";
+  }
+  return null;
+}
+
+function buildNewSkillTemplate(id: string, displayName: string, description: string): string {
+  const safeName = displayName.trim() || id.trim() || "example-skill";
+  const safeDesc = description.trim() || "描述该技能的适用场景与核心能力。";
+  const heading = displayName.trim() || id.trim() || "示例技能";
+  return [
+    "---",
+    `name: ${safeName}`,
+    `description: ${safeDesc}`,
+    "---",
+    "",
+    `# ${heading}`,
+    "",
+    "在此编写技能执行步骤与约束。"
+  ].join("\n");
 }
 
 const ScopeBadge: React.FC<{ scope?: AssetScope }> = ({ scope = "project" }) => (
@@ -66,14 +108,14 @@ const MEMORY_QUICK_TEMPLATES: Array<{
 ];
 
 /**
- * Customize 弹窗内的 Skills 分组启停与 SKILL.md 只读预览面板。
+ * Customize 弹窗内的 Skills 分组启停、只读预览与新建/编辑/导入面板。
  * @author ding.shichen
  */
 export const CustomizeSkillsSection: React.FC<{
   modalOpen: boolean;
   highlightedAnchor?: string | null;
 }> = ({ modalOpen, highlightedAnchor = null }) => {
-  const { skills, toggleSkill, readSkillContent } = useHarnessStore();
+  const { skills, toggleSkill, readSkillContent, writeSkill, importSkill } = useHarnessStore();
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [previewCache, setPreviewCache] = useState<
@@ -81,6 +123,27 @@ export const CustomizeSkillsSection: React.FC<{
   >({});
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [skillError, setSkillError] = useState<string | null>(null);
+  const [skillSuccessMsg, setSkillSuccessMsg] = useState<string | null>(null);
+
+  const [creatorPanel, setCreatorPanel] = useState<"none" | "create" | "import">("none");
+  const [creatorScope, setCreatorScope] = useState<AssetScope>("project");
+  const [newSkillId, setNewSkillId] = useState("");
+  const [newSkillDisplayName, setNewSkillDisplayName] = useState("");
+  const [newSkillDescription, setNewSkillDescription] = useState("");
+  const [newSkillContent, setNewSkillContent] = useState(() => buildNewSkillTemplate("", "", ""));
+  const [newContentEdited, setNewContentEdited] = useState(false);
+  const [submittingCreate, setSubmittingCreate] = useState(false);
+
+  const [importSkillId, setImportSkillId] = useState("");
+  const [importOverwrite, setImportOverwrite] = useState(false);
+  const [importFiles, setImportFiles] = useState<SkillImportFileEntry[]>([]);
+  const [submittingImport, setSubmittingImport] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
+  const [editLoadingId, setEditLoadingId] = useState<string | null>(null);
+  const [editDraftContent, setEditDraftContent] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
     if (!modalOpen) {
@@ -88,6 +151,21 @@ export const CustomizeSkillsSection: React.FC<{
       setPreviewCache({});
       setPreviewLoadingId(null);
       setSkillError(null);
+      setSkillSuccessMsg(null);
+      setCreatorPanel("none");
+      setCreatorScope("project");
+      setNewSkillId("");
+      setNewSkillDisplayName("");
+      setNewSkillDescription("");
+      setNewSkillContent(buildNewSkillTemplate("", "", ""));
+      setNewContentEdited(false);
+      setImportSkillId("");
+      setImportOverwrite(false);
+      setImportFiles([]);
+      setEditingSkillId(null);
+      setEditLoadingId(null);
+      setEditDraftContent("");
+      setSavingEdit(false);
     }
   }, [modalOpen]);
 
@@ -96,9 +174,16 @@ export const CustomizeSkillsSection: React.FC<{
   const enabledSkills = skills.filter((sk) => sk.enabled !== false);
   const activeTokens = enabledSkills.reduce((acc, sk) => acc + sk.tokensEstimate, 0);
 
+  const syncTemplateIfUntouched = (nextId: string, nextName: string, nextDesc: string) => {
+    if (!newContentEdited) {
+      setNewSkillContent(buildNewSkillTemplate(nextId, nextName, nextDesc));
+    }
+  };
+
   const handleToggleSkill = async (skill: SkillSummary) => {
     if (busyIds[skill.id]) return;
     setSkillError(null);
+    setSkillSuccessMsg(null);
     setBusyIds((prev) => ({ ...prev, [skill.id]: true }));
     try {
       await toggleSkill(skill.id, skill.enabled === false);
@@ -117,6 +202,7 @@ export const CustomizeSkillsSection: React.FC<{
       return;
     }
     setSkillError(null);
+    setEditingSkillId((cur) => (cur === skill.id ? null : cur));
     setExpandedSkillId(skill.id);
     if (previewCache[skill.id] !== undefined) {
       return;
@@ -140,6 +226,216 @@ export const CustomizeSkillsSection: React.FC<{
     }
   };
 
+  const handleOpenEdit = async (skill: SkillSummary) => {
+    if (editingSkillId === skill.id) {
+      setEditingSkillId(null);
+      return;
+    }
+    setSkillError(null);
+    setSkillSuccessMsg(null);
+    setExpandedSkillId((cur) => (cur === skill.id ? null : cur));
+    setEditingSkillId(skill.id);
+    setEditLoadingId(skill.id);
+    try {
+      const res = await readSkillContent({ id: skill.id, path: skill.path });
+      setPreviewCache((prev) => ({
+        ...prev,
+        [skill.id]: { content: res.content, allowedTools: res.allowedTools }
+      }));
+      setEditDraftContent(res.content);
+    } catch (err) {
+      setSkillError(
+        `读取「${skill.name}」的 SKILL.md 失败：${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      setEditingSkillId(null);
+    } finally {
+      setEditLoadingId((cur) => (cur === skill.id ? null : cur));
+    }
+  };
+
+  const handleSaveEditedSkill = async (skill: SkillSummary) => {
+    if (savingEdit) return;
+    if (!editDraftContent.trim()) {
+      setSkillError("SKILL.md 内容不能为空。");
+      return;
+    }
+    setSkillError(null);
+    setSkillSuccessMsg(null);
+    setSavingEdit(true);
+    try {
+      const saved = await writeSkill({
+        id: skill.id,
+        scope: skill.scope ?? "project",
+        content: editDraftContent,
+        mode: "edit"
+      });
+      setPreviewCache((prev) => ({
+        ...prev,
+        [skill.id]: { content: editDraftContent, allowedTools: saved.allowedTools }
+      }));
+      setEditingSkillId(null);
+      setSkillSuccessMsg(`已保存技能「${saved.name}」。`);
+    } catch (err) {
+      setSkillError(
+        `保存技能「${skill.name}」失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleCreateSkill = async () => {
+    if (submittingCreate) return;
+    const idErr = validateClientSkillId(newSkillId);
+    if (idErr) {
+      setSkillError(idErr);
+      return;
+    }
+    if (!newSkillContent.trim()) {
+      setSkillError("SKILL.md 内容不能为空。");
+      return;
+    }
+    setSkillError(null);
+    setSkillSuccessMsg(null);
+    setSubmittingCreate(true);
+    const trimmedId = newSkillId.trim();
+    try {
+      const saved = await writeSkill({
+        id: trimmedId,
+        scope: creatorScope,
+        content: newSkillContent,
+        mode: "create"
+      });
+      setPreviewCache((prev) => ({
+        ...prev,
+        [saved.id]: { content: newSkillContent, allowedTools: saved.allowedTools }
+      }));
+      setCreatorPanel("none");
+      setNewSkillId("");
+      setNewSkillDisplayName("");
+      setNewSkillDescription("");
+      setNewSkillContent(buildNewSkillTemplate("", "", ""));
+      setNewContentEdited(false);
+      setSkillSuccessMsg(`已创建技能「${saved.name}」。`);
+    } catch (err) {
+      setSkillError(
+        `创建技能失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setSubmittingCreate(false);
+    }
+  };
+
+  const handleImportDirectorySelected = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setSkillError(null);
+    setSkillSuccessMsg(null);
+
+    try {
+      const rawFiles = Array.from(fileList);
+      const relPaths = rawFiles.map((file) => {
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+        return rel.replace(/^\/+/, "");
+      });
+
+      if (relPaths.some((p) => p.includes("\\") || p.includes("\0"))) {
+        setSkillError("导入文件路径包含非法字符或路径穿越，已拒绝。");
+        return;
+      }
+
+      const firstSegments = new Set(
+        relPaths.map((p) => (p.includes("/") ? p.split("/")[0] ?? "" : ""))
+      );
+      const sharedRoot =
+        firstSegments.size === 1 && !firstSegments.has("")
+          ? Array.from(firstSegments)[0]!
+          : "";
+
+      const entries: SkillImportFileEntry[] = [];
+      for (let i = 0; i < rawFiles.length; i++) {
+        const rawRel = relPaths[i]!;
+        const innerRel =
+          sharedRoot && rawRel.startsWith(`${sharedRoot}/`)
+            ? rawRel.slice(sharedRoot.length + 1)
+            : rawRel;
+        const segments = innerRel.split("/");
+        if (!innerRel || segments.some((s) => !s || s === "." || s === "..")) {
+          setSkillError("导入文件路径包含非法字符或路径穿越，已拒绝。");
+          return;
+        }
+        const content = await rawFiles[i]!.text();
+        entries.push({ relativePath: innerRel, content });
+      }
+
+      if (!entries.some((entry) => entry.relativePath === "SKILL.md")) {
+        setImportFiles([]);
+        setSkillError("导入的技能目录缺少顶层 SKILL.md 文件。");
+        return;
+      }
+
+      setImportFiles(entries);
+      if (sharedRoot && !importSkillId.trim()) {
+        setImportSkillId(sharedRoot);
+      }
+    } catch (err) {
+      setSkillError(
+        `读取导入目录失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      if (importInputRef.current) {
+        importInputRef.current.value = "";
+      }
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (submittingImport) return;
+    const idErr = validateClientSkillId(importSkillId);
+    if (idErr) {
+      setSkillError(idErr);
+      return;
+    }
+    if (importFiles.length === 0) {
+      setSkillError("请先选择包含 SKILL.md 的本地技能目录。");
+      return;
+    }
+    if (!importFiles.some((f) => f.relativePath === "SKILL.md")) {
+      setSkillError("导入的技能目录缺少顶层 SKILL.md 文件。");
+      return;
+    }
+    setSkillError(null);
+    setSkillSuccessMsg(null);
+    setSubmittingImport(true);
+    try {
+      const saved = await importSkill({
+        id: importSkillId.trim(),
+        scope: creatorScope,
+        files: importFiles,
+        overwrite: importOverwrite
+      });
+      const manifest = importFiles.find((f) => f.relativePath === "SKILL.md");
+      if (manifest) {
+        setPreviewCache((prev) => ({
+          ...prev,
+          [saved.id]: { content: manifest.content, allowedTools: saved.allowedTools }
+        }));
+      }
+      setCreatorPanel("none");
+      setImportSkillId("");
+      setImportFiles([]);
+      setImportOverwrite(false);
+      setSkillSuccessMsg(`已导入技能「${saved.name}」。`);
+    } catch (err) {
+      setSkillError(
+        `导入技能失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setSubmittingImport(false);
+    }
+  };
+
   const renderSkillGroup = (title: string, hint: string, groupItems: SkillSummary[]) => {
     if (groupItems.length === 0) return null;
     return (
@@ -156,7 +452,9 @@ export const CustomizeSkillsSection: React.FC<{
           {groupItems.map((sk) => {
             const isEnabled = sk.enabled !== false;
             const isExpanded = expandedSkillId === sk.id;
+            const isEditing = editingSkillId === sk.id;
             const isLoadingPreview = previewLoadingId === sk.id;
+            const isLoadingEdit = editLoadingId === sk.id;
             const isBusy = Boolean(busyIds[sk.id]);
             const effectiveAllowedTools = previewCache[sk.id]?.allowedTools ?? sk.allowedTools;
             return (
@@ -171,9 +469,7 @@ export const CustomizeSkillsSection: React.FC<{
                       <span className="truncate font-medium">{sk.name}</span>
                       <ScopeBadge scope={sk.scope} />
                       <StatusBadge enabled={isEnabled} />
-                      <span
-                        className="font-code text-[10px] text-fg-muted"
-                      >
+                      <span className="font-code text-[10px] text-fg-muted">
                         {sk.tokensEstimate} Token
                       </span>
                     </div>
@@ -198,15 +494,26 @@ export const CustomizeSkillsSection: React.FC<{
                     )}
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={isEditing && savingEdit}
                       aria-label={isExpanded ? `收起 ${sk.name} 的 SKILL.md` : `预览 ${sk.name} 的 SKILL.md`}
                       onClick={() => void handleTogglePreview(sk)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-hover bg-elevated border border-subtle text-fg-secondary"
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-hover disabled:opacity-50 bg-elevated border border-subtle text-fg-secondary"
                     >
                       {isExpanded ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                       <span>{isExpanded ? "收起" : "预览"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isEditing && savingEdit}
+                      aria-label={`编辑 ${sk.name} 的 SKILL.md`}
+                      onClick={() => void handleOpenEdit(sk)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium hover:bg-hover disabled:opacity-50 bg-elevated border border-subtle text-fg-secondary"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>编辑</span>
                     </button>
                     <ToggleSwitch
                       enabled={isEnabled}
@@ -217,14 +524,12 @@ export const CustomizeSkillsSection: React.FC<{
                   </div>
                 </div>
 
-                {isExpanded && (
+                {isExpanded && !isEditing && (
                   <div
                     data-testid={`skill-preview-${sk.id}`}
                     className="mt-2.5 rounded-lg p-2.5 bg-composer border border-subtle"
                   >
-                    <div
-                      className="mb-1.5 flex items-center justify-between gap-2 text-[10px] text-fg-muted"
-                    >
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] text-fg-muted">
                       <span className="font-code truncate">{sk.path}</span>
                       <span>只读预览</span>
                     </div>
@@ -234,11 +539,73 @@ export const CustomizeSkillsSection: React.FC<{
                         <span>正在加载 SKILL.md...</span>
                       </div>
                     ) : (
-                      <pre
-                        className="font-code slim-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-fg"
-                      >
+                      <pre className="font-code slim-scroll max-h-56 overflow-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-fg">
                         {previewCache[sk.id]?.content ?? ""}
                       </pre>
+                    )}
+                  </div>
+                )}
+
+                {isEditing && (
+                  <div
+                    data-testid={`skill-editor-${sk.id}`}
+                    className="mt-2.5 space-y-2 rounded-lg p-2.5 bg-composer border border-subtle"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-fg-muted">
+                      <span className="font-code truncate">{sk.path}</span>
+                      <button
+                        type="button"
+                        aria-label={`关闭 ${sk.name} 编辑面板`}
+                        onClick={() => setEditingSkillId(null)}
+                        className="rounded-md p-1 hover:bg-hover text-fg-muted"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    {isLoadingEdit ? (
+                      <div className="flex items-center gap-1.5 py-2 text-[11px] text-fg-muted">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>正在加载 SKILL.md...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <textarea
+                          rows={8}
+                          aria-label={`编辑 ${sk.name} 的 SKILL.md 内容`}
+                          value={editDraftContent}
+                          disabled={savingEdit}
+                          onChange={(e) => setEditDraftContent(e.target.value)}
+                          className="font-code w-full rounded-lg p-2.5 text-[11px] leading-relaxed outline-none disabled:opacity-60 bg-elevated border border-strong text-fg"
+                        />
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-code text-[10px] text-fg-muted">
+                            {editDraftContent.length} 字符 · 约 {estimateDraftTokens(editDraftContent)} Token
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={() => setEditingSkillId(null)}
+                              className="rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-hover bg-elevated border border-subtle"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={() => void handleSaveEditedSkill(sk)}
+                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:opacity-60 bg-accent"
+                            >
+                              {savingEdit ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Save className="h-3 w-3" />
+                              )}
+                              <span>{savingEdit ? "正在保存..." : "保存技能"}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
                 )}
@@ -257,11 +624,41 @@ export const CustomizeSkillsSection: React.FC<{
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="font-semibold">已发现 Skills（{skills.length}）</div>
-        {skills.length > 0 && (
-          <div className="font-code text-[11px] text-fg-muted">
-            已启用 {enabledSkills.length} 个 · {activeTokens} Token
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {skills.length > 0 && (
+            <div className="font-code text-[11px] text-fg-muted">
+              已启用 {enabledSkills.length} 个 · {activeTokens} Token
+            </div>
+          )}
+          <button
+            type="button"
+            aria-label="新建技能"
+            onClick={() => {
+              setSkillError(null);
+              setSkillSuccessMsg(null);
+              setCreatorScope("project");
+              setCreatorPanel((cur) => (cur === "create" ? "none" : "create"));
+            }}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium hover:bg-hover bg-sidebar border border-subtle text-fg-secondary"
+          >
+            <Plus className="h-3 w-3" />
+            <span>新建技能</span>
+          </button>
+          <button
+            type="button"
+            aria-label="导入技能"
+            onClick={() => {
+              setSkillError(null);
+              setSkillSuccessMsg(null);
+              setCreatorScope("project");
+              setCreatorPanel((cur) => (cur === "import" ? "none" : "import"));
+            }}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium hover:bg-hover bg-sidebar border border-subtle text-fg-secondary"
+          >
+            <Upload className="h-3 w-3" />
+            <span>导入技能</span>
+          </button>
+        </div>
       </div>
 
       {skillError && (
@@ -273,12 +670,277 @@ export const CustomizeSkillsSection: React.FC<{
         </div>
       )}
 
-      {skills.length === 0 ? (
-        <div className="text-fg-muted">
-          请将包含 <code>SKILL.md</code> 的目录放入{" "}
-          <code>.tracking-harness/skills/</code>、<code>.agents/skills/</code> 或{" "}
-          <code>~/.agents/skills/</code>。
+      {skillSuccessMsg && (
+        <div
+          role="status"
+          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] bg-status-success-bg border border-success/30 text-fg"
+        >
+          <Check className="h-3.5 w-3.5 shrink-0 text-success" />
+          <span>{skillSuccessMsg}</span>
         </div>
+      )}
+
+      {creatorPanel === "create" && (
+        <div
+          data-testid="skill-create-panel"
+          className="space-y-2.5 rounded-xl p-3 bg-composer border border-subtle"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-fg">新建技能</span>
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-lg border border-subtle bg-sidebar p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCreatorScope("project")}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    creatorScope === "project" ? "bg-accent text-on-solid" : "text-fg-secondary hover:bg-hover"
+                  }`}
+                >
+                  项目
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatorScope("global")}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    creatorScope === "global" ? "bg-accent text-on-solid" : "text-fg-secondary hover:bg-hover"
+                  }`}
+                >
+                  全局
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭新建技能面板"
+                onClick={() => setCreatorPanel("none")}
+                className="rounded-md p-1 hover:bg-hover text-fg-muted"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <label className="space-y-1 text-[11px]">
+              <span className="block text-fg-secondary">技能标识</span>
+              <input
+                type="text"
+                aria-label="技能标识"
+                placeholder="例如：my-skill"
+                value={newSkillId}
+                disabled={submittingCreate}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setNewSkillId(next);
+                  syncTemplateIfUntouched(next, newSkillDisplayName, newSkillDescription);
+                }}
+                className="font-code w-full rounded-lg border border-strong bg-elevated px-2.5 py-1 text-[11px] text-fg outline-none disabled:opacity-60"
+              />
+            </label>
+            <label className="space-y-1 text-[11px]">
+              <span className="block text-fg-secondary">显示名称（可选）</span>
+              <input
+                type="text"
+                aria-label="技能显示名称"
+                placeholder="例如：代码审查助手"
+                value={newSkillDisplayName}
+                disabled={submittingCreate}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setNewSkillDisplayName(next);
+                  syncTemplateIfUntouched(newSkillId, next, newSkillDescription);
+                }}
+                className="w-full rounded-lg border border-strong bg-elevated px-2.5 py-1 text-[11px] text-fg outline-none disabled:opacity-60"
+              />
+            </label>
+            <label className="space-y-1 text-[11px]">
+              <span className="block text-fg-secondary">简短描述（可选）</span>
+              <input
+                type="text"
+                aria-label="技能简短描述"
+                placeholder="一句话概括用途"
+                value={newSkillDescription}
+                disabled={submittingCreate}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setNewSkillDescription(next);
+                  syncTemplateIfUntouched(newSkillId, newSkillDisplayName, next);
+                }}
+                className="w-full rounded-lg border border-strong bg-elevated px-2.5 py-1 text-[11px] text-fg outline-none disabled:opacity-60"
+              />
+            </label>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block text-[11px] text-fg-secondary">SKILL.md 正文</span>
+            <textarea
+              rows={7}
+              aria-label="新建技能 SKILL.md 编辑器"
+              value={newSkillContent}
+              disabled={submittingCreate}
+              onChange={(e) => {
+                setNewContentEdited(true);
+                setNewSkillContent(e.target.value);
+              }}
+              className="font-code w-full rounded-lg p-2.5 text-[11px] leading-relaxed outline-none disabled:opacity-60 bg-elevated border border-strong text-fg"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-code text-[10px] text-fg-muted">
+              {newSkillContent.length} 字符 · 约 {estimateDraftTokens(newSkillContent)} Token
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submittingCreate}
+                onClick={() => setCreatorPanel("none")}
+                className="rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-hover bg-elevated border border-subtle"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={submittingCreate}
+                onClick={() => void handleCreateSkill()}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:opacity-60 bg-accent"
+              >
+                {submittingCreate ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Save className="h-3 w-3" />
+                )}
+                <span>{submittingCreate ? "正在创建..." : "创建技能"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {creatorPanel === "import" && (
+        <div
+          data-testid="skill-import-panel"
+          className="space-y-2.5 rounded-xl p-3 bg-composer border border-subtle"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-fg">导入技能目录</span>
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-lg border border-subtle bg-sidebar p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCreatorScope("project")}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    creatorScope === "project" ? "bg-accent text-on-solid" : "text-fg-secondary hover:bg-hover"
+                  }`}
+                >
+                  项目
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatorScope("global")}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                    creatorScope === "global" ? "bg-accent text-on-solid" : "text-fg-secondary hover:bg-hover"
+                  }`}
+                >
+                  全局
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭导入技能面板"
+                onClick={() => setCreatorPanel("none")}
+                className="rounded-md p-1 hover:bg-hover text-fg-muted"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <input
+            ref={importInputRef}
+            type="file"
+            multiple
+            aria-label="选择要导入的技能目录"
+            className="hidden"
+            {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+            onChange={(e) => void handleImportDirectorySelected(e.target.files)}
+          />
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="space-y-1 text-[11px]">
+              <span className="block text-fg-secondary">目标技能标识</span>
+              <input
+                type="text"
+                aria-label="导入技能标识"
+                placeholder="选择目录后自动识别或手动输入"
+                value={importSkillId}
+                disabled={submittingImport}
+                onChange={(e) => setImportSkillId(e.target.value)}
+                className="font-code w-full rounded-lg border border-strong bg-elevated px-2.5 py-1 text-[11px] text-fg outline-none disabled:opacity-60"
+              />
+            </label>
+            <div className="flex items-end gap-2">
+              <button
+                type="button"
+                disabled={submittingImport}
+                onClick={() => importInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-hover bg-elevated border border-subtle text-fg-secondary"
+              >
+                <Upload className="h-3 w-3" />
+                <span>选择本地目录</span>
+              </button>
+              {importFiles.length > 0 && (
+                <span className="font-code text-[11px] text-fg-muted">
+                  已选 {importFiles.length} 个文件
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-fg-secondary">
+              <input
+                type="checkbox"
+                checked={importOverwrite}
+                disabled={submittingImport}
+                onChange={(e) => setImportOverwrite(e.target.checked)}
+              />
+              <span>覆盖同名技能</span>
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submittingImport}
+                onClick={() => setCreatorPanel("none")}
+                className="rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-hover bg-elevated border border-subtle"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={submittingImport}
+                onClick={() => void handleConfirmImport()}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:opacity-60 bg-accent"
+              >
+                {submittingImport ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Check className="h-3 w-3" />
+                )}
+                <span>{submittingImport ? "正在导入..." : "确认导入"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {skills.length === 0 ? (
+        creatorPanel === "none" && (
+          <div className="text-fg-muted">
+            请将包含 <code>SKILL.md</code> 的目录放入{" "}
+            <code>.tracking-harness/skills/</code>、<code>.agents/skills/</code> 或{" "}
+            <code>~/.agents/skills/</code>。
+          </div>
+        )
       ) : (
         <div className="space-y-3">
           {renderSkillGroup(
