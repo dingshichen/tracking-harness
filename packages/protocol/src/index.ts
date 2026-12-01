@@ -3,6 +3,7 @@ export * from "./trace-policy.js";
 export * from "./models.js";
 export * from "./trace.js";
 export * from "./mcp.js";
+export * from "./workspace-mcp.js";
 export * from "./model-catalog.js";
 export * from "./state-machine.js";
 export * from "./session-search.js";

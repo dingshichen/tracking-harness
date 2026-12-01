@@ -1744,4 +1744,82 @@ describe("driver-local", () => {
     expect(byId.get("open-skill")?.allowedTools).toBeUndefined();
     expect("allowedTools" in (byId.get("open-skill") ?? {})).toBe(false);
   });
+
+  it("loads .tracking-harness/mcp.json safely, handles missing files, rejects plaintext secrets and symlink escapes (#208)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-local-mcp-208-"));
+    resources.trackDir(base);
+    const ws = path.join(base, "ws");
+    const outside = path.join(base, "outside-secret.json");
+    await fs.mkdir(ws, { recursive: true });
+    await fs.writeFile(outside, JSON.stringify({ mcpServers: [] }), "utf8");
+
+    const driver = createTrackedDriver({
+      workspaceRoot: ws,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+
+    // 1. 缺少文件时不报错
+    const missing = await driver.env.loadWorkspaceMcpConfig!(ws);
+    expect(missing.exists).toBe(false);
+    expect(missing.servers).toEqual([]);
+    expect(missing.issues).toEqual([]);
+
+    // 2. 合法配置 + 明文凭据过滤
+    await fs.mkdir(path.join(ws, ".tracking-harness"), { recursive: true });
+    await fs.writeFile(
+      path.join(ws, ".tracking-harness", "mcp.json"),
+      JSON.stringify({
+        mcpServers: [
+          {
+            id: "proj-c7",
+            name: "Project Context7",
+            transport: "stdio",
+            command: "npx",
+            args: ["-y", "@upstash/context7-mcp"],
+            env: {
+              CONTEXT7_API_KEY: "${CONTEXT7_API_KEY}",
+              BAD_SECRET: "sk-local-plain-secret-208"
+            }
+          }
+        ]
+      }),
+      "utf8"
+    );
+
+    const loaded = await driver.env.loadWorkspaceMcpConfig!(ws);
+    expect(loaded.exists).toBe(true);
+    expect(loaded.servers).toHaveLength(1);
+    expect(loaded.servers[0]?.scope).toBe("project");
+    expect(loaded.servers[0]?.env).toEqual({
+      CONTEXT7_API_KEY: "${CONTEXT7_API_KEY}"
+    });
+    expect(loaded.issues.some((i: { code: string }) => i.code === "plaintext_secret_rejected")).toBe(
+      true
+    );
+    expect(loaded.issues.map((i: { message: string }) => i.message).join("\n")).not.toContain(
+      "sk-local-plain-secret-208"
+    );
+
+    // 3. 非法 JSON 容错
+    await fs.writeFile(path.join(ws, ".tracking-harness", "mcp.json"), "{ invalid", "utf8");
+    const badJson = await driver.env.loadWorkspaceMcpConfig!(ws);
+    expect(badJson.exists).toBe(true);
+    expect(badJson.issues[0]?.code).toBe("invalid_json");
+
+    // 4. 符号链接逃逸工作区外必须拦截（Windows 无权限时降级跳过）
+    await fs.rm(path.join(ws, ".tracking-harness", "mcp.json"), { force: true });
+    let symlinkCreated = false;
+    try {
+      await fs.symlink(outside, path.join(ws, ".tracking-harness", "mcp.json"));
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+    if (symlinkCreated) {
+      const escaped = await driver.env.loadWorkspaceMcpConfig!(ws);
+      expect(escaped.servers).toEqual([]);
+      expect(escaped.issues[0]?.code).toBe("read_error");
+    }
+  });
 });

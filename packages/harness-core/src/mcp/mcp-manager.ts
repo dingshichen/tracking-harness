@@ -1,10 +1,13 @@
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { MCPAdapter, type Connection } from "@langchain/mcp-adapters";
-import type {
-  ContextAssetItem,
-  McpDiscoveredToolSummary,
-  McpServerConfig,
-  McpTestResult
+import {
+  isSafeMcpEnvReferenceValue,
+  isSensitiveMcpEntry,
+  resolveMcpEnvTemplateString,
+  type ContextAssetItem,
+  type McpDiscoveredToolSummary,
+  type McpServerConfig,
+  type McpTestResult
 } from "@tracking-harness/protocol";
 import { nowIso } from "../utils/id.js";
 import { estimateTextTokens } from "../utils/tokens.js";
@@ -43,40 +46,115 @@ export interface McpRuntimeResolutionOptions {
   resolveOAuthHeader?: (server: McpServerConfig) => Promise<string | null>;
   /** 单个 MCP 连接器装载超时时间（毫秒，默认 15000）。 */
   timeoutMs?: number;
+  /** 可选环境变量源（默认读取 `process.env`），用于解析项目级 MCP 中的 `${VAR}` 引用。 */
+  envSource?: Readonly<Record<string, string | undefined>>;
+}
+
+function resolveRuntimeKvRecord(
+  record: Record<string, string> | undefined,
+  explicitSecretKeys: readonly string[] | undefined,
+  envSource: Readonly<Record<string, string | undefined>>
+): { resolved?: Record<string, string>; resolvedSecrets: string[] } {
+  const cleaned = cleanRecordEntries(record);
+  if (!cleaned) {
+    return { resolved: undefined, resolvedSecrets: [] };
+  }
+  const out: Record<string, string> = {};
+  const resolvedSecrets: string[] = [];
+  for (const [key, rawVal] of Object.entries(cleaned)) {
+    const trimmed = rawVal.trim();
+    const isSensitive = isSensitiveMcpEntry(key, rawVal, explicitSecretKeys);
+    if (trimmed === "" && isSensitive) {
+      // 跳过项目级配置里的空敏感占位，避免覆盖子进程已有环境变量或发送空 Authorization 头
+      continue;
+    }
+    const expanded = resolveMcpEnvTemplateString(rawVal, envSource);
+    if (expanded.resolved === undefined) {
+      // 纯环境变量引用在未设置时跳过，防止传递字面量 `${VAR}`
+      continue;
+    }
+    out[key] = expanded.resolved;
+    if (isSensitive && expanded.resolved.trim() && !isSafeMcpEnvReferenceValue(expanded.resolved)) {
+      resolvedSecrets.push(expanded.resolved);
+    }
+    for (const secretVal of expanded.usedSecretValues) {
+      resolvedSecrets.push(secretVal);
+    }
+  }
+  return {
+    resolved: Object.keys(out).length > 0 ? out : undefined,
+    resolvedSecrets
+  };
+}
+
+function resolveRuntimeArgs(
+  args: readonly string[] | undefined,
+  envSource: Readonly<Record<string, string | undefined>>
+): { resolved: string[]; resolvedSecrets: string[] } {
+  if (!args || args.length === 0) {
+    return { resolved: [], resolvedSecrets: [] };
+  }
+  const resolved: string[] = [];
+  const resolvedSecrets: string[] = [];
+  for (const arg of args) {
+    const expanded = resolveMcpEnvTemplateString(arg, envSource);
+    resolved.push(expanded.resolved ?? "");
+    for (const secretVal of expanded.usedSecretValues) {
+      resolvedSecrets.push(secretVal);
+    }
+  }
+  return { resolved, resolvedSecrets };
 }
 
 function buildMcpConnection(
   srv: McpServerConfig,
-  dynamicAuthHeader?: string | null
-): Connection | null {
+  dynamicAuthHeader?: string | null,
+  envSource: Readonly<Record<string, string | undefined>> = process.env
+): { connection: Connection | null; resolvedSecrets: string[] } {
+  const resolvedSecrets: string[] = [];
   if (srv.transport === "stdio" && srv.command?.trim()) {
+    const envRes = resolveRuntimeKvRecord(srv.env, srv.secretEnvKeys, envSource);
+    const argsRes = resolveRuntimeArgs(srv.args, envSource);
+    resolvedSecrets.push(...envRes.resolvedSecrets, ...argsRes.resolvedSecrets);
     return {
-      transport: "stdio",
-      command: srv.command.trim(),
-      args: srv.args ?? [],
-      env: cleanRecordEntries(srv.env)
+      connection: {
+        transport: "stdio",
+        command: srv.command.trim(),
+        args: argsRes.resolved,
+        env: envRes.resolved
+      },
+      resolvedSecrets
     };
   }
-  const mergedHeaders = cleanRecordEntries(srv.headers) ?? {};
+  const headersRes = resolveRuntimeKvRecord(srv.headers, srv.secretHeaderKeys, envSource);
+  resolvedSecrets.push(...headersRes.resolvedSecrets);
+  const mergedHeaders = { ...(headersRes.resolved ?? {}) };
   if (dynamicAuthHeader?.trim()) {
     mergedHeaders.Authorization = dynamicAuthHeader.trim();
+    resolvedSecrets.push(dynamicAuthHeader.trim());
   }
   const finalHeaders = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
   if (srv.transport === "streamable_http" && srv.url?.trim()) {
     return {
-      transport: "http",
-      url: srv.url.trim(),
-      headers: finalHeaders
+      connection: {
+        transport: "http",
+        url: srv.url.trim(),
+        headers: finalHeaders
+      },
+      resolvedSecrets
     };
   }
   if (srv.transport === "sse" && srv.url?.trim()) {
     return {
-      transport: "sse",
-      url: srv.url.trim(),
-      headers: finalHeaders
+      connection: {
+        transport: "sse",
+        url: srv.url.trim(),
+        headers: finalHeaders
+      },
+      resolvedSecrets
     };
   }
-  return null;
+  return { connection: null, resolvedSecrets };
 }
 
 function sanitizeMcpErrorMessage(
@@ -225,7 +303,12 @@ export class HarnessMcpManager {
           }
         }
 
-        const conn = buildMcpConnection(srv, dynamicAuth);
+        const envSource = options?.envSource ?? process.env;
+        const { connection: conn, resolvedSecrets } = buildMcpConnection(
+          srv,
+          dynamicAuth,
+          envSource
+        );
         if (!conn) {
           const reason =
             srv.transport === "stdio"
@@ -284,7 +367,7 @@ export class HarnessMcpManager {
               serverId: srv.id,
               serverName: srv.name,
               transport: srv.transport,
-              error: sanitizeMcpErrorMessage(err, srv, [dynamicAuth]),
+              error: sanitizeMcpErrorMessage(err, srv, [dynamicAuth, ...resolvedSecrets]),
               testedAt
             }
           };
@@ -334,7 +417,12 @@ export class HarnessMcpManager {
     const dynamicAuth = options?.resolveOAuthHeader
       ? await options.resolveOAuthHeader(server).catch(() => null)
       : null;
-    const conn = buildMcpConnection(server, dynamicAuth);
+    const envSource = options?.envSource ?? process.env;
+    const { connection: conn, resolvedSecrets } = buildMcpConnection(
+      server,
+      dynamicAuth,
+      envSource
+    );
     if (!conn) {
       const reason =
         server.transport === "stdio"
@@ -394,7 +482,7 @@ export class HarnessMcpManager {
           latencyMs: Math.max(0, Date.now() - startedAt),
           toolCount: 0,
           tools: [],
-          error: sanitizeMcpErrorMessage(err, server, [dynamicAuth]),
+          error: sanitizeMcpErrorMessage(err, server, [dynamicAuth, ...resolvedSecrets]),
           testedAt
         },
         assets: []

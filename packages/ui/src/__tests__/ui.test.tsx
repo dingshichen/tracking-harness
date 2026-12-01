@@ -5863,6 +5863,120 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       useHarnessStore.setState({ activeSessionId: null, messages: [] });
     }
   });
+
+  it("renders project-scoped MCP badges, plaintext rejection alert, local override reset, and refreshes settings on mountFolder (#208)", async () => {
+    const projectBase: HarnessSettings["mcpServers"][number] = {
+      id: "proj-mcp-208",
+      name: "Project Docs",
+      transport: "streamable_http",
+      url: "https://mcp.project.dev/mcp",
+      headers: { Authorization: "Bearer ${PROJECT_MCP_TOKEN}" },
+      secretHeaderKeys: ["Authorization"],
+      enabled: true,
+      toolCount: 0,
+      scope: "project",
+      hasLocalOverride: false,
+      sourcePath: ".tracking-harness/mcp.json"
+    };
+
+    const { fakeClient, call } = createStatefulSettingsClient({
+      mcpServers: [projectBase],
+      workspaceMcpIssues: [
+        {
+          code: "plaintext_secret_rejected",
+          serverId: "proj-leaky",
+          serverName: "Leaky Server",
+          field: "headers.Authorization",
+          message:
+            "项目连接器「Leaky Server」的 headers.Authorization 检测到疑似明文凭据，已拒绝加载（请改用 ${环境变量名} 或在本机设置填写）。"
+        }
+      ]
+    });
+
+    const rpcSpy = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "workspace.mount") {
+        return {
+          hostLabel: "This computer",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo-208"],
+          activeRoot: "/repo-208",
+          vncAvailable: false
+        };
+      }
+      if (method === "workspace.tree") return [];
+      if (method === "skills.list") return [];
+      if (method === "memories.list") return [];
+      if (method === "settings.update") {
+        const p = params as Partial<HarnessSettings>;
+        const updatedList = (p.mcpServers ?? []).map((srv) => {
+          if (srv.id !== "proj-mcp-208") return srv;
+          return {
+            ...projectBase,
+            ...srv,
+            scope: "project" as const,
+            hasLocalOverride: true
+          };
+        });
+        return call("settings.update", { ...p, mcpServers: updatedList });
+      }
+      return call(method, params);
+    });
+
+    useHarnessStore.setState({
+      client: { ...fakeClient, call: rpcSpy } as never,
+      connected: true,
+      settingsModalOpen: true,
+      settingsFocusSection: "mcp"
+    });
+
+    await useHarnessStore.getState().mountFolder("/repo-208");
+    expect(rpcSpy).toHaveBeenCalledWith("settings.get");
+
+    useHarnessStore.getState().openSettings("mcp");
+    await waitFor(() => {
+      expect(rpcSpy.mock.calls.filter((c) => c[0] === "settings.get").length).toBeGreaterThanOrEqual(
+        2
+      );
+    });
+
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+
+    // 1. 渲染项目作用域标签与中文异常说明
+    expect(within(dialog).getByTestId("mcp-scope-project-proj-mcp-208").textContent).toBe("项目");
+    expect(within(dialog).queryByTestId("mcp-local-override-proj-mcp-208")).toBeNull();
+    const issueBanner = within(dialog).getByTestId("workspace-mcp-issues-banner");
+    expect(issueBanner.textContent).toContain("headers.Authorization");
+    expect(issueBanner.textContent).toContain("检测到疑似明文凭据");
+
+    // 无本机覆盖的项目项不显示删除按钮
+    expect(within(dialog).queryByRole("button", { name: "删除连接器 Project Docs" })).toBeNull();
+
+    // 2. 编辑并保存本机覆盖后，出现「本机覆盖」徽标与「重置本机覆盖」按钮
+    fireEvent.click(within(dialog).getByRole("button", { name: "编辑连接器 Project Docs" }));
+    fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
+      target: { value: "Project Docs Local" }
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "更新连接器" }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByTestId("mcp-local-override-proj-mcp-208").textContent).toBe(
+        "本机覆盖"
+      );
+    });
+
+    const resetBtn = within(dialog).getByRole("button", {
+      name: "重置项目连接器 Project Docs Local 的本机覆盖"
+    });
+    fireEvent.click(resetBtn);
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith(
+        "settings.update",
+        expect.objectContaining({ mcpServers: [] })
+      );
+    });
+  });
 });
 
 describe("packages/ui 右侧辅助面板与 Artifact 互斥同步 (#61)", () => {

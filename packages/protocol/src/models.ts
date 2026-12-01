@@ -206,13 +206,42 @@ export const McpServerConfigSchema = z.object({
   toolCount: z.number().int().nonnegative().default(0),
   lastTestedAt: z.string().optional(),
   lastTestStatus: z.enum(["ok", "error"]).optional(),
-  lastTestError: z.string().optional()
+  lastTestError: z.string().optional(),
+  /** 连接器来源作用域：`project` 表示来自工作区 `.tracking-harness/mcp.json`，缺省或 `user` 表示用户设置。 */
+  scope: z.enum(["project", "user"]).optional(),
+  /** 当 `scope === "project"` 时，指示是否叠加了用户本机覆盖项（如凭据或启停状态）。 */
+  hasLocalOverride: z.boolean().optional(),
+  /** 项目级配置文件相对路径（固定为 `.tracking-harness/mcp.json`）。 */
+  sourcePath: z.string().optional()
 });
 /**
  * MCP 服务器连接配置类型。
  * @author ding.shichen
  */
 export type McpServerConfig = z.infer<typeof McpServerConfigSchema>;
+
+/**
+ * 工作区项目级 MCP 配置文件（`.tracking-harness/mcp.json`）解析与安全校验异常条目 Schema（严禁包含明文凭据）。
+ * @author ding.shichen
+ */
+export const WorkspaceMcpIssueSchema = z.object({
+  code: z.enum([
+    "invalid_json",
+    "invalid_schema",
+    "plaintext_secret_rejected",
+    "invalid_server_entry",
+    "read_error"
+  ]),
+  serverId: z.string().optional(),
+  serverName: z.string().optional(),
+  field: z.string().optional(),
+  message: z.string()
+});
+/**
+ * 工作区项目级 MCP 配置文件异常条目类型。
+ * @author ding.shichen
+ */
+export type WorkspaceMcpIssue = z.infer<typeof WorkspaceMcpIssueSchema>;
 
 /**
  * 插件包配置数据结构 Schema。
@@ -696,6 +725,7 @@ export const HarnessSettingsSchema = z.object({
   autocompactThresholdRatio: z.number().min(0.4).max(0.95).default(0.82),
   autocompactBufferRatio: z.number().min(0.05).max(0.3).default(0.15),
   mcpServers: z.array(McpServerConfigSchema).default([]),
+  workspaceMcpIssues: z.array(WorkspaceMcpIssueSchema).optional(),
   plugins: z.array(PluginConfigSchema).default([]),
   disabledSkillIds: z.array(z.string()).default([]),
   disabledMemoryPaths: z.array(z.string()).default([]),
@@ -976,7 +1006,10 @@ export function normalizeHarnessSettings(
     gateways: raw?.gateways ?? defaults?.gateways ?? [],
     worktreePreferences: mergedWorktreePreferences,
     ...(mergedAutoArchivePolicy ? { autoArchivePolicy: mergedAutoArchivePolicy } : {}),
-    ...(mergedTracePolicy ? { tracePolicy: mergedTracePolicy } : {})
+    ...(mergedTracePolicy ? { tracePolicy: mergedTracePolicy } : {}),
+    ...(raw?.workspaceMcpIssues && raw.workspaceMcpIssues.length > 0
+      ? { workspaceMcpIssues: raw.workspaceMcpIssues }
+      : { workspaceMcpIssues: undefined })
   });
 }
 

@@ -16331,6 +16331,379 @@ async function main() {
       }
     });
 
+    // 24. Issue #208：工作区 .tracking-harness/mcp.json 加载、明文密钥拦截、合并保护与工具调用闭环
+    await runScenario(scenarios, "24-workspace-project-mcp-config", async () => {
+      const rpcLocal22 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`22 ${method} failed: ${json.error.message}`);
+        return json.result;
+      };
+
+      const expectedSecret208 = "Bearer e2e-user-secret-208";
+      const plainLeak208 = "sk-e2e-plain-secret-208-no-leak";
+      const mcpStub22 = http.createServer((req, res) => {
+        if (req.url !== "/mcp" || req.method !== "POST") {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (req.headers.authorization !== expectedSecret208) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized" }));
+          return;
+        }
+        let body = "";
+        req.on("data", (chunk) => {
+          body += chunk;
+        });
+        req.on("end", () => {
+          const msg = JSON.parse(body || "{}");
+          if (msg.id === undefined || msg.id === null) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          if (msg.method === "initialize") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2024-11-05",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "e2e-project-mcp-208", version: "1.0.0" }
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "tools/list") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  tools: [
+                    {
+                      name: "project_ping",
+                      description: "Project scoped MCP ping tool",
+                      inputSchema: { type: "object", properties: {} }
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "tools/call") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: { content: [{ type: "text", text: "E2E_PROJECT_MCP_208_PONG" }] }
+              })
+            );
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+        });
+      });
+
+      await new Promise((resolve) => mcpStub22.listen(0, "127.0.0.1", resolve));
+      const stubPort22 = mcpStub22.address().port;
+      const stubUrl22 = `http://127.0.0.1:${stubPort22}/mcp`;
+
+      const tempWs22 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-mcp-208-"));
+      let origEnv22 = null;
+      let origSettings22 = null;
+      let settingsPatched22 = false;
+      let desktopCtx22 = null;
+      let sessionId22 = null;
+
+      try {
+        await fs.promises.mkdir(path.join(tempWs22, ".tracking-harness"), { recursive: true });
+        await fs.promises.writeFile(
+          path.join(tempWs22, ".tracking-harness", "mcp.json"),
+          JSON.stringify(
+            {
+              mcpServers: [
+                {
+                  id: "proj-docs-208",
+                  name: "项目文档连接器",
+                  transport: "streamable_http",
+                  url: stubUrl22,
+                  headers: {
+                    Authorization: "",
+                    "X-Project": "repo-208"
+                  },
+                  secretHeaderKeys: ["Authorization"],
+                  enabled: true
+                },
+                {
+                  id: "proj-leaky-208",
+                  name: "项目明文拦截示例",
+                  transport: "streamable_http",
+                  url: "https://mcp.example.com/mcp",
+                  headers: {
+                    Authorization: `Bearer ${plainLeak208}`
+                  },
+                  enabled: false
+                }
+              ]
+            },
+            null,
+            2
+          ),
+          "utf8"
+        );
+
+        origEnv22 = await rpcLocal22("workspace.env", {}, "22-env");
+        origSettings22 = await rpcLocal22("settings.get", {}, "22-get-settings");
+
+        // 预置同 id 用户本机连接器（含已保存密钥且初始 disabled），挂载工作区后不得被文件覆盖
+        await rpcLocal22(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-208::echo-agent",
+            providers: [{ id: "prov-mock-208", name: "Mock 208", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-208::echo-agent",
+                providerId: "prov-mock-208",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock 208",
+                enabled: true,
+                supportsVision: false,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "off",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ],
+            mcpServers: [
+              {
+                id: "proj-docs-208",
+                name: "项目文档连接器",
+                transport: "streamable_http",
+                url: stubUrl22,
+                headers: {
+                  Authorization: expectedSecret208
+                },
+                secretHeaderKeys: ["Authorization"],
+                enabled: false,
+                toolCount: 0
+              }
+            ]
+          },
+          "22-patch-settings"
+        );
+        settingsPatched22 = true;
+
+        await rpcLocal22("workspace.mount", { rootPath: tempWs22 }, "22-mount-ws");
+
+        desktopCtx22 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx22.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx22.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-208";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage22 = await desktopCtx22.newPage();
+        attachListeners(dPage22, "desktop-22-workspace-mcp");
+        await dPage22.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage22.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup22] = await Promise.all([
+          desktopCtx22.waitForEvent("page", { timeout: 15_000 }),
+          dPage22.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup22.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup22.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup22.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup22.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup22.locator('button[type="submit"]').click();
+        await dPage22.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await rpcLocal22("workspace.mount", { rootPath: tempWs22 }, "22-remount-ws");
+        await dPage22.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await dPage22.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 15_000 });
+
+        // 1) 对话首屏不得常驻项目 MCP 异常横幅或同步提示
+        if ((await dPage22.locator('[data-testid="workspace-mcp-issues-banner"]').count()) !== 0) {
+          throw new Error("22 对话首屏不应常驻 workspace-mcp-issues-banner");
+        }
+
+        // 2) 打开设置 -> MCP 连接器，核对项目标签、合并保护与明文密钥拒绝提示
+        await dPage22.locator('aside[aria-label="左侧导航栏"] button[title="设置"]').click();
+        const dialog22 = dPage22.locator('[role="dialog"][aria-label="设置"]');
+        await dialog22.waitFor({ state: "visible", timeout: 10_000 });
+        await dialog22.getByTestId("settings-nav-mcp").click();
+        await dialog22.getByTestId("settings-mcp-section").waitFor({ state: "visible", timeout: 5_000 });
+
+        const projCard = dialog22.getByTestId("mcp-item-proj-docs-208");
+        await projCard.waitFor({ state: "visible", timeout: 5_000 });
+        await projCard.getByTestId("mcp-scope-project-proj-docs-208").waitFor({ state: "visible", timeout: 5_000 });
+        const toggleCheckbox = projCard.locator('input[aria-label="启用连接器 项目文档连接器"]');
+        if (await toggleCheckbox.isChecked()) {
+          throw new Error("22 文件 enabled:true 不应覆盖用户已保存的 enabled:false");
+        }
+
+        const issueBanner = dialog22.getByTestId("workspace-mcp-issues-banner");
+        await issueBanner.waitFor({ state: "visible", timeout: 5_000 });
+        const bannerText = (await issueBanner.textContent()) || "";
+        if (!bannerText.includes("明文") || bannerText.includes(plainLeak208)) {
+          throw new Error(`22 明文拒绝提示异常或泄露明文: ${bannerText}`);
+        }
+        const fullDialogText = (await dialog22.textContent()) || "";
+        if (fullDialogText.includes(plainLeak208) || fullDialogText.includes("e2e-user-secret-208")) {
+          throw new Error("22 设置界面泄露了明文密钥");
+        }
+
+        const lightTelemetry = await collectDomTelemetry(dPage22);
+        if (lightTelemetry.horizontalOverflowPx > 0 || lightTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`22 浅色模式设置页遥测异常: ${JSON.stringify(lightTelemetry)}`);
+        }
+        const lightShot = await snap(dPage22, "22a-workspace-mcp-settings-light.png");
+
+        // 切换深色模式截图与对照检查
+        await dPage22.evaluate(() => document.documentElement.classList.add("dark"));
+        await new Promise((r) => setTimeout(r, 120));
+        const darkShot = await snap(dPage22, "22b-workspace-mcp-settings-dark.png");
+        await dPage22.evaluate(() => document.documentElement.classList.remove("dark"));
+
+        // 3) 勾选启用并测试连接，确认使用未被覆盖的用户本机密钥成功连通
+        await toggleCheckbox.click();
+        await dPage22.waitForFunction(
+          () => {
+            const cb = document.querySelector('input[aria-label="启用连接器 项目文档连接器"]');
+            return cb instanceof HTMLInputElement && cb.checked === true;
+          },
+          null,
+          { timeout: 5_000 }
+        );
+        await projCard.locator('button[aria-label="测试连接器 项目文档连接器"]').click();
+        await projCard.getByTestId("mcp-tool-count-proj-docs-208").waitFor({ state: "visible", timeout: 10_000 });
+        const countText = (await projCard.getByTestId("mcp-tool-count-proj-docs-208").textContent()) || "";
+        if (!countText.includes("1 个工具")) {
+          throw new Error(`22 项目 MCP 测试工具数异常: ${countText}`);
+        }
+
+        await dialog22.locator('button[aria-label="关闭弹窗"]').click();
+        await dialog22.waitFor({ state: "hidden", timeout: 5_000 });
+
+        // 4) 新建绑定当前工作区的会话并调用项目级 MCP 工具，确认 Agent 真实挂载并执行成功
+        await dPage22.getByRole("button", { name: "新建对话" }).click();
+        await dPage22.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        const beforeIds22 = new Set(
+          ((await rpcLocal22("session.list", {}, "22-list-before")) || []).map((s) => s.id)
+        );
+        await sendPrompt(dPage22, "[call-tool:project_ping] 调用项目级 MCP 工具");
+        const waitForIdle22 = async () => {
+          const deadline = Date.now() + 25_000;
+          while (Date.now() < deadline) {
+            if (!sessionId22) {
+              const list = await rpcLocal22("session.list", {}, "22-list");
+              const candidate = (list || []).find((s) => !beforeIds22.has(s.id));
+              if (candidate) sessionId22 = candidate.id;
+            }
+            if (sessionId22) {
+              const det = await rpcLocal22("session.get", { sessionId: sessionId22, afterSeq: 0 }, "22-get");
+              if (
+                det?.session?.status === "idle" &&
+                (det.events || []).some((e) => e.event?.type === "message.completed")
+              ) {
+                return det;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          throw new Error("22 等待项目级 MCP 工具执行完成超时");
+        };
+        const det22 = await waitForIdle22();
+        const completedToolEv = (det22.events || []).find(
+          (e) =>
+            e.event?.type === "tool.completed" &&
+            String(e.event?.toolName || "").endsWith("project_ping") &&
+            String(e.event?.result || "").includes("E2E_PROJECT_MCP_208_PONG")
+        );
+        if (!completedToolEv) {
+          throw new Error(`22 未观测到项目级 MCP 工具执行结果: ${JSON.stringify(det22.events)}`);
+        }
+        const serializedEvents = JSON.stringify(det22.events || []);
+        if (serializedEvents.includes(plainLeak208) || serializedEvents.includes("e2e-user-secret-208")) {
+          throw new Error("22 会话事件流泄露了明文凭据");
+        }
+
+        const telemetry = await collectDomTelemetry(dPage22);
+        if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`22 工作台遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+
+        return { lightShot, darkShot, telemetry, sessionId22 };
+      } finally {
+        if (desktopCtx22) await desktopCtx22.close().catch(() => {});
+        if (sessionId22) {
+          await rpcLocal22("session.delete", { sessionId: sessionId22 }, "22-del-sess").catch(() => {});
+        }
+        if (settingsPatched22 && origSettings22) {
+          await rpcLocal22(
+            "settings.update",
+            {
+              permissionMode: origSettings22.permissionMode ?? "auto",
+              activeModelId: origSettings22.activeModelId ?? "",
+              providers: origSettings22.providers ?? [],
+              models: origSettings22.models ?? [],
+              mcpServers: origSettings22.mcpServers ?? []
+            },
+            "22-restore-settings"
+          ).catch(() => {});
+        }
+        if (origEnv22?.activeRoot) {
+          await rpcLocal22("workspace.mount", { rootPath: origEnv22.activeRoot }, "22-restore-root").catch(() => {});
+        }
+        await new Promise((resolve) => mcpStub22.close(() => resolve()));
+        if (fs.existsSync(tempWs22)) {
+          fs.rmSync(tempWs22, { recursive: true, force: true });
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
