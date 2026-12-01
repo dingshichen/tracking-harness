@@ -642,7 +642,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   type SlashPaletteItem =
     | { kind: "command"; key: string; cmd: string; desc: string }
-    | { kind: "skill"; key: string; skillId: string; cmd: string; desc: string };
+    | { kind: "skill"; key: string; skillId: string; displayName?: string; cmd: string; desc: string };
 
   const slashItems = useMemo<SlashPaletteItem[]>(() => {
     if (!slashMode) return [];
@@ -669,6 +669,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         kind: "skill" as const,
         key: `skill:${sk.id}`,
         skillId: sk.id,
+        ...(sk.name !== sk.id ? { displayName: sk.name } : {}),
         cmd: `/${sk.id}`,
         desc: sk.description
       }));
@@ -2327,7 +2328,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                       {c.cmd}
                     </span>
                     <span className="min-w-0 truncate text-[11px] text-fg-muted">
-                      {c.desc}
+                      {c.kind === "skill" && c.displayName ? `${c.displayName} · ${c.desc}` : c.desc}
                     </span>
                   </button>
                 </React.Fragment>

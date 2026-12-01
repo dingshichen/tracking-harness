@@ -52,6 +52,12 @@ export function normalizeSkillText(content: string): string {
   return normalizeSkillMarkdownText(content);
 }
 
+function normalizeDisplayName(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = unquoteYamlScalar(raw).replace(/\s+/g, " ").trim();
+  return cleaned || undefined;
+}
+
 /**
  * 解析 SKILL.md 的 YAML Frontmatter，兼容单行与 `>` / `>-` / `|` / `|-` 多行折叠/字面块标量。
  *
@@ -63,9 +69,11 @@ export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
   if (!fmMatch) {
     const descMatch = normalized.match(/description:\s*(.+)/i);
     const nameMatch = normalized.match(/^name:\s*(.+)$/im);
+    const fallbackName = normalizeDisplayName(nameMatch?.[1]);
+    const fallbackDesc = descMatch?.[1] ? unquoteYamlScalar(descMatch[1]) : undefined;
     return {
-      name: nameMatch?.[1] ? unquoteYamlScalar(nameMatch[1]) : undefined,
-      description: descMatch?.[1] ? unquoteYamlScalar(descMatch[1]) : undefined
+      ...(fallbackName ? { name: fallbackName } : {}),
+      ...(fallbackDesc ? { description: fallbackDesc } : {})
     };
   }
 
@@ -137,11 +145,26 @@ export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
         parsedValue = blockLines.join("\n").trim();
       }
 
-      if (parsedValue) {
-        result[key] = parsedValue;
+      if (key === "name") {
+        const cleanName = parsedValue.replace(/\s+/g, " ").trim();
+        if (cleanName) {
+          result.name = cleanName;
+        }
+      } else if (parsedValue) {
+        result.description = parsedValue;
       }
     } else if (rawValue) {
-      result[key] = unquoteYamlScalar(rawValue);
+      if (key === "name") {
+        const cleanName = normalizeDisplayName(rawValue);
+        if (cleanName) {
+          result.name = cleanName;
+        }
+      } else {
+        const scalar = unquoteYamlScalar(rawValue);
+        if (scalar) {
+          result.description = scalar;
+        }
+      }
     }
   }
 
@@ -238,10 +261,11 @@ export async function collectSkillsFromDirectories(
       if (!content) continue;
 
       const meta = parseSkillFrontmatter(content);
+      const displayName = meta.name?.replace(/\s+/g, " ").trim() || entry.name;
       seenIds.add(entry.name);
       skills.push({
         id: entry.name,
-        name: entry.name,
+        name: displayName,
         description: meta.description || defaultDescription,
         path: `/skills/${entry.name}/SKILL.md`,
         scope,

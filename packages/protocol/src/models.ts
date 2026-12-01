@@ -277,7 +277,9 @@ export type AssetScope = z.infer<typeof AssetScopeSchema>;
  * @author ding.shichen
  */
 export const SkillSummarySchema = z.object({
+  /** 技能唯一标识（对应技能目录名，用于启停与虚拟路径 `/skills/<id>/SKILL.md`） */
   id: z.string(),
+  /** 对外展示名称（优先取 SKILL.md frontmatter `name`，缺失或为空时回退目录名） */
   name: z.string(),
   description: z.string(),
   path: z.string(),
