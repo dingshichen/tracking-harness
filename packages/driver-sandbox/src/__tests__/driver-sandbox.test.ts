@@ -466,4 +466,52 @@ describe("driver-sandbox", () => {
     expect(loaded.issues.some((i) => i.code === "plaintext_secret_rejected")).toBe(true);
     expect(loaded.issues.map((i) => i.message).join("\n")).not.toContain("ghp_sandboxplaintext999999");
   });
+
+  it("#235 沙箱驱动对齐本地搜索(.gitignore + rg 正则)、glob 真实元数据与严格读取/编辑语义", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-tools-235-"));
+    tmpDirs.push(base);
+    const fsDriver = new SandboxVolumeFsDriver(base);
+
+    await fs.writeFile(path.join(base, ".gitignore"), "ignored_out/\n", "utf8");
+    await fs.mkdir(path.join(base, "app"), { recursive: true });
+    await fs.mkdir(path.join(base, "ignored_out"), { recursive: true });
+    await fs.writeFile(path.join(base, "app", "service.ts"), "export const fn_12 = 12;\nexport const fn_12_copy = 12;\n", "utf8");
+    await fs.writeFile(path.join(base, "ignored_out", "bundle.ts"), "export const fn_99 = 99;\n", "utf8");
+
+    // 1. rg 正则 & .gitignore 跳过 & 显式文件可搜
+    const grepRes = await fsDriver.grepDetailed("fn_\\d{2}\\b", "/");
+    expect(grepRes.error).toBeUndefined();
+    expect(grepRes.matches.map((m) => m.path)).toEqual(["/app/service.ts"]);
+
+    const explicitIgnored = await fsDriver.grepDetailed("fn_99", "/ignored_out/bundle.ts");
+    expect(explicitIgnored.matches).toHaveLength(1);
+
+    const badRegex = await fsDriver.grepRaw("(unclosed", "/");
+    expect(typeof badRegex).toBe("string");
+    expect(String(badRegex)).toContain("正则");
+
+    // 2. glob 返回真实 size / isDir 与截断标记
+    const globList = await fsDriver.globInfo("**/*.ts", "/");
+    expect(globList).toHaveLength(1);
+    expect(globList[0]?.path).toBe("/app/service.ts");
+    expect(globList[0]?.isDir).toBe(false);
+    expect(globList[0]?.size).toBeGreaterThan(10);
+
+    // 3. readWindow 与严格 edit
+    const bigText = Array.from({ length: 700 }, (_, i) => `row_${i + 1}`).join("\n");
+    await fs.writeFile(path.join(base, "app", "big.txt"), bigText, "utf8");
+    const win = await fsDriver.readWindow("/app/big.txt", { offset: 0, limit: 200 });
+    expect(win.partial).toBe(true);
+    expect(win.nextOffset).toBe(200);
+
+    const multiEditErr = await fsDriver.edit("/app/service.ts", "12", "34", false);
+    expect(multiEditErr.error).toContain("multiple occurrences");
+
+    const multiEditOk = await fsDriver.edit("/app/service.ts", "12", "34", true);
+    expect(multiEditOk.occurrences).toBe(4);
+
+    await fs.writeFile(path.join(base, "app", "bad-enc.txt"), Buffer.from([0x80, 0x81]));
+    const encErr = await fsDriver.edit("/app/bad-enc.txt", "a", "b", false);
+    expect(encErr.error).toContain("UTF-8");
+  });
 });

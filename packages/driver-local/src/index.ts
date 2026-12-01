@@ -8,6 +8,9 @@ import { LocalShellDriver } from "./shell-driver.js";
 import { SqlitePersistenceDriver } from "./sqlite-persistence.js";
 
 export * from "./fs-driver.js";
+export * from "./file-edit.js";
+export * from "./file-read-guard.js";
+export * from "./ripgrep.js";
 export * from "./shell-driver.js";
 export * from "./sqlite-persistence.js";
 export * from "./browser-driver.js";

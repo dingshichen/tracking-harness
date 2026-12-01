@@ -140,6 +140,7 @@ import {
   createContextTelemetryMiddleware
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
+import { createEnhancedFilesystemMiddleware } from "../middleware/enhanced-filesystem.js";
 import {
   createExecutionTracerMiddleware,
   RunExecutionTracer
@@ -235,7 +236,25 @@ const DEFAULT_SYSTEM_TOOL_NAMES = [
 
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
 
-const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = DEFAULT_SYSTEM_TOOL_NAMES.join(" ");
+const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
+  "ls",
+  "read_file(guardrails,offset,limit,allow_large,pages)",
+  "write_file(prefer_edit_file_for_existing)",
+  "edit_file(strict_unique_match,replace_all,read_required)",
+  "delete",
+  "glob(gitignore_aware,mtime_sorted)",
+  "grep(ripgrep_regex,gitignore_aware,path,glob,output_mode,head_limit)",
+  "execute",
+  "write_todos",
+  "task",
+  "request_clarification",
+  "browser_navigate",
+  "browser_click",
+  "browser_type",
+  "browser_snapshot",
+  "browser_request_takeover",
+  "emit_artifact"
+].join(" ");
 const PROJECT_MCP_OVERRIDES_NS = ["system", "project_mcp_overrides"];
 
 function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
@@ -4532,7 +4551,19 @@ export class HarnessEngine {
       }
     });
 
+    const compositeBackend = createHarnessCompositeBackend(
+      sessionFs,
+      this.driver.shell,
+      this.storeAdapter,
+      skillsSource,
+      memoriesSource
+    );
+
     const customMiddlewares = [
+      createEnhancedFilesystemMiddleware({
+        backend: compositeBackend,
+        permissions
+      }),
       createToolPermissionMiddleware({
         permissionMode: session.permissionMode,
         rules: normalizedRules,
@@ -4586,13 +4617,7 @@ export class HarnessEngine {
       model,
       tools: mcpToolset.tools,
       systemPrompt,
-      backend: createHarnessCompositeBackend(
-        sessionFs,
-        this.driver.shell,
-        this.storeAdapter,
-        skillsSource,
-        memoriesSource
-      ),
+      backend: compositeBackend,
       store: this.storeAdapter,
       checkpointer,
       middleware: customMiddlewares as never,
