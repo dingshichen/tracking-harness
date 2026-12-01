@@ -408,4 +408,77 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
       within(dialog).getByTestId("default-remote-control-toggle").getAttribute("aria-checked")
     ).toBe("true");
   });
+
+  it("关闭「新建会话默认允许远程接管」并保存后更新设置并在重新打开时保持关闭 (#210)", async () => {
+    const updateSettingsSpy = vi.fn(async (patch: Record<string, unknown>) => {
+      const prev = useHarnessStore.getState().settings!;
+      const next = {
+        ...prev,
+        ...patch,
+        worktreePreferences: {
+          ...prev.worktreePreferences,
+          ...((patch.worktreePreferences as Record<string, unknown> | undefined) ?? {})
+        }
+      } as HarnessSettings;
+      useHarnessStore.setState({ settings: next });
+      return next;
+    });
+
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settings: createTestSettings(),
+      settingsModalOpen: true,
+      updateSettings: updateSettingsSpy as never
+    });
+
+    const { rerender } = render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+
+    fireEvent.click(within(dialog).getByTestId("settings-nav-worktree"));
+    const section = within(dialog).getByTestId("settings-worktree-preferences-section");
+    const toggle = within(section).getByTestId("default-remote-control-toggle");
+    const saveBtn = within(section).getByTestId("save-worktree-preferences-btn") as HTMLButtonElement;
+
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(saveBtn.disabled).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(saveBtn.disabled).toBe(false);
+
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(updateSettingsSpy).toHaveBeenCalledWith({
+        worktreePreferences: {
+          worktreeBranchPrefix: "th/",
+          defaultUseWorktree: false,
+          defaultAllowRemoteControl: false
+        }
+      });
+      expect(within(section).getByTestId("worktree-preferences-feedback").textContent).toContain(
+        "默认关闭远程接管"
+      );
+    });
+    expect(useHarnessStore.getState().settings?.worktreePreferences?.defaultAllowRemoteControl).toBe(
+      false
+    );
+
+    // 关闭弹窗后重新打开，开关仍保持关闭
+    act(() => {
+      useHarnessStore.setState({ settingsModalOpen: false });
+    });
+    rerender(<SettingsModal />);
+    act(() => {
+      useHarnessStore.setState({ settingsModalOpen: true });
+    });
+    rerender(<SettingsModal />);
+
+    const reopenedDialog = screen.getByRole("dialog", { name: "设置" });
+    fireEvent.click(within(reopenedDialog).getByTestId("settings-nav-worktree"));
+    expect(
+      within(reopenedDialog).getByTestId("default-remote-control-toggle").getAttribute("aria-checked")
+    ).toBe("false");
+  });
 });

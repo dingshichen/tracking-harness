@@ -527,7 +527,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     controlRole === "taken_over"
       ? "已在其他设备被接管，请先重新接管此会话..."
       : controlRole === "observer"
-        ? "正在其他设备运行，请先接管此会话..."
+        ? remoteTakeoverClosed
+          ? "正在其他设备运行，未开放远程接管"
+          : "正在其他设备运行，请先接管此会话..."
         : isCloudOfflineReadOnly
           ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
           : isAwaitingInterrupt
