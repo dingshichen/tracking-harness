@@ -23,9 +23,15 @@ import {
   inferBinaryMimeTypeFromFilename,
   inferWorkspaceReadMimeType,
   type FileEntryInfo,
+  type GlobSearchOptions,
+  type GlobSearchResult,
+  type GrepSearchOptions,
+  type GrepSearchResult,
   type IFileSystemDriver,
   type IShellDriver,
   type MemoryFileSummary,
+  type ReadTextWindowOptions,
+  type ReadTextWindowResult,
   type SkillSummary
 } from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
@@ -39,7 +45,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   private readonly textDecoder = new TextDecoder();
 
   constructor(
-    private readonly fsDriver: IFileSystemDriver,
+    readonly fsDriver: IFileSystemDriver,
     private readonly shellDriver: IShellDriver
   ) {
     this.id = `${fsDriver.id}:${shellDriver.id}`;
@@ -72,6 +78,17 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
           mimeType: binaryMime
         };
       }
+      if (this.fsDriver.readWindow) {
+        const windowRes = await this.fsDriver.readWindow(normalized, { offset, limit });
+        return {
+          content: windowRes.content,
+          mimeType: inferWorkspaceReadMimeType(normalized),
+          startLine: windowRes.startLine,
+          endLine: windowRes.endLine,
+          ...(windowRes.totalLines !== undefined ? { totalLines: windowRes.totalLines } : {}),
+          ...(windowRes.nextOffset !== undefined ? { nextOffset: windowRes.nextOffset } : {})
+        };
+      }
       const text = await this.fsDriver.read(normalized, offset, limit);
       const lines = text.split("\n");
       return {
@@ -83,6 +100,72 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * 按护栏窗口流式读取工作区文本文件，返回完整的部分视图与预算截断元数据。
+   * @author ding.shichen
+   */
+  async readWindow(
+    filePath: string,
+    options: ReadTextWindowOptions = {}
+  ): Promise<ReadTextWindowResult> {
+    const normalized = normalizePosixPath(filePath);
+    if (this.fsDriver.readWindow) {
+      return this.fsDriver.readWindow(normalized, options);
+    }
+    const offset = Math.max(0, options.offset ?? 0);
+    const limit = Math.max(1, options.limit ?? 500);
+    const maxBytes = options.allowLarge ? 8 * 1024 * 1024 : 256 * 1024;
+    const maxChars = options.allowLarge ? 800_000 : 100_000;
+    const text = await this.fsDriver.read(normalized, offset, limit + 1);
+    const lines = text.split("\n");
+    const hasMoreByLines = lines.length > limit;
+    const candidateLines = hasMoreByLines ? lines.slice(0, limit) : lines;
+
+    const keptLines: string[] = [];
+    let usedBytes = 0;
+    let usedChars = 0;
+    let truncatedByBudget = false;
+    for (const line of candidateLines) {
+      const addBytes = Buffer.byteLength(line, "utf8") + (keptLines.length > 0 ? 1 : 0);
+      const addChars = line.length + (keptLines.length > 0 ? 1 : 0);
+      if (usedBytes + addBytes > maxBytes || usedChars + addChars > maxChars) {
+        if (keptLines.length === 0) {
+          keptLines.push(line.slice(0, maxChars));
+        }
+        truncatedByBudget = true;
+        break;
+      }
+      keptLines.push(line);
+      usedBytes += addBytes;
+      usedChars += addChars;
+    }
+
+    const joined = keptLines.join("\n");
+    const hasMore = hasMoreByLines || truncatedByBudget;
+    return {
+      content: joined,
+      startLine: offset + 1,
+      endLine: offset + keptLines.length,
+      ...(hasMore ? { nextOffset: offset + keptLines.length } : {}),
+      hasMore,
+      partial: offset > 0 || hasMore,
+      truncatedByBudget,
+      fileSizeBytes: Buffer.byteLength(text, "utf8")
+    };
+  }
+
+  /**
+   * 透传底层驱动的二进制字节读取能力。
+   * @author ding.shichen
+   */
+  async readBinaryBytes(filePath: string): Promise<Uint8Array | null> {
+    const normalized = normalizePosixPath(filePath);
+    if (this.fsDriver.readBinary) {
+      return this.fsDriver.readBinary(normalized);
+    }
+    return null;
   }
 
   async readRaw(filePath: string): Promise<ReadRawResult> {
@@ -209,6 +292,22 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     maxCount?: number | null
   ): Promise<GrepResult> {
     try {
+      if (this.fsDriver.grepDetailed) {
+        const res = await this.fsDriver.grepDetailed(pattern, path ?? "/", glob ?? null, {
+          maxMatches: maxCount ?? undefined
+        });
+        if (res.error) {
+          return { error: res.error };
+        }
+        return {
+          matches: res.matches.map((m) => ({
+            path: m.path,
+            line: m.line,
+            text: m.text
+          })),
+          ...(res.truncated ? { truncated: true } : {})
+        };
+      }
       const res = await this.fsDriver.grepRaw(pattern, path ?? "/", glob ?? null);
       if (typeof res === "string") {
         return { error: res };
@@ -227,6 +326,27 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     }
   }
 
+  /**
+   * 暴露包含截断标记与正则诊断的结构化 grep 结果。
+   * @author ding.shichen
+   */
+  async grepDetailed(
+    pattern: string,
+    path?: string | null,
+    glob?: string | null,
+    options?: GrepSearchOptions
+  ): Promise<GrepSearchResult> {
+    if (this.fsDriver.grepDetailed) {
+      return this.fsDriver.grepDetailed(pattern, path ?? "/", glob ?? null, options);
+    }
+    const fallback = await this.grep(pattern, path, glob, options?.maxMatches);
+    return {
+      matches: fallback.matches ?? [],
+      truncated: Boolean(fallback.truncated),
+      error: fallback.error
+    };
+  }
+
   async glob(pattern: string, path = "/"): Promise<GlobResult> {
     try {
       const entries = await this.fsDriver.globInfo(pattern, normalizePosixPath(path));
@@ -240,6 +360,27 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  /**
+   * 暴露带截断标记与总数的 glob 详细结果。
+   * @author ding.shichen
+   */
+  async globDetailed(
+    pattern: string,
+    path = "/",
+    options?: GlobSearchOptions
+  ): Promise<GlobSearchResult> {
+    const normalized = normalizePosixPath(path);
+    if (this.fsDriver.globDetailed) {
+      return this.fsDriver.globDetailed(pattern, normalized, options);
+    }
+    const entries = await this.fsDriver.globInfo(pattern, normalized);
+    return {
+      entries,
+      truncated: false,
+      totalCount: entries.length
+    };
   }
 
   async execute(command: string): Promise<ExecuteResponse> {
@@ -816,17 +957,41 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
         };
       }
       const existing = await this.source.readMemoryFile(canonical);
-      if (existing === null || !existing.includes(oldString)) {
+      if (existing === null) {
         return {
-          error: `Text not found in ${canonical}`,
+          error: `Error: Memory file not found: ${canonical}`,
+          path: normalizePosixPath(filePath),
+          occurrences: 0,
+          filesUpdate: null
+        };
+      }
+      if (oldString === "" && existing !== "") {
+        return {
+          error: `Error: old_string cannot be empty when '${canonical}' already has content.`,
           path: normalizePosixPath(filePath),
           occurrences: 0,
           filesUpdate: null
         };
       }
       const parts = existing.split(oldString);
-      const occurrences = replaceAll ? parts.length - 1 : 1;
-      const updated = replaceAll ? parts.join(newString) : existing.replace(oldString, newString);
+      const occurrences = existing === "" && oldString === "" ? 0 : parts.length - 1;
+      if (occurrences === 0 && !(existing === "" && oldString === "")) {
+        return {
+          error: `Error: String not found in '${canonical}'. Please call read_file to inspect exact text before editing.`,
+          path: normalizePosixPath(filePath),
+          occurrences: 0,
+          filesUpdate: null
+        };
+      }
+      if (occurrences > 1 && !replaceAll) {
+        return {
+          error: `Error: String has multiple occurrences (appears ${occurrences} times) in '${canonical}'. Use replace_all=true or include more context.`,
+          path: normalizePosixPath(filePath),
+          occurrences: 0,
+          filesUpdate: null
+        };
+      }
+      const updated = existing === "" && oldString === "" ? newString : parts.join(newString);
       await this.source.writeMemoryFile(canonical, updated);
       return { path: normalizePosixPath(filePath), occurrences, filesUpdate: null };
     }

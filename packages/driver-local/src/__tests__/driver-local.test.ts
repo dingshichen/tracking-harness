@@ -16,7 +16,8 @@ import {
   LocalFileSystemDriver,
   normalizeSkillText,
   parseSkillFrontmatter,
-  removeGitWorktree
+  removeGitWorktree,
+  resetRipgrepBinaryCache
 } from "../index.js";
 
 const execFileAsync = promisify(execFile);
@@ -1821,6 +1822,106 @@ describe("driver-local", () => {
       expect(escaped.servers).toEqual([]);
       expect(escaped.issues[0]?.code).toBe("read_error");
     }
+  });
+
+  it("#235 ripgrep 正则搜索、.gitignore 共享忽略、流式读取护栏与严格编辑语义", async () => {
+    const root = await makeTempWorkspace();
+    const fsDriver = new LocalFileSystemDriver(root);
+
+    await fs.writeFile(path.join(root, ".gitignore"), "ignored_dir/\nsecret.log\n", "utf8");
+    await fs.mkdir(path.join(root, "src"), { recursive: true });
+    await fs.mkdir(path.join(root, "ignored_dir"), { recursive: true });
+    await fs.mkdir(path.join(root, "node_modules", "pkg"), { recursive: true });
+
+    await fs.writeFile(path.join(root, "src", "alpha.ts"), "export const token_123 = 'ok';\n", "utf8");
+    await fs.writeFile(path.join(root, "src", "beta.ts"), "export const token_456 = 'ok';\n", "utf8");
+    await fs.writeFile(path.join(root, "ignored_dir", "hidden.ts"), "export const token_999 = 'ignored';\n", "utf8");
+    await fs.writeFile(path.join(root, "secret.log"), "token_777\n", "utf8");
+    await fs.writeFile(path.join(root, "node_modules", "pkg", "index.js"), "token_888\n", "utf8");
+    // 超过 512KB 的大文件默认跳过
+    await fs.writeFile(path.join(root, "src", "huge.txt"), `token_555\n${"x".repeat(600 * 1024)}`, "utf8");
+
+    // 1. 正则搜索与 .gitignore / node_modules / >512KB 跳过
+    const regexHits = await fsDriver.grepDetailed("token_\\d{3}", "/", "*.ts");
+    expect(regexHits.error).toBeUndefined();
+    expect(regexHits.matches.map((m) => m.path).sort()).toEqual(["/src/alpha.ts", "/src/beta.ts"]);
+
+    // 2. 显式指向 gitignored 单文件时仍可搜索
+    const explicitIgnored = await fsDriver.grepDetailed("token_777", "/secret.log");
+    expect(explicitIgnored.error).toBeUndefined();
+    expect(explicitIgnored.matches).toHaveLength(1);
+    expect(explicitIgnored.matches[0]?.path).toBe("/secret.log");
+
+    // 3. 非法正则返回可改写诊断而非空结果
+    const badRegex = await fsDriver.grepRaw("[unclosed(", "/");
+    expect(typeof badRegex).toBe("string");
+    expect(String(badRegex)).toContain("正则");
+
+    // 4. 命中上限截断标记
+    const capped = await fsDriver.grepDetailed("token_\\d+", "/", null, { maxMatches: 1 });
+    expect(capped.matches).toHaveLength(1);
+    expect(capped.truncated).toBe(true);
+
+    // 5. 缺失 rg 时显式报错，绝不静默退化回 JS 子串扫描
+    const prevRg = process.env.HARNESS_RG_PATH;
+    process.env.HARNESS_RG_PATH = path.join(root, "missing-rg-bin");
+    resetRipgrepBinaryCache();
+    try {
+      const noRgRes = await fsDriver.grepRaw("token_123", "/");
+      expect(typeof noRgRes).toBe("string");
+      expect(String(noRgRes)).toContain("ripgrep");
+    } finally {
+      if (prevRg === undefined) delete process.env.HARNESS_RG_PATH;
+      else process.env.HARNESS_RG_PATH = prevRg;
+      resetRipgrepBinaryCache();
+    }
+
+    // 6. glob 与 grep 共用同一套忽略规则，按 mtime 倒序且支持截断标记
+    const futureTime = new Date(Date.now() + 5000);
+    await fs.utimes(path.join(root, "src", "alpha.ts"), futureTime, futureTime);
+    const globRes = await fsDriver.globDetailed("**/*.ts", "/");
+    expect(globRes.entries.map((e) => e.path)).toEqual(["/src/alpha.ts", "/src/beta.ts"]);
+    expect(globRes.entries.every((e) => !e.isDir && e.size > 0)).toBe(true);
+    const globCapped = await fsDriver.globDetailed("**/*", "/", { limit: 1 });
+    expect(globCapped.entries).toHaveLength(1);
+    expect(globCapped.truncated).toBe(true);
+    expect(globCapped.totalCount).toBeGreaterThan(1);
+
+    // 7. readWindow 分层护栏与 allowLarge
+    const manyLines = Array.from({ length: 1200 }, (_, i) => `line_${i + 1}_${"a".repeat(300)}`).join("\n");
+    await fs.writeFile(path.join(root, "src", "large.txt"), manyLines, "utf8");
+    const part1 = await fsDriver.readWindow("/src/large.txt", { offset: 0, limit: 500 });
+    expect(part1.partial).toBe(true);
+    expect(part1.hasMore).toBe(true);
+    expect(part1.truncatedByBudget).toBe(true);
+    expect(part1.startLine).toBe(1);
+    expect(part1.endLine).toBe(part1.nextOffset);
+    expect(part1.endLine).toBeGreaterThan(100);
+    expect(part1.endLine).toBeLessThan(500);
+
+    const largeAll = await fsDriver.readWindow("/src/large.txt", { allowLarge: true });
+    expect(largeAll.partial).toBe(false);
+    expect(largeAll.totalLines).toBe(1200);
+
+    // 8. edit 严格唯一匹配与编码拒绝
+    await fs.writeFile(path.join(root, "src", "dup.txt"), "foo bar\nfoo bar\n", "utf8");
+    const dupFail = await fsDriver.edit("/src/dup.txt", "foo", "baz", false);
+    expect(dupFail.error).toContain("multiple occurrences");
+    expect(dupFail.error).toContain("replace_all");
+    expect(await fs.readFile(path.join(root, "src", "dup.txt"), "utf8")).toBe("foo bar\nfoo bar\n");
+
+    const zeroFail = await fsDriver.edit("/src/dup.txt", "missing", "baz", false);
+    expect(zeroFail.error).toContain("String not found");
+
+    const dupAll = await fsDriver.edit("/src/dup.txt", "foo", "baz", true);
+    expect(dupAll.occurrences).toBe(2);
+
+    await fs.writeFile(path.join(root, "src", "invalid-utf8.txt"), Buffer.from([0xff, 0xfe, 0x41]));
+    const invalidUtf8Edit = await fsDriver.edit("/src/invalid-utf8.txt", "A", "B", false);
+    expect(invalidUtf8Edit.error).toContain("UTF-8");
+
+    const badWrite = await fsDriver.write("/src/malformed.txt", "bad\uD800surrogate");
+    expect(badWrite.error).toContain("代理项");
   });
 
   it("supports creating, editing, importing skills safely across scopes and rejects traversal (#181)", async () => {

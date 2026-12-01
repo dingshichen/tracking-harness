@@ -1,11 +1,23 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import fg from "fast-glob";
+import {
+  editTextFileStrict,
+  readTextFileWindow,
+  runRipgrepGlob,
+  runRipgrepSearch,
+  validateSafeUtf8Text
+} from "@tracking-harness/driver-local";
 import type {
   EditFileResult,
   FileEntryInfo,
+  GlobSearchOptions,
+  GlobSearchResult,
   GrepMatch,
+  GrepSearchOptions,
+  GrepSearchResult,
   IFileSystemDriver,
+  ReadTextWindowOptions,
+  ReadTextWindowResult,
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
@@ -72,9 +84,20 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
   }
 
   async read(filePath: string, offset = 0, limit = 500): Promise<string> {
+    const res = await this.readWindow(filePath, { offset, limit, rejectBinary: false });
+    return res.content;
+  }
+
+  /**
+   * 按护栏窗口流式读取沙箱文本文件，避免将超大文件一次性读入内存。
+   * @author ding.shichen
+   */
+  async readWindow(
+    filePath: string,
+    options: ReadTextWindowOptions = {}
+  ): Promise<ReadTextWindowResult> {
     const { abs } = this.resolveSafe(filePath);
-    const body = await fs.readFile(abs, "utf8");
-    return body.split(/\r?\n/).slice(offset, offset + limit).join("\n");
+    return readTextFileWindow(abs, options);
   }
 
   async readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }> {
@@ -99,6 +122,10 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
 
   async write(filePath: string, content: string): Promise<WriteFileResult> {
     try {
+      const validationErr = validateSafeUtf8Text(content, "文件内容");
+      if (validationErr) {
+        return { error: validationErr };
+      }
       const { abs, relPosix } = this.resolveSafe(filePath);
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content, "utf8");
@@ -131,32 +158,33 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
   ): Promise<EditFileResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(filePath);
-      const existing = await fs.readFile(abs, "utf8");
-      if (!existing.includes(oldString)) return { error: `Text not found in ${relPosix}` };
-      const updated = replaceAll
-        ? existing.split(oldString).join(newString)
-        : existing.replace(oldString, newString);
-      const occurrences = replaceAll ? existing.split(oldString).length - 1 : 1;
-      await fs.writeFile(abs, updated, "utf8");
-      return { path: relPosix, occurrences };
+      return await editTextFileStrict(abs, relPosix, oldString, newString, replaceAll);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
   }
 
   async globInfo(pattern: string, dirPath = "/"): Promise<FileEntryInfo[]> {
+    const detailed = await this.globDetailed(pattern, dirPath);
+    return detailed.entries;
+  }
+
+  /**
+   * 按 glob 模式枚举沙箱工作区文件（共享 ripgrep 忽略规则，返回真实 size/isDir 并按修改时间倒序）。
+   * @author ding.shichen
+   */
+  async globDetailed(
+    pattern: string,
+    dirPath = "/",
+    options?: GlobSearchOptions
+  ): Promise<GlobSearchResult> {
     const { abs, relPosix } = this.resolveSafe(dirPath);
-    const matches = await fg(pattern, {
-      cwd: abs,
-      ignore: ["**/node_modules/**", "**/.git/**", "**/dist/**"]
+    return runRipgrepGlob({
+      targetAbs: abs,
+      targetRelPosix: relPosix,
+      pattern,
+      options
     });
-    const base = relPosix === "/" ? "" : relPosix;
-    return matches.slice(0, 500).map((rel) => ({
-      path: `${base}/${rel.replaceAll("\\", "/")}`,
-      name: path.basename(rel),
-      isDir: false,
-      size: 0
-    }));
   }
 
   async grepRaw(
@@ -164,27 +192,36 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
     dirPath?: string | null,
     glob?: string | null
   ): Promise<GrepMatch[] | string> {
+    const res = await this.grepDetailed(pattern, dirPath, glob);
+    if (res.error) return res.error;
+    return res.matches;
+  }
+
+  /**
+   * 调用 ripgrep 正则引擎搜索沙箱工作区内容，与本地驱动保持一致的 `.gitignore`、大文件与截断策略。
+   * @author ding.shichen
+   */
+  async grepDetailed(
+    pattern: string,
+    dirPath?: string | null,
+    glob?: string | null,
+    options?: GrepSearchOptions
+  ): Promise<GrepSearchResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(dirPath ?? "/");
-      const files = await fg(glob || "**/*", {
-        cwd: abs,
-        onlyFiles: true,
-        ignore: ["**/node_modules/**", "**/.git/**", "**/dist/**"]
+      return await runRipgrepSearch({
+        targetAbs: abs,
+        targetRelPosix: relPosix,
+        pattern,
+        glob,
+        options
       });
-      const base = relPosix === "/" ? "" : relPosix;
-      const matches: GrepMatch[] = [];
-      for (const rel of files.slice(0, 300)) {
-        const body = await fs.readFile(path.join(abs, rel), "utf8").catch(() => "");
-        if (!body || body.includes("\u0000")) continue;
-        body.split(/\r?\n/).forEach((line, idx) => {
-          if (line.includes(pattern) && matches.length < 200) {
-            matches.push({ path: `${base}/${rel.replaceAll("\\", "/")}`, line: idx + 1, text: line });
-          }
-        });
-      }
-      return matches;
     } catch (err) {
-      return err instanceof Error ? err.message : String(err);
+      return {
+        matches: [],
+        truncated: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
   }
 
