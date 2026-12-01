@@ -175,6 +175,67 @@ export class HarnessRpcClient {
     return (await res.json()) as AttachmentRef;
   }
 
+  /**
+   * 以 Base64 形式读取工作区或会话隔离路径文件的原始字节，供附件上传流程复用。
+   * @author ding.shichen
+   */
+  async readWorkspaceFileBinary(input: {
+    path: string;
+    sessionId?: string;
+  }): Promise<{
+    path: string;
+    name: string;
+    contentBase64: string;
+    mimeType?: string;
+    sizeBytes?: number;
+  }> {
+    const trimmedPath = input.path.trim();
+    if (!trimmedPath) {
+      throw new Error("文件路径无效，无法读取。");
+    }
+    const res = await this.call("workspace.readFile", {
+      path: trimmedPath,
+      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      encoding: "base64"
+    });
+    if (typeof res.contentBase64 !== "string") {
+      throw new Error("无法读取该工作区文件的原始内容。");
+    }
+    const resolvedPath = res.path || trimmedPath;
+    const baseName =
+      resolvedPath.split(/[\\/]/).filter(Boolean).pop() ||
+      trimmedPath.split(/[\\/]/).filter(Boolean).pop() ||
+      "attachment";
+    return {
+      path: resolvedPath,
+      name: baseName,
+      contentBase64: res.contentBase64,
+      ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+      ...(typeof res.sizeBytes === "number" ? { sizeBytes: res.sizeBytes } : {})
+    };
+  }
+
+  /**
+   * 读取工作区文件原始字节并上传为当前会话（或默认工作区）的附件引用。
+   * @author ding.shichen
+   */
+  async uploadWorkspaceFile(input: {
+    path: string;
+    name?: string;
+    sessionId?: string;
+  }): Promise<AttachmentRef> {
+    const binary = await this.readWorkspaceFileBinary({
+      path: input.path,
+      sessionId: input.sessionId
+    });
+    return this.uploadFile({
+      name: input.name?.trim() || binary.name,
+      contentBase64: binary.contentBase64,
+      ...(binary.mimeType ? { mimeType: binary.mimeType } : {}),
+      ...(input.sessionId ? { sessionId: input.sessionId } : {})
+    });
+  }
+
   subscribe(
     sessionId: string,
     afterSeq: number,

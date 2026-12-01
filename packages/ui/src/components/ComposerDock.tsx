@@ -57,8 +57,10 @@ import {
   formatUploadFailureReason,
   hasDraggableFiles,
   prepareBrowserFileForUpload,
+  prepareWorkspaceFileForUpload,
   resolveBrowserUploadFileName,
-  shouldPreventPasteDefault
+  shouldPreventPasteDefault,
+  type WorkspaceAttachmentSource
 } from "../utils/attachment-upload.js";
 import {
   formatPermissionModeLabel,
@@ -338,6 +340,10 @@ export interface ComposerAttachmentIngress {
     files: File[],
     options?: { preflightFailures?: string[]; originSessionId?: string | null }
   ) => Promise<void>;
+  uploadWorkspaceFiles: (
+    files: WorkspaceAttachmentSource[],
+    options?: { originSessionId?: string | null }
+  ) => Promise<void>;
 }
 
 export interface ComposerDockProps {
@@ -365,8 +371,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     executionMode,
     cloudSyncStatus,
     sessionSyncById,
-    localContinueSessionIds,
-    resolveSessionSyncConflict,
+    retrySessionSync,
     effectiveCatalog,
     environment,
     recentWorkspaceRoots,
@@ -496,13 +501,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const visionUnsupported = Boolean(
     activeModel && hasImageAttachment && !activeModel.supportsVision
   );
-  const syncTargetKey = activeSessionId ?? "__workspace__";
   const isCloudOfflineReadOnly =
     executionMode === "cloud" &&
     (cloudSyncStatus === "offline" ||
       (activeSessionId !== null &&
-        sessionSyncById[activeSessionId]?.syncStatus === "offline")) &&
-    !localContinueSessionIds[syncTargetKey];
+        sessionSyncById[activeSessionId]?.syncStatus === "offline"));
   const isSwitchingSessionDetail = Boolean(
     loadingSessionId && loadingSessionId !== activeSessionId
   );
@@ -538,7 +541,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ? "正在其他设备运行，未开放远程接管"
             : "正在其他设备运行，请先接管此会话..."
           : isCloudOfflineReadOnly
-            ? "当前离线只读，请先恢复连线或选择「在本机继续」..."
+            ? "当前网络已离线，恢复连接后可继续发送..."
             : isAwaitingInterrupt
               ? "请先处理上方的待确认提示..."
               : "输入 / 查看快捷命令";
@@ -957,6 +960,22 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   };
 
+  const canStartAttachmentUpload = (originSessionId: string | null): boolean => {
+    if (isCloudOfflineReadOnly) {
+      if (getEffectiveSessionId() === originSessionId) {
+        setUploadError("当前网络已离线，恢复连接后再上传附件。");
+      }
+      return false;
+    }
+    if (isRemoteReadOnly && awaitingKind !== "takeover") {
+      if (getEffectiveSessionId() === originSessionId) {
+        setUploadError("当前会话正由其他设备控制，请先接管此会话后再上传附件。");
+      }
+      return false;
+    }
+    return true;
+  };
+
   /**
    * 浏览器端文件上传统一入口（文件选择、剪贴板粘贴与拖放共用同一上传队列与会话归属逻辑）。
    *
@@ -971,18 +990,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     const originSessionId =
       options?.originSessionId !== undefined ? options.originSessionId : getEffectiveSessionId();
 
-    if (isCloudOfflineReadOnly) {
-      if (getEffectiveSessionId() === originSessionId) {
-        setUploadError("当前处于离线只读状态，请先恢复连线或选择「在本机继续」后再上传附件。");
-      }
-      return;
-    }
-    if (isRemoteReadOnly && awaitingKind !== "takeover") {
-      if (getEffectiveSessionId() === originSessionId) {
-        setUploadError("当前会话正由其他设备控制，请先接管此会话后再上传附件。");
-      }
-      return;
-    }
+    if (!canStartAttachmentUpload(originSessionId)) return;
 
     const batchNow = Date.now();
     const indexedFiles = files.map((file, idx) => ({ file, idx }));
@@ -995,12 +1003,46 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     );
   };
 
+  /**
+   * 工作区文件树文件添加到待发送附件统一入口：读取工作区原始字节并上传至当前会话。
+   *
+   * @author ding.shichen
+   */
+  const uploadWorkspaceFiles = async (
+    files: WorkspaceAttachmentSource[],
+    options?: { originSessionId?: string | null }
+  ) => {
+    if (files.length === 0) return;
+    const originSessionId =
+      options?.originSessionId !== undefined
+        ? options.originSessionId
+        : useHarnessStore.getState().activeSessionId;
+
+    if (!canStartAttachmentUpload(originSessionId)) return;
+
+    await uploadAttachmentBatch(
+      files,
+      (item) =>
+        prepareWorkspaceFileForUpload(client, item, {
+          sessionId: originSessionId ?? undefined
+        }),
+      (item) =>
+        item.name?.trim() ||
+        item.path.split(/[\\/]/).filter(Boolean).pop() ||
+        item.path,
+      originSessionId
+    );
+  };
+
   const uploadBrowserFilesRef = useRef(uploadBrowserFiles);
   uploadBrowserFilesRef.current = uploadBrowserFiles;
+  const uploadWorkspaceFilesRef = useRef(uploadWorkspaceFiles);
+  uploadWorkspaceFilesRef.current = uploadWorkspaceFiles;
   useLayoutEffect(() => {
     if (!attachmentIngressRef) return;
     attachmentIngressRef.current = {
-      uploadBrowserFiles: (files, options) => uploadBrowserFilesRef.current(files, options)
+      uploadBrowserFiles: (files, options) => uploadBrowserFilesRef.current(files, options),
+      uploadWorkspaceFiles: (files, options) => uploadWorkspaceFilesRef.current(files, options)
     };
     return () => {
       attachmentIngressRef.current = null;
@@ -1989,14 +2031,15 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         >
           <span className="flex min-w-0 items-center gap-2">
             <WifiOff className="h-3.5 w-3.5 shrink-0 text-status-warn-fg" aria-hidden="true" />
-            <span className="truncate">当前处于离线只读状态，仅可查阅历史记录。</span>
+            <span className="truncate">当前网络已离线，仅可查看已加载内容。</span>
           </span>
           <button
             type="button"
-            onClick={() => void resolveSessionSyncConflict("continue_local", syncTargetKey)}
+            data-testid="composer-offline-retry-btn"
+            onClick={() => void retrySessionSync()}
             className="shrink-0 rounded-lg border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover"
           >
-            在本机继续
+            重试连接
           </button>
         </div>
       )}

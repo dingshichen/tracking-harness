@@ -7087,6 +7087,21 @@ async function main() {
             `10i 会话行悬停 title 缺少云端来源详情: title=${firstBtnTitle}`
           );
         }
+        if (
+          firstBtnTitle.includes("已同步") ||
+          firstBtnTitle.includes("同步中") ||
+          firstBtnTitle.includes("同步：")
+        ) {
+          throw new Error(`10i 正常态悬停 title 不得出现同步文案: title=${firstBtnTitle}`);
+        }
+        const sidebarTextNormal = (await sidebar.textContent()) ?? "";
+        if (
+          sidebarTextNormal.includes("已同步") ||
+          sidebarTextNormal.includes("同步中") ||
+          sidebarTextNormal.includes("云端同步")
+        ) {
+          throw new Error(`10i 正常态侧栏不得出现同步文案: ${sidebarTextNormal}`);
+        }
 
         // #196：新建草稿空会话页不应显示「最近云端会话」或「尚无可恢复的云端会话」续会卡片，可从侧栏点击进入已有会话
         await sidebar.getByRole("button", { name: "新建对话", exact: true }).click();
@@ -7148,7 +7163,7 @@ async function main() {
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await sidebar.locator("[data-session-id]").first().waitFor({ state: "visible", timeout: 10_000 });
 
-        // 模拟同步失败，验证错误横幅与「重试同步」「在本机继续」「稍后查看」，以及异常态侧栏同步条
+        // #222：模拟连接失败，验证错误横幅与「重试连接」「稍后查看」（不含「在本机继续」与「同步失败」）
         syncFailInterceptActive = true;
         await page.route("**/rpc", async (route) => {
           const req = route.request();
@@ -7165,7 +7180,7 @@ async function main() {
               body: JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
-                error: { code: -32000, message: "模拟云端同步超时 (503)" }
+                error: { code: -32000, message: "模拟云端连接超时 (503)" }
               })
             });
             return;
@@ -7177,10 +7192,20 @@ async function main() {
         const errBanner = page.getByTestId("session-sync-banner");
         await errBanner.waitFor({ state: "visible", timeout: 8_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "error") {
-          throw new Error(`10i 同步失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+          throw new Error(`10i 失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        }
+        const errBannerText = (await errBanner.textContent()) ?? "";
+        if (
+          errBannerText.includes("同步失败") ||
+          errBannerText.includes("在本机继续") ||
+          errBannerText.includes("云端同步")
+        ) {
+          throw new Error(`10i 失败横幅残留禁止文案: ${errBannerText}`);
         }
         await page.getByTestId("sync-banner-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
-        await page.getByTestId("sync-banner-continue-local-btn").waitFor({ state: "visible", timeout: 3_000 });
+        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
+          throw new Error("10i #222 不得再渲染 sync-banner-continue-local-btn");
+        }
         await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
 
         await page.locator('button[title="切换到深色主题"]').click();
@@ -7198,20 +7223,38 @@ async function main() {
           { timeout: 8_000 }
         );
 
-        // 离线只读与「在本机继续」，验证异常态侧栏同步条显示与重试按钮存在
+        // #222：离线只读验证（无「在本机继续」、稍后查看不解锁输入、恢复 online 后重新查询解除只读）
         await page.evaluate(() => window.dispatchEvent(new Event("offline")));
         await errBanner.waitFor({ state: "visible", timeout: 5_000 });
         if ((await errBanner.getAttribute("data-sync-kind")) !== "offline") {
           throw new Error(`10i 离线横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
         }
+        const offlineBannerText = (await errBanner.textContent()) ?? "";
+        if (
+          offlineBannerText.includes("已同步") ||
+          offlineBannerText.includes("在本机继续") ||
+          offlineBannerText.includes("重新同步")
+        ) {
+          throw new Error(`10i 离线横幅残留同步或本机继续文案: ${offlineBannerText}`);
+        }
+        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
+          throw new Error("10i 离线态不得存在「在本机继续」按钮");
+        }
         await sidebar
           .locator('[data-testid="sidebar-cloud-sync-bar"][data-sync-status="offline"]')
           .waitFor({ state: "visible", timeout: 5_000 });
-        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "visible", timeout: 5_000 });
-        await page.getByTestId("sync-banner-continue-local-btn").click();
+        const offlineGuard = page.getByTestId("composer-offline-readonly-guard");
+        await offlineGuard.waitFor({ state: "visible", timeout: 5_000 });
+        const offlineGuardText = (await offlineGuard.textContent()) ?? "";
+        if (offlineGuardText.includes("在本机继续")) {
+          throw new Error(`10i 离线输入守卫不得出现「在本机继续」: ${offlineGuardText}`);
+        }
+        await page.getByTestId("sync-banner-defer-btn").click();
         await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
-        await page.getByTestId("composer-offline-readonly-guard").waitFor({ state: "hidden", timeout: 5_000 });
+        await offlineGuard.waitFor({ state: "visible", timeout: 5_000 });
+
         await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await offlineGuard.waitFor({ state: "hidden", timeout: 8_000 });
         await page.waitForFunction(
           () => document.querySelector('[data-testid="sidebar-cloud-sync-bar"]') === null,
           undefined,
@@ -8938,6 +8981,366 @@ async function main() {
         for (const sid of createdIds) {
           await rpc23("session.delete", { sessionId: sid }, `23a-del-${sid}`).catch(() => {});
         }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+      }
+    });
+
+    // 22. Issue #212：被接管后原设备收回控制权的反向互斥与实时同步门禁
+    await runScenario(scenarios, "22-remote-control-reclaim-mutex", async () => {
+      const rpc22Raw = async (method, params, id, extraHeaders = {}) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId,
+            ...extraHeaders
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const text = await res.text();
+        let json = null;
+        try {
+          json = JSON.parse(text);
+        } catch {
+          json = null;
+        }
+        return { status: res.status, text, json };
+      };
+
+      const rpc22 = async (method, params, id, extraHeaders = {}) => {
+        const res = await rpc22Raw(method, params, id, extraHeaders);
+        if (!res.json || res.json.error) {
+          throw new Error(`RPC ${method} 失败 (HTTP ${res.status}): ${res.text}`);
+        }
+        return res.json.result;
+      };
+
+      const expandSidebarIfNeeded = async (targetPage) => {
+        await targetPage
+          .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+          .first()
+          .waitFor({ state: "visible", timeout: 20_000 });
+        const sidebar = targetPage.locator('aside[aria-label="左侧导航栏"]');
+        if (!(await sidebar.isVisible().catch(() => false))) {
+          await targetPage.locator('button[aria-label="展开左侧导航栏"]').click();
+          await sidebar.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return sidebar;
+      };
+
+      const expandInspectorIfNeeded = async (targetPage) => {
+        const inspector = targetPage.locator('aside[aria-label="右侧检查器"]');
+        if (!(await inspector.isVisible().catch(() => false))) {
+          await targetPage.locator('button[title="展开右侧检查器"]').click();
+          await inspector.waitFor({ state: "visible", timeout: 5_000 });
+        }
+        return inspector;
+      };
+
+      const pollSessionUntil = async (predicate, label, timeoutMs = 12_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const list = await rpc22("session.list", {}, `22-poll-${Date.now()}`);
+          const hit = Array.isArray(list) ? list.find(predicate) : null;
+          if (hit) return hit;
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        throw new Error(`22 轮询会话超时: ${label}`);
+      };
+
+      const pollDetailUntil = async (sid, predicate, label, timeoutMs = 16_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const detail = await rpc22("session.get", { sessionId: sid }, `22-detail-${Date.now()}`);
+          if (predicate(detail)) return detail;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        throw new Error(`22 轮询会话详情超时: ${label}`);
+      };
+
+      const origSettings = await rpc22("settings.get", {}, "22-orig-settings");
+      const origWorktreePrefs = origSettings?.worktreePreferences ?? {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: false,
+        defaultAllowRemoteControl: true
+      };
+      const mockModel = (origSettings?.models ?? []).find(
+        (m) => m.enabled && (m.provider === "mock" || String(m.model).includes("mock"))
+      );
+      let switchedModel = false;
+      let switchedAllowRemote = false;
+      let reclaimSessionId = "";
+
+      const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+      const pageB = await contextB.newPage();
+      attachListeners(pageB, "web-device-b-22");
+
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        if (origWorktreePrefs.defaultAllowRemoteControl === false || (mockModel && origSettings?.activeModelId !== mockModel.id)) {
+          await rpc22(
+            "settings.update",
+            {
+              worktreePreferences: {
+                worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+                defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+                defaultAllowRemoteControl: true
+              },
+              ...(mockModel && origSettings?.activeModelId !== mockModel.id ? { activeModelId: mockModel.id } : {})
+            },
+            "22-enable-mock-and-remote"
+          );
+          if (origWorktreePrefs.defaultAllowRemoteControl === false) switchedAllowRemote = true;
+          if (mockModel && origSettings?.activeModelId !== mockModel.id) switchedModel = true;
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        }
+        await expandSidebarIfNeeded(page);
+
+        // 1. 设备 B 完成同账号 SSO 登录
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          contextB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupB.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupB.locator('button[type="submit"]').click();
+        await expandSidebarIfNeeded(pageB);
+
+        // 2. 设备 A 新建云端会话并发起慢速运行中任务（epoch 1）
+        const knownBefore22 = new Set((await rpc22("session.list", {}, "22-before-list")).map((s) => s.id));
+        await page
+          .locator('aside[aria-label="左侧导航栏"]')
+          .getByRole("button", { name: "新建对话", exact: true })
+          .click();
+        await page.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        await sendPrompt(page, "[slow-tool:10000] 原设备收回控制权互斥与实时同步验证");
+
+        const s22 = await pollSessionUntil(
+          (s) => !knownBefore22.has(s.id) && s.status === "running",
+          "s22 running"
+        );
+        reclaimSessionId = s22.id;
+        const origControllerA = s22.control?.controllerClientId ?? "";
+        if (!origControllerA || s22.control?.controlEpoch !== 1) {
+          throw new Error(`22 设备 A 初始控制权异常: ${JSON.stringify(s22.control)}`);
+        }
+
+        // 3. 设备 B 聚焦发现运行中会话并接管（epoch 2），设备 A 实时进入被接管只读态
+        await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
+        const runningItemB = pageB.getByTestId(`sidebar-running-item-${reclaimSessionId}`);
+        await runningItemB.waitFor({ state: "visible", timeout: 8_000 });
+        await runningItemB.click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-takeover-btn").click();
+        await pageB.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await pageB.getByTestId("remote-control-confirm-btn").click();
+
+        await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
+        await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await page.getByTestId("remote-control-reclaim-btn").waitFor({ state: "visible", timeout: 5_000 });
+        await expandInspectorIfNeeded(page);
+        const holderATakenOver = (await page.getByTestId("environment-control-holder").textContent())?.trim() ?? "";
+        if (holderATakenOver !== "已在其他设备被接管") {
+          throw new Error(`22 设备 A 被接管检查器文本异常: ${holderATakenOver}`);
+        }
+        const detailEpoch2 = await pollDetailUntil(
+          reclaimSessionId,
+          (d) => d?.session?.control?.controlEpoch === 2,
+          "controlEpoch=2 after B takeover"
+        );
+        const controllerB = detailEpoch2.session.control?.controllerClientId ?? "";
+        if (!controllerB || controllerB === origControllerA) {
+          throw new Error(`22 设备 B 接管后 controllerClientId 异常: ${JSON.stringify(detailEpoch2.session.control)}`);
+        }
+        const deviceATakenOverShot = await snap(page, "22a-reclaim-device-a-taken-over.png");
+
+        // 4. 设备 A 点击收回 -> 先取消维持 epoch 2 -> 再确认收回（epoch 3）
+        await page.getByTestId("remote-control-reclaim-btn").click();
+        await page.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await page.getByTestId("remote-control-cancel-btn").click();
+        await page.getByTestId("remote-control-confirm-bar").waitFor({ state: "hidden", timeout: 5_000 });
+        const detailStillEpoch2 = await rpc22("session.get", { sessionId: reclaimSessionId }, "22-check-cancel-epoch");
+        if (detailStillEpoch2?.session?.control?.controlEpoch !== 2) {
+          throw new Error(`22 取消收回不应改变 controlEpoch: ${JSON.stringify(detailStillEpoch2?.session?.control)}`);
+        }
+
+        await page.getByTestId("remote-control-reclaim-btn").click();
+        await page.getByTestId("remote-control-confirm-bar").waitFor({ state: "visible", timeout: 5_000 });
+        await page.getByTestId("remote-control-confirm-btn").click();
+
+        // 5. 校验双向实时同步：设备 A 恢复唯一控制权，设备 B 实时退回「已在其他设备被接管」只读跟随
+        await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "hidden", timeout: 8_000 });
+        await page.locator('input[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.locator('button:has-text("停止")').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await page.locator('[data-testid="environment-control-holder"]').count()) > 0) {
+          throw new Error("22 设备 A 收回控制权后，检查器控制权异常徽章应隐藏");
+        }
+
+        await pageB.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.getByTestId("remote-control-reclaim-btn").waitFor({ state: "visible", timeout: 5_000 });
+        await expandInspectorIfNeeded(pageB);
+        const holderBDisplaced = (await pageB.getByTestId("environment-control-holder").textContent())?.trim() ?? "";
+        if (holderBDisplaced !== "已在其他设备被接管") {
+          throw new Error(`22 设备 B 失权检查器文本异常: ${holderBDisplaced}`);
+        }
+        if (
+          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('button:has-text("停止")').count()) !== 0
+        ) {
+          throw new Error("22 设备 B 被收回后不得保留纠偏输入框或停止按钮");
+        }
+        const composerB = pageB.getByTestId("composer-input");
+        await composerB.fill("被收回后禁止发送");
+        if (!(await pageB.locator('button[aria-label="发送消息"]').isDisabled())) {
+          throw new Error("22 设备 B 被收回后发送按钮未禁用");
+        }
+        await composerB.fill("");
+
+        const deviceBDisplacedTelemetry = await collectDomTelemetry(pageB);
+        if (deviceBDisplacedTelemetry.horizontalOverflowPx > 0 || deviceBDisplacedTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`22 设备 B 失权界面遥测异常: ${JSON.stringify(deviceBDisplacedTelemetry)}`);
+        }
+        const deviceBDisplacedShot = await snap(pageB, "22b-reclaim-device-b-displaced.png");
+
+        // 6. 校验 epoch=3、控制者回到 origControllerA，且审计日志留存 epoch 2 & epoch 3 两次接管记录
+        const detailEpoch3 = await pollDetailUntil(
+          reclaimSessionId,
+          (d) =>
+            d?.session?.control?.controllerClientId === origControllerA &&
+            d?.session?.control?.controlEpoch === 3,
+          "controlEpoch=3 under origControllerA"
+        );
+        if (detailEpoch3?.session?.status !== "running") {
+          throw new Error(`22 收回后会话应仍在运行: ${JSON.stringify(detailEpoch3?.session)}`);
+        }
+
+        const auditRes = await fetch(`${controlPlaneUrl}/api/admin/audit-logs?action=session.control.takeover&limit=50`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        if (!auditRes.ok) {
+          throw new Error(`22 查询审计日志失败: HTTP ${auditRes.status}`);
+        }
+        const auditData = await auditRes.json();
+        const sessionTakeoverAudits = (auditData?.items ?? []).filter((item) => item?.targetId === reclaimSessionId);
+        const epochsRecorded = new Set(
+          sessionTakeoverAudits.map((item) => (item?.detailJson ?? item?.detail)?.controlEpoch)
+        );
+        if (!epochsRecorded.has(2) || !epochsRecorded.has(3)) {
+          throw new Error(`22 审计日志缺少 epoch 2/3 记录: ${JSON.stringify(sessionTakeoverAudits)}`);
+        }
+
+        // 7. 互斥门禁（Node fetch 避免污染浏览器 httpErrors）：失权设备 B 调用 steer/abort/send 均被拒且 epoch 保持 3
+        const devBHeaders = { "X-Harness-Client-Id": controllerB };
+        const expectedMutexMsg = "当前会话正由其他设备控制，请先接管此会话后再操作。";
+        for (const [method, params, id] of [
+          ["session.steer", { sessionId: reclaimSessionId, content: "非法失权纠偏212" }, "22-b-deny-steer"],
+          ["session.abort", { sessionId: reclaimSessionId }, "22-b-deny-abort"]
+        ]) {
+          const denied = await rpc22Raw(method, params, id, devBHeaders);
+          if (!(denied.json?.error?.message ?? "").includes(expectedMutexMsg)) {
+            throw new Error(`22 失权设备 B 调用 ${method} 未按互斥拒绝: ${denied.text}`);
+          }
+        }
+        const deniedSend = await rpc22Raw(
+          "session.send",
+          { sessionId: reclaimSessionId, content: "非法失权发送212" },
+          "22-b-deny-send",
+          devBHeaders
+        );
+        if (!deniedSend.json?.error?.message) {
+          throw new Error(`22 失权设备 B 调用 session.send 应被拒绝: ${deniedSend.text}`);
+        }
+        const detailAfterDeny = await rpc22("session.get", { sessionId: reclaimSessionId }, "22-check-epoch-after-deny");
+        if (
+          detailAfterDeny?.session?.control?.controllerClientId !== origControllerA ||
+          detailAfterDeny?.session?.control?.controlEpoch !== 3
+        ) {
+          throw new Error(`22 拒绝非法请求后控制权变化: ${JSON.stringify(detailAfterDeny?.session?.control)}`);
+        }
+
+        // 8. 原设备 A 发送合法纠偏指令，双端实时同步完成且不含非法指令
+        const steerInputA = page.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        await steerInputA.fill("原设备收回控制权成功212");
+        await page.locator('button[aria-label="发送补充指令"]').click();
+
+        await page
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备收回控制权成功212" })
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await pageB
+          .locator('[data-message-role="assistant"]')
+          .last()
+          .filter({ hasText: "原设备收回控制权成功212" })
+          .waitFor({ state: "visible", timeout: 20_000 });
+        await page
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last()
+          .waitFor({ state: "attached", timeout: 15_000 });
+
+        const finalTextA = (await page.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        const finalTextB = (await pageB.locator('[data-message-role="assistant"]').last().textContent()) ?? "";
+        if (finalTextA.includes("非法失权纠偏212") || finalTextB.includes("非法失权纠偏212")) {
+          throw new Error("22 失权设备非法纠偏竟出现在助手最终回复中");
+        }
+        const finalDetail = await pollDetailUntil(
+          reclaimSessionId,
+          (d) => d?.session?.status === "idle",
+          "idle after reclaim completion"
+        );
+        if (
+          finalDetail?.session?.control?.controllerClientId !== origControllerA ||
+          finalDetail?.session?.control?.controlEpoch !== 3
+        ) {
+          throw new Error(`22 完成后控制权或 epoch 异常: ${JSON.stringify(finalDetail?.session?.control)}`);
+        }
+
+        const deviceACompletedTelemetry = await collectDomTelemetry(page);
+        if (deviceACompletedTelemetry.horizontalOverflowPx > 0 || deviceACompletedTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`22 设备 A 完成界面遥测异常: ${JSON.stringify(deviceACompletedTelemetry)}`);
+        }
+        const deviceACompletedShot = await snap(page, "22c-reclaim-device-a-completed.png");
+
+        return {
+          deviceATakenOverShot,
+          deviceBDisplacedShot,
+          deviceACompletedShot,
+          deviceBDisplacedTelemetry,
+          deviceACompletedTelemetry,
+          reclaimSessionId
+        };
+      } finally {
+        await contextB.close().catch(() => {});
+        if (reclaimSessionId) {
+          await rpc22Raw("session.delete", { sessionId: reclaimSessionId }, `22-del-${reclaimSessionId}`).catch(() => {});
+        }
+        if (switchedModel || switchedAllowRemote) {
+          await rpc22Raw(
+            "settings.update",
+            {
+              ...(switchedAllowRemote
+                ? {
+                    worktreePreferences: {
+                      worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+                      defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+                      defaultAllowRemoteControl: origWorktreePrefs.defaultAllowRemoteControl ?? true
+                    }
+                  }
+                : {}),
+              ...(switchedModel && origSettings?.activeModelId ? { activeModelId: origSettings.activeModelId } : {})
+            },
+            "22-restore-settings"
+          ).catch(() => {});
+        }
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
       }
     });
@@ -17758,6 +18161,620 @@ async function main() {
         await new Promise((resolve) => mcpStub22.close(() => resolve()));
         if (fs.existsSync(tempWs22)) {
           fs.rmSync(tempWs22, { recursive: true, force: true });
+        }
+      }
+    });
+
+    // 25. Issue #209：文件树右键与预览头「添加为附件」读取工作区原始字节并上传至会话（Web 云端 + Desktop Git Worktree）
+    await runScenario(scenarios, "25-file-tree-attach-workspace-file", async () => {
+      const buildSamplePng25 = (width = 120, height = 80) => {
+        const crcTable = new Uint32Array(256);
+        for (let n = 0; n < 256; n += 1) {
+          let c = n;
+          for (let k = 0; k < 8; k += 1) {
+            c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+          }
+          crcTable[n] = c >>> 0;
+        }
+        const crc32 = (buf) => {
+          let c = 0xffffffff;
+          for (let i = 0; i < buf.length; i += 1) {
+            c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+          }
+          return (c ^ 0xffffffff) >>> 0;
+        };
+        const makeChunk = (type, data) => {
+          const typeBuf = Buffer.from(type, "ascii");
+          const lenBuf = Buffer.alloc(4);
+          lenBuf.writeUInt32BE(data.length, 0);
+          const crcBuf = Buffer.alloc(4);
+          crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+          return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+        };
+        const ihdr = Buffer.alloc(13);
+        ihdr.writeUInt32BE(width, 0);
+        ihdr.writeUInt32BE(height, 4);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        const stride = 1 + width * 3;
+        const raw = Buffer.alloc(stride * height);
+        for (let y = 0; y < height; y += 1) {
+          const rowOff = y * stride;
+          raw[rowOff] = 0;
+          for (let x = 0; x < width; x += 1) {
+            const pOff = rowOff + 1 + x * 3;
+            const isBox = x >= 16 && x < 56 && y >= 16 && y < 60;
+            raw[pOff] = isBox ? 201 : 244;
+            raw[pOff + 1] = isBox ? 100 : 240;
+            raw[pOff + 2] = isBox ? 66 : 232;
+          }
+        }
+        return Buffer.concat([
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          makeChunk("IHDR", ihdr),
+          makeChunk("IDAT", zlib.deflateSync(raw)),
+          makeChunk("IEND", Buffer.alloc(0))
+        ]);
+      };
+
+      const pngBytes = buildSamplePng25(120, 80);
+      const gifBytes = Buffer.from(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        "base64"
+      );
+      const webMdMarker = "FILE_TREE_ATTACH_209_MD_BODY";
+      const webMdText = `# 工作区文档 #209\n\n- 验证标记: ${webMdMarker}\n- 来源: 文件树添加为附件\n`;
+      const wtMdMarker = "DESKTOP_WT_FILETREE_209_BODY";
+      const wtMdText = `# Worktree 文档 #209\n\n- 验证标记: ${wtMdMarker}\n`;
+
+      const rpcCloud25 = async (method, params, tag) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`25 Cloud RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const rpcLocal25 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`25 Local RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const runGit25 = (cwd, gitArgs) =>
+        execFileSync("git", gitArgs, { cwd, encoding: "utf8", windowsHide: true }).trim();
+
+      const origLocalSettings = await rpcLocal25("settings.get", {}, "25-get-local-settings");
+      const origLocalEnv = await rpcLocal25("workspace.env", {}, "25-get-local-env");
+      const origLocalRoot = origLocalEnv?.activeRoot;
+      const tempGitRepo25 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-ft-attach-209-"));
+
+      let webCtx25 = null;
+      let desktopCtx25 = null;
+      let webSessionId = null;
+      let cloudRoot25 = null;
+      let wtSession = null;
+      let origCloudModelId = null;
+      let switchedCloudModel = false;
+      let settingsPatched = false;
+
+      try {
+        // A. Web 工作台（经中控接入云端沙箱）
+        const cloudSettings = await rpcCloud25("settings.get", {}, "25-get-cloud-settings");
+        origCloudModelId = cloudSettings?.activeModelId ?? null;
+        const activeModelObj = (cloudSettings?.models ?? []).find(
+          (m) => m.id === origCloudModelId && m.enabled !== false
+        );
+        if (!activeModelObj || !activeModelObj.supportsVision) {
+          const visionMock = (cloudSettings?.models ?? []).find(
+            (m) => m.enabled !== false && m.supportsVision && m.provider === "mock"
+          );
+          if (visionMock) {
+            await rpcCloud25("settings.update", { activeModelId: visionMock.id }, "25-set-vision-model");
+            switchedCloudModel = true;
+          }
+        }
+
+        const createdWebSess = await rpcCloud25(
+          "session.create",
+          { title: "FileTree Attach 209" },
+          "25-create-web-sess"
+        );
+        webSessionId = createdWebSess.id;
+        const cloudEnv = await rpcCloud25("workspace.env", { sessionId: webSessionId }, "25-cloud-env");
+        const cloudRoot = cloudEnv.activeRoot;
+        cloudRoot25 = cloudRoot;
+
+        webCtx25 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await webCtx25.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
+        const wPage = await webCtx25.newPage();
+        attachListeners(wPage, "web-25-file-tree-attach");
+
+        await wPage.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [webPopup] = await Promise.all([
+          webCtx25.waitForEvent("page", { timeout: 15_000 }),
+          wPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await webPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await webPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await webPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await webPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await webPopup.locator('button[type="submit"]').click();
+        await wPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        // 通过浏览器 Canvas 生成真实可解码 JPEG / WebP 样本字节并写入工作区
+        const canvasImages = await wPage.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 48;
+          canvas.height = 36;
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.fillStyle = "#c96442";
+            ctx.fillRect(0, 0, 48, 36);
+            ctx.fillStyle = "#1f2937";
+            ctx.fillRect(8, 8, 24, 14);
+          }
+          const jpgUrl = canvas.toDataURL("image/jpeg", 0.9);
+          const webpUrl = canvas.toDataURL("image/webp", 0.9);
+          return {
+            jpegB64: jpgUrl.split(",")[1] || "",
+            webpB64: webpUrl.split(",")[1] || ""
+          };
+        });
+        const jpegBytes = Buffer.from(canvasImages.jpegB64, "base64");
+        const webpBytes = Buffer.from(canvasImages.webpB64, "base64");
+        if (jpegBytes[0] !== 0xff || jpegBytes[1] !== 0xd8) {
+          throw new Error("25 浏览器未能生成有效 JPEG 字节");
+        }
+        if (webpBytes.subarray(0, 4).toString("ascii") !== "RIFF") {
+          throw new Error("25 浏览器未能生成有效 WebP 字节");
+        }
+
+        fs.mkdirSync(path.join(cloudRoot, "docs"), { recursive: true });
+        fs.mkdirSync(path.join(cloudRoot, "assets"), { recursive: true });
+        fs.writeFileSync(path.join(cloudRoot, "docs", "spec-209.md"), webMdText, "utf8");
+        fs.writeFileSync(path.join(cloudRoot, "assets", "shot-209.png"), pngBytes);
+        fs.writeFileSync(path.join(cloudRoot, "assets", "photo-209.jpg"), jpegBytes);
+        fs.writeFileSync(path.join(cloudRoot, "assets", "banner-209.webp"), webpBytes);
+        fs.writeFileSync(path.join(cloudRoot, "assets", "anim-209.gif"), gifBytes);
+        fs.writeFileSync(path.join(cloudRoot, "temp-gone-209.txt"), "transient-file", "utf8");
+
+        const webSidebar = wPage.locator('aside[aria-label="左侧导航栏"]');
+        await webSidebar.locator(`[data-session-id="${webSessionId}"] button`).first().click();
+        await wPage.waitForFunction(
+          () => document.querySelector('[data-testid="workbench-header-title"]')?.textContent?.trim() === "FileTree Attach 209",
+          null,
+          { timeout: 10_000 }
+        );
+
+        const filesPane = wPage.locator('section[aria-label="文件浏览"]');
+        if (!(await filesPane.isVisible().catch(() => false))) {
+          await wPage.locator('button[title="打开/关闭文件浏览"]').click();
+          await filesPane.waitFor({ state: "visible", timeout: 8_000 });
+        }
+        await filesPane.locator('button[title="刷新文件树"]').click();
+        await filesPane.locator('[data-file-tree-path="/docs/spec-209.md"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        // 1) 目录节点右键不应展示「添加为附件」
+        await filesPane.getByRole("button", { name: "docs", exact: true }).first().click({ button: "right" });
+        await wPage.locator('button:has-text("在对话中引用 (@路径)")').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await wPage.locator('button:has-text("添加为附件")').count()) !== 0) {
+          throw new Error("25 目录节点右键菜单不应包含「添加为附件」");
+        }
+        await wPage.keyboard.press("Escape");
+
+        const attachViaContextMenu = async (filePath, expectedName) => {
+          const uploadResPromise = wPage.waitForResponse(
+            (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+            { timeout: 15_000 }
+          );
+          await filesPane.locator(`[data-file-tree-path="${filePath}"]`).click({ button: "right" });
+          const attachMenuBtn = wPage.locator('button[role="menuitem"]:has-text("添加为附件")');
+          await attachMenuBtn.waitFor({ state: "visible", timeout: 5_000 });
+          await attachMenuBtn.click();
+          const uploadRes = await uploadResPromise;
+          if (uploadRes.status() !== 200) {
+            throw new Error(`25 文件树上传 ${filePath} 返回 HTTP ${uploadRes.status()}`);
+          }
+          const reqPayload = uploadRes.request().postDataJSON();
+          if (reqPayload?.sessionId !== webSessionId) {
+            throw new Error(`25 文件树上传 ${filePath} 未携带 sessionId: ${JSON.stringify(reqPayload)}`);
+          }
+          const attachBar = wPage.locator('[data-testid="composer-attachments-bar"]');
+          await attachBar.getByText(expectedName, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
+          return await uploadRes.json();
+        };
+
+        // 2) 普通文件右键「添加为附件」：加入待发送附件，不插入 @路径，无多余状态条/Toast
+        const uploadedMd = await attachViaContextMenu("/docs/spec-209.md", "spec-209.md");
+        if (uploadedMd.kind !== "file" || uploadedMd.mimeType !== "text/markdown") {
+          throw new Error(`25 Markdown 附件元数据异常: ${JSON.stringify(uploadedMd)}`);
+        }
+        const composerVal = await wPage.locator('[data-testid="composer-input"]').inputValue();
+        if (composerVal !== "") {
+          throw new Error(`25 添加为附件不应往输入框插入 @路径文本，实际为: ${composerVal}`);
+        }
+        if ((await wPage.locator('[data-testid="workbench-toast"]').count()) !== 0) {
+          throw new Error("25 添加为附件成功时不应弹出多余 Toast");
+        }
+        const bodyTextAfterAttach = await wPage.evaluate(() => document.body.innerText || "");
+        if (bodyTextAfterAttach.includes("已添加附件")) {
+          throw new Error("25 添加为附件成功时不应在界面展示「已添加附件」常驻状态");
+        }
+
+        // 3) 4 类工作区图片（PNG / JPEG / WebP / GIF）依次加入待发送附件，确认 kind=image 与准确 mimeType
+        const uploadedPng = await attachViaContextMenu("/assets/shot-209.png", "shot-209.png");
+        const uploadedJpg = await attachViaContextMenu("/assets/photo-209.jpg", "photo-209.jpg");
+        const uploadedWebp = await attachViaContextMenu("/assets/banner-209.webp", "banner-209.webp");
+        // GIF 使用内联预览头部回形针按钮添加，同时覆盖预览头按钮入口
+        await filesPane.locator('[data-file-tree-path="/assets/anim-209.gif"]').click();
+        await wPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        const gifUploadPromise = wPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await wPage.locator('[data-testid="file-tree-preview-attach-btn"]').click();
+        const gifUploadRes = await gifUploadPromise;
+        if (gifUploadRes.status() !== 200) {
+          throw new Error(`25 预览头添加 GIF 失败: HTTP ${gifUploadRes.status()}`);
+        }
+        const uploadedGif = await gifUploadRes.json();
+        await wPage.locator('[data-testid="composer-attachments-bar"]').getByText("anim-209.gif", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 8_000
+        });
+
+        const expectedImageMimes = [
+          [uploadedPng, "image/png"],
+          [uploadedJpg, "image/jpeg"],
+          [uploadedWebp, "image/webp"],
+          [uploadedGif, "image/gif"]
+        ];
+        for (const [attObj, expectedMime] of expectedImageMimes) {
+          if (attObj?.kind !== "image" || attObj?.mimeType !== expectedMime) {
+            throw new Error(`25 图片附件未正确识别为 ${expectedMime}: ${JSON.stringify(attObj)}`);
+          }
+        }
+
+        // 4) 发送消息并核验 Agent 读取 Markdown 附件正文及渲染图片缩略图
+        await sendPrompt(wPage, `[read:${uploadedMd.path}] 请结合文件树附件给出说明`);
+        let webTurnDone = false;
+        for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+          const det = await rpcCloud25("session.get", { sessionId: webSessionId }, "25-poll-web");
+          const toolEv = (det.events || []).find(
+            (e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file"
+          );
+          if (det?.session?.status === "idle" && String(toolEv?.event?.result || "").includes(webMdMarker)) {
+            webTurnDone = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!webTurnDone) {
+          throw new Error("25 Web 发送文件树附件后 Agent read_file 未读取到正文或未回到 idle");
+        }
+
+        const thumbs = wPage.locator('[data-testid="chat-image-thumbnail"]');
+        await thumbs.first().waitFor({ state: "visible", timeout: 10_000 });
+        const thumbCount = await thumbs.count();
+        if (thumbCount < 4) {
+          throw new Error(`25 Web 对话区仅渲染 ${thumbCount} 张图片缩略图，预期 4 张`);
+        }
+        const allThumbsLoaded = await thumbs.evaluateAll((imgs) =>
+          imgs.every((img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0)
+        );
+        if (!allThumbsLoaded) {
+          throw new Error("25 Web 对话区存在未成功加载的图片缩略图");
+        }
+        if ((await wPage.locator('[data-testid="session-error-card"]').count()) !== 0) {
+          throw new Error("25 Web 发送文件树附件后不应出现错误卡片");
+        }
+
+        // 5) 失败场景：文件从磁盘移除后在文件树点击「添加为附件」应展示简短简体中文错误提示（零 HTTP 异常）
+        const gonePath = path.join(cloudRoot, "temp-gone-209.txt");
+        await filesPane.locator('[data-file-tree-path="/temp-gone-209.txt"]').waitFor({ state: "visible", timeout: 8_000 });
+        if (fs.existsSync(gonePath)) {
+          fs.unlinkSync(gonePath);
+        }
+        await filesPane.locator('[data-file-tree-path="/temp-gone-209.txt"]').click({ button: "right" });
+        const goneAttachBtn = wPage.locator('button[role="menuitem"]:has-text("添加为附件")');
+        await goneAttachBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await goneAttachBtn.click();
+        const errBanner = wPage.locator('[data-testid="composer-upload-error"]');
+        await errBanner.waitFor({ state: "visible", timeout: 8_000 });
+        const errText = await errBanner.innerText();
+        if (!errText.includes("temp-gone-209.txt") || !errText.includes("文件不存在")) {
+          throw new Error(`25 读取失败错误提示异常: ${errText}`);
+        }
+        await wPage.locator('button[aria-label="关闭上传错误提示"]').click();
+        await errBanner.waitFor({ state: "hidden", timeout: 5_000 });
+
+        // 6) 采集浅色 1440px 与深色 1024px 截图及遥测
+        await filesPane.locator('[data-file-tree-path="/assets/shot-209.png"]').click();
+        await wPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        const lightTelemetry = await collectDomTelemetry(wPage);
+        if (
+          lightTelemetry.horizontalOverflowPx > 0 ||
+          lightTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          lightTelemetry.clippedLongLinePreCount > 0
+        ) {
+          throw new Error(`25 浅色 1440px 遥测异常: ${JSON.stringify(lightTelemetry)}`);
+        }
+        const lightScreenshot = await snap(wPage, "25-file-tree-attach-workspace-file.png");
+
+        await wPage.locator('button[title="切换到深色主题"]').click();
+        await wPage.setViewportSize({ width: 1024, height: 768 });
+        await wPage.waitForTimeout(250);
+        const darkCompactTelemetry = await collectDomTelemetry(wPage);
+        if (
+          !darkCompactTelemetry.darkTheme ||
+          darkCompactTelemetry.horizontalOverflowPx > 0 ||
+          darkCompactTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          darkCompactTelemetry.clippedLongLinePreCount > 0 ||
+          !darkCompactTelemetry.composerVisible ||
+          !darkCompactTelemetry.composerUnobstructed
+        ) {
+          throw new Error(`25 深色 1024px 遥测异常: ${JSON.stringify(darkCompactTelemetry)}`);
+        }
+        const darkCompactScreenshot = await snap(wPage, "25b-file-tree-attach-dark-1024.png");
+
+        // B. Desktop（本地守护进程 + 真实 Git Worktree）：文件树附件路由到 Worktree 并被 Agent 读取
+        runGit25(tempGitRepo25, ["init"]);
+        runGit25(tempGitRepo25, ["config", "user.name", "E2E FileTree 209"]);
+        runGit25(tempGitRepo25, ["config", "user.email", "e2e-ft209@example.com"]);
+        fs.writeFileSync(path.join(tempGitRepo25, "README.md"), "# E2E FileTree Attach 209\n", "utf8");
+        runGit25(tempGitRepo25, ["add", "README.md"]);
+        runGit25(tempGitRepo25, ["commit", "-m", "chore: initial commit"]);
+        runGit25(tempGitRepo25, ["branch", "-M", "main"]);
+
+        await rpcLocal25(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-209::vision-agent",
+            providers: [{ id: "prov-mock-209", name: "Mock", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-209::vision-agent",
+                providerId: "prov-mock-209",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock Vision 209",
+                enabled: true,
+                supportsVision: true,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "low",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ],
+            worktreePreferences: { worktreeBranchPrefix: "feat209/", defaultUseWorktree: false }
+          },
+          "25-patch-local-settings"
+        );
+        settingsPatched = true;
+
+        await rpcLocal25("workspace.mount", { rootPath: tempGitRepo25 }, "25-mount-git-repo");
+        wtSession = await rpcLocal25(
+          "session.create",
+          { title: "Worktree FileTree 209", useWorktree: true, workspaceRoot: tempGitRepo25 },
+          "25-create-wt-sess"
+        );
+        if (!wtSession?.worktree?.path) {
+          throw new Error(`25 未能创建 Desktop Worktree 会话: ${JSON.stringify(wtSession)}`);
+        }
+        fs.writeFileSync(path.join(wtSession.worktree.path, "wt-doc-209.md"), wtMdText, "utf8");
+        fs.writeFileSync(path.join(wtSession.worktree.path, "wt-shot-209.png"), pngBytes);
+
+        desktopCtx25 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx25.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx25.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-209";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage = await desktopCtx25.newPage();
+        attachListeners(dPage, "desktop-25-file-tree-attach");
+        await dPage.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup] = await Promise.all([
+          desktopCtx25.waitForEvent("page", { timeout: 15_000 }),
+          dPage.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup.locator('button[type="submit"]').click();
+        await dPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const dSessionBtn = dPage
+          .locator('aside[aria-label="左侧导航栏"]')
+          .locator(`[data-session-id="${wtSession.id}"] button`)
+          .first();
+        await dSessionBtn.waitFor({ state: "visible", timeout: 10_000 });
+        await dSessionBtn.click();
+        const dFilesPane = dPage.locator('section[aria-label="文件浏览"]');
+        if (!(await dFilesPane.isVisible().catch(() => false))) {
+          await dPage.locator('button[title="打开/关闭文件浏览"]').click();
+          await dFilesPane.waitFor({ state: "visible", timeout: 8_000 });
+        }
+        await dFilesPane.locator('button[title="刷新文件树"]').click();
+        await dFilesPane.locator('[data-file-tree-path="/wt-doc-209.md"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const dUploadMdPromise = dPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await dFilesPane.locator('[data-file-tree-path="/wt-doc-209.md"]').click({ button: "right" });
+        await dPage.locator('button[role="menuitem"]:has-text("添加为附件")').click();
+        const dUploadMdRes = await dUploadMdPromise;
+        if (dUploadMdRes.status() !== 200 || dUploadMdRes.request().postDataJSON()?.sessionId !== wtSession.id) {
+          throw new Error(`25 Desktop Worktree Markdown 上传异常: HTTP ${dUploadMdRes.status()}`);
+        }
+        const wtMdAtt = await dUploadMdRes.json();
+
+        await dFilesPane.locator('[data-file-tree-path="/wt-shot-209.png"]').click();
+        await dPage.locator('[data-testid="file-tree-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        const dUploadPngPromise = dPage.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await dPage.locator('[data-testid="file-tree-preview-attach-btn"]').click();
+        const dUploadPngRes = await dUploadPngPromise;
+        if (dUploadPngRes.status() !== 200 || dUploadPngRes.request().postDataJSON()?.sessionId !== wtSession.id) {
+          throw new Error(`25 Desktop Worktree PNG 上传异常: HTTP ${dUploadPngRes.status()}`);
+        }
+        const wtPngAtt = await dUploadPngRes.json();
+
+        // 校验上传文件落盘在 Worktree 而非主仓库，且原始字节一致
+        const wtDiskPng = fs.readFileSync(path.join(wtSession.worktree.path, wtPngAtt.path.replace(/^\/+/, "")));
+        if (!wtDiskPng.equals(pngBytes) || fs.existsSync(path.join(tempGitRepo25, wtPngAtt.path.replace(/^\/+/, "")))) {
+          throw new Error(`25 Desktop Worktree 文件树附件落盘路径或字节异常: ${wtPngAtt.path}`);
+        }
+
+        await sendPrompt(dPage, `[read:${wtMdAtt.path}] 验证 Worktree 文件树附件`);
+        let wtTurnDone = false;
+        for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+          const det = await rpcLocal25("session.get", { sessionId: wtSession.id }, "25-poll-wt");
+          const toolEv = (det.events || []).find(
+            (e) => e.event?.type === "tool.completed" && e.event?.toolName === "read_file"
+          );
+          if (det?.session?.status === "idle" && String(toolEv?.event?.result || "").includes(wtMdMarker)) {
+            wtTurnDone = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (!wtTurnDone) {
+          throw new Error("25 Desktop Worktree 发送文件树附件后 Agent read_file 未读出正文");
+        }
+        const dThumb = dPage.locator('[data-testid="chat-image-thumbnail"]').first();
+        await dThumb.waitFor({ state: "visible", timeout: 10_000 });
+        const dThumbOk = await dThumb.evaluate(
+          (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 120
+        );
+        if (!dThumbOk) {
+          throw new Error("25 Desktop Worktree 图片缩略图未正常渲染");
+        }
+
+        const desktopTelemetry = await collectDomTelemetry(dPage);
+        if (desktopTelemetry.horizontalOverflowPx > 0 || desktopTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`25 Desktop 遥测异常: ${JSON.stringify(desktopTelemetry)}`);
+        }
+
+        return {
+          screenshot: lightScreenshot,
+          darkCompactScreenshot,
+          telemetry: lightTelemetry,
+          darkCompactTelemetry,
+          desktopTelemetry,
+          webSessionId,
+          wtSessionId: wtSession.id
+        };
+      } finally {
+        if (desktopCtx25) await desktopCtx25.close().catch(() => {});
+        if (webCtx25) await webCtx25.close().catch(() => {});
+        if (webSessionId) {
+          await rpcCloud25("session.delete", { sessionId: webSessionId }, "25-del-web-sess").catch(() => {});
+        }
+        if (switchedCloudModel && origCloudModelId) {
+          await rpcCloud25("settings.update", { activeModelId: origCloudModelId }, "25-restore-cloud-model").catch(() => {});
+        }
+        if (wtSession?.id) {
+          await rpcLocal25(
+            "session.delete",
+            {
+              sessionId: wtSession.id,
+              removeWorktree: true,
+              forceRemoveWorktree: true,
+              deleteWorktreeBranch: true
+            },
+            "25-del-wt-sess"
+          ).catch(() => {});
+        }
+        if (settingsPatched && origLocalSettings) {
+          await rpcLocal25(
+            "settings.update",
+            {
+              permissionMode: origLocalSettings.permissionMode ?? "auto",
+              activeModelId: origLocalSettings.activeModelId ?? "",
+              providers: origLocalSettings.providers ?? [],
+              models: origLocalSettings.models ?? [],
+              worktreePreferences: origLocalSettings.worktreePreferences ?? {
+                worktreeBranchPrefix: "th/",
+                defaultUseWorktree: false
+              }
+            },
+            "25-restore-local-settings"
+          ).catch(() => {});
+        }
+        if (origLocalRoot) {
+          await rpcLocal25("workspace.mount", { rootPath: origLocalRoot }, "25-restore-local-root").catch(() => {});
+        }
+        if (wtSession?.worktree?.path && fs.existsSync(wtSession.worktree.path)) {
+          fs.rmSync(wtSession.worktree.path, { recursive: true, force: true });
+        }
+        if (fs.existsSync(tempGitRepo25)) {
+          fs.rmSync(tempGitRepo25, { recursive: true, force: true });
+        }
+        if (cloudRoot25) {
+          for (const rel of [
+            path.join("docs", "spec-209.md"),
+            path.join("assets", "shot-209.png"),
+            path.join("assets", "photo-209.jpg"),
+            path.join("assets", "banner-209.webp"),
+            path.join("assets", "anim-209.gif"),
+            "temp-gone-209.txt"
+          ]) {
+            const p = path.join(cloudRoot25, rel);
+            if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+          }
+          for (const dirName of ["docs", "assets"]) {
+            const d = path.join(cloudRoot25, dirName);
+            if (fs.existsSync(d) && fs.readdirSync(d).length === 0) {
+              fs.rmdirSync(d);
+            }
+          }
         }
       }
     });

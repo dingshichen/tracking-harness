@@ -236,7 +236,6 @@ export const LeftSidebar: React.FC = () => {
     lastCloudSyncedAt,
     sessionSyncById,
     sessionSyncConflict,
-    localContinueSessionIds,
     refreshCloudSessions
   } = useHarnessStore();
 
@@ -504,8 +503,7 @@ export const LeftSidebar: React.FC = () => {
       !item.isEphemeral &&
       (executionMode === "cloud" ||
         Boolean(sessionSyncById[item.id]) ||
-        sessionSyncConflict?.sessionId === item.id ||
-        Boolean(localContinueSessionIds[item.id]));
+        sessionSyncConflict?.sessionId === item.id);
     const syncMeta = shouldShowSyncMeta
       ? resolveSessionSyncMeta(item, {
           executionMode,
@@ -513,8 +511,7 @@ export const LeftSidebar: React.FC = () => {
           cloudSyncError,
           lastCloudSyncedAt,
           sessionSyncById,
-          sessionSyncConflict,
-          localContinueSessionIds
+          sessionSyncConflict
         })
       : null;
     const showSessionSyncMeta =
@@ -958,15 +955,18 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {cloudSyncStatus !== "synced" && cloudSyncStatus !== "syncing" && (
+      {executionMode === "cloud" &&
+        (cloudSyncStatus === "error" ||
+          cloudSyncStatus === "offline" ||
+          cloudSyncStatus === "conflict") && (
         <div
           data-testid="sidebar-cloud-sync-bar"
           data-sync-status={cloudSyncStatus}
           className="mt-2.5 mx-2.5 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-elevated/60 px-2.5 py-1 text-[11px] text-fg-secondary"
           title={
             cloudSyncError
-              ? `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}（${cloudSyncError}）`
-              : `云端同步：${formatSessionSyncStatusLabel(cloudSyncStatus)}`
+              ? `${formatSessionSyncStatusLabel(cloudSyncStatus)}（${cloudSyncError}）`
+              : formatSessionSyncStatusLabel(cloudSyncStatus)
           }
         >
           <span className="flex min-w-0 items-center gap-1.5">
@@ -988,8 +988,8 @@ export const LeftSidebar: React.FC = () => {
           <button
             type="button"
             data-testid="sidebar-cloud-sync-refresh-btn"
-            aria-label="重试同步"
-            title="重试同步"
+            aria-label="重试连接"
+            title="重试连接"
             onClick={() => void refreshCloudSessions()}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-fg-muted transition hover:bg-hover hover:text-fg disabled:opacity-50"
           >

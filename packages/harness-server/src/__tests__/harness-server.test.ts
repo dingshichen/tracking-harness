@@ -4,10 +4,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { createLocalDriver } from "@tracking-harness/driver-local";
-import { HarnessEngine } from "@tracking-harness/harness-core";
+import { DeterministicMockChatModel, HarnessEngine } from "@tracking-harness/harness-core";
 import type {
   HarnessEventEnvelope,
   IBrowserDriver,
@@ -3685,4 +3685,560 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       "client A WS and SSE receive takeover.resolved(aborted)"
     );
   }, 25_000);
+
+  it("broadcasts control.transferred on original device reclaim and rejects displaced client over WS/SSE (#212)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-reclaim-212-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const wsClients: WebSocket[] = [];
+    const sseControllers: AbortController[] = [];
+    const sseTasks: Array<Promise<void>> = [];
+
+    cleanups.push(async () => {
+      for (const ac of sseControllers) {
+        ac.abort();
+      }
+      await Promise.allSettled(sseTasks);
+      for (const ws of wsClients) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const rpc = async (
+      method: string,
+      params: unknown,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const clientAHeaders = {
+      "X-Harness-Client-Id": "client-a-212",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A · 工作站")
+    };
+    const clientBHeaders = {
+      "X-Harness-Client-Id": "client-b-212",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B · Chrome")
+    };
+
+    const settingsUpdate = await rpc(
+      "settings.update",
+      {
+        providers: [{ id: "prov-mock", name: "Mock", type: "mock", enabled: true }],
+        activeModelId: "prov-mock::mock-echo-agent",
+        models: [
+          {
+            id: "prov-mock::mock-echo-agent",
+            providerId: "prov-mock",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock Agent",
+            enabled: true
+          }
+        ],
+        worktreePreferences: { defaultAllowRemoteControl: true }
+      },
+      clientAHeaders
+    );
+    expect(settingsUpdate.error).toBeUndefined();
+
+    const created = await rpc("session.create", { title: "Reclaim Mutex RPC 212" }, clientAHeaders);
+    const sessionId = (created.result as { id: string }).id;
+
+    const openWsSub = async (headers: Record<string, string>) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws`, { headers });
+      wsClients.push(ws);
+      const events: HarnessEventEnvelope[] = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("WS subscribe timeout")), 5_000);
+        ws.once("open", () => {
+          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+        });
+        ws.on("message", (buf) => {
+          const msg = JSON.parse(buf.toString()) as {
+            type?: string;
+            envelope?: HarnessEventEnvelope;
+          };
+          if (msg.type === "subscribed") {
+            clearTimeout(timer);
+            resolve();
+          } else if (msg.type === "event" && msg.envelope) {
+            events.push(msg.envelope);
+          }
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return { ws, events };
+    };
+
+    const openSseSub = async (headers: Record<string, string>) => {
+      const ac = new AbortController();
+      sseControllers.push(ac);
+      const res = await fetch(`${baseUrl}/events/${encodeURIComponent(sessionId)}?afterSeq=0`, {
+        headers,
+        signal: ac.signal
+      });
+      expect(res.status).toBe(200);
+      const events: HarnessEventEnvelope[] = [];
+      const reader = res.body!.getReader();
+      const task = (async () => {
+        const decoder = new TextDecoder();
+        let buf = "";
+        try {
+          while (!ac.signal.aborted) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            let boundaryIdx = buf.indexOf("\n\n");
+            while (boundaryIdx >= 0) {
+              const rawFrame = buf.slice(0, boundaryIdx);
+              buf = buf.slice(boundaryIdx + 2);
+              boundaryIdx = buf.indexOf("\n\n");
+              const dataLines = rawFrame
+                .split(/\r?\n/)
+                .filter((line) => line.startsWith("data:"))
+                .map((line) => line.slice(5).trim());
+              if (dataLines.length === 0) continue;
+              try {
+                const parsed = JSON.parse(dataLines.join("\n")) as HarnessEventEnvelope;
+                if (parsed && typeof parsed.seq === "number" && parsed.event) {
+                  events.push(parsed);
+                }
+              } catch {
+                // ignore malformed frames
+              }
+            }
+          }
+        } catch {
+          // abort normal close
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      })();
+      sseTasks.push(task);
+      return { events, abort: () => ac.abort() };
+    };
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 8_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    const wsA = await openWsSub(clientAHeaders);
+    const wsB = await openWsSub(clientBHeaders);
+    const sseB = await openSseSub(clientBHeaders);
+
+    // 1. 设备 A 发起运行中任务（epoch 1）
+    const sent = await rpc(
+      "session.send",
+      { sessionId, content: "[slow-tool:2500] 服务端收回控制权互斥验证" },
+      clientAHeaders,
+      2
+    );
+    expect(sent.error).toBeUndefined();
+
+    await waitUntil(
+      () =>
+        wsA.events.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "client-a-212" &&
+            e.event.controlEpoch === 1
+        ),
+      "initial control.transferred(epoch=1)"
+    );
+
+    // 2. 设备 B 接管控制权（epoch 2）
+    const takeB = await rpc(
+      "session.takeoverControl",
+      { sessionId, clientId: "client-b-212", deviceLabel: "设备 B · Chrome" },
+      clientBHeaders,
+      3
+    );
+    expect(takeB.error).toBeUndefined();
+    expect((takeB.result as { control: { controlEpoch: number } }).control.controlEpoch).toBe(2);
+
+    await waitUntil(
+      () =>
+        wsA.events.some(
+          (e) =>
+            e.event.type === "control.transferred" &&
+            e.event.controllerClientId === "client-b-212" &&
+            e.event.controlEpoch === 2
+        ),
+      "client A observes control.transferred(epoch=2)"
+    );
+
+    // 3. 设备 A 收回控制权（epoch 3），A/B WS 与 B SSE 均实时收到转移广播
+    const reclaimA = await rpc(
+      "session.takeoverControl",
+      { sessionId, clientId: "client-a-212", deviceLabel: "设备 A · 工作站" },
+      clientAHeaders,
+      4
+    );
+    expect(reclaimA.error).toBeUndefined();
+    expect(
+      (reclaimA.result as { takenOver: boolean; control: { controllerClientId: string; controlEpoch: number } })
+    ).toMatchObject({
+      takenOver: true,
+      control: { controllerClientId: "client-a-212", controlEpoch: 3 }
+    });
+
+    const matchReclaimEvent = (e: HarnessEventEnvelope) =>
+      e.event.type === "control.transferred" &&
+      e.event.controllerClientId === "client-a-212" &&
+      e.event.previousControllerClientId === "client-b-212" &&
+      e.event.controlEpoch === 3;
+
+    await waitUntil(
+      () => wsA.events.some(matchReclaimEvent) && wsB.events.some(matchReclaimEvent) && sseB.events.some(matchReclaimEvent),
+      "both WS and SSE receive reclaim control.transferred(epoch=3)"
+    );
+
+    // 4. 失权设备 B 尝试 steer / abort / send 均被拒绝且 epoch 维持 3
+    const mutexMsg = "当前会话正由其他设备控制，请先接管此会话后再操作。";
+    const steerB = await rpc("session.steer", { sessionId, content: "非法收回后纠偏212" }, clientBHeaders, 5);
+    expect(steerB.error?.message).toContain(mutexMsg);
+
+    const abortB = await rpc("session.abort", { sessionId }, clientBHeaders, 6);
+    expect(abortB.error?.message).toContain(mutexMsg);
+
+    const sendB = await rpc("session.send", { sessionId, content: "非法收回后发送212" }, clientBHeaders, 7);
+    expect(sendB.error?.message).toContain("当前回合仍在运行");
+
+    // 5. 设备 A 发送纠偏并完成回合，双方均收到一致最终内容
+    const steerA = await rpc("session.steer", { sessionId, content: "原设备收回后服务端合法纠偏212" }, clientAHeaders, 8);
+    expect(steerA.error).toBeUndefined();
+
+    await waitUntil(async () => {
+      const det = (await rpc("session.get", { sessionId }, clientAHeaders, 9)).result as {
+        session: { status: string; control?: { controllerClientId: string; controlEpoch: number } };
+      };
+      return (
+        det.session.status === "idle" &&
+        det.session.control?.controllerClientId === "client-a-212" &&
+        det.session.control?.controlEpoch === 3
+      );
+    }, "session idle at epoch 3 under client-a-212");
+
+    const isCompletedWithReclaimSteer = (e: HarnessEventEnvelope) =>
+      e.event.type === "message.completed" && e.event.content.includes("原设备收回后服务端合法纠偏212");
+    await waitUntil(
+      () => wsA.events.some(isCompletedWithReclaimSteer) && wsB.events.some(isCompletedWithReclaimSteer),
+      "both WS clients receive final message.completed"
+    );
+    expect(wsB.events.some((e) => e.event.type === "message.completed" && e.event.content.includes("非法收回后纠偏212"))).toBe(
+      false
+    );
+  }, 25_000);
+
+  it("workspace.readFile(encoding=base64) 读取工作区原始字节并经 /upload 写入会话工作区支持读图与 Agent 读取 (#209)", async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-attach-209-"));
+    const repoDir = path.join(baseDir, "repo");
+    const dataDir = path.join(baseDir, "data");
+    await fs.mkdir(repoDir, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+
+    await execFileAsync("git", ["init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.name", "Attach Test 209"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["config", "user.email", "attach209@example.com"], { cwd: repoDir, windowsHide: true });
+    await fs.writeFile(path.join(repoDir, "README.md"), "# Attach 209 Repo\n", "utf8");
+    await execFileAsync("git", ["add", "README.md"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repoDir, windowsHide: true });
+    await execFileAsync("git", ["branch", "-M", "main"], { cwd: repoDir, windowsHide: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: repoDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const capturedMessages: unknown[][] = [];
+    const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+    const streamSpy = vi
+      .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+      .mockImplementation(async function* (
+        this: DeterministicMockChatModel,
+        messages,
+        options,
+        runManager
+      ) {
+        capturedMessages.push(messages);
+        yield* origStream.call(this, messages, options, runManager);
+      });
+
+    cleanups.push(async () => {
+      streamSpy.mockRestore();
+      await server.close();
+      await fs.rm(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `${method}_${Date.now()}`, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    await rpc("settings.update", {
+      activeModelId: "prov-209::vision",
+      providers: [{ id: "prov-209", name: "Mock", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-209::vision",
+          providerId: "prov-209",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Vision 209",
+          enabled: true,
+          supportsVision: true,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        },
+        {
+          id: "prov-209::text-only",
+          providerId: "prov-209",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Text Only 209",
+          enabled: true,
+          supportsVision: false,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "low",
+          contextWindowTokens: 32_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      worktreePreferences: { worktreeBranchPrefix: "feat/", defaultUseWorktree: false }
+    });
+
+    const wtRes = await rpc("session.create", {
+      title: "Attach 209 WT",
+      useWorktree: true
+    });
+    const wtSession = wtRes.result as {
+      id: string;
+      worktree?: { path: string };
+    };
+    expect(wtSession.worktree?.path).toBeTruthy();
+    const wtFs = driver.fs.withRootPath!(wtSession.worktree!.path);
+
+    const pngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+    const webpBytes = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x14, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20
+    ]);
+    const gifBytes = Buffer.from("GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;", "latin1");
+    const docText = "# 工作区附件正文 209\n\n从文件树直接添加为附件测试。\n";
+
+    await wtFs.write!("/docs/guide-209.md", docText);
+    await wtFs.writeBinary!("/assets/shot.png", pngBytes);
+    await wtFs.writeBinary!("/assets/photo.jpeg", jpegBytes);
+    await wtFs.writeBinary!("/assets/banner.webp", webpBytes);
+    await wtFs.writeBinary!("/assets/anim.gif", gifBytes);
+    await wtFs.writeBinary!("/assets/magic-noext", pngBytes);
+
+    // 1. 默认 utf8 读取保持兼容
+    const utf8Res = await rpc("workspace.readFile", {
+      sessionId: wtSession.id,
+      path: "/docs/guide-209.md"
+    });
+    expect((utf8Res.result as { content: string; encoding?: string }).content).toBe(docText);
+    expect((utf8Res.result as { encoding?: string }).encoding).toBeUndefined();
+
+    // 2. encoding: "base64" 精确读取原始字节与 mimeType（无 [base64:] 文本包装）并经 /upload 写入 worktree
+    const readAndUpload = async (filePath: string) => {
+      const readRes = await rpc("workspace.readFile", {
+        sessionId: wtSession.id,
+        path: filePath,
+        encoding: "base64"
+      });
+      expect(readRes.error).toBeUndefined();
+      const payload = readRes.result as {
+        path: string;
+        content: string;
+        encoding: string;
+        contentBase64: string;
+        mimeType: string;
+        sizeBytes: number;
+      };
+      expect(payload.encoding).toBe("base64");
+      expect(payload.content).toBe("");
+      expect(Buffer.from(payload.contentBase64, "base64").toString("latin1")).not.toContain("[base64:");
+
+      const uploadRes = await fetch(`${baseUrl}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: path.posix.basename(filePath),
+          contentBase64: payload.contentBase64,
+          mimeType: payload.mimeType,
+          sessionId: wtSession.id
+        })
+      });
+      expect(uploadRes.status).toBe(200);
+      return {
+        readPayload: payload,
+        attachment: (await uploadRes.json()) as {
+          id: string;
+          kind: "file" | "image";
+          name: string;
+          path: string;
+          mimeType?: string;
+          sizeBytes?: number;
+        }
+      };
+    };
+
+    const mdUploaded = await readAndUpload("/docs/guide-209.md");
+    expect(mdUploaded.readPayload.mimeType).toBe("text/markdown");
+    expect(mdUploaded.attachment.kind).toBe("file");
+    expect(mdUploaded.attachment.path.startsWith("/.tracking-harness/uploads/")).toBe(true);
+    expect(
+      (await fs.readFile(path.join(wtSession.worktree!.path, mdUploaded.attachment.path.replace(/^\/+/, "")), "utf8"))
+    ).toBe(docText);
+    await expect(
+      fs.access(path.join(repoDir, mdUploaded.attachment.path.replace(/^\/+/, "")))
+    ).rejects.toThrow();
+
+    const imageCases = [
+      ["/assets/shot.png", pngBytes, "image/png"],
+      ["/assets/photo.jpeg", jpegBytes, "image/jpeg"],
+      ["/assets/banner.webp", webpBytes, "image/webp"],
+      ["/assets/anim.gif", gifBytes, "image/gif"],
+      ["/assets/magic-noext", pngBytes, "image/png"]
+    ] as const;
+    const uploadedImages = [];
+    for (const [imgPath, expectedBytes, expectedMime] of imageCases) {
+      const uploaded = await readAndUpload(imgPath);
+      expect(uploaded.readPayload.mimeType).toBe(expectedMime);
+      expect(Buffer.from(uploaded.readPayload.contentBase64, "base64").equals(expectedBytes)).toBe(true);
+      expect(uploaded.attachment.kind).toBe("image");
+      expect(uploaded.attachment.mimeType).toBe(expectedMime);
+      uploadedImages.push(uploaded.attachment);
+    }
+
+    // 3. 图片附件在非视觉模型下被拦截，在视觉模型下携带真实 image_url 且 Agent read_file 能读出文本附件内容
+    const textOnlyFail = await rpc("session.send", {
+      sessionId: wtSession.id,
+      modelId: "prov-209::text-only",
+      content: "请看图",
+      attachments: [uploadedImages[0]!]
+    });
+    expect(textOnlyFail.error?.message).toContain("不支持读图能力");
+
+    await rpc("session.send", {
+      sessionId: wtSession.id,
+      modelId: "prov-209::vision",
+      content: `[read:${mdUploaded.attachment.path}] 请读取文本附件并查看工作区图片`,
+      attachments: [mdUploaded.attachment, uploadedImages[0]!, uploadedImages[2]!]
+    });
+
+    type Detail209 = {
+      session: { status: string };
+      events: Array<{ event: { type: string; toolName?: string; result?: string } }>;
+    };
+    let detail209: Detail209 | undefined;
+    for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+      const detRes = await rpc("session.get", { sessionId: wtSession.id });
+      const det = detRes.result as Detail209 | undefined;
+      if (det?.session.status === "idle") {
+        detail209 = det;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    expect(detail209?.session.status).toBe("idle");
+    const toolEv = detail209?.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolName === "read_file"
+    );
+    expect(toolEv?.event.result).toContain("工作区附件正文 209");
+
+    const firstTurnMessages = capturedMessages[0] ?? [];
+    const humanMsg = firstTurnMessages.find(
+      (m) => typeof m === "object" && m !== null && "getType" in m && (m as { getType: () => string }).getType() === "human"
+    ) as { content: unknown } | undefined;
+    expect(Array.isArray(humanMsg?.content)).toBe(true);
+    const parts = (humanMsg?.content ?? []) as Array<{ type?: string; image_url?: { url?: string } }>;
+    const imgUrls = parts.filter((p) => p.type === "image_url").map((p) => p.image_url?.url ?? "");
+    expect(imgUrls).toContain(`data:image/png;base64,${pngBytes.toString("base64")}`);
+    expect(imgUrls).toContain(`data:image/webp;base64,${webpBytes.toString("base64")}`);
+
+    // 4. 异常场景：缺失文件 / 目录 / 超限体积 / 路径穿越
+    const missingRes = await rpc("workspace.readFile", {
+      sessionId: wtSession.id,
+      path: "/docs/missing-209.txt",
+      encoding: "base64"
+    });
+    expect(missingRes.error?.message).toContain("文件不存在");
+
+    const dirRes = await rpc("workspace.readFile", {
+      sessionId: wtSession.id,
+      path: "/docs",
+      encoding: "base64"
+    });
+    expect(dirRes.error?.message).toContain("暂不支持将文件夹直接添加为附件");
+
+    await wtFs.writeBinary!("/assets/too-large-209.bin", Buffer.alloc(10 * 1024 * 1024 + 1, 0x41));
+    const tooLargeRes = await rpc("workspace.readFile", {
+      sessionId: wtSession.id,
+      path: "/assets/too-large-209.bin",
+      encoding: "base64"
+    });
+    expect(tooLargeRes.error?.message).toContain("10 MB 上限");
+
+    const traversalRes = await rpc("workspace.readFile", {
+      sessionId: wtSession.id,
+      path: "../../outside.txt",
+      encoding: "base64"
+    });
+    expect(traversalRes.error?.message).toMatch(/traversal denied/i);
+
+    await rpc("session.delete", {
+      sessionId: wtSession.id,
+      removeWorktree: true,
+      forceRemoveWorktree: true,
+      deleteWorktreeBranch: true
+    });
+  }, 30_000);
 });

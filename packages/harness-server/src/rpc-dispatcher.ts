@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  inferImageMimeTypeFromFilename,
   inferMimeTypeFromFilename,
   inferPreviewFileKindFromFilename,
   inferPreviewableImageMimeTypeFromFilename,
@@ -22,14 +23,30 @@ const DEFAULT_TEXT_PREVIEW_MAX_BYTES = 256 * 1024;
 const MAX_TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
 const MAX_TEXT_SOURCE_BYTES = 20 * 1024 * 1024;
 const DEFAULT_TEXT_PREVIEW_MAX_LINES = 400;
+const MAX_WORKSPACE_BINARY_READ_BYTES = 10 * 1024 * 1024;
+
+function getFsErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== "object" || !("code" in err)) return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
 
 function isEnoentError(err: unknown): boolean {
-  return Boolean(
-    err &&
-      typeof err === "object" &&
-      "code" in err &&
-      (err as { code?: unknown }).code === "ENOENT"
-  );
+  return getFsErrorCode(err) === "ENOENT";
+}
+
+function throwNormalizedWorkspaceReadError(err: unknown): never {
+  const code = getFsErrorCode(err);
+  if (code === "ENOENT") {
+    throw new Error("文件不存在或已被移除，无法读取。");
+  }
+  if (code === "EISDIR") {
+    throw new Error("暂不支持将文件夹直接添加为附件。");
+  }
+  if (code === "EACCES" || code === "EPERM") {
+    throw new Error("无权限读取该文件。");
+  }
+  throw err instanceof Error ? err : new Error(String(err));
 }
 
 function bytesStartWith(bytes: Uint8Array, prefix: number[]): boolean {
@@ -354,6 +371,77 @@ async function previewWorkspaceFile(
   };
 }
 
+/**
+ * 读取工作区或会话隔离路径文件的原始字节并返回 Base64 载荷及精确 MIME 类型，供附件上传流程复用。
+ * @author ding.shichen
+ */
+async function readWorkspaceFileBinary(
+  fsDriver: IFileSystemDriver,
+  targetPath: string
+): Promise<{
+  path: string;
+  content: string;
+  encoding: "base64";
+  contentBase64: string;
+  mimeType: string;
+  sizeBytes: number;
+}> {
+  const cleanPath = targetPath.trim();
+  if (!cleanPath) {
+    throw new Error("文件路径无效，无法读取。");
+  }
+
+  let st: FileEntryInfo | null = null;
+  if (fsDriver.stat) {
+    try {
+      st = await fsDriver.stat(cleanPath);
+    } catch (err) {
+      throwNormalizedWorkspaceReadError(err);
+    }
+    if (st.isDir) {
+      throw new Error("暂不支持将文件夹直接添加为附件。");
+    }
+    if (st.size > MAX_WORKSPACE_BINARY_READ_BYTES) {
+      throw new Error("文件体积超过 10 MB 上限，无法添加为附件。");
+    }
+  }
+
+  let bytes: Uint8Array;
+  try {
+    if (fsDriver.readBinary) {
+      bytes = await fsDriver.readBinary(cleanPath);
+    } else {
+      const text = await fsDriver.read(cleanPath, 0, 100_000);
+      bytes = Buffer.from(text, "utf8");
+    }
+  } catch (err) {
+    throwNormalizedWorkspaceReadError(err);
+  }
+
+  if (bytes.byteLength > MAX_WORKSPACE_BINARY_READ_BYTES) {
+    throw new Error("文件体积超过 10 MB 上限，无法添加为附件。");
+  }
+
+  const resolvedPath = st?.path ?? normalizePreviewDisplayPath(cleanPath);
+  const fileName = st?.name || path.posix.basename(resolvedPath) || cleanPath;
+  const sniffed = sniffBinaryMagic(bytes);
+  const mimeType =
+    sniffed?.kind === "image"
+      ? sniffed.mimeType
+      : inferImageMimeTypeFromFilename(fileName) ??
+        sniffed?.mimeType ??
+        inferMimeTypeFromFilename(fileName);
+
+  return {
+    path: resolvedPath,
+    content: "",
+    encoding: "base64",
+    contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+    mimeType,
+    sizeBytes: bytes.byteLength
+  };
+}
+
 async function resolveRpcFs(driver: IHarnessDriver, sessionId?: string): Promise<IFileSystemDriver> {
   if (sessionId) {
     const session = await driver.persistence.sessions.get(sessionId);
@@ -621,8 +709,17 @@ async function executeRpcMethod(
       return fsDriver.tree(p.rootPath ?? "/", p.maxDepth ?? 3);
     }
     case "workspace.readFile": {
-      const p = params as { sessionId?: string; path: string; offset?: number; limit?: number };
+      const p = params as {
+        sessionId?: string;
+        path: string;
+        offset?: number;
+        limit?: number;
+        encoding?: "utf8" | "base64";
+      };
       const fsDriver = await resolveRpcFs(driver, p.sessionId);
+      if (p.encoding === "base64") {
+        return readWorkspaceFileBinary(fsDriver, p.path);
+      }
       const content = await fsDriver.read(p.path, p.offset, p.limit);
       return { path: p.path, content };
     }
