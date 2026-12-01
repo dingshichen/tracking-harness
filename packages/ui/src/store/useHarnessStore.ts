@@ -6,6 +6,7 @@ import {
   getEnabledModels,
   type ActiveCloudSessionItem,
   type ArtifactRecord,
+  type AssetScope,
   type AttachmentRef,
   type AuthBootstrapRequest,
   type AuthLoginRequest,
@@ -62,6 +63,7 @@ import {
   type SessionSummary,
   type SessionUsageSummary,
   type SessionWorktreeStatus,
+  type SkillImportFileEntry,
   type SkillSummary,
   type SsoExchangeRequest,
   type StartMcpOAuthInput,
@@ -1015,6 +1017,18 @@ export interface HarnessUiState {
     content: string;
     allowedTools?: string[];
   }>;
+  writeSkill: (input: {
+    id: string;
+    scope?: AssetScope;
+    content: string;
+    mode?: "create" | "edit";
+  }) => Promise<SkillSummary>;
+  importSkill: (input: {
+    id: string;
+    scope?: AssetScope;
+    files: SkillImportFileEntry[];
+    overwrite?: boolean;
+  }) => Promise<SkillSummary>;
   toggleMemoryFile: (path: string, enabled: boolean) => Promise<MemoryFileSummary>;
   readMemoryFile: (path: string) => Promise<{
     path: string;
@@ -8484,6 +8498,80 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   readSkillContent: async (input: { id?: string; path?: string }) => {
     return get().client.call("skills.read", input);
+  },
+
+  writeSkill: async (input: {
+    id: string;
+    scope?: AssetScope;
+    content: string;
+    mode?: "create" | "edit";
+  }) => {
+    const { client } = get();
+    const saved = await client.call("skills.write", {
+      id: input.id,
+      scope: input.scope ?? "project",
+      content: input.content,
+      ...(input.mode ? { mode: input.mode } : {})
+    });
+    let latestSkills: SkillSummary[] | null = null;
+    try {
+      const listed = await client.call("skills.list");
+      if (Array.isArray(listed)) {
+        latestSkills = listed;
+      }
+    } catch {
+      latestSkills = null;
+    }
+    set((state) => {
+      if (latestSkills) {
+        return { skills: latestSkills };
+      }
+      const exists = state.skills.some((item) => item.id === saved.id);
+      return {
+        skills: exists
+          ? state.skills.map((item) => (item.id === saved.id ? saved : item))
+          : [...state.skills, saved]
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return saved;
+  },
+
+  importSkill: async (input: {
+    id: string;
+    scope?: AssetScope;
+    files: SkillImportFileEntry[];
+    overwrite?: boolean;
+  }) => {
+    const { client } = get();
+    const saved = await client.call("skills.import", {
+      id: input.id,
+      scope: input.scope ?? "project",
+      files: input.files,
+      ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {})
+    });
+    let latestSkills: SkillSummary[] | null = null;
+    try {
+      const listed = await client.call("skills.list");
+      if (Array.isArray(listed)) {
+        latestSkills = listed;
+      }
+    } catch {
+      latestSkills = null;
+    }
+    set((state) => {
+      if (latestSkills) {
+        return { skills: latestSkills };
+      }
+      const exists = state.skills.some((item) => item.id === saved.id);
+      return {
+        skills: exists
+          ? state.skills.map((item) => (item.id === saved.id ? saved : item))
+          : [...state.skills, saved]
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return saved;
   },
 
   toggleMemoryFile: async (path: string, enabled: boolean) => {

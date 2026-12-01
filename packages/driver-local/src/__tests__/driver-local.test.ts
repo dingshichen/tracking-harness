@@ -1923,4 +1923,221 @@ describe("driver-local", () => {
     const badWrite = await fsDriver.write("/src/malformed.txt", "bad\uD800surrogate");
     expect(badWrite.error).toContain("代理项");
   });
+
+  it("supports creating, editing, importing skills safely across scopes and rejects traversal (#181)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-skill-write-181-"));
+    const ws = path.join(base, "ws");
+    const home = path.join(base, "home");
+    const outside = path.join(base, "outside");
+    await fs.mkdir(ws, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(outside, { recursive: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: ws,
+      homeDir: home,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    let sbxLocal: ReturnType<typeof createLocalDriver> | null = null;
+
+    try {
+      // 1. 项目作用域创建 & 重名拦截
+      const created = await driver.env.writeSkillFile!(ws, {
+        id: "proj-writer",
+        scope: "project",
+        content: "---\nname: Project Writer\ndescription: 编写项目规范\n---\n\n# V1",
+        mode: "create"
+      });
+      expect(created.id).toBe("proj-writer");
+      expect(created.scope).toBe("project");
+      expect(
+        await fs.readFile(path.join(ws, ".tracking-harness", "skills", "proj-writer", "SKILL.md"), "utf8")
+      ).toContain("# V1");
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "proj-writer",
+          scope: "project",
+          content: "# Dup",
+          mode: "create"
+        })
+      ).rejects.toThrow(/已存在技能/);
+
+      // 2. 编辑既有 .agents/skills 技能应原地更新，同时写入 global 作用域不污染项目
+      const agentsSkillDir = path.join(ws, ".agents", "skills", "legacy-agent-skill");
+      await fs.mkdir(agentsSkillDir, { recursive: true });
+      await fs.writeFile(path.join(agentsSkillDir, "SKILL.md"), "---\ndescription: Old\n---\n# Old", "utf8");
+      await driver.env.writeSkillFile!(ws, {
+        id: "legacy-agent-skill",
+        scope: "project",
+        content: "---\ndescription: New\n---\n\n# Updated In Place",
+        mode: "edit"
+      });
+      expect(await fs.readFile(path.join(agentsSkillDir, "SKILL.md"), "utf8")).toContain(
+        "# Updated In Place"
+      );
+
+      await driver.env.writeSkillFile!(ws, {
+        id: "global-helper",
+        scope: "global",
+        content: "---\ndescription: Global skill\n---\n\n# Global Helper",
+        mode: "create"
+      });
+      expect(
+        await fs.readFile(path.join(home, ".tracking-harness", "skills", "global-helper", "SKILL.md"), "utf8")
+      ).toContain("# Global Helper");
+
+      // 3. 目录导入（含附属文件）与非法导入拒绝
+      await driver.env.writeSkillFile!(ws, {
+        id: "imported-pack",
+        scope: "project",
+        files: [
+          { relativePath: "SKILL.md", content: "---\ndescription: Imported Pack\n---\n\n# Pack V1" },
+          { relativePath: "references/guide.md", content: "Extra docs" }
+        ]
+      });
+      expect(
+        await fs.readFile(
+          path.join(ws, ".tracking-harness", "skills", "imported-pack", "references", "guide.md"),
+          "utf8"
+        )
+      ).toBe("Extra docs");
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "../escape",
+          scope: "project",
+          content: "# Evil",
+          mode: "create"
+        })
+      ).rejects.toThrow(/非法字符或路径穿越/);
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "empty-skill",
+          scope: "project",
+          content: "   \n  ",
+          mode: "create"
+        })
+      ).rejects.toThrow(/不能为空/);
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "missing-manifest",
+          scope: "project",
+          files: [{ relativePath: "README.md", content: "no skill md" }]
+        })
+      ).rejects.toThrow(/缺少顶层 SKILL\.md/);
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "bad-rel",
+          scope: "project",
+          files: [
+            { relativePath: "SKILL.md", content: "# ok" },
+            { relativePath: "../outside.txt", content: "pwn" }
+          ]
+        })
+      ).rejects.toThrow(/路径穿越/);
+
+      // 4. 沙箱复用的 local-process 模式下，global 只能写入 dataDir/skills，不得越界写入 homeDir
+      const sbxData = path.join(base, "sbx-data");
+      sbxLocal = createLocalDriver({
+        workspaceRoot: ws,
+        homeDir: home,
+        dataDir: sbxData,
+        dbPath: path.join(sbxData, "harness.db"),
+        environmentMode: "sandbox",
+        enableBrowser: false
+      });
+      await sbxLocal.env.writeSkillFile!(ws, {
+        id: "sbx-global-only",
+        scope: "global",
+        content: "---\ndescription: Sandbox global\n---\n\n# Sandbox Only",
+        mode: "create"
+      });
+      expect(
+        await fs.readFile(path.join(sbxData, "skills", "sbx-global-only", "SKILL.md"), "utf8")
+      ).toContain("# Sandbox Only");
+      await expect(
+        fs.access(path.join(home, ".tracking-harness", "skills", "sbx-global-only", "SKILL.md"))
+      ).rejects.toThrow();
+    } finally {
+      await sbxLocal?.close();
+      await driver.close();
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("#182 技能列表优先使用 frontmatter name 作为显示名，支持引号与块标量，保留目录 id 唯一性", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-skill-name-182-"));
+    resources.trackDir(base);
+    const skillsDir = path.join(base, "skills");
+
+    await fs.mkdir(path.join(skillsDir, "example-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "example-skill", "SKILL.md"),
+      "---\nname: 示例技能\ndescription: 中文展示名示例\n---\n# 示例\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "quoted-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "quoted-skill", "SKILL.md"),
+      "---\nname: \"引用: 技能名称\"\ndescription: 带引号标题\n---\n# Quoted\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "block-folded-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "block-folded-skill", "SKILL.md"),
+      "---\nname: >-\n  多行折叠\n  显示名\ndescription: folded\n---\n# Folded\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "block-literal-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "block-literal-skill", "SKILL.md"),
+      "---\nname: |-\n  字面块\n  显示名\ndescription: literal\n---\n# Literal\n",
+      "utf8"
+    );
+
+    await fs.mkdir(path.join(skillsDir, "fallback-empty-skill"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "fallback-empty-skill", "SKILL.md"),
+      "---\nname: \"   \"\ndescription: empty name fallback\n---\n# Fallback\n",
+      "utf8"
+    );
+
+    // 同名显示名但不同目录名不得合并或覆盖 id
+    await fs.mkdir(path.join(skillsDir, "duplicate-display-a"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "duplicate-display-a", "SKILL.md"),
+      "---\nname: 相同显示名\ndescription: A\n---\n",
+      "utf8"
+    );
+    await fs.mkdir(path.join(skillsDir, "duplicate-display-b"), { recursive: true });
+    await fs.writeFile(
+      path.join(skillsDir, "duplicate-display-b", "SKILL.md"),
+      "---\nname: 相同显示名\ndescription: B\n---\n",
+      "utf8"
+    );
+
+    const collected = await collectSkillsFromDirectories([{ dir: skillsDir, scope: "project" }]);
+    const byId = new Map(collected.map((s) => [s.id, s]));
+
+    expect(byId.get("example-skill")).toMatchObject({
+      id: "example-skill",
+      name: "示例技能",
+      path: "/skills/example-skill/SKILL.md"
+    });
+    expect(byId.get("quoted-skill")?.name).toBe("引用: 技能名称");
+    expect(byId.get("block-folded-skill")?.name).toBe("多行折叠 显示名");
+    expect(byId.get("block-literal-skill")?.name).toBe("字面块 显示名");
+    expect(byId.get("fallback-empty-skill")?.name).toBe("fallback-empty-skill");
+    expect(byId.get("duplicate-display-a")?.name).toBe("相同显示名");
+    expect(byId.get("duplicate-display-b")?.name).toBe("相同显示名");
+    expect(collected.filter((s) => s.name === "相同显示名")).toHaveLength(2);
+  });
 });

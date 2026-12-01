@@ -26514,4 +26514,305 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       expect(screen.getByText("本机重试后最新消息")).toBeTruthy();
     });
   });
+
+  it("#181 CustomizeSkillsSection 支持新建、编辑已有技能、目录导入及非法输入中文拦截", async () => {
+    let serverSkills: SkillSummary[] = [
+      {
+        id: "existing-helper",
+        name: "existing-helper",
+        description: "Existing project skill",
+        path: "/skills/existing-helper/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 30
+      }
+    ];
+    const skillContents = new Map<string, string>([
+      ["existing-helper", "---\nname: existing-helper\ndescription: Existing project skill\n---\n\n# Existing V1"]
+    ]);
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "skills.list") return serverSkills;
+      if (method === "skills.read") {
+        const p = params as { id?: string };
+        const id = p.id ?? "existing-helper";
+        return {
+          id,
+          path: `/skills/${id}/SKILL.md`,
+          content: skillContents.get(id) ?? ""
+        };
+      }
+      if (method === "skills.write") {
+        const p = params as { id: string; scope: "project" | "global"; content: string; mode?: "create" | "edit" };
+        skillContents.set(p.id, p.content);
+        const next: SkillSummary = {
+          id: p.id,
+          name: p.id,
+          description: p.mode === "edit" ? "Updated helper desc" : "Created skill desc",
+          path: `/skills/${p.id}/SKILL.md`,
+          scope: p.scope,
+          enabled: true,
+          tokensEstimate: Math.ceil(p.content.length / 4)
+        };
+        serverSkills = serverSkills.some((s) => s.id === p.id)
+          ? serverSkills.map((s) => (s.id === p.id ? next : s))
+          : [...serverSkills, next];
+        return next;
+      }
+      if (method === "skills.import") {
+        const p = params as {
+          id: string;
+          scope: "project" | "global";
+          files: Array<{ relativePath: string; content: string }>;
+        };
+        const manifest = p.files.find((f) => f.relativePath === "SKILL.md");
+        if (!manifest) throw new Error("导入的技能目录缺少顶层 SKILL.md 文件。");
+        skillContents.set(p.id, manifest.content);
+        const imported: SkillSummary = {
+          id: p.id,
+          name: p.id,
+          description: "Imported folder skill",
+          path: `/skills/${p.id}/SKILL.md`,
+          scope: p.scope,
+          enabled: true,
+          tokensEstimate: Math.ceil(manifest.content.length / 4)
+        };
+        serverSkills = [...serverSkills, imported];
+        return imported;
+      }
+      if (method === "session.get") {
+        return {
+          context: {
+            modelId: "gpt-4.1",
+            contextWindow: 128_000,
+            totalTokens: 1000,
+            usedPercent: 1,
+            autocompactTriggerPercent: 85,
+            autocompactAtTokens: 108_800,
+            categories: [],
+            skillsList: serverSkills.map((s) => ({
+              id: s.id,
+              name: s.name,
+              source: s.path,
+              tokens: s.tokensEstimate
+            }))
+          }
+        };
+      }
+      return undefined;
+    });
+
+    useHarnessStore.setState({
+      client: { call } as never,
+      activeSessionId: "sess-181",
+      customizeModalOpen: true,
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      skills: serverSkills,
+      memories: []
+    });
+
+    render(<CustomizeModal />);
+
+    // 1. 新建技能：先测试非法标识直接前端报错不发 RPC，再正常创建全局技能
+    fireEvent.click(screen.getByRole("button", { name: "新建技能" }));
+    const idInput = screen.getByLabelText("技能标识");
+    fireEvent.change(idInput, { target: { value: "../bad-id" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建技能" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("路径穿越");
+    expect(call).not.toHaveBeenCalledWith("skills.write", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: "全局" }));
+    fireEvent.change(idInput, { target: { value: "ui-global-skill" } });
+    fireEvent.change(screen.getByLabelText("新建技能 SKILL.md 编辑器"), {
+      target: { value: "---\nname: ui-global-skill\ndescription: UI Created Global\n---\n\n# Global UI" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "创建技能" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("skills.write", {
+        id: "ui-global-skill",
+        scope: "global",
+        content: "---\nname: ui-global-skill\ndescription: UI Created Global\n---\n\n# Global UI",
+        mode: "create"
+      });
+      expect(screen.getByTestId("skill-item-ui-global-skill")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toContain("已创建技能「ui-global-skill」");
+    });
+
+    // 2. 编辑已有技能并保存，随后在预览中确认内容已更新
+    fireEvent.click(screen.getByRole("button", { name: "编辑 existing-helper 的 SKILL.md" }));
+    const editTextarea = (await screen.findByLabelText("编辑 existing-helper 的 SKILL.md 内容")) as HTMLTextAreaElement;
+    fireEvent.change(editTextarea, {
+      target: { value: "---\nname: existing-helper\ndescription: Updated helper desc\n---\n\n# Existing V2 Updated" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存技能" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("skills.write", {
+        id: "existing-helper",
+        scope: "project",
+        content: "---\nname: existing-helper\ndescription: Updated helper desc\n---\n\n# Existing V2 Updated",
+        mode: "edit"
+      });
+      expect(screen.getByRole("status").textContent).toContain("已保存技能「existing-helper」");
+    });
+
+    // 3. 本地目录导入：缺 SKILL.md 时中文提示拦截，含 SKILL.md 时成功导入
+    fireEvent.click(screen.getByRole("button", { name: "导入技能" }));
+    const fileInput = screen.getByLabelText("选择要导入的技能目录") as HTMLInputElement;
+    const makeFakeDirFile = (relPath: string, textBody: string) =>
+      ({
+        name: relPath.split("/").pop() || "file",
+        webkitRelativePath: relPath,
+        text: async () => textBody
+      }) as unknown as File;
+
+    await act(async () => {
+      fireEvent.change(fileInput, {
+        target: { files: [makeFakeDirFile("bad-folder/README.md", "missing manifest")] }
+      });
+    });
+    expect((await screen.findByRole("alert")).textContent).toContain("缺少顶层 SKILL.md");
+
+    await act(async () => {
+      fireEvent.change(fileInput, {
+        target: {
+          files: [
+            makeFakeDirFile("imported-ui-skill/SKILL.md", "---\ndescription: UI Imported\n---\n\n# Imported"),
+            makeFakeDirFile("imported-ui-skill/notes/extra.md", "extra")
+          ]
+        }
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "确认导入" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("skills.import", {
+        id: "imported-ui-skill",
+        scope: "project",
+        files: [
+          { relativePath: "SKILL.md", content: "---\ndescription: UI Imported\n---\n\n# Imported" },
+          { relativePath: "notes/extra.md", content: "extra" }
+        ],
+        overwrite: false
+      });
+      expect(screen.getByTestId("skill-item-imported-ui-skill")).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toContain("已导入技能「imported-ui-skill」");
+    });
+  });
+});
+
+describe("#182 技能列表与详情使用 frontmatter name 作为显示名", () => {
+  it("#182 CustomizeSkillsSection 与 RightInspector 展示 frontmatter name 且启停按目录 id 调用 skills.toggle", async () => {
+    const initialSkills: SkillSummary[] = [
+      {
+        id: "example-skill",
+        name: "示例技能",
+        description: "用于展示 frontmatter name 的示例技能",
+        path: "/skills/example-skill/SKILL.md",
+        scope: "project",
+        enabled: true,
+        tokensEstimate: 35
+      }
+    ];
+    let currentSkills = [...initialSkills];
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "skills.list") return currentSkills;
+      if (method === "skills.toggle") {
+        const p = params as { id: string; enabled: boolean };
+        currentSkills = currentSkills.map((s) => (s.id === p.id ? { ...s, enabled: p.enabled } : s));
+        return currentSkills.find((s) => s.id === p.id)!;
+      }
+      if (method === "workspace.contextPreview") {
+        const active = currentSkills.filter((s) => s.enabled !== false);
+        return {
+          usedTokens: 100,
+          totalTokens: 100_000,
+          usedPercent: 0.1,
+          reservedTokens: 15_000,
+          reservedPercent: 15,
+          allocatedTokens: 15_100,
+          allocatedPercent: 15.1,
+          freeTokens: 84_900,
+          freePercent: 84.9,
+          categories: [
+            { key: "skills", label: "Skills", tokens: active.reduce((a, s) => a + s.tokensEstimate, 0), percent: 0.1, color: "#D19A45" }
+          ],
+          mcpToolsList: [],
+          skillsList: active.map((s) => ({
+            id: s.id,
+            name: s.name,
+            source: s.path,
+            tokens: s.tokensEstimate
+          })),
+          memoryFilesList: []
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: { call } as never,
+      activeSessionId: null,
+      rightInspectorOpen: true,
+      customizeModalOpen: true,
+      skills: currentSkills,
+      memories: [],
+      contextSnapshot: {
+        usedTokens: 100,
+        totalTokens: 100_000,
+        usedPercent: 0.1,
+        reservedTokens: 15_000,
+        reservedPercent: 15,
+        allocatedTokens: 15_100,
+        allocatedPercent: 15.1,
+        freeTokens: 84_900,
+        freePercent: 84.9,
+        categories: [{ key: "skills", label: "Skills", tokens: 35, percent: 0.1, color: "#D19A45" }],
+        mcpToolsList: [],
+        skillsList: [
+          { id: "example-skill", name: "示例技能", source: "/skills/example-skill/SKILL.md", tokens: 35 }
+        ],
+        memoryFilesList: []
+      } as never
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(
+      <>
+        <RightInspector platformBridge={bridge} />
+        <CustomizeModal />
+      </>
+    );
+
+    const skillCard = screen.getByTestId("skill-item-example-skill");
+    expect(skillCard.textContent).toContain("示例技能");
+
+    // 右侧检查器上下文资产清单也展示 frontmatter name
+    fireEvent.click(screen.getByTestId("inspector-context-toggle"));
+    const inspectorSkillsBtn = document.querySelector(
+      'button[aria-controls="context-assets-skills"]'
+    ) as HTMLButtonElement;
+    expect(inspectorSkillsBtn).toBeTruthy();
+    fireEvent.click(inspectorSkillsBtn);
+    const inspectorSkillsList = document.getElementById("context-assets-skills");
+    expect(inspectorSkillsList?.textContent).toContain("示例技能");
+
+    // 切换开关使用目录 id "example-skill"
+    fireEvent.click(screen.getByRole("switch", { name: "停用 Skill 示例技能" }));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("skills.toggle", { id: "example-skill", enabled: false });
+    });
+  });
 });

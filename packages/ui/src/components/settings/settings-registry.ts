@@ -589,7 +589,7 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
       anchorId: "customize-skills",
       title: skill.name,
       description: skill.description || skill.path,
-      keywords: [skill.name, skill.description, skill.path, "skill", "技能"],
+      keywords: [skill.name, skill.id, skill.description, skill.path, "skill", "技能"],
       badge: "Skill"
     });
   }

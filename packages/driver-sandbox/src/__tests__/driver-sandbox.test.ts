@@ -514,4 +514,56 @@ describe("driver-sandbox", () => {
     const encErr = await fsDriver.edit("/app/bad-enc.txt", "a", "b", false);
     expect(encErr.error).toContain("UTF-8");
   });
+
+  it("writes project skills inside workspace and confines global skills to sandbox dataDir/skills (#181)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-skill-181-"));
+    tmpDirs.push(base);
+    const ws = path.join(base, "ws");
+    const dataDir = path.join(base, "data");
+    const fakeHome = path.join(base, "host-home");
+    await fs.mkdir(ws, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.mkdir(fakeHome, { recursive: true });
+
+    const driver = createSandboxDriver({
+      sandboxId: "sbx-skill-181",
+      workspaceRoot: ws,
+      dataDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      homeDir: fakeHome
+    });
+    cleanups.push(() => driver.close());
+
+    await driver.env.writeSkillFile!(ws, {
+      id: "sbx-proj",
+      scope: "project",
+      content: "---\ndescription: Project sandbox skill\n---\n\n# Project",
+      mode: "create"
+    });
+    expect(
+      await fs.readFile(path.join(ws, ".tracking-harness", "skills", "sbx-proj", "SKILL.md"), "utf8")
+    ).toContain("# Project");
+
+    await driver.env.writeSkillFile!(ws, {
+      id: "sbx-global",
+      scope: "global",
+      content: "---\ndescription: Global sandbox skill\n---\n\n# Global",
+      mode: "create"
+    });
+    expect(
+      await fs.readFile(path.join(dataDir, "skills", "sbx-global", "SKILL.md"), "utf8")
+    ).toContain("# Global");
+    await expect(
+      fs.access(path.join(fakeHome, ".tracking-harness", "skills", "sbx-global", "SKILL.md"))
+    ).rejects.toThrow();
+
+    await expect(
+      driver.env.writeSkillFile!(ws, {
+        id: "../../etc",
+        scope: "global",
+        content: "# Bad",
+        mode: "create"
+      })
+    ).rejects.toThrow(/非法字符或路径穿越/);
+  });
 });

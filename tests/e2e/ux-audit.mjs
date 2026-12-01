@@ -11573,6 +11573,7 @@ async function main() {
 
       const skillRoot = path.join(activeRoot, ".agents");
       const skillDir = path.join(skillRoot, "skills", "e2e-toggle-skill");
+      const displaySkillDir = path.join(skillRoot, "skills", "example-skill");
       const agentsMdPath = path.join(activeRoot, "AGENTS.md");
       const thDir = path.join(activeRoot, ".tracking-harness");
       const thMemoryPath = path.join(thDir, "MEMORY.md");
@@ -11750,6 +11751,33 @@ async function main() {
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
 
+        // #181: 在界面内新建项目技能并编辑保存，验证列表与预览同步更新
+        await dialog.getByRole("button", { name: "新建技能" }).click();
+        await dialog.getByLabel("技能标识").fill("e2e-created-skill");
+        await dialog
+          .getByLabel("新建技能 SKILL.md 编辑器")
+          .fill("---\nname: e2e-created-skill\ndescription: E2E Created Skill\n---\n\n# Created V1");
+        await dialog.getByRole("button", { name: "创建技能" }).click();
+        await dialog.getByTestId("skill-item-e2e-created-skill").waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.getByRole("button", { name: "编辑 e2e-created-skill 的 SKILL.md" }).click();
+        const editBox181 = dialog.getByLabel("编辑 e2e-created-skill 的 SKILL.md 内容");
+        await editBox181.waitFor({ state: "visible", timeout: 5_000 });
+        await editBox181.fill("---\nname: e2e-created-skill\ndescription: E2E Edited Skill\n---\n\n# Edited V2 Content");
+        await dialog.getByRole("button", { name: "保存技能" }).click();
+        await dialog.getByTestId("skill-editor-e2e-created-skill").waitFor({ state: "hidden", timeout: 8_000 });
+        await dialog.getByRole("button", { name: "预览 e2e-created-skill 的 SKILL.md" }).click();
+        const preview181 = dialog.getByTestId("skill-preview-e2e-created-skill");
+        await preview181.waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await preview181.innerText()).includes("# Edited V2 Content")) {
+          throw new Error("15g #181 编辑后的 SKILL.md 正文未同步到预览面板");
+        }
+        await dialog.getByTestId("skill-item-e2e-created-skill").scrollIntoViewIfNeeded();
+        const skillEditTelemetry = await collectDomTelemetry(desktopPage);
+        if (skillEditTelemetry.horizontalOverflowPx > 0 || skillEditTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`15g #181 技能编辑遥测异常: ${JSON.stringify(skillEditTelemetry)}`);
+        }
+        const skillCreateEditShot = await snap(desktopPage, "15h3-customize-skill-create-edit.png");
+
         // 关闭弹窗并还原浅色后校验工作台主区与 Composer 无遮挡遥测
         await closeAnyModal(desktopPage);
         await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
@@ -11758,6 +11786,78 @@ async function main() {
           await lightSwitch.click();
           await desktopPage.waitForTimeout(150);
         }
+
+        // #182 验证：目录名 example-skill 与 frontmatter name: 示例技能 在 Customize 列表/详情与右侧检查器均显示「示例技能」，且按 id 启停
+        await fs.promises.mkdir(displaySkillDir, { recursive: true });
+        await fs.promises.writeFile(
+          path.join(displaySkillDir, "SKILL.md"),
+          [
+            "---",
+            "name: 示例技能",
+            "description: 验证 frontmatter name 作为列表与检查器显示名。",
+            "---",
+            "",
+            "# 示例技能",
+            "Display name verification."
+          ].join("\n"),
+          "utf8"
+        );
+        await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await desktopPage.waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="context-ring-gauge"]')
+              ?.getAttribute("aria-label")
+              ?.startsWith("上下文："),
+          undefined,
+          { timeout: 15_000 }
+        );
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        }
+        if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
+          await desktopPage.locator('button[title="展开右侧检查器"]').click();
+        }
+        const ctxToggleReloaded = inspector.getByTestId("inspector-context-toggle");
+        if ((await ctxToggleReloaded.getAttribute("aria-expanded")) !== "true") {
+          await ctxToggleReloaded.click();
+        }
+        const inspectorSkillsBtn = inspector.locator('button[aria-controls="context-assets-skills"]');
+        if ((await inspectorSkillsBtn.getAttribute("aria-expanded")) !== "true") {
+          await inspectorSkillsBtn.click();
+        }
+        const inspectorSkillsListText = await inspector.locator("#context-assets-skills").innerText();
+        if (!inspectorSkillsListText.includes("示例技能")) {
+          throw new Error(`#182 右侧检查器 Skills 清单未显示 frontmatter name: ${inspectorSkillsListText}`);
+        }
+        await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
+        await dialog.waitFor({ state: "visible", timeout: 8_000 });
+        const displaySkillCard = dialog.getByTestId("skill-item-example-skill");
+        await displaySkillCard.waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await displaySkillCard.innerText()).includes("示例技能")) {
+          throw new Error("#182 Customize 技能卡片未显示 frontmatter name");
+        }
+        await dialog.getByRole("button", { name: "预览 示例技能 的 SKILL.md" }).click();
+        const displayPreview = dialog.getByTestId("skill-preview-example-skill");
+        await displayPreview.waitFor({ state: "visible", timeout: 5_000 });
+        if (!(await displayPreview.innerText()).includes("/skills/example-skill/SKILL.md")) {
+          throw new Error("#182 技能详情路径未使用目录 id");
+        }
+        await displaySkillCard.scrollIntoViewIfNeeded();
+        const displayNameShot = await snap(desktopPage, "15h2-skill-frontmatter-display-name.png");
+        await dialog.getByRole("switch", { name: "停用 Skill 示例技能" }).click();
+        await dialog.getByRole("switch", { name: "启用 Skill 示例技能" }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        await dialog.getByRole("switch", { name: "启用 Skill 示例技能" }).click();
+        await dialog.getByRole("switch", { name: "停用 Skill 示例技能" }).waitFor({
+          state: "visible",
+          timeout: 5_000
+        });
+        await closeAnyModal(desktopPage);
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
+
         const telemetry = await collectDomTelemetry(desktopPage);
         if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0 || !telemetry.composerUnobstructed) {
           throw new Error(`15g 收尾工作台遥测异常: ${JSON.stringify(telemetry)}`);
@@ -11766,6 +11866,8 @@ async function main() {
         return {
           screenshot,
           darkScreenshot,
+          skillCreateEditShot,
+          displayNameShot,
           beforeSkillsTok,
           afterDisableSkillTok,
           beforeMemTok,
@@ -11774,7 +11876,8 @@ async function main() {
           telemetry,
           modalLightTelemetry,
           modalDarkTelemetry,
-          modalCompactTelemetry
+          modalCompactTelemetry,
+          skillEditTelemetry
         };
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
