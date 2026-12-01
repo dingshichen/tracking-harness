@@ -2679,6 +2679,165 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
 
     await waitForStatus(engine, session.id, "idle", 10_000);
   }, 20_000);
+
+  it("allows original device to reclaim control from second device and enforces mutual exclusion across running and awaiting_approval (#212)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    await engine.updateSettings({
+      worktreePreferences: { defaultAllowRemoteControl: true }
+    });
+
+    const session = await engine.createSession({ title: "Reclaim Mutex Session 212" });
+
+    // 1. 设备 A 发起运行中任务（epoch 1）
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[slow-tool:2000] 原设备收回控制权核心单测",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, session.id, "running");
+
+    // 2. 设备 B 接管控制权（epoch 2）
+    const takeoverB = await engine.takeoverSessionControl({
+      sessionId: session.id,
+      clientId: "client-b",
+      deviceLabel: "设备 B"
+    });
+    expect(takeoverB.takenOver).toBe(true);
+    expect(takeoverB.control.controllerClientId).toBe("client-b");
+    expect(takeoverB.control.controlEpoch).toBe(2);
+
+    // 3. 设备 A 收回控制权（epoch 3）
+    const reclaimA = await engine.takeoverSessionControl({
+      sessionId: session.id,
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    expect(reclaimA.takenOver).toBe(true);
+    expect(reclaimA.control.controllerClientId).toBe("client-a");
+    expect(reclaimA.control.controlEpoch).toBe(3);
+    expect(reclaimA.previousController?.controllerClientId).toBe("client-b");
+
+    // 重复收回幂等，epoch 不再递增
+    const idempotentA = await engine.takeoverSessionControl({
+      sessionId: session.id,
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    expect(idempotentA.takenOver).toBe(false);
+    expect(idempotentA.control.controlEpoch).toBe(3);
+
+    // 4. 失权设备 B 的纠偏、中止与发送均被拒绝且 epoch 保持 3
+    const mutexMsg = "当前会话正由其他设备控制，请先接管此会话后再操作。";
+    await expect(
+      engine.steerTurn(session.id, "失权设备非法纠偏212", {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(mutexMsg);
+    await expect(
+      engine.abortRun(session.id, {
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(mutexMsg);
+    await expect(
+      engine.sendMessage({
+        sessionId: session.id,
+        content: "失权设备运行中非法发送212",
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow("当前回合仍在运行，请等待完成或先停止后再发送新消息。");
+
+    const afterReclaimDetail = await engine.getSessionDetail(session.id);
+    expect(afterReclaimDetail.session.control?.controllerClientId).toBe("client-a");
+    expect(afterReclaimDetail.session.control?.controlEpoch).toBe(3);
+    const controlEvents = afterReclaimDetail.events.filter((e) => e.event.type === "control.transferred");
+    expect(controlEvents).toHaveLength(3);
+    expect(controlEvents[2]?.event).toMatchObject({
+      type: "control.transferred",
+      controllerClientId: "client-a",
+      previousControllerClientId: "client-b",
+      controlEpoch: 3
+    });
+
+    // 5. 设备 A 发送纠偏成功并完成回合，结果含 A 纠偏、不含 B 非法纠偏
+    const steerA = await engine.steerTurn(session.id, "原设备收回后合法纠偏212", {
+      clientId: "client-a"
+    });
+    expect(steerA.queued).toBe(true);
+    await waitForStatus(engine, session.id, "idle", 10_000);
+
+    const finishedDetail = await engine.getSessionDetail(session.id);
+    const completedMsgs = finishedDetail.events
+      .map((e) => e.event)
+      .filter(
+        (ev): ev is Extract<HarnessEvent, { type: "message.completed" }> =>
+          ev.type === "message.completed"
+      );
+    expect(completedMsgs[completedMsgs.length - 1]?.content).toContain("原设备收回后合法纠偏212");
+    expect(completedMsgs[completedMsgs.length - 1]?.content).not.toContain("失权设备非法纠偏212");
+
+    // 6. awaiting_approval 下往返收回控制权：B 接管 -> A 收回 -> B 审批被拒 -> A 审批完成
+    const approvalSess = await engine.createSession({
+      title: "Reclaim Approval Mutex 212",
+      permissionMode: "ask"
+    });
+    await engine.sendMessage({
+      sessionId: approvalSess.id,
+      content: "[write:/reclaim-212.txt] 原设备收回审批验证",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    await waitForStatus(engine, approvalSess.id, "awaiting_approval");
+
+    const approvalDetail = await engine.getSessionDetail(approvalSess.id);
+    const approvalReq = approvalDetail.events.find((e) => e.event.type === "approval.requested");
+    expect(approvalReq?.event.type).toBe("approval.requested");
+    const interruptId =
+      approvalReq?.event.type === "approval.requested" ? approvalReq.event.interruptId : "";
+
+    const approvalTakeoverB = await engine.takeoverSessionControl({
+      sessionId: approvalSess.id,
+      clientId: "client-b",
+      deviceLabel: "设备 B"
+    });
+    expect(approvalTakeoverB.control.controlEpoch).toBe(2);
+
+    const approvalReclaimA = await engine.takeoverSessionControl({
+      sessionId: approvalSess.id,
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    expect(approvalReclaimA.takenOver).toBe(true);
+    expect(approvalReclaimA.control.controllerClientId).toBe("client-a");
+    expect(approvalReclaimA.control.controlEpoch).toBe(3);
+
+    await expect(
+      engine.resumeApproval({
+        sessionId: approvalSess.id,
+        interruptId,
+        decision: "reject",
+        clientId: "client-b",
+        deviceLabel: "设备 B"
+      })
+    ).rejects.toThrow(mutexMsg);
+
+    const approveRes = await engine.resumeApproval({
+      sessionId: approvalSess.id,
+      interruptId,
+      decision: "approve",
+      clientId: "client-a",
+      deviceLabel: "设备 A"
+    });
+    expect(approveRes.resumed).toBe(true);
+    await waitForStatus(engine, approvalSess.id, "idle", 10_000);
+    expect(driver.files.get("/reclaim-212.txt")).toContain("原设备收回审批验证");
+  }, 25_000);
 });
 
 async function startLocalStreamableMcpStub(requiredAuthHeader?: string) {

@@ -4174,13 +4174,24 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                 return live ? isSessionActiveOrAwaiting(live.status) : false;
               })
             : s.activeCloudSessions;
+        const currentControlEpoch = s.activeSessionControl?.controlEpoch ?? 0;
+        const nextControlEpoch = nextActive?.control?.controlEpoch ?? 0;
+        const shouldApplyActiveControl = Boolean(
+          nextActive?.control && nextControlEpoch >= currentControlEpoch
+        );
+        const resolvedActiveControl = shouldApplyActiveControl
+          ? nextActive!.control!
+          : s.activeSessionControl;
         return {
           sessions: filtered,
           activeCloudSessions: nextActiveCloudSessions,
           ...(nextActive
             ? {
                 activeSessionStatus: nextActive.status,
-                activeSessionControl: nextActive.control ?? null
+                activeSessionControl: resolvedActiveControl,
+                ...(resolvedActiveControl?.controllerClientId === s.clientId
+                  ? { sessionControlTakenOverBy: null }
+                  : {})
               }
             : {})
         };
@@ -4217,21 +4228,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         clientId,
         deviceLabel
       });
-      set((s) => ({
-        takingOverControl: false,
-        ...(s.activeSessionId === targetSessionId
-          ? {
-              activeSessionControl: res.control,
-              sessionControlTakenOverBy: null,
-              activeSessionStatus: res.session.status
-            }
-          : {}),
-        sessions: s.sessions.map((item) =>
-          item.id === targetSessionId
-            ? { ...item, status: res.session.status, control: res.control }
-            : item
-        )
-      }));
+      set((s) => {
+        const currentEpoch =
+          s.activeSessionId === targetSessionId ? (s.activeSessionControl?.controlEpoch ?? 0) : 0;
+        const resEpoch = res.control.controlEpoch ?? 0;
+        const isStaleControl = s.activeSessionId === targetSessionId && resEpoch < currentEpoch;
+        return {
+          takingOverControl: false,
+          ...(s.activeSessionId === targetSessionId && !isStaleControl
+            ? {
+                activeSessionControl: res.control,
+                sessionControlTakenOverBy:
+                  res.control.controllerClientId === s.clientId
+                    ? null
+                    : s.sessionControlTakenOverBy,
+                activeSessionStatus: res.session.status
+              }
+            : {}),
+          sessions: s.sessions.map((item) => {
+            if (item.id !== targetSessionId) return item;
+            const itemEpoch = item.control?.controlEpoch ?? 0;
+            if (resEpoch < itemEpoch) return item;
+            return { ...item, status: res.session.status, control: res.control };
+          })
+        };
+      });
       showToast("已接管当前会话控制权");
       return true;
     } catch (err) {
@@ -6842,6 +6863,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       preState.showToast("当前网络已离线且会话处于只读状态，请恢复连线或选择「在本机继续」。");
       return false;
     }
+    if (preState.activeSessionId && !assertControllerForAction(preState)) {
+      return false;
+    }
     if (
       preState.activeSessionId &&
       (preState.activeSessionStatus === "running" ||
@@ -9128,6 +9152,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
           break;
         case "control.transferred": {
+          const currentControlEpoch = s.activeSessionControl?.controlEpoch ?? 0;
+          if (ev.controlEpoch < currentControlEpoch) {
+            break;
+          }
           const transferredControl: SessionControlState = {
             controllerClientId: ev.controllerClientId,
             ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
