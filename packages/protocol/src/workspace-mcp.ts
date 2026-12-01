@@ -127,6 +127,12 @@ export function looksLikePlaintextSecretValue(value: string): boolean {
   return PLAINTEXT_SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed));
 }
 
+/** 中控镜像编译 protocol 时不带 Node 类型，不能直接写 `process`。 */
+function defaultMcpEnvSource(): Readonly<Record<string, string | undefined>> {
+  const proc = (globalThis as { process?: { env?: Readonly<Record<string, string | undefined>> } }).process;
+  return proc?.env ?? {};
+}
+
 /**
  * 在内存中解析 MCP 配置字符串中的 `${VAR}` / `${env:VAR}` 环境变量引用。
  * 纯引用或 `Bearer ${VAR}` 形态在环境变量缺失或为空时返回 `resolved: undefined`。
@@ -135,7 +141,7 @@ export function looksLikePlaintextSecretValue(value: string): boolean {
  */
 export function resolveMcpEnvTemplateString(
   value: string,
-  envSource: Readonly<Record<string, string | undefined>> = process.env
+  envSource: Readonly<Record<string, string | undefined>> = defaultMcpEnvSource()
 ): {
   resolved: string | undefined;
   referencedKeys: string[];
@@ -271,7 +277,10 @@ function validateUrlSecurity(
     return undefined;
   }
 
-  for (const [paramKey, paramVal] of parsed.searchParams.entries()) {
+  // 中控镜像只加 DOM、不加 DOM.Iterable，URLSearchParams 没有 entries()。
+  let rejectedQuery = false;
+  parsed.searchParams.forEach((paramVal, paramKey) => {
+    if (rejectedQuery) return;
     const lowerKey = paramKey.trim().toLowerCase();
     const valTrimmed = paramVal.trim();
     if (
@@ -286,7 +295,8 @@ function validateUrlSecurity(
         field: "url",
         message: `项目连接器「${serverName}」的 url 查询参数包含明文凭据（${paramKey}），已拒绝加载该地址。`
       });
-      return undefined;
+      rejectedQuery = true;
+      return;
     }
     if (looksLikePlaintextSecretValue(valTrimmed)) {
       issues.push({
@@ -296,9 +306,10 @@ function validateUrlSecurity(
         field: "url",
         message: `项目连接器「${serverName}」的 url 包含疑似明文凭据，已拒绝加载该地址。`
       });
-      return undefined;
+      rejectedQuery = true;
     }
-  }
+  });
+  if (rejectedQuery) return undefined;
 
   return trimmed;
 }
