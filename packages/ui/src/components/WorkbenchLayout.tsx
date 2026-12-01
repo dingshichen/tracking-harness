@@ -216,7 +216,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     dismissedSyncBannerSessionId,
     retrySessionSync,
     resolveSessionSyncConflict,
-    setCloudSyncOffline
+    setCloudSyncOffline,
+    backgroundRefreshError,
+    retryBackgroundRefresh,
+    clearBackgroundRefreshError
   } = useHarnessStore();
 
   const { openContextMenu } = useContextMenu();
@@ -1137,6 +1140,52 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     </div>
                   </div>
                 )}
+                {backgroundRefreshError &&
+                  !showSyncStatusBanner &&
+                  !(!connected && connectionError) && (
+                    <div
+                      role="alert"
+                      data-testid="cached-refresh-error-banner"
+                      className="mx-4 mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-subtle bg-elevated/80 px-3.5 py-2 text-xs text-fg"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        <AlertTriangle
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-danger-fg"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-fg">
+                            未能获取最新对话，当前展示缓存内容
+                          </div>
+                          <div
+                            className="mt-0.5 truncate text-[11px] text-fg-secondary"
+                            title={backgroundRefreshError.message}
+                          >
+                            {backgroundRefreshError.message}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="cached-refresh-retry-btn"
+                          onClick={() => void retryBackgroundRefresh()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-on-solid transition hover:opacity-90"
+                        >
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                          <span>重试</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="关闭刷新提示"
+                          onClick={() => clearBackgroundRefreshError()}
+                          className="rounded-lg p-1 text-fg-secondary transition hover:bg-hover hover:text-fg"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <ChatThread platformBridge={platformBridge} />
                 </div>

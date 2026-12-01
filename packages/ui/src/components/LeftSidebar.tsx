@@ -241,7 +241,7 @@ export const LeftSidebar: React.FC = () => {
 
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const effectiveSelectedSessionId = loadingSessionId ?? activeSessionId;
-  const isListLoading = (sessionsLoading || switchingExecutionMode) && sessions.length === 0;
+  const isListLoading = sessionsLoading && sessions.length === 0;
   const showListSkeleton = useDelayedVisible(isListLoading, SKELETON_SHOW_DELAY_MS);
 
   const { openContextMenu } = useContextMenu();

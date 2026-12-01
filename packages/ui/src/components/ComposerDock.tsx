@@ -369,6 +369,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     settings,
     authStatus,
     executionMode,
+    switchingExecutionMode,
     cloudSyncStatus,
     sessionSyncById,
     retrySessionSync,
@@ -511,6 +512,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   );
   const sendDisabled =
     isRunning ||
+    switchingExecutionMode ||
     isSwitchingSessionDetail ||
     isSendingAttachmentsOnly ||
     (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||

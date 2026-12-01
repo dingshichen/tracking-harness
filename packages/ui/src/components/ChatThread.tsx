@@ -2689,6 +2689,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
 }) => {
   const messages = useHarnessStore((s) => s.messages);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const sessionsLoading = useHarnessStore((s) => s.sessionsLoading);
+  const sessionsCount = useHarnessStore((s) => s.sessions.length);
   const loadingSessionId = useHarnessStore((s) => s.loadingSessionId);
   const sessionLoadError = useHarnessStore((s) => s.sessionLoadError);
   const selectSession = useHarnessStore((s) => s.selectSession);
@@ -2710,8 +2712,12 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [actionDialog, setActionDialog] = useState<MessageActionDialogState | null>(null);
   const isEmptyThread = messages.length === 0;
+  const isLoadingListCold = Boolean(
+    sessionsLoading && sessionsCount === 0 && activeSessionId === null && messages.length === 0
+  );
   const isLoadingSessionDetail = Boolean(
-    loadingSessionId && (loadingSessionId !== activeSessionId || messages.length === 0)
+    isLoadingListCold ||
+      (loadingSessionId && (loadingSessionId !== activeSessionId || messages.length === 0))
   );
   const showThreadSkeleton = useDelayedVisible(isLoadingSessionDetail, SKELETON_SHOW_DELAY_MS);
   const showSessionLoadError = Boolean(

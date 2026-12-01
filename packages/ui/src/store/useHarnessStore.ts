@@ -131,6 +131,21 @@ import {
   type TaskNotificationKind,
   type ThemePreference
 } from "../utils/preferences.js";
+import {
+  clearAllSessionBuckets,
+  clearCloudSessionBuckets,
+  clearSessionBucketActiveSession,
+  getLastCloudWorkspaceId,
+  getValidSessionBucketCache,
+  invalidateSessionBucket,
+  resolveSessionBucketKey,
+  setLastCloudWorkspaceId,
+  upsertSessionBucketActiveSession,
+  upsertSessionBucketList,
+  type CachedActiveSessionSnapshot,
+  type SessionBucketAuthScope,
+  type SessionBucketCacheEntry
+} from "../utils/session-memory-cache.js";
 
 export interface UiToolCallRecord {
   toolCallId: string;
@@ -688,6 +703,8 @@ export interface HarnessUiState {
   // 数据
   sessions: SessionSummary[];
   sessionsLoading: boolean;
+  isShowingCachedBucket: boolean;
+  backgroundRefreshError: { sessionId?: string | null; message: string } | null;
   activeEphemeralSession: SessionSummary | null;
   sessionGroups: SessionGroup[];
   activeSessionId: string | null;
@@ -786,6 +803,8 @@ export interface HarnessUiState {
   openCloudSessionDeepLink: (sessionId: string, workspaceId?: string) => Promise<boolean>;
   refreshCloudSessions: () => Promise<void>;
   retrySessionSync: (sessionId?: string) => Promise<void>;
+  retryBackgroundRefresh: () => Promise<void>;
+  clearBackgroundRefreshError: () => void;
   setSessionSyncState: (sessionId: string, patch: Partial<SessionSyncMeta>) => void;
   setSessionSyncConflict: (conflict: SessionSyncConflict | null) => void;
   resolveSessionSyncConflict: (
@@ -801,6 +820,7 @@ export interface HarnessUiState {
       isDeepLink?: boolean;
       skipEnsureLocalDaemon?: boolean;
       precheckedDaemonError?: string;
+      preserveCachedState?: boolean;
     }
   ) => Promise<void>;
   setServerUrl: (url: string) => Promise<void>;
@@ -883,7 +903,8 @@ export interface HarnessUiState {
   selectSession: (
     sessionId: string,
     pushHistory?: boolean,
-    locateTarget?: SessionLocateTarget
+    locateTarget?: SessionLocateTarget,
+    options?: { backgroundRevalidate?: boolean }
   ) => Promise<void>;
   searchSessions: (params: SessionSearchParams) => Promise<SessionSearchResponse>;
   clearPendingSearchTarget: () => void;
@@ -1220,6 +1241,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionId: null as string | null,
   loadingSessionId: null as string | null,
   sessionLoadError: null as { sessionId: string; message: string } | null,
+  backgroundRefreshError: null as { sessionId?: string | null; message: string } | null,
   activeEphemeralSession: null as SessionSummary | null,
   activeSessionStatus: "idle" as SessionStatus,
   activeEvents: [] as HarnessEventEnvelope[],
@@ -1262,6 +1284,306 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSearchTarget: null as PendingSearchLocateState | null,
   highlightedMessageId: null as string | null
 };
+
+function getAuthScope(
+  state: Pick<HarnessUiState, "activeOrg" | "currentUser">
+): SessionBucketAuthScope {
+  return {
+    orgId: state.activeOrg?.id ?? null,
+    userId: state.currentUser?.id ?? null
+  };
+}
+
+function sanitizeCachedInterrupt(
+  interrupt: PendingInterruptState | null
+): PendingInterruptState | null {
+  if (!interrupt || interrupt.kind !== "takeover") {
+    return interrupt;
+  }
+  if (!interrupt.vncUrl || !isControlCenterVncUrl(interrupt.vncUrl)) {
+    return interrupt;
+  }
+  return {
+    ...interrupt,
+    vncUrl: undefined
+  };
+}
+
+function createRpcClientForTarget(
+  normalizedUrl: string,
+  executionMode: "cloud" | "local-daemon",
+  targetWorkspaceId: string | null,
+  get: () => HarnessUiState
+): HarnessRpcClient {
+  const isCloudEndpoint =
+    executionMode === "cloud" &&
+    (get().authStatus === "authenticated" || Boolean(get().currentUser)) &&
+    Boolean(get().controlCenterClient.getAccessToken()) &&
+    normalizedUrl === get().controlCenterUrl;
+
+  return new HarnessRpcClient(
+    normalizedUrl,
+    isCloudEndpoint
+      ? {
+          getAccessToken: () => get().controlCenterClient.getAccessToken(),
+          getWorkspaceId: () => get().activeWorkspaceId ?? targetWorkspaceId,
+          getClientId: () => get().clientId,
+          getDeviceLabel: () => get().deviceLabel,
+          requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
+            const res = await get().controlCenterClient.createWsTicket(
+              purpose,
+              workspaceId,
+              ticketOpts?.sessionId,
+              ticketOpts?.terminalId
+            );
+            return res.ticket;
+          },
+          onUnauthorized: () => get().controlCenterClient.tryRefresh()
+        }
+      : {
+          getClientId: () => get().clientId,
+          getDeviceLabel: () => get().deviceLabel
+        }
+  );
+}
+
+function buildCachedActiveSnapshotFromState(
+  state: HarnessUiState
+): CachedActiveSessionSnapshot | null {
+  if (!state.activeSessionId) return null;
+  if (state.activeEphemeralSession?.id === state.activeSessionId) {
+    return null;
+  }
+  const matched = state.sessions.find((item) => item.id === state.activeSessionId);
+  if (!matched || matched.isEphemeral) {
+    return null;
+  }
+  return {
+    sessionId: matched.id,
+    session: matched,
+    status: state.activeSessionStatus,
+    events: state.activeEvents,
+    messages: state.messages,
+    checkpoints: state.checkpoints,
+    todos: state.todos,
+    diffs: state.diffs,
+    artifacts: state.artifacts,
+    contextSnapshot: state.contextSnapshot,
+    compactions: state.compactions,
+    sessionUsage: state.sessionUsage,
+    environment: state.environment,
+    pendingInterrupt: sanitizeCachedInterrupt(state.pendingInterrupt),
+    sessionError: state.sessionError,
+    mcpWarnings: state.mcpWarnings,
+    activeSessionControl: state.activeSessionControl,
+    lastSeenSeq: state.lastSeenSeq,
+    activeArtifactId: state.activeArtifactId,
+    cachedAt: Date.now()
+  };
+}
+
+/**
+ * 切走当前运行模式或云端工作区前，将已就绪的会话列表、分组与当前激活对话快照写入对应内存分桶。
+ * 若尚处于未建连冷加载/仅展示旧缓存状态，避免用不完整数据覆盖原有缓存或虚增 TTL。
+ * @author ding.shichen
+ */
+function snapshotCurrentBucketToCache(state: HarnessUiState): void {
+  const bucketKey = resolveSessionBucketKey(state.executionMode, state.activeWorkspaceId);
+  if (!bucketKey) return;
+  if (!state.connected && (state.sessionsLoading || state.isShowingCachedBucket)) {
+    return;
+  }
+  const scope = getAuthScope(state);
+  if (state.executionMode === "cloud" && state.activeWorkspaceId) {
+    setLastCloudWorkspaceId(state.activeWorkspaceId, scope);
+  }
+  const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
+  upsertSessionBucketList(bucketKey, {
+    scope: state.executionMode,
+    workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+    orgId: scope.orgId,
+    userId: scope.userId,
+    sessions: nonEphemeralSessions,
+    sessionGroups: state.sessionGroups,
+    environment: state.environment
+  });
+  if (
+    state.activeSessionId &&
+    state.activeEphemeralSession?.id !== state.activeSessionId
+  ) {
+    const snapshot = buildCachedActiveSnapshotFromState(state);
+    if (snapshot) {
+      upsertSessionBucketActiveSession(bucketKey, snapshot, scope, {
+        scope: state.executionMode,
+        workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+        sessions: nonEphemeralSessions,
+        sessionGroups: state.sessionGroups,
+        environment: state.environment
+      });
+    }
+  } else if (nonEphemeralSessions.length === 0) {
+    clearSessionBucketActiveSession(bucketKey);
+  }
+}
+
+/**
+ * 在当前桶内发生新建、重命名、置顶、归档、删除或分组调整后，立即同步更新内存分桶缓存。
+ * @author ding.shichen
+ */
+function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
+  const bucketKey = resolveSessionBucketKey(state.executionMode, state.activeWorkspaceId);
+  if (!bucketKey) return;
+  const scope = getAuthScope(state);
+  const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
+  upsertSessionBucketList(bucketKey, {
+    scope: state.executionMode,
+    workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+    orgId: scope.orgId,
+    userId: scope.userId,
+    sessions: nonEphemeralSessions,
+    sessionGroups: state.sessionGroups,
+    environment: state.environment
+  });
+  if (
+    state.activeSessionId &&
+    state.activeEphemeralSession?.id !== state.activeSessionId
+  ) {
+    const snapshot = buildCachedActiveSnapshotFromState(state);
+    if (snapshot) {
+      upsertSessionBucketActiveSession(bucketKey, snapshot, scope, {
+        scope: state.executionMode,
+        workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+        sessions: nonEphemeralSessions,
+        sessionGroups: state.sessionGroups,
+        environment: state.environment
+      });
+    }
+  } else if (nonEphemeralSessions.length === 0) {
+    clearSessionBucketActiveSession(bucketKey);
+  } else {
+    const existing = getValidSessionBucketCache(bucketKey, scope);
+    if (existing?.activeSession) {
+      const matched = nonEphemeralSessions.find(
+        (item) => item.id === existing.activeSession!.sessionId
+      );
+      if (!matched || matched.isArchived) {
+        clearSessionBucketActiveSession(bucketKey, existing.activeSession.sessionId);
+      }
+    }
+  }
+}
+
+/**
+ * 根据目标分桶的缓存命中情况构造切换状态补丁：
+ * 命中时先恢复列表、分组与上次打开对话，未命中或已失效时回落至 #223 骨架加载态。
+ * @author ding.shichen
+ */
+function buildHydrationPatchFromBucket(
+  cachedBucket: SessionBucketCacheEntry | null,
+  mode: "cloud" | "local-daemon",
+  targetWorkspaceId: string | null,
+  requestedSessionId?: string
+): {
+  hasListCache: boolean;
+  hasActiveCache: boolean;
+  patch: Partial<HarnessUiState>;
+} {
+  const commonReset: Partial<HarnessUiState> = {
+    sessionDrafts: {},
+    terminalTabsBySession: {},
+    activeTerminalIdBySession: {},
+    desktopVncUrl: null,
+    desktopVncConnecting: false,
+    desktopVncError: null,
+    browserAutoOpenedForTakeover: false,
+    cloudSyncStatus: "synced",
+    cloudSyncError: null,
+    lastCloudSyncedAt: null,
+    sessionSyncById: {},
+    sessionSyncConflict: null,
+    dismissedSyncBannerSessionId: null,
+    backgroundRefreshError: null,
+    deepLinkError: null
+  };
+
+  if (!cachedBucket) {
+    return {
+      hasListCache: false,
+      hasActiveCache: false,
+      patch: {
+        ...commonReset,
+        ...EMPTY_ACTIVE_SESSION_STATE,
+        sessions: [],
+        sessionsLoading: true,
+        sessionGroups: [],
+        isShowingCachedBucket: false
+      }
+    };
+  }
+
+  const activeSnap = cachedBucket.activeSession;
+  const canHydrateActive = Boolean(
+    activeSnap &&
+      (!requestedSessionId || requestedSessionId === activeSnap.sessionId) &&
+      cachedBucket.sessions.some((item) => item.id === activeSnap.sessionId)
+  );
+
+  let expectedTargetSessionId: string | null = null;
+  if (!canHydrateActive && cachedBucket.sessions.length > 0) {
+    if (
+      requestedSessionId &&
+      cachedBucket.sessions.some((item) => item.id === requestedSessionId)
+    ) {
+      expectedTargetSessionId = requestedSessionId;
+    } else {
+      const scopedId = readScopedActiveSessionId(mode, targetWorkspaceId);
+      const fallbackTarget =
+        cachedBucket.sessions.find((item) => item.id === scopedId) ??
+        cachedBucket.sessions.find((item) => !item.isArchived) ??
+        cachedBucket.sessions[0]!;
+      expectedTargetSessionId = fallbackTarget.id;
+    }
+  }
+
+  return {
+    hasListCache: true,
+    hasActiveCache: canHydrateActive,
+    patch: {
+      ...commonReset,
+      ...EMPTY_ACTIVE_SESSION_STATE,
+      sessions: [...cachedBucket.sessions],
+      sessionsLoading: false,
+      sessionGroups: [...cachedBucket.sessionGroups],
+      isShowingCachedBucket: true,
+      ...(cachedBucket.environment ? { environment: cachedBucket.environment } : {}),
+      ...(canHydrateActive && activeSnap
+        ? {
+            activeSessionId: activeSnap.sessionId,
+            loadingSessionId: null,
+            sessionLoadError: null,
+            activeSessionStatus: activeSnap.status,
+            activeEvents: [...activeSnap.events],
+            messages: [...activeSnap.messages],
+            checkpoints: [...activeSnap.checkpoints],
+            todos: [...activeSnap.todos],
+            diffs: [...activeSnap.diffs],
+            artifacts: [...activeSnap.artifacts],
+            contextSnapshot: activeSnap.contextSnapshot,
+            compactions: [...activeSnap.compactions],
+            sessionUsage: activeSnap.sessionUsage,
+            pendingInterrupt: sanitizeCachedInterrupt(activeSnap.pendingInterrupt),
+            sessionError: activeSnap.sessionError,
+            mcpWarnings: [...activeSnap.mcpWarnings],
+            activeSessionControl: activeSnap.activeSessionControl,
+            lastSeenSeq: activeSnap.lastSeenSeq,
+            activeArtifactId: activeSnap.activeArtifactId
+          }
+        : expectedTargetSessionId
+          ? { loadingSessionId: expectedTargetSessionId }
+          : {})
+    }
+  };
+}
 
 /**
  * 更新指定会话的未提交草稿快照；当批注与附件均为空时移除键以保持字典精简。
@@ -1429,6 +1751,10 @@ async function materializeDraftSession(
               : {})
           })
     }));
+
+    if (!isEphemeral) {
+      syncCurrentBucketMetaToCache(get());
+    }
 
     await get().selectSession(created.id, !isEphemeral);
     if (startEpoch === serverEpoch && get().activeSessionId === created.id && draftPresetId) {
@@ -2535,7 +2861,9 @@ const UNAUTHENTICATED_AUTH_RESET = {
   lastCloudSyncedAt: null as string | null,
   sessionSyncById: {} as Record<string, Partial<SessionSyncMeta>>,
   sessionSyncConflict: null as SessionSyncConflict | null,
-  dismissedSyncBannerSessionId: null as string | null
+  dismissedSyncBannerSessionId: null as string | null,
+  isShowingCachedBucket: false,
+  backgroundRefreshError: null as { sessionId?: string | null; message: string } | null
 };
 
 /**
@@ -2653,6 +2981,14 @@ async function hydrateControlCenterSession(
     deepLinkSessionId && (executionMode === "cloud" || canSwitchCloudExecutionMode(platformBridge))
       ? "cloud"
       : executionMode;
+
+  const prevUserId = get().currentUser?.id ?? null;
+  const prevOrgId = get().activeOrg?.id ?? null;
+  if (prevUserId && prevUserId !== tokens.user.id) {
+    clearAllSessionBuckets();
+  } else if (prevOrgId && prevOrgId !== tokens.activeOrg.id) {
+    clearCloudSessionBuckets();
+  }
 
   set({
     authError: null,
@@ -2957,6 +3293,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   sessions: [],
   sessionsLoading: false,
+  isShowingCachedBucket: false,
+  backgroundRefreshError: null,
   activeEphemeralSession: null,
   sessionGroups: [],
   activeSessionId: null,
@@ -3057,6 +3395,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           controlCenterUrl: ccUrl,
           refreshToken: tokens.refreshToken
         });
+        const prevUserId = get().currentUser?.id ?? null;
+        const prevOrgId = get().activeOrg?.id ?? null;
+        if (prevUserId && prevUserId !== tokens.user.id) {
+          clearAllSessionBuckets();
+        } else if (prevOrgId && prevOrgId !== tokens.activeOrg.id) {
+          clearCloudSessionBuckets();
+        }
         set({
           currentUser: tokens.user,
           activeOrg: tokens.activeOrg,
@@ -3068,6 +3413,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
       },
       onSessionExpired: async () => {
+        clearAllSessionBuckets();
         inFlightBootstrap = null;
         inFlightInit = null;
         bootstrapSeq += 1;
@@ -3095,6 +3441,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ...EMPTY_ACTIVE_SESSION_STATE,
           sessions: [],
           sessionsLoading: false,
+          isShowingCachedBucket: false,
           sessionGroups: []
         });
       }
@@ -3535,6 +3882,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   logoutFromControlCenter: async () => {
+    clearAllSessionBuckets();
     const ephemeralToDispose = get().activeEphemeralSession;
     if (ephemeralToDispose) {
       void get()
@@ -3565,6 +3913,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       deepLinkError: null,
       sessions: [],
       sessionsLoading: false,
+      isShowingCachedBucket: false,
       sessionGroups: [],
       terminalTabsBySession: {},
       activeTerminalIdBySession: {},
@@ -3678,6 +4027,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             currentSessionId: meRes.currentSessionId ?? null
           }
         : {})
+    });
+    setLastCloudWorkspaceId(nextWsId, {
+      orgId: meRes?.activeOrg?.id ?? get().activeOrg?.id ?? null,
+      userId: meRes?.user?.id ?? get().currentUser?.id ?? null
     });
   },
 
@@ -3969,6 +4322,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       refreshToken: tokens.refreshToken
     });
 
+    clearCloudSessionBuckets();
+
     if (executionMode === "cloud") {
       selectSessionSeq += 1;
       sessionActionSeq += 1;
@@ -3999,13 +4354,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             activeWorkspaceId: null,
             sessions: [],
             sessionsLoading: true,
+            isShowingCachedBucket: false,
             sessionGroups: [],
             sessionDrafts: {},
             desktopVncUrl: null,
             desktopVncConnecting: false,
             desktopVncError: null,
             browserAutoOpenedForTakeover: false,
-            cloudSyncStatus: "syncing" as const,
+            cloudSyncStatus: "synced" as const,
             cloudSyncError: null,
             lastCloudSyncedAt: null,
             sessionSyncById: {},
@@ -4035,7 +4391,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       showToast(`已切换组织至 ${tokens.activeOrg.name}`);
     } finally {
       if (executionMode === "cloud" && startEpoch === serverEpoch) {
-        set({ sessionsLoading: false });
+        set({ sessionsLoading: false, isShowingCachedBucket: false });
       }
     }
   },
@@ -4067,9 +4423,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   selectWorkspace: async (workspaceId: string) => {
-    const { workspaces, controlCenterUrl, executionMode } = get();
+    const { workspaces, controlCenterUrl, executionMode, activeWorkspaceId } = get();
     if (executionMode !== "cloud") return;
     if (!workspaces.some((w) => w.id === workspaceId)) return;
+
+    const isReselectingCurrent = activeWorkspaceId === workspaceId;
+    if (isReselectingCurrent) {
+      // 重选当前激活工作区视作显式冷重载：使当前分桶失活并触发骨架加载态
+      invalidateSessionBucket(resolveSessionBucketKey("cloud", workspaceId));
+    } else {
+      snapshotCurrentBucketToCache(get());
+    }
+
     selectSessionSeq += 1;
     sessionActionSeq += 1;
     serverEpoch += 1;
@@ -4077,31 +4442,32 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     sideChatReqSeq += 1;
     clearActiveSubscription();
     const startEpoch = serverEpoch;
+    const scope = getAuthScope(get());
+    const cachedTarget = isReselectingCurrent
+      ? null
+      : getValidSessionBucketCache(resolveSessionBucketKey("cloud", workspaceId), scope);
+    const hydration = buildHydrationPatchFromBucket(cachedTarget, "cloud", workspaceId);
+    const normalizedCcUrl = controlCenterUrl.trim().replace(/\/+$/, "");
+    const nextClient = createRpcClientForTarget(normalizedCcUrl, "cloud", workspaceId, get);
+
     set({
       activeWorkspaceId: workspaceId,
-      sessions: [],
-      sessionsLoading: true,
-      sessionGroups: [],
-      sessionDrafts: {},
-      terminalTabsBySession: {},
-      activeTerminalIdBySession: {},
-      desktopVncUrl: null,
-      desktopVncConnecting: false,
-      desktopVncError: null,
-      browserAutoOpenedForTakeover: false,
-      cloudSyncStatus: "syncing",
-      cloudSyncError: null,
-      sessionSyncById: {},
-      sessionSyncConflict: null,
-      dismissedSyncBannerSessionId: null,
-      ...EMPTY_ACTIVE_SESSION_STATE
+      client: nextClient,
+      connected: false,
+      connectionError: null,
+      ...hydration.patch
     });
+    setLastCloudWorkspaceId(workspaceId, scope);
     inFlightInit = null;
     try {
-      await get().init(controlCenterUrl);
+      if (hydration.hasListCache) {
+        await get().init(controlCenterUrl, { preserveCachedState: true });
+      } else {
+        await get().init(controlCenterUrl);
+      }
     } finally {
       if (startEpoch === serverEpoch) {
-        set({ sessionsLoading: false });
+        set({ sessionsLoading: false, isShowingCachedBucket: false });
       }
     }
   },
@@ -4123,6 +4489,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
       return;
     }
+    snapshotCurrentBucketToCache(get());
+    disposeActiveEphemeralSession(get, set);
     selectSessionSeq += 1;
     sessionActionSeq += 1;
     serverEpoch += 1;
@@ -4130,39 +4498,45 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     sideChatReqSeq += 1;
     clearActiveSubscription();
     const startEpoch = serverEpoch;
+    const scope = getAuthScope(get());
+    const cachedTarget = getValidSessionBucketCache(
+      resolveSessionBucketKey("cloud", workspaceId),
+      scope
+    );
+    const hydration = buildHydrationPatchFromBucket(
+      cachedTarget,
+      "cloud",
+      workspaceId,
+      sessionId
+    );
+    const normalizedCcUrl = controlCenterUrl.trim().replace(/\/+$/, "");
+    const nextClient = createRpcClientForTarget(normalizedCcUrl, "cloud", workspaceId, get);
+
     set({
       executionMode: "cloud",
       activeWorkspaceId: workspaceId,
-      sessions: [],
-      sessionsLoading: true,
-      sessionGroups: [],
-      sessionDrafts: {},
-      terminalTabsBySession: {},
-      activeTerminalIdBySession: {},
-      desktopVncUrl: null,
-      desktopVncConnecting: false,
-      desktopVncError: null,
-      browserAutoOpenedForTakeover: false,
-      cloudSyncStatus: "syncing",
-      cloudSyncError: null,
-      lastCloudSyncedAt: null,
-      sessionSyncById: {},
-      sessionSyncConflict: null,
-      dismissedSyncBannerSessionId: null,
-      ...EMPTY_ACTIVE_SESSION_STATE
+      client: nextClient,
+      connected: false,
+      connectionError: null,
+      ...hydration.patch
     });
+    setLastCloudWorkspaceId(workspaceId, scope);
     inFlightInit = null;
     try {
-      await get().init(
-        controlCenterUrl,
-        sessionId ? { preferredSessionId: sessionId } : undefined
-      );
+      const initOpts =
+        sessionId || hydration.hasListCache
+          ? {
+              ...(sessionId ? { preferredSessionId: sessionId } : {}),
+              ...(hydration.hasListCache ? { preserveCachedState: true } : {})
+            }
+          : undefined;
+      await get().init(controlCenterUrl, initOpts);
       if (sessionId && startEpoch === serverEpoch && get().activeSessionId !== sessionId) {
         await get().selectSession(sessionId, true);
       }
     } finally {
       if (startEpoch === serverEpoch) {
-        set({ sessionsLoading: false });
+        set({ sessionsLoading: false, isShowingCachedBucket: false });
       }
     }
   },
@@ -4171,44 +4545,43 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { platformBridge, executionMode } = get();
     const daemonUrl = (platformBridge?.localDaemonUrl || "").trim();
     if (!daemonUrl || executionMode === "local-daemon") return;
+    snapshotCurrentBucketToCache(get());
+    disposeActiveEphemeralSession(get, set);
     selectSessionSeq += 1;
     sessionActionSeq += 1;
     serverEpoch += 1;
+    const currentSwitchSeq = ++switchExecutionModeSeq;
     activeInitTracking = null;
     sideChatReqSeq += 1;
     clearActiveSubscription();
-    const startEpoch = serverEpoch;
+    const scope = getAuthScope(get());
+    const cachedLocal = getValidSessionBucketCache("local-daemon", scope);
+    const hydration = buildHydrationPatchFromBucket(cachedLocal, "local-daemon", null);
+    const normalizedLocalUrl = daemonUrl.replace(/\/+$/, "");
+    const nextClient = createRpcClientForTarget(normalizedLocalUrl, "local-daemon", null, get);
+
     set({
       executionMode: "local-daemon",
       activeWorkspaceId: null,
-      sessions: [],
-      sessionsLoading: true,
-      sessionGroups: [],
-      sessionDrafts: {},
-      terminalTabsBySession: {},
-      activeTerminalIdBySession: {},
-      desktopVncUrl: null,
-      desktopVncConnecting: false,
-      desktopVncError: null,
-      browserAutoOpenedForTakeover: false,
-      cloudSyncStatus: "synced",
-      cloudSyncError: null,
-      lastCloudSyncedAt: null,
-      sessionSyncById: {},
-      sessionSyncConflict: null,
-      dismissedSyncBannerSessionId: null,
-      ...EMPTY_ACTIVE_SESSION_STATE
+      client: nextClient,
+      connected: false,
+      connectionError: null,
+      ...hydration.patch
     });
     inFlightInit = null;
     try {
       await get().syncLocalDaemonRuntimeContext();
-      if (startEpoch !== serverEpoch) return;
-      await get().init(daemonUrl);
-      if (startEpoch !== serverEpoch) return;
+      if (currentSwitchSeq !== switchExecutionModeSeq) return;
+      if (hydration.hasListCache) {
+        await get().init(daemonUrl, { preserveCachedState: true });
+      } else {
+        await get().init(daemonUrl);
+      }
+      if (currentSwitchSeq !== switchExecutionModeSeq) return;
       await get().refreshActiveCloudSessions();
     } finally {
-      if (startEpoch === serverEpoch) {
-        set({ sessionsLoading: false });
+      if (currentSwitchSeq === switchExecutionModeSeq) {
+        set({ sessionsLoading: false, isShowingCachedBucket: false });
       }
     }
   },
@@ -4256,6 +4629,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             : {})
         };
       });
+      syncCurrentBucketMetaToCache(get());
     } catch {
       // 忽略后台列表同步异常
     }
@@ -4356,7 +4730,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
    * @author ding.shichen
    */
   refreshCloudSessions: async () => {
-    const { client, executionMode, connected } = get();
+    const { client, executionMode, connected, controlCenterUrl } = get();
     if (executionMode !== "cloud") return;
     const isOffline =
       get().cloudSyncStatus === "offline" ||
@@ -4368,10 +4742,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       });
       return;
     }
+    if (!connected && controlCenterUrl) {
+      inFlightInit = null;
+      await get().init(controlCenterUrl, {
+        preserveCachedState: get().sessions.length > 0
+      });
+      return;
+    }
     const startEpoch = serverEpoch;
     set((s) => ({
-      cloudSyncStatus: "syncing",
+      cloudSyncStatus: "synced",
       cloudSyncError: null,
+      backgroundRefreshError: null,
       ...(s.sessions.length === 0 ? { sessionsLoading: true } : {})
     }));
     try {
@@ -4402,14 +4784,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return {
           connected: true,
           connectionError: null,
+          backgroundRefreshError: null,
           sessions: filtered,
           sessionsLoading: false,
+          isShowingCachedBucket: false,
           cloudSyncStatus: offlineNow ? "offline" : "synced",
           cloudSyncError: offlineNow ? s.cloudSyncError : null,
           lastCloudSyncedAt: nowIso,
           sessionSyncById: nextById
         };
       });
+      syncCurrentBucketMetaToCache(get());
       if (!connected && get().cloudSyncStatus === "synced") {
         get().showToast("已重新连接云端工作区");
       }
@@ -4441,8 +4826,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const targetId =
       rawTargetId && rawTargetId !== "__workspace__" ? rawTargetId : undefined;
     set((s) => ({
-      cloudSyncStatus: s.cloudSyncStatus === "offline" ? "syncing" : s.cloudSyncStatus,
+      cloudSyncStatus: s.cloudSyncStatus === "offline" ? "synced" : s.cloudSyncStatus,
       dismissedSyncBannerSessionId: null,
+      backgroundRefreshError: null,
       sessionSyncConflict:
         targetId && s.sessionSyncConflict?.sessionId === targetId
           ? null
@@ -4450,7 +4836,45 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }));
     await get().refreshCloudSessions();
     if (targetId && get().cloudSyncStatus === "synced") {
-      await get().selectSession(targetId, false);
+      const isBackgroundSame =
+        get().activeSessionId === targetId && get().messages.length > 0;
+      await get().selectSession(
+        targetId,
+        false,
+        undefined,
+        isBackgroundSame ? { backgroundRevalidate: true } : undefined
+      );
+    }
+  },
+
+  clearBackgroundRefreshError: () => set({ backgroundRefreshError: null }),
+
+  /**
+   * 缓存展示态后台刷新失败后的显式重试入口（兼顾云端与本机守护进程）。
+   * @author ding.shichen
+   */
+  retryBackgroundRefresh: async () => {
+    const { executionMode, connected, client, activeSessionId, controlCenterUrl } = get();
+    set({ backgroundRefreshError: null });
+    if (executionMode === "cloud") {
+      await get().retrySessionSync(activeSessionId ?? undefined);
+      return;
+    }
+    if (!connected) {
+      const targetUrl =
+        (typeof client?.getBaseUrl === "function" ? client.getBaseUrl() : "") ||
+        controlCenterUrl;
+      inFlightInit = null;
+      await get().init(targetUrl, {
+        preserveCachedState: get().sessions.length > 0
+      });
+      return;
+    }
+    await get().refreshSessions();
+    if (activeSessionId) {
+      await get().selectSession(activeSessionId, false, undefined, {
+        backgroundRevalidate: true
+      });
     }
   },
 
@@ -4525,7 +4949,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   /**
    * 在桌面端（或支持云端入口的桥接环境）于「本机守护进程」与「云端沙箱」间安全切换。
-   * 切换时立即递增 epoch、断开旧订阅并清空当前会话/草稿/列表状态，保证两套会话身份严格隔离。
+   * 切换时先快照当前分桶至内存缓存，递增 epoch、断开旧订阅并隔离两套身份；
+   * 若目标分桶命中有效缓存，立即恢复列表与上次打开的对话并在后台静默校验更新，未命中则走骨架加载态。
    * @author ding.shichen
    */
   switchExecutionMode: async (
@@ -4559,6 +4984,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
 
+    snapshotCurrentBucketToCache(get());
     disposeActiveEphemeralSession(get, set);
     serverEpoch += 1;
     const currentSwitchSeq = ++switchExecutionModeSeq;
@@ -4569,50 +4995,115 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     inFlightInit = null;
     clearActiveSubscription();
 
+    const scope = getAuthScope(get());
+    const localUrl =
+      platformBridge?.localDaemonUrl ||
+      platformBridge?.defaultServerUrl ||
+      "http://127.0.0.1:14310";
+    const predictedWorkspaceId =
+      mode === "cloud"
+        ? (options?.workspaceId ??
+            (executionMode === "cloud" ? get().activeWorkspaceId : null) ??
+            getLastCloudWorkspaceId(scope) ??
+            get().workspaces[0]?.id ??
+            null)
+        : null;
+    const initialBucketKey = resolveSessionBucketKey(mode, predictedWorkspaceId);
+    const cachedBucket = getValidSessionBucketCache(initialBucketKey, scope);
+    const initialHydration = buildHydrationPatchFromBucket(
+      cachedBucket,
+      mode,
+      predictedWorkspaceId,
+      options?.sessionId
+    );
+    const targetRpcUrl = (mode === "cloud" ? controlCenterUrl : localUrl).trim().replace(/\/+$/, "");
+    const nextClient = createRpcClientForTarget(
+      targetRpcUrl,
+      mode,
+      predictedWorkspaceId,
+      get
+    );
+
     set({
       executionMode: mode,
+      activeWorkspaceId: mode === "cloud" ? predictedWorkspaceId : null,
+      client: nextClient,
       switchingExecutionMode: true,
       connected: false,
       connectionError: null,
-      deepLinkError: null,
-      sessions: [],
-      sessionsLoading: true,
-      sessionGroups: [],
-      sessionDrafts: {},
-      terminalTabsBySession: {},
-      activeTerminalIdBySession: {},
-      desktopVncUrl: null,
-      desktopVncConnecting: false,
-      desktopVncError: null,
-      browserAutoOpenedForTakeover: false,
-      cloudSyncStatus: mode === "cloud" ? "syncing" : "synced",
-      cloudSyncError: null,
-      lastCloudSyncedAt: null,
-      sessionSyncById: {},
-      sessionSyncConflict: null,
-      dismissedSyncBannerSessionId: null,
-      ...EMPTY_ACTIVE_SESSION_STATE
+      ...initialHydration.patch
     });
 
     try {
       if (mode === "cloud") {
-        await get().refreshControlCenterData();
+        let hasHydratedCloudCache = initialHydration.hasListCache;
+        try {
+          await get().refreshControlCenterData();
+        } catch (err) {
+          if (currentSwitchSeq !== switchExecutionModeSeq) return;
+          if (hasHydratedCloudCache) {
+            const msg = formatConnectionErrorMessage(err, {
+              isLocalDaemon: false,
+              serverUrl: targetRpcUrl
+            });
+            const offlineErr =
+              get().cloudSyncStatus === "offline" ||
+              (typeof navigator !== "undefined" && navigator.onLine === false);
+            set({
+              connected: false,
+              connectionError: msg,
+              sessionsLoading: false,
+              isShowingCachedBucket: false,
+              cloudSyncStatus: offlineErr ? "offline" : "error",
+              cloudSyncError: msg,
+              dismissedSyncBannerSessionId: null
+            });
+            return;
+          }
+          throw err;
+        }
         if (currentSwitchSeq !== switchExecutionModeSeq) return;
+
+        let finalWorkspaceId = get().activeWorkspaceId;
         if (
           options?.workspaceId &&
           get().workspaces.some((w) => w.id === options.workspaceId)
         ) {
-          set({ activeWorkspaceId: options.workspaceId });
+          finalWorkspaceId = options.workspaceId;
+          if (get().activeWorkspaceId !== finalWorkspaceId) {
+            set({ activeWorkspaceId: finalWorkspaceId });
+          }
         }
-        await get().init(
-          controlCenterUrl,
-          options?.sessionId ? { preferredSessionId: options.sessionId } : undefined
-        );
+        if (finalWorkspaceId) {
+          setLastCloudWorkspaceId(finalWorkspaceId, getAuthScope(get()));
+        }
+        if (finalWorkspaceId !== predictedWorkspaceId) {
+          const finalScope = getAuthScope(get());
+          const finalCached = getValidSessionBucketCache(
+            resolveSessionBucketKey("cloud", finalWorkspaceId),
+            finalScope
+          );
+          const reHydration = buildHydrationPatchFromBucket(
+            finalCached,
+            "cloud",
+            finalWorkspaceId,
+            options?.sessionId
+          );
+          hasHydratedCloudCache = reHydration.hasListCache;
+          set({
+            activeWorkspaceId: finalWorkspaceId,
+            ...reHydration.patch
+          });
+        }
+        const cloudInitOpts =
+          options?.sessionId || hasHydratedCloudCache
+            ? {
+                ...(options?.sessionId ? { preferredSessionId: options.sessionId } : {}),
+                ...(hasHydratedCloudCache ? { preserveCachedState: true } : {})
+              }
+            : undefined;
+        await get().init(controlCenterUrl, cloudInitOpts);
       } else {
-        const localUrl =
-          platformBridge?.localDaemonUrl ||
-          platformBridge?.defaultServerUrl ||
-          "http://127.0.0.1:14310";
         let precheckedDaemonError: string | undefined;
         let skipEnsureLocalDaemon = false;
         if (platformBridge?.ensureLocalDaemon) {
@@ -4637,18 +5128,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
         await get().init(
           localUrl,
-          options?.sessionId || skipEnsureLocalDaemon || precheckedDaemonError
+          options?.sessionId ||
+            skipEnsureLocalDaemon ||
+            precheckedDaemonError ||
+            initialHydration.hasListCache
             ? {
                 ...(options?.sessionId ? { preferredSessionId: options.sessionId } : {}),
                 ...(skipEnsureLocalDaemon ? { skipEnsureLocalDaemon: true } : {}),
-                ...(precheckedDaemonError ? { precheckedDaemonError } : {})
+                ...(precheckedDaemonError ? { precheckedDaemonError } : {}),
+                ...(initialHydration.hasListCache ? { preserveCachedState: true } : {})
               }
             : undefined
         );
       }
     } finally {
       if (currentSwitchSeq === switchExecutionModeSeq) {
-        set({ switchingExecutionMode: false, sessionsLoading: false });
+        set({
+          switchingExecutionMode: false,
+          sessionsLoading: false,
+          isShowingCachedBucket: false
+        });
       }
     }
   },
@@ -4699,21 +5198,41 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           sessionId: resolved.sessionId
         });
       } else if (get().activeWorkspaceId !== resolved.workspaceId) {
+        snapshotCurrentBucketToCache(get());
         serverEpoch += 1;
         selectSessionSeq += 1;
         sessionActionSeq += 1;
         clearActiveSubscription();
+        const scope = getAuthScope(get());
+        const cachedWs = getValidSessionBucketCache(
+          resolveSessionBucketKey("cloud", resolved.workspaceId),
+          scope
+        );
+        const hydration = buildHydrationPatchFromBucket(
+          cachedWs,
+          "cloud",
+          resolved.workspaceId,
+          resolved.sessionId
+        );
+        const nextClient = createRpcClientForTarget(
+          get().controlCenterUrl.trim().replace(/\/+$/, ""),
+          "cloud",
+          resolved.workspaceId,
+          get
+        );
         set({
           activeWorkspaceId: resolved.workspaceId,
-          sessions: [],
-          sessionsLoading: true,
-          sessionGroups: [],
-          ...EMPTY_ACTIVE_SESSION_STATE
+          client: nextClient,
+          connected: false,
+          connectionError: null,
+          ...hydration.patch
         });
+        setLastCloudWorkspaceId(resolved.workspaceId, scope);
         inFlightInit = null;
         await get().init(get().controlCenterUrl, {
           preferredSessionId: resolved.sessionId,
-          isDeepLink: true
+          isDeepLink: true,
+          ...(hydration.hasListCache ? { preserveCachedState: true } : {})
         });
       } else {
         await get().selectSession(resolved.sessionId, true);
@@ -4740,6 +5259,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       isDeepLink?: boolean;
       skipEnsureLocalDaemon?: boolean;
       precheckedDaemonError?: string;
+      preserveCachedState?: boolean;
     }
   ) => {
     const normalizedUrl = serverUrl.trim().replace(/\/+$/, "");
@@ -4754,35 +5274,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : "";
     const switchedServer = Boolean(prevUrl && prevUrl !== normalizedUrl);
 
-    const isCloudEndpoint =
-      get().executionMode === "cloud" &&
-      (get().authStatus === "authenticated" || Boolean(get().currentUser)) &&
-      Boolean(get().controlCenterClient.getAccessToken()) &&
-      normalizedUrl === get().controlCenterUrl;
-
-    const client = new HarnessRpcClient(
+    const client = createRpcClientForTarget(
       normalizedUrl,
-      isCloudEndpoint
-        ? {
-            getAccessToken: () => get().controlCenterClient.getAccessToken(),
-            getWorkspaceId: () => get().activeWorkspaceId,
-            getClientId: () => get().clientId,
-            getDeviceLabel: () => get().deviceLabel,
-            requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
-              const res = await get().controlCenterClient.createWsTicket(
-                purpose,
-                workspaceId,
-                ticketOpts?.sessionId,
-                ticketOpts?.terminalId
-              );
-              return res.ticket;
-            },
-            onUnauthorized: () => get().controlCenterClient.tryRefresh()
-          }
-        : {
-            getClientId: () => get().clientId,
-            getDeviceLabel: () => get().deviceLabel
-          }
+      get().executionMode,
+      get().activeWorkspaceId,
+      get
     );
     if (switchedServer) {
       const prevEphemeral = get().activeEphemeralSession;
@@ -4827,12 +5323,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     activeInitTracking = tracking;
 
     set((s) =>
-      switchedServer
+      switchedServer && !options?.preserveCachedState
         ? {
             client,
             connectionError: null,
             sessions: [],
             sessionsLoading: true,
+            isShowingCachedBucket: false,
             sessionGroups: [],
             sessionDrafts: {},
             terminalTabsBySession: {},
@@ -4841,16 +5338,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             desktopVncConnecting: false,
             desktopVncError: null,
             browserAutoOpenedForTakeover: false,
-            cloudSyncStatus: s.executionMode === "cloud" ? "syncing" : "synced",
+            cloudSyncStatus: "synced",
             cloudSyncError: null,
             ...EMPTY_ACTIVE_SESSION_STATE
           }
         : {
             client,
             connectionError: null,
-            ...(s.sessions.length === 0 ? { sessionsLoading: true } : {}),
+            backgroundRefreshError: null,
+            ...(!options?.preserveCachedState && s.sessions.length === 0
+              ? { sessionsLoading: true }
+              : {}),
             ...(s.executionMode === "cloud" && s.cloudSyncStatus !== "offline"
-              ? { cloudSyncStatus: "syncing" as const, cloudSyncError: null }
+              ? { cloudSyncStatus: "synced" as const, cloudSyncError: null }
               : {})
           }
     );
@@ -4906,6 +5406,28 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         const mergedSessions = [...createdList, ...fetchedFiltered];
         const validSessionIds = new Set(mergedSessions.map((item) => item.id));
 
+        // 若 init() 在途期间用户已触发新建/切换/删除会话，禁止再用 lastId 覆写当前选中会话或补建空会话
+        const hasConcurrentSessionActivity =
+          sessionActionSeq !== startActionSeq ||
+          selectSessionSeq !== startSelectSeq ||
+          createdList.length > 0;
+
+        let resolvedTargetSessionId: string | null = null;
+        if (!hasConcurrentSessionActivity) {
+          if (options?.isDeepLink && options?.preferredSessionId) {
+            const matched = mergedSessions.find(
+              (item) => item.id === options.preferredSessionId
+            );
+            resolvedTargetSessionId = matched ? matched.id : options.preferredSessionId;
+          } else if (mergedSessions.length > 0) {
+            const target =
+              mergedSessions.find((item) => item.id === lastStoredSessionId) ??
+              mergedSessions.find((item) => !item.isArchived) ??
+              mergedSessions[0]!;
+            resolvedTargetSessionId = target.id;
+          }
+        }
+
         set((s) => {
           const syncedAtIso = new Date().toISOString();
           const isCloud = s.executionMode === "cloud";
@@ -4945,10 +5467,33 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           const recentRootsChanged =
             nextRecentRoots.length !== s.recentWorkspaceRoots.length ||
             nextRecentRoots.some((item, idx) => item !== s.recentWorkspaceRoots[idx]);
+
+          const activeRemoved = Boolean(
+            s.activeSessionId &&
+              s.activeEphemeralSession?.id !== s.activeSessionId &&
+              !validSessionIds.has(s.activeSessionId)
+          );
+          const clearingToEmpty =
+            !hasConcurrentSessionActivity &&
+            mergedSessions.length === 0 &&
+            s.activeSessionId !== null &&
+            s.activeEphemeralSession?.id !== s.activeSessionId;
+          const shouldClearCurrentActive = activeRemoved || clearingToEmpty;
+          const effectiveActiveAfterSet = shouldClearCurrentActive ? null : s.activeSessionId;
+          const nextLoadingSessionId =
+            !hasConcurrentSessionActivity &&
+            resolvedTargetSessionId &&
+            resolvedTargetSessionId !== effectiveActiveAfterSet
+              ? resolvedTargetSessionId
+              : null;
+
           return {
             connected: true,
+            connectionError: null,
+            backgroundRefreshError: null,
             sessions: mergedSessions,
             sessionsLoading: false,
+            isShowingCachedBucket: false,
             sessionGroups,
             settings,
             skills,
@@ -4963,7 +5508,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             cloudSyncError: isCloud && isOffline ? s.cloudSyncError : null,
             lastCloudSyncedAt: isCloud ? syncedAtIso : s.lastCloudSyncedAt,
             sessionSyncById: nextSyncById,
-            ...(s.activeSessionId === null
+            ...(shouldClearCurrentActive ? EMPTY_ACTIVE_SESSION_STATE : {}),
+            ...(nextLoadingSessionId
+              ? { loadingSessionId: nextLoadingSessionId, sessionLoadError: null }
+              : {}),
+            ...(effectiveActiveAfterSet === null
               ? {
                   pendingSessionUseWorktree: isEnvironmentGitRepo(env)
                     ? Boolean(settings?.worktreePreferences?.defaultUseWorktree)
@@ -4973,11 +5522,25 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           };
         });
 
-        // 若 init() 在途期间用户已触发新建/切换/删除会话，禁止再用 lastId 覆写当前选中会话或补建空会话
-        const hasConcurrentSessionActivity =
-          sessionActionSeq !== startActionSeq ||
-          selectSessionSeq !== startSelectSeq ||
-          createdList.length > 0;
+        const afterListState = get();
+        const afterBucketKey = resolveSessionBucketKey(
+          afterListState.executionMode,
+          afterListState.activeWorkspaceId
+        );
+        if (afterBucketKey) {
+          upsertSessionBucketList(afterBucketKey, {
+            scope: afterListState.executionMode,
+            workspaceId:
+              afterListState.executionMode === "cloud"
+                ? afterListState.activeWorkspaceId
+                : null,
+            orgId: afterListState.activeOrg?.id ?? null,
+            userId: afterListState.currentUser?.id ?? null,
+            sessions: mergedSessions,
+            sessionGroups,
+            environment: env
+          });
+        }
 
         if (!hasConcurrentSessionActivity) {
           if (options?.isDeepLink && options?.preferredSessionId) {
@@ -4985,7 +5548,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               (item) => item.id === options.preferredSessionId
             );
             if (matched) {
-              await get().selectSession(matched.id, true);
+              const isCachedSame =
+                get().activeSessionId === matched.id &&
+                get().activeEphemeralSession?.id !== matched.id;
+              await get().selectSession(
+                matched.id,
+                !isCachedSame,
+                undefined,
+                isCachedSame ? { backgroundRevalidate: true } : undefined
+              );
             } else {
               let deepLinkLoaded = false;
               try {
@@ -5014,7 +5585,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               mergedSessions.find((item) => item.id === lastId) ??
               mergedSessions.find((item) => !item.isArchived) ??
               mergedSessions[0]!;
-            await get().selectSession(target.id, true);
+            const isCachedSame =
+              get().activeSessionId === target.id &&
+              get().activeEphemeralSession?.id !== target.id;
+            await get().selectSession(
+              target.id,
+              !isCachedSame,
+              undefined,
+              isCachedSame ? { backgroundRevalidate: true } : undefined
+            );
           } else {
             await refreshBaselineContext(get, set);
           }
@@ -5033,6 +5612,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set((s) => ({
           connected: false,
           sessionsLoading: false,
+          loadingSessionId: null,
+          isShowingCachedBucket: false,
           connectionError: msg,
           ...(s.executionMode === "cloud"
             ? {
@@ -6013,7 +6594,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   selectSession: async (
     sessionId: string,
     pushHistory = true,
-    locateTarget?: SessionLocateTarget
+    locateTarget?: SessionLocateTarget,
+    options?: { backgroundRevalidate?: boolean }
   ) => {
     const reqSeq = ++selectSessionSeq;
     sessionActionSeq += 1;
@@ -6031,29 +6613,33 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const prevActiveSession = resolveActiveSession(get());
     const prevWorktreePath = prevActiveSession?.worktree?.path;
     const preSelectState = get();
+    const isBackgroundRevalidate = Boolean(
+      options?.backgroundRevalidate && preSelectState.activeSessionId === sessionId
+    );
     const isMaterializingOptimisticTurn =
       inFlightOptimisticTurn !== null &&
       inFlightOptimisticTurn.epoch === startEpoch &&
       (inFlightOptimisticTurn.targetSessionId === null ||
         inFlightOptimisticTurn.targetSessionId === sessionId);
     const shouldShowDetailLoading =
+      !isBackgroundRevalidate &&
       !isMaterializingOptimisticTurn &&
       (preSelectState.activeSessionId !== sessionId ||
         preSelectState.messages.length === 0 ||
         Boolean(preSelectState.sessionLoadError));
-    if (preSelectState.executionMode === "cloud" || shouldShowDetailLoading) {
+    if (shouldShowDetailLoading || (preSelectState.executionMode === "cloud" && !isBackgroundRevalidate)) {
       set((s) => ({
         ...(shouldShowDetailLoading
           ? { loadingSessionId: sessionId, sessionLoadError: null }
           : {}),
-        ...(s.executionMode === "cloud"
+        ...(s.executionMode === "cloud" && !isBackgroundRevalidate
           ? {
               sessionSyncById: {
                 ...s.sessionSyncById,
                 [sessionId]: {
                   ...s.sessionSyncById[sessionId],
                   origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
-                  syncStatus: s.cloudSyncStatus === "offline" ? "offline" : "syncing",
+                  syncStatus: s.cloudSyncStatus === "offline" ? "offline" : "synced",
                   errorMessage: undefined
                 }
               }
@@ -6072,6 +6658,31 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         get().cloudSyncStatus === "offline" ||
         (typeof navigator !== "undefined" && navigator.onLine === false);
       const nextSyncStatus: SessionSyncStatus = offlineNow ? "offline" : "error";
+      if (isBackgroundRevalidate) {
+        set((s) => ({
+          loadingSessionId: null,
+          isShowingCachedBucket: false,
+          ...(isCloudMode
+            ? {
+                cloudSyncStatus: nextSyncStatus,
+                cloudSyncError: errMsg,
+                dismissedSyncBannerSessionId: null,
+                sessionSyncById: {
+                  ...s.sessionSyncById,
+                  [sessionId]: {
+                    ...s.sessionSyncById[sessionId],
+                    origin: s.sessionSyncById[sessionId]?.origin ?? "cloud",
+                    syncStatus: nextSyncStatus,
+                    errorMessage: errMsg
+                  }
+                }
+              }
+            : {
+                backgroundRefreshError: { sessionId, message: errMsg }
+              })
+        }));
+        return;
+      }
       set((s) => ({
         loadingSessionId: null,
         sessionLoadError: { sessionId, message: errMsg },
@@ -6216,6 +6827,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeSessionId: sessionId,
         loadingSessionId: null,
         sessionLoadError: null,
+        backgroundRefreshError: null,
+        isShowingCachedBucket: false,
         activeEphemeralSession: isEphemeralTarget ? detail.session : null,
         activeSessionStatus: detail.session.status,
         activeEvents: detail.events,
@@ -6377,6 +6990,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
     }
     if (!isEphemeralTarget) {
+      syncCurrentBucketMetaToCache(get());
       persistCloudLastActiveSession(get, set, sessionId, {
         force: prevActiveSession?.id !== sessionId
       });
@@ -6415,6 +7029,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
+    syncCurrentBucketMetaToCache(get());
     showToast(nextUnread ? "已标记为未读" : "已标记为已读");
   },
 
@@ -6430,6 +7045,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
+    syncCurrentBucketMetaToCache(get());
     showToast(nextPinned ? "已置顶对话" : "已取消置顶");
   },
 
@@ -6446,6 +7062,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
+    syncCurrentBucketMetaToCache(get());
     showToast("已重命名对话");
   },
 
@@ -6458,6 +7075,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
+    syncCurrentBucketMetaToCache(get());
     if (activeSessionId === sessionId) {
       void refreshBaselineContext(get, set);
     }
@@ -6494,6 +7112,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     });
     const nextSessions = get().sessions.map((item) => (item.id === sessionId ? updated : item));
     set({ sessions: nextSessions });
+    syncCurrentBucketMetaToCache(get());
     showToast(nextArchived ? "已归档对话" : "已取消归档");
 
     if (nextArchived && activeSessionId === sessionId) {
@@ -6512,6 +7131,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             pendingAttachments: s.pendingAttachments
           })
         }));
+        syncCurrentBucketMetaToCache(get());
         if (target.worktree) {
           void Promise.all([
             client.call("workspace.env"),
@@ -6617,6 +7237,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       activeTerminalIdBySession: omitSessionKey(s.activeTerminalIdBySession, sessionId),
       ...(deletingActive ? EMPTY_ACTIVE_SESSION_STATE : {})
     }));
+    syncCurrentBucketMetaToCache(get());
     showToast(
       deleteRes?.worktreeRemoved ? "已删除对话并清理独立 Git Worktree" : "已删除对话"
     );
@@ -6763,6 +7384,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
       await get().refreshWorkspaceTree();
     }
+    syncCurrentBucketMetaToCache(get());
     if (res.removed) {
       showToast(res.branchDeleted ? "已清理独立 Git Worktree 并删除分支" : "已清理独立 Git Worktree");
     }
@@ -6786,6 +7408,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {})
     });
     set((s) => ({ sessionGroups: [...s.sessionGroups, created] }));
+    syncCurrentBucketMetaToCache(get());
     if (assignSessionId) {
       await get().moveSessionToGroup(assignSessionId, created.id);
     } else {
@@ -6802,6 +7425,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessionGroups: s.sessionGroups.map((g) => (g.id === groupId ? updated : g))
     }));
+    syncCurrentBucketMetaToCache(get());
     showToast("已重命名分组");
   },
 
@@ -6829,6 +7453,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessionGroups: s.sessionGroups.map((g) => (g.id === input.groupId ? updated : g))
     }));
+    syncCurrentBucketMetaToCache(get());
     const activeSession = activeSessionId
       ? sessions.find((item) => item.id === activeSessionId)
       : undefined;
@@ -6856,6 +7481,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         item.groupId === groupId ? { ...item, groupId: undefined } : item
       )
     }));
+    syncCurrentBucketMetaToCache(get());
     if (affectedActive) {
       void refreshBaselineContext(get, set);
     }
