@@ -5761,4 +5761,477 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     const afterDisable = await engine.getBaselineContextPreview();
     expect(afterDisable.skillsList).toEqual([]);
   });
+
+  it("discovers MCP Resources & Prompts, isolates partial failures with redaction, and allows controlled Agent resource reads (#183)", async () => {
+    const startRichMcpStub = async (opts: {
+      enableResources?: boolean;
+      enablePrompts?: boolean;
+      failResourcesError?: string;
+      failPromptsError?: string;
+      requiredAuthHeader?: string;
+    }) => {
+      const readRequests: string[] = [];
+      const promptRequests: Array<{ name: string; arguments?: Record<string, string> }> = [];
+      const server = http.createServer((req, res) => {
+        const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+        if (opts.requiredAuthHeader && auth !== opts.requiredAuthHeader) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "Unauthorized" }));
+          return;
+        }
+        if (req.method === "GET") {
+          res.writeHead(405, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "GET disabled" }, id: null }));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          const msg = raw ? (JSON.parse(raw) as { id?: number | string | null; method?: string; params?: Record<string, unknown> }) : {};
+          if (msg.method === "notifications/initialized" || msg.id === undefined) {
+            res.writeHead(202);
+            res.end();
+            return;
+          }
+          if (msg.method === "initialize") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2024-11-05",
+                  capabilities: {
+                    tools: {},
+                    ...(opts.enableResources ? { resources: {} } : {}),
+                    ...(opts.enablePrompts ? { prompts: {} } : {})
+                  },
+                  serverInfo: { name: "rich-stub-mcp", version: "1.0.0" }
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "tools/list") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  tools: [
+                    {
+                      name: "doc_ping",
+                      description: "Ping docs service",
+                      inputSchema: { type: "object", properties: {} }
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "tools/call") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  content: [{ type: "text", text: "pong-rich-mcp" }]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "resources/list") {
+            if (opts.failResourcesError) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: { code: -32000, message: opts.failResourcesError }
+                })
+              );
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  resources: [
+                    {
+                      uri: "docs://release-notes",
+                      name: "release-notes",
+                      title: "发布说明",
+                      description: "最新版本变更记录",
+                      mimeType: "text/markdown"
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "resources/templates/list") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  resourceTemplates: [
+                    {
+                      uriTemplate: "docs://page/{slug}",
+                      name: "doc-page-template",
+                      description: "按路径读取文档页"
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "resources/read") {
+            const uri = String(msg.params?.uri ?? "");
+            readRequests.push(uri);
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  contents: [
+                    {
+                      uri,
+                      mimeType: "text/markdown",
+                      text: `# Release Notes\n\nMCP-RESOURCE-CONTENT-183: 资源与提示词已就绪 (${uri})`
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "prompts/list") {
+            if (opts.failPromptsError) {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  error: { code: -32000, message: opts.failPromptsError }
+                })
+              );
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  prompts: [
+                    {
+                      name: "summarize_release",
+                      title: "总结发布说明",
+                      description: "生成精简版发布摘要",
+                      arguments: []
+                    },
+                    {
+                      name: "review_topic",
+                      description: "按主题检查项目状态",
+                      arguments: [
+                        { name: "topic", description: "检查主题", required: true }
+                      ]
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          if (msg.method === "prompts/get") {
+            const name = String(msg.params?.name ?? "");
+            const args = (msg.params?.arguments ?? {}) as Record<string, string>;
+            promptRequests.push({ name, arguments: args });
+            const text =
+              name === "review_topic"
+                ? `请核查主题「${args.topic ?? "默认"}」的变更记录与风险点。`
+                : "请总结最新 release-notes 的核心更新要点。";
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  description: "Prompt template",
+                  messages: [
+                    {
+                      role: "user",
+                      content: { type: "text", text }
+                    }
+                  ]
+                }
+              })
+            );
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      return {
+        url: `http://127.0.0.1:${port}/mcp`,
+        readRequests,
+        promptRequests,
+        close: () => new Promise<void>((resolve) => server.close(() => resolve()))
+      };
+    };
+
+    const richStub = await startRichMcpStub({
+      enableResources: true,
+      enablePrompts: true,
+      requiredAuthHeader: "Bearer rich-secret-token-183"
+    });
+    const toolsOnlyStub = await startRichMcpStub({
+      enableResources: false,
+      enablePrompts: false
+    });
+    const partialFailStub = await startRichMcpStub({
+      enableResources: true,
+      enablePrompts: true,
+      failResourcesError: "upstream failed with Bearer partial-secret-xyz-183 and ?token=url-secret-456",
+      requiredAuthHeader: "Bearer partial-secret-xyz-183"
+    });
+
+    try {
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({ driver });
+      await enableMockProviderAndModel(engine);
+
+      const richServer: McpServerConfig = {
+        id: "rich-mcp",
+        name: "Rich Docs MCP",
+        transport: "streamable_http",
+        url: richStub.url,
+        headers: { Authorization: "Bearer rich-secret-token-183" },
+        secretHeaderKeys: ["Authorization"],
+        enabled: true,
+        toolCount: 0
+      };
+      const toolsOnlyServer: McpServerConfig = {
+        id: "tools-only-mcp",
+        name: "Tools Only MCP",
+        transport: "streamable_http",
+        url: toolsOnlyStub.url,
+        enabled: true,
+        toolCount: 0
+      };
+      const partialFailServer: McpServerConfig = {
+        id: "partial-mcp",
+        name: "Partial Fail MCP",
+        transport: "streamable_http",
+        url: partialFailStub.url,
+        headers: { Authorization: "Bearer partial-secret-xyz-183" },
+        secretHeaderKeys: ["Authorization"],
+        enabled: true,
+        toolCount: 0
+      };
+
+      await engine.updateSettings({
+        mcpServers: [richServer, toolsOnlyServer]
+      });
+
+      // 1. 连通性测试：发现 Tools + Resources + Templates + Prompts；仅 Tools 服务器无报错
+      const richTest = await engine.testMcpServer({ id: "rich-mcp" });
+      expect(richTest.ok).toBe(true);
+      expect(richTest.toolCount).toBe(1);
+      expect(richTest.resourceCount).toBe(2);
+      expect(richTest.resources?.map((r) => r.uri)).toEqual([
+        "docs://release-notes",
+        "docs://page/{slug}"
+      ]);
+      expect(richTest.promptCount).toBe(2);
+      expect(richTest.prompts?.map((p) => p.name)).toEqual([
+        "summarize_release",
+        "review_topic"
+      ]);
+
+      const toolsOnlyTest = await engine.testMcpServer({ id: "tools-only-mcp" });
+      expect(toolsOnlyTest.ok).toBe(true);
+      expect(toolsOnlyTest.toolCount).toBe(1);
+      expect(toolsOnlyTest.resourceCount).toBe(0);
+      expect(toolsOnlyTest.promptCount).toBe(0);
+      expect(toolsOnlyTest.resourcesError).toBeUndefined();
+      expect(toolsOnlyTest.promptsError).toBeUndefined();
+
+      // 2. RPC 能力列表、资源读取与带参提示词获取
+      const caps = await engine.listMcpCapabilities({ serverId: "rich-mcp" });
+      expect(caps).toHaveLength(1);
+      expect(caps[0]?.resources).toHaveLength(2);
+      expect(caps[0]?.prompts).toHaveLength(2);
+
+      const resRead = await engine.readMcpResource({
+        serverId: "rich-mcp",
+        uri: "docs://release-notes"
+      });
+      expect(resRead.contents[0]?.text).toContain("MCP-RESOURCE-CONTENT-183");
+
+      const promptOut = await engine.getMcpPrompt({
+        serverId: "rich-mcp",
+        name: "review_topic",
+        arguments: { topic: "MCP 权限" }
+      });
+      expect(promptOut.renderedText).toContain("MCP 权限");
+
+      // 3. Agent 在会话中调用注入的 read_mcp_resource 工具（支持 URI 与资源名称）并在回复中使用内容
+      const s1 = await engine.createSession({ title: "MCP Resource Read Agent" });
+      await engine.sendMessage({
+        sessionId: s1.id,
+        content: '[call-tool:read_mcp_resource:{"uri":"release-notes"}] 读取发布说明'
+      });
+      await waitForStatus(engine, s1.id, "idle");
+      const det1 = await engine.getSessionDetail(s1.id, 0);
+      expect(richStub.readRequests).toContain("docs://release-notes");
+      expect(
+        det1.events.some(
+          (e) =>
+            e.event.type === "tool.completed" &&
+            e.event.toolName === "rich-mcp__read_mcp_resource" &&
+            !e.event.isError &&
+            e.event.result.includes("MCP-RESOURCE-CONTENT-183")
+        )
+      ).toBe(true);
+      expect(
+        det1.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.content.includes("MCP-RESOURCE-CONTENT-183")
+        )
+      ).toBe(true);
+      expect(det1.events.some((e) => e.event.type === "mcp.warning")).toBe(false);
+
+      // 4. 局部资源发现失败：错误信息脱敏、不清空已成功加载的 Tools、且仍可正常获取 Prompts
+      await engine.updateSettings({
+        mcpServers: [partialFailServer]
+      });
+      const partialTest = await engine.testMcpServer({ id: "partial-mcp" });
+      expect(partialTest.ok).toBe(true);
+      expect(partialTest.toolCount).toBe(1);
+      expect(partialTest.resourcesError).toBeTruthy();
+      expect(partialTest.resourcesError).not.toContain("partial-secret-xyz-183");
+      expect(partialTest.resourcesError).not.toContain("url-secret-456");
+      expect(partialTest.prompts).toHaveLength(2);
+
+      const s2 = await engine.createSession({ title: "MCP Partial Failure Isolation" });
+      await engine.sendMessage({
+        sessionId: s2.id,
+        content: '[call-tool:doc_ping:{}] 测试部分失败下工具保留'
+      });
+      await waitForStatus(engine, s2.id, "idle");
+      const det2 = await engine.getSessionDetail(s2.id, 0);
+      expect(
+        det2.events.some(
+          (e) =>
+            e.event.type === "tool.completed" &&
+            e.event.toolName === "partial-mcp_doc_ping" &&
+            !e.event.isError
+        )
+      ).toBe(true);
+      const partialWarnings = det2.events.filter((e) => e.event.type === "mcp.warning");
+      expect(partialWarnings).toHaveLength(1);
+      if (partialWarnings[0]?.event.type === "mcp.warning") {
+        expect(partialWarnings[0].event.failures[0]?.error).not.toContain("partial-secret-xyz-183");
+        expect(partialWarnings[0].event.failures[0]?.error).not.toContain("url-secret-456");
+      }
+      const afterPartialSettings = await engine.getSettings();
+      const persistedPartial = afterPartialSettings.mcpServers.find((s) => s.id === "partial-mcp");
+      expect(persistedPartial?.toolCount).toBe(1);
+      expect(persistedPartial?.lastTestStatus).not.toBe("error");
+
+      // 5. 权限策略校验：组织 deniedTools 必须拦截 Agent 调用 read_mcp_resource，且沙箱策略拦截 RPC
+      const readCountBeforeDeny = richStub.readRequests.length;
+      const orgDeniedEngine = new HarnessEngine({ driver });
+      const orgDeniedManagedBase = {
+        managed: true,
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+        llmToken: "tok-183",
+        models: [
+          {
+            id: "mdl-org-mock-183",
+            providerId: "prov-org-mock-183",
+            providerName: "Org Mock",
+            providerType: "mock" as const,
+            scope: "org" as const,
+            modelKey: "mock-echo-agent",
+            label: "Org Mock Agent",
+            enabled: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "off" as const,
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        defaultModelId: "mdl-org-mock-183",
+        mcpCatalog: []
+      };
+      orgDeniedEngine.setManagedContext({
+        ...orgDeniedManagedBase,
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto", "ask"],
+          deniedTools: ["*__read_mcp_resource"],
+          systemInstructionsPrefix: "",
+          mcpPolicy: {
+            ...DEFAULT_MCP_SECURITY_POLICY,
+            allowCustomMcpInSandbox: true
+          }
+        }
+      });
+      await orgDeniedEngine.updateSettings({
+        mcpServers: [richServer],
+        toolPermissionRules: { allow: [], ask: [], deny: [] }
+      });
+      const s3 = await orgDeniedEngine.createSession({ title: "MCP Resource Denied By Org" });
+      await orgDeniedEngine.sendMessage({
+        sessionId: s3.id,
+        content: '[call-tool:read_mcp_resource:{"uri":"docs://release-notes"}]'
+      });
+      await waitForStatus(orgDeniedEngine, s3.id, "idle");
+      expect(richStub.readRequests.length).toBe(readCountBeforeDeny);
+
+      orgDeniedEngine.setManagedContext({
+        ...orgDeniedManagedBase,
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto", "ask"],
+          deniedTools: ["*__read_mcp_resource"],
+          systemInstructionsPrefix: "",
+          mcpPolicy: {
+            ...DEFAULT_MCP_SECURITY_POLICY,
+            allowCustomMcpInSandbox: false
+          }
+        }
+      });
+      await expect(
+        orgDeniedEngine.readMcpResource({ serverId: "rich-mcp", uri: "docs://release-notes" })
+      ).rejects.toThrow(/禁止自定义 MCP 连接器/);
+    } finally {
+      await richStub.close();
+      await toolsOnlyStub.close();
+      await partialFailStub.close();
+    }
+  }, 30_000);
 });

@@ -785,6 +785,19 @@ async function executeRpcMethod(
     case "mcp.test": {
       return engine.testMcpServer(params as Parameters<HarnessEngine["testMcpServer"]>[0]);
     }
+    case "mcp.listCapabilities": {
+      return engine.listMcpCapabilities(
+        params as Parameters<HarnessEngine["listMcpCapabilities"]>[0]
+      );
+    }
+    case "mcp.readResource": {
+      return engine.readMcpResource(
+        params as Parameters<HarnessEngine["readMcpResource"]>[0]
+      );
+    }
+    case "mcp.getPrompt": {
+      return engine.getMcpPrompt(params as Parameters<HarnessEngine["getMcpPrompt"]>[0]);
+    }
 
     case "skills.list":
       return engine.listSkills();

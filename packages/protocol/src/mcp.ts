@@ -322,7 +322,98 @@ export const McpDiscoveredToolSummarySchema = z.object({
 export type McpDiscoveredToolSummary = z.infer<typeof McpDiscoveredToolSummarySchema>;
 
 /**
- * MCP 连通性测试与 toolCount 刷新响应数据结构 Schema。
+ * MCP 连接器发现的单条资源（含资源模板）摘要数据结构 Schema。
+ * @author ding.shichen
+ */
+export const McpDiscoveredResourceSummarySchema = z.object({
+  uri: z.string(),
+  name: z.string(),
+  title: z.string().optional(),
+  description: z.string().default(""),
+  mimeType: z.string().optional(),
+  isTemplate: z.boolean().optional()
+});
+export type McpDiscoveredResourceSummary = z.infer<typeof McpDiscoveredResourceSummarySchema>;
+
+/**
+ * MCP 提示词模板的单个参数声明摘要 Schema。
+ * @author ding.shichen
+ */
+export const McpPromptArgumentSummarySchema = z.object({
+  name: z.string(),
+  description: z.string().default(""),
+  required: z.boolean().default(false)
+});
+export type McpPromptArgumentSummary = z.infer<typeof McpPromptArgumentSummarySchema>;
+
+/**
+ * MCP 连接器发现的单条提示词模板摘要数据结构 Schema。
+ * @author ding.shichen
+ */
+export const McpDiscoveredPromptSummarySchema = z.object({
+  name: z.string(),
+  title: z.string().optional(),
+  description: z.string().default(""),
+  arguments: z.array(McpPromptArgumentSummarySchema).default([])
+});
+export type McpDiscoveredPromptSummary = z.infer<typeof McpDiscoveredPromptSummarySchema>;
+
+/**
+ * MCP 资源读取返回的单个内容块数据结构 Schema。
+ * @author ding.shichen
+ */
+export const McpResourceContentBlockSchema = z.object({
+  uri: z.string(),
+  mimeType: z.string().optional(),
+  text: z.string().optional(),
+  blobBase64: z.string().optional(),
+  sizeBytes: z.number().int().nonnegative().optional()
+});
+export type McpResourceContentBlock = z.infer<typeof McpResourceContentBlockSchema>;
+
+/**
+ * MCP 提示词渲染消息条目 Schema。
+ * @author ding.shichen
+ */
+export const McpPromptMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string()
+});
+export type McpPromptMessage = z.infer<typeof McpPromptMessageSchema>;
+
+/**
+ * MCP 提示词获取与展开结果数据结构 Schema。
+ * @author ding.shichen
+ */
+export const McpPromptResultSchema = z.object({
+  serverId: z.string(),
+  serverName: z.string(),
+  name: z.string(),
+  description: z.string().optional(),
+  messages: z.array(McpPromptMessageSchema).default([]),
+  renderedText: z.string()
+});
+export type McpPromptResult = z.infer<typeof McpPromptResultSchema>;
+
+/**
+ * 单个 MCP 连接器已发现的 Resources 与 Prompts 能力快照 Schema。
+ * @author ding.shichen
+ */
+export const McpServerCapabilitiesSnapshotSchema = z.object({
+  serverId: z.string(),
+  serverName: z.string(),
+  enabled: z.boolean(),
+  resources: z.array(McpDiscoveredResourceSummarySchema).default([]),
+  prompts: z.array(McpDiscoveredPromptSummarySchema).default([]),
+  resourcesError: z.string().optional(),
+  promptsError: z.string().optional(),
+  error: z.string().optional(),
+  discoveredAt: z.string()
+});
+export type McpServerCapabilitiesSnapshot = z.infer<typeof McpServerCapabilitiesSnapshotSchema>;
+
+/**
+ * MCP 连通性测试与能力刷新响应数据结构 Schema。
  * @author ding.shichen
  */
 export const McpTestResultSchema = z.object({
@@ -330,6 +421,12 @@ export const McpTestResultSchema = z.object({
   latencyMs: z.number().int().nonnegative(),
   toolCount: z.number().int().nonnegative(),
   tools: z.array(McpDiscoveredToolSummarySchema).default([]),
+  resourceCount: z.number().int().nonnegative().optional(),
+  resources: z.array(McpDiscoveredResourceSummarySchema).optional(),
+  resourcesError: z.string().optional(),
+  promptCount: z.number().int().nonnegative().optional(),
+  prompts: z.array(McpDiscoveredPromptSummarySchema).optional(),
+  promptsError: z.string().optional(),
   error: z.string().optional(),
   testedAt: z.string(),
   server: McpServerConfigSchema.optional()

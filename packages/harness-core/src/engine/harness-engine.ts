@@ -68,7 +68,10 @@ import {
   type LlmProviderId,
   type LocalUsageSummary,
   type ManagedRuntimeContext,
+  type McpPromptResult,
+  type McpResourceContentBlock,
   type McpSecurityPolicy,
+  type McpServerCapabilitiesSnapshot,
   type McpServerConfig,
   type McpTestResult,
   type MemoryFileSummary,
@@ -261,6 +264,7 @@ export class HarnessEngine {
   private readonly emitQueues = new Map<string, Promise<void>>();
   private readonly deletedSessionIds = new Set<string>();
   private readonly mcpAssetsCache = new Map<string, ContextAssetItem[]>();
+  private readonly mcpCapabilitiesCache = new Map<string, McpServerCapabilitiesSnapshot>();
   private managedContext: ManagedRuntimeContext | null = null;
   private readonly routineRunIds = new Set<string>();
   private readonly allowLocalCustomProviders: boolean;
@@ -887,6 +891,29 @@ export class HarnessEngine {
     if (contextAffectingChanged) {
       this.activeAgents.clear();
     }
+    if (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined) {
+      const nextMcpById = new Map(merged.mcpServers.map((s) => [s.id, s]));
+      for (const prevSrv of current.mcpServers) {
+        const nextSrv = nextMcpById.get(prevSrv.id);
+        if (
+          !nextSrv ||
+          !nextSrv.enabled ||
+          nextSrv.transport !== prevSrv.transport ||
+          nextSrv.command !== prevSrv.command ||
+          nextSrv.url !== prevSrv.url ||
+          JSON.stringify(nextSrv.args ?? []) !== JSON.stringify(prevSrv.args ?? []) ||
+          JSON.stringify(nextSrv.env ?? {}) !== JSON.stringify(prevSrv.env ?? {}) ||
+          JSON.stringify(nextSrv.headers ?? {}) !== JSON.stringify(prevSrv.headers ?? {})
+        ) {
+          this.mcpCapabilitiesCache.delete(prevSrv.id);
+        }
+      }
+      for (const srv of merged.mcpServers) {
+        if (!srv.enabled) {
+          this.mcpCapabilitiesCache.delete(srv.id);
+        }
+      }
+    }
     const persisted = await this.driver.persistence.settings.save(merged);
     if (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined) {
       await this.saveProjectMcpOverrides(workspaceRoot, nextProjectOverrides);
@@ -963,6 +990,16 @@ export class HarnessEngine {
     });
     if (result.ok) {
       this.mcpAssetsCache.set(target.id, assets);
+      this.mcpCapabilitiesCache.set(target.id, {
+        serverId: target.id,
+        serverName: target.name,
+        enabled: target.enabled,
+        resources: result.resources ?? [],
+        prompts: result.prompts ?? [],
+        ...(result.resourcesError ? { resourcesError: result.resourcesError } : {}),
+        ...(result.promptsError ? { promptsError: result.promptsError } : {}),
+        discoveredAt: result.testedAt
+      });
     }
 
     if (!input.server && existingById) {
@@ -971,6 +1008,12 @@ export class HarnessEngine {
           ? {
               ...srv,
               toolCount: result.ok ? result.toolCount : srv.toolCount,
+              ...(result.ok && result.resourceCount !== undefined
+                ? { resourceCount: result.resourceCount }
+                : {}),
+              ...(result.ok && result.promptCount !== undefined
+                ? { promptCount: result.promptCount }
+                : {}),
               lastTestedAt: result.testedAt,
               lastTestStatus: result.ok ? ("ok" as const) : ("error" as const),
               lastTestError: result.ok ? undefined : result.error
@@ -986,6 +1029,126 @@ export class HarnessEngine {
     }
 
     return result;
+  }
+
+  private resolveMcpServerForRpc(
+    raw: HarnessSettings,
+    serverId: string,
+    requireEnabled = false
+  ): { server: McpServerConfig; policyError?: string } {
+    const target = raw.mcpServers.find((s) => s.id === serverId);
+    if (!target) {
+      throw new Error(`MCP 连接器不存在：${serverId}`);
+    }
+    if (requireEnabled && !target.enabled) {
+      throw new Error(`MCP 连接器「${target.name}」已停用。`);
+    }
+    const policyCheck = this.checkMcpSandboxPolicy(target);
+    if (!policyCheck.allowed) {
+      return {
+        server: target,
+        policyError: policyCheck.reason ?? "当前连接器不符合组织沙箱安全策略。"
+      };
+    }
+    return { server: target };
+  }
+
+  /**
+   * 发现或读取已配置 MCP 连接器的 Resources 与 Prompts 能力快照（遵循沙箱策略并保留单连接器隔离）。
+   * @author ding.shichen
+   */
+  async listMcpCapabilities(input?: {
+    serverId?: string;
+    refresh?: boolean;
+  }): Promise<McpServerCapabilitiesSnapshot[]> {
+    const raw = await this.getRawSettings();
+    const targets = input?.serverId
+      ? [this.resolveMcpServerForRpc(raw, input.serverId).server]
+      : raw.mcpServers;
+
+    return Promise.all(
+      targets.map(async (srv): Promise<McpServerCapabilitiesSnapshot> => {
+        if (!srv.enabled) {
+          return {
+            serverId: srv.id,
+            serverName: srv.name,
+            enabled: false,
+            resources: [],
+            prompts: [],
+            discoveredAt: nowIso()
+          };
+        }
+        const policyCheck = this.checkMcpSandboxPolicy(srv);
+        if (!policyCheck.allowed) {
+          return {
+            serverId: srv.id,
+            serverName: srv.name,
+            enabled: srv.enabled,
+            resources: [],
+            prompts: [],
+            error: policyCheck.reason,
+            discoveredAt: nowIso()
+          };
+        }
+        const cached = !input?.refresh ? this.mcpCapabilitiesCache.get(srv.id) : undefined;
+        if (cached) {
+          return {
+            ...cached,
+            serverName: srv.name,
+            enabled: srv.enabled
+          };
+        }
+        const snapshot = await this.mcpManager.discoverServerCapabilities(srv, 15_000, {
+          resolveOAuthHeader: (s) => this.resolveMcpOAuthHeader(s)
+        });
+        if (!snapshot.error) {
+          this.mcpCapabilitiesCache.set(srv.id, snapshot);
+        }
+        return snapshot;
+      })
+    );
+  }
+
+  /**
+   * 通过已启用且策略允许的 MCP 连接器读取指定 Resource 内容。
+   * @author ding.shichen
+   */
+  async readMcpResource(input: {
+    serverId: string;
+    uri: string;
+  }): Promise<{
+    serverId: string;
+    serverName: string;
+    uri: string;
+    contents: McpResourceContentBlock[];
+  }> {
+    const raw = await this.getRawSettings();
+    const { server, policyError } = this.resolveMcpServerForRpc(raw, input.serverId, true);
+    if (policyError) {
+      throw new Error(policyError);
+    }
+    return this.mcpManager.readServerResource(server, input.uri, 15_000, {
+      resolveOAuthHeader: (s) => this.resolveMcpOAuthHeader(s)
+    });
+  }
+
+  /**
+   * 通过已启用且策略允许的 MCP 连接器获取并渲染指定 Prompt 模板。
+   * @author ding.shichen
+   */
+  async getMcpPrompt(input: {
+    serverId: string;
+    name: string;
+    arguments?: Record<string, string>;
+  }): Promise<McpPromptResult> {
+    const raw = await this.getRawSettings();
+    const { server, policyError } = this.resolveMcpServerForRpc(raw, input.serverId, true);
+    if (policyError) {
+      throw new Error(policyError);
+    }
+    return this.mcpManager.getServerPrompt(server, input.name, input.arguments, 15_000, {
+      resolveOAuthHeader: (s) => this.resolveMcpOAuthHeader(s)
+    });
   }
 
   /**
@@ -4221,6 +4384,9 @@ export class HarnessEngine {
       if (mcpToolset.serverAssets[srv.id] !== undefined) {
         this.mcpAssetsCache.set(srv.id, mcpToolset.serverAssets[srv.id]!);
       }
+      if (mcpToolset.serverCapabilities[srv.id] !== undefined) {
+        this.mcpCapabilitiesCache.set(srv.id, mcpToolset.serverCapabilities[srv.id]!);
+      }
     }
     const failureById = new Map(mcpToolset.failures.map((f) => [f.serverId, f]));
     const succeededSet = new Set(mcpToolset.succeededServerIds);
@@ -4235,8 +4401,20 @@ export class HarnessEngine {
       }
       if (succeededSet.has(srv.id)) {
         const counted = mcpToolset.serverToolCounts[srv.id];
+        const resCount = mcpToolset.serverResourceCounts[srv.id];
+        const promptCount = mcpToolset.serverPromptCounts[srv.id];
+        const resChanged =
+          resCount !== undefined &&
+          (resCount > 0 || srv.resourceCount !== undefined) &&
+          resCount !== srv.resourceCount;
+        const promptChanged =
+          promptCount !== undefined &&
+          (promptCount > 0 || srv.promptCount !== undefined) &&
+          promptCount !== srv.promptCount;
         return (
           (counted !== undefined && counted !== srv.toolCount) ||
+          resChanged ||
+          promptChanged ||
           srv.lastTestStatus === "error" ||
           Boolean(srv.lastTestError)
         );
@@ -4263,13 +4441,34 @@ export class HarnessEngine {
           }
           if (succeededSet.has(srv.id)) {
             const counted = mcpToolset.serverToolCounts[srv.id];
+            const resCount = mcpToolset.serverResourceCounts[srv.id];
+            const promptCount = mcpToolset.serverPromptCounts[srv.id];
+            const resChanged =
+              resCount !== undefined &&
+              (resCount > 0 || srv.resourceCount !== undefined) &&
+              resCount !== srv.resourceCount;
+            const promptChanged =
+              promptCount !== undefined &&
+              (promptCount > 0 || srv.promptCount !== undefined) &&
+              promptCount !== srv.promptCount;
             const recovered = srv.lastTestStatus === "error" || Boolean(srv.lastTestError);
-            if ((counted !== undefined && counted !== srv.toolCount) || recovered) {
+            if (
+              (counted !== undefined && counted !== srv.toolCount) ||
+              resChanged ||
+              promptChanged ||
+              recovered
+            ) {
               userSettingsChanged = true;
             }
             return {
               ...srv,
               toolCount: counted ?? srv.toolCount,
+              ...(resCount !== undefined && (resCount > 0 || srv.resourceCount !== undefined)
+                ? { resourceCount: resCount }
+                : {}),
+              ...(promptCount !== undefined && (promptCount > 0 || srv.promptCount !== undefined)
+                ? { promptCount }
+                : {}),
               ...(recovered
                 ? {
                     lastTestedAt: nowIso(),
@@ -4306,11 +4505,33 @@ export class HarnessEngine {
               overridesChanged = true;
             } else if (succeededSet.has(srv.id)) {
               const counted = mcpToolset.serverToolCounts[srv.id];
+              const resCount = mcpToolset.serverResourceCounts[srv.id];
+              const promptCount = mcpToolset.serverPromptCounts[srv.id];
+              const resChanged =
+                resCount !== undefined &&
+                (resCount > 0 || srv.resourceCount !== undefined) &&
+                resCount !== srv.resourceCount;
+              const promptChanged =
+                promptCount !== undefined &&
+                (promptCount > 0 || srv.promptCount !== undefined) &&
+                promptCount !== srv.promptCount;
               const recovered = srv.lastTestStatus === "error" || Boolean(srv.lastTestError);
-              if ((counted !== undefined && counted !== srv.toolCount) || recovered) {
+              if (
+                (counted !== undefined && counted !== srv.toolCount) ||
+                resChanged ||
+                promptChanged ||
+                recovered
+              ) {
                 nextOverrides[srv.id] = {
                   ...prevOv,
                   toolCount: counted ?? srv.toolCount,
+                  ...(resCount !== undefined && (resCount > 0 || srv.resourceCount !== undefined)
+                    ? { resourceCount: resCount }
+                    : {}),
+                  ...(promptCount !== undefined &&
+                  (promptCount > 0 || srv.promptCount !== undefined)
+                    ? { promptCount }
+                    : {}),
                   ...(recovered
                     ? {
                         lastTestedAt: nowIso(),
@@ -4329,10 +4550,11 @@ export class HarnessEngine {
         }
       }
     }
-    if (options?.runId && mcpToolset.failures.length > 0) {
+    const allMcpWarnings = [...mcpToolset.failures, ...mcpToolset.partialFailures];
+    if (options?.runId && allMcpWarnings.length > 0) {
       await this.emitEvent(session.id, options.runId, {
         type: "mcp.warning",
-        failures: mcpToolset.failures.map((f) => ({
+        failures: allMcpWarnings.map((f) => ({
           serverId: f.serverId,
           serverName: f.serverName,
           ...(f.transport ? { transport: f.transport } : {}),
@@ -4368,7 +4590,42 @@ export class HarnessEngine {
       }`;
     }
 
-    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true })}${selectedSkillPromptBlock}`;
+    const orgDeniedTools = this.managedContext?.managed
+      ? (this.managedContext.policy?.deniedTools ?? [])
+      : [];
+    const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
+
+    const mcpResourcesPromptLines: string[] = [];
+    for (const srv of allowedMcpServers) {
+      const cap = mcpToolset.serverCapabilities[srv.id];
+      if (!cap || cap.resources.length === 0) continue;
+      const matchingTool = mcpToolset.tools.find(
+        (t) =>
+          t.name === `${srv.id}__read_mcp_resource` ||
+          t.name === `${srv.id}__harness_read_mcp_resource`
+      );
+      if (!matchingTool) continue;
+      const { decision } = resolveToolPermissionDecision(
+        matchingTool.name,
+        session.permissionMode,
+        normalizedRules,
+        orgDeniedTools,
+        skillAllowedTools
+      );
+      if (decision === "deny") continue;
+      for (const res of cap.resources) {
+        if (mcpResourcesPromptLines.length >= 40) break;
+        mcpResourcesPromptLines.push(
+          `- [${srv.name} | tool=${matchingTool.name}] ${res.uri} (${res.title || res.name}${res.isTemplate ? ", template" : ""})${res.description ? `: ${res.description}` : ""}`
+        );
+      }
+    }
+    const mcpResourcesPromptBlock =
+      mcpResourcesPromptLines.length > 0
+        ? `\n\n[Available MCP Resources]\nWhen helpful, call the listed \`<serverId>__read_mcp_resource\` tool by URI or resource name:\n${mcpResourcesPromptLines.join("\n")}`
+        : "";
+
+    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
     const telemetrySystemPromptText = this.buildSystemPrompt(settings, groupCtx, {
       includeReferences: false
     });
@@ -4380,11 +4637,6 @@ export class HarnessEngine {
             { operations: ["write"], paths: ["/**"], mode: "deny" }
           ]
         : [];
-
-    const orgDeniedTools = this.managedContext?.managed
-      ? (this.managedContext.policy?.deniedTools ?? [])
-      : [];
-    const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
     const candidateToolNames = new Set<string>([
       ...DEFAULT_SYSTEM_TOOL_NAMES,
       ...WEB_TOOL_NAMES,

@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { McpTestResultSchema } from "./mcp.js";
+import {
+  McpPromptResultSchema,
+  McpResourceContentBlockSchema,
+  McpServerCapabilitiesSnapshotSchema,
+  McpTestResultSchema
+} from "./mcp.js";
 import {
   ModelCatalogListQuerySchema,
   ModelCatalogMatchResultSchema,
@@ -630,6 +635,35 @@ export const RpcMethodSchemas = {
         message: "Either id or server must be provided"
       }),
     result: McpTestResultSchema
+  },
+  "mcp.listCapabilities": {
+    params: z
+      .object({
+        serverId: z.string().min(1).optional(),
+        refresh: z.boolean().optional()
+      })
+      .optional(),
+    result: z.array(McpServerCapabilitiesSnapshotSchema)
+  },
+  "mcp.readResource": {
+    params: z.object({
+      serverId: z.string().min(1),
+      uri: z.string().min(1)
+    }),
+    result: z.object({
+      serverId: z.string(),
+      serverName: z.string(),
+      uri: z.string(),
+      contents: z.array(McpResourceContentBlockSchema)
+    })
+  },
+  "mcp.getPrompt": {
+    params: z.object({
+      serverId: z.string().min(1),
+      name: z.string().min(1),
+      arguments: z.record(z.string(), z.string()).optional()
+    }),
+    result: McpPromptResultSchema
   },
   "skills.list": {
     params: z.object({}).optional(),

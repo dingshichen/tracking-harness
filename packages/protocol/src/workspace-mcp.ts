@@ -43,6 +43,8 @@ export type ProjectMcpLocalOverride = Partial<
     | "templateId"
     | "enabled"
     | "toolCount"
+    | "resourceCount"
+    | "promptCount"
     | "lastTestedAt"
     | "lastTestStatus"
     | "lastTestError"
@@ -810,6 +812,12 @@ function mergeSingleProjectServerWithLocal(
     templateId: local.templateId ?? projectServer.templateId,
     enabled: local.enabled ?? projectServer.enabled,
     toolCount: local.toolCount ?? projectServer.toolCount,
+    ...((local.resourceCount ?? projectServer.resourceCount) !== undefined
+      ? { resourceCount: local.resourceCount ?? projectServer.resourceCount }
+      : {}),
+    ...((local.promptCount ?? projectServer.promptCount) !== undefined
+      ? { promptCount: local.promptCount ?? projectServer.promptCount }
+      : {}),
     lastTestedAt: local.lastTestedAt ?? projectServer.lastTestedAt,
     lastTestStatus: local.lastTestStatus ?? projectServer.lastTestStatus,
     lastTestError: local.lastTestError ?? projectServer.lastTestError,
@@ -945,6 +953,8 @@ export function computeProjectMcpOverride(
   }
 
   const toolCount = incoming.toolCount ?? prevOverride?.toolCount ?? 0;
+  const resourceCount = incoming.resourceCount ?? prevOverride?.resourceCount;
+  const promptCount = incoming.promptCount ?? prevOverride?.promptCount;
   const lastTestedAt = incoming.lastTestedAt ?? prevOverride?.lastTestedAt;
   const lastTestStatus = incoming.lastTestStatus ?? prevOverride?.lastTestStatus;
   const lastTestError =
@@ -954,6 +964,12 @@ export function computeProjectMcpOverride(
 
   if (toolCount > 0) {
     out.toolCount = toolCount;
+  }
+  if (resourceCount !== undefined && resourceCount >= 0) {
+    out.resourceCount = resourceCount;
+  }
+  if (promptCount !== undefined && promptCount >= 0) {
+    out.promptCount = promptCount;
   }
   if (lastTestedAt) {
     out.lastTestedAt = lastTestedAt;

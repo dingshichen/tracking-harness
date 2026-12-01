@@ -26618,4 +26618,386 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       expect(call).toHaveBeenCalledWith("skills.toggle", { id: "example-skill", enabled: false });
     });
   });
+
+  it("#183 SettingsMcpSection 展示发现的 Resources 与 Prompts、支持资源预览与 Prompt 应用及局部错误隔离", async () => {
+    let serverSettings: HarnessSettings = {
+      activeModelId: "prov-mock::mock-echo-agent",
+      providers: [
+        {
+          id: "prov-mock",
+          name: "Mock Provider",
+          type: "mock",
+          enabled: true
+        }
+      ],
+      models: [
+        {
+          id: "prov-mock::mock-echo-agent",
+          providerId: "prov-mock",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock Agent",
+          enabled: true,
+          reasoningEffort: "off",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [
+        {
+          id: "rich-srv",
+          name: "Rich MCP",
+          transport: "streamable_http",
+          url: "http://127.0.0.1:4100/mcp",
+          enabled: true,
+          toolCount: 1
+        },
+        {
+          id: "tools-srv",
+          name: "Tools Only MCP",
+          transport: "streamable_http",
+          url: "http://127.0.0.1:4101/mcp",
+          enabled: true,
+          toolCount: 1
+        },
+        {
+          id: "partial-srv",
+          name: "Partial Err MCP",
+          transport: "streamable_http",
+          url: "http://127.0.0.1:4102/mcp",
+          enabled: true,
+          toolCount: 2
+        }
+      ],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "settings.get") return serverSettings;
+      if (method === "mcp.test") {
+        const p = params as { id?: string };
+        if (p.id === "rich-srv") {
+          serverSettings = {
+            ...serverSettings,
+            mcpServers: serverSettings.mcpServers.map((s) =>
+              s.id === "rich-srv"
+                ? { ...s, toolCount: 1, resourceCount: 1, promptCount: 2, lastTestStatus: "ok" }
+                : s
+            )
+          };
+          return {
+            ok: true,
+            latencyMs: 14,
+            toolCount: 1,
+            tools: [{ name: "doc_ping", description: "Ping" }],
+            resourceCount: 1,
+            resources: [
+              {
+                uri: "docs://release-notes",
+                name: "release-notes",
+                title: "发布说明",
+                description: "最新版本摘要"
+              }
+            ],
+            promptCount: 2,
+            prompts: [
+              {
+                name: "summarize_release",
+                title: "总结发布说明",
+                description: "一键生成更新汇总",
+                arguments: []
+              },
+              {
+                name: "review_topic",
+                title: "核查指定主题",
+                description: "按参数生成核查指令",
+                arguments: [{ name: "topic", description: "检查主题", required: true }]
+              }
+            ],
+            testedAt: "2026-12-01T10:00:00.000Z"
+          };
+        }
+      }
+      if (method === "mcp.listCapabilities") {
+        const p = (params ?? {}) as { serverId?: string };
+        if (p.serverId === "tools-srv") {
+          return [
+            {
+              serverId: "tools-srv",
+              serverName: "Tools Only MCP",
+              enabled: true,
+              resources: [],
+              prompts: [],
+              discoveredAt: "2026-12-01T10:00:00.000Z"
+            }
+          ];
+        }
+        if (p.serverId === "partial-srv") {
+          return [
+            {
+              serverId: "partial-srv",
+              serverName: "Partial Err MCP",
+              enabled: true,
+              resources: [],
+              resourcesError: "资源接口不可达（已脱敏）",
+              prompts: [
+                {
+                  name: "review_topic",
+                  title: "核查指定主题",
+                  description: "按参数生成核查指令",
+                  arguments: [{ name: "topic", description: "检查主题", required: true }]
+                }
+              ],
+              discoveredAt: "2026-12-01T10:00:00.000Z"
+            }
+          ];
+        }
+        return [];
+      }
+      if (method === "mcp.readResource") {
+        return {
+          serverId: "rich-srv",
+          serverName: "Rich MCP",
+          uri: "docs://release-notes",
+          contents: [
+            { uri: "docs://release-notes", mimeType: "text/markdown", text: "RESOURCE-PREVIEW-183" }
+          ]
+        };
+      }
+      if (method === "mcp.getPrompt") {
+        const p = params as { serverId: string; name: string; arguments?: Record<string, string> };
+        const text =
+          p.name === "review_topic"
+            ? `核查主题：${p.arguments?.topic ?? ""}`
+            : "总结最近一次发布的全部亮点";
+        return {
+          serverId: p.serverId,
+          serverName: "Rich MCP",
+          name: p.name,
+          messages: [{ role: "user", text }],
+          renderedText: text
+        };
+      }
+      if (method === "session.create") {
+        return {
+          id: "sess-183-ui",
+          title: "新会话",
+          status: "idle",
+          workspaceRoot: "/repo",
+          createdAt: "2026-12-01T10:00:00.000Z",
+          updatedAt: "2026-12-01T10:00:00.000Z",
+          lastSeq: 0
+        };
+      }
+      if (method === "session.get") {
+        return {
+          session: {
+            id: "sess-183-ui",
+            title: "新会话",
+            status: "idle",
+            workspaceRoot: "/repo",
+            createdAt: "2026-12-01T10:00:00.000Z",
+            updatedAt: "2026-12-01T10:00:00.000Z",
+            lastSeq: 0
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      if (method === "session.list") {
+        return [];
+      }
+      if (method === "session.send") {
+        return { runId: "run-183", accepted: true };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310",
+        getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+      } as never,
+      connected: true,
+      executionMode: "local-daemon",
+      settings: serverSettings,
+      settingsModalOpen: true,
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      pendingComposerInsertion: null,
+      toastMessage: null,
+      mcpCapabilitiesByServer: {},
+      mcpCapabilitiesLoadingByServer: {}
+    });
+
+    render(<SettingsMcpSection modalOpen />);
+
+    // 1. 仅提供 Tools 的连接器：展开后无报错，空态克制
+    fireEvent.click(screen.getByTestId("mcp-capabilities-toggle-tools-srv"));
+    await waitFor(() => {
+      const toolsCaps = screen.getByTestId("mcp-capabilities-tools-srv");
+      expect(toolsCaps.textContent).toContain("暂无可用资源或提示词");
+      expect(within(toolsCaps).queryByRole("alert")).toBeNull();
+    });
+
+    // 2. 富能力连接器：点击快捷测试后自动展示 Resources & Prompts 与资源内容预览
+    fireEvent.click(screen.getByRole("button", { name: "测试连接器 Rich MCP" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-resource-count-rich-srv").textContent).toContain("1 个资源");
+      expect(screen.getByTestId("mcp-prompt-count-rich-srv").textContent).toContain("2 个提示词");
+      expect(screen.getByTestId("mcp-capabilities-rich-srv").textContent).toContain("发布说明");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "预览资源 发布说明" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-resource-preview-rich-srv").textContent).toContain(
+        "RESOURCE-PREVIEW-183"
+      );
+    });
+
+    // 3. 一键应用无参 Prompt 到输入框
+    fireEvent.click(screen.getByTestId("mcp-prompt-fill-rich-srv-summarize_release"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
+      expect(useHarnessStore.getState().pendingComposerInsertion?.text).toBe(
+        "总结最近一次发布的全部亮点"
+      );
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("总结发布说明");
+    });
+
+    // 4. 局部异常连接器：展示脱敏错误的同时保留已发现 Prompt，支持填参校验并发送
+    fireEvent.click(screen.getByTestId("mcp-capabilities-toggle-partial-srv"));
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-resources-error-partial-srv").textContent).toContain(
+        "资源接口不可达（已脱敏）"
+      );
+    });
+
+    const partialCap = screen.getByTestId("mcp-capabilities-partial-srv");
+    fireEvent.click(within(partialCap).getByRole("button", { name: "配置并应用提示词 review_topic" }));
+    fireEvent.click(within(partialCap).getByTestId("mcp-prompt-send-partial-srv-review_topic"));
+    expect(partialCap.textContent).toContain("请填写必填参数：topic");
+
+    fireEvent.change(within(partialCap).getByLabelText("提示词 review_topic 参数 topic"), {
+      target: { value: "沙箱策略" }
+    });
+    fireEvent.click(within(partialCap).getByTestId("mcp-prompt-send-partial-srv-review_topic"));
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith(
+        "session.send",
+        expect.objectContaining({
+          content: "核查主题：沙箱策略"
+        })
+      );
+    });
+  });
+
+  it("#183 RightInspector 支持展开连接器资源与提示词并应用到输入框", async () => {
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "mcp.listCapabilities") {
+        return [
+          {
+            serverId: "insp-mcp",
+            serverName: "Inspector Docs",
+            enabled: true,
+            resources: [
+              { uri: "docs://api", name: "api-ref", title: "API 参考", description: "接口文档" }
+            ],
+            prompts: [
+              { name: "explain_api", title: "解释接口", description: "说明参数含义", arguments: [] }
+            ],
+            discoveredAt: "2026-12-01T10:00:00.000Z"
+          }
+        ];
+      }
+      if (method === "mcp.getPrompt") {
+        const p = params as { serverId: string; name: string };
+        return {
+          serverId: p.serverId,
+          serverName: "Inspector Docs",
+          name: p.name,
+          messages: [{ role: "user", text: "请详细解释 docs://api 接口用法" }],
+          renderedText: "请详细解释 docs://api 接口用法"
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310",
+        getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+      } as never,
+      rightInspectorOpen: true,
+      activeSessionId: null,
+      pendingComposerInsertion: null,
+      toastMessage: null,
+      mcpCapabilitiesByServer: {},
+      mcpCapabilitiesLoadingByServer: {},
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [
+          {
+            id: "insp-mcp",
+            name: "Inspector Docs",
+            transport: "streamable_http",
+            url: "http://127.0.0.1:4200/mcp",
+            enabled: true,
+            toolCount: 1
+          }
+        ],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<RightInspector platformBridge={bridge} />);
+
+    fireEvent.click(screen.getByTestId("inspector-mcp-toggle"));
+    fireEvent.click(screen.getByTestId("inspector-mcp-cap-toggle-insp-mcp"));
+
+    await waitFor(() => {
+      const capPanel = screen.getByTestId("inspector-mcp-capabilities-insp-mcp");
+      expect(capPanel.textContent).toContain("API 参考");
+      expect(capPanel.textContent).toContain("解释接口");
+    });
+
+    fireEvent.click(screen.getByTestId("mcp-prompt-fill-insp-mcp-explain_api"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().pendingComposerInsertion?.text).toBe(
+        "请详细解释 docs://api 接口用法"
+      );
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("解释接口");
+    });
+  });
 });

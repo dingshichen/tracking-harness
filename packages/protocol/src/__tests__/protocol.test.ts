@@ -19,7 +19,12 @@ import {
   HarnessSettingsSchema,
   isMaskedMcpValue,
   isValidCronExpression,
+  McpDiscoveredPromptSummarySchema,
+  McpDiscoveredResourceSummarySchema,
+  McpPromptResultSchema,
   McpSecurityPolicySchema,
+  McpServerCapabilitiesSnapshotSchema,
+  McpTestResultSchema,
   matchToolPermissionPattern,
   MemoryFileSummarySchema,
   ModelCatalogEntrySchema,
@@ -2049,5 +2054,86 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       []
     );
     expect(sandboxDecision.allowed).toBe(false);
+  });
+
+  it("validates MCP Resources & Prompts discovery schemas and RPC contracts (#183)", () => {
+    const resSummary = McpDiscoveredResourceSummarySchema.parse({
+      uri: "docs://guide/intro",
+      name: "intro",
+      title: "Introduction Guide",
+      mimeType: "text/markdown"
+    });
+    expect(resSummary.description).toBe("");
+
+    const promptSummary = McpDiscoveredPromptSummarySchema.parse({
+      name: "review_pr",
+      description: "Review pull request diff",
+      arguments: [{ name: "prNumber", required: true }]
+    });
+    expect(promptSummary.arguments[0]?.description).toBe("");
+
+    const snap = McpServerCapabilitiesSnapshotSchema.parse({
+      serverId: "docs-mcp",
+      serverName: "Docs MCP",
+      enabled: true,
+      resources: [resSummary],
+      prompts: [promptSummary],
+      discoveredAt: "2026-12-01T10:00:00.000Z"
+    });
+    expect(snap.resources).toHaveLength(1);
+    expect(snap.prompts).toHaveLength(1);
+
+    // McpTestResultSchema 向后兼容：不传 resources/prompts 时依旧通过校验
+    const legacyTestResult = McpTestResultSchema.parse({
+      ok: true,
+      latencyMs: 12,
+      toolCount: 1,
+      tools: [{ name: "ping" }],
+      testedAt: "2026-12-01T10:00:00.000Z"
+    });
+    expect(legacyTestResult.resources).toBeUndefined();
+    expect(legacyTestResult.prompts).toBeUndefined();
+
+    const richTestResult = McpTestResultSchema.parse({
+      ok: true,
+      latencyMs: 18,
+      toolCount: 1,
+      tools: [{ name: "ping" }],
+      resourceCount: 1,
+      resources: [resSummary],
+      promptCount: 1,
+      prompts: [promptSummary],
+      testedAt: "2026-12-01T10:00:00.000Z"
+    });
+    expect(richTestResult.resourceCount).toBe(1);
+    expect(richTestResult.promptCount).toBe(1);
+
+    const listCapParams = RpcMethodSchemas["mcp.listCapabilities"].params.parse({
+      serverId: "docs-mcp",
+      refresh: true
+    });
+    expect(listCapParams?.refresh).toBe(true);
+
+    const readResParams = RpcMethodSchemas["mcp.readResource"].params.parse({
+      serverId: "docs-mcp",
+      uri: "docs://guide/intro"
+    });
+    expect(readResParams.uri).toBe("docs://guide/intro");
+
+    const getPromptParams = RpcMethodSchemas["mcp.getPrompt"].params.parse({
+      serverId: "docs-mcp",
+      name: "review_pr",
+      arguments: { prNumber: "183" }
+    });
+    expect(getPromptParams.arguments?.prNumber).toBe("183");
+
+    const promptRes = McpPromptResultSchema.parse({
+      serverId: "docs-mcp",
+      serverName: "Docs MCP",
+      name: "review_pr",
+      messages: [{ role: "user", text: "Please review PR #183" }],
+      renderedText: "Please review PR #183"
+    });
+    expect(promptRes.renderedText).toContain("#183");
   });
 });
