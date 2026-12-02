@@ -17,6 +17,7 @@ import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { OrgUserService } from "../services/org-user-service.js";
@@ -30,6 +31,7 @@ export interface AdminRoutesDeps {
   authService: AuthService;
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
+  cloudSessionSpaceService: CloudSessionSpaceService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -46,6 +48,9 @@ const UpdateOrgSchema = z.object({
   deniedTools: z.array(z.string().trim().min(1).max(120)).max(200).optional(),
   maxSandboxes: z.number().int().positive().optional(),
   maxRunningSandboxes: z.number().int().positive().optional(),
+  maxRunningSessionSpaces: z.number().int().positive().optional(),
+  maxRetainedSessionSpaces: z.number().int().positive().optional(),
+  sessionSpaceRetentionDays: z.number().int().positive().optional(),
   sandboxImage: z.string().trim().min(1).optional(),
   systemInstructionsPrefix: z.string().max(8000).optional(),
   mcpPolicy: McpSecurityPolicySchema.optional()
@@ -154,7 +159,70 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     return { revoked };
   });
 
-  // --- 工作区与沙箱 ---
+  // --- 会话空间与实例治理 ---
+  app.get("/api/admin/session-spaces", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    return deps.cloudSessionSpaceService.listOrgSessionSpaces(ctx.activeOrg.id);
+  });
+
+  app.post("/api/admin/session-spaces/:sessionId/stop", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { sessionId } = req.params as { sessionId: string };
+    await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    const stopped = await deps.cloudSessionSpaceService.stopSessionSpace(sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      sourceIp: ctx.sourceIp
+    });
+    return { stopped };
+  });
+
+  app.post("/api/admin/session-spaces/:sessionId/restart", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { sessionId } = req.params as { sessionId: string };
+    await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    const endpoint = await deps.cloudSessionSpaceService.restartSessionSpace(sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      sourceIp: ctx.sourceIp
+    });
+    return {
+      sandboxId: endpoint.sandboxId,
+      sessionId,
+      status: endpoint.status
+    };
+  });
+
+  app.delete("/api/admin/session-spaces/:sessionId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { sessionId } = req.params as { sessionId: string };
+    const res = await deps.cloudSessionSpaceService.deleteCloudSession(sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      orgId: ctx.activeOrg.id,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
+    return { deleted: res.deleted };
+  });
+
+  // --- 工作区与沙箱（历史兼容） ---
   app.get("/api/admin/workspaces", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
@@ -444,6 +512,52 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     });
   });
 
+  // --- 会话空间运行数据管理 ---
+  app.get("/api/admin/runtime/session-spaces/:sessionId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const { sessionId } = req.params as { sessionId: string };
+    return deps.runtimeDataService.getSessionSpaceRuntimeDetail(ctx.activeOrg.id, sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.get("/api/admin/runtime/session-spaces/:sessionId/detail", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const { sessionId } = req.params as { sessionId: string };
+    return deps.runtimeDataService.inspectCloudSessionDetail(ctx.activeOrg.id, sessionId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.post("/api/admin/runtime/session-spaces/:sessionId/action", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { sessionId } = req.params as { sessionId: string };
+    const parsed = SessionActionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new HttpError(400, "VALIDATION_ERROR", "Invalid session action.", parsed.error.flatten());
+    }
+    return deps.runtimeDataService.abortOrDeleteCloudSession(
+      ctx.activeOrg.id,
+      sessionId,
+      parsed.data.action,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        isAdmin: true,
+        sourceIp: ctx.sourceIp
+      }
+    );
+  });
+
   // --- 运行数据管理（经执行网关内部 RPC 从工作区沙箱拉取） ---
   app.get("/api/admin/runtime/workspaces/:workspaceId", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
@@ -489,6 +603,18 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         sourceIp: ctx.sourceIp
       }
     );
+  });
+
+  app.post("/api/admin/routines/:routineId/rotate-secret", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { routineId } = req.params as { routineId: string };
+    return deps.runtimeDataService.rotateCloudRoutineWebhookSecret(ctx.activeOrg.id, routineId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      isAdmin: true,
+      sourceIp: ctx.sourceIp
+    });
   });
 
   app.post("/api/admin/runtime/workspaces/:workspaceId/routines/:routineId/rotate-secret", async (req) => {

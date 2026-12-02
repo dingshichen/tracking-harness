@@ -87,13 +87,13 @@ interface NavItem {
 const PERSONAL_NAV_ITEMS: NavItem[] = [
   { id: "my-usage", section: "personal", label: "我的用量", icon: Gauge, allowedRoles: ["org_admin", "auditor", "member"] },
   { id: "profile", section: "personal", label: "个人资料与安全", icon: UserCircle2, allowedRoles: ["org_admin", "auditor", "member"] },
-  { id: "my-resources", section: "personal", label: "我的工作区与模型", icon: FolderGit2, allowedRoles: ["org_admin", "auditor", "member"] }
+  { id: "my-resources", section: "personal", label: "我的模型与策略", icon: FolderGit2, allowedRoles: ["org_admin", "auditor", "member"] }
 ];
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "overview", section: "admin", label: "总览", icon: LayoutDashboard, allowedRoles: ["org_admin", "auditor"] },
   { id: "users", section: "admin", label: "用户与角色", icon: Users, allowedRoles: ["org_admin", "auditor"] },
-  { id: "workspaces", section: "admin", label: "工作区与沙箱", icon: Box, allowedRoles: ["org_admin", "auditor"] },
+  { id: "workspaces", section: "admin", label: "会话空间", icon: Box, allowedRoles: ["org_admin", "auditor"] },
   { id: "providers", section: "admin", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
   { id: "mcp-catalog", section: "admin", label: "MCP 目录", icon: Plug, allowedRoles: ["org_admin", "auditor"] },
   { id: "web-tools", section: "admin", label: "联网工具", icon: Globe, allowedRoles: ["org_admin", "auditor"] },

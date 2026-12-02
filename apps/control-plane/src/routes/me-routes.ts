@@ -2,34 +2,28 @@ import type { FastifyInstance } from "fastify";
 import {
   type ActiveCloudSessionItem,
   ChangeMyPasswordInputSchema,
-  type CloudSessionResolveResponse,
-  CreateWorkspaceInputSchema,
-  type JsonRpcResponse,
   LlmProviderIdSchema,
   ModelCatalogListQuerySchema,
   type ManagedRuntimeContext,
-  type SessionSummary,
-  UpdateMyProfileInputSchema,
-  UpdateWorkspacePreferencesInputSchema,
-  type WorkspaceSummary
+  UpdateCloudPreferencesInputSchema,
+  UpdateMyProfileInputSchema
 } from "@tracking-harness/protocol";
 import { requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
-import {
-  assertValidCloudSessionId,
-  type WorkspaceService
-} from "../services/workspace-service.js";
+import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface MeRoutesDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
+  cloudSessionSpaceService: CloudSessionSpaceService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -41,287 +35,56 @@ export interface MeRoutesDeps {
   resolvePublicMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
 }
 
-const CLOUD_SESSION_UNAVAILABLE_MSG = "会话不存在或当前账号无权访问。";
-
-async function probeWorkspaceCloudSession(
-  workspaceService: WorkspaceService,
-  workspace: WorkspaceSummary,
-  sessionId: string
-): Promise<CloudSessionResolveResponse | null> {
-  try {
-    const endpoint = await workspaceService.ensureWorkspaceSandboxRunning(workspace.id);
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (endpoint.internalToken) {
-      headers["x-harness-internal-token"] = endpoint.internalToken;
-    }
-    const res = await fetch(`${endpoint.serverUrl}/rpc`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "resolve_cloud_session",
-        method: "session.get",
-        params: { sessionId }
-      })
-    });
-    if (!res.ok) return null;
-    const parsed = (await res.json()) as {
-      result?: {
-        session?: {
-          id?: string;
-          title?: string;
-          status?: string;
-          isEphemeral?: boolean;
-        };
-      };
-      error?: unknown;
-    };
-    const session = parsed.result?.session;
-    if (!session || session.id !== sessionId || session.isEphemeral) {
-      return null;
-    }
-    return {
-      workspaceId: workspace.id,
-      workspaceName: workspace.name,
-      sessionId: session.id,
-      title: session.title || "新对话",
-      status: session.status || "idle"
-    };
-  } catch {
-    return null;
-  }
-}
-
 const PERSONAL_PROVIDERS_DISABLED_MSG =
   "Custom providers are disabled on Control Center. Web uses organization-managed models only; configure custom providers locally on Desktop.";
 
 /**
- * 注册工作台登录用户的个人空间路由（工作区、组织有效模型目录、Desktop 本地同步上下文、个人用量）。
+ * 注册工作台登录用户的个人空间路由（跨设备会话偏好、活跃云端会话、组织有效模型目录、Desktop 本地同步上下文、个人用量）。
  * @author ding.shichen
  */
 export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void {
-  app.get("/api/me/workspaces", async (req) => {
+  app.get("/api/me/cloud-preferences", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
-    return deps.workspaceService.listUserWorkspaces(ctx.activeOrg.id, ctx.user.id);
+    return deps.cloudSessionSpaceService.getCloudPreferences(ctx.activeOrg.id, ctx.user.id);
   });
 
-  app.post("/api/me/workspaces", async (req, reply) => {
+  app.patch("/api/me/cloud-preferences", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
-    const parsed = CreateWorkspaceInputSchema.safeParse(req.body);
+    const parsed = UpdateCloudPreferencesInputSchema.safeParse(req.body);
     if (!parsed.success) {
-      throw new HttpError(400, "VALIDATION_ERROR", "Invalid workspace payload.", parsed.error.flatten());
+      throw new HttpError(400, "VALIDATION_ERROR", "无效的云端偏好配置参数。", parsed.error.flatten());
     }
-    const created = await deps.workspaceService.createWorkspace(
+    return deps.cloudSessionSpaceService.updateCloudPreferences(
       ctx.activeOrg.id,
       ctx.user.id,
-      parsed.data.name,
-      { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp }
+      parsed.data.lastActiveSessionId
     );
-    return reply.status(201).send(created);
   });
 
-  app.patch("/api/me/workspaces/:workspaceId", async (req) => {
-    const ctx = await requireAuth(req, deps.authService);
-    const { workspaceId } = req.params as { workspaceId: string };
-    const body = (req.body ?? {}) as { name?: string };
-    return deps.workspaceService.renameWorkspace(workspaceId, body.name ?? "", {
-      userId: ctx.user.id,
-      email: ctx.user.email,
-      orgId: ctx.activeOrg.id,
-      sourceIp: ctx.sourceIp
-    });
+  app.get("/api/me/workspaces", async (req) => {
+    await requireAuth(req, deps.authService);
+    return [];
   });
 
-  app.delete("/api/me/workspaces/:workspaceId", async (req) => {
-    const ctx = await requireAuth(req, deps.authService);
-    const { workspaceId } = req.params as { workspaceId: string };
-    const deleted = await deps.workspaceService.deleteWorkspace(workspaceId, {
-      userId: ctx.user.id,
-      email: ctx.user.email,
-      orgId: ctx.activeOrg.id,
-      sourceIp: ctx.sourceIp
-    });
-    return { deleted };
-  });
-
-  app.post("/api/me/workspaces/:workspaceId/wake", async (req) => {
-    const ctx = await requireAuth(req, deps.authService);
-    const { workspaceId } = req.params as { workspaceId: string };
-    await deps.workspaceService.assertWorkspaceAccess(workspaceId, {
-      userId: ctx.user.id,
-      orgId: ctx.activeOrg.id
-    });
-    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
-    return {
-      sandboxId: endpoint.sandboxId,
-      workspaceId: endpoint.workspaceId,
-      status: endpoint.status,
-      createdAt: endpoint.createdAt
-    };
-  });
-
-  app.post("/api/me/workspaces/:workspaceId/stop", async (req) => {
-    const ctx = await requireAuth(req, deps.authService);
-    const { workspaceId } = req.params as { workspaceId: string };
-    await deps.workspaceService.assertWorkspaceAccess(workspaceId, {
-      userId: ctx.user.id,
-      orgId: ctx.activeOrg.id
-    });
-    const stopped = await deps.workspaceService.stopWorkspaceSandbox(workspaceId, {
-      userId: ctx.user.id,
-      email: ctx.user.email,
-      orgId: ctx.activeOrg.id,
-      sourceIp: ctx.sourceIp
-    });
-    return { stopped };
+  app.post("/api/me/workspaces", async (req) => {
+    await requireAuth(req, deps.authService);
+    throw new HttpError(410, "WORKSPACES_REMOVED", "云端已按会话自动隔离空间，无需创建工作区。");
   });
 
   app.get("/api/me/active-sessions", async (req): Promise<ActiveCloudSessionItem[]> => {
     const ctx = await requireAuth(req, deps.authService);
-    const query = (req.query ?? {}) as { workspaceId?: string };
-    const requestedWorkspaceId = query.workspaceId?.trim();
-    const targetWorkspaces = requestedWorkspaceId
-      ? [
-          await deps.workspaceService.assertWorkspaceAccess(requestedWorkspaceId, {
-            userId: ctx.user.id,
-            orgId: ctx.activeOrg.id
-          })
-        ]
-      : await deps.workspaceService.listUserWorkspaces(ctx.activeOrg.id, ctx.user.id);
-
-    const activeStatuses = new Set([
-      "running",
-      "awaiting_approval",
-      "awaiting_clarification",
-      "awaiting_takeover"
-    ]);
-    const collected: ActiveCloudSessionItem[] = [];
-
-    await Promise.all(
-      targetWorkspaces.map(async (ws) => {
-        if (ws.sandboxStatus !== "running") return;
-        try {
-          const endpoint = await deps.workspaceService.getRunningSandboxEndpoint(ws.id);
-          if (!endpoint) return;
-          const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (endpoint.internalToken) {
-            headers["x-harness-internal-token"] = endpoint.internalToken;
-          }
-          const res = await fetch(`${endpoint.serverUrl}/rpc`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: `active_${ws.id}_${Date.now()}`,
-              method: "session.list",
-              params: {}
-            }),
-            signal: AbortSignal.timeout(3000)
-          });
-          if (!res.ok) return;
-          const rpc = (await res.json()) as JsonRpcResponse;
-          if (rpc.error || !Array.isArray(rpc.result)) return;
-          for (const item of rpc.result as SessionSummary[]) {
-            if (!item.isEphemeral && activeStatuses.has(item.status)) {
-              collected.push({
-                workspaceId: ws.id,
-                workspaceName: ws.name,
-                session: item
-              });
-            }
-          }
-        } catch {
-          // 单个沙箱不可达时不阻塞其余工作区活跃会话发现
-        }
-      })
-    );
-
-    collected.sort((a, b) => {
-      const ta = Date.parse(b.session.updatedAt || b.session.createdAt || "") || 0;
-      const tb = Date.parse(a.session.updatedAt || a.session.createdAt || "") || 0;
-      return ta - tb;
-    });
-    return collected;
-  });
-
-  app.patch("/api/me/workspaces/:workspaceId/preferences", async (req) => {
-    const ctx = await requireAuth(req, deps.authService);
-    const { workspaceId } = req.params as { workspaceId: string };
-    const parsed = UpdateWorkspacePreferencesInputSchema.safeParse(req.body);
-    if (!parsed.success) {
-      throw new HttpError(400, "VALIDATION_ERROR", "无效的工作区偏好配置参数。", parsed.error.flatten());
-    }
-    return deps.workspaceService.updateWorkspacePreferences(
-      workspaceId,
-      parsed.data,
-      { userId: ctx.user.id, orgId: ctx.activeOrg.id }
-    );
+    return deps.cloudSessionSpaceService.listActiveCloudSessions(ctx.activeOrg.id, ctx.user.id);
   });
 
   app.get("/api/me/cloud-sessions/resolve", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
-    const q = (req.query ?? {}) as { sessionId?: string; workspaceId?: string };
-    const sessionId = assertValidCloudSessionId(q.sessionId ?? "");
-    const requestedWorkspaceId = q.workspaceId?.trim();
-
-    if (requestedWorkspaceId) {
-      if (
-        requestedWorkspaceId === "." ||
-        requestedWorkspaceId === ".." ||
-        requestedWorkspaceId.length > 128 ||
-        !/^[a-zA-Z0-9._-]+$/.test(requestedWorkspaceId)
-      ) {
-        throw new HttpError(404, "CLOUD_SESSION_UNAVAILABLE", CLOUD_SESSION_UNAVAILABLE_MSG);
-      }
-      let targetWs: WorkspaceSummary;
-      try {
-        targetWs = await deps.workspaceService.assertWorkspaceAccess(requestedWorkspaceId, {
-          userId: ctx.user.id,
-          orgId: ctx.activeOrg.id
-        });
-      } catch (err) {
-        const statusCode = err instanceof HttpError ? err.statusCode : 404;
-        if (statusCode === 403) {
-          await deps.auditService?.record({
-            orgId: ctx.activeOrg.id,
-            actorUserId: ctx.user.id,
-            actorEmail: ctx.user.email,
-            action: "cloud_session.deeplink.denied",
-            targetType: "workspace",
-            targetId: requestedWorkspaceId,
-            sourceIp: ctx.sourceIp,
-            result: "denied",
-            detail: { sessionId }
-          });
-        }
-        throw new HttpError(
-          statusCode === 403 ? 403 : 404,
-          "CLOUD_SESSION_UNAVAILABLE",
-          CLOUD_SESSION_UNAVAILABLE_MSG
-        );
-      }
-
-      const resolved = await probeWorkspaceCloudSession(deps.workspaceService, targetWs, sessionId);
-      if (!resolved) {
-        throw new HttpError(404, "CLOUD_SESSION_NOT_FOUND", CLOUD_SESSION_UNAVAILABLE_MSG);
-      }
-      return resolved;
-    }
-
-    const userWorkspaces = await deps.workspaceService.listUserWorkspaces(ctx.activeOrg.id, ctx.user.id);
-    const prioritized = [...userWorkspaces].sort((a, b) => {
-      const aMatch = a.lastActiveSessionId === sessionId ? 2 : a.sandboxStatus === "running" ? 1 : 0;
-      const bMatch = b.lastActiveSessionId === sessionId ? 2 : b.sandboxStatus === "running" ? 1 : 0;
-      return bMatch - aMatch;
-    });
-    for (const ws of prioritized) {
-      const resolved = await probeWorkspaceCloudSession(deps.workspaceService, ws, sessionId);
-      if (resolved) {
-        return resolved;
-      }
-    }
-
-    throw new HttpError(404, "CLOUD_SESSION_NOT_FOUND", CLOUD_SESSION_UNAVAILABLE_MSG);
+    const q = (req.query ?? {}) as { sessionId?: string };
+    return deps.cloudSessionSpaceService.resolveCloudSession(
+      ctx.activeOrg.id,
+      ctx.user.id,
+      q.sessionId ?? "",
+      { email: ctx.user.email, sourceIp: ctx.sourceIp }
+    );
   });
 
   app.get("/api/me/catalog", async (req) => {

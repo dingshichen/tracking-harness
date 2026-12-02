@@ -27,6 +27,7 @@ interface PolicyDraftSnapshot {
   deniedTools: string[];
   maxSandboxes: number;
   maxRunning: number;
+  retentionDays: number;
   sandboxImage: string;
   prefix: string;
   allowCustomMcp: boolean;
@@ -62,8 +63,9 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
     defaultMode: safeDefault,
     allowedModes: safeAllowed,
     deniedTools: normalizeToolRulePatternList(org.deniedTools ?? []),
-    maxSandboxes: org.maxSandboxes,
-    maxRunning: org.maxRunningSandboxes,
+    maxSandboxes: org.maxRetainedSessionSpaces ?? org.maxSandboxes ?? 50,
+    maxRunning: org.maxRunningSessionSpaces ?? org.maxRunningSandboxes ?? 20,
+    retentionDays: org.sessionSpaceRetentionDays ?? 30,
     sandboxImage: org.sandboxImage.trim(),
     prefix: org.systemInstructionsPrefix,
     allowCustomMcp: p.allowCustomMcpInSandbox !== false,
@@ -91,6 +93,7 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
     deniedTools: normalizeToolRulePatternList(draft.deniedTools),
     maxSandboxes: draft.maxSandboxes,
     maxRunning: draft.maxRunning,
+    retentionDays: draft.retentionDays,
     sandboxImage: draft.sandboxImage.trim(),
     prefix: draft.prefix,
     allowCustomMcp: draft.allowCustomMcp,
@@ -102,7 +105,7 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
 }
 
 /**
- * 组织安全策略与容器资源池上限视图：默认与允许的权限模式、组织级禁用工具黑名单、系统前置指令约束、沙箱容器配额与云沙箱 MCP 安全策略。
+ * 组织安全策略与容器资源池上限视图：默认与允许的权限模式、组织级禁用工具黑名单、系统前置指令约束、会话空间并发与保留配额及云沙箱 MCP 安全策略。
  * @author ding.shichen
  */
 export const PolicyView: React.FC<{
@@ -115,8 +118,9 @@ export const PolicyView: React.FC<{
   const [allowedModes, setAllowedModes] = useState<PermissionMode[]>(ALL_MODES);
   const [deniedTools, setDeniedTools] = useState<string[]>([]);
   const [toolPatternDraft, setToolPatternDraft] = useState("");
-  const [maxSandboxes, setMaxSandboxes] = useState(20);
-  const [maxRunning, setMaxRunning] = useState(10);
+  const [maxSandboxes, setMaxSandboxes] = useState(50);
+  const [maxRunning, setMaxRunning] = useState(20);
+  const [retentionDays, setRetentionDays] = useState(30);
   const [sandboxImage, setSandboxImage] = useState("");
   const [prefix, setPrefix] = useState("");
 
@@ -141,6 +145,7 @@ export const PolicyView: React.FC<{
     setToolPatternDraft("");
     setMaxSandboxes(snap.maxSandboxes);
     setMaxRunning(snap.maxRunning);
+    setRetentionDays(snap.retentionDays);
     setSandboxImage(snap.sandboxImage);
     setPrefix(snap.prefix);
     setAllowCustomMcp(snap.allowCustomMcp);
@@ -179,6 +184,7 @@ export const PolicyView: React.FC<{
     deniedTools,
     maxSandboxes,
     maxRunning,
+    retentionDays,
     sandboxImage,
     prefix,
     allowCustomMcp,
@@ -264,8 +270,9 @@ export const PolicyView: React.FC<{
         defaultPermissionMode: safeDefault,
         allowedPermissionModes: safeAllowed,
         deniedTools: normalizeToolRulePatternList(deniedTools),
-        maxSandboxes,
-        maxRunningSandboxes: maxRunning,
+        maxRunningSessionSpaces: maxRunning,
+        maxRetainedSessionSpaces: maxSandboxes,
+        sessionSpaceRetentionDays: retentionDays,
         sandboxImage: sandboxImage.trim(),
         systemInstructionsPrefix: prefix,
         mcpPolicy: nextMcpPolicy
@@ -294,7 +301,7 @@ export const PolicyView: React.FC<{
       <div>
         <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
         <p className="text-xs text-fg-secondary">
-          安全策略同步下发至工作区沙箱和客户端工作台，禁止使用组织未放行的权限模式，限制云沙箱 MCP 边界并自动注入全局规范前缀。
+          安全策略同步下发至云端会话空间与客户端工作台，禁止使用组织未放行的权限模式，限制云沙箱 MCP 边界并自动注入全局规范前缀。
         </p>
       </div>
 
@@ -538,13 +545,33 @@ export const PolicyView: React.FC<{
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label
+                    htmlFor="org-policy-max-running"
+                    className="mb-1 block font-medium text-fg-secondary"
+                  >
+                    最大同时运行会话空间数
+                  </label>
+                  <input
+                    id="org-policy-max-running"
+                    type="number"
+                    min={1}
+                    disabled={!canWrite}
+                    value={maxRunning}
+                    onChange={(e) => {
+                      setSavedNotice(false);
+                      setMaxRunning(Number(e.target.value));
+                    }}
+                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
+                  />
+                </div>
                 <div>
                   <label
                     htmlFor="org-policy-max-sandboxes"
                     className="mb-1 block font-medium text-fg-secondary"
                   >
-                    最大工作区总数
+                    最大保留会话空间数
                   </label>
                   <input
                     id="org-policy-max-sandboxes"
@@ -561,20 +588,20 @@ export const PolicyView: React.FC<{
                 </div>
                 <div>
                   <label
-                    htmlFor="org-policy-max-running"
+                    htmlFor="org-policy-retention-days"
                     className="mb-1 block font-medium text-fg-secondary"
                   >
-                    最大同时运行沙箱数
+                    会话空间保留天数
                   </label>
                   <input
-                    id="org-policy-max-running"
+                    id="org-policy-retention-days"
                     type="number"
                     min={1}
                     disabled={!canWrite}
-                    value={maxRunning}
+                    value={retentionDays}
                     onChange={(e) => {
                       setSavedNotice(false);
-                      setMaxRunning(Number(e.target.value));
+                      setRetentionDays(Number(e.target.value));
                     }}
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />

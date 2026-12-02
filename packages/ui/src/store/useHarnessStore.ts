@@ -140,11 +140,8 @@ import {
   clearAllSessionBuckets,
   clearCloudSessionBuckets,
   clearSessionBucketActiveSession,
-  getLastCloudWorkspaceId,
   getValidSessionBucketCache,
-  invalidateSessionBucket,
   resolveSessionBucketKey,
-  setLastCloudWorkspaceId,
   upsertSessionBucketActiveSession,
   upsertSessionBucketList,
   type CachedActiveSessionSnapshot,
@@ -629,6 +626,7 @@ export interface HarnessUiState {
   currentSessionId: string | null;
   workspaces: WorkspaceSummary[];
   activeWorkspaceId: string | null;
+  cloudLastActiveSessionId: string | null;
   executionMode: "cloud" | "local-daemon";
   switchingExecutionMode: boolean;
   deepLinkError: string | null;
@@ -794,6 +792,7 @@ export interface HarnessUiState {
   switchToLocalDaemon: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   refreshActiveCloudSessions: () => Promise<void>;
+  ensureActiveSession: () => Promise<string | null>;
   takeoverSessionControl: (sessionId?: string) => Promise<boolean>;
   refreshControlCenterData: () => Promise<void>;
   loadAccountUsageData: (range?: "today" | "7d" | "30d") => Promise<void>;
@@ -1272,6 +1271,9 @@ function disposeActiveEphemeralSession(
 ): void {
   const ephemeral = get().activeEphemeralSession;
   if (!ephemeral) return;
+  if (get().activeSessionId === ephemeral.id) {
+    clearActiveSubscription();
+  }
   set({ activeEphemeralSession: null });
   void get()
     .client.call("session.delete", { sessionId: ephemeral.id })
@@ -1368,13 +1370,15 @@ function createRpcClientForTarget(
       ? {
           getAccessToken: () => get().controlCenterClient.getAccessToken(),
           getWorkspaceId: () => get().activeWorkspaceId ?? targetWorkspaceId,
+          getSessionId: () => get().activeSessionId,
           getClientId: () => get().clientId,
           getDeviceLabel: () => get().deviceLabel,
           requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
+            const targetSessionId = ticketOpts?.sessionId ?? get().activeSessionId ?? undefined;
             const res = await get().controlCenterClient.createWsTicket(
               purpose,
-              workspaceId,
-              ticketOpts?.sessionId,
+              workspaceId ?? undefined,
+              targetSessionId,
               ticketOpts?.terminalId
             );
             return res.ticket;
@@ -1423,25 +1427,32 @@ function buildCachedActiveSnapshotFromState(
   };
 }
 
+function resolveAccountPrefKey(scope: SessionBucketAuthScope): string | null {
+  const orgId = typeof scope.orgId === "string" ? scope.orgId.trim() : "";
+  const userId = typeof scope.userId === "string" ? scope.userId.trim() : "";
+  if (!orgId && !userId) return null;
+  return `${orgId || "_"}:${userId || "_"}`;
+}
+
 /**
- * 切走当前运行模式或云端工作区前，将已就绪的会话列表、分组与当前激活对话快照写入对应内存分桶。
+ * 切走当前运行模式前，将已就绪的会话列表、分组与当前激活对话快照写入对应内存分桶。
  * 若尚处于未建连冷加载/仅展示旧缓存状态，避免用不完整数据覆盖原有缓存或虚增 TTL。
  * @author ding.shichen
  */
 function snapshotCurrentBucketToCache(state: HarnessUiState): void {
-  const bucketKey = resolveSessionBucketKey(state.executionMode, state.activeWorkspaceId);
+  const scope = getAuthScope(state);
+  const bucketKey = resolveSessionBucketKey(
+    state.executionMode,
+    state.executionMode === "cloud" ? scope : null
+  );
   if (!bucketKey) return;
   if (!state.connected && (state.sessionsLoading || state.isShowingCachedBucket)) {
     return;
   }
-  const scope = getAuthScope(state);
-  if (state.executionMode === "cloud" && state.activeWorkspaceId) {
-    setLastCloudWorkspaceId(state.activeWorkspaceId, scope);
-  }
   const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
   upsertSessionBucketList(bucketKey, {
     scope: state.executionMode,
-    workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+    workspaceId: null,
     orgId: scope.orgId,
     userId: scope.userId,
     sessions: nonEphemeralSessions,
@@ -1456,7 +1467,7 @@ function snapshotCurrentBucketToCache(state: HarnessUiState): void {
     if (snapshot) {
       upsertSessionBucketActiveSession(bucketKey, snapshot, scope, {
         scope: state.executionMode,
-        workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+        workspaceId: null,
         sessions: nonEphemeralSessions,
         sessionGroups: state.sessionGroups,
         environment: state.environment
@@ -1472,13 +1483,16 @@ function snapshotCurrentBucketToCache(state: HarnessUiState): void {
  * @author ding.shichen
  */
 function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
-  const bucketKey = resolveSessionBucketKey(state.executionMode, state.activeWorkspaceId);
-  if (!bucketKey) return;
   const scope = getAuthScope(state);
+  const bucketKey = resolveSessionBucketKey(
+    state.executionMode,
+    state.executionMode === "cloud" ? scope : null
+  );
+  if (!bucketKey) return;
   const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
   upsertSessionBucketList(bucketKey, {
     scope: state.executionMode,
-    workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+    workspaceId: null,
     orgId: scope.orgId,
     userId: scope.userId,
     sessions: nonEphemeralSessions,
@@ -1493,7 +1507,7 @@ function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
     if (snapshot) {
       upsertSessionBucketActiveSession(bucketKey, snapshot, scope, {
         scope: state.executionMode,
-        workspaceId: state.executionMode === "cloud" ? state.activeWorkspaceId : null,
+        workspaceId: null,
         sessions: nonEphemeralSessions,
         sessionGroups: state.sessionGroups,
         environment: state.environment
@@ -1522,7 +1536,7 @@ function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
 function buildHydrationPatchFromBucket(
   cachedBucket: SessionBucketCacheEntry | null,
   mode: "cloud" | "local-daemon",
-  targetWorkspaceId: string | null,
+  accountScopeKeyOrWorkspaceId: string | null,
   requestedSessionId?: string
 ): {
   hasListCache: boolean;
@@ -1577,7 +1591,7 @@ function buildHydrationPatchFromBucket(
     ) {
       expectedTargetSessionId = requestedSessionId;
     } else {
-      const scopedId = readScopedActiveSessionId(mode, targetWorkspaceId);
+      const scopedId = readScopedActiveSessionId(mode, accountScopeKeyOrWorkspaceId);
       const fallbackTarget =
         cachedBucket.sessions.find((item) => item.id === scopedId) ??
         cachedBucket.sessions.find((item) => !item.isArchived) ??
@@ -1777,18 +1791,8 @@ async function materializeDraftSession(
               inlineComments: draftInlineComments,
               pendingAttachments: draftAttachments
             }),
-            ...(s.executionMode === "cloud" && s.activeWorkspaceId
-              ? {
-                  workspaces: s.workspaces.map((w) =>
-                    w.id === s.activeWorkspaceId
-                      ? {
-                          ...w,
-                          lastActiveSessionId: created.id,
-                          lastSessionUpdatedAt: created.updatedAt
-                        }
-                      : w
-                  )
-                }
+            ...(s.executionMode === "cloud"
+              ? { cloudLastActiveSessionId: created.id }
               : {})
           })
     }));
@@ -2764,10 +2768,12 @@ async function resolveTakeoverVncUrlIfNeeded(
   interrupt: PendingInterruptState | null
 ): Promise<string | null> {
   if (!interrupt || interrupt.kind !== "takeover") return null;
-  const { authStatus, currentUser, activeWorkspaceId, controlCenterClient, controlCenterUrl, client, executionMode } = get();
+  const { authStatus, currentUser, activeWorkspaceId, activeSessionId, controlCenterClient, controlCenterUrl, client, executionMode } = get();
+  const targetSessionId = activeSessionId?.trim() || null;
+  const vncTargetId = targetSessionId || activeWorkspaceId || null;
   const isCloudAuthed = Boolean(
     (authStatus === "authenticated" || currentUser) &&
-      activeWorkspaceId &&
+      vncTargetId &&
       controlCenterClient.getAccessToken()
   );
 
@@ -2776,7 +2782,7 @@ async function resolveTakeoverVncUrlIfNeeded(
   const shouldUseManagedProxy =
     isManagedPath ||
     (executionMode === "cloud" &&
-      Boolean(activeWorkspaceId) &&
+      Boolean(vncTargetId) &&
       (Boolean(rawVncUrl) || Boolean(get().takeoverVncBaseUrl)));
 
   if (!shouldUseManagedProxy) {
@@ -2785,9 +2791,9 @@ async function resolveTakeoverVncUrlIfNeeded(
 
   const baseVncUrl = isManagedPath
     ? stripVncTicketParam(rawVncUrl)
-    : activeWorkspaceId
+    : vncTargetId
       ? (get().takeoverVncBaseUrl ||
-          buildControlCenterVncBaseUrl(controlCenterUrl, client.getBaseUrl(), activeWorkspaceId))
+          buildControlCenterVncBaseUrl(controlCenterUrl, client.getBaseUrl(), vncTargetId))
       : stripVncTicketParam(get().takeoverVncBaseUrl);
 
   if (baseVncUrl) {
@@ -2798,8 +2804,8 @@ async function resolveTakeoverVncUrlIfNeeded(
     return rawVncUrl;
   }
 
-  if (!isCloudAuthed || !activeWorkspaceId || !baseVncUrl) {
-    // 禁止将无票据中控 /vnc/<wsId> 或裸内网地址留给前端直接连
+  if (!isCloudAuthed || !vncTargetId || !baseVncUrl) {
+    // 禁止将无票据中控 /vnc/<id> 或裸内网地址留给前端直接连
     set((s) => {
       if (
         s.pendingInterrupt?.kind === "takeover" &&
@@ -2817,7 +2823,11 @@ async function resolveTakeoverVncUrlIfNeeded(
 
   set({ takeoverVncConnecting: true, takeoverVncDisconnected: false, takeoverVncError: null });
   try {
-    const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
+    const { ticket } = await controlCenterClient.createWsTicket(
+      "vnc",
+      targetSessionId ? undefined : activeWorkspaceId,
+      targetSessionId ?? undefined
+    );
     const sep = baseVncUrl.includes("?") ? "&" : "?";
     const authedUrl = `${baseVncUrl}${sep}ticket=${encodeURIComponent(ticket)}`;
     set((s) => {
@@ -2876,6 +2886,7 @@ const UNAUTHENTICATED_AUTH_RESET = {
   currentSessionId: null as string | null,
   workspaces: [] as WorkspaceSummary[],
   activeWorkspaceId: null as string | null,
+  cloudLastActiveSessionId: null as string | null,
   activeCloudSessions: [] as ActiveCloudSessionItem[],
   managedTokenExpiresAt: null as string | null,
   effectiveCatalog: null as EffectiveCatalogResponse | null,
@@ -2908,7 +2919,7 @@ const UNAUTHENTICATED_AUTH_RESET = {
 };
 
 /**
- * 同步当前云端工作区最近活跃会话 ID 到中控持久化（跨设备登录可自动恢复）。
+ * 同步当前账号云端最近活跃会话 ID 到中控持久化（跨设备登录可自动恢复）。
  * 仅在云端模式且非临时会话时生效；网络异常静默降级不阻断对话主流程。
  * @author ding.shichen
  */
@@ -2918,44 +2929,28 @@ function persistCloudLastActiveSession(
   sessionId: string | null,
   options?: { force?: boolean }
 ): void {
-  const { executionMode, activeWorkspaceId, workspaces, controlCenterClient } = get();
+  const { executionMode, cloudLastActiveSessionId, controlCenterClient } = get();
   if (
     executionMode !== "cloud" ||
-    !activeWorkspaceId ||
     !controlCenterClient.getAccessToken() ||
-    typeof controlCenterClient.updateWorkspacePreferences !== "function"
+    typeof controlCenterClient.updateCloudPreferences !== "function"
   ) {
     return;
   }
-  const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
-  if (!options?.force && activeWs && (activeWs.lastActiveSessionId ?? null) === sessionId) {
+  if (!options?.force && (cloudLastActiveSessionId ?? null) === sessionId) {
     return;
   }
   const reqPrefSeq = ++workspacePrefSeq;
-  const nowIso = sessionId ? new Date().toISOString() : null;
-  set({
-    workspaces: workspaces.map((w) =>
-      w.id === activeWorkspaceId
-        ? {
-            ...w,
-            lastActiveSessionId: sessionId,
-            lastSessionUpdatedAt: nowIso
-          }
-        : w
-    )
-  });
+  set({ cloudLastActiveSessionId: sessionId });
   void controlCenterClient
-    .updateWorkspacePreferences(activeWorkspaceId, {
+    .updateCloudPreferences({
       lastActiveSessionId: sessionId
     })
     .then((updated) => {
       if (reqPrefSeq !== workspacePrefSeq) return;
-      const current = get();
-      if (current.activeWorkspaceId !== updated.id) return;
+      if (get().executionMode !== "cloud") return;
       set({
-        workspaces: current.workspaces.map((w) =>
-          w.id === updated.id ? updated : w
-        )
+        cloudLastActiveSessionId: updated?.lastActiveSessionId ?? sessionId
       });
     })
     .catch(() => {});
@@ -3054,13 +3049,7 @@ async function hydrateControlCenterSession(
           deepLinkWorkspaceId
         );
         if (seq !== bootstrapSeq) return;
-        const currentWorkspaces = get().workspaces;
-        if (!currentWorkspaces.some((w) => w.id === resolved.workspaceId)) {
-          await get().refreshControlCenterData();
-          if (seq !== bootstrapSeq) return;
-        }
         set({
-          activeWorkspaceId: resolved.workspaceId,
           deepLinkError: null
         });
         resolvedDeepLinkSessionId = resolved.sessionId;
@@ -3074,12 +3063,6 @@ async function hydrateControlCenterSession(
         get().showToast(msg);
       }
     } else {
-      if (
-        deepLinkWorkspaceId &&
-        get().workspaces.some((w) => w.id === deepLinkWorkspaceId)
-      ) {
-        set({ activeWorkspaceId: deepLinkWorkspaceId });
-      }
       resolvedDeepLinkSessionId = deepLinkSessionId;
     }
   }
@@ -3113,6 +3096,16 @@ async function hydrateControlCenterSession(
     }
   }
 
+  if (effectiveExecutionMode === "cloud") {
+    set({
+      authStatus: "authenticated",
+      authError: null,
+      ssoFlowState: "idle",
+      ssoAuthorizeUrl: null,
+      sessionsLoading: true
+    });
+  }
+
   await get().init(
     targetUrl,
     resolvedDeepLinkSessionId || skipEnsureLocalDaemon || precheckedDaemonError
@@ -3127,12 +3120,14 @@ async function hydrateControlCenterSession(
   );
   if (seq !== bootstrapSeq) return;
 
-  set({
-    authStatus: "authenticated",
-    authError: null,
-    ssoFlowState: "idle",
-    ssoAuthorizeUrl: null
-  });
+  if (effectiveExecutionMode !== "cloud") {
+    set({
+      authStatus: "authenticated",
+      authError: null,
+      ssoFlowState: "idle",
+      ssoAuthorizeUrl: null
+    });
+  }
 
   if (shareId) {
     void get().openSharedPreview(shareId);
@@ -3259,6 +3254,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   currentSessionId: null,
   workspaces: [],
   activeWorkspaceId: null,
+  cloudLastActiveSessionId: null,
   executionMode: "cloud",
   switchingExecutionMode: false,
   deepLinkError: null,
@@ -3926,6 +3922,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   logoutFromControlCenter: async () => {
     clearAllSessionBuckets();
+    clearActiveSubscription();
     const ephemeralToDispose = get().activeEphemeralSession;
     if (ephemeralToDispose) {
       void get()
@@ -3944,7 +3941,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     serverEpoch += 1;
     activeInitTracking = null;
     sideChatReqSeq += 1;
-    clearActiveSubscription();
     const { controlCenterClient, platformBridge } = get();
     await platformBridge?.cancelSsoLoopback?.().catch(() => {});
     await controlCenterClient.logout();
@@ -3969,7 +3965,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   refreshControlCenterData: async () => {
-    const { controlCenterClient, activeWorkspaceId, executionMode, myUsageRange } = get();
+    const { controlCenterClient, myUsageRange } = get();
     if (!controlCenterClient.getAccessToken()) return;
     const range = myUsageRange ?? "30d";
     const usagePromise =
@@ -3992,68 +3988,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       typeof controlCenterClient.listActiveSessions === "function"
         ? controlCenterClient.listActiveSessions().catch(() => null)
         : Promise.resolve(null);
+    const cloudPrefsPromise =
+      typeof controlCenterClient.getCloudPreferences === "function"
+        ? controlCenterClient.getCloudPreferences().catch(() => null)
+        : Promise.resolve(null);
 
-    if (executionMode === "local-daemon") {
-      const listWorkspacesPromise =
-        typeof controlCenterClient.listWorkspaces === "function"
-          ? controlCenterClient.listWorkspaces().catch(() => [] as WorkspaceSummary[])
-          : Promise.resolve([] as WorkspaceSummary[]);
-      const [catalog, workspacesRes, activeSessionsRes, usageRes, quotasRes, meRes, mcpOAuthRes] =
-        await Promise.all([
-          controlCenterClient.getEffectiveCatalog(),
-          listWorkspacesPromise,
-          activeSessionsPromise,
-          usagePromise,
-          quotasPromise,
-          mePromise,
-          mcpOAuthPromise
-        ]);
-      set({
-        workspaces: Array.isArray(workspacesRes) ? workspacesRes : [],
-        activeWorkspaceId: null,
-        ...(Array.isArray(activeSessionsRes) ? { activeCloudSessions: activeSessionsRes } : {}),
-        effectiveCatalog: catalog,
-        ...(usageRes
-          ? { myUsageDashboard: usageRes.dashboard, myUsageLogs: usageRes.logs }
-          : {}),
-        ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
-        ...(Array.isArray(mcpOAuthRes) ? { mcpOAuthConnections: mcpOAuthRes } : {}),
-        ...(meRes?.user
-          ? {
-              currentUser: meRes.user,
-              activeOrg: meRes.activeOrg,
-              orgRole: meRes.orgRole,
-              organizations: meRes.organizations,
-              currentSessionId: meRes.currentSessionId ?? null
-            }
-          : {})
-      });
-      return;
-    }
-
-    const [workspacesRaw, catalog, activeSessionsRes, usageRes, quotasRes, meRes, mcpOAuthRes] =
+    const [catalog, activeSessionsRes, cloudPrefsRes, usageRes, quotasRes, meRes, mcpOAuthRes] =
       await Promise.all([
-        controlCenterClient.listWorkspaces(),
         controlCenterClient.getEffectiveCatalog(),
         activeSessionsPromise,
+        cloudPrefsPromise,
         usagePromise,
         quotasPromise,
         mePromise,
         mcpOAuthPromise
       ]);
-    let workspaces = workspacesRaw;
-    if (workspaces.length === 0) {
-      const created = await controlCenterClient.createWorkspace("默认工作区");
-      workspaces = [created];
-    }
-    const nextWsId =
-      activeWorkspaceId && workspaces.some((w) => w.id === activeWorkspaceId)
-        ? activeWorkspaceId
-        : workspaces[0]!.id;
 
     set({
-      workspaces,
-      activeWorkspaceId: nextWsId,
+      workspaces: [],
+      activeWorkspaceId: null,
+      ...(cloudPrefsRes ? { cloudLastActiveSessionId: cloudPrefsRes.lastActiveSessionId ?? null } : {}),
       ...(Array.isArray(activeSessionsRes) ? { activeCloudSessions: activeSessionsRes } : {}),
       effectiveCatalog: catalog,
       ...(usageRes
@@ -4070,10 +4024,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             currentSessionId: meRes.currentSessionId ?? null
           }
         : {})
-    });
-    setLastCloudWorkspaceId(nextWsId, {
-      orgId: meRes?.activeOrg?.id ?? get().activeOrg?.id ?? null,
-      userId: meRes?.user?.id ?? get().currentUser?.id ?? null
     });
   },
 
@@ -4397,6 +4347,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? {
             workspaces: [],
             activeWorkspaceId: null,
+            cloudLastActiveSessionId: null,
             sessions: [],
             sessionsLoading: true,
             isShowingCachedBucket: false,
@@ -4467,123 +4418,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return updatedUser;
   },
 
-  selectWorkspace: async (workspaceId: string) => {
-    const { workspaces, controlCenterUrl, executionMode, activeWorkspaceId } = get();
-    if (executionMode !== "cloud") return;
-    if (!workspaces.some((w) => w.id === workspaceId)) return;
-
-    const isReselectingCurrent = activeWorkspaceId === workspaceId;
-    if (isReselectingCurrent) {
-      // 重选当前激活工作区视作显式冷重载：使当前分桶失活并触发骨架加载态
-      invalidateSessionBucket(resolveSessionBucketKey("cloud", workspaceId));
-    } else {
-      snapshotCurrentBucketToCache(get());
-    }
-
-    selectSessionSeq += 1;
-    sessionActionSeq += 1;
-    serverEpoch += 1;
-    activeInitTracking = null;
-    sideChatReqSeq += 1;
-    clearActiveSubscription();
-    const startEpoch = serverEpoch;
-    const scope = getAuthScope(get());
-    const cachedTarget = isReselectingCurrent
-      ? null
-      : getValidSessionBucketCache(resolveSessionBucketKey("cloud", workspaceId), scope);
-    const hydration = buildHydrationPatchFromBucket(cachedTarget, "cloud", workspaceId);
-    const normalizedCcUrl = controlCenterUrl.trim().replace(/\/+$/, "");
-    const nextClient = createRpcClientForTarget(normalizedCcUrl, "cloud", workspaceId, get);
-
-    set({
-      activeWorkspaceId: workspaceId,
-      client: nextClient,
-      connected: false,
-      connectionError: null,
-      ...hydration.patch
-    });
-    setLastCloudWorkspaceId(workspaceId, scope);
-    inFlightInit = null;
-    try {
-      if (hydration.hasListCache) {
-        await get().init(controlCenterUrl, { preserveCachedState: true });
-      } else {
-        await get().init(controlCenterUrl);
-      }
-    } finally {
-      if (startEpoch === serverEpoch) {
-        set({ sessionsLoading: false, isShowingCachedBucket: false });
-      }
-    }
+  selectWorkspace: async (_workspaceId: string) => {
+    return;
   },
 
-  createWorkspace: async (name: string) => {
-    if (get().executionMode !== "cloud") return null;
-    const created = await get().controlCenterClient.createWorkspace(name);
-    set((s) => ({ workspaces: [created, ...s.workspaces] }));
-    await get().selectWorkspace(created.id);
-    return created;
+  createWorkspace: async (_name: string) => {
+    return null;
   },
 
-  switchToCloudWorkspace: async (workspaceId: string, sessionId?: string) => {
-    const { controlCenterUrl, workspaces, activeWorkspaceId, executionMode } = get();
-    if (!workspaces.some((w) => w.id === workspaceId)) return;
-    if (executionMode === "cloud" && activeWorkspaceId === workspaceId) {
-      if (sessionId) {
-        await get().selectSession(sessionId, true);
-      }
-      return;
-    }
-    snapshotCurrentBucketToCache(get());
-    disposeActiveEphemeralSession(get, set);
-    selectSessionSeq += 1;
-    sessionActionSeq += 1;
-    serverEpoch += 1;
-    activeInitTracking = null;
-    sideChatReqSeq += 1;
-    clearActiveSubscription();
-    const startEpoch = serverEpoch;
-    const scope = getAuthScope(get());
-    const cachedTarget = getValidSessionBucketCache(
-      resolveSessionBucketKey("cloud", workspaceId),
-      scope
-    );
-    const hydration = buildHydrationPatchFromBucket(
-      cachedTarget,
-      "cloud",
-      workspaceId,
-      sessionId
-    );
-    const normalizedCcUrl = controlCenterUrl.trim().replace(/\/+$/, "");
-    const nextClient = createRpcClientForTarget(normalizedCcUrl, "cloud", workspaceId, get);
+  switchToCloudWorkspace: async (_workspaceId: string, sessionId?: string) => {
+    await get().switchExecutionMode("cloud", sessionId ? { sessionId } : undefined);
+  },
 
-    set({
-      executionMode: "cloud",
-      activeWorkspaceId: workspaceId,
-      client: nextClient,
-      connected: false,
-      connectionError: null,
-      ...hydration.patch
-    });
-    setLastCloudWorkspaceId(workspaceId, scope);
-    inFlightInit = null;
-    try {
-      const initOpts =
-        sessionId || hydration.hasListCache
-          ? {
-              ...(sessionId ? { preferredSessionId: sessionId } : {}),
-              ...(hydration.hasListCache ? { preserveCachedState: true } : {})
-            }
-          : undefined;
-      await get().init(controlCenterUrl, initOpts);
-      if (sessionId && startEpoch === serverEpoch && get().activeSessionId !== sessionId) {
-        await get().selectSession(sessionId, true);
-      }
-    } finally {
-      if (startEpoch === serverEpoch) {
-        set({ sessionsLoading: false, isShowingCachedBucket: false });
-      }
-    }
+  ensureActiveSession: async () => {
+    return ensureActiveSessionId(get, set);
   },
 
   switchToLocalDaemon: async () => {
@@ -4638,6 +4486,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     try {
       const sessions = await client.call("session.list");
       if (!Array.isArray(sessions) || startEpoch !== serverEpoch) return;
+      const filteredForSubCheck = sessions.filter((item) => !item.isEphemeral);
+      const curState = get();
+      if (
+        curState.activeSessionId &&
+        curState.activeEphemeralSession?.id !== curState.activeSessionId &&
+        !filteredForSubCheck.some((item) => item.id === curState.activeSessionId)
+      ) {
+        clearActiveSubscription();
+      }
       set((s) => {
         const filtered = sessions.filter((item) => !item.isEphemeral);
         const filteredMap = new Map(filtered.map((item) => [item.id, item]));
@@ -4645,9 +4502,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ? filteredMap.get(s.activeSessionId)
           : undefined;
         const nextActiveCloudSessions =
-          s.executionMode === "cloud" && s.activeWorkspaceId
+          s.executionMode === "cloud"
             ? s.activeCloudSessions.filter((entry) => {
-                if (entry.workspaceId !== s.activeWorkspaceId) return true;
                 const live = filteredMap.get(entry.session.id);
                 return live ? isSessionActiveOrAwaiting(live.status) : false;
               })
@@ -5023,7 +4879,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (
       executionMode === mode &&
       !switchingExecutionMode &&
-      (!options?.workspaceId || get().activeWorkspaceId === options.workspaceId) &&
       (!options?.sessionId || get().activeSessionId === options.sessionId)
     ) {
       return;
@@ -5041,37 +4896,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     clearActiveSubscription();
 
     const scope = getAuthScope(get());
+    const accountScopeKey = resolveAccountPrefKey(scope);
     const localUrl =
       platformBridge?.localDaemonUrl ||
       platformBridge?.defaultServerUrl ||
       "http://127.0.0.1:14310";
-    const predictedWorkspaceId =
-      mode === "cloud"
-        ? (options?.workspaceId ??
-            (executionMode === "cloud" ? get().activeWorkspaceId : null) ??
-            getLastCloudWorkspaceId(scope) ??
-            get().workspaces[0]?.id ??
-            null)
-        : null;
-    const initialBucketKey = resolveSessionBucketKey(mode, predictedWorkspaceId);
+    const initialBucketKey = resolveSessionBucketKey(mode, mode === "cloud" ? scope : null);
     const cachedBucket = getValidSessionBucketCache(initialBucketKey, scope);
     const initialHydration = buildHydrationPatchFromBucket(
       cachedBucket,
       mode,
-      predictedWorkspaceId,
+      mode === "cloud" ? accountScopeKey : null,
       options?.sessionId
     );
     const targetRpcUrl = (mode === "cloud" ? controlCenterUrl : localUrl).trim().replace(/\/+$/, "");
     const nextClient = createRpcClientForTarget(
       targetRpcUrl,
       mode,
-      predictedWorkspaceId,
+      null,
       get
     );
 
     set({
       executionMode: mode,
-      activeWorkspaceId: mode === "cloud" ? predictedWorkspaceId : null,
+      activeWorkspaceId: null,
       client: nextClient,
       switchingExecutionMode: true,
       connected: false,
@@ -5109,34 +4957,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
         if (currentSwitchSeq !== switchExecutionModeSeq) return;
 
-        let finalWorkspaceId = get().activeWorkspaceId;
-        if (
-          options?.workspaceId &&
-          get().workspaces.some((w) => w.id === options.workspaceId)
-        ) {
-          finalWorkspaceId = options.workspaceId;
-          if (get().activeWorkspaceId !== finalWorkspaceId) {
-            set({ activeWorkspaceId: finalWorkspaceId });
-          }
-        }
-        if (finalWorkspaceId) {
-          setLastCloudWorkspaceId(finalWorkspaceId, getAuthScope(get()));
-        }
-        if (finalWorkspaceId !== predictedWorkspaceId) {
-          const finalScope = getAuthScope(get());
-          const finalCached = getValidSessionBucketCache(
-            resolveSessionBucketKey("cloud", finalWorkspaceId),
-            finalScope
-          );
+        const finalScope = getAuthScope(get());
+        const finalBucketKey = resolveSessionBucketKey("cloud", finalScope);
+        if (finalBucketKey !== initialBucketKey) {
+          const finalCached = getValidSessionBucketCache(finalBucketKey, finalScope);
           const reHydration = buildHydrationPatchFromBucket(
             finalCached,
             "cloud",
-            finalWorkspaceId,
+            resolveAccountPrefKey(finalScope),
             options?.sessionId
           );
           hasHydratedCloudCache = reHydration.hasListCache;
           set({
-            activeWorkspaceId: finalWorkspaceId,
+            activeWorkspaceId: null,
             ...reHydration.patch
           });
         }
@@ -5227,57 +5060,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         typeof controlCenterClient.resolveCloudSession === "function"
           ? await controlCenterClient.resolveCloudSession(cleanSessionId, workspaceId)
           : {
-              workspaceId: workspaceId || activeWorkspaceId || "",
-              workspaceName: "",
               sessionId: cleanSessionId,
               title: "",
               status: "idle"
             };
-      if (!resolved.workspaceId) {
+      if (!resolved.sessionId) {
         throw new Error("会话不存在或当前账号无权访问。");
       }
       set({ deepLinkError: null });
       if (executionMode !== "cloud") {
         await get().switchExecutionMode("cloud", {
-          workspaceId: resolved.workspaceId,
           sessionId: resolved.sessionId
-        });
-      } else if (get().activeWorkspaceId !== resolved.workspaceId) {
-        snapshotCurrentBucketToCache(get());
-        serverEpoch += 1;
-        selectSessionSeq += 1;
-        sessionActionSeq += 1;
-        clearActiveSubscription();
-        const scope = getAuthScope(get());
-        const cachedWs = getValidSessionBucketCache(
-          resolveSessionBucketKey("cloud", resolved.workspaceId),
-          scope
-        );
-        const hydration = buildHydrationPatchFromBucket(
-          cachedWs,
-          "cloud",
-          resolved.workspaceId,
-          resolved.sessionId
-        );
-        const nextClient = createRpcClientForTarget(
-          get().controlCenterUrl.trim().replace(/\/+$/, ""),
-          "cloud",
-          resolved.workspaceId,
-          get
-        );
-        set({
-          activeWorkspaceId: resolved.workspaceId,
-          client: nextClient,
-          connected: false,
-          connectionError: null,
-          ...hydration.patch
-        });
-        setLastCloudWorkspaceId(resolved.workspaceId, scope);
-        inFlightInit = null;
-        await get().init(get().controlCenterUrl, {
-          preferredSessionId: resolved.sessionId,
-          isDeepLink: true,
-          ...(hydration.hasListCache ? { preserveCachedState: true } : {})
         });
       } else {
         await get().selectSession(resolved.sessionId, true);
@@ -5326,6 +5119,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       get
     );
     if (switchedServer) {
+      clearActiveSubscription();
       const prevEphemeral = get().activeEphemeralSession;
       if (prevEphemeral && prevClient) {
         void prevClient.call("session.delete", { sessionId: prevEphemeral.id }).catch(() => {});
@@ -5334,28 +5128,25 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       selectSessionSeq += 1;
       sessionActionSeq += 1;
       sideChatReqSeq += 1;
-      clearActiveSubscription();
     }
     const currentEpoch = serverEpoch;
     const startActionSeq = sessionActionSeq;
     const startSelectSeq = selectSessionSeq;
     const stateBeforeFetch = get();
-    const activeWsSnapshot = stateBeforeFetch.workspaces.find(
-      (w) => w.id === stateBeforeFetch.activeWorkspaceId
-    );
+    const accountScopeKey = resolveAccountPrefKey(getAuthScope(stateBeforeFetch));
     const scopedStoredSessionId = readScopedActiveSessionId(
       stateBeforeFetch.executionMode,
-      stateBeforeFetch.activeWorkspaceId
+      stateBeforeFetch.executionMode === "cloud" ? accountScopeKey : null
     );
     const legacyWebStoredSessionId =
       stateBeforeFetch.executionMode === "cloud" &&
-      (!stateBeforeFetch.activeWorkspaceId || !stateBeforeFetch.platformBridge?.isDesktop)
+      (!stateBeforeFetch.currentUser || !stateBeforeFetch.platformBridge?.isDesktop)
         ? (readStoredUiPrefs().activeSessionId ?? null)
         : null;
     const lastStoredSessionId =
       options?.preferredSessionId ??
       (stateBeforeFetch.executionMode === "cloud"
-        ? (activeWsSnapshot?.lastActiveSessionId ??
+        ? (stateBeforeFetch.cloudLastActiveSessionId ??
             scopedStoredSessionId ??
             (typeof legacyWebStoredSessionId === "string" ? legacyWebStoredSessionId : null))
         : scopedStoredSessionId);
@@ -5568,19 +5359,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
 
         const afterListState = get();
+        const afterScope = getAuthScope(afterListState);
         const afterBucketKey = resolveSessionBucketKey(
           afterListState.executionMode,
-          afterListState.activeWorkspaceId
+          afterListState.executionMode === "cloud" ? afterScope : null
         );
         if (afterBucketKey) {
           upsertSessionBucketList(afterBucketKey, {
             scope: afterListState.executionMode,
-            workspaceId:
-              afterListState.executionMode === "cloud"
-                ? afterListState.activeWorkspaceId
-                : null,
-            orgId: afterListState.activeOrg?.id ?? null,
-            userId: afterListState.currentUser?.id ?? null,
+            workspaceId: null,
+            orgId: afterScope.orgId,
+            userId: afterScope.userId,
             sessions: mergedSessions,
             sessionGroups,
             environment: env
@@ -5964,6 +5753,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const {
       authStatus,
       activeWorkspaceId,
+      activeSessionId,
       executionMode,
       controlCenterClient,
       controlCenterUrl,
@@ -5975,17 +5765,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return get().desktopVncUrl;
     }
     set({ desktopVncConnecting: true, desktopVncError: null });
+    const targetSessionId = activeSessionId?.trim() || null;
+    const vncTargetId = targetSessionId || activeWorkspaceId || null;
     try {
       if (
         authStatus === "authenticated" &&
-        activeWorkspaceId &&
+        vncTargetId &&
         controlCenterClient.getAccessToken()
       ) {
-        const { ticket } = await controlCenterClient.createWsTicket("vnc", activeWorkspaceId);
+        const { ticket } = await controlCenterClient.createWsTicket(
+          "vnc",
+          targetSessionId ? undefined : activeWorkspaceId,
+          targetSessionId ?? undefined
+        );
         const baseVncUrl = buildControlCenterVncBaseUrl(
           controlCenterUrl,
           client.getBaseUrl(),
-          activeWorkspaceId
+          vncTargetId
         );
         const url = `${baseVncUrl}?ticket=${encodeURIComponent(ticket)}`;
         set({
@@ -5999,7 +5795,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return url;
       }
 
-      if (executionMode === "cloud" || activeWorkspaceId) {
+      if (executionMode === "cloud" || vncTargetId) {
         const msg = "未获取到有效中控凭证，无法申请安全 VNC 连接票据。";
         set({ desktopVncConnecting: false, desktopVncError: msg });
         return null;
@@ -7209,6 +7005,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     sessionActionSeq += 1;
     const { client, showToast, sessions } = get();
     const targetSession = sessions.find((item) => item.id === sessionId);
+    if (get().activeSessionId === sessionId) {
+      clearActiveSubscription();
+    }
     const hasWorktreeOpts =
       options !== undefined &&
       (options.removeWorktree !== undefined ||
@@ -7316,8 +7115,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
     } else if (
       get().executionMode === "cloud" &&
-      get().workspaces.find((w) => w.id === get().activeWorkspaceId)?.lastActiveSessionId ===
-        sessionId
+      get().cloudLastActiveSessionId === sessionId
     ) {
       const nextFallback =
         nextSessions.find((item) => !item.isArchived) ?? nextSessions[0];
@@ -8354,7 +8152,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   mountFolder: async (rootPath: string) => {
-    const { client, activeSessionId } = get();
+    const { client, activeSessionId, executionMode, environment, authStatus, currentUser } = get();
+    const isCloudMode =
+      environment?.mode === "sandbox" ||
+      (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+    if (isCloudMode) {
+      throw new Error("云端会话不支持切换工作目录。");
+    }
     const env = await client.call(
       "workspace.mount",
       activeSessionId ? { sessionId: activeSessionId, rootPath } : { rootPath }
@@ -10433,7 +10237,8 @@ useHarnessStore.subscribe((state, prev) => {
   if (
     UI_PREF_KEYS.every((key) => state[key] === prev[key]) &&
     state.executionMode === prev.executionMode &&
-    state.activeWorkspaceId === prev.activeWorkspaceId &&
+    state.activeOrg?.id === prev.activeOrg?.id &&
+    state.currentUser?.id === prev.currentUser?.id &&
     state.connected === prev.connected &&
     state.switchingExecutionMode === prev.switchingExecutionMode
   ) {
@@ -10456,20 +10261,21 @@ useHarnessStore.subscribe((state, prev) => {
     const shouldPersistScopedSession =
       state.connected && !state.switchingExecutionMode && !isEphemeralActive;
     let nextLocalActiveSessionId = existingStored.localActiveSessionId ?? null;
-    const prevCloudMap =
-      existingStored.cloudActiveSessionByWorkspace &&
-      typeof existingStored.cloudActiveSessionByWorkspace === "object"
-        ? { ...existingStored.cloudActiveSessionByWorkspace }
+    const prevCloudAccountMap =
+      existingStored.cloudLastActiveSessionByAccount &&
+      typeof existingStored.cloudLastActiveSessionByAccount === "object"
+        ? { ...existingStored.cloudLastActiveSessionByAccount }
         : {};
+    const accountScopeKey = resolveAccountPrefKey(getAuthScope(state));
 
     if (shouldPersistScopedSession) {
       if (state.executionMode === "local-daemon") {
         if (state.activeSessionId || state.sessions.length === 0) {
           nextLocalActiveSessionId = state.activeSessionId;
         }
-      } else if (state.executionMode === "cloud" && state.activeWorkspaceId) {
+      } else if (state.executionMode === "cloud" && accountScopeKey) {
         if (state.activeSessionId || state.sessions.length === 0) {
-          prevCloudMap[state.activeWorkspaceId] = state.activeSessionId;
+          prevCloudAccountMap[accountScopeKey] = state.activeSessionId;
         }
       }
     }
@@ -10485,7 +10291,7 @@ useHarnessStore.subscribe((state, prev) => {
       ])
     );
     prefs.localActiveSessionId = nextLocalActiveSessionId;
-    prefs.cloudActiveSessionByWorkspace = prevCloudMap;
+    prefs.cloudLastActiveSessionByAccount = prevCloudAccountMap;
     globalThis.localStorage?.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // 存储不可用（隐私模式/配额满）时静默降级，仅丢失持久化

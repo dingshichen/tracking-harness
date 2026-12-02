@@ -83,6 +83,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     authStatus,
     executionMode,
     activeWorkspaceId,
+    activeSessionId,
     pendingInterrupt,
     activeSessionStatus,
     togglePanel,
@@ -147,17 +148,18 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   const isUnauthedManagedVnc = Boolean(
     rawEffectiveVncUrl && isManagedVncPath && !hasVncTicketParam(rawEffectiveVncUrl)
   );
+  const cloudTargetId = activeSessionId || activeWorkspaceId;
   const isBlockedRawCloudVnc = Boolean(
     rawEffectiveVncUrl &&
       executionMode === "cloud" &&
-      activeWorkspaceId &&
+      cloudTargetId &&
       !isManagedVncPath
   );
   const waitingForVncTicket = Boolean(
     takeoverVncConnecting ||
       ((isUnauthedManagedVnc || isBlockedRawCloudVnc) &&
         authStatus === "authenticated" &&
-        activeWorkspaceId &&
+        cloudTargetId &&
         !takeoverVncDisconnected)
   );
   const effectiveVncUrl =

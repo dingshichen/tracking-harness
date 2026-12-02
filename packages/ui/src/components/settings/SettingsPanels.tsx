@@ -935,8 +935,6 @@ export const GatewayConnectionPanel: React.FC<{
     authStatus,
     currentUser,
     activeOrg,
-    workspaces,
-    activeWorkspaceId,
     controlCenterUrl,
     executionMode,
     platformBridge,
@@ -990,10 +988,7 @@ export const GatewayConnectionPanel: React.FC<{
           </div>
           {executionMode === "cloud" ? (
             <div>
-              工作区：
-              <strong className="text-fg">
-                {workspaces.find((w) => w.id === activeWorkspaceId)?.name ?? activeWorkspaceId}
-              </strong>
+              运行环境：<strong className="text-fg">云端沙箱</strong>
             </div>
           ) : (
             <div>

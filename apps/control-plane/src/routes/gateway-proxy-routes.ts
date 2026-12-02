@@ -1,16 +1,32 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { buildContextSnapshot, HarnessMcpManager } from "@tracking-harness/harness-core";
 import {
+  evaluateMcpSandboxPolicy,
+  redactMcpServerConfig,
+  restoreMaskedMcpSecrets,
   TerminalIdSchema,
+  type HarnessSettings,
+  type HarnessSettingsPatch,
   type ManagedRuntimeContext,
-  type RoutineDefinition
+  type McpServerConfig,
+  type ModelConfig,
+  type PermissionMode,
+  type ProviderConfig,
+  type ReasoningEffort,
+  type RoutineDefinition,
+  type SessionGroupReference,
+  type SessionSearchParams,
+  type SessionSummary
 } from "@tracking-harness/protocol";
 import WebSocket from "ws";
 import { extractBearerToken, extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { sha256Hex } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
+import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { RoutineScheduler } from "../scheduler.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
@@ -19,12 +35,15 @@ import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface ActiveConnectionRegistry {
   track(userId: string, cleanup: () => void): () => void;
+  trackSession?(sessionId: string, cleanup: () => void): () => void;
   disconnectUser(userId: string): void;
+  disconnectSession?(sessionId: string): void;
   closeAll(): void;
 }
 
 export function createConnectionRegistry(): ActiveConnectionRegistry {
   const byUser = new Map<string, Set<() => void>>();
+  const bySession = new Map<string, Set<() => void>>();
   return {
     track(userId, cleanup) {
       let set = byUser.get(userId);
@@ -40,6 +59,20 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
         }
       };
     },
+    trackSession(sessionId, cleanup) {
+      let set = bySession.get(sessionId);
+      if (!set) {
+        set = new Set();
+        bySession.set(sessionId, set);
+      }
+      set.add(cleanup);
+      return () => {
+        set?.delete(cleanup);
+        if (set && set.size === 0) {
+          bySession.delete(sessionId);
+        }
+      };
+    },
     disconnectUser(userId) {
       const set = byUser.get(userId);
       if (!set) return;
@@ -52,6 +85,18 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
       }
       byUser.delete(userId);
     },
+    disconnectSession(sessionId) {
+      const set = bySession.get(sessionId);
+      if (!set) return;
+      for (const fn of Array.from(set)) {
+        try {
+          fn();
+        } catch {
+          // ignore
+        }
+      }
+      bySession.delete(sessionId);
+    },
     closeAll() {
       for (const set of byUser.values()) {
         for (const fn of Array.from(set)) {
@@ -63,6 +108,7 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
         }
       }
       byUser.clear();
+      bySession.clear();
     }
   };
 }
@@ -70,6 +116,8 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
 export interface GatewayProxyDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
+  cloudSessionSpaceService: CloudSessionSpaceService;
+  sandboxManager: ISandboxLifecycleManager;
   providerModelService: ProviderModelService;
   orgMcpCatalogService: OrgMcpCatalogService;
   webToolsService: WebToolsService;
@@ -148,39 +196,61 @@ export function rewriteVncUrls(
   return rewritten;
 }
 
-async function resolveTargetWorkspaceId(
-  req: FastifyRequest,
-  workspaceService: WorkspaceService,
-  orgId: string,
-  user: { id: string; email: string; isAdmin: boolean },
-  sourceIp?: string
-): Promise<string> {
-  const headerWs = req.headers["x-workspace-id"];
-  const queryWs = (req.query as { workspaceId?: unknown } | undefined)?.workspaceId;
-  const requestedId =
-    typeof headerWs === "string" && headerWs.trim()
-      ? headerWs.trim()
-      : typeof queryWs === "string" && queryWs.trim()
-        ? queryWs.trim()
-        : undefined;
-  if (requestedId) {
-    await workspaceService.assertWorkspaceAccess(requestedId, {
-      userId: user.id,
-      orgId,
-      allowAdminInOrg: true,
-      isAdmin: user.isAdmin
-    });
-    return requestedId;
-  }
-  const def = await workspaceService.ensureDefaultWorkspace(orgId, user, sourceIp);
-  return def.id;
+function sendJsonRpcResult(reply: FastifyReply, id: unknown, result: unknown) {
+  return reply.status(200).type("application/json").send({
+    jsonrpc: "2.0",
+    id: id ?? null,
+    result
+  });
 }
+
+function sendJsonRpcError(
+  reply: FastifyReply,
+  id: unknown,
+  code: number,
+  message: string,
+  statusCode = 200
+) {
+  return reply.status(statusCode).type("application/json").send({
+    jsonrpc: "2.0",
+    id: id ?? null,
+    error: { code, message }
+  });
+}
+
+function extractTargetSessionId(
+  req: FastifyRequest,
+  params?: Record<string, unknown>
+): string {
+  if (typeof params?.sessionId === "string" && params.sessionId.trim()) {
+    return params.sessionId.trim();
+  }
+  const headerSess = req.headers["x-session-id"];
+  if (typeof headerSess === "string" && headerSess.trim()) {
+    return headerSess.trim();
+  }
+  return "";
+}
+
+const READONLY_EMPTY_LIST_METHODS = new Set([
+  "workspace.tree",
+  "skills.list",
+  "memories.list",
+  "memory.list",
+  "preset.list",
+  "mcp.listTools",
+  "mcp.listCapabilities",
+  "plugin.list",
+  "plugins.list",
+  "terminal.list",
+  "trace.listRuns"
+]);
 
 async function buildEncodedRuntimeContext(
   deps: GatewayProxyDeps,
   orgId: string,
   userId: string,
-  workspaceId: string,
+  spaceKey: string,
   reqHost?: string,
   proto?: string
 ): Promise<string> {
@@ -191,7 +261,7 @@ async function buildEncodedRuntimeContext(
       orgId,
       deps.resolveWebToolsGatewayUrl(reqHost, proto)
     ),
-    deps.authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
+    deps.authService.issueLlmExecutionToken({ orgId, userId, workspaceId: spaceKey })
   ]);
   const ctx: ManagedRuntimeContext = {
     managed: true,
@@ -210,12 +280,98 @@ async function buildEncodedRuntimeContext(
   return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
 }
 
+function buildForwardHeaders(
+  req: FastifyRequest,
+  runtimeCtxB64: string,
+  internalToken?: string
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "x-harness-runtime-context": runtimeCtxB64
+  };
+  if (internalToken) {
+    headers["x-harness-internal-token"] = internalToken;
+  }
+  const clientIdHeader = req.headers["x-harness-client-id"];
+  if (typeof clientIdHeader === "string" && clientIdHeader.trim()) {
+    headers["x-harness-client-id"] = clientIdHeader.trim().slice(0, 120);
+  }
+  const deviceLabelHeader = req.headers["x-harness-device-label"];
+  if (typeof deviceLabelHeader === "string" && deviceLabelHeader.trim()) {
+    headers["x-harness-device-label"] = deviceLabelHeader.trim().slice(0, 240);
+  }
+  return headers;
+}
+
+function hydrateManagedSettings(
+  base: HarnessSettings,
+  catalog: Awaited<ReturnType<ProviderModelService["getEffectiveCatalog"]>>
+): HarnessSettings {
+  const providerMap = new Map<string, ProviderConfig>();
+  const managedModels: ModelConfig[] = catalog.models.map((item) => {
+    if (!providerMap.has(item.providerId)) {
+      providerMap.set(item.providerId, {
+        id: item.providerId,
+        name: item.providerName,
+        type: item.providerType,
+        enabled: true,
+        scope: item.scope,
+        managed: true
+      });
+    }
+    return {
+      id: item.id,
+      providerId: item.providerId,
+      providerName: item.providerName,
+      provider: item.providerType,
+      model: item.modelKey,
+      label: item.label,
+      enabled: item.enabled,
+      catalogModelId: item.catalogModelId ?? null,
+      supportsVision: item.supportsVision ?? false,
+      supportsReasoning: item.supportsReasoning ?? false,
+      supportedReasoningEfforts: item.supportedReasoningEfforts ?? [],
+      reasoningEffort: item.reasoningEffort,
+      contextWindowTokens: item.contextWindowTokens,
+      maxOutputTokens: item.maxOutputTokens,
+      temperature: item.temperature,
+      fallbackModels: item.fallbackModelIds,
+      scope: item.scope,
+      managed: true
+    };
+  });
+
+  const allowedModes = catalog.policy?.allowedPermissionModes;
+  let permissionMode = base.permissionMode;
+  if (allowedModes && allowedModes.length > 0 && !allowedModes.includes(permissionMode)) {
+    permissionMode =
+      catalog.policy?.defaultPermissionMode &&
+      allowedModes.includes(catalog.policy.defaultPermissionMode)
+        ? catalog.policy.defaultPermissionMode
+        : allowedModes[0]!;
+  }
+
+  const activeModelId = managedModels.some((m) => m.id === base.activeModelId && m.enabled)
+    ? base.activeModelId
+    : (catalog.defaultModelId ?? managedModels.find((m) => m.enabled)?.id ?? base.activeModelId);
+
+  return {
+    ...base,
+    mcpServers: base.mcpServers.map(redactMcpServerConfig),
+    providers: Array.from(providerMap.values()),
+    models: managedModels,
+    permissionMode,
+    activeModelId
+  };
+}
+
 /**
  * 注册受中控强认证保护的执行网关代理路由（/rpc, /upload, /events, /ws, /ws/terminal, /vnc, /webhooks）。
- * 彻底拒绝查询参数或 x-user-id 冒充。
+ * 每个云端会话独占独立隔离空间（csp_<sessionId>），彻底取消工作区与工作目录选择。
  * @author ding.shichen
  */
 export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayProxyDeps): void {
+  const mcpManager = new HarnessMcpManager();
   // 受权触发后台 Routines 的 Webhook 端点（强制校验 webhookSecret 哈希）
   app.post("/webhooks/:routineId", async (req, reply) => {
     const { routineId } = req.params as { routineId: string };
@@ -251,201 +407,681 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
   });
 
-  // 将 JSON-RPC 请求代理到用户所属的持久化沙箱，并在每次调用附带最新托管运行时上下文
+  // 按会话隔离空间分发 JSON-RPC 请求
   app.post("/rpc", async (req, reply) => {
     const ctx = await requireAuth(req, deps.authService);
     const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
-    const workspaceId = await resolveTargetWorkspaceId(
-      req,
-      deps.workspaceService,
-      ctx.activeOrg.id,
-      { id: ctx.user.id, email: ctx.user.email, isAdmin },
-      ctx.sourceIp
-    );
+    const body = (req.body ?? {}) as {
+      id?: unknown;
+      method?: string;
+      params?: Record<string, unknown>;
+    };
+    const rpcId = body.id ?? null;
+    const method = body.method ?? "";
+    const params = body.params ?? {};
+    const proto =
+      typeof req.headers["x-forwarded-proto"] === "string"
+        ? req.headers["x-forwarded-proto"]
+        : "http";
+    const targetSessionId = extractTargetSessionId(req, params);
 
-    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    // 1. 禁止云端切换工作目录 / Git 分支工作区操作 / 分叉继承空间 / 自定义供应商 (#246)
+    if (
+      method === "workspace.mount" ||
+      method === "workspace.listGitBranches" ||
+      method === "workspace.checkoutGitBranch"
+    ) {
+      return sendJsonRpcError(reply, rpcId, -32602, "云端会话不支持切换工作目录。");
+    }
+    if (method === "session.fork") {
+      return sendJsonRpcError(reply, rpcId, -32602, "云端会话各自独占隔离空间，暂不支持从此分叉。");
+    }
+
+    if (method === "provider.fetchModels" || method === "provider.upsert" || method === "provider.delete") {
+      return sendJsonRpcError(reply, rpcId, -32602, "Custom providers are disabled in cloud sandbox mode.");
+    }
+
+    // 2. 环境元信息：不暴露任何工作区或目录路径
+    if (method === "environment.info" || (method === "workspace.env" && !targetSessionId)) {
+      return sendJsonRpcResult(reply, rpcId, {
+        mode: "sandbox",
+        hostLabel: "云端沙箱",
+        platform: process.platform,
+        workspaceRoots: [],
+        activeRoot: "",
+        isGitRepo: false
+      });
+    }
+
+    // 3. 中控托管台账型 RPC（会话列表 / 检索 / 创建 / 删除 / 分组 / 用户配置）
+    if (method === "session.list") {
+      const sessions = await deps.cloudSessionSpaceService.listUserSessions(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      return sendJsonRpcResult(reply, rpcId, sessions);
+    }
+
+    if (method === "session.search") {
+      const result = await deps.cloudSessionSpaceService.searchUserSessions(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        params as unknown as SessionSearchParams
+      );
+      return sendJsonRpcResult(reply, rpcId, result);
+    }
+
+    if (method === "session.create") {
+      const runtimeCtxB64 = await buildEncodedRuntimeContext(
+        deps,
+        ctx.activeOrg.id,
+        ctx.user.id,
+        "cloud",
+        req.headers.host,
+        proto
+      );
+      try {
+        const created = await deps.cloudSessionSpaceService.createCloudSession(
+          ctx.activeOrg.id,
+          { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp },
+          {
+            title: typeof params.title === "string" ? params.title : undefined,
+            permissionMode: params.permissionMode as PermissionMode | undefined,
+            modelId: typeof params.modelId === "string" ? params.modelId : undefined,
+            reasoningEffort: params.reasoningEffort as ReasoningEffort | undefined,
+            groupId: typeof params.groupId === "string" ? params.groupId : undefined,
+            isEphemeral: Boolean(params.isEphemeral)
+          },
+          runtimeCtxB64
+        );
+        return sendJsonRpcResult(reply, rpcId, created);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return sendJsonRpcError(reply, rpcId, -32000, msg);
+      }
+    }
+
+    if (method === "session.delete") {
+      if (!targetSessionId) {
+        return sendJsonRpcError(reply, rpcId, -32602, "缺少目标会话标识。");
+      }
+      deps.connections.disconnectSession?.(targetSessionId);
+      try {
+        const deleted = await deps.cloudSessionSpaceService.deleteCloudSession(targetSessionId, {
+          userId: ctx.user.id,
+          email: ctx.user.email,
+          orgId: ctx.activeOrg.id,
+          isAdmin,
+          sourceIp: ctx.sourceIp
+        });
+        return sendJsonRpcResult(reply, rpcId, deleted);
+      } catch (err) {
+        if (err instanceof HttpError && err.code === "SESSION_NOT_FOUND") {
+          return sendJsonRpcResult(reply, rpcId, { deleted: false });
+        }
+        throw err;
+      }
+    }
+
+    if (method === "sessionGroup.list") {
+      const groups = await deps.cloudSessionSpaceService.listSessionGroups(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      return sendJsonRpcResult(reply, rpcId, groups);
+    }
+
+    if (method === "sessionGroup.create") {
+      const created = await deps.cloudSessionSpaceService.createSessionGroup(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        {
+          name: String(params.name ?? ""),
+          description: typeof params.description === "string" ? params.description : undefined,
+          systemInstructions:
+            typeof params.systemInstructions === "string" ? params.systemInstructions : undefined,
+          references: Array.isArray(params.references)
+            ? (params.references as SessionGroupReference[])
+            : undefined
+        }
+      );
+      return sendJsonRpcResult(reply, rpcId, created);
+    }
+
+    if (method === "sessionGroup.update") {
+      const updated = await deps.cloudSessionSpaceService.updateSessionGroup(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        {
+          groupId: String(params.groupId ?? ""),
+          name: typeof params.name === "string" ? params.name : undefined,
+          description: typeof params.description === "string" ? params.description : undefined,
+          systemInstructions:
+            typeof params.systemInstructions === "string" ? params.systemInstructions : undefined,
+          references: Array.isArray(params.references)
+            ? (params.references as SessionGroupReference[])
+            : undefined
+        }
+      );
+      return sendJsonRpcResult(reply, rpcId, updated);
+    }
+
+    if (method === "sessionGroup.delete") {
+      const deleted = await deps.cloudSessionSpaceService.deleteSessionGroup(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        String(params.groupId ?? "")
+      );
+      return sendJsonRpcResult(reply, rpcId, deleted);
+    }
+
+    if (method === "settings.get") {
+      const [settings, catalog] = await Promise.all([
+        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
+        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id)
+      ]);
+      return sendJsonRpcResult(reply, rpcId, hydrateManagedSettings(settings, catalog));
+    }
+
+    if (method === "settings.update") {
+      const [catalog, mcpCatalog] = await Promise.all([
+        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+      ]);
+      const rawPatch = params as unknown as HarnessSettingsPatch;
+      if (
+        rawPatch.permissionMode !== undefined &&
+        catalog.policy?.allowedPermissionModes &&
+        !catalog.policy.allowedPermissionModes.includes(rawPatch.permissionMode)
+      ) {
+        return sendJsonRpcError(
+          reply,
+          rpcId,
+          -32602,
+          `组织安全策略禁止使用「${rawPatch.permissionMode}」权限模式。`
+        );
+      }
+      if (Array.isArray(rawPatch.mcpServers)) {
+        for (const srv of rawPatch.mcpServers as McpServerConfig[]) {
+          const verdict = evaluateMcpSandboxPolicy(srv, catalog.policy?.mcpPolicy, mcpCatalog);
+          if (!verdict.allowed) {
+            return sendJsonRpcError(reply, rpcId, -32602, verdict.reason || "组织沙箱策略禁止该 MCP 连接器。");
+          }
+        }
+      }
+      const sanitizedPatch: HarnessSettingsPatch = {
+        ...rawPatch,
+        providers: undefined,
+        models: undefined
+      };
+      const saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        sanitizedPatch
+      );
+      if (targetSessionId) {
+        const runningEndpoint = await deps.cloudSessionSpaceService
+          .getRunningSessionSpaceEndpoint(targetSessionId)
+          .catch(() => null);
+        if (runningEndpoint) {
+          const runtimeCtxB64 = await buildEncodedRuntimeContext(
+            deps,
+            ctx.activeOrg.id,
+            ctx.user.id,
+            targetSessionId,
+            req.headers.host,
+            proto
+          );
+          await deps.cloudSessionSpaceService
+            .syncSettingsToSpace(runningEndpoint, saved, runtimeCtxB64)
+            .catch(() => {});
+        }
+      }
+      return sendJsonRpcResult(reply, rpcId, hydrateManagedSettings(saved, catalog));
+    }
+
+    // 3b. 账号级 MCP 连接器管理与连通探测（无需先创建会话或启动沙箱实例）
+    if (method === "mcp.list") {
+      const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      return sendJsonRpcResult(reply, rpcId, current.mcpServers.map(redactMcpServerConfig));
+    }
+
+    if (method === "mcp.toggle") {
+      const srvId = typeof params.id === "string" ? params.id : "";
+      const enabled = Boolean(params.enabled);
+      const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      const exists = current.mcpServers.some((s) => s.id === srvId);
+      if (!exists) {
+        return sendJsonRpcError(reply, rpcId, -32602, "MCP 连接器不存在。");
+      }
+      const nextServers = current.mcpServers.map((s) => (s.id === srvId ? { ...s, enabled } : s));
+      const saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        { mcpServers: nextServers }
+      );
+      if (targetSessionId) {
+        const runningEndpoint = await deps.cloudSessionSpaceService
+          .getRunningSessionSpaceEndpoint(targetSessionId)
+          .catch(() => null);
+        if (runningEndpoint) {
+          const runtimeCtxB64 = await buildEncodedRuntimeContext(
+            deps,
+            ctx.activeOrg.id,
+            ctx.user.id,
+            targetSessionId,
+            req.headers.host,
+            proto
+          );
+          await deps.cloudSessionSpaceService
+            .syncSettingsToSpace(runningEndpoint, saved, runtimeCtxB64)
+            .catch(() => {});
+        }
+      }
+      const toggled = saved.mcpServers.find((s) => s.id === srvId);
+      return sendJsonRpcResult(reply, rpcId, toggled ? redactMcpServerConfig(toggled) : null);
+    }
+
+    if (method === "mcp.test") {
+      const [current, catalog, mcpCatalog] = await Promise.all([
+        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
+        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+      ]);
+      const inlineSrv =
+        params.server && typeof params.server === "object"
+          ? (params.server as McpServerConfig)
+          : null;
+      const srvId = typeof params.id === "string" ? params.id : inlineSrv?.id;
+      const existing = srvId ? current.mcpServers.find((s) => s.id === srvId) : undefined;
+      const targetSrv = inlineSrv
+        ? restoreMaskedMcpSecrets(inlineSrv, existing)
+        : existing;
+      if (!targetSrv) {
+        return sendJsonRpcError(reply, rpcId, -32602, "MCP 连接器不存在。");
+      }
+      const verdict = evaluateMcpSandboxPolicy(targetSrv, catalog.policy?.mcpPolicy, mcpCatalog);
+      if (!verdict.allowed) {
+        return sendJsonRpcResult(reply, rpcId, {
+          ok: false,
+          latencyMs: 0,
+          toolCount: 0,
+          tools: [],
+          error: verdict.reason || "组织沙箱策略禁止连接该 MCP 服务器。",
+          testedAt: new Date().toISOString()
+        });
+      }
+      const { result } = await mcpManager.testConnectionWithAssets(targetSrv);
+      if (!inlineSrv && existing) {
+        const nextServers = current.mcpServers.map((s) =>
+          s.id === existing.id
+            ? {
+                ...s,
+                lastTestStatus: (result.ok ? "ok" : "error") as "ok" | "error",
+                lastTestedAt: result.testedAt,
+                lastToolCount: result.toolCount,
+                lastResourceCount: result.resourceCount ?? 0,
+                lastPromptCount: result.promptCount ?? 0,
+                lastTestError: result.error
+              }
+            : s
+        );
+        await deps.cloudSessionSpaceService
+          .updateUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id, { mcpServers: nextServers })
+          .catch(() => {});
+      }
+      return sendJsonRpcResult(reply, rpcId, result);
+    }
+
+    if (method === "mcp.listCapabilities") {
+      const [current, catalog, mcpCatalog] = await Promise.all([
+        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
+        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+      ]);
+      const filterId = typeof params.serverId === "string" ? params.serverId : undefined;
+      const candidates = current.mcpServers.filter((s) => {
+        if (!s.enabled) return false;
+        if (filterId && s.id !== filterId) return false;
+        return evaluateMcpSandboxPolicy(s, catalog.policy?.mcpPolicy, mcpCatalog).allowed;
+      });
+      const snapshots = await Promise.all(
+        candidates.map((srv) => mcpManager.discoverServerCapabilities(srv))
+      );
+      return sendJsonRpcResult(reply, rpcId, snapshots);
+    }
+
+    if (method === "mcp.readResource" || method === "mcp.getPrompt") {
+      const [current, catalog, mcpCatalog] = await Promise.all([
+        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
+        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+      ]);
+      const srvId = typeof params.serverId === "string" ? params.serverId : "";
+      const srv = current.mcpServers.find((s) => s.id === srvId);
+      if (!srv) {
+        return sendJsonRpcError(reply, rpcId, -32602, "MCP 连接器不存在。");
+      }
+      const verdict = evaluateMcpSandboxPolicy(srv, catalog.policy?.mcpPolicy, mcpCatalog);
+      if (!verdict.allowed) {
+        return sendJsonRpcError(reply, rpcId, -32602, verdict.reason || "组织沙箱策略禁止访问该 MCP 连接器。");
+      }
+      try {
+        if (method === "mcp.readResource") {
+          const data = await mcpManager.readServerResource(srv, String(params.uri ?? ""));
+          return sendJsonRpcResult(reply, rpcId, data);
+        }
+        const data = await mcpManager.getServerPrompt(
+          srv,
+          String(params.name ?? ""),
+          params.arguments && typeof params.arguments === "object"
+            ? (params.arguments as Record<string, string>)
+            : undefined
+        );
+        return sendJsonRpcResult(reply, rpcId, data);
+      } catch (err) {
+        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    // 4. 云端例行任务（按账号独立调度空间，不依赖工作区）
+    if (
+      method === "routine.list" ||
+      method === "routine.upsert" ||
+      method === "routine.delete" ||
+      method === "routine.trigger"
+    ) {
+      const routineSpaceKey = `rtn_${ctx.activeOrg.id}_${ctx.user.id}`;
+      if (method === "routine.list") {
+        const [hasRoutines, existing] = await Promise.all([
+          deps.runtimeDataService.hasUserCloudRoutines(ctx.activeOrg.id, ctx.user.id),
+          deps.sandboxManager.getSandbox(routineSpaceKey)
+        ]);
+        if (!hasRoutines && existing?.status !== "running") {
+          return sendJsonRpcResult(reply, rpcId, []);
+        }
+      }
+      const endpoint = await deps.sandboxManager.ensureSandbox(ctx.user.id, routineSpaceKey);
+      const runtimeCtxB64 = await buildEncodedRuntimeContext(
+        deps,
+        ctx.activeOrg.id,
+        ctx.user.id,
+        routineSpaceKey,
+        req.headers.host,
+        proto
+      );
+      const headers = buildForwardHeaders(req, runtimeCtxB64, endpoint.internalToken);
+      const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(req.body)
+      });
+      const text = await upstream.text();
+      if (method === "routine.upsert" || method === "routine.delete") {
+        try {
+          await deps.scheduler.syncWorkspaceRoutines(ctx.activeOrg.id, routineSpaceKey, ctx.user.id);
+          const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
+          });
+          if (listRes.ok) {
+            const parsed = (await listRes.json()) as { result?: RoutineDefinition[] };
+            if (Array.isArray(parsed.result)) {
+              await deps.runtimeDataService.syncCloudRoutinesToDb(
+                ctx.activeOrg.id,
+                routineSpaceKey,
+                ctx.user.id,
+                parsed.result
+              );
+            }
+          }
+        } catch (err) {
+          console.error("[control-plane] Failed to sync cloud routines after RPC:", err);
+        }
+      }
+      return reply.status(upstream.status).type("application/json").send(text);
+    }
+
+    // 5. 无活动会话时的只读空状态兜底（不唤醒容器）
+    if (!targetSessionId) {
+      if (READONLY_EMPTY_LIST_METHODS.has(method)) {
+        return sendJsonRpcResult(reply, rpcId, []);
+      }
+      if (method === "workspace.contextPreview") {
+        const [rawSettings, catalog] = await Promise.all([
+          deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
+          deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id)
+        ]);
+        const hydrated = hydrateManagedSettings(rawSettings, catalog);
+        const requestedModelId = typeof params.modelId === "string" ? params.modelId : hydrated.activeModelId;
+        const resolvedModel =
+          hydrated.models.find((m) => m.id === requestedModelId && m.enabled) ??
+          hydrated.models.find((m) => m.enabled);
+        return sendJsonRpcResult(
+          reply,
+          rpcId,
+          buildContextSnapshot(0, {
+            totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
+            autocompactThresholdRatio: hydrated.autocompactThresholdRatio,
+            autocompactBufferRatio: hydrated.autocompactBufferRatio,
+            systemPromptText: hydrated.systemInstructions || "",
+            systemToolDefsText: "",
+            mcpAssets: [],
+            skills: [],
+            memoryFiles: []
+          })
+        );
+      }
+      if (method === "trace.stats") {
+        return sendJsonRpcResult(reply, rpcId, {
+          totalRuns: 0,
+          totalSpans: 0,
+          payloadBytes: 0,
+          dbBytes: 0
+        });
+      }
+      if (method === "workspace.storageStats") {
+        return sendJsonRpcResult(reply, rpcId, {
+          totalBytes: 0,
+          workspaceBytes: 0,
+          dataBytes: 0,
+          dbBytes: 0,
+          attachmentsBytes: 0,
+          sessionCount: 0
+        });
+      }
+      return sendJsonRpcError(reply, rpcId, -32602, "请先创建或选择会话。");
+    }
+
+    // 6. 会话独占隔离空间内执行（每个 sessionId 路由到专属 csp_<sessionId> 实例）
+    try {
+      await deps.cloudSessionSpaceService.assertSessionAccess(targetSessionId, {
+        userId: ctx.user.id,
+        orgId: ctx.activeOrg.id,
+        allowAdminInOrg: true,
+        isAdmin
+      });
+    } catch (err) {
+      if (err instanceof HttpError && err.code === "SESSION_NOT_FOUND") {
+        return sendJsonRpcError(reply, rpcId, -32000, err.message);
+      }
+      throw err;
+    }
+
+    let endpoint: SandboxEndpointInfo;
+    try {
+      endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return sendJsonRpcError(reply, rpcId, -32000, msg);
+    }
+
     const runtimeCtxB64 = await buildEncodedRuntimeContext(
       deps,
       ctx.activeOrg.id,
       ctx.user.id,
-      workspaceId,
+      targetSessionId,
       req.headers.host,
-      typeof req.headers["x-forwarded-proto"] === "string"
-        ? req.headers["x-forwarded-proto"]
-        : "http"
+      proto
     );
+    const headers = buildForwardHeaders(req, runtimeCtxB64, endpoint.internalToken);
 
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "x-harness-runtime-context": runtimeCtxB64
-    };
-    if (endpoint.internalToken) {
-      headers["x-harness-internal-token"] = endpoint.internalToken;
-    }
-    const clientIdHeader = req.headers["x-harness-client-id"];
-    if (typeof clientIdHeader === "string" && clientIdHeader.trim()) {
-      headers["x-harness-client-id"] = clientIdHeader.trim().slice(0, 120);
-    }
-    const deviceLabelHeader = req.headers["x-harness-device-label"];
-    if (typeof deviceLabelHeader === "string" && deviceLabelHeader.trim()) {
-      headers["x-harness-device-label"] = deviceLabelHeader.trim().slice(0, 240);
-    }
-
-    const body = req.body as { method?: string; params?: Record<string, unknown> } | undefined;
     const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
       method: "POST",
       headers,
       body: JSON.stringify(req.body)
     });
-    const text = await upstream.text();
+    let text = await upstream.text();
 
-    if (upstream.ok && body?.method === "session.create") {
+    if (upstream.ok) {
       try {
-        const parsed = JSON.parse(text) as { result?: { id?: string; isEphemeral?: boolean } };
-        if (parsed.result?.isEphemeral && parsed.result.id) {
-          await deps.auditService.record({
-            orgId: ctx.activeOrg.id,
-            actorUserId: ctx.user.id,
-            actorEmail: ctx.user.email,
-            action: "session.ephemeral.create",
-            targetType: "session",
-            targetId: parsed.result.id,
-            sourceIp: ctx.sourceIp,
-            result: "success",
-            detail: { workspaceId, ephemeral: true }
-          });
-        } else if (parsed.result?.id && !parsed.result.isEphemeral) {
-          await deps.workspaceService
-            .recordLastActiveSessionId(workspaceId, parsed.result.id)
-            .catch(() => {});
-        }
-      } catch {
-        // 忽略审计解析异常，不阻塞沙箱主流程
-      }
-    } else if (upstream.ok && body?.method === "session.delete") {
-      try {
-        const parsed = JSON.parse(text) as {
-          result?: { deleted?: boolean; wasEphemeral?: boolean };
-        };
-        const targetSessionId =
-          typeof body.params?.sessionId === "string" ? body.params.sessionId : undefined;
-        if (targetSessionId && parsed.result?.deleted !== false && !parsed.result?.wasEphemeral) {
-          await deps.workspaceService
-            .clearLastActiveSessionIdIfMatches(workspaceId, targetSessionId)
-            .catch(() => {});
-        }
-        if (parsed.result?.wasEphemeral && targetSessionId) {
-          await deps.auditService.record({
-            orgId: ctx.activeOrg.id,
-            actorUserId: ctx.user.id,
-            actorEmail: ctx.user.email,
-            action: "session.ephemeral.cleanup",
-            targetType: "session",
-            targetId: targetSessionId,
-            sourceIp: ctx.sourceIp,
-            result: "success",
-            detail: { workspaceId, ephemeral: true, deleted: Boolean(parsed.result.deleted) }
-          });
-        }
-      } catch {
-        // 忽略审计解析异常，不阻塞沙箱主流程
-      }
-    } else if (upstream.ok && body?.method === "session.takeoverControl") {
-      try {
-        const parsed = JSON.parse(text) as {
-          result?: {
-            sessionId?: string;
-            takenOver?: boolean;
-            control?: { controlEpoch?: number };
+        if (method === "session.update") {
+          const updatedMeta = await deps.cloudSessionSpaceService.updateCloudSessionMetadata(
+            targetSessionId,
+            {
+              title: typeof params.title === "string" ? params.title : undefined,
+              isUnread: typeof params.isUnread === "boolean" ? params.isUnread : undefined,
+              isPinned: typeof params.isPinned === "boolean" ? params.isPinned : undefined,
+              isArchived: typeof params.isArchived === "boolean" ? params.isArchived : undefined,
+              groupId:
+                params.groupId === null || typeof params.groupId === "string"
+                  ? (params.groupId as string | null)
+                  : undefined
+            },
+            { userId: ctx.user.id, orgId: ctx.activeOrg.id }
+          );
+          const parsed = JSON.parse(text) as { result?: SessionSummary; error?: unknown };
+          if (parsed.result) {
+            parsed.result = {
+              ...parsed.result,
+              ...(updatedMeta.groupId ? { groupId: updatedMeta.groupId } : {}),
+              workspaceRoot: ""
+            };
+            if (params.groupId === null) {
+              delete parsed.result.groupId;
+            }
+            text = JSON.stringify(parsed);
+          }
+        } else if (method === "session.get") {
+          const parsed = JSON.parse(text) as {
+            result?: { session?: SessionSummary };
+            error?: unknown;
           };
-        };
-        if (parsed.result?.takenOver && parsed.result.sessionId) {
-          await deps.auditService.record({
-            orgId: ctx.activeOrg.id,
-            actorUserId: ctx.user.id,
-            actorEmail: ctx.user.email,
-            action: "session.control.takeover",
-            targetType: "session",
-            targetId: parsed.result.sessionId,
-            sourceIp: ctx.sourceIp,
-            result: "success",
-            detail: {
-              workspaceId,
-              controlEpoch: parsed.result.control?.controlEpoch ?? null
+          if (parsed.result?.session) {
+            await deps.cloudSessionSpaceService
+              .syncSessionSummaryFromSandbox(targetSessionId, parsed.result.session)
+              .catch(() => {});
+            const row = await deps.cloudSessionSpaceService
+              .getSessionRowOrThrow(targetSessionId)
+              .catch(() => null);
+            parsed.result.session = {
+              ...parsed.result.session,
+              workspaceRoot: "",
+              ...(row?.group_id ? { groupId: row.group_id } : {})
+            };
+            if (row && !row.is_ephemeral) {
+              await deps.cloudSessionSpaceService
+                .recordLastActiveSessionId(ctx.activeOrg.id, ctx.user.id, targetSessionId)
+                .catch(() => {});
             }
-          });
-        }
-      } catch {
-        // 忽略审计解析异常，不阻塞沙箱主流程
-      }
-    } else if (upstream.ok && body?.method === "session.resumeTakeover") {
-      try {
-        const parsed = JSON.parse(text) as { result?: { resumed?: boolean }; error?: unknown };
-        const targetSessionId =
-          typeof body.params?.sessionId === "string" ? body.params.sessionId : undefined;
-        if (!parsed.error && parsed.result?.resumed && targetSessionId) {
-          await deps.auditService.record({
-            orgId: ctx.activeOrg.id,
-            actorUserId: ctx.user.id,
-            actorEmail: ctx.user.email,
-            action: "session.takeover.resolve",
-            targetType: "session",
-            targetId: targetSessionId,
-            sourceIp: ctx.sourceIp,
-            result: "success",
-            detail: {
-              workspaceId,
-              interruptId:
-                typeof body.params?.interruptId === "string" ? body.params.interruptId : null,
-              resolution:
-                typeof body.params?.resolution === "string" ? body.params.resolution : null
-            }
-          });
-        }
-      } catch {
-        // 忽略审计解析异常，不阻塞沙箱主流程
-      }
-    }
-
-    if (body?.method === "routine.upsert" || body?.method === "routine.delete") {
-      try {
-        await deps.scheduler.syncWorkspaceRoutines(ctx.activeOrg.id, workspaceId, ctx.user.id);
-        const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
-        });
-        if (listRes.ok) {
-          const parsed = (await listRes.json()) as { result?: RoutineDefinition[] };
-          if (Array.isArray(parsed.result)) {
-            await deps.runtimeDataService.syncWorkspaceRoutinesToDb(
-              ctx.activeOrg.id,
-              workspaceId,
-              ctx.user.id,
-              parsed.result
-            );
+            text = JSON.stringify(parsed);
+          }
+        } else if (method === "session.send") {
+          const parsedSend = JSON.parse(text) as { result?: unknown; error?: unknown };
+          if (!parsedSend.error) {
+            await deps.cloudSessionSpaceService.markSessionRunning(targetSessionId).catch(() => {});
+          }
+          const row = await deps.cloudSessionSpaceService
+            .getSessionRowOrThrow(targetSessionId)
+            .catch(() => null);
+          if (row && !row.is_ephemeral) {
+            await deps.cloudSessionSpaceService
+              .recordLastActiveSessionId(ctx.activeOrg.id, ctx.user.id, targetSessionId)
+              .catch(() => {});
+          }
+        } else if (method === "session.takeoverControl") {
+          const parsed = JSON.parse(text) as {
+            result?: {
+              sessionId?: string;
+              takenOver?: boolean;
+              control?: { controlEpoch?: number };
+            };
+          };
+          if (parsed.result?.takenOver && parsed.result.sessionId) {
+            await deps.auditService.record({
+              orgId: ctx.activeOrg.id,
+              actorUserId: ctx.user.id,
+              actorEmail: ctx.user.email,
+              action: "session.control.takeover",
+              targetType: "session",
+              targetId: parsed.result.sessionId,
+              sourceIp: ctx.sourceIp,
+              result: "success",
+              detail: {
+                sessionId: targetSessionId,
+                controlEpoch: parsed.result.control?.controlEpoch ?? null
+              }
+            });
+          }
+        } else if (method === "session.resumeTakeover") {
+          const parsed = JSON.parse(text) as { result?: { resumed?: boolean }; error?: unknown };
+          if (!parsed.error && parsed.result?.resumed) {
+            await deps.auditService.record({
+              orgId: ctx.activeOrg.id,
+              actorUserId: ctx.user.id,
+              actorEmail: ctx.user.email,
+              action: "session.takeover.resolve",
+              targetType: "session",
+              targetId: targetSessionId,
+              sourceIp: ctx.sourceIp,
+              result: "success",
+              detail: {
+                sessionId: targetSessionId,
+                interruptId:
+                  typeof params.interruptId === "string" ? params.interruptId : null,
+                resolution:
+                  typeof params.resolution === "string" ? params.resolution : null
+              }
+            });
           }
         }
-      } catch (err) {
-        console.error("[control-plane] Failed to sync workspace routines after RPC:", err);
+      } catch {
+        // 忽略审计或同步解析异常，不阻塞沙箱主流程
       }
     }
 
-    const rewritten = rewriteVncUrls(text, req, workspaceId, endpoint.vncWsUrl);
+    if (upstream.status === 503) {
+      return sendJsonRpcError(reply, rpcId, -32000, "会话空间已停止或正在关闭，请稍后重试。");
+    }
+
+    const rewritten = rewriteVncUrls(text, req, targetSessionId, endpoint.vncWsUrl);
     return reply.status(upstream.status).type("application/json").send(rewritten);
   });
 
   app.post("/upload", async (req, reply) => {
     const ctx = await requireAuth(req, deps.authService);
     const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
-    const workspaceId = await resolveTargetWorkspaceId(
-      req,
-      deps.workspaceService,
-      ctx.activeOrg.id,
-      { id: ctx.user.id, email: ctx.user.email, isAdmin },
-      ctx.sourceIp
-    );
-    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    const bodyObj = (req.body ?? {}) as { sessionId?: string };
+    const sessionId =
+      (typeof bodyObj.sessionId === "string" ? bodyObj.sessionId.trim() : "") ||
+      (typeof req.headers["x-session-id"] === "string" ? req.headers["x-session-id"].trim() : "");
+    if (!sessionId) {
+      throw new HttpError(400, "SESSION_REQUIRED", "请先创建或选择会话后再上传附件。");
+    }
+    await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin
+    });
+    const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
@@ -469,33 +1105,38 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
   // 代理 SSE 流，支持 Bearer Token 或一次性 ?ticket=...
   app.get("/events/:sessionId", async (req, reply) => {
     const { sessionId } = req.params as { sessionId: string };
-    const query = (req.query ?? {}) as { ticket?: string; afterSeq?: string; workspaceId?: string };
+    const query = (req.query ?? {}) as { ticket?: string; afterSeq?: string };
 
     let userId: string;
-    let workspaceId: string;
     if (query.ticket) {
-      const consumed = await deps.authService.consumeWsTicket(query.ticket, "sse");
+      const consumed = await deps.authService.consumeWsTicket(query.ticket, "sse", undefined, {
+        sessionId
+      });
       userId = consumed.userId;
-      workspaceId = consumed.workspaceId;
     } else {
       const ctx = await requireAuth(req, deps.authService);
       const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
       userId = ctx.user.id;
-      workspaceId = await resolveTargetWorkspaceId(
-        req,
-        deps.workspaceService,
-        ctx.activeOrg.id,
-        { id: ctx.user.id, email: ctx.user.email, isAdmin },
-        ctx.sourceIp
-      );
+      await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+        userId: ctx.user.id,
+        orgId: ctx.activeOrg.id,
+        allowAdminInOrg: true,
+        isAdmin
+      });
     }
 
-    const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+    const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const afterSeq = query.afterSeq ?? String(req.headers["last-event-id"] ?? "0");
     const controller = new AbortController();
     const untrack = deps.connections.track(userId, () => controller.abort());
-    req.raw.on("close", () => {
+    const untrackSession =
+      deps.connections.trackSession?.(sessionId, () => controller.abort()) ?? (() => {});
+    const releaseSse = () => {
       untrack();
+      untrackSession();
+    };
+    req.raw.on("close", () => {
+      releaseSse();
       controller.abort();
     });
 
@@ -521,7 +1162,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     const reader = upstream.body?.getReader();
     if (!reader) {
-      untrack();
+      releaseSse();
       return reply;
     }
     const decoder = new TextDecoder();
@@ -535,7 +1176,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         if (lastNewline >= 0) {
           const completeChunk = sseBuffer.slice(0, lastNewline + 1);
           sseBuffer = sseBuffer.slice(lastNewline + 1);
-          reply.raw.write(rewriteVncUrls(completeChunk, req, workspaceId, endpoint.vncWsUrl));
+          reply.raw.write(rewriteVncUrls(completeChunk, req, sessionId, endpoint.vncWsUrl));
         }
       }
       const tail = decoder.decode();
@@ -543,17 +1184,17 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         sseBuffer += tail;
       }
       if (sseBuffer) {
-        reply.raw.write(rewriteVncUrls(sseBuffer, req, workspaceId, endpoint.vncWsUrl));
+        reply.raw.write(rewriteVncUrls(sseBuffer, req, sessionId, endpoint.vncWsUrl));
       }
     } catch {
       // 流已关闭或被主动吊销断开
     } finally {
-      untrack();
+      releaseSse();
     }
     return reply;
   });
 
-  // WebSocket 多路复用 RPC 与事件流代理（在握手阶段 preValidation 强制校验一次性 ticket）
+  // WebSocket 多路复用 RPC 与事件流代理（在握手阶段 preValidation 强制校验一次性 ticket 并按 sessionId 唤醒对应隔离空间）
   app.get(
     "/ws",
     {
@@ -570,33 +1211,54 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     async (clientSocket, req) => {
       const consumed = (
         req as FastifyRequest & {
-          consumedTicket?: { userId: string; orgId: string; workspaceId: string };
+          consumedTicket?: {
+            userId: string;
+            orgId: string;
+            workspaceId?: string;
+            sessionId?: string;
+          };
         }
       ).consumedTicket;
-      if (!consumed) {
+      const targetSessionId = consumed?.sessionId || consumed?.workspaceId;
+      if (!consumed || !targetSessionId) {
         clientSocket.close(4401, "Unauthorized");
         return;
       }
 
-      // 必须在任何异步 await（如沙箱唤醒/健康检查）前同步挂载客户端消息与断开监听，
-      // 防止浏览器在 socket.onopen 首帧发出的 subscribe 指令在 await 期间被丢弃。
+      // 必须在任何异步 await（如沙箱唤醒/健康检查）前同步挂载客户端消息与断开监听
       const pendingMsgs: string[] = [];
       let upstreamWs: WebSocket | null = null;
       let clientClosed = false;
+      let cleanedUp = false;
       let untrack: () => void = () => {};
+      let untrackSession: () => void = () => {};
 
-      const cleanup = () => {
+      const cleanup = (closeCode?: number, closeReason?: string) => {
+        if (cleanedUp) return;
+        cleanedUp = true;
         untrack();
-        if (
-          upstreamWs &&
-          (upstreamWs.readyState === WebSocket.OPEN ||
-            upstreamWs.readyState === WebSocket.CONNECTING)
-        ) {
-          upstreamWs.close();
+        untrackSession();
+        if (upstreamWs) {
+          if (upstreamWs.readyState === WebSocket.OPEN) {
+            upstreamWs.close();
+          } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
+            upstreamWs.terminate();
+          }
         }
-        if (clientSocket.readyState === 1) clientSocket.close();
+        if (clientSocket.readyState === 1) {
+          if (closeCode) {
+            clientSocket.close(closeCode, closeReason);
+          } else {
+            clientSocket.close();
+          }
+        }
       };
-      untrack = deps.connections.track(consumed.userId, cleanup);
+      untrack = deps.connections.track(consumed.userId, () => cleanup());
+      untrackSession =
+        deps.connections.trackSession?.(targetSessionId, () => {
+          clientClosed = true;
+          cleanup(4404, "Session deleted");
+        }) ?? (() => {});
 
       clientSocket.on("message", (buf) => {
         const msg = buf.toString();
@@ -615,10 +1277,17 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         cleanup();
       });
 
-      let endpoint: Awaited<ReturnType<WorkspaceService["ensureWorkspaceSandboxRunning"]>>;
+      let endpoint: SandboxEndpointInfo;
       try {
-        endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
-      } catch {
+        endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
+      } catch (err) {
+        if (
+          err instanceof HttpError &&
+          (err.code === "SESSION_NOT_FOUND" || err.statusCode === 404 || err.statusCode === 410)
+        ) {
+          cleanup(4404, "Session deleted");
+          return;
+        }
         cleanup();
         return;
       }
@@ -632,9 +1301,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
       }
 
-      upstreamWs = new WebSocket(`${endpoint.serverUrl.replace(/^http/, "ws")}/ws`, {
-        headers: wsHeaders
-      });
+      try {
+        upstreamWs = new WebSocket(`${endpoint.serverUrl.replace(/^http/, "ws")}/ws`, {
+          headers: wsHeaders
+        });
+      } catch {
+        cleanup();
+        return;
+      }
 
       upstreamWs.on("open", () => {
         while (pendingMsgs.length > 0 && upstreamWs?.readyState === WebSocket.OPEN) {
@@ -645,17 +1319,21 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       upstreamWs.on("message", (buf) => {
         if (clientSocket.readyState === 1) {
           clientSocket.send(
-            rewriteVncUrls(buf.toString(), req, consumed.workspaceId, endpoint.vncWsUrl)
+            rewriteVncUrls(buf.toString(), req, targetSessionId, endpoint.vncWsUrl)
           );
         }
       });
 
-      upstreamWs.on("close", cleanup);
-      upstreamWs.on("error", cleanup);
+      upstreamWs.on("close", () => cleanup());
+      upstreamWs.on("error", () => cleanup());
+
+      if (clientClosed) {
+        cleanup();
+      }
     }
   );
 
-  // WebSocket Terminal PTY 代理（支持 /ws/terminal/:sessionId 与 /ws/terminal/:sessionId/:terminalId，强制一次性 ticket 校验）
+  // WebSocket Terminal PTY 代理（按 sessionId 唤醒对应隔离空间）
   const registerTerminalProxyRoute = (routePath: string) => {
     app.get(
       routePath,
@@ -702,7 +1380,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         const terminalMeta = (
           req as FastifyRequest & {
             consumedTerminal?: {
-              consumed: { userId: string; orgId: string; workspaceId: string };
+              consumed: { userId: string; orgId: string; workspaceId?: string; sessionId?: string };
               sessionId: string;
               terminalId?: string;
             };
@@ -714,7 +1392,76 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
         const { consumed, sessionId, terminalId } = terminalMeta;
 
-        const endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(consumed.workspaceId);
+        const pendingMsgs: string[] = [];
+        let upstreamWs: WebSocket | null = null;
+        let clientClosed = false;
+        let cleanedUp = false;
+        let untrack: () => void = () => {};
+        let untrackSession: () => void = () => {};
+
+        const cleanup = (closeCode?: number, closeReason?: string) => {
+          if (cleanedUp) return;
+          cleanedUp = true;
+          untrack();
+          untrackSession();
+          if (upstreamWs) {
+            if (upstreamWs.readyState === WebSocket.OPEN) {
+              upstreamWs.close();
+            } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
+              upstreamWs.terminate();
+            }
+          }
+          if (clientSocket.readyState === 1) {
+            if (closeCode) {
+              clientSocket.close(closeCode, closeReason);
+            } else {
+              clientSocket.close();
+            }
+          }
+        };
+        untrack = deps.connections.track(consumed.userId, () => cleanup());
+        untrackSession =
+          deps.connections.trackSession?.(sessionId, () => {
+            clientClosed = true;
+            cleanup(4404, "Session deleted");
+          }) ?? (() => {});
+
+        clientSocket.on("message", (d) => {
+          const msg = d.toString();
+          if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
+            upstreamWs.send(msg);
+          } else {
+            pendingMsgs.push(msg);
+          }
+        });
+        clientSocket.on("close", () => {
+          clientClosed = true;
+          cleanup();
+        });
+        clientSocket.on("error", () => {
+          clientClosed = true;
+          cleanup();
+        });
+
+        let endpoint: SandboxEndpointInfo;
+        try {
+          endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
+        } catch (err) {
+          if (
+            err instanceof HttpError &&
+            (err.code === "SESSION_NOT_FOUND" || err.statusCode === 404 || err.statusCode === 410)
+          ) {
+            cleanup(4404, "Session deleted");
+            return;
+          }
+          cleanup();
+          return;
+        }
+        if (clientClosed || clientSocket.readyState !== 1) {
+          cleanup();
+          return;
+        }
+
         const wsHeaders: Record<string, string> = {};
         if (endpoint.internalToken) {
           wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
@@ -724,37 +1471,27 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         const targetPath = terminalId
           ? `/ws/terminal/${encodeURIComponent(sessionId)}/${encodeURIComponent(terminalId)}`
           : `/ws/terminal/${encodeURIComponent(sessionId)}`;
-        const upstreamWs = new WebSocket(`${baseWs}${targetPath}`, { headers: wsHeaders });
-        const pendingMsgs: string[] = [];
-
-        const cleanup = () => {
-          untrack();
-          if (upstreamWs.readyState === WebSocket.OPEN || upstreamWs.readyState === WebSocket.CONNECTING) {
-            upstreamWs.close();
-          }
-          if (clientSocket.readyState === 1) clientSocket.close();
-        };
-        const untrack = deps.connections.track(consumed.userId, cleanup);
+        try {
+          upstreamWs = new WebSocket(`${baseWs}${targetPath}`, { headers: wsHeaders });
+        } catch {
+          cleanup();
+          return;
+        }
 
         upstreamWs.on("open", () => {
-          while (pendingMsgs.length > 0) {
+          while (pendingMsgs.length > 0 && upstreamWs?.readyState === WebSocket.OPEN) {
             upstreamWs.send(pendingMsgs.shift()!);
           }
         });
         upstreamWs.on("message", (d) => {
           if (clientSocket.readyState === 1) clientSocket.send(d.toString());
         });
-        clientSocket.on("message", (d) => {
-          const msg = d.toString();
-          if (upstreamWs.readyState === WebSocket.OPEN) {
-            upstreamWs.send(msg);
-          } else {
-            pendingMsgs.push(msg);
-          }
-        });
-        clientSocket.on("close", cleanup);
-        upstreamWs.on("close", cleanup);
-        upstreamWs.on("error", cleanup);
+        upstreamWs.on("close", () => cleanup());
+        upstreamWs.on("error", () => cleanup());
+
+        if (clientClosed) {
+          cleanup();
+        }
       }
     );
   };
@@ -762,26 +1499,31 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
   registerTerminalProxyRoute("/ws/terminal/:sessionId");
   registerTerminalProxyRoute("/ws/terminal/:sessionId/:terminalId");
 
-  // WebSocket noVNC 远程接管代理（在握手阶段 preValidation 强制校验一次性 ticket 并写审计日志）
+  // WebSocket noVNC 远程接管代理（按 sessionId 绑定校验一次性 ticket 并写审计日志）
   app.get(
     "/vnc/:workspaceId",
     {
       websocket: true,
       preValidation: async (req) => {
-        const { workspaceId } = req.params as { workspaceId: string };
+        const { workspaceId: targetId } = req.params as { workspaceId: string };
         const query = (req.query ?? {}) as { ticket?: string };
         if (!query.ticket) {
           throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time VNC ticket.");
         }
-        const consumed = await deps.authService.consumeWsTicket(query.ticket, "vnc", workspaceId);
+        const consumed = await deps.authService.consumeWsTicket(query.ticket, "vnc");
+        const matchesSession = consumed.sessionId === targetId;
+        const matchesWorkspace = !consumed.sessionId && consumed.workspaceId === targetId;
+        if (!matchesSession && !matchesWorkspace) {
+          throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session space.");
+        }
         (req as FastifyRequest & { consumedTicket?: typeof consumed }).consumedTicket = consumed;
       }
     },
     async (clientSocket, req) => {
-      const { workspaceId } = req.params as { workspaceId: string };
+      const { workspaceId: targetId } = req.params as { workspaceId: string };
       const consumed = (
         req as FastifyRequest & {
-          consumedTicket?: { userId: string; orgId: string; workspaceId: string };
+          consumedTicket?: { userId: string; orgId: string; workspaceId?: string; sessionId?: string };
         }
       ).consumedTicket;
       if (!consumed) {
@@ -789,8 +1531,6 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         return;
       }
 
-      // 在任何异步 await（审计写入 / 沙箱唤醒）前同步挂载客户端帧缓冲与断开监听，
-      // 防止 noVNC RFB 握手首帧在等待上游连接期间丢失。
       const pendingClientFrames: Array<{ data: WebSocket.RawData; isBinary: boolean }> = [];
       let upstreamVnc: WebSocket | null = null;
       let clientClosed = false;
@@ -833,18 +1573,18 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           orgId: consumed.orgId,
           actorUserId: consumed.userId,
           action: "vnc.takeover.connect",
-          targetType: "workspace",
-          targetId: workspaceId,
+          targetType: "session",
+          targetId,
           sourceIp: extractClientIp(req),
           result: "success"
         });
       } catch {
-        // 审计写入异常不阻断后续资源清理判定，继续走沙箱连接
+        // 审计写入异常不阻断后续连接
       }
 
-      let endpoint: Awaited<ReturnType<WorkspaceService["ensureWorkspaceSandboxRunning"]>>;
+      let endpoint: SandboxEndpointInfo;
       try {
-        endpoint = await deps.workspaceService.ensureWorkspaceSandboxRunning(workspaceId);
+        endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetId);
       } catch {
         cleanup();
         return;
@@ -881,7 +1621,6 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       upstreamVnc.on("close", cleanup);
       upstreamVnc.on("error", cleanup);
 
-      // 防止 upstreamVnc 仍处于 CONNECTING 时因等待服务端事件错过 close 状态
       if (clientClosed) {
         cleanup();
       }

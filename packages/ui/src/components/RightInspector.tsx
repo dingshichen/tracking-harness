@@ -285,7 +285,6 @@ export const RightInspector: React.FC<{
     .slice(-2)
     .join(" · ");
 
-  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
   const isCloudMode =
     executionMode === "cloud" &&
     (authStatus === "authenticated" || Boolean(currentUser));
@@ -302,31 +301,15 @@ export const RightInspector: React.FC<{
       ? "本机"
       : rawHostLabel;
   const hostDisplayTitle = isCloudSandbox
-    ? [hostDisplayLabel, environment?.sandboxId ?? activeWorkspace?.id]
+    ? [hostDisplayLabel, environment?.sandboxId]
         .filter(Boolean)
         .join(" · ")
     : environment?.platform
       ? `${hostDisplayLabel} · ${environment.platform}`
       : hostDisplayLabel;
-  const workspaceDisplayLabel = isCloudSandbox
-    ? activeWorkspace?.name?.trim() ||
-      activeOrg?.name?.trim() ||
-      rootSegments ||
-      "云端工作区"
-    : rootSegments || "未挂载工作目录";
-  const workspaceDisplayTitle = isCloudSandbox
-    ? [
-        activeWorkspace?.name,
-        activeWorkspace?.id ?? environment?.sandboxId,
-        environment?.activeRoot
-      ]
-        .filter(Boolean)
-        .join(" · ") || undefined
-    : environment?.activeRoot;
-  const defaultPresetName =
-    isCloudSandbox && activeWorkspace?.name?.trim()
-      ? activeWorkspace.name.trim()
-      : rootSegments || "默认工作区";
+  const workspaceDisplayLabel = rootSegments || "未挂载工作目录";
+  const workspaceDisplayTitle = environment?.activeRoot;
+  const defaultPresetName = isCloudSandbox ? "云端会话" : rootSegments || "默认工作区";
   const controlRole = resolveSessionControlRole({
     clientId,
     activeSessionStatus,
@@ -663,13 +646,15 @@ export const RightInspector: React.FC<{
               {presetEditorOpen ? "取消" : presetSavedNotice ? "已保存" : "保存"}
             </button>
           </div>
-          <div
-            data-testid="environment-workspace-label"
-            className="mt-1.5 truncate text-fg-secondary"
-            title={workspaceDisplayTitle}
-          >
-            {workspaceDisplayLabel}
-          </div>
+          {!isCloudSandbox && (
+            <div
+              data-testid="environment-workspace-label"
+              className="mt-1.5 truncate text-fg-secondary"
+              title={workspaceDisplayTitle}
+            >
+              {workspaceDisplayLabel}
+            </div>
+          )}
           {environment?.gitBranch && (
             <div
               data-testid="environment-git-summary"

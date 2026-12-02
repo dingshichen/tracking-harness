@@ -1,0 +1,1286 @@
+import { syncSettingsForPluginTransition } from "@tracking-harness/harness-core";
+import {
+  HarnessSettingsSchema,
+  normalizeHarnessSettings,
+  restoreMaskedMcpSecrets,
+  type ActiveCloudSessionItem,
+  type CloudPreferences,
+  type CloudSessionResolveResponse,
+  type CloudSessionSpaceStatus,
+  type CloudSessionSpaceSummary,
+  type HarnessSettings,
+  type HarnessSettingsPatch,
+  type JsonRpcResponse,
+  type PermissionMode,
+  type ReasoningEffort,
+  type SearchableSessionDoc,
+  type SessionGroup,
+  type SessionGroupReference,
+  type SessionSearchParams,
+  type SessionSearchResponse,
+  type SessionSummary,
+  type SessionStatus
+} from "@tracking-harness/protocol";
+import type { ControlPlaneDatabase } from "../db/client.js";
+import { decryptSecret, encryptSecret, randomTokenHex } from "../db/crypto.js";
+import { HttpError, newId, toIso, toNullableIso } from "../errors.js";
+import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
+import type { AuditService } from "./audit-service.js";
+import { assertValidCloudSessionId } from "./workspace-service.js";
+
+interface CloudSessionRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  owner_email?: string;
+  owner_display_name?: string;
+  title: string;
+  session_status: string;
+  permission_mode: PermissionMode;
+  model_id: string | null;
+  reasoning_effort: ReasoningEffort | null;
+  group_id: string | null;
+  is_pinned: boolean;
+  is_archived: boolean;
+  is_unread: boolean;
+  is_ephemeral: boolean;
+  space_id: string;
+  space_status: CloudSessionSpaceStatus;
+  sandbox_id: string | null;
+  sandbox_image: string | null;
+  internal_token_encrypted: string;
+  last_active_at: unknown;
+  last_error: string | null;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+interface CloudGroupRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  name: string;
+  description: string | null;
+  system_instructions: string | null;
+  references_json: unknown;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+const ACTIVE_SESSION_STATUSES = new Set([
+  "running",
+  "awaiting_approval",
+  "awaiting_clarification",
+  "awaiting_takeover"
+]);
+
+function mapRowToSessionSummary(row: CloudSessionRow): SessionSummary {
+  return {
+    id: row.id,
+    title: row.title || "新对话",
+    status: (row.session_status || "idle") as SessionStatus,
+    permissionMode: row.permission_mode || "auto",
+    workspaceRoot: "",
+    ...(row.model_id ? { modelId: row.model_id } : {}),
+    ...(row.reasoning_effort ? { reasoningEffort: row.reasoning_effort } : {}),
+    lastSeq: 0,
+    isUnread: Boolean(row.is_unread),
+    isPinned: Boolean(row.is_pinned),
+    isArchived: Boolean(row.is_archived),
+    ...(row.is_ephemeral ? { isEphemeral: true } : {}),
+    ...(row.group_id ? { groupId: row.group_id } : {}),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapRowToSpaceSummary(row: CloudSessionRow): CloudSessionSpaceSummary {
+  return {
+    sessionId: row.id,
+    orgId: row.org_id,
+    ownerUserId: row.owner_user_id,
+    ownerEmail: row.owner_email,
+    ownerDisplayName: row.owner_display_name,
+    title: row.title || "新对话",
+    sessionStatus: row.session_status || "idle",
+    spaceId: row.space_id,
+    spaceStatus: row.space_status,
+    sandboxId: row.sandbox_id,
+    sandboxImage: row.sandbox_image,
+    lastActiveAt: toNullableIso(row.last_active_at),
+    lastError: row.last_error,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function parseGroupReferences(raw: unknown): SessionGroupReference[] {
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as SessionGroupReference[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(raw) ? (raw as SessionGroupReference[]) : [];
+}
+
+function mapGroupRow(row: CloudGroupRow): SessionGroup {
+  return {
+    id: row.id,
+    name: row.name,
+    sortOrder: 0,
+    ...(row.description ? { description: row.description } : {}),
+    ...(row.system_instructions ? { systemInstructions: row.system_instructions } : {}),
+    references: parseGroupReferences(row.references_json),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function parseJsonObject(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return {};
+}
+
+/**
+ * 云端按会话独立隔离空间台账、生命周期、组织空间限额与跨设备偏好服务。
+ * 每个云端会话独占一个隔离容器/数据目录，绝不共享工作区，也不保留隐藏工作区作为额度挂钩。
+ * @author ding.shichen
+ */
+export class CloudSessionSpaceService {
+  constructor(
+    private readonly db: ControlPlaneDatabase,
+    private readonly sandboxManager: ISandboxLifecycleManager,
+    private readonly audit: AuditService,
+    private readonly encryptionKey?: string
+  ) {}
+
+  private buildSpaceId(sessionId: string): string {
+    const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96);
+    return `csp_${safe}`;
+  }
+
+  /**
+   * 回收组织内超过保留天数且已非运行中的历史会话空间容器与卷。
+   * @author ding.shichen
+   */
+  async purgeExpiredSpaces(orgId: string): Promise<number> {
+    const orgRes = await this.db.query<{ session_space_retention_days: number }>(
+      "SELECT session_space_retention_days FROM cc_organizations WHERE id = $1",
+      [orgId]
+    );
+    const retentionDays = Math.max(1, Number(orgRes.rows[0]?.session_space_retention_days ?? 30));
+    const cutoffIso = new Date(Date.now() - retentionDays * 86_400_000).toISOString();
+
+    const expiredRes = await this.db.query<CloudSessionRow>(
+      `SELECT * FROM cc_cloud_sessions
+       WHERE org_id = $1
+         AND space_status NOT IN ('purged', 'running')
+         AND last_active_at < $2::timestamptz`,
+      [orgId, cutoffIso]
+    );
+
+    let purgedCount = 0;
+    for (const row of expiredRes.rows) {
+      if (!row.space_id.startsWith("rtn_")) {
+        await this.sandboxManager.removeSandbox?.(row.space_id, true).catch(() => false);
+        if (!this.sandboxManager.removeSandbox) {
+          await this.sandboxManager.stopSandbox(row.space_id).catch(() => false);
+        }
+      }
+      await this.db.query(
+        `UPDATE cc_cloud_sessions
+         SET space_status = 'purged', sandbox_id = NULL, updated_at = NOW()
+         WHERE id = $1`,
+        [row.id]
+      );
+      await this.audit
+        .record({
+          orgId,
+          actorUserId: row.owner_user_id,
+          action: "session_space.purge_expired",
+          targetType: "session_space",
+          targetId: row.id,
+          result: "success",
+          detail: { spaceId: row.space_id, retentionDays }
+        })
+        .catch(() => {});
+      purgedCount += 1;
+    }
+    return purgedCount;
+  }
+
+  async markSessionRunning(sessionId: string): Promise<void> {
+    await this.db.query(
+      `UPDATE cc_cloud_sessions
+       SET session_status = 'running',
+           last_active_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $1`,
+      [sessionId]
+    );
+  }
+
+  async listUserSessions(orgId: string, userId: string): Promise<SessionSummary[]> {
+    const res = await this.db.query<CloudSessionRow>(
+      `SELECT * FROM cc_cloud_sessions
+       WHERE org_id = $1 AND owner_user_id = $2 AND is_ephemeral = FALSE AND space_status <> 'purged'
+       ORDER BY updated_at DESC`,
+      [orgId, userId]
+    );
+    const items = await Promise.all(
+      res.rows.map(async (row) => {
+        const base = mapRowToSessionSummary(row);
+        if (row.space_status !== "running") {
+          return base;
+        }
+        try {
+          const endpoint = await this.getRunningSessionSpaceEndpoint(row.id);
+          if (!endpoint) return base;
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (endpoint.internalToken) {
+            headers["x-harness-internal-token"] = endpoint.internalToken;
+          }
+          const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `list_${row.id}`,
+              method: "session.list",
+              params: {}
+            }),
+            signal: AbortSignal.timeout(2000)
+          });
+          if (!rpcRes.ok) return base;
+          const payload = (await rpcRes.json()) as { result?: SessionSummary[] };
+          const live = Array.isArray(payload.result)
+            ? payload.result.find((s) => s.id === row.id)
+            : undefined;
+          if (!live) return base;
+          return {
+            ...base,
+            ...live,
+            workspaceRoot: "",
+            ...(row.group_id ? { groupId: row.group_id } : {})
+          };
+        } catch {
+          return base;
+        }
+      })
+    );
+    items.sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+    return items;
+  }
+
+  async searchUserSessions(
+    orgId: string,
+    userId: string,
+    params: SessionSearchParams
+  ): Promise<SessionSearchResponse> {
+    const query = params.query?.trim() ?? "";
+    const queryLower = query.toLowerCase();
+    const sessions = await this.listUserSessions(orgId, userId);
+    const itemsById = new Map<string, SessionSearchResponse["items"][number]>();
+
+    // 先并发检索当前运行中会话空间的全文索引（消息、工具、产物），不额外唤醒已停止空间
+    await Promise.all(
+      sessions.map(async (s) => {
+        if (!params.includeArchived && s.isArchived) return;
+        if (params.groupId && s.groupId !== params.groupId) return;
+        try {
+          const endpoint = await this.getRunningSessionSpaceEndpoint(s.id);
+          if (!endpoint) return;
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (endpoint.internalToken) {
+            headers["x-harness-internal-token"] = endpoint.internalToken;
+          }
+          const res = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `srch_${s.id}`,
+              method: "session.search",
+              params
+            }),
+            signal: AbortSignal.timeout(2500)
+          });
+          if (!res.ok) return;
+          const rpc = (await res.json()) as { result?: SessionSearchResponse; error?: unknown };
+          for (const hit of rpc.result?.items ?? []) {
+            if (hit.sessionId === s.id) {
+              itemsById.set(s.id, {
+                ...hit,
+                ...(s.groupId ? { groupId: s.groupId } : {})
+              });
+            }
+          }
+        } catch {
+          // 忽略单个运行中空间超时
+        }
+      })
+    );
+
+    // 对未命中全文索引（或已休眠）的会话补充标题匹配
+    for (const s of sessions) {
+      if (itemsById.has(s.id)) continue;
+      if (!params.includeArchived && s.isArchived) continue;
+      if (params.groupId && s.groupId !== params.groupId) continue;
+      const titleLower = s.title.toLowerCase();
+      if (queryLower && !titleLower.includes(queryLower)) continue;
+      const idx = queryLower ? titleLower.indexOf(queryLower) : 0;
+      const rangeEnd = queryLower ? Math.max(idx + queryLower.length, 1) : Math.max(s.title.length, 1);
+      itemsById.set(s.id, {
+        sessionId: s.id,
+        sessionTitle: s.title,
+        sessionStatus: s.status,
+        isPinned: s.isPinned,
+        isArchived: s.isArchived,
+        ...(s.groupId ? { groupId: s.groupId } : {}),
+        updatedAt: s.updatedAt,
+        hitKind: "title",
+        snippet: s.title,
+        matchRanges: s.title.length > 0 ? [[Math.max(0, idx), Math.min(s.title.length, rangeEnd)]] : [],
+        matchedAt: s.updatedAt,
+        matchCount: 1
+      });
+    }
+
+    const items = Array.from(itemsById.values()).sort(
+      (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+    );
+    const limit = Math.max(1, Math.min(params.limit ?? 20, 50));
+    const offset = Math.max(0, params.offset ?? 0);
+    const sliced = items.slice(offset, offset + limit);
+    return {
+      query: params.query ?? "",
+      items: sliced,
+      total: items.length,
+      limit,
+      offset,
+      hasMore: offset + sliced.length < items.length
+    };
+  }
+
+  async listOrgSessionSpaces(orgId: string): Promise<CloudSessionSpaceSummary[]> {
+    const res = await this.db.query<CloudSessionRow>(
+      `SELECT s.*, u.email AS owner_email, u.display_name AS owner_display_name
+       FROM cc_cloud_sessions s
+       JOIN cc_users u ON u.id = s.owner_user_id
+       WHERE s.org_id = $1 AND s.space_status <> 'purged'
+       ORDER BY s.updated_at DESC`,
+      [orgId]
+    );
+    return res.rows.map(mapRowToSpaceSummary);
+  }
+
+  async getSessionRowOrThrow(sessionId: string): Promise<CloudSessionRow> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const res = await this.db.query<CloudSessionRow>(
+      `SELECT s.*, u.email AS owner_email, u.display_name AS owner_display_name
+       FROM cc_cloud_sessions s
+       JOIN cc_users u ON u.id = s.owner_user_id
+       WHERE s.id = $1`,
+      [cleanId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new HttpError(404, "SESSION_NOT_FOUND", `未找到目标会话：${cleanId}`);
+    }
+    return row;
+  }
+
+  async assertSessionAccess(
+    sessionId: string,
+    actor: { userId: string; orgId: string; allowAdminInOrg?: boolean; isAdmin?: boolean }
+  ): Promise<CloudSessionSpaceSummary> {
+    const row = await this.getSessionRowOrThrow(sessionId);
+    if (row.org_id !== actor.orgId) {
+      throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
+    }
+    const isOwner = row.owner_user_id === actor.userId;
+    const adminAllowed = Boolean(actor.allowAdminInOrg && actor.isAdmin);
+    if (!isOwner && !adminAllowed) {
+      throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
+    }
+    return mapRowToSpaceSummary(row);
+  }
+
+  async createCloudSession(
+    orgId: string,
+    owner: { userId: string; email: string; sourceIp?: string },
+    input: {
+      title?: string;
+      permissionMode?: PermissionMode;
+      modelId?: string;
+      reasoningEffort?: ReasoningEffort;
+      groupId?: string;
+      isEphemeral?: boolean;
+    } = {},
+    runtimeContextHeader?: string
+  ): Promise<SessionSummary> {
+    await this.purgeExpiredSpaces(orgId);
+
+    const isEphemeral = Boolean(input.isEphemeral);
+    if (!isEphemeral && input.groupId) {
+      const grpRes = await this.db.query(
+        "SELECT id FROM cc_cloud_session_groups WHERE id = $1 AND org_id = $2 AND owner_user_id = $3",
+        [input.groupId, orgId, owner.userId]
+      );
+      if (!grpRes.rows[0]) {
+        throw new HttpError(404, "GROUP_NOT_FOUND", "指定的会话分组不存在。");
+      }
+    }
+
+    const sessionId = newId("sess");
+    const spaceId = this.buildSpaceId(sessionId);
+    const internalToken = randomTokenHex(32);
+    const encryptedToken = encryptSecret(internalToken, this.encryptionKey);
+    const title = input.title?.trim() || (isEphemeral ? "临时对话" : "新对话");
+    const permissionMode = input.permissionMode ?? "auto";
+
+    await this.db.transaction(async (tx) => {
+      const orgRes = await tx.query<{
+        max_retained_session_spaces: number;
+        max_running_session_spaces: number;
+        sandbox_image: string;
+        default_permission_mode: PermissionMode;
+      }>(
+        `SELECT max_retained_session_spaces, max_running_session_spaces, sandbox_image, default_permission_mode
+         FROM cc_organizations WHERE id = $1`,
+        [orgId]
+      );
+      const org = orgRes.rows[0];
+      if (!org) throw new HttpError(404, "ORG_NOT_FOUND", "组织不存在。");
+
+      const retainedRes = await tx.query<{ cnt: string | number }>(
+        `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
+         WHERE org_id = $1 AND space_status <> 'purged'`,
+        [orgId]
+      );
+      const retainedLimit = Number(org.max_retained_session_spaces);
+      if (Number(retainedRes.rows[0]?.cnt ?? 0) >= retainedLimit) {
+        throw new HttpError(
+          403,
+          "SESSION_SPACE_RETENTION_LIMIT",
+          `已达到组织可保留的会话空间数量上限（${retainedLimit}），请删除旧会话或联系管理员调整。`
+        );
+      }
+
+      const runningRes = await tx.query<{ cnt: string | number }>(
+        `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
+         WHERE org_id = $1 AND space_status = 'running'`,
+        [orgId]
+      );
+      const runningLimit = Number(org.max_running_session_spaces);
+      if (Number(runningRes.rows[0]?.cnt ?? 0) >= runningLimit) {
+        throw new HttpError(
+          429,
+          "RUNNING_SESSION_SPACE_LIMIT",
+          `已达到组织同时运行的会话空间上限（${runningLimit}），请稍后再试或停止其他活跃会话。`
+        );
+      }
+
+      await tx.query(
+        `INSERT INTO cc_cloud_sessions (
+           id, org_id, owner_user_id, title, session_status, permission_mode,
+           model_id, reasoning_effort, group_id, is_ephemeral,
+           space_id, space_status, sandbox_image, internal_token_encrypted
+         ) VALUES ($1,$2,$3,$4,'idle',$5,$6,$7,$8,$9,$10,'stopped',$11,$12)`,
+        [
+          sessionId,
+          orgId,
+          owner.userId,
+          title,
+          input.permissionMode ?? org.default_permission_mode ?? permissionMode,
+          input.modelId ?? null,
+          input.reasoningEffort ?? null,
+          !isEphemeral && input.groupId ? input.groupId : null,
+          isEphemeral,
+          spaceId,
+          org.sandbox_image,
+          encryptedToken
+        ]
+      );
+    });
+
+    try {
+      const endpoint = await this.ensureSessionSpaceRunning(sessionId);
+      const userSettings = await this.getUserCloudSettingsRaw(orgId, owner.userId);
+      await this.syncSettingsToSpace(endpoint, userSettings, runtimeContextHeader).catch(() => {});
+
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (endpoint.internalToken) {
+        headers["x-harness-internal-token"] = endpoint.internalToken;
+      }
+      if (runtimeContextHeader) {
+        headers["x-harness-runtime-context"] = runtimeContextHeader;
+      }
+
+      const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `create_${sessionId}`,
+          method: "session.create",
+          params: {
+            id: sessionId,
+            title,
+            ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+            ...(input.modelId ? { modelId: input.modelId } : {}),
+            ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+            ...(input.isEphemeral ? { isEphemeral: true } : {})
+          }
+        })
+      });
+      if (!upstream.ok) {
+        throw new Error(`会话空间初始化失败（HTTP ${upstream.status}）`);
+      }
+      const rpc = (await upstream.json()) as JsonRpcResponse;
+      if (rpc.error || !rpc.result) {
+        throw new Error(rpc.error?.message || "会话空间初始化失败。");
+      }
+      const summary = rpc.result as SessionSummary;
+      await this.syncSessionSummaryFromSandbox(sessionId, summary);
+
+      if (!isEphemeral) {
+        await this.recordLastActiveSessionId(orgId, owner.userId, sessionId).catch(() => {});
+      } else {
+        await this.audit
+          .record({
+            orgId,
+            actorUserId: owner.userId,
+            actorEmail: owner.email,
+            action: "session.ephemeral.create",
+            targetType: "session",
+            targetId: sessionId,
+            sourceIp: owner.sourceIp,
+            result: "success",
+            detail: { spaceId, ephemeral: true }
+          })
+          .catch(() => {});
+      }
+
+      return {
+        ...summary,
+        workspaceRoot: "",
+        ...(input.groupId && !isEphemeral ? { groupId: input.groupId } : {})
+      };
+    } catch (err) {
+      await this.sandboxManager.removeSandbox?.(spaceId, true).catch(() => {});
+      await this.db.query("DELETE FROM cc_cloud_sessions WHERE id = $1", [sessionId]).catch(() => {});
+      throw err;
+    }
+  }
+
+  async ensureSessionSpaceRunning(sessionId: string): Promise<SandboxEndpointInfo> {
+    const row = await this.getSessionRowOrThrow(sessionId);
+    if (row.space_status === "purged") {
+      throw new HttpError(410, "SESSION_SPACE_PURGED", "该会话空间已超过保留期并被清理。");
+    }
+    const existing = await this.sandboxManager.getSandbox(row.space_id);
+    const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
+
+    if (!existing || existing.status !== "running") {
+      const orgRes = await this.db.query<{
+        max_running_session_spaces: number;
+        sandbox_image: string;
+      }>(
+        "SELECT max_running_session_spaces, sandbox_image FROM cc_organizations WHERE id = $1",
+        [row.org_id]
+      );
+      const org = orgRes.rows[0];
+      const runningRes = await this.db.query<{ cnt: string | number }>(
+        `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
+         WHERE org_id = $1 AND space_status = 'running' AND id <> $2`,
+        [row.org_id, sessionId]
+      );
+      const limit = Number(org?.max_running_session_spaces ?? 20);
+      if (org && Number(runningRes.rows[0]?.cnt ?? 0) >= limit) {
+        throw new HttpError(
+          429,
+          "RUNNING_SESSION_SPACE_LIMIT",
+          `已达到组织同时运行的会话空间上限（${limit}），请稍后再试或停止其他活跃会话。`
+        );
+      }
+    }
+
+    try {
+      const endpoint = await this.sandboxManager.ensureSandbox(row.owner_user_id, row.space_id, {
+        image: row.sandbox_image || undefined,
+        internalToken
+      });
+      await this.db.query(
+        `UPDATE cc_cloud_sessions
+         SET sandbox_id = $1,
+             space_status = 'running',
+             sandbox_image = COALESCE($2, sandbox_image),
+             last_active_at = NOW(),
+             last_error = NULL,
+             updated_at = NOW()
+         WHERE id = $3`,
+        [endpoint.sandboxId, endpoint.image ?? null, sessionId]
+      );
+      return {
+        ...endpoint,
+        internalToken: endpoint.internalToken || internalToken
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.db.query(
+        "UPDATE cc_cloud_sessions SET space_status = 'error', last_error = $1, updated_at = NOW() WHERE id = $2",
+        [msg, sessionId]
+      );
+      throw err;
+    }
+  }
+
+  async getRunningSessionSpaceEndpoint(sessionId: string): Promise<SandboxEndpointInfo | null> {
+    const row = await this.getSessionRowOrThrow(sessionId);
+    if (row.space_status !== "running") return null;
+    const existing = await this.sandboxManager.getSandbox(row.space_id);
+    if (!existing || existing.status !== "running") return null;
+    const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
+    return {
+      ...existing,
+      internalToken: existing.internalToken || internalToken
+    };
+  }
+
+  async stopSessionSpace(
+    sessionId: string,
+    actor?: { userId: string; email: string; orgId: string; sourceIp?: string }
+  ): Promise<boolean> {
+    const row = await this.getSessionRowOrThrow(sessionId);
+    const stopped = await this.sandboxManager.stopSandbox(row.space_id);
+    await this.db.query(
+      "UPDATE cc_cloud_sessions SET space_status = 'stopped', updated_at = NOW() WHERE id = $1 AND space_status <> 'purged'",
+      [sessionId]
+    );
+    if (actor) {
+      await this.audit.record({
+        orgId: actor.orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "session_space.stop",
+        targetType: "session_space",
+        targetId: sessionId,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { spaceId: row.space_id }
+      });
+    }
+    return stopped;
+  }
+
+  async restartSessionSpace(
+    sessionId: string,
+    actor: { userId: string; email: string; orgId: string; sourceIp?: string }
+  ): Promise<SandboxEndpointInfo> {
+    await this.stopSessionSpace(sessionId);
+    const endpoint = await this.ensureSessionSpaceRunning(sessionId);
+    await this.audit.record({
+      orgId: actor.orgId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: "session_space.restart",
+      targetType: "session_space",
+      targetId: sessionId,
+      sourceIp: actor.sourceIp,
+      result: "success"
+    });
+    return endpoint;
+  }
+
+  async stopAllUserSpaces(userId: string): Promise<void> {
+    const res = await this.db.query<{ id: string }>(
+      "SELECT id FROM cc_cloud_sessions WHERE owner_user_id = $1 AND space_status = 'running'",
+      [userId]
+    );
+    for (const row of res.rows) {
+      await this.stopSessionSpace(row.id).catch(() => {});
+    }
+  }
+
+  async deleteCloudSession(
+    sessionId: string,
+    actor: { userId: string; email: string; orgId: string; isAdmin?: boolean; sourceIp?: string }
+  ): Promise<{ deleted: boolean; wasEphemeral?: boolean }> {
+    const row = await this.getSessionRowOrThrow(sessionId);
+    await this.assertSessionAccess(sessionId, {
+      userId: actor.userId,
+      orgId: actor.orgId,
+      allowAdminInOrg: true,
+      isAdmin: actor.isAdmin
+    });
+
+    if (row.space_id.startsWith("rtn_")) {
+      const running = await this.sandboxManager.getSandbox(row.space_id).catch(() => null);
+      if (running && running.status === "running") {
+        const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        const token = running.internalToken || internalToken;
+        if (token) {
+          headers["x-harness-internal-token"] = token;
+        }
+        await fetch(`${running.serverUrl}/rpc`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: `del_rtn_sess_${Date.now()}`,
+            method: "session.delete",
+            params: { sessionId }
+          })
+        }).catch(() => {});
+      }
+    } else {
+      await this.sandboxManager.removeSandbox?.(row.space_id, true).catch(() => {});
+      if (!this.sandboxManager.removeSandbox) {
+        await this.sandboxManager.stopSandbox(row.space_id).catch(() => {});
+      }
+    }
+
+    await this.db.query("DELETE FROM cc_cloud_sessions WHERE id = $1", [sessionId]);
+    await this.clearLastActiveSessionIdIfMatches(row.org_id, row.owner_user_id, sessionId).catch(
+      () => {}
+    );
+
+    await this.audit.record({
+      orgId: actor.orgId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: row.is_ephemeral ? "session.ephemeral.cleanup" : "session_space.delete",
+      targetType: row.is_ephemeral ? "session" : "session_space",
+      targetId: sessionId,
+      sourceIp: actor.sourceIp,
+      result: "success",
+      detail: { spaceId: row.space_id, ephemeral: Boolean(row.is_ephemeral) }
+    });
+
+    return { deleted: true, wasEphemeral: Boolean(row.is_ephemeral) };
+  }
+
+  async updateCloudSessionMetadata(
+    sessionId: string,
+    patch: {
+      title?: string;
+      isUnread?: boolean;
+      isPinned?: boolean;
+      isArchived?: boolean;
+      groupId?: string | null;
+    },
+    actor: { userId: string; orgId: string }
+  ): Promise<SessionSummary> {
+    await this.assertSessionAccess(sessionId, actor);
+    if (patch.groupId) {
+      const grp = await this.db.query(
+        "SELECT id FROM cc_cloud_session_groups WHERE id = $1 AND org_id = $2 AND owner_user_id = $3",
+        [patch.groupId, actor.orgId, actor.userId]
+      );
+      if (!grp.rows[0]) {
+        throw new HttpError(404, "GROUP_NOT_FOUND", "指定的会话分组不存在。");
+      }
+    }
+
+    const sets: string[] = ["updated_at = NOW()"];
+    const params: unknown[] = [];
+    if (patch.title !== undefined) {
+      params.push(patch.title.trim() || "新对话");
+      sets.push(`title = $${params.length}`);
+    }
+    if (patch.isUnread !== undefined) {
+      params.push(patch.isUnread);
+      sets.push(`is_unread = $${params.length}`);
+    }
+    if (patch.isPinned !== undefined) {
+      params.push(patch.isPinned);
+      sets.push(`is_pinned = $${params.length}`);
+    }
+    if (patch.isArchived !== undefined) {
+      params.push(patch.isArchived);
+      sets.push(`is_archived = $${params.length}`);
+    }
+    if (patch.groupId !== undefined) {
+      params.push(patch.groupId);
+      sets.push(`group_id = $${params.length}`);
+    }
+    params.push(sessionId);
+    const res = await this.db.query<CloudSessionRow>(
+      `UPDATE cc_cloud_sessions SET ${sets.join(", ")} WHERE id = $${params.length} RETURNING *`,
+      params
+    );
+    return mapRowToSessionSummary(res.rows[0]!);
+  }
+
+  async registerRoutineSession(input: {
+    sessionId: string;
+    orgId: string;
+    ownerUserId: string;
+    spaceId: string;
+    sandboxId: string;
+    internalToken?: string;
+    title?: string;
+  }): Promise<void> {
+    const encryptedToken = encryptSecret(
+      input.internalToken?.trim() || randomTokenHex(32),
+      this.encryptionKey
+    );
+    await this.db.query(
+      `INSERT INTO cc_cloud_sessions (
+         id, org_id, owner_user_id, title, session_status, permission_mode,
+         is_ephemeral, space_id, space_status, sandbox_id, internal_token_encrypted
+       ) VALUES ($1,$2,$3,$4,'running','auto',FALSE,$5,'running',$6,$7)
+       ON CONFLICT (id) DO UPDATE SET
+         space_status = 'running',
+         sandbox_id = EXCLUDED.sandbox_id,
+         last_active_at = NOW(),
+         updated_at = NOW()`,
+      [
+        input.sessionId,
+        input.orgId,
+        input.ownerUserId,
+        input.title?.trim() || "例行任务会话",
+        input.spaceId,
+        input.sandboxId,
+        encryptedToken
+      ]
+    );
+  }
+
+  async syncSessionSummaryFromSandbox(sessionId: string, summary: SessionSummary): Promise<void> {
+    await this.db.query(
+      `UPDATE cc_cloud_sessions
+       SET title = COALESCE(NULLIF($1, ''), title),
+           session_status = $2,
+           permission_mode = COALESCE($3, permission_mode),
+           model_id = COALESCE($4, model_id),
+           reasoning_effort = COALESCE($5, reasoning_effort),
+           is_unread = COALESCE($6, is_unread),
+           is_pinned = COALESCE($7, is_pinned),
+           is_archived = COALESCE($8, is_archived),
+           last_active_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $9`,
+      [
+        summary.title ?? "",
+        summary.status ?? "idle",
+        summary.permissionMode ?? null,
+        summary.modelId ?? null,
+        summary.reasoningEffort ?? null,
+        summary.isUnread ?? null,
+        summary.isPinned ?? null,
+        summary.isArchived ?? null,
+        sessionId
+      ]
+    );
+  }
+
+  async getCloudPreferences(orgId: string, userId: string): Promise<CloudPreferences> {
+    const res = await this.db.query<{
+      org_id: string;
+      user_id: string;
+      last_active_session_id: string | null;
+      last_session_updated_at: unknown;
+    }>(
+      `SELECT org_id, user_id, last_active_session_id, last_session_updated_at
+       FROM cc_user_cloud_preferences
+       WHERE org_id = $1 AND user_id = $2`,
+      [orgId, userId]
+    );
+    const row = res.rows[0];
+    return {
+      orgId,
+      userId,
+      lastActiveSessionId: row?.last_active_session_id ?? null,
+      lastSessionUpdatedAt: row ? toNullableIso(row.last_session_updated_at) : null
+    };
+  }
+
+  async updateCloudPreferences(
+    orgId: string,
+    userId: string,
+    lastActiveSessionId: string | null
+  ): Promise<CloudPreferences> {
+    let cleanId: string | null = null;
+    if (lastActiveSessionId !== null) {
+      cleanId = assertValidCloudSessionId(lastActiveSessionId);
+      await this.assertSessionAccess(cleanId, { userId, orgId });
+    }
+    const res = await this.db.query<{
+      org_id: string;
+      user_id: string;
+      last_active_session_id: string | null;
+      last_session_updated_at: unknown;
+    }>(
+      `INSERT INTO cc_user_cloud_preferences
+       (org_id, user_id, last_active_session_id, last_session_updated_at)
+       VALUES ($1, $2, $3, CASE WHEN $3::text IS NULL THEN NULL ELSE NOW() END)
+       ON CONFLICT (org_id, user_id) DO UPDATE SET
+         last_active_session_id = EXCLUDED.last_active_session_id,
+         last_session_updated_at = EXCLUDED.last_session_updated_at,
+         updated_at = NOW()
+       RETURNING org_id, user_id, last_active_session_id, last_session_updated_at`,
+      [orgId, userId, cleanId]
+    );
+    const row = res.rows[0]!;
+    return {
+      orgId: row.org_id,
+      userId: row.user_id,
+      lastActiveSessionId: row.last_active_session_id,
+      lastSessionUpdatedAt: toNullableIso(row.last_session_updated_at)
+    };
+  }
+
+  async recordLastActiveSessionId(
+    orgId: string,
+    userId: string,
+    sessionId: string
+  ): Promise<void> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    await this.db.query(
+      `INSERT INTO cc_user_cloud_preferences
+       (org_id, user_id, last_active_session_id, last_session_updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (org_id, user_id) DO UPDATE SET
+         last_active_session_id = EXCLUDED.last_active_session_id,
+         last_session_updated_at = NOW(),
+         updated_at = NOW()`,
+      [orgId, userId, cleanId]
+    );
+  }
+
+  async clearLastActiveSessionIdIfMatches(
+    orgId: string,
+    userId: string,
+    sessionId: string
+  ): Promise<void> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    await this.db.query(
+      `UPDATE cc_user_cloud_preferences
+       SET last_active_session_id = NULL, last_session_updated_at = NULL, updated_at = NOW()
+       WHERE org_id = $1 AND user_id = $2 AND last_active_session_id = $3`,
+      [orgId, userId, cleanId]
+    );
+  }
+
+  async resolveCloudSession(
+    orgId: string,
+    userId: string,
+    sessionId: string,
+    actor: { email: string; sourceIp?: string }
+  ): Promise<CloudSessionResolveResponse> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const res = await this.db.query<CloudSessionRow>(
+      "SELECT * FROM cc_cloud_sessions WHERE id = $1",
+      [cleanId]
+    );
+    const row = res.rows[0];
+    if (!row || row.is_ephemeral || row.space_status === "purged") {
+      throw new HttpError(404, "CLOUD_SESSION_NOT_FOUND", "会话不存在或当前账号无权访问。");
+    }
+    if (row.org_id !== orgId || row.owner_user_id !== userId) {
+      await this.audit
+        .record({
+          orgId,
+          actorUserId: userId,
+          actorEmail: actor.email,
+          action: "cloud_session.deeplink.denied",
+          targetType: "session",
+          targetId: cleanId,
+          sourceIp: actor.sourceIp,
+          result: "denied",
+          detail: { sessionId: cleanId }
+        })
+        .catch(() => {});
+      throw new HttpError(403, "CLOUD_SESSION_UNAVAILABLE", "会话不存在或当前账号无权访问。");
+    }
+    return {
+      sessionId: row.id,
+      title: row.title || "新对话",
+      status: row.session_status || "idle"
+    };
+  }
+
+  async listActiveCloudSessions(orgId: string, userId: string): Promise<ActiveCloudSessionItem[]> {
+    const res = await this.db.query<CloudSessionRow>(
+      `SELECT * FROM cc_cloud_sessions
+       WHERE org_id = $1 AND owner_user_id = $2 AND is_ephemeral = FALSE AND space_status = 'running'
+       ORDER BY updated_at DESC`,
+      [orgId, userId]
+    );
+    const collected: ActiveCloudSessionItem[] = [];
+    await Promise.all(
+      res.rows.map(async (row) => {
+        try {
+          const endpoint = await this.getRunningSessionSpaceEndpoint(row.id);
+          if (!endpoint) return;
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (endpoint.internalToken) {
+            headers["x-harness-internal-token"] = endpoint.internalToken;
+          }
+          const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `active_${row.id}_${Date.now()}`,
+              method: "session.get",
+              params: { sessionId: row.id, afterSeq: 0 }
+            }),
+            signal: AbortSignal.timeout(3000)
+          });
+          if (!rpcRes.ok) return;
+          const rpc = (await rpcRes.json()) as { result?: { session?: SessionSummary }; error?: unknown };
+          const live = rpc.result?.session;
+          if (live && !live.isEphemeral && ACTIVE_SESSION_STATUSES.has(live.status)) {
+            collected.push({ session: { ...live, workspaceRoot: "" } });
+          }
+        } catch {
+          // 单个空间不可达时不阻塞其余会话发现
+        }
+      })
+    );
+    collected.sort((a, b) => {
+      const ta = Date.parse(b.session.updatedAt || b.session.createdAt || "") || 0;
+      const tb = Date.parse(a.session.updatedAt || a.session.createdAt || "") || 0;
+      return ta - tb;
+    });
+    return collected;
+  }
+
+  // --- 云端会话分组 ---
+  async listSessionGroups(orgId: string, userId: string): Promise<SessionGroup[]> {
+    const res = await this.db.query<CloudGroupRow>(
+      `SELECT * FROM cc_cloud_session_groups
+       WHERE org_id = $1 AND owner_user_id = $2
+       ORDER BY created_at ASC`,
+      [orgId, userId]
+    );
+    return res.rows.map(mapGroupRow);
+  }
+
+  async createSessionGroup(
+    orgId: string,
+    userId: string,
+    input: {
+      name: string;
+      description?: string;
+      systemInstructions?: string;
+      references?: SessionGroupReference[];
+    }
+  ): Promise<SessionGroup> {
+    const id = newId("grp");
+    const res = await this.db.query<CloudGroupRow>(
+      `INSERT INTO cc_cloud_session_groups
+       (id, org_id, owner_user_id, name, description, system_instructions, references_json)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+       RETURNING *`,
+      [
+        id,
+        orgId,
+        userId,
+        input.name.trim(),
+        input.description?.trim() ?? null,
+        input.systemInstructions?.trim() ?? null,
+        JSON.stringify(input.references ?? [])
+      ]
+    );
+    return mapGroupRow(res.rows[0]!);
+  }
+
+  async updateSessionGroup(
+    orgId: string,
+    userId: string,
+    patch: {
+      groupId: string;
+      name?: string;
+      description?: string;
+      systemInstructions?: string;
+      references?: SessionGroupReference[];
+    }
+  ): Promise<SessionGroup> {
+    const sets: string[] = ["updated_at = NOW()"];
+    const params: unknown[] = [];
+    if (patch.name !== undefined) {
+      params.push(patch.name.trim());
+      sets.push(`name = $${params.length}`);
+    }
+    if (patch.description !== undefined) {
+      params.push(patch.description.trim() || null);
+      sets.push(`description = $${params.length}`);
+    }
+    if (patch.systemInstructions !== undefined) {
+      params.push(patch.systemInstructions.trim() || null);
+      sets.push(`system_instructions = $${params.length}`);
+    }
+    if (patch.references !== undefined) {
+      params.push(JSON.stringify(patch.references));
+      sets.push(`references_json = $${params.length}::jsonb`);
+    }
+    params.push(patch.groupId, orgId, userId);
+    const res = await this.db.query<CloudGroupRow>(
+      `UPDATE cc_cloud_session_groups
+       SET ${sets.join(", ")}
+       WHERE id = $${params.length - 2} AND org_id = $${params.length - 1} AND owner_user_id = $${params.length}
+       RETURNING *`,
+      params
+    );
+    if (!res.rows[0]) {
+      throw new HttpError(404, "GROUP_NOT_FOUND", "指定的会话分组不存在。");
+    }
+    return mapGroupRow(res.rows[0]);
+  }
+
+  async deleteSessionGroup(
+    orgId: string,
+    userId: string,
+    groupId: string
+  ): Promise<{ deleted: boolean }> {
+    await this.db.query(
+      `UPDATE cc_cloud_sessions SET group_id = NULL, updated_at = NOW()
+       WHERE org_id = $1 AND owner_user_id = $2 AND group_id = $3`,
+      [orgId, userId, groupId]
+    );
+    const res = await this.db.query(
+      "DELETE FROM cc_cloud_session_groups WHERE id = $1 AND org_id = $2 AND owner_user_id = $3",
+      [groupId, orgId, userId]
+    );
+    return { deleted: (res.rowCount ?? 0) > 0 };
+  }
+
+  // --- 云端用户设置 ---
+  async getUserCloudSettingsRaw(orgId: string, userId: string): Promise<HarnessSettings> {
+    const res = await this.db.query<{ settings_json: unknown }>(
+      "SELECT settings_json FROM cc_user_cloud_settings WHERE org_id = $1 AND user_id = $2",
+      [orgId, userId]
+    );
+    const rawObj = parseJsonObject(res.rows[0]?.settings_json);
+    return normalizeHarnessSettings(rawObj as Partial<HarnessSettings>);
+  }
+
+  async updateUserCloudSettingsRaw(
+    orgId: string,
+    userId: string,
+    patch: HarnessSettingsPatch
+  ): Promise<HarnessSettings> {
+    const current = await this.getUserCloudSettingsRaw(orgId, userId);
+    const existingMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
+    const restoredMcpServers =
+      patch.mcpServers !== undefined
+        ? patch.mcpServers.map((incoming) =>
+            restoreMaskedMcpSecrets(incoming, existingMcpById.get(incoming.id))
+          )
+        : current.mcpServers;
+    const synced =
+      patch.plugins !== undefined
+        ? syncSettingsForPluginTransition(
+            current.plugins,
+            patch.plugins,
+            restoredMcpServers,
+            patch.disabledSkillIds ?? current.disabledSkillIds
+          )
+        : null;
+    const parsed = HarnessSettingsSchema.parse({
+      ...current,
+      ...patch,
+      mcpServers: synced ? synced.mcpServers : restoredMcpServers,
+      disabledSkillIds: synced
+        ? synced.disabledSkillIds
+        : (patch.disabledSkillIds ?? current.disabledSkillIds),
+      ...(patch.worktreePreferences
+        ? {
+            worktreePreferences: {
+              ...current.worktreePreferences,
+              ...patch.worktreePreferences
+            }
+          }
+        : {}),
+      ...(patch.autoArchivePolicy
+        ? {
+            autoArchivePolicy: {
+              enabled: current.autoArchivePolicy?.enabled ?? false,
+              inactiveDays: current.autoArchivePolicy?.inactiveDays ?? 14,
+              skipPinned: current.autoArchivePolicy?.skipPinned ?? true,
+              ...patch.autoArchivePolicy
+            }
+          }
+        : {}),
+      ...(patch.tracePolicy
+        ? {
+            tracePolicy: {
+              ...current.tracePolicy,
+              ...patch.tracePolicy
+            }
+          }
+        : {})
+    });
+    const normalized = normalizeHarnessSettings(parsed);
+    await this.db.query(
+      `INSERT INTO cc_user_cloud_settings (org_id, user_id, settings_json)
+       VALUES ($1, $2, $3::jsonb)
+       ON CONFLICT (org_id, user_id) DO UPDATE SET
+         settings_json = EXCLUDED.settings_json,
+         updated_at = NOW()`,
+      [orgId, userId, JSON.stringify(normalized)]
+    );
+    return normalized;
+  }
+
+  async syncSettingsToSpace(
+    endpoint: SandboxEndpointInfo,
+    settings: HarnessSettings,
+    runtimeContextHeader?: string
+  ): Promise<void> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    if (runtimeContextHeader) {
+      headers["x-harness-runtime-context"] = runtimeContextHeader;
+    }
+    await fetch(`${endpoint.serverUrl}/rpc`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: `sync_settings_${Date.now()}`,
+        method: "settings.update",
+        params: {
+          activeModelId: settings.activeModelId,
+          systemInstructions: settings.systemInstructions,
+          permissionMode: settings.permissionMode,
+          ...(settings.toolPermissionRules ? { toolPermissionRules: settings.toolPermissionRules } : {}),
+          autocompactThresholdRatio: settings.autocompactThresholdRatio,
+          autocompactBufferRatio: settings.autocompactBufferRatio,
+          mcpServers: settings.mcpServers,
+          plugins: settings.plugins,
+          disabledSkillIds: settings.disabledSkillIds,
+          disabledMemoryPaths: settings.disabledMemoryPaths,
+          ...(settings.worktreePreferences ? { worktreePreferences: settings.worktreePreferences } : {}),
+          ...(settings.autoArchivePolicy ? { autoArchivePolicy: settings.autoArchivePolicy } : {}),
+          ...(settings.tracePolicy ? { tracePolicy: settings.tracePolicy } : {})
+        }
+      })
+    });
+  }
+}
+
+export type { SearchableSessionDoc };

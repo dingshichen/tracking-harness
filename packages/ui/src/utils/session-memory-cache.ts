@@ -75,12 +75,6 @@ let sessionBucketCacheTtlMs = DEFAULT_SESSION_BUCKET_CACHE_TTL_MS;
 
 const sessionBuckets = new Map<SessionBucketKey, SessionBucketCacheEntry>();
 
-let lastCloudWorkspaceState: {
-  workspaceId: string;
-  orgId: string | null;
-  userId: string | null;
-} | null = null;
-
 /**
  * 读取当前内存缓存有效期（毫秒）。
  * @author ding.shichen
@@ -101,54 +95,27 @@ export function setSessionBucketCacheTtlMs(ttlMs: number): void {
 }
 
 /**
- * 按运行模式与云端工作区解析内存缓存分桶键。
+ * 按运行模式与当前组织/账号作用域解析内存缓存分桶键。
  * @author ding.shichen
  */
 export function resolveSessionBucketKey(
   executionMode: "cloud" | "local-daemon",
-  activeWorkspaceId?: string | null
+  scopeOrKey?: SessionBucketAuthScope | string | null
 ): SessionBucketKey | null {
   if (executionMode === "local-daemon") {
     return "local-daemon";
   }
-  const cleanWsId = typeof activeWorkspaceId === "string" ? activeWorkspaceId.trim() : "";
-  return cleanWsId ? `cloud:${cleanWsId}` : null;
-}
-
-/**
- * 记录同账号与同组织下最近一次激活的云端工作区 ID，供「本机 -> 云端」回切时精准命中对应云端分桶。
- * @author ding.shichen
- */
-export function setLastCloudWorkspaceId(
-  workspaceId: string | null,
-  scope: SessionBucketAuthScope
-): void {
-  const cleanId = typeof workspaceId === "string" ? workspaceId.trim() : "";
-  if (!cleanId) {
-    lastCloudWorkspaceState = null;
-    return;
+  if (typeof scopeOrKey === "string") {
+    const clean = scopeOrKey.trim();
+    return clean ? `cloud:${clean}` : null;
   }
-  lastCloudWorkspaceState = {
-    workspaceId: cleanId,
-    orgId: scope.orgId,
-    userId: scope.userId
-  };
-}
-
-/**
- * 在校验用户与组织身份一致后返回最近激活的云端工作区 ID。
- * @author ding.shichen
- */
-export function getLastCloudWorkspaceId(scope: SessionBucketAuthScope): string | null {
-  if (!lastCloudWorkspaceState) return null;
-  if (
-    lastCloudWorkspaceState.orgId !== scope.orgId ||
-    lastCloudWorkspaceState.userId !== scope.userId
-  ) {
-    lastCloudWorkspaceState = null;
-    return null;
+  if (scopeOrKey && typeof scopeOrKey === "object") {
+    const orgId = typeof scopeOrKey.orgId === "string" ? scopeOrKey.orgId.trim() : "";
+    const userId = typeof scopeOrKey.userId === "string" ? scopeOrKey.userId.trim() : "";
+    if (!orgId && !userId) return null;
+    return `cloud:${orgId || "_"}:${userId || "_"}`;
   }
-  return lastCloudWorkspaceState.workspaceId;
+  return null;
 }
 
 function isBucketScopeValid(
@@ -244,9 +211,6 @@ export function upsertSessionBucketList(
     updatedAt: nowMs
   };
   sessionBuckets.set(bucketKey, nextEntry);
-  if (payload.scope === "cloud" && payload.workspaceId) {
-    setLastCloudWorkspaceId(payload.workspaceId, authScope);
-  }
   return nextEntry;
 }
 
@@ -276,9 +240,7 @@ export function upsertSessionBucketActiveSession(
   const resolvedWorkspaceId =
     context?.workspaceId !== undefined
       ? context.workspaceId
-      : resolvedScope === "cloud"
-        ? bucketKey.slice("cloud:".length)
-        : null;
+      : null;
 
   const existing = sessionBuckets.get(bucketKey);
   const reusableExisting = existing && isBucketScopeValid(existing, scope) ? existing : null;
@@ -321,9 +283,6 @@ export function upsertSessionBucketActiveSession(
     updatedAt: nowMs
   };
   sessionBuckets.set(bucketKey, nextEntry);
-  if (resolvedScope === "cloud" && resolvedWorkspaceId) {
-    setLastCloudWorkspaceId(resolvedWorkspaceId, scope);
-  }
   return nextEntry;
 }
 
@@ -355,7 +314,7 @@ export function invalidateSessionBucket(bucketKey: SessionBucketKey | null): voi
 }
 
 /**
- * 清除所有云端工作区分桶（切换组织或云端鉴权变更时调用，保留本机分桶）。
+ * 清除所有云端会话分桶（切换组织或云端鉴权变更时调用，保留本机分桶）。
  * @author ding.shichen
  */
 export function clearCloudSessionBuckets(): void {
@@ -364,7 +323,6 @@ export function clearCloudSessionBuckets(): void {
       sessionBuckets.delete(key);
     }
   }
-  lastCloudWorkspaceState = null;
 }
 
 /**
@@ -373,5 +331,4 @@ export function clearCloudSessionBuckets(): void {
  */
 export function clearAllSessionBuckets(): void {
   sessionBuckets.clear();
-  lastCloudWorkspaceState = null;
 }

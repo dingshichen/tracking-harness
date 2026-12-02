@@ -43,7 +43,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
         <div>
           <h1 className="font-editorial text-xl font-semibold">平台总览</h1>
           <p className="text-xs text-fg-secondary">
-            实时汇总组织成员、沙箱容器状态、模型网关健康度与额度消耗预警。
+            实时汇总组织成员、会话空间状态、模型网关健康度与额度消耗预警。
           </p>
         </div>
         <Button
@@ -74,10 +74,10 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
               tone="accent"
             />
             <StatCard
-              label="运行中沙箱 / 工作区"
-              value={`${data.runningSandboxes} / ${data.totalWorkspaces}`}
-              hint={`异常沙箱: ${data.errorSandboxes}`}
-              tone={data.errorSandboxes > 0 ? "danger" : "success"}
+              label="运行中 / 保留会话空间"
+              value={`${data.runningSessionSpaces ?? data.runningSandboxes} / ${data.retainedSessionSpaces ?? data.totalWorkspaces}`}
+              hint={`异常空间: ${data.errorSessionSpaces ?? data.errorSandboxes}`}
+              tone={(data.errorSessionSpaces ?? data.errorSandboxes) > 0 ? "danger" : "success"}
             />
             <StatCard
               label="今日用量 (Token / 费用)"
@@ -142,7 +142,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
 
             <PanelCard
               title="配额使用预警"
-              subtitle="达到或接近上限（>= 80%）的组织/成员/工作区/模型配额规则"
+              subtitle="达到或接近上限（>= 80%）的组织/成员/模型配额规则"
             >
               {data.quotaWarnings.length === 0 ? (
                 <div className="py-6 text-center text-xs text-fg-muted">

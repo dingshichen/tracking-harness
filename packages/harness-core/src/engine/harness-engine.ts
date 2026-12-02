@@ -1541,6 +1541,7 @@ export class HarnessEngine {
   }
 
   async createSession(input: {
+    id?: string;
     title?: string;
     workspaceRoot?: string;
     permissionMode?: PermissionMode;
@@ -1567,7 +1568,18 @@ export class HarnessEngine {
       this.assertPermissionModeAllowed(input.permissionMode);
     }
 
-    const sessionId = createId("sess");
+    const requestedId = input.id?.trim();
+    if (
+      requestedId !== undefined &&
+      (!requestedId ||
+        requestedId.length > 128 ||
+        requestedId === "." ||
+        requestedId === ".." ||
+        !/^[a-zA-Z0-9._-]+$/.test(requestedId))
+    ) {
+      throw new Error("无效的会话标识。");
+    }
+    const sessionId = requestedId || createId("sess");
     let worktreeInfo: SessionWorktreeInfo | undefined;
     let resolvedWorkspaceRoot = baseWorkspaceRoot;
 
@@ -2549,15 +2561,6 @@ export class HarnessEngine {
       throw new Error(`Session not found: ${sessionId}`);
     }
 
-    if (
-      this.controlClaimingRuns.has(sessionId) ||
-      this.startingRuns.has(sessionId) ||
-      this.activeAbortControllers.has(sessionId) ||
-      session.status === "running"
-    ) {
-      throw new Error("当前回合仍在运行，请等待完成或先停止后再发送新消息。");
-    }
-
     if (!options.allowAwaitingInterrupt) {
       const pendingInterrupt = this.pendingInterrupts.get(sessionId);
       if (
@@ -2574,6 +2577,15 @@ export class HarnessEngine {
               : "澄清";
         throw new Error(`当前会话正在等待用户${kindLabel}，请先处理上方待确认项后再发送新消息。`);
       }
+    }
+
+    if (
+      this.controlClaimingRuns.has(sessionId) ||
+      this.startingRuns.has(sessionId) ||
+      this.activeAbortControllers.has(sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error("当前回合仍在运行，请等待完成或先停止后再发送新消息。");
     }
 
     return session;

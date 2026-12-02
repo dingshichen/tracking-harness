@@ -170,19 +170,20 @@ describe("apps/web", () => {
         refreshSessions: vi.fn(async () => {}),
         authStatus: "authenticated",
         executionMode: "cloud",
-        activeWorkspaceId: "ws-web-171",
+        activeWorkspaceId: null,
+        activeSessionId: "sess-web-171",
         connected: true,
         openPanels: ["browser"],
         activeArtifactId: null,
         activeSessionStatus: "awaiting_takeover",
-        takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/ws-web-171",
+        takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/sess-web-171",
         takeoverVncDisconnected: false,
         pendingInterrupt: {
           kind: "takeover",
           interruptId: "int-web-171",
           reason: "captcha",
           url: "https://example.com/verify",
-          vncUrl: "ws://127.0.0.1:17721/vnc/ws-web-171",
+          vncUrl: "ws://127.0.0.1:17721/vnc/sess-web-171",
           message: "完成验证码校验"
         }
       });
@@ -192,7 +193,7 @@ describe("apps/web", () => {
       expect(screen.queryByTestId("novnc-viewport-root")).toBeNull();
       expect(openedSocketUrls).toEqual([]);
       await waitFor(() => {
-        expect(ticketSpy).toHaveBeenCalledWith("vnc", "ws-web-171");
+        expect(ticketSpy).toHaveBeenCalledWith("vnc", undefined, "sess-web-171");
       });
 
       await act(async () => {
@@ -202,7 +203,7 @@ describe("apps/web", () => {
         });
       });
       expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
-      expect(openedSocketUrls).toEqual(["ws://127.0.0.1:17721/vnc/ws-web-171?ticket=web-vnc-ticket-1"]);
+      expect(openedSocketUrls).toEqual(["ws://127.0.0.1:17721/vnc/sess-web-171?ticket=web-vnc-ticket-1"]);
 
       await act(async () => {
         createdSockets[0]?.triggerClose(4001, "VNC 连接已断开");
@@ -226,8 +227,8 @@ describe("apps/web", () => {
       });
       expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
       expect(openedSocketUrls).toEqual([
-        "ws://127.0.0.1:17721/vnc/ws-web-171?ticket=web-vnc-ticket-1",
-        "ws://127.0.0.1:17721/vnc/ws-web-171?ticket=web-vnc-ticket-2"
+        "ws://127.0.0.1:17721/vnc/sess-web-171?ticket=web-vnc-ticket-1",
+        "ws://127.0.0.1:17721/vnc/sess-web-171?ticket=web-vnc-ticket-2"
       ]);
     } finally {
       tokenSpy.mockRestore();

@@ -7,6 +7,7 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   AuthUser,
+  CloudPreferences,
   CloudSessionResolveResponse,
   CompleteMcpOAuthCallbackInput,
   CreateOrgShareInput,
@@ -23,6 +24,7 @@ import type {
   SsoExchangeRequest,
   StartMcpOAuthInput,
   StartMcpOAuthResponse,
+  UpdateCloudPreferencesInput,
   UpdateMyProfileInput,
   UpdateWorkspacePreferencesInput,
   UsageDashboardStats,
@@ -247,13 +249,33 @@ export class ControlCenterClient {
 
   async createWsTicket(
     purpose: WsTicketPurpose,
-    workspaceId: string,
-    sessionId?: string,
-    terminalId?: string
+    workspaceId?: string | null,
+    sessionId?: string | null,
+    terminalId?: string | null
   ): Promise<WsTicketResponse> {
+    const cleanWs = typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : undefined;
+    const cleanSess = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+    const cleanTerm = typeof terminalId === "string" && terminalId.trim() ? terminalId.trim() : undefined;
     return this.request<WsTicketResponse>("/api/auth/ws-ticket", {
       method: "POST",
-      body: JSON.stringify({ purpose, workspaceId, sessionId, terminalId })
+      body: JSON.stringify({
+        purpose,
+        ...(cleanWs ? { workspaceId: cleanWs } : {}),
+        ...(cleanSess ? { sessionId: cleanSess } : {}),
+        ...(cleanTerm ? { terminalId: cleanTerm } : {})
+      })
+    });
+  }
+
+  // 云端账号级会话偏好（最近活跃会话 ID，跨设备恢复）
+  async getCloudPreferences(): Promise<CloudPreferences> {
+    return this.request<CloudPreferences>("/api/me/cloud-preferences");
+  }
+
+  async updateCloudPreferences(input: UpdateCloudPreferencesInput): Promise<CloudPreferences> {
+    return this.request<CloudPreferences>("/api/me/cloud-preferences", {
+      method: "PATCH",
+      body: JSON.stringify(input)
     });
   }
 
@@ -306,17 +328,14 @@ export class ControlCenterClient {
   }
 
   /**
-   * 校验当前登录用户对指定云端会话深链的访问权限并定位所属工作区。
+   * 校验当前登录用户对指定云端会话深链的访问权限。
    * @author ding.shichen
    */
   async resolveCloudSession(
     sessionId: string,
-    workspaceId?: string
+    _workspaceId?: string
   ): Promise<CloudSessionResolveResponse> {
     const qs = new URLSearchParams({ sessionId });
-    if (workspaceId?.trim()) {
-      qs.set("workspaceId", workspaceId.trim());
-    }
     return this.request<CloudSessionResolveResponse>(
       `/api/me/cloud-sessions/resolve?${qs.toString()}`
     );
