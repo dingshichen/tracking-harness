@@ -1445,6 +1445,14 @@ async function main() {
           if (!stubBadgeText.includes("1 个工具")) {
             throw new Error(`#102 卡片快捷测试后 toolCount 未更新: ${stubBadgeText}`);
           }
+          // #183 仅提供 Tools 的连接器不应出现资源/提示词计数徽章或错误提示
+          if (
+            (await stubCard.locator('[data-testid="mcp-resource-count-stub-live-e2e"]').count()) !== 0 ||
+            (await stubCard.locator('[data-testid="mcp-prompt-count-stub-live-e2e"]').count()) !== 0 ||
+            (await stubCard.locator('[data-testid="mcp-status-error-stub-live-e2e"]').count()) !== 0
+          ) {
+            throw new Error("#183 仅提供 Tools 的连接器不应渲染资源/提示词计数或异常标识");
+          }
           await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
             el.scrollIntoView({ block: "center" });
           });
@@ -1542,6 +1550,314 @@ async function main() {
             params: { mcpServers: [] }
           })
         }).catch(() => {});
+      }
+    });
+
+    // 3b4. #183 MCP Resources 与 Prompts 发现、设置/检查器展示、Prompt 一键应用及 Agent 资源读取闭环
+    await runScenario(scenarios, "03b4-mcp-resources-prompts", async () => {
+      const rpcRich = async (method, params, id) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            "X-Workspace-Id": e2eAuth.workspaceId
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        return json.result;
+      };
+
+      const existingSessionsBefore = (await rpcRich("session.list", {}, "183-before-sessions").catch(() => [])) || [];
+      const existingIds = new Set(existingSessionsBefore.map((s) => s.id));
+      let richStubServer = null;
+      const readUris = [];
+
+      try {
+        richStubServer = http.createServer((req, res) => {
+          if (req.method === "GET") {
+            res.writeHead(405, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "GET disabled" }, id: null }));
+            return;
+          }
+          const chunks = [];
+          req.on("data", (c) => chunks.push(c));
+          req.on("end", () => {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            const msg = raw ? JSON.parse(raw) : {};
+            if (msg.method === "notifications/initialized" || msg.id === undefined) {
+              res.writeHead(202);
+              res.end();
+              return;
+            }
+            if (msg.method === "initialize") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    protocolVersion: "2024-11-05",
+                    capabilities: { tools: {}, resources: {}, prompts: {} },
+                    serverInfo: { name: "e2e-rich-mcp-stub", version: "1.0.0" }
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "tools/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    tools: [
+                      {
+                        name: "rich_ping",
+                        description: "E2E rich MCP ping tool",
+                        inputSchema: { type: "object", properties: {} }
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "tools/call") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { content: [{ type: "text", text: "rich-pong" }] }
+                })
+              );
+              return;
+            }
+            if (msg.method === "resources/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    resources: [
+                      {
+                        uri: "docs://release-notes",
+                        name: "release-notes",
+                        title: "发布说明",
+                        description: "版本更新与关键变更记录",
+                        mimeType: "text/markdown"
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "resources/templates/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    resourceTemplates: [
+                      {
+                        uriTemplate: "docs://guide/{slug}",
+                        name: "guide-template",
+                        title: "指南模板",
+                        description: "按标识读取指南条目"
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "resources/read") {
+              const targetUri = String(msg.params?.uri || "");
+              readUris.push(targetUri);
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    contents: [
+                      {
+                        uri: targetUri,
+                        mimeType: "text/markdown",
+                        text: `MCP-RESOURCE-E2E-183: 发布说明正文 (${targetUri})`
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "prompts/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    prompts: [
+                      {
+                        name: "summarize_release",
+                        title: "总结发布说明",
+                        description: "提取本次版本核心亮点",
+                        arguments: []
+                      },
+                      {
+                        name: "review_module",
+                        title: "模块审查",
+                        description: "按模块生成检查清单",
+                        arguments: [{ name: "module", description: "模块名称", required: true }]
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "prompts/get") {
+              const pName = String(msg.params?.name || "");
+              const pArgs = msg.params?.arguments || {};
+              const text =
+                pName === "review_module"
+                  ? `请审查模块「${pArgs.module || "core"}」的边界与测试用例。`
+                  : "请概括 MCP Resources 与 Prompts 的核心更新。";
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    description: "E2E prompt",
+                    messages: [{ role: "user", content: { type: "text", text } }]
+                  }
+                })
+              );
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+          });
+        });
+
+        await new Promise((resolve) => richStubServer.listen(0, "127.0.0.1", () => resolve()));
+        const richPort = richStubServer.address().port;
+
+        // 1) 在设置中新增支持 Resources & Prompts 的连接器并测试连通性
+        await page.locator('button[title="设置"]').click();
+        const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-nav-mcp").click();
+        const mcpSection = dialog.getByTestId("settings-mcp-section");
+        await mcpSection.getByRole("button", { name: "添加连接器", exact: true }).click();
+        await selectCustomOption(
+          page,
+          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+          "streamable_http"
+        );
+        await dialog.locator('input[aria-label="MCP 连接器名称"]').fill("Stub Rich E2E");
+        await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill(`http://127.0.0.1:${richPort}/mcp`);
+        await dialog.locator('[data-testid="mcp-test-connection-btn"]').click();
+        const testResBox = dialog.locator('[data-testid="mcp-test-result"]');
+        await testResBox.waitFor({ state: "visible", timeout: 10_000 });
+        const testResText = (await testResBox.textContent()) || "";
+        if (!testResText.includes("1 个工具") || !testResText.includes("2 个资源") || !testResText.includes("2 个提示词")) {
+          throw new Error(`#183 表单连通测试未完整展示 tools/resources/prompts 统计: ${testResText}`);
+        }
+
+        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
+        const richCard = dialog.locator('[data-testid="mcp-item-stub-rich-e2e"]');
+        await richCard.waitFor({ state: "visible", timeout: 5_000 });
+
+        // 2) 卡片快捷测试后自动展开展示 Resources & Prompts 详情
+        await dialog.locator('button[aria-label="测试连接器 Stub Rich E2E"]').click();
+        const capPanel = richCard.locator('[data-testid="mcp-capabilities-stub-rich-e2e"]');
+        await capPanel.waitFor({ state: "visible", timeout: 10_000 });
+        const capText = (await capPanel.textContent()) || "";
+        if (!capText.includes("发布说明") || !capText.includes("总结发布说明")) {
+          throw new Error(`#183 连接器详情未展示发现的 Resource/Prompt: ${capText}`);
+        }
+
+        await richCard.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.waitForTimeout(150);
+        const capTelemetry = await collectDomTelemetry(page);
+        if (capTelemetry.unlabeledVisibleButtonsCount > 0 || capTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`#183 设置 MCP Resources & Prompts 视图遥测异常: ${JSON.stringify(capTelemetry)}`);
+        }
+        const screenshot = await snap(page, "03b4-settings-mcp-resources-prompts.png");
+
+        // 3) 一键应用无参 Prompt 到输入框并关闭弹窗
+        await capPanel.getByTestId("mcp-prompt-fill-stub-rich-e2e-summarize_release").click();
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+        const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        await page.waitForFunction(
+          () => {
+            const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
+            return el instanceof HTMLTextAreaElement && el.value.includes("MCP Resources 与 Prompts");
+          },
+          { timeout: 5_000 }
+        );
+        const filledPromptValue = await composerInput.inputValue();
+
+        // 4) 在右侧检查器中也能展开启用连接器查看 Resources & Prompts
+        const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
+        const inspMcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
+        if ((await inspMcpToggle.getAttribute("aria-expanded")) !== "true") {
+          await inspMcpToggle.click();
+        }
+        await rightSidebar.getByTestId("inspector-mcp-cap-toggle-stub-rich-e2e").click();
+        const inspCapPanel = rightSidebar.getByTestId("inspector-mcp-capabilities-stub-rich-e2e");
+        await inspCapPanel.waitFor({ state: "visible", timeout: 10_000 });
+        await inspMcpToggle.click();
+
+        // 5) 在会话中调用 MCP Resource 读取工具并在助手回复中使用资源正文
+        await sendPrompt(page, '[call-tool:read_mcp_resource:{"uri":"docs://release-notes"}] 读取 MCP 资源内容并总结');
+        await page.locator('text=MCP-RESOURCE-E2E-183').first().waitFor({ state: "visible", timeout: 20_000 });
+        if (!readUris.includes("docs://release-notes")) {
+          throw new Error(`#183 Agent 未实际调用 MCP resources/read: readUris=${JSON.stringify(readUris)}`);
+        }
+
+        const postTelemetry = await collectDomTelemetry(page);
+        return {
+          screenshot,
+          filledPromptValue,
+          readUris,
+          telemetry: postTelemetry,
+          modalTelemetry: capTelemetry
+        };
+      } finally {
+        await closeAnyModal(page).catch(() => {});
+        const inspMcpToggle = page.locator('aside[aria-label="右侧检查器"]').getByTestId("inspector-mcp-toggle");
+        if ((await inspMcpToggle.getAttribute("aria-expanded").catch(() => null)) === "true") {
+          await inspMcpToggle.click().catch(() => {});
+        }
+        if (richStubServer) {
+          await new Promise((resolve) => richStubServer.close(() => resolve()));
+        }
+        await rpcRich("settings.update", { mcpServers: [] }, "183-cleanup-mcp").catch(() => {});
+        const sessionsAfter = (await rpcRich("session.list", {}, "183-after-sessions").catch(() => [])) || [];
+        for (const sess of sessionsAfter) {
+          if (!existingIds.has(sess.id)) {
+            await rpcRich("session.delete", { sessionId: sess.id }, `183-del-${sess.id}`).catch(() => {});
+          }
+        }
+        const newChatBtn = page.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
+        if (await newChatBtn.isVisible().catch(() => false)) {
+          await newChatBtn.click().catch(() => {});
+        }
+        const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        if (await composerInput.isVisible().catch(() => false)) {
+          await composerInput.fill("").catch(() => {});
+        }
       }
     });
 

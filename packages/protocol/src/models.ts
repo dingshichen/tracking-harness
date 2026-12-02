@@ -204,6 +204,8 @@ export const McpServerConfigSchema = z.object({
   templateId: z.string().optional(),
   enabled: z.boolean().default(true),
   toolCount: z.number().int().nonnegative().default(0),
+  resourceCount: z.number().int().nonnegative().optional(),
+  promptCount: z.number().int().nonnegative().optional(),
   lastTestedAt: z.string().optional(),
   lastTestStatus: z.enum(["ok", "error"]).optional(),
   lastTestError: z.string().optional(),

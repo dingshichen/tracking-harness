@@ -3,6 +3,8 @@ import {
   Blocks,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
@@ -37,6 +39,7 @@ import {
 } from "@tracking-harness/protocol";
 import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
 
 type McpTransport = McpServerConfig["transport"];
 
@@ -238,7 +241,9 @@ export const SettingsMcpSection: React.FC<{
     executionMode,
     effectiveCatalog,
     mcpOAuthConnections,
+    mcpCapabilitiesByServer,
     loadMcpOAuthConnections,
+    loadMcpCapabilities,
     startMcpOAuthFlow,
     completeMcpOAuthCallback,
     refreshMcpOAuthConnection,
@@ -270,6 +275,8 @@ export const SettingsMcpSection: React.FC<{
   const [mcpOAuthScopesInput, setMcpOAuthScopesInput] = useState("");
   const [mcpEnabled, setMcpEnabled] = useState(true);
   const [mcpDraftToolCount, setMcpDraftToolCount] = useState(0);
+  const [mcpDraftResourceCount, setMcpDraftResourceCount] = useState<number | undefined>(undefined);
+  const [mcpDraftPromptCount, setMcpDraftPromptCount] = useState<number | undefined>(undefined);
   const [mcpDraftTestStatus, setMcpDraftTestStatus] = useState<"ok" | "error" | undefined>(undefined);
   const [mcpDraftTestError, setMcpDraftTestError] = useState<string | undefined>(undefined);
   const [mcpDraftTestedAt, setMcpDraftTestedAt] = useState<string | undefined>(undefined);
@@ -280,6 +287,7 @@ export const SettingsMcpSection: React.FC<{
   const [mcpTestingForm, setMcpTestingForm] = useState(false);
   const [mcpFormTestResult, setMcpFormTestResult] = useState<McpTestResult | null>(null);
   const [testingById, setTestingById] = useState<Record<string, boolean>>({});
+  const [expandedCapsById, setExpandedCapsById] = useState<Record<string, boolean>>({});
   const [oauthBusyById, setOauthBusyById] = useState<Record<string, boolean>>({});
   const [pendingOAuthStateById, setPendingOAuthStateById] = useState<Record<string, string>>({});
   const [manualOAuthCodeById, setManualOAuthCodeById] = useState<Record<string, string>>({});
@@ -313,6 +321,8 @@ export const SettingsMcpSection: React.FC<{
     setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
+    setMcpDraftResourceCount(undefined);
+    setMcpDraftPromptCount(undefined);
     setMcpDraftTestStatus(undefined);
     setMcpDraftTestError(undefined);
     setMcpDraftTestedAt(undefined);
@@ -343,6 +353,8 @@ export const SettingsMcpSection: React.FC<{
     setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
+    setMcpDraftResourceCount(undefined);
+    setMcpDraftPromptCount(undefined);
     setMcpDraftTestStatus(undefined);
     setMcpDraftTestError(undefined);
     setMcpDraftTestedAt(undefined);
@@ -375,6 +387,8 @@ export const SettingsMcpSection: React.FC<{
     setMcpOAuthScopesInput((srv.oauth?.scopes ?? []).join(" "));
     setMcpEnabled(srv.enabled);
     setMcpDraftToolCount(srv.toolCount ?? 0);
+    setMcpDraftResourceCount(srv.resourceCount);
+    setMcpDraftPromptCount(srv.promptCount);
     setMcpDraftTestStatus(srv.lastTestStatus);
     setMcpDraftTestError(srv.lastTestError);
     setMcpDraftTestedAt(srv.lastTestedAt);
@@ -424,6 +438,8 @@ export const SettingsMcpSection: React.FC<{
     setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
+    setMcpDraftResourceCount(undefined);
+    setMcpDraftPromptCount(undefined);
     setMcpDraftTestStatus(undefined);
     setMcpDraftTestError(undefined);
     setMcpDraftTestedAt(undefined);
@@ -481,6 +497,8 @@ export const SettingsMcpSection: React.FC<{
     setMcpOAuthScopesInput("");
     setMcpEnabled(true);
     setMcpDraftToolCount(0);
+    setMcpDraftResourceCount(undefined);
+    setMcpDraftPromptCount(undefined);
     setMcpDraftTestStatus(undefined);
     setMcpDraftTestError(undefined);
     setMcpDraftTestedAt(undefined);
@@ -496,6 +514,7 @@ export const SettingsMcpSection: React.FC<{
       resetMcpForm();
       setTemplatesOpen(false);
       setMcpFeedback(null);
+      setExpandedCapsById({});
       return;
     }
     if (authStatus === "authenticated") {
@@ -605,6 +624,8 @@ export const SettingsMcpSection: React.FC<{
         templateId: mcpTemplateId ?? existing?.templateId,
         enabled: mcpEnabled,
         toolCount: mcpDraftToolCount,
+        ...(mcpDraftResourceCount !== undefined ? { resourceCount: mcpDraftResourceCount } : {}),
+        ...(mcpDraftPromptCount !== undefined ? { promptCount: mcpDraftPromptCount } : {}),
         lastTestedAt: mcpDraftTestedAt,
         lastTestStatus: mcpDraftTestStatus,
         lastTestError: mcpDraftTestError
@@ -632,6 +653,8 @@ export const SettingsMcpSection: React.FC<{
       setMcpDraftTestError(res.ok ? undefined : res.error);
       if (res.ok) {
         setMcpDraftToolCount(res.toolCount);
+        setMcpDraftResourceCount(res.resourceCount);
+        setMcpDraftPromptCount(res.promptCount);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -658,12 +681,41 @@ export const SettingsMcpSection: React.FC<{
       ? mcpServers.find((s) => s.id === editingMcpId)
       : undefined;
     const nextServer = built.server;
+    const testedSnapshot =
+      mcpFormTestResult?.ok &&
+      ((mcpFormTestResult.resources?.length ?? 0) > 0 ||
+        (mcpFormTestResult.prompts?.length ?? 0) > 0 ||
+        Boolean(mcpFormTestResult.resourcesError) ||
+        Boolean(mcpFormTestResult.promptsError))
+        ? mcpFormTestResult
+        : null;
     const submitEpoch = mcpFormEpochRef.current;
     setMcpFormBusy(true);
     setMcpFormError(null);
     setMcpFeedback(null);
     try {
       await upsertMcpServer(nextServer);
+      if (testedSnapshot) {
+        useHarnessStore.setState((s) => ({
+          mcpCapabilitiesByServer: {
+            ...s.mcpCapabilitiesByServer,
+            [nextServer.id]: {
+              serverId: nextServer.id,
+              serverName: nextServer.name,
+              enabled: nextServer.enabled,
+              resources: testedSnapshot.resources ?? [],
+              prompts: testedSnapshot.prompts ?? [],
+              ...(testedSnapshot.resourcesError
+                ? { resourcesError: testedSnapshot.resourcesError }
+                : {}),
+              ...(testedSnapshot.promptsError
+                ? { promptsError: testedSnapshot.promptsError }
+                : {}),
+              discoveredAt: testedSnapshot.testedAt
+            }
+          }
+        }));
+      }
       if (mcpFormEpochRef.current === submitEpoch) {
         resetMcpForm();
       }
@@ -689,12 +741,25 @@ export const SettingsMcpSection: React.FC<{
     setMcpFeedback(null);
     try {
       const res = await testMcpServer({ id: srv.id });
+      const resCount = res.resourceCount ?? res.resources?.length ?? 0;
+      const promptCount = res.promptCount ?? res.prompts?.length ?? 0;
+      const capParts = [
+        `${res.toolCount} 个工具`,
+        ...(resCount > 0 ? [`${resCount} 个资源`] : []),
+        ...(promptCount > 0 ? [`${promptCount} 个提示词`] : [])
+      ].join(" · ");
       setMcpFeedback({
         ok: res.ok,
         text: res.ok
-          ? `「${srv.name}」已连通（${res.toolCount} 个工具 · ${res.latencyMs}ms）。`
+          ? `「${srv.name}」已连通（${capParts} · ${res.latencyMs}ms）。`
           : `「${srv.name}」测试失败：${res.error ?? "连接错误"}`
       });
+      if (
+        res.ok &&
+        (resCount > 0 || promptCount > 0 || Boolean(res.resourcesError) || Boolean(res.promptsError))
+      ) {
+        setExpandedCapsById((prev) => ({ ...prev, [srv.id]: true }));
+      }
     } catch (err) {
       setMcpFeedback({
         ok: false,
@@ -702,6 +767,14 @@ export const SettingsMcpSection: React.FC<{
       });
     } finally {
       setTestingById((prev) => ({ ...prev, [srv.id]: false }));
+    }
+  };
+
+  const handleToggleServerCapabilities = (srv: McpServerConfig) => {
+    const nextOpen = !expandedCapsById[srv.id];
+    setExpandedCapsById((prev) => ({ ...prev, [srv.id]: nextOpen }));
+    if (nextOpen && srv.enabled && !mcpCapabilitiesByServer[srv.id]) {
+      void loadMcpCapabilities(srv.id).catch(() => {});
     }
   };
 
@@ -1496,7 +1569,15 @@ export const SettingsMcpSection: React.FC<{
                   <>
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-accent" />
                     <span>
-                      已连通 · {mcpFormTestResult.toolCount} 个工具 · {mcpFormTestResult.latencyMs}ms
+                      已连通 · {mcpFormTestResult.toolCount} 个工具
+                      {(mcpFormTestResult.resourceCount ?? 0) > 0
+                        ? ` · ${mcpFormTestResult.resourceCount} 个资源`
+                        : ""}
+                      {(mcpFormTestResult.promptCount ?? 0) > 0
+                        ? ` · ${mcpFormTestResult.promptCount} 个提示词`
+                        : ""}
+                      {" · "}
+                      {mcpFormTestResult.latencyMs}ms
                     </span>
                   </>
                 ) : (
@@ -1521,6 +1602,54 @@ export const SettingsMcpSection: React.FC<{
                       另有 {mcpFormTestResult.tools.length - 8} 个
                     </span>
                   )}
+                </div>
+              )}
+              {mcpFormTestResult.ok && (mcpFormTestResult.resources?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[10px] text-fg-secondary">资源：</span>
+                  {mcpFormTestResult.resources!.slice(0, 6).map((res) => (
+                    <span
+                      key={res.uri}
+                      title={res.uri}
+                      className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
+                    >
+                      {res.title || res.name}
+                    </span>
+                  ))}
+                  {mcpFormTestResult.resources!.length > 6 && (
+                    <span className="text-[10px] text-fg-muted">
+                      另有 {mcpFormTestResult.resources!.length - 6} 个
+                    </span>
+                  )}
+                </div>
+              )}
+              {mcpFormTestResult.ok && (mcpFormTestResult.prompts?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[10px] text-fg-secondary">提示词：</span>
+                  {mcpFormTestResult.prompts!.slice(0, 6).map((prompt) => (
+                    <span
+                      key={prompt.name}
+                      title={prompt.description || prompt.name}
+                      className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
+                    >
+                      {prompt.title || prompt.name}
+                    </span>
+                  ))}
+                  {mcpFormTestResult.prompts!.length > 6 && (
+                    <span className="text-[10px] text-fg-muted">
+                      另有 {mcpFormTestResult.prompts!.length - 6} 个
+                    </span>
+                  )}
+                </div>
+              )}
+              {mcpFormTestResult.ok && mcpFormTestResult.resourcesError && (
+                <div className="text-[10.5px] text-diff-del-fg">
+                  资源加载失败：{mcpFormTestResult.resourcesError}
+                </div>
+              )}
+              {mcpFormTestResult.ok && mcpFormTestResult.promptsError && (
+                <div className="text-[10.5px] text-diff-del-fg">
+                  提示词加载失败：{mcpFormTestResult.promptsError}
                 </div>
               )}
             </div>
@@ -1604,15 +1733,20 @@ export const SettingsMcpSection: React.FC<{
             const envCount = Object.keys(srv.env ?? {}).length;
             const headerCount = Object.keys(srv.headers ?? {}).length;
             const isTesting = Boolean(testingById[srv.id]);
+            const cachedCaps = mcpCapabilitiesByServer[srv.id];
+            const resourceCount = cachedCaps ? cachedCaps.resources.length : (srv.resourceCount ?? 0);
+            const promptCount = cachedCaps ? cachedCaps.prompts.length : (srv.promptCount ?? 0);
+            const isCapsExpanded = Boolean(expandedCapsById[srv.id]);
 
             return (
               <div
                 key={srv.id}
                 data-testid={`mcp-item-${srv.id}`}
-                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle"
+                className="space-y-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="checkbox"
                       aria-label={`启用连接器 ${srv.name}`}
@@ -1654,6 +1788,22 @@ export const SettingsMcpSection: React.FC<{
                         className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                       >
                         {srv.toolCount} 个工具
+                      </span>
+                    )}
+                    {resourceCount > 0 && (
+                      <span
+                        data-testid={`mcp-resource-count-${srv.id}`}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
+                      >
+                        {resourceCount} 个资源
+                      </span>
+                    )}
+                    {promptCount > 0 && (
+                      <span
+                        data-testid={`mcp-prompt-count-${srv.id}`}
+                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
+                      >
+                        {promptCount} 个提示词
                       </span>
                     )}
                     {srv.lastTestStatus === "error" && (
@@ -1797,9 +1947,26 @@ export const SettingsMcpSection: React.FC<{
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
+                  {srv.enabled && (
+                    <button
+                      type="button"
+                      data-testid={`mcp-capabilities-toggle-${srv.id}`}
+                      title="资源与提示词"
+                      aria-expanded={isCapsExpanded}
+                      aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
+                      onClick={() => handleToggleServerCapabilities(srv)}
+                      className="rounded-lg p-1.5 hover:bg-hover text-fg-secondary"
+                    >
+                      {isCapsExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    title="测试连接并刷新工具数量"
+                    title="测试连接并刷新能力"
                     aria-label={`测试连接器 ${srv.name}`}
                     disabled={isTesting}
                     onClick={() => void handleTestSavedServer(srv)}
@@ -1844,6 +2011,12 @@ export const SettingsMcpSection: React.FC<{
                     </button>
                   )}
                 </div>
+                </div>
+                {srv.enabled && isCapsExpanded && (
+                  <div className="pl-6">
+                    <McpCapabilitiesPanel server={srv} />
+                  </div>
+                )}
               </div>
             );
           })}

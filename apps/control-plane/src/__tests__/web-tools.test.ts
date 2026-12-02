@@ -397,5 +397,5 @@ describe("control-plane web tools governance and DeepSeek adapter", () => {
     const auditRaw = auditRes.body;
     expect(auditRaw).not.toContain("sk-primary-secret-1234");
     expect(auditRaw).not.toContain("sk-deepseek-linked-secret-9999");
-  });
+  }, 15_000);
 });

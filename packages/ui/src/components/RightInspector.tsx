@@ -45,6 +45,7 @@ import {
 } from "../utils/labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
+import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
 
 interface CollapsibleAssetListProps {
   id: string;
@@ -178,6 +179,8 @@ export const RightInspector: React.FC<{
     applyPreset,
     deletePreset,
     toggleMcpServer,
+    mcpCapabilitiesByServer,
+    loadMcpCapabilities,
     setModalOpen,
     openSettings,
     openWorktreeCleanupModal,
@@ -188,6 +191,7 @@ export const RightInspector: React.FC<{
   const ctxMenu = useOptionalContextMenu();
   const [contextSectionExpanded, setContextSectionExpanded] = useState(false);
   const [connectorsSectionExpanded, setConnectorsSectionExpanded] = useState(false);
+  const [expandedMcpCapById, setExpandedMcpCapById] = useState<Record<string, boolean>>({});
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
   const [groupRefsExpanded, setGroupRefsExpanded] = useState(true);
@@ -1373,37 +1377,75 @@ export const RightInspector: React.FC<{
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {mcpServers.map((srv) => (
-                    <button
-                      key={srv.id}
-                      type="button"
-                      aria-label={`切换连接器 ${srv.name}`}
-                      title={srv.description || srv.name}
-                      onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
-                        >
-                          {srv.name.slice(0, 1).toUpperCase()}
-                        </span>
-                        <span className="truncate text-fg">
-                          {srv.name}
-                        </span>
-                        {srv.scope === "project" && (
-                          <span className="shrink-0 rounded px-1 py-0.5 text-[9px] bg-elevated text-fg-muted border border-subtle">
-                            项目
-                          </span>
+                  {mcpServers.map((srv) => {
+                    const isCapExpanded = Boolean(expandedMcpCapById[srv.id]);
+                    return (
+                      <div key={srv.id} className="space-y-1">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label={`切换连接器 ${srv.name}`}
+                            title={srv.description || srv.name}
+                            onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                              >
+                                {srv.name.slice(0, 1).toUpperCase()}
+                              </span>
+                              <span className="truncate text-fg">
+                                {srv.name}
+                              </span>
+                              {srv.scope === "project" && (
+                                <span className="shrink-0 rounded px-1 py-0.5 text-[9px] bg-elevated text-fg-muted border border-subtle">
+                                  项目
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                            >
+                              {srv.enabled ? "已启用" : "关闭"}
+                            </span>
+                          </button>
+                          {srv.enabled && (
+                            <button
+                              type="button"
+                              data-testid={`inspector-mcp-cap-toggle-${srv.id}`}
+                              aria-expanded={isCapExpanded}
+                              aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
+                              title="资源与提示词"
+                              onClick={() => {
+                                const nextOpen = !isCapExpanded;
+                                setExpandedMcpCapById((prev) => ({ ...prev, [srv.id]: nextOpen }));
+                                if (nextOpen && !mcpCapabilitiesByServer[srv.id]) {
+                                  void loadMcpCapabilities(srv.id).catch(() => {});
+                                }
+                              }}
+                              className="shrink-0 rounded p-1 text-fg-muted transition hover:bg-hover hover:text-fg"
+                            >
+                              <ChevronRight
+                                className={`h-3 w-3 transition-transform ${isCapExpanded ? "rotate-90" : ""}`}
+                              />
+                            </button>
+                          )}
+                        </div>
+                        {srv.enabled && isCapExpanded && (
+                          <McpCapabilitiesPanel
+                            server={srv}
+                            compact
+                            onPromptApplied={() => {
+                              if (compact) {
+                                setRightInspectorOpen(false);
+                              }
+                            }}
+                          />
                         )}
                       </div>
-                      <span
-                        className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
-                      >
-                        {srv.enabled ? "已启用" : "关闭"}
-                      </span>
-                    </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

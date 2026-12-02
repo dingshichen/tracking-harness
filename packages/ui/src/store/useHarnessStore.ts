@@ -30,6 +30,9 @@ import {
   type LlmProviderId,
   type LocalUsageSummary,
   type McpOAuthConnectionSummary,
+  type McpPromptResult,
+  type McpResourceContentBlock,
+  type McpServerCapabilitiesSnapshot,
   type McpServerConfig,
   type McpTestResult,
   type MemoryFileSummary,
@@ -750,6 +753,8 @@ export interface HarnessUiState {
   interruptError: string | null;
   sessionError: SessionErrorState | null;
   mcpWarnings: McpRuntimeWarningItem[];
+  mcpCapabilitiesByServer: Record<string, McpServerCapabilitiesSnapshot>;
+  mcpCapabilitiesLoadingByServer: Record<string, boolean>;
   activeSessionControl: SessionControlState | null;
   sessionControlTakenOverBy: TakenOverByInfo | null;
   takingOverControl: boolean;
@@ -1042,6 +1047,28 @@ export interface HarnessUiState {
   writeMemoryFile: (path: string, content: string) => Promise<MemoryFileSummary>;
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
   testMcpServer: (input: { id?: string; server?: McpServerConfig }) => Promise<McpTestResult>;
+  loadMcpCapabilities: (serverId?: string, refresh?: boolean) => Promise<void>;
+  readMcpResource: (
+    serverId: string,
+    uri: string
+  ) => Promise<{
+    serverId: string;
+    serverName: string;
+    uri: string;
+    contents: McpResourceContentBlock[];
+  }>;
+  getMcpPrompt: (input: {
+    serverId: string;
+    name: string;
+    arguments?: Record<string, string>;
+  }) => Promise<McpPromptResult>;
+  applyMcpPrompt: (input: {
+    serverId: string;
+    name: string;
+    displayName?: string;
+    arguments?: Record<string, string>;
+    mode?: "fill" | "send";
+  }) => Promise<McpPromptResult>;
   togglePlugin: (id: string, enabled: boolean) => Promise<void>;
   upsertPlugin: (plugin: PluginConfig) => Promise<void>;
   deletePlugin: (pluginId: string) => Promise<void>;
@@ -3352,6 +3379,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   interruptError: null,
   sessionError: null,
   mcpWarnings: [],
+  mcpCapabilitiesByServer: {},
+  mcpCapabilitiesLoadingByServer: {},
   activeSessionControl: null,
   sessionControlTakenOverBy: null,
   takingOverControl: false,
@@ -4362,6 +4391,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sharedPreviewError: null,
       sharedPreviewDetail: null,
       mcpOAuthConnections: [],
+      mcpCapabilitiesByServer: {},
+      mcpCapabilitiesLoadingByServer: {},
       ...(executionMode === "cloud"
         ? {
             workspaces: [],
@@ -8616,7 +8647,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client } = get();
     await client.call("mcp.toggle", { id, enabled });
     const settings = await client.call("settings.get");
-    set({ settings, activePresetId: null });
+    set((s) => {
+      const nextCaps = { ...s.mcpCapabilitiesByServer };
+      if (!enabled) {
+        delete nextCaps[id];
+      }
+      return { settings, activePresetId: null, mcpCapabilitiesByServer: nextCaps };
+    });
     await refreshBaselineContext(get, set);
   },
 
@@ -8624,15 +8661,165 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client } = get();
     const result = await client.call("mcp.test", input);
     if (!input.server && input.id) {
+      const targetId = input.id;
+      let latestSettings = get().settings;
       try {
-        const settings = await client.call("settings.get");
-        set({ settings });
+        latestSettings = await client.call("settings.get");
       } catch {
         // 忽略离线或测试简化 mock
       }
+      const matchedSrv = latestSettings?.mcpServers?.find((srv) => srv.id === targetId);
+      set((s) => {
+        const nextCaps = { ...s.mcpCapabilitiesByServer };
+        if (result.ok) {
+          nextCaps[targetId] = {
+            serverId: targetId,
+            serverName: matchedSrv?.name ?? targetId,
+            enabled: matchedSrv?.enabled ?? true,
+            resources: result.resources ?? [],
+            prompts: result.prompts ?? [],
+            ...(result.resourcesError ? { resourcesError: result.resourcesError } : {}),
+            ...(result.promptsError ? { promptsError: result.promptsError } : {}),
+            discoveredAt: result.testedAt
+          };
+        } else if (result.error) {
+          const prev = nextCaps[targetId];
+          nextCaps[targetId] = {
+            serverId: targetId,
+            serverName: matchedSrv?.name ?? prev?.serverName ?? targetId,
+            enabled: matchedSrv?.enabled ?? prev?.enabled ?? true,
+            resources: prev?.resources ?? [],
+            prompts: prev?.prompts ?? [],
+            error: result.error,
+            discoveredAt: result.testedAt
+          };
+        }
+        return {
+          ...(latestSettings ? { settings: latestSettings } : {}),
+          mcpCapabilitiesByServer: nextCaps
+        };
+      });
       await refreshBaselineContext(get, set);
     }
     return result;
+  },
+
+  loadMcpCapabilities: async (serverId?: string, refresh = false) => {
+    const { client } = get();
+    if (serverId) {
+      set((s) => ({
+        mcpCapabilitiesLoadingByServer: {
+          ...s.mcpCapabilitiesLoadingByServer,
+          [serverId]: true
+        }
+      }));
+    }
+    try {
+      const list = await client.call("mcp.listCapabilities", {
+        ...(serverId ? { serverId } : {}),
+        ...(refresh ? { refresh } : {})
+      });
+      set((s) => {
+        const nextCaps = { ...s.mcpCapabilitiesByServer };
+        for (const snap of list) {
+          nextCaps[snap.serverId] = snap;
+        }
+        const nextLoading = { ...s.mcpCapabilitiesLoadingByServer };
+        if (serverId) {
+          nextLoading[serverId] = false;
+        }
+        return {
+          mcpCapabilitiesByServer: nextCaps,
+          mcpCapabilitiesLoadingByServer: nextLoading
+        };
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (serverId) {
+        const srv = get().settings?.mcpServers?.find((item) => item.id === serverId);
+        set((s) => ({
+          mcpCapabilitiesLoadingByServer: {
+            ...s.mcpCapabilitiesLoadingByServer,
+            [serverId]: false
+          },
+          mcpCapabilitiesByServer: {
+            ...s.mcpCapabilitiesByServer,
+            [serverId]: {
+              serverId,
+              serverName: srv?.name ?? serverId,
+              enabled: srv?.enabled ?? true,
+              resources: s.mcpCapabilitiesByServer[serverId]?.resources ?? [],
+              prompts: s.mcpCapabilitiesByServer[serverId]?.prompts ?? [],
+              error: msg,
+              discoveredAt: new Date().toISOString()
+            }
+          }
+        }));
+      }
+      throw err;
+    }
+  },
+
+  readMcpResource: async (serverId: string, uri: string) => {
+    return get().client.call("mcp.readResource", { serverId, uri });
+  },
+
+  getMcpPrompt: async (input: {
+    serverId: string;
+    name: string;
+    arguments?: Record<string, string>;
+  }) => {
+    return get().client.call("mcp.getPrompt", input);
+  },
+
+  applyMcpPrompt: async ({
+    serverId,
+    name,
+    displayName,
+    arguments: promptArgs,
+    mode = "fill"
+  }: {
+    serverId: string;
+    name: string;
+    displayName?: string;
+    arguments?: Record<string, string>;
+    mode?: "fill" | "send";
+  }) => {
+    const res = await get().client.call("mcp.getPrompt", {
+      serverId,
+      name,
+      ...(promptArgs && Object.keys(promptArgs).length > 0 ? { arguments: promptArgs } : {})
+    });
+    const label = displayName?.trim() || res.name;
+    const text = res.renderedText.trim();
+    if (!text) {
+      get().showToast(`提示词「${label}」内容为空`);
+      return res;
+    }
+    set({ settingsModalOpen: false, customizeModalOpen: false });
+    if (mode === "send") {
+      const cur = get();
+      if (
+        cur.activeSessionStatus === "running" ||
+        isAwaitingInterruptStatus(cur.activeSessionStatus) ||
+        cur.pendingInterrupt !== null
+      ) {
+        cur.insertIntoComposer(text, "replace");
+        cur.showToast(`当前会话忙碌，已将提示词「${label}」填入输入框`);
+        return res;
+      }
+      const sent = await cur.sendMessage(text);
+      if (sent) {
+        get().showToast(`已发送提示词「${label}」`);
+      } else {
+        get().insertIntoComposer(text, "replace");
+        get().showToast(`已将提示词「${label}」填入输入框`);
+      }
+      return res;
+    }
+    get().insertIntoComposer(text, "replace");
+    get().showToast(`已将提示词「${label}」填入输入框`);
+    return res;
   },
 
   togglePlugin: async (id: string, enabled: boolean) => {
@@ -8671,6 +8858,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ? existing.map((s) => (s.id === server.id ? server : s))
       : [...existing, server];
     await get().updateSettings({ mcpServers: nextMcpServers });
+    set((s) => {
+      const nextCaps = { ...s.mcpCapabilitiesByServer };
+      delete nextCaps[server.id];
+      return { mcpCapabilitiesByServer: nextCaps };
+    });
   },
 
   deleteMcpServer: async (serverId: string) => {
@@ -8678,6 +8870,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!settings) return;
     const nextMcpServers = (settings.mcpServers ?? []).filter((s) => s.id !== serverId);
     await get().updateSettings({ mcpServers: nextMcpServers });
+    set((s) => {
+      const nextCaps = { ...s.mcpCapabilitiesByServer };
+      delete nextCaps[serverId];
+      return { mcpCapabilitiesByServer: nextCaps };
+    });
   },
 
   savePreset: async (name: string) => {
