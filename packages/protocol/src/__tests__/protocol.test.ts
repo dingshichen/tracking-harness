@@ -11,6 +11,7 @@ import {
   EnvironmentInfoSchema,
   EXPLORE_READ_ONLY_TOOL_NAMES,
   ExploreThoroughnessSchema,
+  PLAN_READ_ONLY_TOOL_NAMES,
   canTransitionSessionStatus,
   ChangeMyPasswordInputSchema,
   DEFAULT_MCP_SECURITY_POLICY,
@@ -2183,5 +2184,10 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     expect(BuiltinSubagentTypeSchema.parse("explore")).toBe("explore");
     expect(BuiltinSubagentTypeSchema.parse("code-reviewer")).toBe("code-reviewer");
     expect(BuiltinSubagentTypeSchema.safeParse("unknown-agent").success).toBe(false);
+  });
+
+  it("defines read-only plan subagent allowlist and builtin type (#247)", () => {
+    expect([...PLAN_READ_ONLY_TOOL_NAMES]).toEqual(["ls", "read_file", "glob", "grep"]);
+    expect(BuiltinSubagentTypeSchema.parse("plan")).toBe("plan");
   });
 });
