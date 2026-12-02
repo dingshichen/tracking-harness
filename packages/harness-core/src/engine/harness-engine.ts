@@ -186,6 +186,15 @@ import {
   type RawTokenCounts
 } from "../utils/tokens.js";
 import { syncSettingsForPluginTransition } from "./plugin-utils.js";
+import {
+  createExploreSubagent,
+  createExploreTaskGuardMiddleware
+} from "./explore-subagent.js";
+import {
+  PLAN_MODE_SUBAGENT_GUIDANCE,
+  createPlanSubagent,
+  createPlanTaskGuardMiddleware
+} from "./plan-subagent.js";
 
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
@@ -217,6 +226,7 @@ interface ResolvedModelExecutionTarget {
 const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
 - Keep responses concise, structured, and verified against actual tool outputs.
 - Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress.
+- When you need to understand repository structure, locate implementations, or run multi-step searches before editing files (especially when not confident the first query will hit), delegate read-only investigation to the \`explore\` subagent via \`task\` (optionally noting depth \`quick\`, \`medium\` [default], or \`very thorough\`) so raw searches stay isolated from the main conversation; keep file modifications, shell commands, or multi-step implementation in the main agent or \`general-purpose\`, and use \`code-reviewer\` for diff/code review.
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
 - When \`web_search\` or \`web_fetch\` are available and the user asks about recent facts, external references, or specific URLs, use them proactively and cite the retrieved source URLs in your answer.
@@ -3125,16 +3135,6 @@ export class HarnessEngine {
     if (!session) {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
-    if (
-      this.controlClaimingRuns.has(input.sessionId) ||
-      this.startingRuns.has(input.sessionId) ||
-      this.activeAbortControllers.has(input.sessionId) ||
-      session.status === "running"
-    ) {
-      throw new Error(
-        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
-      );
-    }
     const pendingInterrupt = this.pendingInterrupts.get(input.sessionId);
     if (
       pendingInterrupt ||
@@ -3149,6 +3149,16 @@ export class HarnessEngine {
             ? "接管"
             : "澄清";
       throw new Error(`当前会话正在等待用户${kindLabel}，请先处理待确认项后再压缩上下文。`);
+    }
+    if (
+      this.controlClaimingRuns.has(input.sessionId) ||
+      this.startingRuns.has(input.sessionId) ||
+      this.activeAbortControllers.has(input.sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error(
+        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
+      );
     }
 
     const settings = await this.getRawSettings();
@@ -4212,6 +4222,9 @@ export class HarnessEngine {
 
             if (isInterrupted(updatesObj)) {
               sawInterrupt = true;
+              if (this.activeAbortControllers.get(sessionId) === controller) {
+                this.activeAbortControllers.delete(sessionId);
+              }
               await this.handleLangGraphInterrupt(
                 sessionId,
                 runId,
@@ -4290,9 +4303,16 @@ export class HarnessEngine {
           await tracer.finish("completed", { fallbackUsage: turnUsage }).catch(() => {});
         }
         await this.flushEmits(sessionId);
+        if (this.activeAbortControllers.get(sessionId) === controller) {
+          this.activeAbortControllers.delete(sessionId);
+        }
         await this.transitionStatus(sessionId, runId, "idle");
       } else if (sawInterrupt) {
-        if (tracer) {
+        if (
+          tracer &&
+          this.activeRunTracers.get(sessionId) === tracer &&
+          this.pendingInterrupts.has(sessionId)
+        ) {
           await tracer.finish("interrupted").catch(() => {});
         }
         await this.flushEmits(sessionId);
@@ -4321,7 +4341,9 @@ export class HarnessEngine {
       });
       await this.transitionStatus(sessionId, runId, "error", message);
     } finally {
-      this.activeAbortControllers.delete(sessionId);
+      if (this.activeAbortControllers.get(sessionId) === controller) {
+        this.activeAbortControllers.delete(sessionId);
+      }
       if (this.deletedSessionIds.has(sessionId)) {
         this.activeRunTracers.delete(sessionId);
         await this.deleteCheckpointerThread(sessionId).catch(() => {});
@@ -4734,9 +4756,10 @@ export class HarnessEngine {
         ? `\n\n[Available MCP Resources]\nWhen helpful, call the listed \`<serverId>__read_mcp_resource\` tool by URI or resource name:\n${mcpResourcesPromptLines.join("\n")}`
         : "";
 
-    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
+    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
     const telemetrySystemPromptText = this.buildSystemPrompt(settings, groupCtx, {
-      includeReferences: false
+      includeReferences: false,
+      permissionMode: session.permissionMode
     });
 
     const permissions: FilesystemPermission[] =
@@ -4914,6 +4937,8 @@ export class HarnessEngine {
         skillAllowedTools,
         activeSkillName: selectedSkill?.id
       }),
+      createExploreTaskGuardMiddleware(),
+      createPlanTaskGuardMiddleware({ permissionMode: session.permissionMode }),
       createWebToolsMiddleware({
         webTools: this.managedContext?.managed ? this.managedContext.webTools : undefined,
         llmToken: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
@@ -4945,6 +4970,22 @@ export class HarnessEngine {
     ];
 
     const subagents: SubAgent[] = [
+      createExploreSubagent({
+        backend: compositeBackend,
+        rules: normalizedRules,
+        orgDeniedTools,
+        interruptOn
+      }),
+      ...(session.permissionMode === "plan"
+        ? [
+            createPlanSubagent({
+              backend: compositeBackend,
+              rules: normalizedRules,
+              orgDeniedTools,
+              interruptOn
+            })
+          ]
+        : []),
       {
         name: "code-reviewer",
         description: "Reviews code changes, diffs, and test results in an isolated context.",
@@ -4965,7 +5006,9 @@ export class HarnessEngine {
       checkpointer,
       middleware: customMiddlewares as never,
       subagents,
-      permissions,
+      // 路径级写权限（如规划模式仅允许 /plans/**）由主代理的 createEnhancedFilesystemMiddleware 强制执行，
+      // 避免 createDeepAgent 内部默认 FilesystemMiddleware 在支持 execute 的 CompositeBackend 上触发构造异常。
+      permissions: [],
       interruptOn,
       skills: skillPaths,
       memory: memoryPaths.length > 0 ? memoryPaths : undefined
@@ -5097,11 +5140,13 @@ export class HarnessEngine {
       instructions: string;
       referencesPromptBlock: string;
     },
-    options?: { includeReferences?: boolean }
+    options?: { includeReferences?: boolean; permissionMode?: PermissionMode }
   ): string {
     const orgPrefix = this.managedContext?.managed
       ? this.managedContext.policy?.systemInstructionsPrefix?.trim()
       : "";
+    const planGuidance =
+      options?.permissionMode === "plan" ? `\n\n${PLAN_MODE_SUBAGENT_GUIDANCE}` : "";
     const groupInstructions =
       groupCtx?.group && groupCtx.instructions
         ? `\n\n[Project Instructions: ${groupCtx.group.name}]\n${groupCtx.instructions}`
@@ -5112,6 +5157,7 @@ export class HarnessEngine {
         : "";
     return [
       DEFAULT_SYSTEM_PROMPT,
+      planGuidance,
       orgPrefix ? `\n\n[Organization Policy Instructions]\n${orgPrefix}` : "",
       groupInstructions,
       settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : "",
@@ -5198,6 +5244,7 @@ export class HarnessEngine {
     modelId?: string;
     workspaceRoot?: string;
     groupId?: string;
+    permissionMode?: PermissionMode;
   } = {}): Promise<ContextSnapshot> {
     const workspaceRoot = input.workspaceRoot || this.driver.fs.getRootPath();
     const settings = await this.getRawSettings(workspaceRoot);
@@ -5215,7 +5262,10 @@ export class HarnessEngine {
       totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
-      systemPromptText: this.buildSystemPrompt(settings, groupCtx, { includeReferences: false }),
+      systemPromptText: this.buildSystemPrompt(settings, groupCtx, {
+        includeReferences: false,
+        permissionMode: input.permissionMode ?? settings.permissionMode
+      }),
       mcpAssets,
       skills,
       memoryFiles,
@@ -5234,7 +5284,8 @@ export class HarnessEngine {
     return this.getBaselineContextPreview({
       modelId: session.modelId,
       workspaceRoot: session.workspaceRoot,
-      groupId: session.groupId
+      groupId: session.groupId,
+      permissionMode: session.permissionMode
     });
   }
 
@@ -5267,7 +5318,8 @@ export class HarnessEngine {
       autocompactThresholdRatio: effectiveSettings.autocompactThresholdRatio,
       autocompactBufferRatio: effectiveSettings.autocompactBufferRatio,
       systemPromptText: this.buildSystemPrompt(effectiveSettings, groupCtx, {
-        includeReferences: false
+        includeReferences: false,
+        permissionMode: session.permissionMode
       }),
       mcpAssets,
       skills,

@@ -1252,10 +1252,7 @@ export const RightInspector: React.FC<{
               onToggle={() => setMemoryExpanded((v) => !v)}
               emptyHint={
                 <div className="space-y-1">
-                  <div>
-                    暂未加载记忆文件，可在工作区添加 <code className="font-code">AGENTS.md</code> 或{" "}
-                    <code className="font-code">.tracking-harness/MEMORY.md</code>。
-                  </div>
+                  <div>暂未加载记忆文件</div>
                   <button
                     type="button"
                     onClick={() => setModalOpen("customize", true)}
@@ -1284,12 +1281,7 @@ export const RightInspector: React.FC<{
               onToggle={() => setSkillsExpanded((v) => !v)}
               emptyHint={
                 <div className="space-y-1">
-                  <div>
-                    暂未加载 Skills，请将 <code className="font-code">SKILL.md</code> 目录放置于{" "}
-                    <code className="font-code">.tracking-harness/skills/</code>、{" "}
-                    <code className="font-code">.agents/skills/</code> 或{" "}
-                    <code className="font-code">~/.agents/skills/</code>。
-                  </div>
+                  <div>暂未加载 Skills</div>
                   <button
                     type="button"
                     onClick={() => setModalOpen("customize", true)}

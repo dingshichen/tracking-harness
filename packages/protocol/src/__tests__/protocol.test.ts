@@ -5,9 +5,13 @@ import {
   AuthStatusResponseSchema,
   BUILTIN_MCP_TEMPLATES,
   BUILTIN_SLASH_COMMAND_NAMES,
+  BuiltinSubagentTypeSchema,
   DEFAULT_ALLOW_REMOTE_CONTROL,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   EnvironmentInfoSchema,
+  EXPLORE_READ_ONLY_TOOL_NAMES,
+  ExploreThoroughnessSchema,
+  PLAN_READ_ONLY_TOOL_NAMES,
   canTransitionSessionStatus,
   ChangeMyPasswordInputSchema,
   DEFAULT_MCP_SECURITY_POLICY,
@@ -2167,5 +2171,23 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
         files: []
       }).success
     ).toBe(false);
+  });
+
+  it("defines read-only explore tool allowlist and thoroughness schemas (#243)", () => {
+    expect([...EXPLORE_READ_ONLY_TOOL_NAMES]).toEqual(["ls", "read_file", "glob", "grep"]);
+    expect(ExploreThoroughnessSchema.parse("quick")).toBe("quick");
+    expect(ExploreThoroughnessSchema.parse("medium")).toBe("medium");
+    expect(ExploreThoroughnessSchema.parse("very thorough")).toBe("very thorough");
+    expect(ExploreThoroughnessSchema.safeParse("unlimited").success).toBe(false);
+
+    expect(BuiltinSubagentTypeSchema.parse("general-purpose")).toBe("general-purpose");
+    expect(BuiltinSubagentTypeSchema.parse("explore")).toBe("explore");
+    expect(BuiltinSubagentTypeSchema.parse("code-reviewer")).toBe("code-reviewer");
+    expect(BuiltinSubagentTypeSchema.safeParse("unknown-agent").success).toBe(false);
+  });
+
+  it("defines read-only plan subagent allowlist and builtin type (#247)", () => {
+    expect([...PLAN_READ_ONLY_TOOL_NAMES]).toEqual(["ls", "read_file", "glob", "grep"]);
+    expect(BuiltinSubagentTypeSchema.parse("plan")).toBe("plan");
   });
 });

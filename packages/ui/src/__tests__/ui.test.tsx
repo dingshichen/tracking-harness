@@ -3728,12 +3728,15 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(screen.getByText(/暂无已激活的 MCP 工具/)).toBeTruthy();
     const memoryPanel = document.getElementById("context-assets-memory")!;
     const skillsPanel = document.getElementById("context-assets-skills")!;
-    expect(within(memoryPanel).getByText(/暂未加载记忆文件/)).toBeTruthy();
-    expect(within(memoryPanel).getByText("AGENTS.md")).toBeTruthy();
-    expect(within(skillsPanel).getByText(/暂未加载 Skills/)).toBeTruthy();
-    expect(within(skillsPanel).getByText(".tracking-harness/skills/")).toBeTruthy();
-    expect(within(skillsPanel).getByText(".agents/skills/")).toBeTruthy();
-    expect(within(skillsPanel).getByText("~/.agents/skills/")).toBeTruthy();
+    expect(within(memoryPanel).getByText("暂未加载记忆文件")).toBeTruthy();
+    expect(within(memoryPanel).getByRole("button", { name: "打开自定义设置" })).toBeTruthy();
+    expect(memoryPanel.textContent).not.toContain("AGENTS.md");
+    expect(memoryPanel.textContent).not.toContain(".tracking-harness/MEMORY.md");
+    expect(within(skillsPanel).getByText("暂未加载 Skills")).toBeTruthy();
+    expect(within(skillsPanel).getByRole("button", { name: "打开自定义设置" })).toBeTruthy();
+    expect(skillsPanel.textContent).not.toContain(".tracking-harness/skills/");
+    expect(skillsPanel.textContent).not.toContain(".agents/skills/");
+    expect(skillsPanel.textContent).not.toContain("~/.agents/skills/");
   });
 });
 
@@ -27331,5 +27334,69 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     const localPlusMenu = screen.getByTestId("composer-plus-menu");
     expect(within(localPlusMenu).getByText("添加文件夹")).toBeTruthy();
+  });
+
+  it("#242 CustomizeSkillsSection 空态去除路径说明书且新建技能模板不包含教学占位句", () => {
+    useHarnessStore.setState({
+      customizeModalOpen: true,
+      skills: [],
+      memories: []
+    });
+
+    render(<CustomizeModal />);
+
+    expect(screen.getByText("还没有技能")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新建技能" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "导入技能" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("请将包含");
+    expect(document.body.textContent).not.toContain(".tracking-harness/skills/");
+    expect(document.body.textContent).not.toContain(".agents/skills/");
+    expect(document.body.textContent).not.toContain("~/.agents/skills/");
+
+    fireEvent.click(screen.getByRole("button", { name: "新建技能" }));
+    const editor = screen.getByLabelText("新建技能 SKILL.md 编辑器") as HTMLTextAreaElement;
+    expect(editor.value).toContain("---");
+    expect(editor.value).toContain("name:");
+    expect(editor.value).toContain("description:");
+    expect(editor.value).toContain("# ");
+    expect(editor.value).not.toContain("描述该技能的适用场景与核心能力。");
+    expect(editor.value).not.toContain("在此编写技能执行步骤与约束。");
+  });
+
+  it("#244 Customize 记忆空态与技能分组标题不展示目录路径教学", () => {
+    useHarnessStore.setState({
+      customizeModalOpen: true,
+      memories: [],
+      skills: [
+        {
+          id: "proj-skill",
+          name: "proj-skill",
+          description: "项目技能",
+          path: "/skills/proj-skill/SKILL.md",
+          scope: "project",
+          enabled: true,
+          tokensEstimate: 20
+        },
+        {
+          id: "global-skill",
+          name: "global-skill",
+          description: "全局技能",
+          path: "/global-skills/global-skill/SKILL.md",
+          scope: "global",
+          enabled: true,
+          tokensEstimate: 25
+        }
+      ]
+    });
+
+    render(<CustomizeModal />);
+
+    expect(screen.getByText("还没有记忆文件")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "创建 AGENTS.md" })).toBeTruthy();
+    expect(screen.getByText("项目级作用域（1）")).toBeTruthy();
+    expect(screen.getByText("全局作用域（1）")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("在工作区根目录创建");
+    expect(document.body.textContent).not.toContain(".tracking-harness/skills · .agents/skills");
+    expect(document.body.textContent).not.toContain("~/.tracking-harness/skills · ~/.agents/skills");
   });
 });

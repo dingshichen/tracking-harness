@@ -36,18 +36,17 @@ function validateClientSkillId(rawId: string): string | null {
 }
 
 function buildNewSkillTemplate(id: string, displayName: string, description: string): string {
-  const safeName = displayName.trim() || id.trim() || "example-skill";
-  const safeDesc = description.trim() || "描述该技能的适用场景与核心能力。";
-  const heading = displayName.trim() || id.trim() || "示例技能";
+  const safeName = displayName.trim() || id.trim() || "my-skill";
+  const trimmedDesc = description.trim();
+  const heading = displayName.trim() || id.trim() || safeName;
   return [
     "---",
     `name: ${safeName}`,
-    `description: ${safeDesc}`,
+    `description: ${trimmedDesc}`,
     "---",
     "",
     `# ${heading}`,
-    "",
-    "在此编写技能执行步骤与约束。"
+    ""
   ].join("\n");
 }
 
@@ -436,16 +435,13 @@ export const CustomizeSkillsSection: React.FC<{
     }
   };
 
-  const renderSkillGroup = (title: string, hint: string, groupItems: SkillSummary[]) => {
+  const renderSkillGroup = (title: string, groupItems: SkillSummary[]) => {
     if (groupItems.length === 0) return null;
     return (
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <span className="text-[11px] font-semibold text-fg-secondary">
             {title}（{groupItems.length}）
-          </span>
-          <span className="font-code text-[10px] text-fg-muted">
-            {hint}
           </span>
         </div>
         <div className="space-y-1.5">
@@ -935,24 +931,12 @@ export const CustomizeSkillsSection: React.FC<{
 
       {skills.length === 0 ? (
         creatorPanel === "none" && (
-          <div className="text-fg-muted">
-            请将包含 <code>SKILL.md</code> 的目录放入{" "}
-            <code>.tracking-harness/skills/</code>、<code>.agents/skills/</code> 或{" "}
-            <code>~/.agents/skills/</code>。
-          </div>
+          <div className="text-fg-muted">还没有技能</div>
         )
       ) : (
         <div className="space-y-3">
-          {renderSkillGroup(
-            "项目级作用域",
-            ".tracking-harness/skills · .agents/skills",
-            projectSkills
-          )}
-          {renderSkillGroup(
-            "全局作用域",
-            "~/.tracking-harness/skills · ~/.agents/skills",
-            globalSkills
-          )}
+          {renderSkillGroup("项目级作用域", projectSkills)}
+          {renderSkillGroup("全局作用域", globalSkills)}
         </div>
       )}
     </section>
@@ -1220,9 +1204,7 @@ export const CustomizeMemorySection: React.FC<{
 
       {memories.length === 0 ? (
         !activeTemplateCreation && (
-          <div className="text-fg-muted">
-            在工作区根目录创建 <code>AGENTS.md</code> 即可注入持久化团队记忆。
-          </div>
+          <div className="text-fg-muted">还没有记忆文件</div>
         )
       ) : (
         <div className="space-y-1.5">
