@@ -1163,12 +1163,24 @@ export const ExploreThoroughnessSchema = z.enum(["quick", "medium", "very thorou
 export type ExploreThoroughness = z.infer<typeof ExploreThoroughnessSchema>;
 
 /**
+ * 规划模式只读 Plan 子代理唯一允许的工具白名单常量。
+ * @author ding.shichen
+ */
+export const PLAN_READ_ONLY_TOOL_NAMES = ["ls", "read_file", "glob", "grep"] as const;
+/**
+ * 规划模式只读 Plan 子代理允许的工具名称类型。
+ * @author ding.shichen
+ */
+export type PlanReadOnlyToolName = (typeof PLAN_READ_ONLY_TOOL_NAMES)[number];
+
+/**
  * 内置子代理类型枚举 Schema。
  * @author ding.shichen
  */
 export const BuiltinSubagentTypeSchema = z.enum([
   "general-purpose",
   "explore",
+  "plan",
   "code-reviewer"
 ]);
 /**

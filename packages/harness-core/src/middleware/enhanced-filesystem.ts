@@ -285,9 +285,11 @@ export function createEnhancedFilesystemMiddleware(
   options: EnhancedFilesystemMiddlewareOptions
 ) {
   const tracker = options.readTracker ?? new FileReadStateTracker();
+  // 底层 createFilesystemMiddleware 禁止在支持 execute 的 CompositeBackend 上接收含 "/**" 的路径规则；
+  // 所有文件读写/编辑/删除权限均由本增强中间件的 checkFsPermission 统一强制校验，配合上层 execute 审批规则。
   const baseMiddleware = createFilesystemMiddleware({
     backend: options.backend as never,
-    permissions: options.permissions,
+    permissions: [],
     tools: options.tools,
     grepMaxCount: options.grepMaxCount ?? DEFAULT_GREP_LIMIT
   });
@@ -740,8 +742,38 @@ export function createEnhancedFilesystemMiddleware(
     return t;
   });
 
+  const originalWrapToolCall = baseMiddleware.wrapToolCall;
+  const wrappedDeleteGuard =
+    options.permissions && options.permissions.length > 0
+      ? {
+          wrapToolCall: (async (request, handler) => {
+            if (request.toolCall.name === "delete") {
+              const args = request.toolCall.args as Record<string, unknown> | undefined;
+              const rawPath =
+                typeof args?.file_path === "string"
+                  ? args.file_path
+                  : typeof args?.path === "string"
+                    ? args.path
+                    : "";
+              if (rawPath) {
+                const normalizedPath = normalizePosixPath(rawPath);
+                const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
+                if (permErr) {
+                  return makeToolError(request.toolCall.id, "delete", permErr);
+                }
+              }
+            }
+            if (typeof originalWrapToolCall === "function") {
+              return originalWrapToolCall(request, handler);
+            }
+            return handler(request);
+          }) as typeof originalWrapToolCall
+        }
+      : {};
+
   return {
     ...baseMiddleware,
+    ...wrappedDeleteGuard,
     name: "FilesystemMiddleware",
     tools: replacedTools
   };

@@ -190,6 +190,11 @@ import {
   createExploreSubagent,
   createExploreTaskGuardMiddleware
 } from "./explore-subagent.js";
+import {
+  PLAN_MODE_SUBAGENT_GUIDANCE,
+  createPlanSubagent,
+  createPlanTaskGuardMiddleware
+} from "./plan-subagent.js";
 
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
@@ -4739,9 +4744,10 @@ export class HarnessEngine {
         ? `\n\n[Available MCP Resources]\nWhen helpful, call the listed \`<serverId>__read_mcp_resource\` tool by URI or resource name:\n${mcpResourcesPromptLines.join("\n")}`
         : "";
 
-    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
+    const systemPrompt = `${this.buildSystemPrompt(settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
     const telemetrySystemPromptText = this.buildSystemPrompt(settings, groupCtx, {
-      includeReferences: false
+      includeReferences: false,
+      permissionMode: session.permissionMode
     });
 
     const permissions: FilesystemPermission[] =
@@ -4920,6 +4926,7 @@ export class HarnessEngine {
         activeSkillName: selectedSkill?.id
       }),
       createExploreTaskGuardMiddleware(),
+      createPlanTaskGuardMiddleware({ permissionMode: session.permissionMode }),
       createWebToolsMiddleware({
         webTools: this.managedContext?.managed ? this.managedContext.webTools : undefined,
         llmToken: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
@@ -4957,6 +4964,16 @@ export class HarnessEngine {
         orgDeniedTools,
         interruptOn
       }),
+      ...(session.permissionMode === "plan"
+        ? [
+            createPlanSubagent({
+              backend: compositeBackend,
+              rules: normalizedRules,
+              orgDeniedTools,
+              interruptOn
+            })
+          ]
+        : []),
       {
         name: "code-reviewer",
         description: "Reviews code changes, diffs, and test results in an isolated context.",
@@ -4977,7 +4994,9 @@ export class HarnessEngine {
       checkpointer,
       middleware: customMiddlewares as never,
       subagents,
-      permissions,
+      // 路径级写权限（如规划模式仅允许 /plans/**）由主代理的 createEnhancedFilesystemMiddleware 强制执行，
+      // 避免 createDeepAgent 内部默认 FilesystemMiddleware 在支持 execute 的 CompositeBackend 上触发构造异常。
+      permissions: [],
       interruptOn,
       skills: skillPaths,
       memory: memoryPaths.length > 0 ? memoryPaths : undefined
@@ -5109,11 +5128,13 @@ export class HarnessEngine {
       instructions: string;
       referencesPromptBlock: string;
     },
-    options?: { includeReferences?: boolean }
+    options?: { includeReferences?: boolean; permissionMode?: PermissionMode }
   ): string {
     const orgPrefix = this.managedContext?.managed
       ? this.managedContext.policy?.systemInstructionsPrefix?.trim()
       : "";
+    const planGuidance =
+      options?.permissionMode === "plan" ? `\n\n${PLAN_MODE_SUBAGENT_GUIDANCE}` : "";
     const groupInstructions =
       groupCtx?.group && groupCtx.instructions
         ? `\n\n[Project Instructions: ${groupCtx.group.name}]\n${groupCtx.instructions}`
@@ -5124,6 +5145,7 @@ export class HarnessEngine {
         : "";
     return [
       DEFAULT_SYSTEM_PROMPT,
+      planGuidance,
       orgPrefix ? `\n\n[Organization Policy Instructions]\n${orgPrefix}` : "",
       groupInstructions,
       settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : "",
@@ -5210,6 +5232,7 @@ export class HarnessEngine {
     modelId?: string;
     workspaceRoot?: string;
     groupId?: string;
+    permissionMode?: PermissionMode;
   } = {}): Promise<ContextSnapshot> {
     const workspaceRoot = input.workspaceRoot || this.driver.fs.getRootPath();
     const settings = await this.getRawSettings(workspaceRoot);
@@ -5227,7 +5250,10 @@ export class HarnessEngine {
       totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
       autocompactThresholdRatio: settings.autocompactThresholdRatio,
       autocompactBufferRatio: settings.autocompactBufferRatio,
-      systemPromptText: this.buildSystemPrompt(settings, groupCtx, { includeReferences: false }),
+      systemPromptText: this.buildSystemPrompt(settings, groupCtx, {
+        includeReferences: false,
+        permissionMode: input.permissionMode ?? settings.permissionMode
+      }),
       mcpAssets,
       skills,
       memoryFiles,
@@ -5246,7 +5272,8 @@ export class HarnessEngine {
     return this.getBaselineContextPreview({
       modelId: session.modelId,
       workspaceRoot: session.workspaceRoot,
-      groupId: session.groupId
+      groupId: session.groupId,
+      permissionMode: session.permissionMode
     });
   }
 
@@ -5279,7 +5306,8 @@ export class HarnessEngine {
       autocompactThresholdRatio: effectiveSettings.autocompactThresholdRatio,
       autocompactBufferRatio: effectiveSettings.autocompactBufferRatio,
       systemPromptText: this.buildSystemPrompt(effectiveSettings, groupCtx, {
-        includeReferences: false
+        includeReferences: false,
+        permissionMode: session.permissionMode
       }),
       mcpAssets,
       skills,

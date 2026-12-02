@@ -1,5 +1,6 @@
 export * from "./engine/harness-engine.js";
 export * from "./engine/explore-subagent.js";
+export * from "./engine/plan-subagent.js";
 export * from "./engine/plugin-utils.js";
 export * from "./backends/driver-backend-adapter.js";
 export * from "./backends/driver-store-adapter.js";
