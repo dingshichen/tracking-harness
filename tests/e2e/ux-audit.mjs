@@ -19683,6 +19683,431 @@ async function main() {
       }
     });
 
+    // 26. Issue #241：升级后的文件工具会话级正则搜索、读取护栏与严格编辑门禁
+    await runScenario(scenarios, "26-file-tools-grep-read-edit-guards", async () => {
+      const rpcLocal26 = async (method, params, tag) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
+        });
+        const json = await res.json();
+        if (json.error) throw new Error(`26 Local RPC ${method} 失败: ${json.error.message}`);
+        return json.result;
+      };
+
+      const tempWs26 = fs.mkdtempSync(path.join(os.tmpdir(), "th-e2e-241-"));
+      let origEnv26 = null;
+      let origSettings26 = null;
+      let settingsPatched26 = false;
+      let desktopCtx26 = null;
+      let sessionId26 = null;
+
+      try {
+        await fs.promises.mkdir(path.join(tempWs26, "src"), { recursive: true });
+        await fs.promises.mkdir(path.join(tempWs26, "ignored"), { recursive: true });
+        await fs.promises.writeFile(
+          path.join(tempWs26, ".gitignore"),
+          "ignored/\n*.ignored.log\n",
+          "utf8"
+        );
+        await fs.promises.writeFile(
+          path.join(tempWs26, "src", "service.ts"),
+          [
+            'export const firstSignal = "alpha_241_match";',
+            'export const secondSignal = "beta_241_match";',
+            'export const thirdSignal = "gamma_other";'
+          ].join("\n"),
+          "utf8"
+        );
+        await fs.promises.writeFile(
+          path.join(tempWs26, "ignored", "secret.log"),
+          [
+            "ignored_hit = alpha_241_match",
+            "ignored_secret = beta_241_match"
+          ].join("\n"),
+          "utf8"
+        );
+
+        const bigLines26 = Array.from({ length: 650 }, (_, idx) => {
+          const lineNo = String(idx + 1).padStart(4, "0");
+          if (idx + 1 === 10) return `line-${lineNo}: header-anchor=HEADER_BEFORE`;
+          if (idx + 1 === 620) return `line-${lineNo}: tail-anchor=TAIL_BEFORE`;
+          return `line-${lineNo}: payload=${lineNo}`;
+        });
+        const bigFilePath26 = path.join(tempWs26, "large-notes.txt");
+        await fs.promises.writeFile(bigFilePath26, bigLines26.join("\n"), "utf8");
+
+        const strictFilePath26 = path.join(tempWs26, "strict-edit.ts");
+        const initialStrictText26 = [
+          'export const firstTag = "DUP_TOKEN_241";',
+          'export const secondTag = "DUP_TOKEN_241";',
+          'export const uniqueTag = "UNIQUE_TOKEN_241_OLD";'
+        ].join("\n");
+        await fs.promises.writeFile(strictFilePath26, initialStrictText26, "utf8");
+
+        origEnv26 = await rpcLocal26("workspace.env", {}, "26-env");
+        origSettings26 = await rpcLocal26("settings.get", {}, "26-get-settings");
+
+        await rpcLocal26(
+          "settings.update",
+          {
+            permissionMode: "auto",
+            activeModelId: "prov-mock-241::echo-agent",
+            providers: [{ id: "prov-mock-241", name: "Mock 241", type: "mock", enabled: true }],
+            models: [
+              {
+                id: "prov-mock-241::echo-agent",
+                providerId: "prov-mock-241",
+                provider: "mock",
+                model: "mock-echo-agent",
+                label: "Mock 241",
+                enabled: true,
+                supportsVision: false,
+                supportsReasoning: false,
+                supportedReasoningEfforts: [],
+                reasoningEffort: "off",
+                contextWindowTokens: 128000,
+                maxOutputTokens: 4096,
+                temperature: 0.2,
+                fallbackModels: []
+              }
+            ]
+          },
+          "26-patch-settings"
+        );
+        settingsPatched26 = true;
+        await rpcLocal26("workspace.mount", { rootPath: tempWs26 }, "26-mount-ws");
+
+        const created26 = await rpcLocal26(
+          "session.create",
+          { title: "Issue 241 File Tools Guards", permissionMode: "auto" },
+          "26-create-sess"
+        );
+        sessionId26 = created26.id;
+
+        let expectedTurn26 = 0;
+        let prevMaxSeq26 = 0;
+        const runTurn26 = async (content, label) => {
+          expectedTurn26 += 1;
+          await rpcLocal26("session.send", { sessionId: sessionId26, content }, `26-send-${label}`);
+          for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+            const det = await rpcLocal26("session.get", { sessionId: sessionId26 }, `26-get-${label}`);
+            const completedMsgs = (det.events || []).filter((e) => e.event?.type === "message.completed");
+            if (det?.session?.status === "idle" && completedMsgs.length >= expectedTurn26) {
+              const turnEvents = (det.events || []).filter((e) => e.seq > prevMaxSeq26);
+              prevMaxSeq26 = det.events?.length ? det.events[det.events.length - 1].seq : prevMaxSeq26;
+              return { det, turnEvents };
+            }
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          throw new Error(`26 等待回合 ${label} 完成超时`);
+        };
+
+        const findToolCompleted26 = (turnEvents, toolName, label) => {
+          const ev = (turnEvents || []).find(
+            (e) => e.event?.type === "tool.completed" && e.event?.toolName === toolName
+          )?.event;
+          if (!ev) {
+            throw new Error(`26 回合 ${label} 未观测到 ${toolName} 的 tool.completed 事件`);
+          }
+          return ev;
+        };
+
+        // Turn 1: grep 正则命中并默认跳过 .gitignore
+        const t1 = await runTurn26(
+          '[call-tool:grep:{"pattern":"(alpha|beta)_241_[a-z]+","path":"/"}]',
+          "grep-regex-gitignore"
+        );
+        const g1 = findToolCompleted26(t1.turnEvents, "grep", "grep-regex-gitignore");
+        if (
+          g1.isError ||
+          !String(g1.result || "").includes("/src/service.ts") ||
+          !String(g1.result || "").includes("alpha_241_match") ||
+          !String(g1.result || "").includes("beta_241_match") ||
+          String(g1.result || "").includes("ignored/secret.log") ||
+          String(g1.result || "").includes("ignored_hit")
+        ) {
+          throw new Error(`26 Turn 1 grep 正则与忽略规则断言失败: ${JSON.stringify(g1)}`);
+        }
+
+        // Turn 2: grep 显式指向被 .gitignore 忽略的具体文件时仍可搜到
+        const t2 = await runTurn26(
+          '[call-tool:grep:{"pattern":"(alpha|beta)_241_[a-z]+","path":"/ignored/secret.log"}]',
+          "grep-explicit-ignored"
+        );
+        const g2 = findToolCompleted26(t2.turnEvents, "grep", "grep-explicit-ignored");
+        if (
+          g2.isError ||
+          !String(g2.result || "").includes("/ignored/secret.log") ||
+          !String(g2.result || "").includes("ignored_hit = alpha_241_match")
+        ) {
+          throw new Error(`26 Turn 2 grep 显式搜索被忽略文件失败: ${JSON.stringify(g2)}`);
+        }
+
+        // Turn 3: grep 非法正则返回可改写诊断，而非空结果或 No matches found
+        const t3 = await runTurn26(
+          '[call-tool:grep:{"pattern":"(unclosed[group","path":"/"}]',
+          "grep-invalid-regex"
+        );
+        const g3 = findToolCompleted26(t3.turnEvents, "grep", "grep-invalid-regex");
+        const g3Result = String(g3.result || "");
+        if (
+          !g3.isError ||
+          !g3Result.trim() ||
+          g3Result.includes("No matches found") ||
+          !/正则|regex/i.test(g3Result)
+        ) {
+          throw new Error(`26 Turn 3 grep 非法正则未返回可改写诊断: ${JSON.stringify(g3)}`);
+        }
+
+        // Turn 4: 超限文本文件调用 read_file 返回 PARTIAL 视图及续读方式
+        const t4 = await runTurn26(
+          '[call-tool:read_file:{"file_path":"/large-notes.txt"}]',
+          "read-partial"
+        );
+        const r4 = findToolCompleted26(t4.turnEvents, "read_file", "read-partial");
+        const r4Result = String(r4.result || "");
+        if (
+          r4.isError ||
+          !r4Result.includes("[PARTIAL VIEW]") ||
+          !r4Result.includes("offset=500") ||
+          !r4Result.includes("limit=500")
+        ) {
+          throw new Error(`26 Turn 4 read_file 未返回 PARTIAL 视图及续读引导: ${JSON.stringify(r4)}`);
+        }
+
+        // Turn 5: 仅有 PARTIAL 视图时 edit_file 必须被拒绝
+        const t5 = await runTurn26(
+          '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]',
+          "edit-blocked-by-partial"
+        );
+        const e5 = findToolCompleted26(t5.turnEvents, "edit_file", "edit-blocked-by-partial");
+        if (
+          !e5.isError ||
+          !String(e5.result || "").includes("PARTIAL view") ||
+          !String(e5.result || "").includes("offset/limit")
+        ) {
+          throw new Error(`26 Turn 5 PARTIAL 视图下 edit_file 未被拒绝: ${JSON.stringify(e5)}`);
+        }
+        const bigContentAfterT5 = await fs.promises.readFile(bigFilePath26, "utf8");
+        if (!bigContentAfterT5.includes("HEADER_BEFORE") || bigContentAfterT5.includes("HEADER_MUTATED")) {
+          throw new Error("26 Turn 5 被拒绝的 edit_file 不得改写磁盘文件");
+        }
+
+        // Turn 6: 按 offset/limit 读取目标尾部区段
+        const t6 = await runTurn26(
+          '[call-tool:read_file:{"file_path":"/large-notes.txt","offset":610,"limit":30}]',
+          "read-slice"
+        );
+        const r6 = findToolCompleted26(t6.turnEvents, "read_file", "read-slice");
+        if (r6.isError || !String(r6.result || "").includes("line-0620: tail-anchor=TAIL_BEFORE")) {
+          throw new Error(`26 Turn 6 按 offset/limit 续读目标区段失败: ${JSON.stringify(r6)}`);
+        }
+
+        // Turn 7: 尝试修改未通过显式分页读取的头部第 10 行，仍须被拒绝
+        const t7 = await runTurn26(
+          '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]',
+          "edit-outside-slice"
+        );
+        const e7 = findToolCompleted26(t7.turnEvents, "edit_file", "edit-outside-slice");
+        if (!e7.isError || !String(e7.result || "").includes("outside the line ranges")) {
+          throw new Error(`26 Turn 7 未读区段编辑应被拒绝: ${JSON.stringify(e7)}`);
+        }
+        if (!(await fs.promises.readFile(bigFilePath26, "utf8")).includes("HEADER_BEFORE")) {
+          throw new Error("26 Turn 7 未读区段不得被改写");
+        }
+
+        // Turn 8: 对已显式读取的尾部区段执行唯一匹配 edit_file 成功
+        const t8 = await runTurn26(
+          '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0620: tail-anchor=TAIL_BEFORE","new_string":"line-0620: tail-anchor=TAIL_AFTER","replace_all":false}]',
+          "edit-inside-slice"
+        );
+        const e8 = findToolCompleted26(t8.turnEvents, "edit_file", "edit-inside-slice");
+        if (e8.isError || !String(e8.result || "").includes("Successfully replaced 1")) {
+          throw new Error(`26 Turn 8 已读区段唯一匹配编辑失败: ${JSON.stringify(e8)}`);
+        }
+        const bigContentAfterT8 = await fs.promises.readFile(bigFilePath26, "utf8");
+        if (
+          !bigContentAfterT8.includes("TAIL_AFTER") ||
+          bigContentAfterT8.includes("TAIL_BEFORE") ||
+          !bigContentAfterT8.includes("HEADER_BEFORE")
+        ) {
+          throw new Error("26 Turn 8 编辑结果未按预期落盘");
+        }
+
+        // Turn 9: 完整读取严格编辑校验文件
+        const t9 = await runTurn26(
+          '[call-tool:read_file:{"file_path":"/strict-edit.ts"}]',
+          "read-strict-file"
+        );
+        const r9 = findToolCompleted26(t9.turnEvents, "read_file", "read-strict-file");
+        if (
+          r9.isError ||
+          !String(r9.result || "").includes("complete") ||
+          !String(r9.result || "").includes("DUP_TOKEN_241")
+        ) {
+          throw new Error(`26 Turn 9 完整读取 strict-edit.ts 失败: ${JSON.stringify(r9)}`);
+        }
+
+        // Turn 10: 0 次匹配必须失败且不得改写文件
+        const t10 = await runTurn26(
+          '[call-tool:edit_file:{"file_path":"/strict-edit.ts","old_string":"NON_EXISTENT_TOKEN_241","new_string":"REPLACED","replace_all":false}]',
+          "edit-zero-match"
+        );
+        const e10 = findToolCompleted26(t10.turnEvents, "edit_file", "edit-zero-match");
+        if (!e10.isError || !String(e10.result || "").includes("not found")) {
+          throw new Error(`26 Turn 10 0 次匹配未失败: ${JSON.stringify(e10)}`);
+        }
+        if ((await fs.promises.readFile(strictFilePath26, "utf8")) !== initialStrictText26) {
+          throw new Error("26 Turn 10 0 次匹配失败后文件被意外改写");
+        }
+
+        // Turn 11: 多处命中且 replace_all=false 必须失败并提示补充上下文或使用 replace_all
+        const t11 = await runTurn26(
+          '[call-tool:edit_file:{"file_path":"/strict-edit.ts","old_string":"DUP_TOKEN_241","new_string":"REPLACED","replace_all":false}]',
+          "edit-multi-match"
+        );
+        const e11 = findToolCompleted26(t11.turnEvents, "edit_file", "edit-multi-match");
+        const e11Result = String(e11.result || "");
+        if (
+          !e11.isError ||
+          !e11Result.includes("multiple occurrences") ||
+          !e11Result.includes("replace_all=true") ||
+          !e11Result.includes("context")
+        ) {
+          throw new Error(`26 Turn 11 多处命中未按要求拒绝或缺少引导: ${JSON.stringify(e11)}`);
+        }
+        if ((await fs.promises.readFile(strictFilePath26, "utf8")) !== initialStrictText26) {
+          throw new Error("26 Turn 11 多处命中失败后不得静默改写第一处");
+        }
+
+        // Turn 12: 补充唯一上下文后 edit_file 成功落盘
+        const t12 = await runTurn26(
+          '[call-tool:edit_file:{"file_path":"/strict-edit.ts","old_string":"export const firstTag = \\"DUP_TOKEN_241\\";","new_string":"export const firstTag = \\"DUP_TOKEN_241_FIRST\\";","replace_all":false}]',
+          "edit-unique-context"
+        );
+        const e12 = findToolCompleted26(t12.turnEvents, "edit_file", "edit-unique-context");
+        if (e12.isError || !String(e12.result || "").includes("Successfully replaced 1")) {
+          throw new Error(`26 Turn 12 补充唯一上下文编辑失败: ${JSON.stringify(e12)}`);
+        }
+        const strictAfterT12 = await fs.promises.readFile(strictFilePath26, "utf8");
+        if (
+          !strictAfterT12.includes('export const firstTag = "DUP_TOKEN_241_FIRST";') ||
+          !strictAfterT12.includes('export const secondTag = "DUP_TOKEN_241";')
+        ) {
+          throw new Error(`26 Turn 12 编辑落盘内容异常: ${strictAfterT12}`);
+        }
+
+        // 全会话路径约束：grep 走工具主路径，绝不经 execute rg；仅两条成功编辑记录 Diff
+        const executeUsed = (t12.det.events || []).some((e) => e.event?.toolName === "execute");
+        if (executeUsed) {
+          throw new Error("26 会话不得走 execute 作为 grep 替代路径");
+        }
+        const diffPaths = (t12.det.events || [])
+          .filter((e) => e.event?.type === "diff.recorded")
+          .map((e) => e.event?.diff?.filePath);
+        if (JSON.stringify(diffPaths) !== JSON.stringify(["/large-notes.txt", "/strict-edit.ts"])) {
+          throw new Error(`26 Diff 记录与预期不符: ${JSON.stringify(diffPaths)}`);
+        }
+
+        // 在 Desktop 工作台打开该会话验证渲染、零错误卡片与无水平溢位
+        desktopCtx26 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx26.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
+        await desktopCtx26.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-241";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+
+        const dPage26 = await desktopCtx26.newPage();
+        attachListeners(dPage26, "desktop-26-file-tools-guards");
+        await dPage26.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage26.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup26] = await Promise.all([
+          desktopCtx26.waitForEvent("page", { timeout: 15_000 }),
+          dPage26.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup26.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup26.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup26.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup26.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup26.locator('button[type="submit"]').click();
+        await dPage26.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sessionBtn26 = dPage26
+          .locator('aside[aria-label="左侧导航栏"]')
+          .locator(`[data-session-id="${sessionId26}"] button`)
+          .first();
+        await sessionBtn26.waitFor({ state: "visible", timeout: 10_000 });
+        await sessionBtn26.click();
+        await dPage26.locator('[data-message-role="assistant"]').first().waitFor({ state: "visible", timeout: 15_000 });
+        await dPage26.waitForTimeout(250);
+
+        if ((await dPage26.locator('[data-testid="session-error-card"]').count()) !== 0) {
+          throw new Error("26 会话回放不应出现 session-error-card");
+        }
+        const telemetry = await collectDomTelemetry(dPage26);
+        if (
+          telemetry.horizontalOverflowPx > 0 ||
+          telemetry.unlabeledVisibleButtonsCount > 0 ||
+          telemetry.clippedLongLinePreCount > 0 ||
+          !telemetry.composerVisible ||
+          !telemetry.composerUnobstructed
+        ) {
+          throw new Error(`26 Desktop 工作台遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const screenshot = await snap(dPage26, "26-file-tools-grep-read-edit-guards.png");
+
+        return { screenshot, telemetry, sessionId: sessionId26, diffPaths };
+      } finally {
+        if (desktopCtx26) await desktopCtx26.close().catch(() => {});
+        if (sessionId26) {
+          await rpcLocal26("session.delete", { sessionId: sessionId26 }, "26-del-sess").catch(() => {});
+        }
+        if (settingsPatched26 && origSettings26) {
+          await rpcLocal26(
+            "settings.update",
+            {
+              permissionMode: origSettings26.permissionMode ?? "auto",
+              activeModelId: origSettings26.activeModelId ?? "",
+              providers: origSettings26.providers ?? [],
+              models: origSettings26.models ?? []
+            },
+            "26-restore-settings"
+          ).catch(() => {});
+        }
+        if (origEnv26?.activeRoot) {
+          await rpcLocal26("workspace.mount", { rootPath: origEnv26.activeRoot }, "26-restore-root").catch(() => {});
+        }
+        if (fs.existsSync(tempWs26)) {
+          fs.rmSync(tempWs26, { recursive: true, force: true });
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

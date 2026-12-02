@@ -4329,4 +4329,240 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       deleteWorktreeBranch: true
     });
   }, 30_000);
+
+  it("#241 真实本地守护进程会话级 grep 正则/gitignore、read_file PARTIAL 护栏与 edit_file 严格匹配门禁", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-241-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    await fs.writeFile(path.join(tmpDir, ".gitignore"), "ignored/\n*.ignored.log\n", "utf8");
+    await fs.mkdir(path.join(tmpDir, "src"), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, "ignored"), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, "src", "service.ts"),
+      [
+        'export const firstSignal = "alpha_241_match";',
+        'export const secondSignal = "beta_241_match";',
+        'export const thirdSignal = "gamma_other";'
+      ].join("\n"),
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(tmpDir, "ignored", "secret.log"),
+      [
+        "ignored_hit = alpha_241_match",
+        "ignored_secret = beta_241_match"
+      ].join("\n"),
+      "utf8"
+    );
+
+    const bigLines = Array.from({ length: 650 }, (_, idx) => {
+      const n = String(idx + 1).padStart(4, "0");
+      if (idx + 1 === 10) return `line-${n}: header-anchor=HEADER_BEFORE`;
+      if (idx + 1 === 620) return `line-${n}: tail-anchor=TAIL_BEFORE`;
+      return `line-${n}: payload=${n}`;
+    });
+    const bigFilePath = path.join(tmpDir, "large-notes.txt");
+    await fs.writeFile(bigFilePath, bigLines.join("\n"), "utf8");
+
+    const strictFilePath = path.join(tmpDir, "strict-edit.ts");
+    const initialStrictText = [
+      'export const firstTag = "DUP_TOKEN_241";',
+      'export const secondTag = "DUP_TOKEN_241";',
+      'export const uniqueTag = "UNIQUE_TOKEN_241_OLD";'
+    ].join("\n");
+    await fs.writeFile(strictFilePath, initialStrictText, "utf8");
+
+    const rpc = async (method: string, params: Record<string, unknown>) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `${method}_${Date.now()}`, method, params })
+      });
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    await rpc("settings.update", {
+      permissionMode: "auto",
+      activeModelId: "prov-241::echo",
+      providers: [{ id: "prov-241", name: "Mock 241", type: "mock", enabled: true }],
+      models: [
+        {
+          id: "prov-241::echo",
+          providerId: "prov-241",
+          provider: "mock",
+          model: "mock-echo-agent",
+          label: "Mock 241",
+          enabled: true,
+          supportsVision: false,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "off",
+          contextWindowTokens: 128000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    const createdRes = await rpc("session.create", {
+      title: "Issue 241 Server File Tools",
+      permissionMode: "auto"
+    });
+    const sessionId = (createdRes.result as { id: string }).id;
+
+    type Detail241 = {
+      session: { status: string };
+      events: Array<{
+        seq: number;
+        event: {
+          type: string;
+          toolName?: string;
+          result?: string;
+          isError?: boolean;
+          diff?: { filePath: string };
+        };
+      }>;
+    };
+
+    let turnIndex = 0;
+    let prevMaxSeq = 0;
+    const runTurn = async (content: string) => {
+      turnIndex += 1;
+      await rpc("session.send", { sessionId, content });
+      for (let deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+        const detRes = await rpc("session.get", { sessionId });
+        const det = detRes.result as Detail241;
+        const completedCount = det.events.filter((e) => e.event.type === "message.completed").length;
+        if (det.session.status === "idle" && completedCount >= turnIndex) {
+          const turnEvents = det.events.filter((e) => e.seq > prevMaxSeq);
+          prevMaxSeq = det.events[det.events.length - 1]?.seq ?? prevMaxSeq;
+          return { det, turnEvents };
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      throw new Error(`Timeout waiting for turn ${turnIndex}`);
+    };
+
+    const findToolEv = (turnEvents: Detail241["events"], toolName: string) =>
+      turnEvents.find((e) => e.event.type === "tool.completed" && e.event.toolName === toolName)?.event;
+
+    // 1. grep 正则命中并默认跳过 .gitignore
+    const t1 = await runTurn('[call-tool:grep:{"pattern":"(alpha|beta)_241_[a-z]+","path":"/"}]');
+    const g1 = findToolEv(t1.turnEvents, "grep");
+    expect(g1?.isError).toBe(false);
+    expect(g1?.result).toContain("/src/service.ts");
+    expect(g1?.result).toContain("alpha_241_match");
+    expect(g1?.result).toContain("beta_241_match");
+    expect(g1?.result).not.toContain("ignored/secret.log");
+
+    // 2. grep 显式指向被忽略文件时仍可搜到
+    const t2 = await runTurn('[call-tool:grep:{"pattern":"(alpha|beta)_241_[a-z]+","path":"/ignored/secret.log"}]');
+    const g2 = findToolEv(t2.turnEvents, "grep");
+    expect(g2?.isError).toBe(false);
+    expect(g2?.result).toContain("/ignored/secret.log");
+    expect(g2?.result).toContain("ignored_hit = alpha_241_match");
+
+    // 3. grep 非法正则返回可改写诊断，而非空结果或 No matches found
+    const t3 = await runTurn('[call-tool:grep:{"pattern":"(unclosed[group","path":"/"}]');
+    const g3 = findToolEv(t3.turnEvents, "grep");
+    expect(g3?.isError).toBe(true);
+    expect(g3?.result).toMatch(/正则|regex/i);
+    expect(g3?.result).not.toContain("No matches found");
+
+    // 4. 超限 read_file 返回 PARTIAL VIEW 及续读引导
+    const t4 = await runTurn('[call-tool:read_file:{"file_path":"/large-notes.txt"}]');
+    const r4 = findToolEv(t4.turnEvents, "read_file");
+    expect(r4?.isError).toBe(false);
+    expect(r4?.result).toContain("[PARTIAL VIEW]");
+    expect(r4?.result).toContain("offset=500");
+
+    // 5. 仅有 PARTIAL 视图时 edit_file 必须被拒绝
+    const t5 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]'
+    );
+    const e5 = findToolEv(t5.turnEvents, "edit_file");
+    expect(e5?.isError).toBe(true);
+    expect(e5?.result).toContain("PARTIAL view");
+    expect(await fs.readFile(bigFilePath, "utf8")).toContain("HEADER_BEFORE");
+
+    // 6. 显式分页读取尾部区段
+    const t6 = await runTurn('[call-tool:read_file:{"file_path":"/large-notes.txt","offset":610,"limit":30}]');
+    const r6 = findToolEv(t6.turnEvents, "read_file");
+    expect(r6?.isError).toBe(false);
+    expect(r6?.result).toContain("line-0620: tail-anchor=TAIL_BEFORE");
+
+    // 7. 未在显式分页区段内的文本仍被 edit_file 拒绝
+    const t7 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]'
+    );
+    const e7 = findToolEv(t7.turnEvents, "edit_file");
+    expect(e7?.isError).toBe(true);
+    expect(e7?.result).toContain("outside the line ranges");
+
+    // 8. 在显式读取区段内唯一匹配编辑成功
+    const t8 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0620: tail-anchor=TAIL_BEFORE","new_string":"line-0620: tail-anchor=TAIL_AFTER","replace_all":false}]'
+    );
+    const e8 = findToolEv(t8.turnEvents, "edit_file");
+    expect(e8?.isError).toBe(false);
+    expect(e8?.result).toContain("Successfully replaced 1");
+    const bigAfter = await fs.readFile(bigFilePath, "utf8");
+    expect(bigAfter).toContain("TAIL_AFTER");
+    expect(bigAfter).toContain("HEADER_BEFORE");
+
+    // 9. 完整读取 strict-edit.ts
+    const t9 = await runTurn('[call-tool:read_file:{"file_path":"/strict-edit.ts"}]');
+    const r9 = findToolEv(t9.turnEvents, "read_file");
+    expect(r9?.isError).toBe(false);
+    expect(r9?.result).toContain("complete");
+
+    // 10. 0 次匹配必须失败且不改写文件
+    const t10 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/strict-edit.ts","old_string":"NON_EXISTENT_TOKEN_241","new_string":"X","replace_all":false}]'
+    );
+    const e10 = findToolEv(t10.turnEvents, "edit_file");
+    expect(e10?.isError).toBe(true);
+    expect(e10?.result).toContain("not found");
+    expect(await fs.readFile(strictFilePath, "utf8")).toBe(initialStrictText);
+
+    // 11. 多处匹配且 replace_all=false 必须失败并提示补充上下文或 replace_all
+    const t11 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/strict-edit.ts","old_string":"DUP_TOKEN_241","new_string":"REPLACED","replace_all":false}]'
+    );
+    const e11 = findToolEv(t11.turnEvents, "edit_file");
+    expect(e11?.isError).toBe(true);
+    expect(e11?.result).toContain("multiple occurrences");
+    expect(e11?.result).toContain("replace_all=true");
+    expect(e11?.result).toContain("context");
+    expect(await fs.readFile(strictFilePath, "utf8")).toBe(initialStrictText);
+
+    // 12. 补充唯一上下文后编辑成功
+    const t12 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/strict-edit.ts","old_string":"export const firstTag = \\"DUP_TOKEN_241\\";","new_string":"export const firstTag = \\"DUP_TOKEN_241_FIRST\\";","replace_all":false}]'
+    );
+    const e12 = findToolEv(t12.turnEvents, "edit_file");
+    expect(e12?.isError).toBe(false);
+    expect(e12?.result).toContain("Successfully replaced 1");
+    const strictAfter = await fs.readFile(strictFilePath, "utf8");
+    expect(strictAfter).toContain('export const firstTag = "DUP_TOKEN_241_FIRST";');
+    expect(strictAfter).toContain('export const secondTag = "DUP_TOKEN_241";');
+
+    expect(t12.det.events.some((e) => e.event.toolName === "execute")).toBe(false);
+    const recordedDiffPaths = t12.det.events
+      .filter((e) => e.event.type === "diff.recorded")
+      .map((e) => e.event.diff?.filePath);
+    expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/strict-edit.ts"]);
+  }, 30_000);
 });

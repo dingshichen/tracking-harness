@@ -5861,6 +5861,148 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     }
   });
 
+  it("#241 跨回合会话保留 FileReadStateTracker 护栏且 [call-tool] 支持含方括号的 JSON 参数", async () => {
+    const driver = createInMemoryDriver();
+    const lines = Array.from({ length: 650 }, (_, i) => `line-${i + 1}: value=${i + 1}`);
+    driver.files.set("/big-241.txt", lines.join("\n"));
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: {
+        mockModelFactory: (config) => new DeterministicMockChatModel({ modelName: config.model })
+      },
+      defaultSettings: {
+        permissionMode: "auto",
+        activeModelId: "prov-mock-241::echo-agent",
+        providers: [{ id: "prov-mock-241", name: "Mock 241", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "prov-mock-241::echo-agent",
+            providerId: "prov-mock-241",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock 241",
+            enabled: true,
+            supportsVision: false,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "off",
+            contextWindowTokens: 128000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      }
+    });
+
+    const session = await engine.createSession({ title: "Issue 241 Multi-Turn Read Guard" });
+
+    const runTurn = async (content: string, expectedCount: number) => {
+      await engine.sendMessage({ sessionId: session.id, content });
+      for (let deadline = Date.now() + 15_000; Date.now() < deadline; ) {
+        const detail = await engine.getSessionDetail(session.id);
+        const completed = detail.events.filter((e) => e.event.type === "message.completed");
+        if (detail.session.status === "idle" && completed.length >= expectedCount) {
+          return detail.events;
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`Timeout waiting for turn ${expectedCount}`);
+    };
+
+    // Turn 1: 默认读取超限文件返回 PARTIAL VIEW
+    const ev1 = await runTurn('[call-tool:read_file:{"file_path":"/big-241.txt"}]', 1);
+    const readPartialEv = ev1.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolName === "read_file"
+    );
+    expect(readPartialEv?.event.type === "tool.completed" && readPartialEv.event.isError).toBe(false);
+    expect(readPartialEv?.event.type === "tool.completed" ? readPartialEv.event.result : "").toContain(
+      "[PARTIAL VIEW]"
+    );
+    expect(readPartialEv?.event.type === "tool.completed" ? readPartialEv.event.result : "").toContain(
+      "offset=500"
+    );
+
+    // Turn 2: 新回合下仅有 PARTIAL 视图时 edit_file 仍被拒绝，不得当成未读取或静默放行
+    const prevSeq2 = ev1[ev1.length - 1]?.seq ?? 0;
+    const ev2 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/big-241.txt","old_string":"line-10: value=10","new_string":"line-10: mutated","replace_all":false}]',
+      2
+    );
+    const blockedEditEv = ev2.find(
+      (e) => e.seq > prevSeq2 && e.event.type === "tool.completed" && e.event.toolName === "edit_file"
+    );
+    expect(blockedEditEv?.event.type === "tool.completed" && blockedEditEv.event.isError).toBe(true);
+    expect(blockedEditEv?.event.type === "tool.completed" ? blockedEditEv.event.result : "").toContain(
+      "PARTIAL view"
+    );
+    expect(driver.files.get("/big-241.txt")).toContain("line-10: value=10");
+
+    // Turn 3: 显式按 offset/limit 读取尾部区段 (611-640)
+    const prevSeq3 = ev2[ev2.length - 1]?.seq ?? 0;
+    const ev3 = await runTurn(
+      '[call-tool:read_file:{"file_path":"/big-241.txt","offset":610,"limit":30}]',
+      3
+    );
+    const readSliceEv = ev3.find(
+      (e) => e.seq > prevSeq3 && e.event.type === "tool.completed" && e.event.toolName === "read_file"
+    );
+    expect(readSliceEv?.event.type === "tool.completed" && readSliceEv.event.isError).toBe(false);
+    expect(readSliceEv?.event.type === "tool.completed" ? readSliceEv.event.result : "").toContain(
+      "line-620: value=620"
+    );
+
+    // Turn 4: 跨回合修改第 10 行（仅出现在早期自动 PARTIAL，不在显式分页 611-640 内）仍须被拒绝
+    const prevSeq4 = ev3[ev3.length - 1]?.seq ?? 0;
+    const ev4 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/big-241.txt","old_string":"line-10: value=10","new_string":"line-10: mutated","replace_all":false}]',
+      4
+    );
+    const outOfRangeEv = ev4.find(
+      (e) => e.seq > prevSeq4 && e.event.type === "tool.completed" && e.event.toolName === "edit_file"
+    );
+    expect(outOfRangeEv?.event.type === "tool.completed" && outOfRangeEv.event.isError).toBe(true);
+    expect(outOfRangeEv?.event.type === "tool.completed" ? outOfRangeEv.event.result : "").toContain(
+      "outside the line ranges"
+    );
+    expect(driver.files.get("/big-241.txt")).toContain("line-10: value=10");
+
+    // Turn 5: 跨回合修改第 620 行（落在显式分页 611-640 内）成功落盘
+    const prevSeq5 = ev4[ev4.length - 1]?.seq ?? 0;
+    const ev5 = await runTurn(
+      '[call-tool:edit_file:{"file_path":"/big-241.txt","old_string":"line-620: value=620","new_string":"line-620: updated","replace_all":false}]',
+      5
+    );
+    const okEditEv = ev5.find(
+      (e) => e.seq > prevSeq5 && e.event.type === "tool.completed" && e.event.toolName === "edit_file"
+    );
+    expect(okEditEv?.event.type === "tool.completed" && okEditEv.event.isError).toBe(false);
+    expect(okEditEv?.event.type === "tool.completed" ? okEditEv.event.result : "").toContain(
+      "Successfully replaced 1"
+    );
+    expect(driver.files.get("/big-241.txt")).toContain("line-620: updated");
+
+    // Turn 6: [call-tool] JSON 参数内含字符类方括号 [0-9] 不得被截断（createInMemoryDriver 的 grepRaw 为子串匹配，此处验证参数完整透传）
+    const prevSeq6 = ev5[ev5.length - 1]?.seq ?? 0;
+    const ev6 = await runTurn('[call-tool:grep:{"pattern":"line-[0-9]+: updated","path":"/"}]', 6);
+    const grepEv = ev6.find(
+      (e) => e.seq > prevSeq6 && e.event.type === "tool.completed" && e.event.toolName === "grep"
+    );
+    expect(grepEv?.event.type === "tool.completed" && grepEv.event.args?.pattern).toBe(
+      "line-[0-9]+: updated"
+    );
+
+    const prevSeq7 = ev6[ev6.length - 1]?.seq ?? 0;
+    const ev7 = await runTurn('[call-tool:grep:{"pattern":"line-620: updated","path":"/"}]', 7);
+    const grepLiteralEv = ev7.find(
+      (e) => e.seq > prevSeq7 && e.event.type === "tool.completed" && e.event.toolName === "grep"
+    );
+    expect(grepLiteralEv?.event.type === "tool.completed" ? grepLiteralEv.event.result : "").toContain(
+      "line-620: updated"
+    );
+  }, 30_000);
+
   it("writes and imports skills into active context and applies updates on the next agent turn (#181)", async () => {
     const baseDriver = createInMemoryDriver();
     const skillFiles = new Map<string, string>();

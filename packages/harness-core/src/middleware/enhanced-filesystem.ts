@@ -66,7 +66,7 @@ export class FileReadStateTracker {
       return;
     }
     const nextRanges = [...(prev?.ranges ?? [])];
-    if (endLine >= startLine) {
+    if (explicitPagination && endLine >= startLine) {
       nextRanges.push({ start: startLine, end: endLine });
     }
     const hasExplicitSlice = Boolean(prev?.hasExplicitSlice || explicitPagination);
