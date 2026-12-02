@@ -186,6 +186,10 @@ import {
   type RawTokenCounts
 } from "../utils/tokens.js";
 import { syncSettingsForPluginTransition } from "./plugin-utils.js";
+import {
+  createExploreSubagent,
+  createExploreTaskGuardMiddleware
+} from "./explore-subagent.js";
 
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
@@ -217,6 +221,7 @@ interface ResolvedModelExecutionTarget {
 const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
 - Keep responses concise, structured, and verified against actual tool outputs.
 - Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress.
+- When you need to understand repository structure, locate implementations, or run multi-step searches before editing files (especially when not confident the first query will hit), delegate read-only investigation to the \`explore\` subagent via \`task\` (optionally noting depth \`quick\`, \`medium\` [default], or \`very thorough\`) so raw searches stay isolated from the main conversation; keep file modifications, shell commands, or multi-step implementation in the main agent or \`general-purpose\`, and use \`code-reviewer\` for diff/code review.
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
 - When \`web_search\` or \`web_fetch\` are available and the user asks about recent facts, external references, or specific URLs, use them proactively and cite the retrieved source URLs in your answer.
@@ -3113,16 +3118,6 @@ export class HarnessEngine {
     if (!session) {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
-    if (
-      this.controlClaimingRuns.has(input.sessionId) ||
-      this.startingRuns.has(input.sessionId) ||
-      this.activeAbortControllers.has(input.sessionId) ||
-      session.status === "running"
-    ) {
-      throw new Error(
-        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
-      );
-    }
     const pendingInterrupt = this.pendingInterrupts.get(input.sessionId);
     if (
       pendingInterrupt ||
@@ -3137,6 +3132,16 @@ export class HarnessEngine {
             ? "接管"
             : "澄清";
       throw new Error(`当前会话正在等待用户${kindLabel}，请先处理待确认项后再压缩上下文。`);
+    }
+    if (
+      this.controlClaimingRuns.has(input.sessionId) ||
+      this.startingRuns.has(input.sessionId) ||
+      this.activeAbortControllers.has(input.sessionId) ||
+      session.status === "running"
+    ) {
+      throw new Error(
+        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
+      );
     }
 
     const settings = await this.getRawSettings();
@@ -4200,6 +4205,9 @@ export class HarnessEngine {
 
             if (isInterrupted(updatesObj)) {
               sawInterrupt = true;
+              if (this.activeAbortControllers.get(sessionId) === controller) {
+                this.activeAbortControllers.delete(sessionId);
+              }
               await this.handleLangGraphInterrupt(
                 sessionId,
                 runId,
@@ -4278,9 +4286,16 @@ export class HarnessEngine {
           await tracer.finish("completed", { fallbackUsage: turnUsage }).catch(() => {});
         }
         await this.flushEmits(sessionId);
+        if (this.activeAbortControllers.get(sessionId) === controller) {
+          this.activeAbortControllers.delete(sessionId);
+        }
         await this.transitionStatus(sessionId, runId, "idle");
       } else if (sawInterrupt) {
-        if (tracer) {
+        if (
+          tracer &&
+          this.activeRunTracers.get(sessionId) === tracer &&
+          this.pendingInterrupts.has(sessionId)
+        ) {
           await tracer.finish("interrupted").catch(() => {});
         }
         await this.flushEmits(sessionId);
@@ -4309,7 +4324,9 @@ export class HarnessEngine {
       });
       await this.transitionStatus(sessionId, runId, "error", message);
     } finally {
-      this.activeAbortControllers.delete(sessionId);
+      if (this.activeAbortControllers.get(sessionId) === controller) {
+        this.activeAbortControllers.delete(sessionId);
+      }
       if (this.deletedSessionIds.has(sessionId)) {
         this.activeRunTracers.delete(sessionId);
         await this.deleteCheckpointerThread(sessionId).catch(() => {});
@@ -4902,6 +4919,7 @@ export class HarnessEngine {
         skillAllowedTools,
         activeSkillName: selectedSkill?.id
       }),
+      createExploreTaskGuardMiddleware(),
       createWebToolsMiddleware({
         webTools: this.managedContext?.managed ? this.managedContext.webTools : undefined,
         llmToken: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
@@ -4933,6 +4951,12 @@ export class HarnessEngine {
     ];
 
     const subagents: SubAgent[] = [
+      createExploreSubagent({
+        backend: compositeBackend,
+        rules: normalizedRules,
+        orgDeniedTools,
+        interruptOn
+      }),
       {
         name: "code-reviewer",
         description: "Reviews code changes, diffs, and test results in an isolated context.",
