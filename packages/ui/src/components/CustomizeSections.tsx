@@ -435,16 +435,13 @@ export const CustomizeSkillsSection: React.FC<{
     }
   };
 
-  const renderSkillGroup = (title: string, hint: string, groupItems: SkillSummary[]) => {
+  const renderSkillGroup = (title: string, groupItems: SkillSummary[]) => {
     if (groupItems.length === 0) return null;
     return (
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <span className="text-[11px] font-semibold text-fg-secondary">
             {title}（{groupItems.length}）
-          </span>
-          <span className="font-code text-[10px] text-fg-muted">
-            {hint}
           </span>
         </div>
         <div className="space-y-1.5">
@@ -938,16 +935,8 @@ export const CustomizeSkillsSection: React.FC<{
         )
       ) : (
         <div className="space-y-3">
-          {renderSkillGroup(
-            "项目级作用域",
-            ".tracking-harness/skills · .agents/skills",
-            projectSkills
-          )}
-          {renderSkillGroup(
-            "全局作用域",
-            "~/.tracking-harness/skills · ~/.agents/skills",
-            globalSkills
-          )}
+          {renderSkillGroup("项目级作用域", projectSkills)}
+          {renderSkillGroup("全局作用域", globalSkills)}
         </div>
       )}
     </section>
@@ -1215,9 +1204,7 @@ export const CustomizeMemorySection: React.FC<{
 
       {memories.length === 0 ? (
         !activeTemplateCreation && (
-          <div className="text-fg-muted">
-            在工作区根目录创建 <code>AGENTS.md</code> 即可注入持久化团队记忆。
-          </div>
+          <div className="text-fg-muted">还没有记忆文件</div>
         )
       ) : (
         <div className="space-y-1.5">
