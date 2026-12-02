@@ -27197,4 +27197,31 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       expect(useHarnessStore.getState().toastMessage?.text).toContain("解释接口");
     });
   });
+
+  it("#242 CustomizeSkillsSection 空态去除路径说明书且新建技能模板不包含教学占位句", () => {
+    useHarnessStore.setState({
+      customizeModalOpen: true,
+      skills: [],
+      memories: []
+    });
+
+    render(<CustomizeModal />);
+
+    expect(screen.getByText("还没有技能")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "新建技能" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "导入技能" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("请将包含");
+    expect(document.body.textContent).not.toContain(".tracking-harness/skills/");
+    expect(document.body.textContent).not.toContain(".agents/skills/");
+    expect(document.body.textContent).not.toContain("~/.agents/skills/");
+
+    fireEvent.click(screen.getByRole("button", { name: "新建技能" }));
+    const editor = screen.getByLabelText("新建技能 SKILL.md 编辑器") as HTMLTextAreaElement;
+    expect(editor.value).toContain("---");
+    expect(editor.value).toContain("name:");
+    expect(editor.value).toContain("description:");
+    expect(editor.value).toContain("# ");
+    expect(editor.value).not.toContain("描述该技能的适用场景与核心能力。");
+    expect(editor.value).not.toContain("在此编写技能执行步骤与约束。");
+  });
 });
