@@ -1,14 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import fg from "fast-glob";
 import type {
   EditFileResult,
   FileEntryInfo,
+  GlobSearchOptions,
+  GlobSearchResult,
   GrepMatch,
+  GrepSearchOptions,
+  GrepSearchResult,
   IFileSystemDriver,
+  ReadTextWindowOptions,
+  ReadTextWindowResult,
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
+import { editTextFileStrict, validateSafeUtf8Text } from "./file-edit.js";
+import { readTextFileWindow } from "./file-read-guard.js";
+import { runRipgrepGlob, runRipgrepSearch } from "./ripgrep.js";
 
 const IGNORED_TREE_DIRS = new Set([
   "node_modules",
@@ -96,10 +104,20 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
   }
 
   async read(filePath: string, offset = 0, limit = 500): Promise<string> {
+    const res = await this.readWindow(filePath, { offset, limit, rejectBinary: false });
+    return res.content;
+  }
+
+  /**
+   * 按护栏窗口流式读取工作区文本文件，避免将超大文件一次性加载入内存。
+   * @author ding.shichen
+   */
+  async readWindow(
+    filePath: string,
+    options: ReadTextWindowOptions = {}
+  ): Promise<ReadTextWindowResult> {
     const { abs } = this.resolveSafe(filePath);
-    const content = await fs.readFile(abs, "utf8");
-    const lines = content.split(/\r?\n/);
-    return lines.slice(offset, offset + limit).join("\n");
+    return readTextFileWindow(abs, options);
   }
 
   async readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }> {
@@ -124,6 +142,10 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
 
   async write(filePath: string, content: string): Promise<WriteFileResult> {
     try {
+      const validationErr = validateSafeUtf8Text(content, "文件内容");
+      if (validationErr) {
+        return { error: validationErr };
+      }
       const { abs, relPosix } = this.resolveSafe(filePath);
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content, "utf8");
@@ -156,49 +178,33 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
   ): Promise<EditFileResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(filePath);
-      const existing = await fs.readFile(abs, "utf8");
-      if (!existing.includes(oldString)) {
-        return { error: `Text not found in ${relPosix}` };
-      }
-      let occurrences = 0;
-      let updated: string;
-      if (replaceAll) {
-        const parts = existing.split(oldString);
-        occurrences = parts.length - 1;
-        updated = parts.join(newString);
-      } else {
-        occurrences = 1;
-        updated = existing.replace(oldString, newString);
-      }
-      await fs.writeFile(abs, updated, "utf8");
-      return { path: relPosix, occurrences };
+      return await editTextFileStrict(abs, relPosix, oldString, newString, replaceAll);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
   }
 
   async globInfo(pattern: string, dirPath = "/"): Promise<FileEntryInfo[]> {
+    const detailed = await this.globDetailed(pattern, dirPath);
+    return detailed.entries;
+  }
+
+  /**
+   * 按 glob 模式枚举工作区文件（共享 ripgrep 忽略规则，按修改时间倒序，超限提供截断标记）。
+   * @author ding.shichen
+   */
+  async globDetailed(
+    pattern: string,
+    dirPath = "/",
+    options?: GlobSearchOptions
+  ): Promise<GlobSearchResult> {
     const { abs, relPosix } = this.resolveSafe(dirPath);
-    const matches = await fg(pattern, {
-      cwd: abs,
-      dot: false,
-      onlyFiles: false,
-      ignore: ["**/node_modules/**", "**/.git/**", "**/dist/**"]
+    return runRipgrepGlob({
+      targetAbs: abs,
+      targetRelPosix: relPosix,
+      pattern,
+      options
     });
-    const base = relPosix === "/" ? "" : relPosix;
-    const results: FileEntryInfo[] = [];
-    for (const rel of matches.slice(0, 500)) {
-      const full = path.join(abs, rel);
-      const st = await fs.stat(full).catch(() => null);
-      results.push({
-        path: `${base}/${rel.replaceAll("\\", "/")}`,
-        name: path.basename(rel),
-        isDir: st?.isDirectory() ?? false,
-        size: st?.size ?? 0,
-        modifiedAt: st?.mtime.toISOString()
-      });
-    }
-    return results;
   }
 
   async grepRaw(
@@ -206,36 +212,36 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     dirPath?: string | null,
     glob?: string | null
   ): Promise<GrepMatch[] | string> {
+    const res = await this.grepDetailed(pattern, dirPath, glob);
+    if (res.error) return res.error;
+    return res.matches;
+  }
+
+  /**
+   * 调用 ripgrep 正则引擎搜索工作区内容，尊重 `.gitignore`，并返回截断标记与正则诊断信息。
+   * @author ding.shichen
+   */
+  async grepDetailed(
+    pattern: string,
+    dirPath?: string | null,
+    glob?: string | null,
+    options?: GrepSearchOptions
+  ): Promise<GrepSearchResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(dirPath ?? "/");
-      const files = await fg(glob || "**/*", {
-        cwd: abs,
-        onlyFiles: true,
-        ignore: ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/*.png", "**/*.jpg", "**/*.db"]
+      return await runRipgrepSearch({
+        targetAbs: abs,
+        targetRelPosix: relPosix,
+        pattern,
+        glob,
+        options
       });
-      const base = relPosix === "/" ? "" : relPosix;
-      const matches: GrepMatch[] = [];
-      for (const rel of files.slice(0, 400)) {
-        const full = path.join(abs, rel);
-        const st = await fs.stat(full).catch(() => null);
-        if (!st || st.size > 512 * 1024) continue;
-        const body = await fs.readFile(full, "utf8").catch(() => "");
-        if (!body || body.includes("\u0000")) continue;
-        const lines = body.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i]!.includes(pattern)) {
-            matches.push({
-              path: `${base}/${rel.replaceAll("\\", "/")}`,
-              line: i + 1,
-              text: lines[i]!.slice(0, 300)
-            });
-            if (matches.length >= 200) return matches;
-          }
-        }
-      }
-      return matches;
     } catch (err) {
-      return err instanceof Error ? err.message : String(err);
+      return {
+        matches: [],
+        truncated: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
   }
 

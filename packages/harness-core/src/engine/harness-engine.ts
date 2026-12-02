@@ -51,6 +51,7 @@ import {
   shouldAutoArchiveSession,
   stripProjectMcpTransientFields,
   WORKSPACE_MCP_RELATIVE_PATH,
+  type AssetScope,
   type AttachmentRef,
   type ContextAssetItem,
   type ContextSnapshot,
@@ -91,6 +92,7 @@ import {
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
+  type SkillImportFileEntry,
   type SessionGroup,
   type SessionGroupReference,
   type SessionGroupUpdatePatch,
@@ -143,6 +145,7 @@ import {
   createContextTelemetryMiddleware
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
+import { createEnhancedFilesystemMiddleware } from "../middleware/enhanced-filesystem.js";
 import {
   createExecutionTracerMiddleware,
   RunExecutionTracer
@@ -238,7 +241,25 @@ const DEFAULT_SYSTEM_TOOL_NAMES = [
 
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
 
-const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = DEFAULT_SYSTEM_TOOL_NAMES.join(" ");
+const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
+  "ls",
+  "read_file(guardrails,offset,limit,allow_large,pages)",
+  "write_file(prefer_edit_file_for_existing)",
+  "edit_file(strict_unique_match,replace_all,read_required)",
+  "delete",
+  "glob(gitignore_aware,mtime_sorted)",
+  "grep(ripgrep_regex,gitignore_aware,path,glob,output_mode,head_limit)",
+  "execute",
+  "write_todos",
+  "task",
+  "request_clarification",
+  "browser_navigate",
+  "browser_click",
+  "browser_type",
+  "browser_snapshot",
+  "browser_request_takeover",
+  "emit_artifact"
+].join(" ");
 const PROJECT_MCP_OVERRIDES_NS = ["system", "project_mcp_overrides"];
 
 function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
@@ -1230,6 +1251,66 @@ export class HarnessEngine {
     return {
       ...target,
       scope: target.scope ?? "project",
+      enabled
+    };
+  }
+
+  /**
+   * 在指定作用域创建或编辑技能的 SKILL.md，清除 Agent 缓存并同步刷新上下文快照。
+   * @author ding.shichen
+   */
+  async writeSkill(input: {
+    id: string;
+    scope?: AssetScope;
+    content: string;
+    mode?: "create" | "edit";
+  }): Promise<SkillSummary> {
+    if (!this.driver.env.writeSkillFile) {
+      throw new Error("当前驱动不支持创建或编辑技能。");
+    }
+    const saved = await this.driver.env.writeSkillFile(this.driver.fs.getRootPath(), {
+      id: input.id,
+      scope: input.scope ?? "project",
+      content: input.content,
+      mode: input.mode
+    });
+    const settings = await this.getRawSettings();
+    const enabled = !(settings.disabledSkillIds ?? []).includes(saved.id);
+    this.activeAgents.clear();
+    await this.refreshSessionContextSnapshots(settings);
+    return {
+      ...saved,
+      scope: saved.scope ?? input.scope ?? "project",
+      enabled
+    };
+  }
+
+  /**
+   * 在指定作用域导入包含 SKILL.md 的本地技能目录，清除 Agent 缓存并同步刷新上下文快照。
+   * @author ding.shichen
+   */
+  async importSkill(input: {
+    id: string;
+    scope?: AssetScope;
+    files: SkillImportFileEntry[];
+    overwrite?: boolean;
+  }): Promise<SkillSummary> {
+    if (!this.driver.env.writeSkillFile) {
+      throw new Error("当前驱动不支持导入技能目录。");
+    }
+    const saved = await this.driver.env.writeSkillFile(this.driver.fs.getRootPath(), {
+      id: input.id,
+      scope: input.scope ?? "project",
+      files: input.files,
+      overwrite: input.overwrite
+    });
+    const settings = await this.getRawSettings();
+    const enabled = !(settings.disabledSkillIds ?? []).includes(saved.id);
+    this.activeAgents.clear();
+    await this.refreshSessionContextSnapshots(settings);
+    return {
+      ...saved,
+      scope: saved.scope ?? input.scope ?? "project",
       enabled
     };
   }
@@ -4784,7 +4865,19 @@ export class HarnessEngine {
       }
     });
 
+    const compositeBackend = createHarnessCompositeBackend(
+      sessionFs,
+      this.driver.shell,
+      this.storeAdapter,
+      skillsSource,
+      memoriesSource
+    );
+
     const customMiddlewares = [
+      createEnhancedFilesystemMiddleware({
+        backend: compositeBackend,
+        permissions
+      }),
       createToolPermissionMiddleware({
         permissionMode: session.permissionMode,
         rules: normalizedRules,
@@ -4838,13 +4931,7 @@ export class HarnessEngine {
       model,
       tools: mcpToolset.tools,
       systemPrompt,
-      backend: createHarnessCompositeBackend(
-        sessionFs,
-        this.driver.shell,
-        this.storeAdapter,
-        skillsSource,
-        memoriesSource
-      ),
+      backend: compositeBackend,
       store: this.storeAdapter,
       checkpointer,
       middleware: customMiddlewares as never,

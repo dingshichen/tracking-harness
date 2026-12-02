@@ -44,6 +44,7 @@ import {
   buildContextSnapshot,
   BUILTIN_MODEL_CATALOG,
   createChatModel,
+  createEnhancedFilesystemMiddleware,
   createHarnessCompositeBackend,
   DeterministicMockChatModel,
   DriverSandboxBackend,
@@ -51,6 +52,8 @@ import {
   HarnessEngine,
   HarnessMcpManager,
   matchCatalogModels,
+  prepareImageForModel,
+  preparePdfForModel,
   resolveEffectiveReasoningEffort,
   SkillVirtualBackend
 } from "../index.js";
@@ -5718,6 +5721,283 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await mcpStub.close();
     }
   }, 30_000);
+
+  it("#235 增强文件系统中间件护栏：PARTIAL view 不得误放行 edit_file、图片缩放压缩与 PDF 按页读取", async () => {
+    const driver = createInMemoryDriver();
+    const lines = Array.from({ length: 650 }, (_, i) => `line-${i + 1}: value=${i + 1}`);
+    driver.files.set("/big.ts", lines.join("\n"));
+
+    const composite = createHarnessCompositeBackend(driver.fs, driver.shell);
+    const mw = createEnhancedFilesystemMiddleware({ backend: composite });
+    const toolsByName = new Map((mw.tools ?? []).map((t) => [t.name, t]));
+
+    const readTool = toolsByName.get("read_file")!;
+    const editTool = toolsByName.get("edit_file")!;
+    const writeTool = toolsByName.get("write_file")!;
+    const grepTool = toolsByName.get("grep")!;
+
+    // 1. 工具描述与实际行为一致
+    expect(grepTool.description).toContain("ripgrep");
+    expect(grepTool.description).toContain("regular expression");
+    expect(writeTool.description).toContain("edit_file");
+    expect(editTool.description).toContain("replace_all=false");
+
+    const runtime = { toolCall: { id: "tc_1" }, state: {}, config: {}, context: {}, store: null, writer: null };
+
+    // 2. 超限读取返回 PARTIAL VIEW，且不得被 edit_file 当成已完整读取
+    const partialMsg = await readTool.invoke({ file_path: "/big.ts" }, runtime);
+    const partialText = JSON.stringify(partialMsg);
+    expect(partialText).toContain("[PARTIAL VIEW]");
+    expect(partialText).toContain("offset=500");
+
+    const blockedEdit = await editTool.invoke(
+      { file_path: "/big.ts", old_string: "line-2: value=2", new_string: "line-2: value=200", replace_all: false },
+      runtime
+    );
+    expect(String((blockedEdit as { content?: unknown }).content)).toContain("PARTIAL view");
+
+    // 3. 显式分页读取目标区段后，仅该区段允许 edit_file
+    await readTool.invoke({ file_path: "/big.ts", offset: 0, limit: 20 }, runtime);
+    const outOfRangeEdit = await editTool.invoke(
+      { file_path: "/big.ts", old_string: "line-620: value=620", new_string: "line-620: fixed", replace_all: false },
+      runtime
+    );
+    expect(String((outOfRangeEdit as { content?: unknown }).content)).toContain("outside the line ranges");
+
+    const allowedEdit = await editTool.invoke(
+      { file_path: "/big.ts", old_string: "line-2: value=2", new_string: "line-2: value=200", replace_all: false },
+      runtime
+    );
+    expect(String((allowedEdit as { content?: unknown }).content)).toContain("Successfully replaced 1");
+    expect(driver.files.get("/big.ts")).toContain("line-2: value=200");
+
+    // 4. 大尺寸 PNG 自动缩放压缩（使用 zlib 构造 1800x1200 RGBA PNG）
+    const zlib = await import("node:zlib");
+    const width = 1800;
+    const height = 1200;
+    const stride = width * 4;
+    const scanlines = Buffer.alloc((stride + 1) * height);
+    for (let y = 0; y < height; y += 1) {
+      scanlines[y * (stride + 1)] = 0;
+    }
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const makeChunk = (t: string, data: Buffer) => {
+      const out = Buffer.alloc(12 + data.length);
+      out.writeUInt32BE(data.length, 0);
+      out.write(t, 4, 4, "ascii");
+      data.copy(out, 8);
+      let c = 0xffffffff;
+      for (let i = 4; i < 8 + data.length; i += 1) c = crcTable[(c ^ out[i]!) & 0xff]! ^ (c >>> 8);
+      out.writeUInt32BE((c ^ 0xffffffff) >>> 0, 8 + data.length);
+      return out;
+    };
+    const bigPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makeChunk("IHDR", ihdr),
+      makeChunk("IDAT", zlib.deflateSync(scanlines)),
+      makeChunk("IEND", Buffer.alloc(0))
+    ]);
+
+    const imgPrepared = await prepareImageForModel(bigPng, "image/png", "/hero.png");
+    expect(imgPrepared.ok).toBe(true);
+    if (imgPrepared.ok) {
+      expect(imgPrepared.notices[0]).toContain("1800x1200");
+      const outBuf = Buffer.from(imgPrepared.blocks[0]!.data, "base64");
+      expect(outBuf.readUInt32BE(16)).toBe(1568);
+    }
+
+    const hugeOversize = await prepareImageForModel(new Uint8Array(21 * 1024 * 1024), "image/jpeg", "/huge.jpg");
+    expect(hugeOversize.ok).toBe(false);
+    if (!hugeOversize.ok) {
+      expect(hugeOversize.error).toContain("resize or compress");
+    }
+
+    // 5. PDF 短文档整读、长文档引导 pages、页区间超限与缺少 pdftoppm 提示
+    const shortPdf = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF");
+    const shortRes = await preparePdfForModel({ rawBytes: shortPdf, filePath: "/short.pdf" });
+    expect(shortRes.ok).toBe(true);
+    if (shortRes.ok) {
+      expect(shortRes.blocks[0]?.mimeType).toBe("application/pdf");
+    }
+
+    const longPdf = Buffer.from(
+      `%PDF-1.4\n${Array.from({ length: 12 }, (_, i) => `${i + 1} 0 obj << /Type /Page >> endobj`).join("\n")}\n%%EOF`
+    );
+    const longNoPages = await preparePdfForModel({ rawBytes: longPdf, filePath: "/long.pdf" });
+    expect(longNoPages.ok).toBe(false);
+    if (!longNoPages.ok) {
+      expect(longNoPages.error).toContain("pages=");
+    }
+
+    const tooManyPages = await preparePdfForModel({
+      rawBytes: Buffer.from(`%PDF-1.4\n${Array.from({ length: 30 }, (_, i) => `${i + 1} 0 obj << /Type /Page >> endobj`).join("\n")}`),
+      filePath: "/manual.pdf",
+      pages: "1-25"
+    });
+    expect(tooManyPages.ok).toBe(false);
+    if (!tooManyPages.ok) {
+      expect(tooManyPages.error).toContain("20 pages");
+    }
+
+    const missingPdftoppm = await preparePdfForModel({
+      rawBytes: longPdf,
+      filePath: "/long.pdf",
+      pages: "1-3",
+      pdftoppmCommand: "non-existent-pdftoppm-binary-235"
+    });
+    expect(missingPdftoppm.ok).toBe(false);
+    if (!missingPdftoppm.ok) {
+      expect(missingPdftoppm.error).toContain("poppler-utils");
+    }
+  });
+
+  it("writes and imports skills into active context and applies updates on the next agent turn (#181)", async () => {
+    const baseDriver = createInMemoryDriver();
+    const skillFiles = new Map<string, string>();
+    const skillSummaries = new Map<string, SkillSummary>();
+
+    const driver = {
+      ...baseDriver,
+      env: {
+        ...baseDriver.env,
+        listSkills: async () => Array.from(skillSummaries.values()),
+        readSkillFile: async (_wsRoot: string, relPath: string) => {
+          const normalized = relPath.replace(/^\/+/, "");
+          const key = normalized.startsWith("skills/") ? normalized.slice("skills/".length) : normalized;
+          return skillFiles.get(key) ?? null;
+        },
+        writeSkillFile: async (
+          _wsRoot: string,
+          input: {
+            id: string;
+            scope?: "project" | "global";
+            content?: string;
+            mode?: "create" | "edit";
+            files?: Array<{ relativePath: string; content: string }>;
+          }
+        ): Promise<SkillSummary> => {
+          if (Array.isArray(input.files)) {
+            const manifest = input.files.find((f) => f.relativePath === "SKILL.md");
+            if (!manifest) throw new Error("导入的技能目录缺少顶层 SKILL.md 文件。");
+            for (const f of input.files) {
+              skillFiles.set(`${input.id}/${f.relativePath}`, f.content);
+            }
+            const summary: SkillSummary = {
+              id: input.id,
+              name: input.id,
+              description: "Imported core skill",
+              path: `/skills/${input.id}/SKILL.md`,
+              scope: input.scope ?? "project",
+              enabled: true,
+              tokensEstimate: Math.ceil(manifest.content.length / 4)
+            };
+            skillSummaries.set(input.id, summary);
+            return summary;
+          }
+          const content = input.content ?? "";
+          skillFiles.set(`${input.id}/SKILL.md`, content);
+          const summary: SkillSummary = {
+            id: input.id,
+            name: input.id,
+            description: "Updated core skill",
+            path: `/skills/${input.id}/SKILL.md`,
+            scope: input.scope ?? "project",
+            enabled: true,
+            tokensEstimate: Math.ceil(content.length / 4)
+          };
+          skillSummaries.set(input.id, summary);
+          return summary;
+        }
+      }
+    };
+
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession({ permissionMode: "auto" });
+
+    // 第 1 回合建立 activeAgents 缓存
+    await engine.sendMessage({ sessionId: session.id, content: "Initial warmup turn" });
+    await waitForStatus(engine, session.id, "idle");
+
+    // 1. 新建并编辑技能，校验 activeAgents 被清理且上下文快照同步刷新
+    const v1 = "---\nname: turn-skill\ndescription: V1\n---\n# Guide V1\nFirst edition.";
+    await engine.writeSkill({ id: "turn-skill", scope: "project", content: v1, mode: "create" });
+    const v2 = "---\nname: turn-skill\ndescription: V2\n---\n# Guide V2\n" + "Updated instructions. ".repeat(8);
+    await engine.writeSkill({ id: "turn-skill", scope: "project", content: v2, mode: "edit" });
+
+    const snapAfterEdit = (await engine.getSessionDetail(session.id)).context;
+    expect(snapAfterEdit?.skillsList?.some((s) => s.id === "turn-skill")).toBe(true);
+
+    // 2. 第 2 回合重新装配 Agent 并通过虚拟只读后端读取最新 SKILL.md，同时保持写入只读拦截
+    const origStream = DeterministicMockChatModel.prototype._streamResponseChunks;
+    const spyStream = vi
+      .spyOn(DeterministicMockChatModel.prototype, "_streamResponseChunks")
+      .mockImplementation(async function* (
+        this: DeterministicMockChatModel,
+        messages,
+        options,
+        runManager
+      ) {
+        const last = messages[messages.length - 1];
+        const text = typeof last?.content === "string" ? last.content : "";
+        if (last?.getType?.() === "human" && text.includes("Inspect updated skill on next turn")) {
+          const forced = new DeterministicMockChatModel({
+            scriptedResponses: [
+              {
+                content: "",
+                toolCalls: [
+                  {
+                    id: "tc_read_updated_skill",
+                    name: "read_file",
+                    args: { file_path: "/skills/turn-skill/SKILL.md" }
+                  }
+                ]
+              }
+            ]
+          });
+          yield* origStream.call(forced, messages, options, runManager);
+          return;
+        }
+        yield* origStream.call(this, messages, options, runManager);
+      });
+
+    try {
+      await engine.sendMessage({ sessionId: session.id, content: "Inspect updated skill on next turn" });
+      await waitForStatus(engine, session.id, "idle");
+      const detail = await engine.getSessionDetail(session.id);
+      const toolText = JSON.stringify(detail.events);
+      expect(toolText).toContain("Updated instructions.");
+    } finally {
+      spyStream.mockRestore();
+    }
+
+    // 3. 仍受 disabledSkillIds 约束且虚拟后端保持只读
+    await engine.toggleSkill("turn-skill", false);
+    const imported = await engine.importSkill({
+      id: "imported-bundle",
+      scope: "global",
+      files: [{ relativePath: "SKILL.md", content: "---\ndescription: Imported\n---\n# Bundle" }]
+    });
+    expect(imported.scope).toBe("global");
+    expect((await engine.listSkills()).find((s) => s.id === "turn-skill")?.enabled).toBe(false);
+
+    const composite = createHarnessCompositeBackend(driver.fs, driver.shell, undefined, {
+      listSkills: () => engine.listSkills(),
+      readSkillFile: (relPath) => driver.env.readSkillFile!(driver.fs.getRootPath(), relPath)
+    });
+    const roWrite = await composite.write("/skills/turn-skill/SKILL.md", "tamper");
+    expect(roWrite.error).toContain("read-only");
+  });
 
   it("#182 listSkills、toggleSkill 与 ContextSnapshot.skillsList 统一使用 frontmatter name 并保留目录 id", async () => {
     const baseDriver = createInMemoryDriver();

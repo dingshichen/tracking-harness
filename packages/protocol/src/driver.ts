@@ -1,4 +1,5 @@
 import type {
+  AssetScope,
   EnvironmentInfo,
   EnvironmentPreset,
   GitBranchList,
@@ -51,6 +52,92 @@ export interface GrepMatch {
   line: number;
   /** 命中行的文本内容 */
   text: string;
+}
+
+/**
+ * 正则搜索（grep）扩展选项。
+ * @author ding.shichen
+ */
+export interface GrepSearchOptions {
+  /** 最大返回匹配条数上限 */
+  maxMatches?: number;
+  /** 是否包含被 `.gitignore` 等忽略规则排除的文件 */
+  includeIgnored?: boolean;
+}
+
+/**
+ * 正则搜索（grep）详细返回结果（包含截断标记与正则诊断错误）。
+ * @author ding.shichen
+ */
+export interface GrepSearchResult {
+  /** 匹配到的结果列表 */
+  matches: GrepMatch[];
+  /** 是否达到上限并被截断 */
+  truncated: boolean;
+  /** 错误或正则语法诊断信息 */
+  error?: string;
+}
+
+/**
+ * 文件路径匹配（glob）扩展选项。
+ * @author ding.shichen
+ */
+export interface GlobSearchOptions {
+  /** 最大返回条目上限 */
+  limit?: number;
+}
+
+/**
+ * 文件路径匹配（glob）详细返回结果。
+ * @author ding.shichen
+ */
+export interface GlobSearchResult {
+  /** 匹配到的文件条目（按修改时间倒序） */
+  entries: FileEntryInfo[];
+  /** 是否因超出上限而截断 */
+  truncated: boolean;
+  /** 截断前的总匹配文件数 */
+  totalCount: number;
+}
+
+/**
+ * 文本文件分页窗口读取选项。
+ * @author ding.shichen
+ */
+export interface ReadTextWindowOptions {
+  /** 起始行偏移（从 0 开始） */
+  offset?: number;
+  /** 最大读取行数 */
+  limit?: number;
+  /** 是否显式放开大文件默认阈值（仍受硬上限约束） */
+  allowLarge?: boolean;
+  /** 检测到 NUL 二进制字节时是否拒绝读取（默认 true） */
+  rejectBinary?: boolean;
+}
+
+/**
+ * 文本文件分页窗口读取结果（包含护栏截断与续读提示所需元数据）。
+ * @author ding.shichen
+ */
+export interface ReadTextWindowResult {
+  /** 实际读取到的文本内容 */
+  content: string;
+  /** 起始行号（从 1 开始；空文件时为 1） */
+  startLine: number;
+  /** 结束行号（从 1 开始；空文件时为 0） */
+  endLine: number;
+  /** 若仍有后续内容，建议下次续读的 0-based 行偏移 */
+  nextOffset?: number;
+  /** 文件末尾是否还有未读内容 */
+  hasMore: boolean;
+  /** 本次返回是否为部分视图（如 offset > 0 或未读至文件末尾） */
+  partial: boolean;
+  /** 是否因字节或估算 Token 预算提前截断 */
+  truncatedByBudget: boolean;
+  /** 文件实际总字节数 */
+  fileSizeBytes: number;
+  /** 若已扫描到文件末尾，记录文件总行数 */
+  totalLines?: number;
 }
 
 /**
@@ -145,6 +232,8 @@ export interface IFileSystemDriver {
   stat?(filePath: string): Promise<FileEntryInfo>;
   /** 读取文件内容，支持按行偏移与行数限制 */
   read(filePath: string, offset?: number, limit?: number): Promise<string>;
+  /** 按护栏窗口流式读取文本文件，返回部分视图与续读元数据 */
+  readWindow?(filePath: string, options?: ReadTextWindowOptions): Promise<ReadTextWindowResult>;
   /** 读取文件原始行数组及创建/修改时间戳 */
   readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }>;
   /** 读取文件原始字节内容（用于图片、PDF、压缩包等二进制文件） */
@@ -162,12 +251,25 @@ export interface IFileSystemDriver {
   ): Promise<EditFileResult>;
   /** 按 glob 模式匹配文件或目录条目 */
   globInfo(pattern: string, dirPath?: string): Promise<FileEntryInfo[]>;
+  /** 按 glob 模式匹配文件或目录条目，并返回截断标记与总数 */
+  globDetailed?(
+    pattern: string,
+    dirPath?: string,
+    options?: GlobSearchOptions
+  ): Promise<GlobSearchResult>;
   /** 按正则表达式搜索文件内容 */
   grepRaw(
     pattern: string,
     dirPath?: string | null,
     glob?: string | null
   ): Promise<GrepMatch[] | string>;
+  /** 按正则表达式搜索文件内容，并返回截断标记与结构化诊断 */
+  grepDetailed?(
+    pattern: string,
+    dirPath?: string | null,
+    glob?: string | null,
+    options?: GrepSearchOptions
+  ): Promise<GrepSearchResult>;
   /** 判断指定路径是否存在 */
   exists(filePath: string): Promise<boolean>;
   /** 删除工作区内的指定文件（用于检查点回合回退还原新建文件） */
@@ -495,6 +597,28 @@ export interface RemoveGitWorktreeResult {
 }
 
 /**
+ * 导入技能目录时的单个相对文件条目。
+ * @author ding.shichen
+ */
+export interface SkillImportFileEntry {
+  relativePath: string;
+  content: string;
+}
+
+/**
+ * 在指定作用域创建、编辑或导入技能的输入参数。
+ * @author ding.shichen
+ */
+export interface WriteSkillFileInput {
+  id: string;
+  scope?: AssetScope;
+  content?: string;
+  mode?: "create" | "edit";
+  files?: SkillImportFileEntry[];
+  overwrite?: boolean;
+}
+
+/**
  * 运行环境元数据驱动接口，提供工作区信息、技能与记忆文件发现及存储统计。
  * @author ding.shichen
  */
@@ -517,6 +641,8 @@ export interface IEnvMetadataDriver {
   listSkillEntries?(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null>;
   /** 读取指定虚拟技能路径下的文件内容 */
   readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
+  /** 在指定作用域安全创建、更新或导入技能目录及 SKILL.md 文件 */
+  writeSkillFile?(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary>;
   /** 扫描并列出工作区内的记忆文件 */
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
   /** 安全读取指定虚拟记忆文件（如 `/memories/AGENTS.md`）的内容 */

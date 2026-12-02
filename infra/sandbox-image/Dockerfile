@@ -53,6 +53,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     supervisor \
     git \
     ripgrep \
+    poppler-utils \
     curl \
     ca-certificates \
     fonts-noto-cjk \

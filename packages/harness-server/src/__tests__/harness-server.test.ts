@@ -707,6 +707,94 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(badWrite.error?.message).toMatch(/denied/i);
   });
 
+  it("handles skills.write and skills.import RPCs with path safety and live context sync (#181)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-181-"));
+    const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-home-181-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      homeDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+      await fs.rm(homeDir, { recursive: true, force: true });
+    });
+
+    const rpc = async (method: string, params: unknown) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `${method}-${Date.now()}`, method, params })
+      });
+      return res.json() as Promise<{ result?: unknown; error?: { message: string } }>;
+    };
+
+    const createdSess = (await rpc("session.create", { title: "Skill write RPC" })).result as {
+      id: string;
+    };
+
+    const skillCreateRes = await rpc("skills.write", {
+      id: "srv-created-skill",
+      scope: "project",
+      mode: "create",
+      content: "---\nname: srv-created-skill\ndescription: Created via RPC\n---\n\n# Initial Body"
+    });
+    expect((skillCreateRes.result as { id: string; scope: string })).toMatchObject({
+      id: "srv-created-skill",
+      scope: "project"
+    });
+
+    const skillEditRes = await rpc("skills.write", {
+      id: "srv-created-skill",
+      scope: "project",
+      mode: "edit",
+      content: "---\nname: srv-created-skill\ndescription: Edited via RPC\n---\n\n# Edited Body Next Turn"
+    });
+    expect((skillEditRes.result as { description: string }).description).toBe("Edited via RPC");
+    const readCreatedAfterEdit = await rpc("skills.read", { id: "srv-created-skill" });
+    expect((readCreatedAfterEdit.result as { content: string }).content).toContain("# Edited Body Next Turn");
+
+    const skillImportRes = await rpc("skills.import", {
+      id: "srv-imported-skill",
+      scope: "global",
+      files: [
+        { relativePath: "SKILL.md", content: "---\ndescription: Imported via RPC\n---\n\n# Imported" },
+        { relativePath: "docs/note.md", content: "Extra note" }
+      ]
+    });
+    expect((skillImportRes.result as { id: string; scope: string })).toMatchObject({
+      id: "srv-imported-skill",
+      scope: "global"
+    });
+
+    const detailRes = (await rpc("session.get", { sessionId: createdSess.id })).result as {
+      context?: { skillsList?: Array<{ id: string }> };
+    };
+    const skillIdsInCtx = (detailRes.context?.skillsList ?? []).map((s) => s.id);
+    expect(skillIdsInCtx).toContain("srv-created-skill");
+    expect(skillIdsInCtx).toContain("srv-imported-skill");
+
+    const badSkillImport = await rpc("skills.import", {
+      id: "srv-bad-import",
+      scope: "project",
+      files: [{ relativePath: "README.md", content: "missing skill md" }]
+    });
+    expect(badSkillImport.error?.message).toContain("缺少顶层 SKILL.md");
+
+    const badSkillWrite = await rpc("skills.write", {
+      id: "../escape-skill",
+      scope: "project",
+      content: "# Escape",
+      mode: "create"
+    });
+    expect(badSkillWrite.error?.message).toMatch(/非法字符或路径穿越/);
+  }, 15_000);
+
   it("supports multi-terminal PTY creation, reuse with buffer replay, close, session cleanup, and legacy path (#100)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-pty-"));
     const driver = createLocalDriver({

@@ -2136,4 +2136,36 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
     });
     expect(promptRes.renderedText).toContain("#183");
   });
+
+  it("validates skills.write and skills.import RPC schemas (#181)", () => {
+    expect(
+      RpcMethodSchemas["skills.write"].params.safeParse({
+        id: "proj-skill",
+        scope: "project",
+        content: "---\nname: proj-skill\n---\n\n# Guide",
+        mode: "create"
+      }).success
+    ).toBe(true);
+    expect(
+      RpcMethodSchemas["skills.write"].params.safeParse({
+        id: "   ",
+        content: "abc"
+      }).success
+    ).toBe(false);
+
+    expect(
+      RpcMethodSchemas["skills.import"].params.safeParse({
+        id: "imported-skill",
+        scope: "global",
+        files: [{ relativePath: "SKILL.md", content: "# Imported" }],
+        overwrite: true
+      }).success
+    ).toBe(true);
+    expect(
+      RpcMethodSchemas["skills.import"].params.safeParse({
+        id: "imported-skill",
+        files: []
+      }).success
+    ).toBe(false);
+  });
 });

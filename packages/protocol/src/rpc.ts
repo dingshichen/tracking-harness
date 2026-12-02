@@ -12,6 +12,7 @@ import {
   ModelCatalogSyncStatusSchema
 } from "./model-catalog.js";
 import {
+  AssetScopeSchema,
   AttachmentRefSchema,
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
@@ -689,6 +690,31 @@ export const RpcMethodSchemas = {
     params: z.object({
       id: z.string().min(1),
       enabled: z.boolean()
+    }),
+    result: SkillSummarySchema
+  },
+  "skills.write": {
+    params: z.object({
+      id: z.string().trim().min(1),
+      scope: AssetScopeSchema.default("project"),
+      content: z.string(),
+      mode: z.enum(["create", "edit"]).optional()
+    }),
+    result: SkillSummarySchema
+  },
+  "skills.import": {
+    params: z.object({
+      id: z.string().trim().min(1),
+      scope: AssetScopeSchema.default("project"),
+      files: z
+        .array(
+          z.object({
+            relativePath: z.string().trim().min(1),
+            content: z.string()
+          })
+        )
+        .min(1),
+      overwrite: z.boolean().optional()
     }),
     result: SkillSummarySchema
   },

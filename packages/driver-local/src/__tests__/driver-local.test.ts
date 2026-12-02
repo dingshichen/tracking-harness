@@ -16,7 +16,8 @@ import {
   LocalFileSystemDriver,
   normalizeSkillText,
   parseSkillFrontmatter,
-  removeGitWorktree
+  removeGitWorktree,
+  resetRipgrepBinaryCache
 } from "../index.js";
 
 const execFileAsync = promisify(execFile);
@@ -1820,6 +1821,252 @@ describe("driver-local", () => {
       const escaped = await driver.env.loadWorkspaceMcpConfig!(ws);
       expect(escaped.servers).toEqual([]);
       expect(escaped.issues[0]?.code).toBe("read_error");
+    }
+  });
+
+  it("#235 ripgrep 正则搜索、.gitignore 共享忽略、流式读取护栏与严格编辑语义", async () => {
+    const root = await makeTempWorkspace();
+    const fsDriver = new LocalFileSystemDriver(root);
+
+    await fs.writeFile(path.join(root, ".gitignore"), "ignored_dir/\nsecret.log\n", "utf8");
+    await fs.mkdir(path.join(root, "src"), { recursive: true });
+    await fs.mkdir(path.join(root, "ignored_dir"), { recursive: true });
+    await fs.mkdir(path.join(root, "node_modules", "pkg"), { recursive: true });
+
+    await fs.writeFile(path.join(root, "src", "alpha.ts"), "export const token_123 = 'ok';\n", "utf8");
+    await fs.writeFile(path.join(root, "src", "beta.ts"), "export const token_456 = 'ok';\n", "utf8");
+    await fs.writeFile(path.join(root, "ignored_dir", "hidden.ts"), "export const token_999 = 'ignored';\n", "utf8");
+    await fs.writeFile(path.join(root, "secret.log"), "token_777\n", "utf8");
+    await fs.writeFile(path.join(root, "node_modules", "pkg", "index.js"), "token_888\n", "utf8");
+    // 超过 512KB 的大文件默认跳过
+    await fs.writeFile(path.join(root, "src", "huge.txt"), `token_555\n${"x".repeat(600 * 1024)}`, "utf8");
+
+    // 1. 正则搜索与 .gitignore / node_modules / >512KB 跳过
+    const regexHits = await fsDriver.grepDetailed("token_\\d{3}", "/", "*.ts");
+    expect(regexHits.error).toBeUndefined();
+    expect(regexHits.matches.map((m) => m.path).sort()).toEqual(["/src/alpha.ts", "/src/beta.ts"]);
+
+    // 2. 显式指向 gitignored 单文件时仍可搜索
+    const explicitIgnored = await fsDriver.grepDetailed("token_777", "/secret.log");
+    expect(explicitIgnored.error).toBeUndefined();
+    expect(explicitIgnored.matches).toHaveLength(1);
+    expect(explicitIgnored.matches[0]?.path).toBe("/secret.log");
+
+    // 3. 非法正则返回可改写诊断而非空结果
+    const badRegex = await fsDriver.grepRaw("[unclosed(", "/");
+    expect(typeof badRegex).toBe("string");
+    expect(String(badRegex)).toContain("正则");
+
+    // 4. 命中上限截断标记
+    const capped = await fsDriver.grepDetailed("token_\\d+", "/", null, { maxMatches: 1 });
+    expect(capped.matches).toHaveLength(1);
+    expect(capped.truncated).toBe(true);
+
+    // 5. 缺失 rg 时显式报错，绝不静默退化回 JS 子串扫描
+    const prevRg = process.env.HARNESS_RG_PATH;
+    process.env.HARNESS_RG_PATH = path.join(root, "missing-rg-bin");
+    resetRipgrepBinaryCache();
+    try {
+      const noRgRes = await fsDriver.grepRaw("token_123", "/");
+      expect(typeof noRgRes).toBe("string");
+      expect(String(noRgRes)).toContain("ripgrep");
+    } finally {
+      if (prevRg === undefined) delete process.env.HARNESS_RG_PATH;
+      else process.env.HARNESS_RG_PATH = prevRg;
+      resetRipgrepBinaryCache();
+    }
+
+    // 6. glob 与 grep 共用同一套忽略规则，按 mtime 倒序且支持截断标记
+    const futureTime = new Date(Date.now() + 5000);
+    await fs.utimes(path.join(root, "src", "alpha.ts"), futureTime, futureTime);
+    const globRes = await fsDriver.globDetailed("**/*.ts", "/");
+    expect(globRes.entries.map((e) => e.path)).toEqual(["/src/alpha.ts", "/src/beta.ts"]);
+    expect(globRes.entries.every((e) => !e.isDir && e.size > 0)).toBe(true);
+    const globCapped = await fsDriver.globDetailed("**/*", "/", { limit: 1 });
+    expect(globCapped.entries).toHaveLength(1);
+    expect(globCapped.truncated).toBe(true);
+    expect(globCapped.totalCount).toBeGreaterThan(1);
+
+    // 7. readWindow 分层护栏与 allowLarge
+    const manyLines = Array.from({ length: 1200 }, (_, i) => `line_${i + 1}_${"a".repeat(300)}`).join("\n");
+    await fs.writeFile(path.join(root, "src", "large.txt"), manyLines, "utf8");
+    const part1 = await fsDriver.readWindow("/src/large.txt", { offset: 0, limit: 500 });
+    expect(part1.partial).toBe(true);
+    expect(part1.hasMore).toBe(true);
+    expect(part1.truncatedByBudget).toBe(true);
+    expect(part1.startLine).toBe(1);
+    expect(part1.endLine).toBe(part1.nextOffset);
+    expect(part1.endLine).toBeGreaterThan(100);
+    expect(part1.endLine).toBeLessThan(500);
+
+    const largeAll = await fsDriver.readWindow("/src/large.txt", { allowLarge: true });
+    expect(largeAll.partial).toBe(false);
+    expect(largeAll.totalLines).toBe(1200);
+
+    // 8. edit 严格唯一匹配与编码拒绝
+    await fs.writeFile(path.join(root, "src", "dup.txt"), "foo bar\nfoo bar\n", "utf8");
+    const dupFail = await fsDriver.edit("/src/dup.txt", "foo", "baz", false);
+    expect(dupFail.error).toContain("multiple occurrences");
+    expect(dupFail.error).toContain("replace_all");
+    expect(await fs.readFile(path.join(root, "src", "dup.txt"), "utf8")).toBe("foo bar\nfoo bar\n");
+
+    const zeroFail = await fsDriver.edit("/src/dup.txt", "missing", "baz", false);
+    expect(zeroFail.error).toContain("String not found");
+
+    const dupAll = await fsDriver.edit("/src/dup.txt", "foo", "baz", true);
+    expect(dupAll.occurrences).toBe(2);
+
+    await fs.writeFile(path.join(root, "src", "invalid-utf8.txt"), Buffer.from([0xff, 0xfe, 0x41]));
+    const invalidUtf8Edit = await fsDriver.edit("/src/invalid-utf8.txt", "A", "B", false);
+    expect(invalidUtf8Edit.error).toContain("UTF-8");
+
+    const badWrite = await fsDriver.write("/src/malformed.txt", "bad\uD800surrogate");
+    expect(badWrite.error).toContain("代理项");
+  });
+
+  it("supports creating, editing, importing skills safely across scopes and rejects traversal (#181)", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-skill-write-181-"));
+    const ws = path.join(base, "ws");
+    const home = path.join(base, "home");
+    const outside = path.join(base, "outside");
+    await fs.mkdir(ws, { recursive: true });
+    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(outside, { recursive: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: ws,
+      homeDir: home,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    let sbxLocal: ReturnType<typeof createLocalDriver> | null = null;
+
+    try {
+      // 1. 项目作用域创建 & 重名拦截
+      const created = await driver.env.writeSkillFile!(ws, {
+        id: "proj-writer",
+        scope: "project",
+        content: "---\nname: Project Writer\ndescription: 编写项目规范\n---\n\n# V1",
+        mode: "create"
+      });
+      expect(created.id).toBe("proj-writer");
+      expect(created.scope).toBe("project");
+      expect(
+        await fs.readFile(path.join(ws, ".tracking-harness", "skills", "proj-writer", "SKILL.md"), "utf8")
+      ).toContain("# V1");
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "proj-writer",
+          scope: "project",
+          content: "# Dup",
+          mode: "create"
+        })
+      ).rejects.toThrow(/已存在技能/);
+
+      // 2. 编辑既有 .agents/skills 技能应原地更新，同时写入 global 作用域不污染项目
+      const agentsSkillDir = path.join(ws, ".agents", "skills", "legacy-agent-skill");
+      await fs.mkdir(agentsSkillDir, { recursive: true });
+      await fs.writeFile(path.join(agentsSkillDir, "SKILL.md"), "---\ndescription: Old\n---\n# Old", "utf8");
+      await driver.env.writeSkillFile!(ws, {
+        id: "legacy-agent-skill",
+        scope: "project",
+        content: "---\ndescription: New\n---\n\n# Updated In Place",
+        mode: "edit"
+      });
+      expect(await fs.readFile(path.join(agentsSkillDir, "SKILL.md"), "utf8")).toContain(
+        "# Updated In Place"
+      );
+
+      await driver.env.writeSkillFile!(ws, {
+        id: "global-helper",
+        scope: "global",
+        content: "---\ndescription: Global skill\n---\n\n# Global Helper",
+        mode: "create"
+      });
+      expect(
+        await fs.readFile(path.join(home, ".tracking-harness", "skills", "global-helper", "SKILL.md"), "utf8")
+      ).toContain("# Global Helper");
+
+      // 3. 目录导入（含附属文件）与非法导入拒绝
+      await driver.env.writeSkillFile!(ws, {
+        id: "imported-pack",
+        scope: "project",
+        files: [
+          { relativePath: "SKILL.md", content: "---\ndescription: Imported Pack\n---\n\n# Pack V1" },
+          { relativePath: "references/guide.md", content: "Extra docs" }
+        ]
+      });
+      expect(
+        await fs.readFile(
+          path.join(ws, ".tracking-harness", "skills", "imported-pack", "references", "guide.md"),
+          "utf8"
+        )
+      ).toBe("Extra docs");
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "../escape",
+          scope: "project",
+          content: "# Evil",
+          mode: "create"
+        })
+      ).rejects.toThrow(/非法字符或路径穿越/);
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "empty-skill",
+          scope: "project",
+          content: "   \n  ",
+          mode: "create"
+        })
+      ).rejects.toThrow(/不能为空/);
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "missing-manifest",
+          scope: "project",
+          files: [{ relativePath: "README.md", content: "no skill md" }]
+        })
+      ).rejects.toThrow(/缺少顶层 SKILL\.md/);
+
+      await expect(
+        driver.env.writeSkillFile!(ws, {
+          id: "bad-rel",
+          scope: "project",
+          files: [
+            { relativePath: "SKILL.md", content: "# ok" },
+            { relativePath: "../outside.txt", content: "pwn" }
+          ]
+        })
+      ).rejects.toThrow(/路径穿越/);
+
+      // 4. 沙箱复用的 local-process 模式下，global 只能写入 dataDir/skills，不得越界写入 homeDir
+      const sbxData = path.join(base, "sbx-data");
+      sbxLocal = createLocalDriver({
+        workspaceRoot: ws,
+        homeDir: home,
+        dataDir: sbxData,
+        dbPath: path.join(sbxData, "harness.db"),
+        environmentMode: "sandbox",
+        enableBrowser: false
+      });
+      await sbxLocal.env.writeSkillFile!(ws, {
+        id: "sbx-global-only",
+        scope: "global",
+        content: "---\ndescription: Sandbox global\n---\n\n# Sandbox Only",
+        mode: "create"
+      });
+      expect(
+        await fs.readFile(path.join(sbxData, "skills", "sbx-global-only", "SKILL.md"), "utf8")
+      ).toContain("# Sandbox Only");
+      await expect(
+        fs.access(path.join(home, ".tracking-harness", "skills", "sbx-global-only", "SKILL.md"))
+      ).rejects.toThrow();
+    } finally {
+      await sbxLocal?.close();
+      await driver.close();
+      await fs.rm(base, { recursive: true, force: true });
     }
   });
 
