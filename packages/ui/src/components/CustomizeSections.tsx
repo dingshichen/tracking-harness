@@ -36,18 +36,17 @@ function validateClientSkillId(rawId: string): string | null {
 }
 
 function buildNewSkillTemplate(id: string, displayName: string, description: string): string {
-  const safeName = displayName.trim() || id.trim() || "example-skill";
-  const safeDesc = description.trim() || "描述该技能的适用场景与核心能力。";
-  const heading = displayName.trim() || id.trim() || "示例技能";
+  const safeName = displayName.trim() || id.trim() || "my-skill";
+  const trimmedDesc = description.trim();
+  const heading = displayName.trim() || id.trim() || safeName;
   return [
     "---",
     `name: ${safeName}`,
-    `description: ${safeDesc}`,
+    `description: ${trimmedDesc}`,
     "---",
     "",
     `# ${heading}`,
-    "",
-    "在此编写技能执行步骤与约束。"
+    ""
   ].join("\n");
 }
 
@@ -932,11 +931,7 @@ export const CustomizeSkillsSection: React.FC<{
 
       {skills.length === 0 ? (
         creatorPanel === "none" && (
-          <div className="text-fg-muted">
-            请将包含 <code>SKILL.md</code> 的目录放入{" "}
-            <code>.tracking-harness/skills/</code>、<code>.agents/skills/</code> 或{" "}
-            <code>~/.agents/skills/</code>。
-          </div>
+          <div className="text-fg-muted">还没有技能</div>
         )
       ) : (
         <div className="space-y-3">
