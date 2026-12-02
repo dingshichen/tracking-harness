@@ -1004,36 +1004,53 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     glob?: string | null,
     maxCount?: number | null
   ): Promise<GrepResult> {
-    const matches: GrepMatch[] = [];
-    const active = await this.source.listMemoryFiles();
-    const regex = new RegExp(pattern, "i");
-    const globRegex = glob ? globToRegExp(glob) : null;
-    const targetNorm = targetPath ? normalizePosixPath(targetPath) : "/";
+    try {
+      const matches: GrepMatch[] = [];
+      const active = await this.source.listMemoryFiles();
+      let regex: RegExp;
+      try {
+        regex = new RegExp(pattern, "i");
+      } catch (err) {
+        const inlineFlagMatch = pattern.match(/^\(\?[imsux-]+\)(.*)$/i);
+        if (inlineFlagMatch) {
+          regex = new RegExp(inlineFlagMatch[1] ?? "", "i");
+        } else {
+          return { error: err instanceof Error ? err.message : String(err) };
+        }
+      }
+      const globRegex = glob ? globToRegExp(glob) : null;
+      const targetNorm = targetPath ? normalizePosixPath(targetPath) : "/";
 
-    for (const item of active) {
-      const rel = toRelativeMemoryRoutePath(item.path);
-      if (targetNorm !== "/" && rel !== targetNorm) continue;
-      if (globRegex && !globRegex.test(rel)) continue;
-      const body = await this.source.readMemoryFile(item.path);
-      if (!body) continue;
-      const lines = body.split("\n");
-      for (let i = 0; i < lines.length; i++) {
-        const text = lines[i] ?? "";
-        if (regex.test(text)) {
-          matches.push({ path: rel, line: i + 1, text });
-          if (maxCount && matches.length >= maxCount) {
-            return { matches, truncated: true };
+      for (const item of active) {
+        const rel = toRelativeMemoryRoutePath(item.path);
+        if (targetNorm !== "/" && rel !== targetNorm) continue;
+        if (globRegex && !globRegex.test(rel)) continue;
+        const body = await this.source.readMemoryFile(item.path);
+        if (!body) continue;
+        const lines = body.split("\n");
+        for (let i = 0; i < lines.length; i++) {
+          const text = lines[i] ?? "";
+          if (regex.test(text)) {
+            matches.push({ path: rel, line: i + 1, text });
+            if (maxCount && matches.length >= maxCount) {
+              return { matches, truncated: true };
+            }
           }
         }
       }
-    }
 
-    const fallbackRes = await this.fallback.grep(pattern, targetPath, glob, maxCount);
-    const merged = [...matches, ...(fallbackRes.matches ?? [])];
-    if (maxCount && merged.length > maxCount) {
-      return { matches: merged.slice(0, maxCount), truncated: true };
+      const fallbackRes = await this.fallback.grep(pattern, targetPath, glob, maxCount);
+      if (fallbackRes.error) {
+        return { error: fallbackRes.error };
+      }
+      const merged = [...matches, ...(fallbackRes.matches ?? [])];
+      if (maxCount && merged.length > maxCount) {
+        return { matches: merged.slice(0, maxCount), truncated: true };
+      }
+      return { matches: merged };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
     }
-    return { matches: merged };
   }
 
   async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {

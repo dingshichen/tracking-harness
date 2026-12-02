@@ -48,6 +48,85 @@ function clampSlowDelayMs(raw: string | undefined, fallbackMs = 1200): number {
 }
 
 /**
+ * 解析 `[call-tool:toolName]` 或 `[call-tool:toolName:{...json...}]` 指令，
+ * 当参数为 JSON 对象时使用字符串转义感知的平衡大括号扫描，避免正则/字符串内 `]` 提前截断 JSON。
+ *
+ * @author ding.shichen
+ */
+function parseCallToolDirective(
+  prompt: string
+): { requested: string; rawJsonArgs?: string } | null {
+  const headMatch = prompt.match(/\[call-tool:([^:\]\s]+)/i);
+  if (!headMatch || headMatch.index === undefined) return null;
+
+  const requested = headMatch[1]?.trim();
+  if (!requested) return null;
+
+  let cursor = headMatch.index + headMatch[0].length;
+  const nextChar = prompt[cursor];
+  if (nextChar === "]") {
+    return { requested };
+  }
+  if (nextChar !== ":") {
+    return null;
+  }
+
+  cursor += 1;
+  while (cursor < prompt.length && /\s/.test(prompt[cursor]!)) {
+    cursor += 1;
+  }
+
+  if (prompt[cursor] === "{") {
+    const jsonStart = cursor;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (; cursor < prompt.length; cursor += 1) {
+      const ch = prompt[cursor]!;
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const jsonEnd = cursor + 1;
+          let after = jsonEnd;
+          while (after < prompt.length && /\s/.test(prompt[after]!)) {
+            after += 1;
+          }
+          if (prompt[after] === "]") {
+            return {
+              requested,
+              rawJsonArgs: prompt.slice(jsonStart, jsonEnd).trim()
+            };
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  const closeBracketIdx = prompt.indexOf("]", cursor);
+  if (closeBracketIdx < 0) return null;
+  const rawJsonArgs = prompt.slice(cursor, closeBracketIdx).trim();
+  return {
+    requested,
+    ...(rawJsonArgs ? { rawJsonArgs } : {})
+  };
+}
+
+/**
  * 确定性 mock ChatModel，支持 LangChain 工具绑定、流式数据块、
  * 推理轨迹，以及通过脚本或提示词驱动的行为（澄清卡片、todos、
  * 文件编辑、浏览器接管），用于无需 API key 的测试和离线演示。
@@ -470,9 +549,9 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }
 
     if (lower.includes("[call-tool:")) {
-      const match = prompt.match(/\[call-tool:([^:\]\s]+)(?::([^\]]+))?\]/i);
-      const requested = match?.[1]?.trim();
-      const rawJsonArgs = match?.[2]?.trim();
+      const parsedDirective = parseCallToolDirective(prompt);
+      const requested = parsedDirective?.requested;
+      const rawJsonArgs = parsedDirective?.rawJsonArgs;
       if (requested) {
         const matchedTool =
           this.boundToolNames.find((name) => name === requested) ??

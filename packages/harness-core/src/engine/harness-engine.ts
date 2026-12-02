@@ -145,7 +145,10 @@ import {
   createContextTelemetryMiddleware
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
-import { createEnhancedFilesystemMiddleware } from "../middleware/enhanced-filesystem.js";
+import {
+  createEnhancedFilesystemMiddleware,
+  FileReadStateTracker
+} from "../middleware/enhanced-filesystem.js";
 import {
   createExecutionTracerMiddleware,
   RunExecutionTracer
@@ -274,6 +277,7 @@ export class HarnessEngine {
   private readonly mcpManager = new HarnessMcpManager();
   private readonly activeAbortControllers = new Map<string, AbortController>();
   private readonly activeAgents = new Map<string, DeepAgent>();
+  private readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
   private readonly sessionControllers = new Map<string, SessionControlState>();
   private readonly resolvedControlLookups = new Set<string>();
@@ -1664,6 +1668,7 @@ export class HarnessEngine {
     for (const sid of ephemeralIds) {
       this.deletedSessionIds.add(sid);
       this.activeAgents.delete(sid);
+      this.sessionReadTrackers.delete(sid);
       this.pendingInterrupts.delete(sid);
       this.sessionControllers.delete(sid);
       this.resolvedControlLookups.delete(sid);
@@ -2178,6 +2183,7 @@ export class HarnessEngine {
     });
 
     this.activeAgents.delete(input.sessionId);
+    this.sessionReadTrackers.delete(input.sessionId);
     const updated = await this.driver.persistence.sessions.update(input.sessionId, {
       workspaceRoot: worktree.repoRoot,
       worktree: null,
@@ -2235,6 +2241,7 @@ export class HarnessEngine {
     }
     this.steeringMailbox.clear(sessionId);
     this.activeAgents.delete(sessionId);
+    this.sessionReadTrackers.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
     this.sessionControllers.delete(sessionId);
     this.resolvedControlLookups.delete(sessionId);
@@ -2454,9 +2461,11 @@ export class HarnessEngine {
         });
       }
       this.activeAgents.delete(sessionId);
+      this.sessionReadTrackers.delete(sessionId);
     }
     if (!sessionId || normalizeWorkspaceOverrideKey(prevRoot) !== normalizeWorkspaceOverrideKey(resolvedRoot)) {
       this.activeAgents.clear();
+      this.sessionReadTrackers.clear();
     }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
   }
@@ -2514,6 +2523,9 @@ export class HarnessEngine {
     const env = await this.driver.env.checkoutGitBranch(targetRoot, branch);
     if (sessionId) {
       this.activeAgents.delete(sessionId);
+      this.sessionReadTrackers.delete(sessionId);
+    } else {
+      this.sessionReadTrackers.clear();
     }
     return env;
   }
@@ -3866,7 +3878,11 @@ export class HarnessEngine {
       let accumulatedText = "";
       let accumulatedReasoning = "";
       const toolStartTimes = new Map<string, number>();
-      const completedToolCallIds = new Set<string>();
+      const completedToolCallIds = new Set<string>(
+        resolveEffectiveEvents(existingEvents).flatMap((env) =>
+          env.event.type === "tool.completed" ? [env.event.toolCallId] : []
+        )
+      );
       const activeTaskToolCallIds: string[] = [];
       const toolAssembler = new ToolCallStreamAssembler();
       const thinkParser = new ThinkTagStreamParser();
@@ -4876,7 +4892,8 @@ export class HarnessEngine {
     const customMiddlewares = [
       createEnhancedFilesystemMiddleware({
         backend: compositeBackend,
-        permissions
+        permissions,
+        readTracker: this.getSessionReadTracker(session.id)
       }),
       createToolPermissionMiddleware({
         permissionMode: session.permissionMode,
@@ -5454,11 +5471,21 @@ export class HarnessEngine {
     return candidate;
   }
 
+  private getSessionReadTracker(sessionId: string): FileReadStateTracker {
+    let tracker = this.sessionReadTrackers.get(sessionId);
+    if (!tracker) {
+      tracker = new FileReadStateTracker();
+      this.sessionReadTrackers.set(sessionId, tracker);
+    }
+    return tracker;
+  }
+
   private async truncateSessionEventsAfter(
     sessionId: string,
     cutoffSeq: number
   ): Promise<void> {
     this.activeAgents.delete(sessionId);
+    this.sessionReadTrackers.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
     this.steeringMailbox.clear(sessionId);
     this.sessionControllers.delete(sessionId);
