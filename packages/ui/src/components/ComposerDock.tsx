@@ -368,6 +368,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     activeEphemeralSession,
     settings,
     authStatus,
+    currentUser,
     executionMode,
     switchingExecutionMode,
     cloudSyncStatus,
@@ -474,10 +475,13 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     activeSessionId,
     activeEphemeralSession
   });
+  const isCloudMode =
+    environment?.mode === "sandbox" ||
+    (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
   const canToggleDraftWorktree =
-    activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
-  const hasActiveSessionWorktree = Boolean(activeSession?.worktree);
+    !isCloudMode && activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
+  const hasActiveSessionWorktree = !isCloudMode && Boolean(activeSession?.worktree);
   const showWorktreeToggle = canToggleDraftWorktree || hasActiveSessionWorktree;
   const worktreeChecked = hasActiveSessionWorktree ? true : pendingSessionUseWorktree;
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
@@ -683,8 +687,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       : !paletteDismissed && !plusMenuOpen && slashItems.length > 0
         ? "slash"
         : null;
+  const visiblePlusItems = useMemo(
+    () => PLUS_ITEMS.filter((item) => !(isCloudMode && item === "folder")),
+    [isCloudMode]
+  );
   const menuLength =
-    activeMenu === "plus" ? PLUS_ITEMS.length : activeMenu === "at" ? atCandidates.length : activeMenu === "slash" ? slashItems.length : 0;
+    activeMenu === "plus" ? visiblePlusItems.length : activeMenu === "at" ? atCandidates.length : activeMenu === "slash" ? slashItems.length : 0;
   const hl = menuLength > 0 ? Math.min(highlight, menuLength - 1) : 0;
 
   const closePlusMenu = useCallback(() => {
@@ -694,12 +702,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   }, []);
 
   const openSubMenu = useCallback((item: "connectors" | "plugins", enterFocus: boolean) => {
-    const itemIdx = PLUS_ITEMS.indexOf(item);
+    const itemIdx = visiblePlusItems.indexOf(item);
     if (itemIdx >= 0) setHighlight(itemIdx);
     setSubMenu(item);
     setSubMenuFocused(enterFocus);
     setSubHighlight(0);
-  }, []);
+  }, [visiblePlusItems]);
 
   const activeSubMenuItems = useMemo(() => {
     if (subMenu === "connectors") {
@@ -927,7 +935,26 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       }
       return;
     }
-    const originKey = originSessionId ?? "__none__";
+    let effectiveSessionId = originSessionId;
+    const uploadStoreState = useHarnessStore.getState();
+    const isAuthenticatedCloudUpload =
+      uploadStoreState.environment?.mode === "sandbox" ||
+      (uploadStoreState.executionMode === "cloud" &&
+        (uploadStoreState.authStatus === "authenticated" || Boolean(uploadStoreState.currentUser)));
+    if (!effectiveSessionId && isAuthenticatedCloudUpload) {
+      try {
+        effectiveSessionId = await useHarnessStore.getState().ensureActiveSession();
+      } catch (err) {
+        const reason = formatUploadFailureReason(err);
+        setUploadError(`上传失败：${reason}`);
+        return;
+      }
+      if (!effectiveSessionId) {
+        setUploadError("上传失败：未能创建云端会话空间。");
+        return;
+      }
+    }
+    const originKey = effectiveSessionId ?? "__none__";
     setUploadError(null);
     setUploadingBySession((prev) => ({
       ...prev,
@@ -939,9 +966,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         const payload = await resolvePayload(item);
         const ref = await client.uploadFile({
           ...payload,
-          ...(originSessionId ? { sessionId: originSessionId } : {})
+          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {})
         });
-        addPendingAttachment(ref, originSessionId);
+        addPendingAttachment(ref, effectiveSessionId);
       } catch (err) {
         const reason = formatUploadFailureReason(err);
         failures.push(`${getItemName(item)}（${reason}）`);
@@ -958,7 +985,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         });
       }
     }
-    if (failures.length > 0 && getEffectiveSessionId() === originSessionId) {
+    if (failures.length > 0 && (getEffectiveSessionId() === effectiveSessionId || getEffectiveSessionId() === originSessionId)) {
       setUploadError(`上传失败：${failures.join("；")}`);
     }
   };
@@ -1090,15 +1117,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   const handlePickFolder = async () => {
     closePlusMenu();
+    if (isCloudMode) {
+      return;
+    }
     if (isRunning) {
       showToast("任务运行中暂不支持切换工作目录。");
       return;
     }
-    if (
-      platformBridge.pickFolder &&
-      (environment?.mode === "local" ||
-        !(authStatus === "authenticated" && executionMode === "cloud"))
-    ) {
+    if (platformBridge.pickFolder) {
       try {
         const dir = await platformBridge.pickFolder();
         if (dir) {
@@ -1354,7 +1380,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   const runMenuItem = (index: number) => {
     if (activeMenu === "plus") {
-      const item: PlusItem = PLUS_ITEMS[index]!;
+      const item: PlusItem = visiblePlusItems[index]!;
       if (item === "files") void handlePickFiles();
       else if (item === "folder") void handlePickFolder();
       else if (item === "slash") {
@@ -1376,6 +1402,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   // 为 Portal 中的 + 主菜单与级联子菜单提供全局捕获阶段键盘导航（不依赖焦点是否在 composerRef 内）
   const plusKeyStateRef = useRef({
     hl,
+    visiblePlusItems,
     subMenu,
     subMenuFocused,
     safeSubHl,
@@ -1387,6 +1414,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   });
   plusKeyStateRef.current = {
     hl,
+    visiblePlusItems,
     subMenu,
     subMenuFocused,
     safeSubHl,
@@ -1457,13 +1485,16 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         e.preventDefault();
         e.stopPropagation();
         const step = e.key === "ArrowDown" ? 1 : -1;
-        setHighlight((st.hl + step + PLUS_ITEMS.length) % PLUS_ITEMS.length);
+        const len = st.visiblePlusItems.length;
+        if (len > 0) {
+          setHighlight((st.hl + step + len) % len);
+        }
         setSubMenu(null);
         setSubMenuFocused(false);
         return;
       }
 
-      const currentItem = PLUS_ITEMS[st.hl];
+      const currentItem = st.visiblePlusItems[st.hl];
       if (e.key === "ArrowRight") {
         if (currentItem === "connectors" || currentItem === "plugins") {
           e.preventDefault();
@@ -1562,28 +1593,36 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          role="menuitem"
-          onMouseEnter={() => {
-            setHighlight(1);
-            setSubMenu(null);
-            setSubMenuFocused(false);
-          }}
-          onClick={() => void handlePickFolder()}
-          className={itemCls("plus", 1, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
-        >
-          <span className="flex items-center gap-2">
-            <FolderPlus className="h-3.5 w-3.5" />
-            <span>添加文件夹</span>
-          </span>
-        </button>
+        {!isCloudMode && (
+          <button
+            type="button"
+            role="menuitem"
+            onMouseEnter={() => {
+              const idx = visiblePlusItems.indexOf("folder");
+              if (idx >= 0) setHighlight(idx);
+              setSubMenu(null);
+              setSubMenuFocused(false);
+            }}
+            onClick={() => void handlePickFolder()}
+            className={itemCls(
+              "plus",
+              Math.max(0, visiblePlusItems.indexOf("folder")),
+              "flex w-full items-center justify-between rounded-xl px-2.5 py-2"
+            )}
+          >
+            <span className="flex items-center gap-2">
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>添加文件夹</span>
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
           role="menuitem"
           onMouseEnter={() => {
-            setHighlight(2);
+            const idx = visiblePlusItems.indexOf("slash");
+            if (idx >= 0) setHighlight(idx);
             setSubMenu(null);
             setSubMenuFocused(false);
           }}
@@ -1592,7 +1631,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             setComposerText("/");
             focusComposerInput(true);
           }}
-          className={itemCls("plus", 2, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+          className={itemCls(
+            "plus",
+            Math.max(0, visiblePlusItems.indexOf("slash")),
+            "flex w-full items-center justify-between rounded-xl px-2.5 py-2"
+          )}
         >
           <span className="flex items-center gap-2">
             <Slash className="h-3.5 w-3.5" />
@@ -1610,7 +1653,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           aria-expanded={subMenu === "connectors"}
           onMouseEnter={() => openSubMenu("connectors", false)}
           onClick={() => openSubMenu("connectors", true)}
-          className={itemCls("plus", 3, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+          className={itemCls(
+            "plus",
+            Math.max(0, visiblePlusItems.indexOf("connectors")),
+            "flex w-full items-center justify-between rounded-xl px-2.5 py-2"
+          )}
         >
           <span className="flex items-center gap-2">
             <Plug className="h-3.5 w-3.5" />
@@ -1627,7 +1674,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           aria-expanded={subMenu === "plugins"}
           onMouseEnter={() => openSubMenu("plugins", false)}
           onClick={() => openSubMenu("plugins", true)}
-          className={itemCls("plus", 4, "flex w-full items-center justify-between rounded-xl px-2.5 py-2")}
+          className={itemCls(
+            "plus",
+            Math.max(0, visiblePlusItems.indexOf("plugins")),
+            "flex w-full items-center justify-between rounded-xl px-2.5 py-2"
+          )}
         >
           <span className="flex items-center gap-2">
             <Puzzle className="h-3.5 w-3.5" />
@@ -2454,19 +2505,21 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-2 text-[11px] text-fg-muted"
       >
         <div className="mr-auto flex min-w-0 items-center gap-2">
-          <WorkspaceFolderPopover
-            environment={environment}
-            activeSession={activeSession}
-            sessions={sessions}
-            recentWorkspaceRoots={recentWorkspaceRoots}
-            isRunning={isRunning}
-            onMountFolder={mountFolder}
-            onOpenFolder={handlePickFolder}
-            onListGitBranches={listGitBranches}
-            onCheckoutGitBranch={checkoutGitBranch}
-            onToast={showToast}
-            onCloseFocusRestore={() => focusComposerInput()}
-          />
+          {!isCloudMode && (
+            <WorkspaceFolderPopover
+              environment={environment}
+              activeSession={activeSession}
+              sessions={sessions}
+              recentWorkspaceRoots={recentWorkspaceRoots}
+              isRunning={isRunning}
+              onMountFolder={mountFolder}
+              onOpenFolder={handlePickFolder}
+              onListGitBranches={listGitBranches}
+              onCheckoutGitBranch={checkoutGitBranch}
+              onToast={showToast}
+              onCloseFocusRestore={() => focusComposerInput()}
+            />
+          )}
 
           {showWorktreeToggle && (
             <button

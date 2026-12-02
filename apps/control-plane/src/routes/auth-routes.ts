@@ -10,11 +10,13 @@ import {
 import { extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
+import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface AuthRoutesDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
+  cloudSessionSpaceService: CloudSessionSpaceService;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
@@ -54,11 +56,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       sourceIp: extractClientIp(req),
       userAgent: req.headers["user-agent"]
     });
-    await deps.workspaceService.ensureDefaultWorkspace(
-      tokens.activeOrg.id,
-      { id: tokens.user.id, email: tokens.user.email },
-      extractClientIp(req)
-    );
     return tokens;
   });
 
@@ -71,11 +68,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       sourceIp: extractClientIp(req),
       userAgent: req.headers["user-agent"]
     });
-    await deps.workspaceService.ensureDefaultWorkspace(
-      tokens.activeOrg.id,
-      { id: tokens.user.id, email: tokens.user.email },
-      extractClientIp(req)
-    );
     return reply.status(201).send(tokens);
   });
 
@@ -88,11 +80,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       sourceIp: extractClientIp(req),
       userAgent: req.headers["user-agent"]
     });
-    await deps.workspaceService.ensureDefaultWorkspace(
-      tokens.activeOrg.id,
-      { id: tokens.user.id, email: tokens.user.email },
-      extractClientIp(req)
-    );
     return tokens;
   });
 
@@ -149,12 +136,35 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid ws-ticket payload.", parsed.error.flatten());
     }
-    await deps.workspaceService.assertWorkspaceAccess(parsed.data.workspaceId, {
-      userId: ctx.user.id,
-      orgId: ctx.activeOrg.id,
-      allowAdminInOrg: true,
-      isAdmin: ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin"
-    });
+    const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
+    if (parsed.data.sessionId) {
+      await deps.cloudSessionSpaceService.assertSessionAccess(parsed.data.sessionId, {
+        userId: ctx.user.id,
+        orgId: ctx.activeOrg.id,
+        allowAdminInOrg: true,
+        isAdmin
+      });
+    } else if (parsed.data.workspaceId) {
+      try {
+        await deps.cloudSessionSpaceService.assertSessionAccess(parsed.data.workspaceId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id,
+          allowAdminInOrg: true,
+          isAdmin
+        });
+      } catch (err) {
+        if (err instanceof HttpError && err.code === "SESSION_NOT_FOUND") {
+          await deps.workspaceService.assertWorkspaceAccess(parsed.data.workspaceId, {
+            userId: ctx.user.id,
+            orgId: ctx.activeOrg.id,
+            allowAdminInOrg: true,
+            isAdmin
+          });
+        } else {
+          throw err;
+        }
+      }
+    }
     return deps.authService.issueWsTicket(ctx, parsed.data);
   });
 }

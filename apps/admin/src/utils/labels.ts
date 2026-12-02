@@ -49,6 +49,8 @@ export function formatSandboxStatusLabel(status: string): string {
       return "启动中";
     case "creating":
       return "创建中";
+    case "purged":
+      return "已清理";
     case "error":
       return "异常";
     case "unknown":

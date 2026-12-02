@@ -321,7 +321,7 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
       dbPath: useLegacy ? legacyDb : dbPath,
       homeDir: dir,
       enableBrowser: false,
-      hostLabel: `Cloud Sandbox (${sandboxId})`,
+      hostLabel: "云端沙箱",
       environmentMode: "sandbox",
       sandboxId
     });

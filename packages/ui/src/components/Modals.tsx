@@ -1031,6 +1031,7 @@ export const RoutinesModal: React.FC = () => {
     setModalOpen,
     routines,
     activeWorkspaceId,
+    executionMode,
     client,
     upsertRoutine,
     deleteRoutine,
@@ -1407,8 +1408,14 @@ export const RoutinesModal: React.FC = () => {
             const isDeleting = isRowBusy && busyAction?.kind === "delete";
             const isPaused = !r.enabled;
             const isCopied = copiedId === r.id;
+            const authSnapshot = useHarnessStore.getState();
+            const isCloud =
+              executionMode === "cloud" &&
+              (authSnapshot.authStatus === "authenticated" || Boolean(authSnapshot.currentUser));
             const wsId = r.workspaceId || activeWorkspaceId || "default";
-            const webhookUrl = `${baseUrl}/webhooks/${encodeURIComponent(r.id)}?workspaceId=${encodeURIComponent(wsId)}`;
+            const webhookUrl = isCloud
+              ? `${baseUrl}/webhooks/${encodeURIComponent(r.id)}`
+              : `${baseUrl}/webhooks/${encodeURIComponent(r.id)}?workspaceId=${encodeURIComponent(wsId)}`;
 
             return (
               <div

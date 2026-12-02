@@ -26,6 +26,7 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
+import { CloudSessionSpaceService } from "./services/cloud-session-space-service.js";
 import { McpOAuthService } from "./services/mcp-oauth-service.js";
 import { ModelCatalogService } from "./services/model-catalog-service.js";
 import { OrgMcpCatalogService } from "./services/org-mcp-catalog-service.js";
@@ -60,6 +61,7 @@ export interface ControlPlaneInstance {
   authService: AuthService;
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
+  cloudSessionSpaceService: CloudSessionSpaceService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -113,6 +115,12 @@ export async function createControlPlaneServer(
     auditService,
     options.encryptionKey
   );
+  const cloudSessionSpaceService = new CloudSessionSpaceService(
+    db,
+    sandboxManager,
+    auditService,
+    options.encryptionKey
+  );
   const modelCatalogService = new ModelCatalogService(db, auditService, {
     fetchImpl: options.fetchImpl
   });
@@ -129,7 +137,13 @@ export async function createControlPlaneServer(
     fetchImpl: options.fetchImpl
   });
   const quotaUsageService = new QuotaUsageService(db, auditService);
-  const runtimeDataService = new RuntimeDataService(db, workspaceService, auditService);
+  const runtimeDataService = new RuntimeDataService(
+    db,
+    workspaceService,
+    auditService,
+    cloudSessionSpaceService,
+    sandboxManager
+  );
   const orgShareService = new OrgShareService(db, auditService);
   const mcpOAuthService = new McpOAuthService(db, auditService, {
     encryptionKey: options.encryptionKey,
@@ -175,7 +189,11 @@ export async function createControlPlaneServer(
 
   const scheduler = new RoutineScheduler(sandboxManager, {
     db,
-    ensureSandbox: (workspaceId) => workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
+    ensureSandbox: (workspaceId, userId) =>
+      workspaceId.startsWith("rtn_") || workspaceId.startsWith("csp_")
+        ? sandboxManager.ensureSandbox(userId || "system", workspaceId)
+        : workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
+    onRoutineTriggered: (info) => cloudSessionSpaceService.registerRoutineSession(info),
     buildRuntimeContextHeader: async (orgId, userId, workspaceId) => {
       const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
         providerModelService.getEffectiveCatalog(orgId, userId),
@@ -205,6 +223,7 @@ export async function createControlPlaneServer(
   });
   orgUserService.setUserDisabledHandler(async (userId) => {
     connections.disconnectUser(userId);
+    await cloudSessionSpaceService.stopAllUserSpaces(userId);
     await workspaceService.stopAllUserSandboxes(userId);
   });
 
@@ -252,10 +271,11 @@ export async function createControlPlaneServer(
     service: "tracking-harness-control-plane"
   }));
 
-  registerAuthRoutes(app, { authService, workspaceService });
+  registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });
   registerMeRoutes(app, {
     authService,
     workspaceService,
+    cloudSessionSpaceService,
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
@@ -275,6 +295,7 @@ export async function createControlPlaneServer(
     authService,
     orgUserService,
     workspaceService,
+    cloudSessionSpaceService,
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
@@ -297,6 +318,8 @@ export async function createControlPlaneServer(
   registerGatewayProxyRoutes(app, {
     authService,
     workspaceService,
+    cloudSessionSpaceService,
+    sandboxManager,
     providerModelService,
     orgMcpCatalogService,
     webToolsService,
@@ -317,6 +340,7 @@ export async function createControlPlaneServer(
     authService,
     orgUserService,
     workspaceService,
+    cloudSessionSpaceService,
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,

@@ -39,6 +39,7 @@ export const UI_PREF_KEYS = [
 
 export const SCOPED_SESSION_PREF_KEYS = [
   "localActiveSessionId",
+  "cloudLastActiveSessionByAccount",
   "cloudActiveSessionByWorkspace"
 ] as const;
 
@@ -46,6 +47,7 @@ export type StoredUiPrefsRecord = Partial<
   Record<(typeof UI_PREF_KEYS)[number], unknown>
 > & {
   localActiveSessionId?: string | null;
+  cloudLastActiveSessionByAccount?: Record<string, string | null>;
   cloudActiveSessionByWorkspace?: Record<string, string | null>;
 };
 
@@ -58,12 +60,12 @@ export function readStoredUiPrefs(): StoredUiPrefsRecord {
 }
 
 /**
- * 按运行作用域隔离读取本地最近打开会话 ID，避免桌面端本机与云端会话互相覆盖。
+ * 按运行作用域与组织/账号隔离读取本地最近打开会话 ID，避免桌面端本机与云端会话互相覆盖。
  * @author ding.shichen
  */
 export function readScopedActiveSessionId(
   scope: "local-daemon" | "cloud",
-  workspaceId?: string | null,
+  accountOrWorkspaceKey?: string | null,
   stored: StoredUiPrefsRecord = readStoredUiPrefs()
 ): string | null {
   if (scope === "local-daemon") {
@@ -76,9 +78,16 @@ export function readScopedActiveSessionId(
       ? stored.activeSessionId
       : null;
   }
-  const map = stored.cloudActiveSessionByWorkspace;
-  if (workspaceId && map && typeof map === "object") {
-    const scoped = map[workspaceId];
+  const accountMap = stored.cloudLastActiveSessionByAccount;
+  if (accountOrWorkspaceKey && accountMap && typeof accountMap === "object") {
+    const scoped = accountMap[accountOrWorkspaceKey];
+    if (typeof scoped === "string" && scoped.trim()) {
+      return scoped;
+    }
+  }
+  const legacyMap = stored.cloudActiveSessionByWorkspace;
+  if (accountOrWorkspaceKey && legacyMap && typeof legacyMap === "object") {
+    const scoped = legacyMap[accountOrWorkspaceKey];
     if (typeof scoped === "string" && scoped.trim()) {
       return scoped;
     }

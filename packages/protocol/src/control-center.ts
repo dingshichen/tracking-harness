@@ -146,8 +146,11 @@ export const OrganizationSummarySchema = z.object({
   defaultPermissionMode: PermissionModeSchema,
   allowedPermissionModes: z.array(PermissionModeSchema),
   deniedTools: z.array(z.string()).optional(),
-  maxSandboxes: z.number().int().positive(),
-  maxRunningSandboxes: z.number().int().positive(),
+  maxRunningSessionSpaces: z.number().int().positive(),
+  maxRetainedSessionSpaces: z.number().int().positive(),
+  sessionSpaceRetentionDays: z.number().int().positive(),
+  maxSandboxes: z.number().int().positive().optional(),
+  maxRunningSandboxes: z.number().int().positive().optional(),
   sandboxImage: z.string(),
   systemInstructionsPrefix: z.string(),
   mcpPolicy: McpSecurityPolicySchema.optional(),
@@ -290,12 +293,16 @@ export type WsTicketPurpose = z.infer<typeof WsTicketPurposeSchema>;
  * 申请一次性连接票据请求数据结构 Schema。
  * @author ding.shichen
  */
-export const WsTicketRequestSchema = z.object({
-  purpose: WsTicketPurposeSchema,
-  workspaceId: z.string().min(1),
-  sessionId: z.string().min(1).optional(),
-  terminalId: TerminalIdSchema.optional()
-});
+export const WsTicketRequestSchema = z
+  .object({
+    purpose: WsTicketPurposeSchema,
+    workspaceId: z.string().min(1).optional(),
+    sessionId: z.string().min(1).optional(),
+    terminalId: TerminalIdSchema.optional()
+  })
+  .refine((val) => Boolean(val.sessionId || val.workspaceId), {
+    message: "sessionId or workspaceId is required"
+  });
 /**
  * 申请一次性连接票据请求类型。
  * @author ding.shichen
@@ -451,15 +458,72 @@ export type UpdateWorkspacePreferencesInput = z.infer<
 >;
 
 /**
- * 云端会话深链解析响应数据结构 Schema（定位目标工作区与会话摘要）。
+ * 云端跨设备恢复偏好（按账号+组织记录最后活跃的云端会话 ID）。
+ * @author ding.shichen
+ */
+export const CloudPreferencesSchema = z.object({
+  orgId: z.string(),
+  userId: z.string(),
+  lastActiveSessionId: z.string().nullable(),
+  lastSessionUpdatedAt: z.string().nullable().optional()
+});
+export type CloudPreferences = z.infer<typeof CloudPreferencesSchema>;
+
+/**
+ * 更新云端跨设备恢复偏好入参数据结构 Schema。
+ * @author ding.shichen
+ */
+export const UpdateCloudPreferencesInputSchema = z.object({
+  lastActiveSessionId: z.string().trim().min(1).max(128).nullable()
+});
+export type UpdateCloudPreferencesInput = z.infer<typeof UpdateCloudPreferencesInputSchema>;
+
+/**
+ * 云端会话隔离空间运行状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const CloudSessionSpaceStatusSchema = z.enum([
+  "stopped",
+  "starting",
+  "running",
+  "error",
+  "purged"
+]);
+export type CloudSessionSpaceStatus = z.infer<typeof CloudSessionSpaceStatusSchema>;
+
+/**
+ * 云端会话与独立隔离空间台账摘要数据结构 Schema。
+ * @author ding.shichen
+ */
+export const CloudSessionSpaceSummarySchema = z.object({
+  sessionId: z.string(),
+  orgId: z.string(),
+  ownerUserId: z.string(),
+  ownerEmail: z.string().optional(),
+  ownerDisplayName: z.string().optional(),
+  title: z.string(),
+  sessionStatus: z.string(),
+  spaceId: z.string(),
+  spaceStatus: CloudSessionSpaceStatusSchema,
+  sandboxId: z.string().nullable().optional(),
+  sandboxImage: z.string().nullable().optional(),
+  lastActiveAt: z.string().nullable().optional(),
+  lastError: z.string().nullable().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type CloudSessionSpaceSummary = z.infer<typeof CloudSessionSpaceSummarySchema>;
+
+/**
+ * 云端会话深链解析响应数据结构 Schema。
  * @author ding.shichen
  */
 export const CloudSessionResolveResponseSchema = z.object({
-  workspaceId: z.string(),
-  workspaceName: z.string(),
   sessionId: z.string(),
   title: z.string(),
-  status: z.string()
+  status: z.string(),
+  workspaceId: z.string().optional(),
+  workspaceName: z.string().optional()
 });
 /**
  * 云端会话深链解析响应类型。
@@ -693,7 +757,7 @@ export type QuotaRule = z.infer<typeof QuotaRuleSchema>;
  */
 export const QuotaRuleUpsertInputSchema = z.object({
   id: z.string().optional(),
-  targetType: QuotaTargetTypeSchema,
+  targetType: z.enum(["org", "user", "model"]),
   targetId: z.string().min(1),
   period: QuotaPeriodSchema.default("monthly"),
   maxCostUsd: z.number().nonnegative().nullable().optional(),
@@ -826,6 +890,25 @@ export const AuditLogRecordSchema = z.object({
 export type AuditLogRecord = z.infer<typeof AuditLogRecordSchema>;
 
 /**
+ * 云端会话空间运行时巡检详情数据结构 Schema。
+ * @author ding.shichen
+ */
+export const CloudSessionSpaceRuntimeDetailSchema = z.object({
+  space: CloudSessionSpaceSummarySchema,
+  health: z
+    .object({
+      ok: z.boolean(),
+      mode: z.string().optional(),
+      vncAvailable: z.boolean().optional()
+    })
+    .optional(),
+  sessions: z.array(SessionSummarySchema),
+  routines: z.array(RoutineDefinitionSchema),
+  storageStats: WorkspaceStorageStatsSchema.optional()
+});
+export type CloudSessionSpaceRuntimeDetail = z.infer<typeof CloudSessionSpaceRuntimeDetailSchema>;
+
+/**
  * 工作区运行时详情数据结构 Schema（含健康检查、会话列表、自动化任务与存储统计）。
  * @author ding.shichen
  */
@@ -897,9 +980,12 @@ export const AdminOverviewStatsSchema = z.object({
   activeUsers: z.number().int().nonnegative(),
   totalUsers: z.number().int().nonnegative(),
   activeLoginSessions: z.number().int().nonnegative(),
-  totalWorkspaces: z.number().int().nonnegative(),
-  runningSandboxes: z.number().int().nonnegative(),
-  errorSandboxes: z.number().int().nonnegative(),
+  runningSessionSpaces: z.number().int().nonnegative(),
+  retainedSessionSpaces: z.number().int().nonnegative(),
+  errorSessionSpaces: z.number().int().nonnegative(),
+  totalWorkspaces: z.number().int().nonnegative().optional(),
+  runningSandboxes: z.number().int().nonnegative().optional(),
+  errorSandboxes: z.number().int().nonnegative().optional(),
   todayUsage: UsageTotalsSchema,
   monthUsage: UsageTotalsSchema,
   modelHealth: z.array(ModelHealthItemSchema),
@@ -1244,12 +1330,12 @@ export const CompleteMcpOAuthCallbackInputSchema = z.object({
 export type CompleteMcpOAuthCallbackInput = z.infer<typeof CompleteMcpOAuthCallbackInputSchema>;
 
 /**
- * 跨工作区运行中/待处理云端会话摘要条目数据结构 Schema。
+ * 跨终端运行中/待处理云端会话摘要条目数据结构 Schema。
  * @author ding.shichen
  */
 export const ActiveCloudSessionItemSchema = z.object({
-  workspaceId: z.string(),
-  workspaceName: z.string(),
+  workspaceId: z.string().optional(),
+  workspaceName: z.string().optional(),
   session: SessionSummarySchema
 });
 /**

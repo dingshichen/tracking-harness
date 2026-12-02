@@ -204,6 +204,13 @@ export class QuotaUsageService {
     input: QuotaRuleUpsertInput,
     actor: { userId: string; email: string; sourceIp?: string }
   ): Promise<QuotaRule> {
+    if ((input.targetType as string) === "workspace") {
+      throw new HttpError(
+        400,
+        "WORKSPACE_QUOTA_UNSUPPORTED",
+        "不支持按工作区维度配置配额，请按组织、成员或模型配置。"
+      );
+    }
     const id = input.id?.trim() || newId("quota");
     const res = await this.db.query<QuotaRow>(
       `INSERT INTO cc_quotas
@@ -295,10 +302,9 @@ export class QuotaUsageService {
          AND (
            (target_type = 'org' AND target_id = $1)
            OR (target_type = 'user' AND target_id = $2)
-           OR (target_type = 'workspace' AND target_id = $3)
-           OR (target_type = 'model' AND target_id = $4)
+           OR (target_type = 'model' AND target_id = $3)
          )`,
-      [input.orgId, input.userId, input.workspaceId, input.modelId]
+      [input.orgId, input.userId, input.modelId]
     );
 
     for (const row of rulesRes.rows) {
@@ -520,7 +526,7 @@ export class QuotaUsageService {
 
     const totals = await this.aggregateTotals(whereSql, params);
 
-    const [byUserRes, byModelRes, byWsRes, byDayRes] = await Promise.all([
+    const [byUserRes, byModelRes, byDayRes] = await Promise.all([
       this.db.query<{ key: string; label: string; requests: unknown; total_tokens: unknown; cost_usd: unknown }>(
         `SELECT l.user_id AS key, COALESCE(u.email, l.user_id) AS label,
                 COUNT(*)::int AS requests,
@@ -542,19 +548,6 @@ export class QuotaUsageService {
          FROM cc_llm_usage_logs l
          ${whereSql}
          GROUP BY l.model_id, l.model_key
-         ORDER BY total_tokens DESC
-         LIMIT 20`,
-        params
-      ),
-      this.db.query<{ key: string; label: string; requests: unknown; total_tokens: unknown; cost_usd: unknown }>(
-        `SELECT l.workspace_id AS key, COALESCE(w.name, l.workspace_id) AS label,
-                COUNT(*)::int AS requests,
-                COALESCE(SUM(l.total_tokens), 0)::bigint AS total_tokens,
-                COALESCE(SUM(l.cost_usd), 0)::numeric AS cost_usd
-         FROM cc_llm_usage_logs l
-         LEFT JOIN cc_workspaces w ON w.id = l.workspace_id
-         ${whereSql}
-         GROUP BY l.workspace_id, w.name
          ORDER BY total_tokens DESC
          LIMIT 20`,
         params
@@ -593,7 +586,7 @@ export class QuotaUsageService {
       totals,
       byUser: byUserRes.rows.map(mapBreakdown),
       byModel: byModelRes.rows.map(mapBreakdown),
-      byWorkspace: byWsRes.rows.map(mapBreakdown),
+      byWorkspace: [],
       byDay: byDayRes.rows.map(mapBreakdown)
     };
   }
@@ -659,11 +652,11 @@ export class QuotaUsageService {
       ),
       this.db.query<{ total_cnt: unknown; running_cnt: unknown; error_cnt: unknown }>(
         `SELECT
-           COUNT(*)::int AS total_cnt,
-           COUNT(*) FILTER (WHERE sandbox_status = 'running')::int AS running_cnt,
-           COUNT(*) FILTER (WHERE sandbox_status = 'error')::int AS error_cnt
-         FROM cc_workspaces
-         WHERE org_id = $1 AND status <> 'deleting'`,
+           COUNT(*) FILTER (WHERE space_status <> 'purged')::int AS total_cnt,
+           COUNT(*) FILTER (WHERE space_status = 'running')::int AS running_cnt,
+           COUNT(*) FILTER (WHERE space_status = 'error')::int AS error_cnt
+         FROM cc_cloud_sessions
+         WHERE org_id = $1`,
         [orgId]
       ),
       this.aggregateTotals(
@@ -734,13 +727,20 @@ export class QuotaUsageService {
       }
     }
 
+    const retainedSessionSpaces = toNum(wsRes.rows[0]?.total_cnt);
+    const runningSessionSpaces = toNum(wsRes.rows[0]?.running_cnt);
+    const errorSessionSpaces = toNum(wsRes.rows[0]?.error_cnt);
+
     return {
       activeUsers: toNum(usersRes.rows[0]?.active_cnt),
       totalUsers: toNum(usersRes.rows[0]?.total_cnt),
       activeLoginSessions: toNum(sessRes.rows[0]?.cnt),
-      totalWorkspaces: toNum(wsRes.rows[0]?.total_cnt),
-      runningSandboxes: toNum(wsRes.rows[0]?.running_cnt),
-      errorSandboxes: toNum(wsRes.rows[0]?.error_cnt),
+      runningSessionSpaces,
+      retainedSessionSpaces,
+      errorSessionSpaces,
+      totalWorkspaces: retainedSessionSpaces,
+      runningSandboxes: runningSessionSpaces,
+      errorSandboxes: errorSessionSpaces,
       todayUsage,
       monthUsage,
       modelHealth,

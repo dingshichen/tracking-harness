@@ -212,6 +212,7 @@ export type SessionDetail = z.infer<typeof SessionDetailSchema>;
 export const RpcMethodSchemas = {
   "session.create": {
     params: z.object({
+      id: z.string().trim().min(1).max(128).optional(),
       title: z.string().optional(),
       workspaceRoot: z.string().optional(),
       permissionMode: PermissionModeSchema.optional(),

@@ -776,10 +776,22 @@ async function main() {
         headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
       });
       const wsList = await wsRes.json();
-      e2eAuth.workspaceId = wsList[0]?.id ?? "";
-      if (!e2eAuth.workspaceId) {
-        throw new Error("登录后未自动分配默认工作区");
+      if (!Array.isArray(wsList) || wsList.length !== 0) {
+        throw new Error(`登录后不应自动创建工作区，预期 /api/me/workspaces 返回 []，实际: ${JSON.stringify(wsList)}`);
       }
+      const createWsLegacyRes = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`
+        },
+        body: JSON.stringify({ name: "Legacy Workspace Should 410" })
+      });
+      await createWsLegacyRes.body?.cancel().catch(() => {});
+      if (createWsLegacyRes.status !== 410) {
+        throw new Error(`POST /api/me/workspaces 应返回 410 WORKSPACES_REMOVED，实际: ${createWsLegacyRes.status}`);
+      }
+      e2eAuth.workspaceId = "";
 
       return { screenshot, isPortalView: true, loginTelemetry, workspaceId: e2eAuth.workspaceId };
     });
@@ -854,8 +866,8 @@ async function main() {
         throw new Error(`Web 模式下不应渲染桌面窗口控制按钮，实际发现 ${webWindowControls} 个`);
       }
 
-      // Issue #124: Web 云沙箱模式下 LeftSidebar 精简为单行用户名并配完整 title，RightInspector 严禁误标 This computer
-      const webIdentityCheck = await page.evaluate((wsId) => {
+      // Issue #124 & #246: Web 云沙箱模式下 LeftSidebar 显示账号/组织且不含默认工作区，隐藏工作目录与工作区选择器
+      const webIdentityCheck = await page.evaluate(() => {
         const trigger = document.querySelector('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
         const nameEl = document.querySelector('[data-testid="sidebar-account-name"]');
         const envEl = document.querySelector('[data-testid="sidebar-environment-label"]');
@@ -872,25 +884,29 @@ async function main() {
           inspectorHasThisComputer: Boolean(inspector?.textContent?.includes("本机") || inspector?.textContent?.includes("This computer")),
           hostLabelText: hostEl?.textContent?.trim() ?? "",
           hostLabelTitle: hostEl?.getAttribute("title") ?? "",
-          workspaceLabelText: wsEl?.textContent?.trim() ?? "",
-          workspaceLabelTitle: wsEl?.getAttribute("title") ?? "",
-          titleHasWsId: Boolean(wsId && wsEl?.getAttribute("title")?.includes(wsId))
+          workspaceLabelExists: Boolean(wsEl),
+          cloudWorkspaceBarCount: document.querySelectorAll('[data-testid="desktop-cloud-workspace-bar"]').length,
+          composerWorkspaceBtnCount: document.querySelectorAll('[data-testid="composer-workspace-btn"]').length,
+          composerWorktreeToggleCount: document.querySelectorAll('[data-testid="composer-worktree-toggle"]').length
         };
-      }, e2eAuth.workspaceId);
+      });
       if (
         !webIdentityCheck.triggerFound ||
         !webIdentityCheck.triggerTitle.includes("E2E Admin") ||
-        !webIdentityCheck.triggerTitle.includes("默认工作区") ||
+        !webIdentityCheck.triggerTitle.includes(e2eCredentials.orgName) ||
+        webIdentityCheck.triggerTitle.includes("默认工作区") ||
         !webIdentityCheck.triggerAriaLabel.includes("E2E Admin") ||
         webIdentityCheck.accountText !== "E2E Admin" ||
         webIdentityCheck.accountTruncated ||
         webIdentityCheck.envLabelExists ||
         webIdentityCheck.inspectorHasThisComputer ||
         !webIdentityCheck.hostLabelText.includes("云端沙箱") ||
-        webIdentityCheck.workspaceLabelText !== "默认工作区" ||
-        !webIdentityCheck.titleHasWsId
+        webIdentityCheck.workspaceLabelExists ||
+        webIdentityCheck.cloudWorkspaceBarCount !== 0 ||
+        webIdentityCheck.composerWorkspaceBtnCount !== 0 ||
+        webIdentityCheck.composerWorktreeToggleCount !== 0
       ) {
-        throw new Error(`Web 云沙箱底栏或右侧环境身份校验失败 (#124): ${JSON.stringify(webIdentityCheck)}`);
+        throw new Error(`Web 云沙箱底栏或右侧环境身份校验失败 (#124/#246): ${JSON.stringify(webIdentityCheck)}`);
       }
 
       const screenshot = await snap(page, "01-web-light-1440.png");
@@ -1509,8 +1525,7 @@ async function main() {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              Authorization: `Bearer ${e2eAuth.accessToken}`,
-              "X-Workspace-Id": e2eAuth.workspaceId
+              Authorization: `Bearer ${e2eAuth.accessToken}`
             },
             body: JSON.stringify({
               jsonrpc: "2.0",
@@ -1540,8 +1555,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
@@ -1560,8 +1574,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -2072,16 +2085,19 @@ async function main() {
     // 4b. 浮层 Esc / 外部点击收起、Side Chat Esc 关闭、Ctrl+U 默认行为拦截
     await runScenario(scenarios, "04b-overlay-dismissal", async () => {
       const addBtn = page.locator('button[aria-label="添加上下文"]');
-      const addFolder = page.locator("text=添加文件夹").first();
+      const plusMenu = page.locator('[data-testid="composer-plus-menu"]');
       await addBtn.click();
-      await addFolder.waitFor({ state: "visible", timeout: 3_000 });
+      await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+      if ((await plusMenu.getByText("添加文件夹").count()) !== 0) {
+        throw new Error("Web 云端模式 + 菜单不应显示「添加文件夹」");
+      }
       await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').press("Escape");
-      await addFolder.waitFor({ state: "hidden", timeout: 3_000 });
+      await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
 
       await addBtn.click();
-      await addFolder.waitFor({ state: "visible", timeout: 3_000 });
+      await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
       await page.mouse.click(700, 20);
-      await addFolder.waitFor({ state: "hidden", timeout: 3_000 });
+      await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
 
       await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
       await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
@@ -2277,43 +2293,53 @@ async function main() {
           timeout: 8_000
         });
 
-        // 2) 通过 + -> Add folder 打开目录挂载条，验证自动聚焦输入框
-        await page.locator('button[aria-label="添加上下文"]').click();
-        await page.getByRole("menuitem", { name: "添加文件夹", exact: true }).click();
-        const folderInput = page.locator('input[aria-label="工作区目录路径"]');
-        await folderInput.waitFor({ state: "visible", timeout: 3_000 });
-        const initialFocusOk = await page.evaluate(
-          () => document.activeElement?.getAttribute("aria-label") === "工作区目录路径"
-        );
-        if (!initialFocusOk) {
-          throw new Error("打开目录挂载条后未自动聚焦 Workspace directory path 输入框");
+        // 2) Web 云端模式隐藏工作目录选择器、Worktree 开关与 + 菜单「添加文件夹」(#246)
+        if ((await page.locator('[data-testid="composer-workspace-btn"]').count()) !== 0) {
+          throw new Error("Web 云端模式不应显示 composer-workspace-btn 目录选择器");
         }
+        if ((await page.locator('[data-testid="composer-worktree-toggle"]').count()) !== 0) {
+          throw new Error("Web 云端模式不应显示 composer-worktree-toggle");
+        }
+        await page.locator('button[aria-label="添加上下文"]').click();
+        const plusMenu246 = page.locator('[data-testid="composer-plus-menu"]');
+        await plusMenu246.waitFor({ state: "visible", timeout: 3_000 });
+        if ((await plusMenu246.getByRole("menuitem", { name: "添加文件夹", exact: true }).count()) !== 0) {
+          throw new Error("Web 云端模式 + 菜单不应显示「添加文件夹」");
+        }
+        await page.keyboard.press("Escape");
+        await plusMenu246.waitFor({ state: "hidden", timeout: 3_000 });
 
-        // 3) 输入不存在路径并按 Enter 提交，验证保留输入条与用户输入路径且展示 role="alert" 错误
-        const missingPath = `/nonexistent-autopilot-mount-probe-60-${Date.now()}`;
-        await folderInput.fill(missingPath);
-        await folderInput.press("Enter");
-        const mountErr = page.locator('[data-testid="folder-mount-error"]');
-        await mountErr.waitFor({ state: "visible", timeout: 8_000 });
-        const retainedValue = await folderInput.inputValue();
-        const retainedFocus = await page.evaluate(
-          () => document.activeElement?.getAttribute("aria-label") === "工作区目录路径"
-        );
-        if (retainedValue !== missingPath || !retainedFocus) {
-          throw new Error(
-            `目录挂载失败后未保留路径或失去焦点: ${JSON.stringify({ retainedValue, retainedFocus })}`
-          );
+        // 3) 云端直调 workspace.mount RPC 应明确拒绝
+        const cloudMountRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "cloud-mount-reject-246",
+            method: "workspace.mount",
+            params: { rootPath: "/tmp" }
+          })
+        });
+        const cloudMountJson = await cloudMountRes.json();
+        if (
+          cloudMountJson?.error?.code !== -32602 ||
+          !String(cloudMountJson?.error?.message ?? "").includes("云端会话不支持切换工作目录")
+        ) {
+          throw new Error(`Web 云端 workspace.mount 应返回 -32602 拒绝，实际: ${JSON.stringify(cloudMountJson)}`);
         }
 
         const lightTelemetry = await collectDomTelemetry(page);
         if (lightTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(
-            `Composer 上传附件与目录挂载条存在无标签按钮: ${JSON.stringify(lightTelemetry.unlabeledVisibleButtonsSample)}`
+            `Composer 上传附件态存在无标签按钮: ${JSON.stringify(lightTelemetry.unlabeledVisibleButtonsSample)}`
           );
         }
         const screenshot = await snap(page, "04d-composer-upload-mount-error.png");
 
-        // 4) 切深色主题与 1024x768 紧凑视口检视布局与错误高对比度，再完整恢复浅色 1440x900 与左右侧栏
+        // 4) 切深色主题与 1024x768 紧凑视口检视布局，再完整恢复浅色 1440x900 与左右侧栏
         await page.locator('button[title="切换到深色主题"]').click();
         await page.setViewportSize({ width: 1024, height: 768 });
         await page.waitForTimeout(250);
@@ -2324,64 +2350,11 @@ async function main() {
           darkCompactTelemetry.unlabeledVisibleButtonsCount > 0
         ) {
           throw new Error(
-            `深色 1024px 目录挂载报错态布局或无障碍异常: ${JSON.stringify(darkCompactTelemetry)}`
+            `深色 1024px 附件上传态布局或无障碍异常: ${JSON.stringify(darkCompactTelemetry)}`
           );
         }
         const darkScreenshot = await snap(page, "04e-composer-upload-mount-dark.png");
         await restoreDesktopWorkspace();
-
-        // 5) 校验目录挂载取消按钮 title，并按 Escape 收起目录挂载条验证归还焦点到主输入框
-        const cancelMountTitle = await page
-          .locator('button[aria-label="取消挂载文件夹"]')
-          .getAttribute("title");
-        if (!cancelMountTitle || !cancelMountTitle.includes("取消挂载文件夹")) {
-          throw new Error(`取消挂载文件夹 按钮 title 异常: ${cancelMountTitle}`);
-        }
-        await folderInput.focus();
-        await folderInput.press("Escape");
-        await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 3_000 });
-        const returnedToComposer = await page.evaluate(
-          () => document.activeElement?.getAttribute("placeholder") === "输入 / 查看快捷命令"
-        );
-        if (!returnedToComposer) {
-          throw new Error("按 Escape 关闭目录挂载条后未将焦点归还到主输入框");
-        }
-
-        // 6) 重新打开并按 Enter 挂载合法有效工作区目录，验证自动收起且触发轻提示
-        const envRpcRes = await fetch(`${controlPlaneUrl}/rpc`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
-          },
-          body: JSON.stringify({ jsonrpc: "2.0", id: "mount-env-root", method: "workspace.env", params: {} })
-        });
-        const envRpcJson = await envRpcRes.json();
-        const validWorkspaceRoot = String(
-          envRpcJson?.result?.activeRoot || envRpcJson?.result?.workspaceRoots?.[0] || ""
-        );
-        if (!validWorkspaceRoot) {
-          throw new Error(`无法从 workspace.env RPC 读取有效 workspaceRoot: ${JSON.stringify(envRpcJson)}`);
-        }
-        const seededReadmePath = path.join(validWorkspaceRoot, "README.md");
-        if (!fs.existsSync(seededReadmePath)) {
-          fs.writeFileSync(
-            seededReadmePath,
-            "# E2E Sandbox Workspace\n\nTemporary isolated workspace for Tracking Harness UX verification.\n",
-            "utf8"
-          );
-        }
-        await page.locator('button[aria-label="添加上下文"]').click();
-        await page.getByRole("menuitem", { name: "添加文件夹", exact: true }).click();
-        await folderInput.waitFor({ state: "visible", timeout: 3_000 });
-        await folderInput.fill(validWorkspaceRoot);
-        await folderInput.press("Enter");
-        await page.locator('[data-testid="folder-mount-bar"]').waitFor({ state: "hidden", timeout: 8_000 });
-        await page.getByText(`已挂载文件夹：${validWorkspaceRoot}`, { exact: true }).waitFor({
-          state: "visible",
-          timeout: 5_000
-        });
 
         // 清理待发附件避免影响后续对话回合场景，并校验移除按钮可访问名称与 title
         const removeBtn = attachBar.locator('button[aria-label="移除附件 large-screenshot-280kb.png"]');
@@ -2407,8 +2380,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -2654,8 +2626,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -2849,8 +2820,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -3082,41 +3052,29 @@ async function main() {
         );
         const lastAssistantAfterRegen = page.locator('[data-message-role="assistant"]').last();
         await lastAssistantAfterRegen.hover();
-        await lastAssistantAfterRegen
-          .locator('[data-testid="msg-action-fork"]:not([disabled])')
-          .waitFor({ state: "visible", timeout: 8_000 });
 
-        // 3. 悬停当前助手回合，点击「从此分叉」新会话再切换回主会话
-        const beforeForkList = await rpcCall("session.list", {}, "cp-e2e-list-before-fork");
-        const existingIds = new Set(
-          (Array.isArray(beforeForkList?.result) ? beforeForkList.result : []).map((s) => s.id)
-        );
-        await lastAssistantAfterRegen.hover();
-        await lastAssistantAfterRegen
-          .locator('[data-testid="msg-action-fork"]:not([disabled])')
-          .click();
-        await page.waitForFunction(
-          () =>
-            Array.from(document.querySelectorAll('aside[aria-label="左侧导航栏"] [data-session-id]')).some(
-              (el) => (el.textContent || "").includes("分支")
-            ),
-          undefined,
-          { timeout: 8_000 }
-        );
-        const listAfterFork = await rpcCall("session.list", {}, "cp-e2e-list-fork");
-        const forkedSess = (Array.isArray(listAfterFork?.result) ? listAfterFork.result : []).find(
-          (s) => !existingIds.has(s.id) && String(s.title).includes("Checkpoint Rewind E2E Primary")
-        );
-        if (!forkedSess) {
-          throw new Error("点击从此分叉后未在 session.list 找到分叉会话");
+        // 3. Web 云端模式下隐藏「从此分叉」并拦截 session.fork RPC (#246)
+        if ((await page.locator('[data-testid="msg-action-fork"]').count()) !== 0) {
+          throw new Error("Web 云端模式不应渲染「从此分叉」按钮 (#246)");
         }
-        createdSessionIds.add(forkedSess.id);
-
-        await rowPrimary.click();
-        await page
-          .locator('[data-message-role="user"]', { hasText: "Turn one edited prompt omega" })
-          .first()
-          .waitFor({ state: "visible", timeout: 8_000 });
+        const forkAfterRegenCp = await page
+          .locator('[data-message-role="assistant"][data-checkpoint-id]')
+          .last()
+          .getAttribute("data-checkpoint-id");
+        const cloudForkReject = await rpcCall(
+          "session.fork",
+          {
+            sessionId: primarySessionId,
+            ...(forkAfterRegenCp ? { checkpointId: forkAfterRegenCp } : {})
+          },
+          "cp-e2e-cloud-fork-reject"
+        );
+        if (
+          cloudForkReject?.error?.code !== -32602 ||
+          !String(cloudForkReject?.error?.message ?? "").includes("暂不支持从此分叉")
+        ) {
+          throw new Error(`Web 云端 session.fork 应被 -32602 拒绝，实际: ${JSON.stringify(cloudForkReject)}`);
+        }
 
         // 4. 再次执行第 2 回合写入 /rewind-probe-2.txt，并悬停第 2 条用户消息点击「回退到此处前」+ 还原文件撤回并验证刷新不乱
         await rpcCall(
@@ -3286,8 +3244,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: "clarify-mutex-list", method: "session.list", params: {} })
         }).then((r) => r.json());
@@ -3297,8 +3254,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
@@ -3833,8 +3789,7 @@ async function main() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${e2eAuth.accessToken}`,
-          "X-Workspace-Id": e2eAuth.workspaceId
+          Authorization: `Bearer ${e2eAuth.accessToken}`
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: "diff-mutex-list", method: "session.list", params: {} })
       })
@@ -3850,8 +3805,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -4114,10 +4068,6 @@ async function main() {
       await fileExplorer.getByText("autopilot-e2e-note.md", { exact: true }).waitFor({
         state: "visible",
         timeout: 8_000
-      });
-      await fileExplorer.getByText("README.md", { exact: true }).waitFor({
-        state: "visible",
-        timeout: 5_000
       });
 
       await page.keyboard.press("Control+KeyO");
@@ -4775,8 +4725,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-routine-list", method: "routine.list", params: {} })
         });
@@ -4791,10 +4740,10 @@ async function main() {
           throw new Error(`勾选 Webhook 提交后后端 webhookEnabled 应为 true，实际: ${JSON.stringify(savedWebhook)}`);
         }
 
-        // 3) Webhook URL 展示与一键复制验证 (#77)
+        // 3) Webhook URL 展示与一键复制验证 (#77 / #246 云端不含 workspaceId)
         const webhookUrlCode = webhookRow.locator('[data-testid="routine-webhook-url"]');
         const displayedUrl = ((await webhookUrlCode.textContent()) || "").trim();
-        if (!displayedUrl.includes(`/webhooks/${savedWebhook.id}?workspaceId=`)) {
+        if (!displayedUrl.includes(`/webhooks/${savedWebhook.id}`) || displayedUrl.includes("workspaceId=")) {
           throw new Error(`Webhook URL 展示格式异常: ${displayedUrl}`);
         }
         await webhookRow.getByRole("button", { name: "复制 E2E Webhook Triggered 的 Webhook URL" }).click();
@@ -4843,8 +4792,7 @@ async function main() {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              Authorization: `Bearer ${e2eAuth.accessToken}`,
-              "X-Workspace-Id": e2eAuth.workspaceId
+              Authorization: `Bearer ${e2eAuth.accessToken}`
             },
             body: JSON.stringify({
               jsonrpc: "2.0",
@@ -4863,8 +4811,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
@@ -4895,8 +4842,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-cp-1", method: "session.list", params: {} })
         });
@@ -5017,8 +4963,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
@@ -5391,8 +5336,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -5618,8 +5562,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -5872,12 +5815,11 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(250);
 
-        // D. 纯键盘导航完整闭环：ArrowDown -> ArrowRight -> ArrowDown -> Enter(切换) -> ArrowLeft -> ArrowDown -> Enter -> ArrowUp -> Escape
+        // D. 纯键盘导航完整闭环（Web 云端无「添加文件夹」，2 次 ArrowDown 直达连接器）
         const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
         await page.locator('button[aria-label="添加上下文"]').click();
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.focus();
-        await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowRight");
@@ -5941,7 +5883,6 @@ async function main() {
         await composerInput.focus();
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
-        await composerInput.press("ArrowDown");
         await composerInput.press("ArrowRight");
         await connSub.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.press("ArrowDown");
@@ -5991,8 +5932,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -6314,8 +6254,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -6641,7 +6580,12 @@ async function main() {
         ).catch(() => {});
         if (testSessionId) {
           await rpcCall("session.delete", { sessionId: testSessionId }, "err64-delete-session").catch(() => {});
-          await page.waitForTimeout(200);
+          await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => {});
+          await page
+            .locator('aside[aria-label="左侧导航栏"], button[aria-label="展开左侧导航栏"]')
+            .first()
+            .waitFor({ state: "visible", timeout: 10_000 })
+            .catch(() => {});
         }
         if (probeFileAbs && fs.existsSync(probeFileAbs)) {
           fs.rmSync(probeFileAbs, { force: true });
@@ -6731,8 +6675,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -6942,7 +6885,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -7021,7 +6963,7 @@ async function main() {
         const discoverDeadline = Date.now() + 8_000;
         while (Date.now() < discoverDeadline) {
           const activeRes = await fetch(
-            `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+            `${controlPlaneUrl}/api/me/active-sessions`,
             { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
           );
           const activeList = await activeRes.json();
@@ -7125,8 +7067,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -7200,17 +7141,16 @@ async function main() {
         const deadline = Date.now() + 8_000;
         let persistedLastId = null;
         while (Date.now() < deadline) {
-          const wsRes = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+          const prefRes = await fetch(`${controlPlaneUrl}/api/me/cloud-preferences`, {
             headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
           });
-          const wsRows = await wsRes.json();
-          const curWs = wsRows.find((w) => w.id === e2eAuth.workspaceId);
-          persistedLastId = curWs?.lastActiveSessionId ?? null;
+          const prefJson = await prefRes.json();
+          persistedLastId = prefJson?.lastActiveSessionId ?? null;
           if (persistedLastId === s1.id) break;
           await page.waitForTimeout(150);
         }
         if (persistedLastId !== s1.id) {
-          throw new Error(`10h 服务端未持久化工作区最近会话 S1 (${s1.id})，实际: ${persistedLastId}`);
+          throw new Error(`10h 服务端未持久化最近云端会话 S1 (${s1.id})，实际: ${persistedLastId}`);
         }
 
         // 2) 通过后台 RPC 创建一个处于 awaiting_clarification 挂起态的云端会话 S_clarify，但不覆盖服务端工作区 lastActiveSessionId (仍保持 S1)
@@ -7237,8 +7177,8 @@ async function main() {
         if (clarifyStatus !== "awaiting_clarification") {
           throw new Error(`10h S_clarify 未进入 awaiting_clarification 状态: ${clarifyStatus}`);
         }
-        // 将服务端工作区最近会话指回 S1，验证设备 B 首次登录依然恢复 S1 而非 S_clarify
-        await fetch(`${controlPlaneUrl}/api/me/workspaces/${encodeURIComponent(e2eAuth.workspaceId)}/preferences`, {
+        // 将服务端最近云端会话指回 S1，验证设备 B 首次登录依然恢复 S1 而非 S_clarify
+        await fetch(`${controlPlaneUrl}/api/me/cloud-preferences`, {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
@@ -7316,7 +7256,7 @@ async function main() {
         });
         const otherTokens = await otherLoginRes.json();
         const crossUserRes = await fetch(
-          `${controlPlaneUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s1.id)}&workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          `${controlPlaneUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s1.id)}`,
           { headers: { Authorization: `Bearer ${otherTokens.accessToken}` } }
         );
         if (crossUserRes.status !== 403) {
@@ -7603,7 +7543,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -7625,8 +7564,13 @@ async function main() {
         return sidebar;
       };
 
-      // 1. Node 侧校验中控 /vnc/:workspaceId 一次性票据安全闭环（不触发浏览器 consoleErrors）
-      const unauthVnc = await fetch(`${controlPlaneUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}`);
+      const createdSessionIds = [];
+      // 1. Node 侧校验中控 /vnc/:sessionId 一次性票据安全闭环（不触发浏览器 consoleErrors）
+      const vncProbeSess = await rpc10j("session.create", { title: "10j VNC Ticket Probe" }, "10j-vnc-probe-sess");
+      const probeVncSessionId = vncProbeSess.id;
+      createdSessionIds.push(probeVncSessionId);
+
+      const unauthVnc = await fetch(`${controlPlaneUrl}/vnc/${encodeURIComponent(probeVncSessionId)}`);
       await unauthVnc.body?.cancel().catch(() => {});
       if (unauthVnc.status !== 401) {
         throw new Error(`10j 无票据访问 /vnc 应返回 401，实际: ${unauthVnc.status}`);
@@ -7637,11 +7581,11 @@ async function main() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${e2eAuth.accessToken}`
         },
-        body: JSON.stringify({ purpose: "ws", workspaceId: e2eAuth.workspaceId })
+        body: JSON.stringify({ purpose: "ws", sessionId: probeVncSessionId })
       });
       const wsTicketJson = await wsTicketForVnc.json();
       const wrongPurposeVnc = await fetch(
-        `${controlPlaneUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(wsTicketJson.ticket)}`
+        `${controlPlaneUrl}/vnc/${encodeURIComponent(probeVncSessionId)}?ticket=${encodeURIComponent(wsTicketJson.ticket)}`
       );
       await wrongPurposeVnc.body?.cancel().catch(() => {});
       if (wrongPurposeVnc.status !== 403) {
@@ -7653,7 +7597,7 @@ async function main() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${e2eAuth.accessToken}`
         },
-        body: JSON.stringify({ purpose: "vnc", workspaceId: e2eAuth.workspaceId })
+        body: JSON.stringify({ purpose: "vnc", sessionId: probeVncSessionId })
       });
       if (vncTicket1Res.status !== 200) {
         throw new Error(`10j 申请 VNC 票据失败: ${vncTicket1Res.status}`);
@@ -7663,7 +7607,6 @@ async function main() {
         throw new Error(`10j VNC 票据格式异常: ${vncTicket1}`);
       }
 
-      const createdSessionIds = [];
       const contextB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       await contextB.grantPermissions(["clipboard-read", "clipboard-write"], { origin: webUrl }).catch(() => {});
       const pageB = await contextB.newPage();
@@ -7833,13 +7776,12 @@ async function main() {
 
     // 18. Issue #173：第二客户端登录发现运行中会话、实时增量跟随、接管纠偏/中止、审批/澄清恢复、互斥与越权拦截
     await runScenario(scenarios, "18-remote-takeover-second-client-steer", async () => {
-      const rpc18Raw = async (method, params, id, extraHeaders = {}, token = e2eAuth.accessToken, workspaceId = e2eAuth.workspaceId) => {
+      const rpc18Raw = async (method, params, id, extraHeaders = {}, token = e2eAuth.accessToken) => {
         const res = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
-            "X-Workspace-Id": workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -7943,7 +7885,7 @@ async function main() {
         }
 
         const activeAbortRes = await fetch(
-          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          `${controlPlaneUrl}/api/me/active-sessions`,
           { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
         );
         const activeAbortRows = await activeAbortRes.json();
@@ -8271,137 +8213,149 @@ async function main() {
           headers: { Authorization: `Bearer ${unauthToken}` }
         });
         const unauthWsList = await unauthWsRes.json();
-        const unauthWsId = unauthWsList[0]?.id ?? "";
-
-        const sensitiveNeedles = [
-          "门禁173跨端纠偏生效",
-          "跨设备审批门禁验证",
-          "远程跨设备实时跟随与中止门禁",
-          sSteerId,
-          sApprovalId
-        ];
-        const assertNoLeak = (rawText, label) => {
-          for (const needle of sensitiveNeedles) {
-            if (rawText.includes(needle)) {
-              throw new Error(`18d 越权响应 (${label}) 泄漏了目标工作区会话内容: ${needle}`);
-            }
-          }
-        };
-
-        const unauthActiveRes = await fetch(
-          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
-          { headers: { Authorization: `Bearer ${unauthToken}` } }
+        if (!Array.isArray(unauthWsList) || unauthWsList.length !== 0) {
+          throw new Error(`18d 对照账号不应存在默认工作区: ${JSON.stringify(unauthWsList)}`);
+        }
+        const unauthOwnCreate = await rpc18Raw(
+          "session.create",
+          { title: "18d Unauth Own Session" },
+          "18d-create-own",
+          {},
+          unauthToken
         );
-        const unauthActiveText = await unauthActiveRes.text();
-        if (unauthActiveRes.status !== 403) {
-          throw new Error(`18d 越权 active-sessions 应返回 403，实际: ${unauthActiveRes.status}`);
-        }
-        assertNoLeak(unauthActiveText, "active-sessions");
-
-        for (const [method, params] of [
-          ["session.list", {}],
-          ["session.get", { sessionId: sSteerId }],
-          ["session.takeoverControl", { sessionId: sSteerId, clientId: "unauth-173" }],
-          ["session.steer", { sessionId: sSteerId, content: "hijack" }],
-          ["session.abort", { sessionId: sSteerId }],
-          ["session.resumeApproval", { sessionId: sApprovalId, interruptId: "int-1", decision: "approve" }],
-          ["session.resumeClarification", { sessionId: sClarifyId, interruptId: "int-2", answers: {} }]
-        ]) {
-          const forbiddenRpc = await rpc18Raw(
-            method,
-            params,
-            `18d-${method}`,
-            { "X-Harness-Client-Id": "unauth-173" },
-            unauthToken,
-            e2eAuth.workspaceId
-          );
-          if (forbiddenRpc.status !== 403) {
-            throw new Error(`18d 越权 RPC ${method} 应返回 403，实际: ${forbiddenRpc.status}`);
-          }
-          assertNoLeak(forbiddenRpc.text, `rpc:${method}`);
-        }
-
-        for (const purpose of ["ws", "sse"]) {
-          const ticketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${unauthToken}`
-            },
-            body: JSON.stringify({ purpose, workspaceId: e2eAuth.workspaceId })
-          });
-          if (ticketRes.status !== 403) {
-            throw new Error(`18d 越权申请 ${purpose} 票据应返回 403，实际: ${ticketRes.status}`);
-          }
-        }
-
-        for (const [url, headers, label] of [
-          [
-            `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
-            { Authorization: `Bearer ${unauthToken}` },
-            "sse-query-ws"
-          ],
-          [
-            `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`,
-            { Authorization: `Bearer ${unauthToken}`, "X-Workspace-Id": e2eAuth.workspaceId },
-            "sse-header-ws"
-          ]
-        ]) {
-          const sseForbidden = await fetch(url, { headers });
-          const bodyText = await sseForbidden.text();
-          if (sseForbidden.status !== 403) {
-            throw new Error(`18d 越权 ${label} 应返回 403，实际: ${sseForbidden.status}`);
-          }
-          assertNoLeak(bodyText, label);
-        }
-
-        const unauthNoHeaderSse = await fetch(`${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`);
-        await unauthNoHeaderSse.body?.cancel().catch(() => {});
-        if (unauthNoHeaderSse.status !== 401) {
-          throw new Error(`18d 无鉴权访问 /events 应返回 401，实际: ${unauthNoHeaderSse.status}`);
-        }
-
-        const ownActiveRes = await fetch(`${controlPlaneUrl}/api/me/active-sessions`, {
-          headers: { Authorization: `Bearer ${unauthToken}` }
-        });
-        const ownActiveText = await ownActiveRes.text();
-        assertNoLeak(ownActiveText, "own-active-sessions");
-
-        if (unauthWsId) {
-          const ownSseTicketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${unauthToken}`
-            },
-            body: JSON.stringify({ purpose: "sse", workspaceId: unauthWsId })
-          });
-          const ownSseTicketJson = await ownSseTicketRes.json();
-          if (ownSseTicketJson?.ticket) {
-            const ac = new AbortController();
-            const ownSseRes = await fetch(
-              `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}?ticket=${encodeURIComponent(ownSseTicketJson.ticket)}&afterSeq=0`,
-              { signal: ac.signal }
-            );
-            const reader = ownSseRes.body?.getReader();
-            let leakedChunk = "";
-            if (reader) {
-              const dec = new TextDecoder();
-              const timer = setTimeout(() => ac.abort(), 300);
-              try {
-                while (true) {
-                  const { value, done } = await reader.read();
-                  if (done) break;
-                  leakedChunk += dec.decode(value, { stream: true });
-                }
-              } catch {
-                // abort expected
-              } finally {
-                clearTimeout(timer);
-                await reader.cancel().catch(() => {});
+        const unauthSessionId = unauthOwnCreate.json?.result?.id ?? "";
+        try {
+          const sensitiveNeedles = [
+            "门禁173跨端纠偏生效",
+            "跨设备审批门禁验证",
+            "远程跨设备实时跟随与中止门禁",
+            sSteerId,
+            sApprovalId
+          ];
+          const assertNoLeak = (rawText, label) => {
+            for (const needle of sensitiveNeedles) {
+              if (rawText.includes(needle)) {
+                throw new Error(`18d 越权响应 (${label}) 泄漏了他人会话内容: ${needle}`);
               }
             }
-            assertNoLeak(leakedChunk, "own-ticket-cross-session-sse");
+          };
+
+          const unauthListRpc = await rpc18Raw("session.list", {}, "18d-session.list", {}, unauthToken);
+          if (unauthListRpc.status !== 200) {
+            throw new Error(`18d 对照账号自身 session.list 应返回 200，实际: ${unauthListRpc.status}`);
+          }
+          assertNoLeak(unauthListRpc.text, "rpc:session.list");
+
+          for (const [method, params] of [
+            ["session.get", { sessionId: sSteerId }],
+            ["session.takeoverControl", { sessionId: sSteerId, clientId: "unauth-173" }],
+            ["session.steer", { sessionId: sSteerId, content: "hijack" }],
+            ["session.abort", { sessionId: sSteerId }],
+            ["session.resumeApproval", { sessionId: sApprovalId, interruptId: "int-1", decision: "approve" }],
+            ["session.resumeClarification", { sessionId: sClarifyId, interruptId: "int-2", answers: {} }]
+          ]) {
+            const forbiddenRpc = await rpc18Raw(
+              method,
+              params,
+              `18d-${method}`,
+              { "X-Harness-Client-Id": "unauth-173" },
+              unauthToken
+            );
+            if (forbiddenRpc.status !== 403) {
+              throw new Error(`18d 越权 RPC ${method} 应返回 403，实际: ${forbiddenRpc.status}`);
+            }
+            assertNoLeak(forbiddenRpc.text, `rpc:${method}`);
+          }
+
+          for (const purpose of ["ws", "sse"]) {
+            const ticketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${unauthToken}`
+              },
+              body: JSON.stringify({ purpose, sessionId: sSteerId })
+            });
+            if (ticketRes.status !== 403) {
+              throw new Error(`18d 越权申请 ${purpose} 票据应返回 403，实际: ${ticketRes.status}`);
+            }
+          }
+
+          for (const [url, headers, label] of [
+            [
+              `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`,
+              { Authorization: `Bearer ${unauthToken}` },
+              "sse-bearer-other-session"
+            ],
+            [
+              `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`,
+              { Authorization: `Bearer ${unauthToken}`, "X-Session-Id": sSteerId },
+              "sse-header-session"
+            ]
+          ]) {
+            const sseForbidden = await fetch(url, { headers });
+            const bodyText = await sseForbidden.text();
+            if (sseForbidden.status !== 403) {
+              throw new Error(`18d 越权 ${label} 应返回 403，实际: ${sseForbidden.status}`);
+            }
+            assertNoLeak(bodyText, label);
+          }
+
+          const unauthNoHeaderSse = await fetch(`${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}`);
+          await unauthNoHeaderSse.body?.cancel().catch(() => {});
+          if (unauthNoHeaderSse.status !== 401) {
+            throw new Error(`18d 无鉴权访问 /events 应返回 401，实际: ${unauthNoHeaderSse.status}`);
+          }
+
+          const ownActiveRes = await fetch(`${controlPlaneUrl}/api/me/active-sessions`, {
+            headers: { Authorization: `Bearer ${unauthToken}` }
+          });
+          const ownActiveText = await ownActiveRes.text();
+          assertNoLeak(ownActiveText, "own-active-sessions");
+
+          if (unauthSessionId) {
+            const ownSseTicketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${unauthToken}`
+              },
+              body: JSON.stringify({ purpose: "sse", sessionId: unauthSessionId })
+            });
+            const ownSseTicketJson = await ownSseTicketRes.json();
+            if (ownSseTicketJson?.ticket) {
+              const ac = new AbortController();
+              const ownSseRes = await fetch(
+                `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}?ticket=${encodeURIComponent(ownSseTicketJson.ticket)}&afterSeq=0`,
+                { signal: ac.signal }
+              );
+              const reader = ownSseRes.body?.getReader();
+              let leakedChunk = "";
+              if (reader) {
+                const dec = new TextDecoder();
+                const timer = setTimeout(() => ac.abort(), 300);
+                try {
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    leakedChunk += dec.decode(value, { stream: true });
+                  }
+                } catch {
+                  // abort expected
+                } finally {
+                  clearTimeout(timer);
+                  await reader.cancel().catch(() => {});
+                }
+              }
+              if (ownSseRes.status !== 403 && ownSseRes.status !== 401) {
+                throw new Error(`18d 他人会话 SSE 票据访问目标会话应被拒绝，实际: ${ownSseRes.status}`);
+              }
+              assertNoLeak(leakedChunk, "own-ticket-cross-session-sse");
+            }
+          }
+        } finally {
+          if (unauthSessionId) {
+            await rpc18Raw("session.delete", { sessionId: unauthSessionId }, "18d-del-own", {}, unauthToken).catch(() => {});
           }
         }
 
@@ -8436,7 +8390,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -8594,7 +8547,7 @@ async function main() {
         }
 
         const activeRes = await fetch(
-          `${controlPlaneUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(e2eAuth.workspaceId)}`,
+          `${controlPlaneUrl}/api/me/active-sessions`,
           { headers: { Authorization: `Bearer ${e2eAuth.accessToken}` } }
         );
         const activeRows = await activeRes.json();
@@ -8772,7 +8725,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -9116,8 +9068,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -9141,6 +9092,8 @@ async function main() {
 
       const createdIds = [];
       let delayMode = "none"; // "none" | "slow" | "error_get"
+      let releaseSlowListGate = null;
+      let slowListGatePromise = null;
 
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
@@ -9187,9 +9140,18 @@ async function main() {
           } catch {
             parsed = null;
           }
-          if (delayMode === "slow" && parsed && (parsed.method === "session.list" || parsed.method === "session.get")) {
-            await new Promise((r) => setTimeout(r, 950));
-            await route.continue();
+          if (delayMode === "slow" && parsed && parsed.method === "session.list") {
+            if (slowListGatePromise) {
+              await slowListGatePromise;
+            } else {
+              await new Promise((r) => setTimeout(r, 1200));
+            }
+            await route.continue().catch(() => {});
+            return;
+          }
+          if (delayMode === "slow" && parsed && parsed.method === "session.get") {
+            await new Promise((r) => setTimeout(r, 1200));
+            await route.continue().catch(() => {});
             return;
           }
           if (delayMode === "error_get" && parsed && parsed.method === "session.get") {
@@ -9207,14 +9169,15 @@ async function main() {
           await route.continue();
         });
 
-        // 1. 列表慢查询（浅色主题）：触发重查当前工作区，校验列表骨架且不出现「暂无对话记录」
+        // 1. 列表慢查询（浅色主题）：重载重新触发冷列表拉取，校验列表骨架且不出现「暂无对话记录」
+        slowListGatePromise = new Promise((resolve) => {
+          releaseSlowListGate = resolve;
+        });
         delayMode = "slow";
-        await sidebar.getByTestId("sidebar-account-trigger").click();
-        const accountMenu = page.locator('[role="menu"][aria-label="账户与工作区菜单"]');
-        await accountMenu.waitFor({ state: "visible", timeout: 5_000 });
-        await accountMenu.locator("button.bg-active").first().click();
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await sidebar.waitFor({ state: "visible", timeout: 10_000 });
         const listSkeleton = sidebar.getByTestId("sidebar-sessions-skeleton");
-        await listSkeleton.waitFor({ state: "visible", timeout: 5_000 });
+        await listSkeleton.waitFor({ state: "visible", timeout: 8_000 });
         if ((await listSkeleton.getAttribute("aria-busy")) !== "true") {
           throw new Error("23a 列表骨架缺少 aria-busy=true");
         }
@@ -9223,6 +9186,11 @@ async function main() {
         }
         const cloudListSkeletonShot = await snap(page, "23a-cloud-list-skeleton-light.png");
 
+        if (releaseSlowListGate) {
+          releaseSlowListGate();
+          releaseSlowListGate = null;
+          slowListGatePromise = null;
+        }
         // 等待列表与首会话恢复
         await rowA.waitFor({ state: "visible", timeout: 10_000 });
         delayMode = "none";
@@ -9289,6 +9257,11 @@ async function main() {
         };
       } finally {
         delayMode = "none";
+        if (releaseSlowListGate) {
+          releaseSlowListGate();
+          releaseSlowListGate = null;
+          slowListGatePromise = null;
+        }
         await page.unroute("**/rpc").catch(() => {});
         const lightSwitch = page.locator('button[title="切换到浅色主题"]');
         if (await lightSwitch.isVisible().catch(() => false)) {
@@ -9309,7 +9282,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -9742,15 +9714,15 @@ async function main() {
       const accountBtn = desktopPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
       await accountBtn.waitFor({ state: "visible", timeout: 5_000 });
       await accountBtn.click();
-      const accountMenu = desktopPage.locator('[role="menu"][aria-label="账户与工作区菜单"]');
+      const accountMenu = desktopPage.locator('[role="menu"][aria-label="账户菜单"]');
       await accountMenu.waitFor({ state: "visible", timeout: 5_000 });
       const cloudSwitchCount = await accountMenu.locator('button:has-text("云端沙箱")').count();
       const wsHeaderCount = await accountMenu.getByText("工作区", { exact: true }).count();
       const createWsInputCount = await accountMenu.locator('input[placeholder="新工作区名称..."]').count();
       const localRuntimeCount = await accountMenu.locator('text=本地运行时').count();
       const desktopCloudWsCount = await accountMenu.locator('[data-testid="sidebar-desktop-cloud-workspaces"]').count();
-      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0 || createWsInputCount !== 0 || localRuntimeCount !== 0 || desktopCloudWsCount === 0) {
-        throw new Error(`Desktop 端账户菜单校验失败 (#124/#170): ${JSON.stringify({ cloudSwitchCount, wsHeaderCount, createWsInputCount, localRuntimeCount, desktopCloudWsCount })}`);
+      if (cloudSwitchCount !== 0 || wsHeaderCount !== 0 || createWsInputCount !== 0 || localRuntimeCount !== 0 || desktopCloudWsCount !== 0) {
+        throw new Error(`Desktop 端账户菜单校验失败 (#124/#170/#246): ${JSON.stringify({ cloudSwitchCount, wsHeaderCount, createWsInputCount, localRuntimeCount, desktopCloudWsCount })}`);
       }
       await accountBtn.click();
       await accountMenu.waitFor({ state: "hidden", timeout: 5_000 });
@@ -9856,8 +9828,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -9902,9 +9873,9 @@ async function main() {
           throw new Error(`11b 云端探针会话未完成执行: ${cloudStatus}`);
         }
 
-        // 点击「云端」切换器切入云端沙箱会话列表
+        // 点击「云端」切换器切入云端沙箱会话列表，确认无工作区切换栏与目录选择器 (#246)
         await desktopPage.locator('[data-testid="session-source-cloud-btn"]').click();
-        await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({
+        await desktopPage.locator('[data-testid="session-source-cloud-btn"][aria-selected="true"]').waitFor({
           state: "visible",
           timeout: 15_000
         });
@@ -9913,6 +9884,14 @@ async function main() {
           undefined,
           { timeout: 12_000 }
         );
+        if (
+          (await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').count()) !== 0 ||
+          (await desktopPage.locator('[data-testid="composer-workspace-btn"]').count()) !== 0 ||
+          (await desktopPage.locator('[data-testid="composer-worktree-toggle"]').count()) !== 0 ||
+          (await desktopPage.locator('[data-testid="environment-workspace-label"]').count()) !== 0
+        ) {
+          throw new Error("11b Desktop 云端模式不得显示工作区栏、目录选择器、Worktree 开关或工作区标签 (#246)");
+        }
         const cloudRow = sidebar.locator(`[data-session-id="${cloudSessionId}"]`);
         await cloudRow.waitFor({ state: "visible", timeout: 12_000 });
 
@@ -9934,15 +9913,15 @@ async function main() {
         const cloudScreenshot = await snap(desktopPage, "11b-desktop-cloud-sessions.png");
         const telemetry = await collectDomTelemetry(desktopPage);
 
-        // 切回「本机」，本机会话列表完整恢复且云端会话不混入
+        // 切回「本机」，本机会话列表与目录选择器完整恢复且云端会话不混入
         await desktopPage.locator('[data-testid="session-source-local-btn"]').click();
         await desktopPage.waitForFunction(
           () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "本机",
           undefined,
           { timeout: 12_000 }
         );
-        await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({
-          state: "detached",
+        await desktopPage.locator('[data-testid="composer-workspace-btn"]').waitFor({
+          state: "visible",
           timeout: 8_000
         });
         for (const localId of localSessionIdsBefore) {
@@ -9979,7 +9958,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -13462,7 +13440,7 @@ async function main() {
 
         await desktopPage.getByTestId("session-source-cloud-btn").click();
         await desktopPage
-          .locator('[data-testid="desktop-cloud-workspace-bar"]')
+          .locator('[data-testid="session-source-cloud-btn"][aria-selected="true"]')
           .waitFor({ state: "visible", timeout: 10_000 });
         await desktopPage.waitForFunction(
           () =>
@@ -13612,8 +13590,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -13880,7 +13857,10 @@ async function main() {
         });
         routeMode = "gate_cloud";
         await desktopPage.getByTestId("session-source-cloud-btn").click();
-        await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        await desktopPage.locator('[data-testid="session-source-cloud-btn"][aria-selected="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await desktopPage.locator('[data-testid="desktop-cloud-workspace-bar"]').count()) !== 0) {
+          throw new Error("23c Desktop 云端模式下不得展示工作区切换栏");
+        }
         await sidebar.locator(`[data-session-id="${c1.id}"]`).waitFor({ state: "visible", timeout: 3_000 });
         await mainCol.getByText("云端缓存初始消息_227").first().waitFor({ state: "visible", timeout: 3_000 });
 
@@ -14174,13 +14154,13 @@ async function main() {
           await sessionConfirm.cancel();
         }
 
-        await nav.getByText("工作区与沙箱").click();
+        await nav.getByText("会话空间").click();
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Workspaces");
         const wsDeleteConfirm = await assertInlineConfirmFlow(
           "Workspaces Delete",
-          adminPage.locator('button[aria-label^="删除工作区 "]'),
+          adminPage.locator('button[aria-label^="删除会话空间 "]'),
           '[data-testid^="workspace-delete-confirm-"]',
           /确认删除/
         );
@@ -14227,15 +14207,17 @@ async function main() {
             selectedTargetLabel
           };
         });
+        const quotaFormText = (await adminPage.locator('[data-testid="quota-create-form"]').textContent()) ?? "";
         const expectedQuotaLabels = ["目标维度", "目标对象", "周期", "费用上限 (USD)", "Token 上限"];
         const missingQuotaLabels = expectedQuotaLabels.filter((lbl) => !quotaFormCheck.labels?.includes(lbl));
         if (
           !quotaFormCheck.found ||
           missingQuotaLabels.length > 0 ||
+          quotaFormText.includes("工作区") ||
           !quotaFormCheck.hasUsdUnit ||
           !quotaFormCheck.selectedTargetLabel.includes(e2eCredentials.orgName)
         ) {
-          throw new Error(`配额表单标签、USD 单位或可读目标选择异常 (#92): ${JSON.stringify(quotaFormCheck)}`);
+          throw new Error(`配额表单标签、USD 单位或可读目标选择异常 (#92/#246): ${JSON.stringify(quotaFormCheck)}`);
         }
         await assertAdminViewTelemetry("Quotas");
         const providersQuotasShot = await snap(adminPage, "16c-admin-providers-quotas.png");
@@ -14342,9 +14324,19 @@ async function main() {
         await confirmMcpDel.getByRole("button", { name: /确认删除/ }).click();
         await orgMcpCard.waitFor({ state: "detached", timeout: 5_000 });
 
-        // #103 & #135 验证组织禁用工具黑名单保存、二次编辑清除成功提示与 /api/me/catalog 同步
+        // #103 & #135 & #246 验证组织禁用工具黑名单、会话空间限额策略及 /api/me/catalog 同步
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="policy-denied-tools-input"]').waitFor({ state: "visible", timeout: 10_000 });
+        const policyText246 = (await adminPage.locator('[data-testid="admin-policy-view"]').textContent()) ?? "";
+        if (
+          !policyText246.includes("最大同时运行会话空间数") ||
+          !policyText246.includes("最大保留会话空间数") ||
+          !policyText246.includes("会话空间保留天数") ||
+          policyText246.includes("最大工作区总数")
+        ) {
+          throw new Error(`Admin 安全策略页应展示会话空间配额并移除最大工作区总数 (#246): ${policyText246.slice(0, 300)}`);
+        }
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').fill("execute, mcp__danger_*");
         await adminPage.locator('[data-testid="policy-denied-tools-add-btn"]').click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
@@ -14372,7 +14364,7 @@ async function main() {
         ) {
           throw new Error(`/api/me/catalog 未下发最新 deniedTools: ${JSON.stringify(meCatalogJson?.policy)}`);
         }
-        await nav.getByText("我的工作区与模型").click();
+        await nav.getByText("我的模型与策略").click();
         await adminPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
         const myDeniedBox = adminPage.locator('[data-testid="my-resources-denied-tools"]');
         await myDeniedBox.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
@@ -14435,7 +14427,7 @@ async function main() {
         const morningRoutineId = morningRoutineTestId.replace("admin-routine-item-", "");
         if (morningRoutineId) {
           const deniedRotateRes = await fetch(
-            `${controlPlaneUrl}/api/admin/runtime/workspaces/${encodeURIComponent(e2eAuth.workspaceId)}/routines/${encodeURIComponent(morningRoutineId)}/rotate-secret`,
+            `${controlPlaneUrl}/api/admin/routines/${encodeURIComponent(morningRoutineId)}/rotate-secret`,
             {
               method: "POST",
               headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
@@ -14987,9 +14979,9 @@ async function main() {
       await rbacPage.locator('button:has-text("保存资料")').click();
       await rbacPage.getByText("个人资料已更新。").waitFor({ state: "visible", timeout: 10_000 });
 
-      await memberNav.getByText("我的工作区与模型").click();
+      await memberNav.getByText("我的模型与策略").click();
       await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
-      await assertRbacActiveNav(memberNav, "我的工作区与模型");
+      await assertRbacActiveNav(memberNav, "我的模型与策略");
       await assertRbacBadgeSingleLine("普通成员");
 
       const forbiddenTelemetry = await collectDomTelemetry(rbacPage);
@@ -15032,13 +15024,13 @@ async function main() {
       ) {
         throw new Error("auditor 角色在用户会话面板不应看到强踢吊销或确认控件 (#123)");
       }
-      await nav.getByText("工作区与沙箱").click();
+      await nav.getByText("会话空间").click();
       await rbacPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
       await rbacPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if (
-        (await rbacPage.locator('button[aria-label^="删除工作区 "], [data-testid^="workspace-delete-confirm-"]').count()) !== 0
+        (await rbacPage.locator('button[aria-label^="删除会话空间 "], [data-testid^="workspace-delete-confirm-"]').count()) !== 0
       ) {
-        throw new Error("auditor 角色在工作区页不应看到删除或二次确认控件 (#123)");
+        throw new Error("auditor 角色在会话空间页不应看到删除或二次确认控件 (#123)");
       }
       await nav.getByText("供应商与模型").click();
       await rbacPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -15130,7 +15122,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -15333,7 +15324,7 @@ async function main() {
         await pollSessionStatus(sOtherId, "idle", "other-idle");
 
         await fetch(
-          `${controlPlaneUrl}/api/me/workspaces/${encodeURIComponent(e2eAuth.workspaceId)}/preferences`,
+          `${controlPlaneUrl}/api/me/cloud-preferences`,
           {
             method: "PATCH",
             headers: {
@@ -15570,18 +15561,11 @@ async function main() {
         let unauthTelemetry = null;
         const deepLinkProbes = [
           {
-            label: "cross-user-with-workspace",
-            url: `${webUrl}/?session=${encodeURIComponent(sHistoryId)}&workspace=${encodeURIComponent(e2eAuth.workspaceId)}`,
+            label: "cross-user-session",
+            url: `${webUrl}/?session=${encodeURIComponent(sHistoryId)}`,
             expectedStatus: 403,
             expectedMsg: "会话不存在或当前账号无权访问",
             captureShot: true
-          },
-          {
-            label: "cross-user-no-workspace",
-            url: `${webUrl}/?session=${encodeURIComponent(sHistoryId)}`,
-            expectedStatus: 404,
-            expectedMsg: "会话不存在或当前账号无权访问",
-            captureShot: false
           },
           {
             label: "nonexistent-session",
@@ -15659,11 +15643,58 @@ async function main() {
         const hasAudit = (auditJson.items ?? []).some(
           (item) =>
             item.action === "cloud_session.deeplink.denied" &&
-            item.targetId === e2eAuth.workspaceId &&
+            item.targetId === sHistoryId &&
             item.detailJson?.sessionId === sHistoryId
         );
         if (!hasAudit) {
           throw new Error("17 越权深链未记录 cloud_session.deeplink.denied 审计日志");
+        }
+
+        // #246 校验云端会话空间 A/B 文件隔离（各会话独占 csp_<sessionId>，互不可见）
+        const isoA = await rpcCloud17("session.create", { title: "Space Iso A 246" }, "246-iso-a");
+        const isoB = await rpcCloud17("session.create", { title: "Space Iso B 246" }, "246-iso-b");
+        createdSessionIds.push(isoA.id, isoB.id);
+        const isoUploadRes = await fetch(`${controlPlaneUrl}/upload`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            sessionId: isoA.id,
+            name: "iso-only-a.txt",
+            mimeType: "text/plain",
+            contentBase64: Buffer.from("SECRET_FROM_A_246", "utf8").toString("base64")
+          })
+        });
+        if (isoUploadRes.status !== 200) {
+          throw new Error(`17 会话 A 上传隔离探针文件失败: HTTP ${isoUploadRes.status}`);
+        }
+        const isoAttA = await isoUploadRes.json();
+        const readFromA = await rpcCloud17(
+          "workspace.readFile",
+          { sessionId: isoA.id, path: isoAttA.path },
+          "246-iso-read-a"
+        );
+        if (!String(readFromA?.content ?? "").includes("SECRET_FROM_A_246")) {
+          throw new Error(`17 会话 A 未能读取自身隔离文件: ${JSON.stringify(readFromA)}`);
+        }
+        const readFromBRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "246-iso-read-b",
+            method: "workspace.readFile",
+            params: { sessionId: isoB.id, path: isoAttA.path }
+          })
+        });
+        const readFromBJson = await readFromBRes.json();
+        if (!readFromBJson.error || String(readFromBJson?.result?.content ?? "").includes("SECRET_FROM_A_246")) {
+          throw new Error(`17 会话 B 不得读取会话 A 的隔离文件: ${JSON.stringify(readFromBJson)}`);
         }
 
         return {
@@ -15723,8 +15754,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
         });
@@ -15888,14 +15918,21 @@ async function main() {
           .first()
           .waitFor({ state: "visible", timeout: 12_000 });
 
-        // 切入云端列表：展示 C_172、不含 L_172，且不覆盖本机 localActiveSessionId
+        // 切入云端列表：展示 C_172、不含 L_172，不覆盖本机 localActiveSessionId，且隐藏云端工作区栏与目录选择器 (#246)
         await isoPage.locator('[data-testid="session-source-cloud-btn"]').click();
-        await isoPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({ state: "visible", timeout: 15_000 });
+        await isoPage.locator('[data-testid="session-source-cloud-btn"][aria-selected="true"]').waitFor({ state: "visible", timeout: 15_000 });
         await isoPage.waitForFunction(
           () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "云端沙箱",
           undefined,
           { timeout: 12_000 }
         );
+        if (
+          (await isoPage.locator('[data-testid="desktop-cloud-workspace-bar"]').count()) !== 0 ||
+          (await isoPage.locator('[data-testid="composer-workspace-btn"]').count()) !== 0 ||
+          (await isoPage.locator('[data-testid="composer-worktree-toggle"]').count()) !== 0
+        ) {
+          throw new Error("17b Desktop 云端模式不得显示工作区切换栏、目录选择器或 Worktree 开关 (#246)");
+        }
         const cloudBtn = sidebar.locator(`[data-session-id="${cloudSessionId}"] button`).first();
         await cloudBtn.waitFor({ state: "visible", timeout: 12_000 });
         if ((await sidebar.locator(`[data-session-id="${localSessionId}"]`).count()) !== 0) {
@@ -15927,14 +15964,14 @@ async function main() {
         }
         const desktopCloudShot = await snap(isoPage, "17d-desktop-cloud-isolation.png");
 
-        // 切回本机：恢复 L_172 且不含 C_172，同时核对云端持久化列表不被本机会话污染
+        // 切回本机：恢复 L_172 且不含 C_172，恢复目录选择器，同时核对云端持久化列表不被本机会话污染
         await isoPage.locator('[data-testid="session-source-local-btn"]').click();
         await isoPage.waitForFunction(
           () => document.querySelector('[data-testid="environment-host-label"]')?.textContent?.trim() === "本机",
           undefined,
           { timeout: 12_000 }
         );
-        await isoPage.locator('[data-testid="desktop-cloud-workspace-bar"]').waitFor({ state: "detached", timeout: 8_000 });
+        await isoPage.locator('[data-testid="composer-workspace-btn"]').waitFor({ state: "visible", timeout: 8_000 });
         await sidebar.locator(`[data-session-id="${localSessionId}"]`).waitFor({ state: "visible", timeout: 12_000 });
         if ((await sidebar.locator(`[data-session-id="${cloudSessionId}"]`).count()) !== 0) {
           throw new Error("17b 切回本机后列表混入了云端会话");
@@ -16480,7 +16517,6 @@ async function main() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId,
             ...extraHeaders
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
@@ -16530,14 +16566,14 @@ async function main() {
         await expandSidebarIfNeeded(targetPage);
       };
 
-      const issueWsTicket19 = async (purpose, workspaceId = e2eAuth.workspaceId) => {
+      const issueWsTicket19 = async (purpose, sessionId) => {
         const res = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`
           },
-          body: JSON.stringify({ purpose, workspaceId })
+          body: JSON.stringify({ purpose, sessionId })
         });
         const body = await res.json();
         if (res.status !== 200 || !body.ticket) {
@@ -16660,7 +16696,6 @@ async function main() {
         return idleEv.seq;
       };
 
-      let secondaryWsId = "";
       let ctxA = null;
       let ctxB = null;
       let ctxDesktop = null;
@@ -16670,8 +16705,8 @@ async function main() {
       const resumeRequestsDesktop = [];
 
       try {
-        // A. 中控 /vnc/:workspaceId 一次性票据安全闭环（Node 侧 WebSocket，不触发浏览器控制台报错）
-        const createWs2Res = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
+        // A. 中控 /vnc/:sessionId 一次性票据安全闭环（Node 侧 WebSocket，不触发浏览器控制台报错）
+        const legacyCreateWsRes = await fetch(`${controlPlaneUrl}/api/me/workspaces`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -16679,48 +16714,61 @@ async function main() {
           },
           body: JSON.stringify({ name: "E2E VNC Isolation WS2 174" })
         });
-        if (createWs2Res.status !== 201) {
-          throw new Error(`19-takeover 创建对比工作区失败: HTTP ${createWs2Res.status}`);
+        await legacyCreateWsRes.body?.cancel().catch(() => {});
+        if (legacyCreateWsRes.status !== 410) {
+          throw new Error(`19-takeover POST /api/me/workspaces 应返回 410，实际 HTTP ${legacyCreateWsRes.status}`);
         }
-        secondaryWsId = (await createWs2Res.json()).id;
+        const { result: primaryVncSess } = await rpcCloud19(
+          "session.create",
+          { title: "19 Primary VNC Space" },
+          "19-create-vnc-s1"
+        );
+        const { result: secondaryVncSess } = await rpcCloud19(
+          "session.create",
+          { title: "19 Secondary VNC Space" },
+          "19-create-vnc-s2"
+        );
+        const primaryVncSessId = primaryVncSess.id;
+        const secondaryVncSessId = secondaryVncSess.id;
+        createdSessionIds.push(primaryVncSessId, secondaryVncSessId);
 
         const baseWsControlUrl = controlPlaneUrl.replace(/^http/, "ws");
-        const missingRes = await expectWsVncReject(`${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}`);
+        const missingRes = await expectWsVncReject(`${baseWsControlUrl}/vnc/${encodeURIComponent(primaryVncSessId)}`);
         if (missingRes.statusCode !== 401 || missingRes.json?.code !== "MISSING_WS_TICKET") {
           throw new Error(`19-takeover 缺票应返回 401 MISSING_WS_TICKET: ${JSON.stringify(missingRes)}`);
         }
 
-        const wsPurposeTicket = await issueWsTicket19("ws", e2eAuth.workspaceId);
+        const wsPurposeTicket = await issueWsTicket19("ws", primaryVncSessId);
         const wrongPurposeRes = await expectWsVncReject(
-          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(wsPurposeTicket)}`
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(primaryVncSessId)}?ticket=${encodeURIComponent(wsPurposeTicket)}`
         );
         if (wrongPurposeRes.statusCode !== 403 || wrongPurposeRes.json?.code !== "TICKET_PURPOSE_MISMATCH") {
           throw new Error(`19-takeover 错 purpose 票据应返回 403 TICKET_PURPOSE_MISMATCH: ${JSON.stringify(wrongPurposeRes)}`);
         }
 
-        const ws1Ticket = await issueWsTicket19("vnc", e2eAuth.workspaceId);
-        const wrongWsRes = await expectWsVncReject(
-          `${baseWsControlUrl}/vnc/${encodeURIComponent(secondaryWsId)}?ticket=${encodeURIComponent(ws1Ticket)}`
+        const ws1Ticket = await issueWsTicket19("vnc", primaryVncSessId);
+        const wrongSessRes = await expectWsVncReject(
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(secondaryVncSessId)}?ticket=${encodeURIComponent(ws1Ticket)}`
         );
-        if (wrongWsRes.statusCode !== 403 || wrongWsRes.json?.code !== "TICKET_WORKSPACE_MISMATCH") {
-          throw new Error(`19-takeover 跨工作区票据应返回 403 TICKET_WORKSPACE_MISMATCH: ${JSON.stringify(wrongWsRes)}`);
+        if (wrongSessRes.statusCode !== 403 || wrongSessRes.json?.code !== "TICKET_SESSION_MISMATCH") {
+          throw new Error(`19-takeover 跨会话空间票据应返回 403 TICKET_SESSION_MISMATCH: ${JSON.stringify(wrongSessRes)}`);
         }
 
-        const vncTicket1 = await issueWsTicket19("vnc", e2eAuth.workspaceId);
+        const vncTicket1 = await issueWsTicket19("vnc", primaryVncSessId);
         await expectWsVncUpgradeAndClose(
-          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(vncTicket1)}`
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(primaryVncSessId)}?ticket=${encodeURIComponent(vncTicket1)}`
         );
 
         const replayRes = await expectWsVncReject(
-          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(vncTicket1)}`
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(primaryVncSessId)}?ticket=${encodeURIComponent(vncTicket1)}`
         );
         if (replayRes.statusCode !== 401 || replayRes.json?.code !== "INVALID_WS_TICKET") {
           throw new Error(`19-takeover 已消费 VNC 票据重放应被 401 拦截: ${JSON.stringify(replayRes)}`);
         }
 
-        const vncTicket2 = await issueWsTicket19("vnc", e2eAuth.workspaceId);
+        const vncTicket2 = await issueWsTicket19("vnc", primaryVncSessId);
         await expectWsVncUpgradeAndClose(
-          `${baseWsControlUrl}/vnc/${encodeURIComponent(e2eAuth.workspaceId)}?ticket=${encodeURIComponent(vncTicket2)}`
+          `${baseWsControlUrl}/vnc/${encodeURIComponent(primaryVncSessId)}?ticket=${encodeURIComponent(vncTicket2)}`
         );
 
         // B. 启动两个独立 Web 上下文（设备 A 与设备 B）
@@ -17104,12 +17152,6 @@ async function main() {
         for (const sid of createdSessionIds) {
           await rpcCloud19("session.delete", { sessionId: sid }, `19-del-${sid}`).catch(() => {});
         }
-        if (secondaryWsId) {
-          await fetch(`${controlPlaneUrl}/api/me/workspaces/${encodeURIComponent(secondaryWsId)}`, {
-            method: "DELETE",
-            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
-          }).catch(() => {});
-        }
       }
     });
 
@@ -17128,8 +17170,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
         });
@@ -17537,8 +17578,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
         });
@@ -17987,8 +18027,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
         });
@@ -19136,8 +19175,7 @@ async function main() {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${e2eAuth.accessToken}`,
-            "X-Workspace-Id": e2eAuth.workspaceId
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
           body: JSON.stringify({ jsonrpc: "2.0", id: tag, method, params })
         });

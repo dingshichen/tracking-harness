@@ -9,6 +9,8 @@ import type {
   AuthTokensResponse,
   BillingSource,
   ChangeMyPasswordInput,
+  CloudSessionSpaceRuntimeDetail,
+  CloudSessionSpaceSummary,
   ControlModelSummary,
   ControlModelUpsertInput,
   ControlProviderSummary,
@@ -399,6 +401,9 @@ export class AdminControlCenterClient {
     deniedTools?: string[];
     maxSandboxes?: number;
     maxRunningSandboxes?: number;
+    maxRunningSessionSpaces?: number;
+    maxRetainedSessionSpaces?: number;
+    sessionSpaceRetentionDays?: number;
     sandboxImage?: string;
     systemInstructionsPrefix?: string;
     mcpPolicy?: McpSecurityPolicy;
@@ -458,6 +463,60 @@ export class AdminControlCenterClient {
     return this.rawRequest<{ revoked: boolean }>(
       `/api/admin/sessions/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" }
+    );
+  }
+
+  // --- 会话空间与运行实例 ---
+  listSessionSpaces(): Promise<CloudSessionSpaceSummary[]> {
+    return this.rawRequest<CloudSessionSpaceSummary[]>("/api/admin/session-spaces", {
+      method: "GET"
+    });
+  }
+
+  stopSessionSpace(sessionId: string): Promise<{ stopped: boolean }> {
+    return this.rawRequest(`/api/admin/session-spaces/${encodeURIComponent(sessionId)}/stop`, {
+      method: "POST"
+    });
+  }
+
+  restartSessionSpace(
+    sessionId: string
+  ): Promise<{ sandboxId: string; sessionId: string; status: string }> {
+    return this.rawRequest(`/api/admin/session-spaces/${encodeURIComponent(sessionId)}/restart`, {
+      method: "POST"
+    });
+  }
+
+  deleteSessionSpace(sessionId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest(`/api/admin/session-spaces/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE"
+    });
+  }
+
+  getSessionSpaceRuntimeDetail(sessionId: string): Promise<CloudSessionSpaceRuntimeDetail> {
+    return this.rawRequest<CloudSessionSpaceRuntimeDetail>(
+      `/api/admin/runtime/session-spaces/${encodeURIComponent(sessionId)}`,
+      { method: "GET" }
+    );
+  }
+
+  inspectCloudSessionDetail(sessionId: string): Promise<SessionDetail> {
+    return this.rawRequest<SessionDetail>(
+      `/api/admin/runtime/session-spaces/${encodeURIComponent(sessionId)}/detail`,
+      { method: "GET" }
+    );
+  }
+
+  cloudSessionAction(
+    sessionId: string,
+    action: "abort" | "archive" | "delete"
+  ): Promise<unknown> {
+    return this.rawRequest(
+      `/api/admin/runtime/session-spaces/${encodeURIComponent(sessionId)}/action`,
+      {
+        method: "POST",
+        body: JSON.stringify({ action })
+      }
     );
   }
 
@@ -686,6 +745,13 @@ export class AdminControlCenterClient {
   rotateRoutineSecret(workspaceId: string, routineId: string): Promise<{ webhookSecret: string }> {
     return this.rawRequest<{ webhookSecret: string }>(
       `/api/admin/runtime/workspaces/${encodeURIComponent(workspaceId)}/routines/${encodeURIComponent(routineId)}/rotate-secret`,
+      { method: "POST" }
+    );
+  }
+
+  rotateCloudRoutineSecret(routineId: string): Promise<{ webhookSecret: string }> {
+    return this.rawRequest<{ webhookSecret: string }>(
+      `/api/admin/routines/${encodeURIComponent(routineId)}/rotate-secret`,
       { method: "POST" }
     );
   }

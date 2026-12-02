@@ -11,8 +11,10 @@ import type {
 export interface HarnessClientAuthOptions {
   /** 返回当前 Bearer Access Token（仅在连接中控网关时附带）。 */
   getAccessToken?: () => string | null;
-  /** 返回当前工作区 ID（仅在连接中控网关时附带 X-Workspace-Id）。 */
+  /** 返回当前工作区 ID（兼容旧接口；云端模式已改为按会话空间路由）。 */
   getWorkspaceId?: () => string | null;
+  /** 返回当前会话 ID（在连接中控网关时附带 X-Session-Id）。 */
+  getSessionId?: () => string | null;
   /** 返回当前窗口/客户端唯一标识（用于单用户多设备控制权协调）。 */
   getClientId?: () => string | null;
   /** 返回当前设备显示名称。 */
@@ -20,7 +22,7 @@ export interface HarnessClientAuthOptions {
   /** 为 WS / Terminal / VNC 申请一次性短时票据。 */
   requestWsTicket?: (
     purpose: WsTicketPurpose,
-    workspaceId: string,
+    workspaceId?: string | null,
     options?: { sessionId?: string; terminalId?: string }
   ) => Promise<string | null>;
   /** 当收到 401 时尝试刷新 Access Token；成功返回 true 以重试请求。 */
@@ -59,7 +61,10 @@ export class HarnessRpcClient {
     }
   }
 
-  private buildHeaders(baseHeaders: Record<string, string> = {}): Record<string, string> {
+  private buildHeaders(
+    baseHeaders: Record<string, string> = {},
+    explicitSessionId?: string | null
+  ): Record<string, string> {
     const headers: Record<string, string> = { ...baseHeaders };
     const token = this.authOptions.getAccessToken?.();
     if (token) {
@@ -68,6 +73,10 @@ export class HarnessRpcClient {
     const workspaceId = this.authOptions.getWorkspaceId?.();
     if (workspaceId) {
       headers["X-Workspace-Id"] = workspaceId;
+    }
+    const sessionId = explicitSessionId?.trim() || this.authOptions.getSessionId?.()?.trim();
+    if (sessionId) {
+      headers["X-Session-Id"] = sessionId;
     }
     const clientId = this.authOptions.getClientId?.()?.trim();
     if (clientId) {
@@ -85,9 +94,13 @@ export class HarnessRpcClient {
     params?: RpcParams<M>,
     allowRefreshRetry = true
   ): Promise<RpcResult<M>> {
+    const paramSessionId =
+      params && typeof params === "object" && "sessionId" in params && typeof (params as { sessionId?: unknown }).sessionId === "string"
+        ? (params as { sessionId: string }).sessionId
+        : undefined;
     const res = await fetch(`${this.baseUrl}/rpc`, {
       method: "POST",
-      headers: this.buildHeaders({ "Content-Type": "application/json" }),
+      headers: this.buildHeaders({ "Content-Type": "application/json" }, paramSessionId),
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: this.rpcId++,
@@ -144,7 +157,7 @@ export class HarnessRpcClient {
   ): Promise<AttachmentRef> {
     const res = await fetch(`${this.baseUrl}/upload`, {
       method: "POST",
-      headers: this.buildHeaders({ "Content-Type": "application/json" }),
+      headers: this.buildHeaders({ "Content-Type": "application/json" }, input.sessionId),
       body: JSON.stringify(input)
     });
     if (res.status === 401 && allowRefreshRetry && this.authOptions.onUnauthorized) {
@@ -267,7 +280,7 @@ export class HarnessRpcClient {
           `${this.baseUrl}/events/${encodeURIComponent(sessionId)}?afterSeq=${this.lastSeq}`,
           {
             method: "GET",
-            headers: this.buildHeaders({ Accept: "text/event-stream" }),
+            headers: this.buildHeaders({ Accept: "text/event-stream" }, sessionId),
             signal: controller.signal
           }
         );
@@ -318,14 +331,23 @@ export class HarnessRpcClient {
       }
       let wsUrl = `${this.baseUrl.replace(/^http/, "ws")}/ws`;
       const workspaceId = this.authOptions.getWorkspaceId?.();
-      if (workspaceId && this.authOptions.requestWsTicket) {
+      if (this.authOptions.requestWsTicket) {
         try {
-          const ticket = await this.authOptions.requestWsTicket("ws", workspaceId);
+          const ticket = await this.authOptions.requestWsTicket("ws", workspaceId ?? undefined, {
+            sessionId
+          });
           if (disposed) return;
           if (ticket) {
             wsUrl = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
           }
-        } catch {
+        } catch (err) {
+          const status = (err as { status?: number } | null)?.status;
+          const code = (err as { code?: string } | null)?.code;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (status === 404 || code === "SESSION_NOT_FOUND" || msg.includes("SESSION_NOT_FOUND")) {
+            disposed = true;
+            return;
+          }
           consecutiveWsFailures += 1;
           if (!disposed && this.subscribedSessionId === sessionId) {
             if (consecutiveWsFailures >= 2) {
@@ -374,7 +396,11 @@ export class HarnessRpcClient {
         }
       };
 
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
+        if (ev.code === 4404) {
+          disposed = true;
+          return;
+        }
         if (!socketActivated) {
           consecutiveWsFailures += 1;
         }
@@ -408,8 +434,8 @@ export class HarnessRpcClient {
   async resolveTerminalWsUrl(sessionId: string, terminalId?: string): Promise<string> {
     const base = this.getTerminalWsUrl(sessionId, terminalId);
     const workspaceId = this.authOptions.getWorkspaceId?.();
-    if (workspaceId && this.authOptions.requestWsTicket) {
-      const ticket = await this.authOptions.requestWsTicket("terminal", workspaceId, {
+    if (this.authOptions.requestWsTicket) {
+      const ticket = await this.authOptions.requestWsTicket("terminal", workspaceId ?? undefined, {
         sessionId,
         terminalId
       });

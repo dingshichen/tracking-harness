@@ -90,7 +90,6 @@ import {
   clearAllSessionBuckets,
   clearCloudSessionBuckets,
   DEFAULT_SESSION_BUCKET_CACHE_TTL_MS,
-  getLastCloudWorkspaceId,
   getValidSessionBucketCache,
   resolveSessionBucketKey,
   setSessionBucketCacheTtlMs,
@@ -257,6 +256,12 @@ if (typeof window !== "undefined" && window.fetch !== globalThis.fetch) {
 afterEach(() => {
   cleanup();
   useHarnessStore.setState({
+    executionMode: "local-daemon",
+    authStatus: "unauthenticated",
+    currentUser: null,
+    cloudLastActiveSessionId: null,
+    activeWorkspaceId: null,
+    platformBridge: null,
     searchModalOpen: false,
     customizeModalOpen: false,
     routinesModalOpen: false,
@@ -9438,8 +9443,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     });
   });
 
-  it("LeftSidebar shows Workspaces only in Web cloud mode and shows Local Runtime on Desktop without mode switcher", async () => {
-    const selectWorkspace = vi.fn(async () => {});
+  it("LeftSidebar hides workspaces and local daemon switcher in Web cloud mode and hides cloud workspaces on Desktop", async () => {
     const logoutFromControlCenter = vi.fn(async () => {});
     const now = new Date().toISOString();
 
@@ -9460,13 +9464,16 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       allowedPermissionModes: ["ask", "auto"] as ("ask" | "auto")[],
       maxSandboxes: 10,
       maxRunningSandboxes: 5,
+      maxRunningSessionSpaces: 5,
+      maxRetainedSessionSpaces: 10,
+      sessionSpaceRetentionDays: 30,
       sandboxImage: "tracking-harness-sandbox:latest",
       systemInstructionsPrefix: "",
       createdAt: now,
       updatedAt: now
     };
 
-    // 1. Web Cloud Sandbox 模式
+    // 1. Web Cloud Sandbox 模式：不渲染工作区列表、不渲染新建工作区输入框、不渲染本地切换
     useHarnessStore.setState({
       leftSidebarOpen: true,
       platformBridge: createBrowserPlatformBridge({
@@ -9476,35 +9483,11 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       }),
       currentUser: commonUser,
       activeOrg: commonOrg,
-      workspaces: [
-        {
-          id: "ws-1",
-          orgId: "org-1",
-          ownerUserId: "u-1",
-          name: "Cloud Sandbox A",
-          status: "active",
-          sandboxStatus: "running",
-          lastActiveAt: now,
-          createdAt: now,
-          updatedAt: now
-        },
-        {
-          id: "ws-2",
-          orgId: "org-1",
-          ownerUserId: "u-1",
-          name: "Cloud Sandbox B",
-          status: "active",
-          sandboxStatus: "stopped",
-          lastActiveAt: now,
-          createdAt: now,
-          updatedAt: now
-        }
-      ],
-      activeWorkspaceId: "ws-1",
+      workspaces: [],
+      activeWorkspaceId: null,
       executionMode: "cloud",
       sessions: [],
       sessionGroups: [],
-      selectWorkspace,
       logoutFromControlCenter
     });
 
@@ -9519,8 +9502,8 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
 
     expect(screen.getByText("dev@company.com · Engineering")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "本地守护进程" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Cloud Sandbox B/ }));
-    expect(selectWorkspace).toHaveBeenCalledWith("ws-2");
+    expect(screen.queryByPlaceholderText("新工作区名称...")).toBeNull();
+    expect(screen.queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
 
     cleanup();
 
@@ -9541,7 +9524,6 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       executionMode: "local-daemon",
       sessions: [],
       sessionGroups: [],
-      selectWorkspace,
       logoutFromControlCenter
     });
 
@@ -9556,6 +9538,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     fireEvent.click(desktopTrigger);
 
     expect(screen.queryByText("Workspaces")).toBeNull();
+    expect(screen.queryByTestId("sidebar-desktop-cloud-workspaces")).toBeNull();
     expect(screen.queryByRole("button", { name: "云端沙箱" })).toBeNull();
     expect(screen.queryByText("本地运行时")).toBeNull();
     expect(screen.queryByText("http://127.0.0.1:14310")).toBeNull();
@@ -11094,6 +11077,9 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
         allowedPermissionModes: ["code", "ask", "plan", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 2,
+        maxRunningSessionSpaces: 2,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "tracking-harness/sandbox:latest",
         systemInstructionsPrefix: "",
         createdAt: nowIso,
@@ -14590,6 +14576,9 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       allowedPermissionModes: ["code", "ask", "plan", "auto"] as PermissionMode[],
       maxSandboxes: 5,
       maxRunningSandboxes: 2,
+      maxRunningSessionSpaces: 2,
+      maxRetainedSessionSpaces: 10,
+      sessionSpaceRetentionDays: 30,
       sandboxImage: "img",
       systemInstructionsPrefix: "",
       createdAt: now,
@@ -15044,6 +15033,9 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         allowedPermissionModes: ["code", "ask", "plan", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 2,
+        maxRunningSessionSpaces: 2,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "img",
         systemInstructionsPrefix: "",
         createdAt: now,
@@ -15332,6 +15324,9 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
         allowedPermissionModes: ["ask", "auto", "plan", "code"],
         maxSandboxes: 10,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "tracking-harness/sandbox:latest",
         systemInstructionsPrefix: "",
         createdAt: now,
@@ -15387,11 +15382,9 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
 
     const leftSidebar = screen.getByLabelText("左侧导航栏");
     const accountTrigger = within(leftSidebar).getByTestId("sidebar-account-trigger");
-    expect(accountTrigger.getAttribute("title")).toBe(
-      "E2E Admin · Default Workspace (E2E Organization)"
-    );
+    expect(accountTrigger.getAttribute("title")).toBe("E2E Admin · E2E Organization");
     expect(accountTrigger.getAttribute("aria-label")).toBe(
-      "账户与工作区菜单：E2E Admin · Default Workspace"
+      "账户菜单：E2E Admin · E2E Organization"
     );
     expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
     expect(within(accountTrigger).queryByTestId("sidebar-environment-label")).toBeNull();
@@ -15404,10 +15397,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     expect(within(rightInspector).getByTestId("environment-host-label").getAttribute("title")).toContain(
       "local-sbx-ws_d2bd560b7b964a08"
     );
-    const wsLabel = within(rightInspector).getByTestId("environment-workspace-label");
-    expect(wsLabel.textContent).toBe("Default Workspace");
-    expect(wsLabel.getAttribute("title")).toContain("ws_d2bd560b7b964a08");
-    expect(wsLabel.getAttribute("title")).toContain("th-cp-sandboxes");
+    expect(within(rightInspector).queryByTestId("environment-workspace-label")).toBeNull();
   });
 
   it("Desktop Local Daemon 模式下 LeftSidebar 双行展示 Local Daemon，RightInspector 保留 This computer 与本地路径 (#124)", () => {
@@ -15437,6 +15427,9 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
         allowedPermissionModes: ["ask", "auto", "plan", "code"],
         maxSandboxes: 10,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "tracking-harness/sandbox:latest",
         systemInstructionsPrefix: "",
         createdAt: now,
@@ -15481,11 +15474,9 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
 
     const leftSidebar = screen.getByLabelText("左侧导航栏");
     const accountTrigger = within(leftSidebar).getByTestId("sidebar-account-trigger");
-    expect(accountTrigger.getAttribute("title")).toBe(
-      "E2E Admin · 本地守护进程 (E2E Organization)"
-    );
+    expect(accountTrigger.getAttribute("title")).toBe("E2E Admin · 本地守护进程");
     expect(accountTrigger.getAttribute("aria-label")).toBe(
-      "账户与工作区菜单：E2E Admin · 本地守护进程"
+      "账户菜单：E2E Admin · 本地守护进程"
     );
     expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("E2E Admin");
     expect(within(accountTrigger).queryByTestId("sidebar-environment-label")).toBeNull();
@@ -16828,6 +16819,9 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
         allowedPermissionModes: ["ask", "auto"],
         maxSandboxes: 10,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "tracking-harness-sandbox:latest",
         systemInstructionsPrefix: "",
         createdAt: now,
@@ -18715,7 +18709,7 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     ).toBe("desktop");
     fireEvent.click(screen.getByTestId("takeover-connect-desktop-btn"));
     await waitFor(() => {
-      expect(createWsTicket).toHaveBeenCalledWith("vnc", "ws-sandbox-166");
+      expect(createWsTicket).toHaveBeenCalledWith("vnc", undefined, "sess-takeover-fallback");
     });
     expect(await screen.findByTestId("mock-desktop-vnc")).toBeTruthy();
     expect(screen.getByTestId("mock-desktop-vnc").textContent).toContain("ticket=vnc-ticket-166");
@@ -18739,7 +18733,8 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
 
     useHarnessStore.setState({
       authStatus: "authenticated",
-      activeWorkspaceId: "ws-desktop-entry",
+      activeWorkspaceId: null,
+      activeSessionId: "sess-desktop-entry",
       controlCenterUrl: "http://127.0.0.1:17721",
       controlCenterClient: {
         getAccessToken: () => "cc-token",
@@ -18784,7 +18779,7 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
 
     fireEvent.click(screen.getByTestId("connect-sandbox-desktop-btn"));
     await waitFor(() => {
-      expect(createWsTicket).toHaveBeenCalledWith("vnc", "ws-desktop-entry");
+      expect(createWsTicket).toHaveBeenCalledWith("vnc", undefined, "sess-desktop-entry");
     });
     expect(screen.getByTestId("desktop-mode-viewport").textContent).toContain(
       "ticket=desktop-only-ticket"
@@ -18886,6 +18881,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       details: Record<string, { detail: unknown }>;
     }>;
     deniedWorkspaceIds?: string[];
+    deniedSessionIds?: string[];
     localSessions?: SessionSummary[];
     localDetails?: Record<string, { detail: unknown }>;
     onPreferencePatch?: (workspaceId: string, lastActiveSessionId: string | null) => void;
@@ -18946,11 +18942,38 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         );
       }
 
+      if (url.endsWith("/api/me/cloud-preferences")) {
+        if (init?.method === "PATCH") {
+          const body = JSON.parse(String(init.body || "{}")) as { lastActiveSessionId: string | null };
+          const targetWs = params.workspaces[0];
+          if (targetWs) {
+            targetWs.lastActiveSessionId = body.lastActiveSessionId;
+          }
+          params.onPreferencePatch?.(targetWs?.id ?? "cloud", body.lastActiveSessionId);
+          return new Response(
+            JSON.stringify({
+              lastActiveSessionId: body.lastActiveSessionId,
+              updatedAt: new Date().toISOString()
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        const activeId =
+          params.workspaces.find((w) => w.lastActiveSessionId)?.lastActiveSessionId ?? null;
+        return new Response(
+          JSON.stringify({
+            lastActiveSessionId: activeId,
+            updatedAt: new Date().toISOString()
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
       if (url.includes("/api/me/cloud-sessions/resolve")) {
         const parsedUrl = new URL(url);
         const targetSid = parsedUrl.searchParams.get("sessionId") ?? "";
         const targetWsId = parsedUrl.searchParams.get("workspaceId");
-        if (targetWsId && params.deniedWorkspaceIds?.includes(targetWsId)) {
+        if ((targetWsId && params.deniedWorkspaceIds?.includes(targetWsId)) || params.deniedSessionIds?.includes(targetSid)) {
           return new Response(JSON.stringify({ error: "会话不存在或当前账号无权访问。" }), {
             status: 403,
             headers: { "Content-Type": "application/json" }
@@ -19070,8 +19093,17 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         const hdrs = new Headers(init?.headers);
         const wsId = hdrs.get("x-workspace-id") ?? params.workspaces[0]?.id;
         const ws = params.workspaces.find((w) => w.id === wsId) ?? params.workspaces[0]!;
-        const sessions = isLocal ? localSessions : ws.sessions;
-        const details = isLocal ? localDetails : ws.details;
+        const allowedCloudWorkspaces = params.workspaces.filter(
+          (item) => !params.deniedWorkspaceIds?.includes(item.id)
+        );
+        const cloudSessions = hdrs.get("x-workspace-id")
+          ? ws.sessions
+          : allowedCloudWorkspaces.flatMap((item) => item.sessions);
+        const cloudDetails = hdrs.get("x-workspace-id")
+          ? ws.details
+          : Object.assign({}, ...allowedCloudWorkspaces.map((item) => item.details));
+        const sessions = isLocal ? localSessions : cloudSessions;
+        const details = isLocal ? localDetails : cloudDetails;
 
         let result: unknown = {};
         switch (body.method) {
@@ -19254,6 +19286,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         allowedPermissionModes: ["ask", "plan", "code", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "img",
         systemInstructionsPrefix: "",
         createdAt: new Date().toISOString(),
@@ -19418,6 +19453,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         allowedPermissionModes: ["ask", "plan", "code", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "img",
         systemInstructionsPrefix: "",
         createdAt: new Date().toISOString(),
@@ -19442,7 +19480,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
     await useHarnessStore.getState().bootstrapControlCenter(bridge);
 
     let st = useHarnessStore.getState();
-    expect(st.activeWorkspaceId).toBe("ws-target");
+    expect(st.activeWorkspaceId).toBeNull();
     expect(st.activeSessionId).toBe(sClarify.id);
     expect(st.activeSessionStatus).toBe("awaiting_clarification");
     expect(st.pendingInterrupt?.kind).toBe("clarification");
@@ -19558,6 +19596,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         allowedPermissionModes: ["ask", "plan", "code", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "img",
         systemInstructionsPrefix: "",
         createdAt: new Date().toISOString(),
@@ -19606,9 +19647,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
     expect(
       within(leftSidebar).getByTestId("session-source-cloud-btn").getAttribute("aria-selected")
     ).toBe("true");
-    expect(
-      within(leftSidebar).getByTestId("desktop-cloud-workspace-bar").textContent
-    ).toContain("云端开发沙箱");
+    expect(within(leftSidebar).queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
     expect(screen.getByTestId("environment-host-label").textContent).toBe("云端沙箱");
     expect(within(leftSidebar).getByText("云端同步会话")).toBeTruthy();
     expect(within(leftSidebar).queryByText("本机代码调试")).toBeNull();
@@ -19891,6 +19930,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           allowedPermissionModes: ["ask", "plan", "code", "auto"],
           maxSandboxes: 5,
           maxRunningSandboxes: 5,
+          maxRunningSessionSpaces: 5,
+          maxRetainedSessionSpaces: 10,
+          sessionSpaceRetentionDays: 30,
           sandboxImage: "img",
           systemInstructionsPrefix: "",
           createdAt: now,
@@ -19975,6 +20017,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       installCloudFetchRouter({
         cloudUrl,
         deniedWorkspaceIds: ["ws-foreign-172"],
+        deniedSessionIds: [foreignSession.id],
         workspaces: [
           {
             id: "ws-own-172",
@@ -20024,6 +20067,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           allowedPermissionModes: ["ask", "plan", "code", "auto"],
           maxSandboxes: 5,
           maxRunningSandboxes: 5,
+          maxRunningSessionSpaces: 5,
+          maxRetainedSessionSpaces: 10,
+          sessionSpaceRetentionDays: 30,
           sandboxImage: "img",
           systemInstructionsPrefix: "",
           createdAt: now,
@@ -20594,6 +20640,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           allowedPermissionModes: ["ask", "plan", "code", "auto"],
           maxSandboxes: 5,
           maxRunningSandboxes: 5,
+          maxRunningSessionSpaces: 5,
+          maxRetainedSessionSpaces: 10,
+          sessionSpaceRetentionDays: 30,
           sandboxImage: "img",
           systemInstructionsPrefix: "",
           createdAt: new Date().toISOString(),
@@ -20748,6 +20797,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           allowedPermissionModes: ["ask", "plan", "code", "auto"],
           maxSandboxes: 5,
           maxRunningSandboxes: 5,
+          maxRunningSessionSpaces: 5,
+          maxRetainedSessionSpaces: 10,
+          sessionSpaceRetentionDays: 30,
           sandboxImage: "img",
           systemInstructionsPrefix: "",
           createdAt: new Date().toISOString(),
@@ -21201,9 +21253,9 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     });
   });
 
-  it("Desktop 支持从 LeftSidebar 发现运行中云端会话与云端工作区并一键切回 Local Daemon", () => {
+  it("Desktop 支持从 LeftSidebar 发现运行中云端会话并一键切回 Local Daemon", () => {
     const now = "2026-11-29T00:00:00.000Z";
-    const switchToCloudWorkspace = vi.fn(async () => {});
+    const switchExecutionMode = vi.fn(async () => {});
     const switchToLocalDaemon = vi.fn(async () => {});
 
     useHarnessStore.setState({
@@ -21233,28 +21285,19 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
         allowedPermissionModes: ["ask", "auto"],
         maxSandboxes: 10,
         maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
         sandboxImage: "tracking-harness-sandbox:latest",
         systemInstructionsPrefix: "",
         createdAt: now,
         updatedAt: now
       },
-      workspaces: [
-        {
-          id: "ws-cloud-1",
-          orgId: "org-1",
-          ownerUserId: "u-1",
-          name: "云端研究空间",
-          status: "active",
-          sandboxStatus: "running",
-          lastActiveAt: now,
-          createdAt: now,
-          updatedAt: now
-        }
-      ],
+      workspaces: [],
       activeCloudSessions: [
         {
-          workspaceId: "ws-cloud-1",
-          workspaceName: "云端研究空间",
+          workspaceId: "",
+          workspaceName: "",
           session: {
             id: "sess-cloud-run-1",
             title: "云端后台分析任务",
@@ -21277,7 +21320,7 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
       ],
       sessions: [],
       sessionGroups: [],
-      switchToCloudWorkspace,
+      switchExecutionMode,
       switchToLocalDaemon
     });
 
@@ -21288,15 +21331,13 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     );
 
     const cloudRunningItem = screen.getByTestId("sidebar-running-cloud-sess-cloud-run-1");
-    expect(cloudRunningItem.textContent).toContain("云端研究空间");
+    expect(cloudRunningItem.textContent).toContain("云端");
     fireEvent.click(cloudRunningItem);
-    expect(switchToCloudWorkspace).toHaveBeenCalledWith("ws-cloud-1", "sess-cloud-run-1");
+    expect(switchExecutionMode).toHaveBeenCalledWith("cloud", { sessionId: "sess-cloud-run-1" });
 
-    // 账户菜单展示云端工作区列表并可点击切换
+    // 账户菜单不包含云端工作区列表
     fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
-    expect(screen.getByTestId("sidebar-desktop-cloud-workspaces")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("sidebar-cloud-workspace-ws-cloud-1"));
-    expect(switchToCloudWorkspace).toHaveBeenCalledWith("ws-cloud-1");
+    expect(screen.queryByTestId("sidebar-desktop-cloud-workspaces")).toBeNull();
 
     // 切换进入云端模式后展示「切回本地守护进程」按钮
     cleanup();
@@ -22752,13 +22793,16 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
   it("Desktop 云端会话注入真实 VncTakeoverViewport 后支持关闭/切面板/断连重签/重挂载不误结束，并由「我已完成，交还 Agent」恢复 running", async () => {
     const { openedSocketUrls, createdSockets } = installFakeVncWebSocket();
     let ticketSeq = 0;
-    const createWsTicket = vi.fn(async (purpose: string, workspaceId: string) => {
-      ticketSeq += 1;
-      return {
-        ticket: `desktop-ticket-${purpose}-${workspaceId}-${ticketSeq}`,
-        expiresAt: new Date(Date.now() + 60_000).toISOString()
-      };
-    });
+    const createWsTicket = vi.fn(
+      async (purpose: string, workspaceId?: string, sessionId?: string) => {
+        ticketSeq += 1;
+        const target = sessionId || workspaceId || "unknown";
+        return {
+          ticket: `desktop-ticket-${purpose}-${target}-${ticketSeq}`,
+          expiresAt: new Date(Date.now() + 60_000).toISOString()
+        };
+      }
+    );
     const call = vi.fn(async (method: string) => {
       if (method === "session.resumeTakeover") return { resumed: true };
       if (method === "workspace.tree") return [];
@@ -22895,7 +22939,7 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
 
     expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
     expect(openedSocketUrls).toEqual([
-      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-ws-desktop-174-1"
+      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-sess-desktop-174-1"
     ]);
 
     // 校验 #166 按钮文案：只允许「我已完成，交还 Agent」与「取消接管」
@@ -22918,7 +22962,7 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
     expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
     expect(openedSocketUrls).toHaveLength(2);
     expect(openedSocketUrls[1]).toBe(
-      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-ws-desktop-174-2"
+      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-sess-desktop-174-2"
     );
 
     // 2) 切换到 Diff 面板隐藏接管视窗 -> 同样不得触发 session.resumeTakeover，切回后重新签发第 3 张票据
@@ -22938,7 +22982,7 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
     expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
     expect(openedSocketUrls).toHaveLength(3);
     expect(openedSocketUrls[2]).toBe(
-      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-ws-desktop-174-3"
+      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-sess-desktop-174-3"
     );
 
     // 3) VNC 断连/票据失效 -> 展示断连重连界面，点击重新申请拿到第 4 张票据
@@ -22951,7 +22995,7 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
     expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
     expect(openedSocketUrls).toHaveLength(4);
     expect(openedSocketUrls[3]).toBe(
-      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-ws-desktop-174-4"
+      "ws://127.0.0.1:17721/vnc/ws-desktop-174?ticket=desktop-ticket-vnc-sess-desktop-174-4"
     );
 
     // 4) 卸载并重新渲染工作台（模拟退出视窗 / 页面刷新）-> 仍不发送 session.resumeTakeover 且保持 awaiting_takeover
@@ -23071,9 +23115,9 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
     });
 
     expect(await screen.findByTestId("novnc-viewport-root")).toBeTruthy();
-    expect(createWsTicket).toHaveBeenCalledWith("vnc", "ws-raw-guard-174");
+    expect(createWsTicket).toHaveBeenCalledWith("vnc", undefined, "sess-raw-guard-174");
     expect(openedSocketUrls).toEqual([
-      "ws://127.0.0.1:17721/vnc/ws-raw-guard-174?ticket=desktop-raw-guard-ticket-1"
+      "ws://127.0.0.1:17721/vnc/sess-raw-guard-174?ticket=desktop-raw-guard-ticket-1"
     ]);
     expect(openedSocketUrls.some((u) => u.includes("6080"))).toBe(false);
 
@@ -25473,6 +25517,9 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       allowedPermissionModes: ["ask", "plan", "code", "auto"] as PermissionMode[],
       maxSandboxes: 5,
       maxRunningSandboxes: 5,
+      maxRunningSessionSpaces: 5,
+      maxRetainedSessionSpaces: 10,
+      sessionSpaceRetentionDays: 30,
       sandboxImage: "img",
       systemInstructionsPrefix: "",
       createdAt: "2026-12-01T00:00:00.000Z",
@@ -25530,6 +25577,30 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
             { status: 200, headers: { "Content-Type": "application/json" } }
           );
         }
+      }
+
+      if (url.endsWith("/api/me/cloud-preferences")) {
+        if (init?.method === "PATCH") {
+          const body = JSON.parse(String(init.body || "{}")) as { lastActiveSessionId: string | null };
+          const ws = getOrgWorkspaces()[0];
+          if (ws) {
+            ws.lastActiveSessionId = body.lastActiveSessionId;
+          }
+          return new Response(
+            JSON.stringify({
+              lastActiveSessionId: body.lastActiveSessionId,
+              updatedAt: "2026-12-01T00:00:00.000Z"
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            lastActiveSessionId: getOrgWorkspaces()[0]?.lastActiveSessionId ?? null,
+            updatedAt: "2026-12-01T00:00:00.000Z"
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
       }
 
       if (url.startsWith(`${CLOUD_URL}/api/me/catalog`)) {
@@ -25846,7 +25917,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     };
   }
 
-  it("内存分桶工具函数支持按模式/工作区分桶、过滤临时会话、TTL 失效及组织/登出隔离，且绝不写入 localStorage", () => {
+  it("内存分桶工具函数支持按模式与组织账号分桶、过滤临时会话、TTL 失效及组织/登出隔离，且绝不写入 localStorage", () => {
     window.localStorage.clear();
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
     const localS = makeSummary({ id: "l-1", title: "本机缓存会话" });
@@ -25856,7 +25927,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     const scopeB = { orgId: "org-2", userId: "user-1" };
 
     expect(resolveSessionBucketKey("local-daemon")).toBe("local-daemon");
-    expect(resolveSessionBucketKey("cloud", "ws-1")).toBe("cloud:ws-1");
+    expect(resolveSessionBucketKey("cloud", scopeA)).toBe("cloud:org-1:user-1");
     expect(resolveSessionBucketKey("cloud", null)).toBeNull();
 
     upsertSessionBucketList(
@@ -25901,10 +25972,10 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     );
 
     upsertSessionBucketList(
-      "cloud:ws-1",
+      "cloud:org-1:user-1",
       {
         scope: "cloud",
-        workspaceId: "ws-1",
+        workspaceId: null,
         orgId: scopeA.orgId,
         userId: scopeA.userId,
         sessions: [cloudS],
@@ -25916,25 +25987,12 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     const localHit = getValidSessionBucketCache("local-daemon", scopeA, 2_000);
     expect(localHit?.sessions.map((s) => s.id)).toEqual(["l-1"]);
     expect(localHit?.activeSession?.sessionId).toBe("l-1");
-    expect(getLastCloudWorkspaceId(scopeA)).toBe("ws-1");
+    expect(getValidSessionBucketCache("cloud:org-1:user-1", scopeA, 2_000)?.sessions.map((s) => s.id)).toEqual(["c-1"]);
 
-    // 切组织（scopeB）读取云端桶应失效隔离，但切组织清理云端桶时保留本机桶
-    expect(getValidSessionBucketCache("cloud:ws-1", scopeB, 2_000)).toBeNull();
-    upsertSessionBucketList(
-      "cloud:ws-2",
-      {
-        scope: "cloud",
-        workspaceId: "ws-2",
-        orgId: scopeA.orgId,
-        userId: scopeA.userId,
-        sessions: [cloudS],
-        sessionGroups: []
-      },
-      1_000
-    );
+    // 切组织（scopeB）读取云端桶应失效隔离，清理云端桶时保留本机桶
+    expect(getValidSessionBucketCache("cloud:org-1:user-1", scopeB, 2_000)).toBeNull();
     clearCloudSessionBuckets();
-    expect(getValidSessionBucketCache("cloud:ws-2", scopeA, 2_000)).toBeNull();
-    expect(getLastCloudWorkspaceId(scopeA)).toBeNull();
+    expect(getValidSessionBucketCache("cloud:org-1:user-1", scopeA, 2_000)).toBeNull();
     expect(getValidSessionBucketCache("local-daemon", scopeA, 2_000)?.sessions.length).toBe(1);
 
     // TTL 过期立即失效
@@ -26133,11 +26191,10 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     expect(rawPrefs).not.toContain("云端缓存任务一");
   });
 
-  it("云端多工作区按 workspaceId 独立分桶命中，未加载工作区与同工作区重选走骨架加载态", async () => {
+  it("云端按组织与账号独立分桶缓存并在跨组织切换时隔离清理 (#246)", async () => {
     window.localStorage.clear();
-    const sA = makeSummary({ id: "ws-a-s1", title: "工作区A会话" });
-    const sB = makeSummary({ id: "ws-b-s1", title: "工作区B会话" });
-    const sC = makeSummary({ id: "ws-c-s1", title: "工作区C会话" });
+    const sA = makeSummary({ id: "org1-s1", title: "组织一云端会话" });
+    const sB = makeSummary({ id: "org2-s1", title: "组织二云端会话" });
 
     const router = setupMultiModeRouter({
       localSessions: [],
@@ -26145,33 +26202,25 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       workspacesByOrg: {
         "org-1": [
           {
-            id: "ws-a",
-            name: "工作区 A",
+            id: "space-org1",
+            name: "组织一空间",
             lastActiveSessionId: sA.id,
             sessions: [sA],
             groups: [],
             details: {
-              [sA.id]: { session: sA, events: [makeMessageEvent(sA.id, "ma", "工作区 A 内容", 1)] }
+              [sA.id]: { session: sA, events: [makeMessageEvent(sA.id, "ma", "组织一会话内容", 1)] }
             }
-          },
+          }
+        ],
+        "org-2": [
           {
-            id: "ws-b",
-            name: "工作区 B",
+            id: "space-org2",
+            name: "组织二空间",
             lastActiveSessionId: sB.id,
             sessions: [sB],
             groups: [],
             details: {
-              [sB.id]: { session: sB, events: [makeMessageEvent(sB.id, "mb", "工作区 B 内容", 1)] }
-            }
-          },
-          {
-            id: "ws-c",
-            name: "工作区 C",
-            lastActiveSessionId: sC.id,
-            sessions: [sC],
-            groups: [],
-            details: {
-              [sC.id]: { session: sC, events: [makeMessageEvent(sC.id, "mc", "工作区 C 内容", 1)] }
+              [sB.id]: { session: sB, events: [makeMessageEvent(sB.id, "mb", "组织二会话内容", 1)] }
             }
           }
         ]
@@ -26192,72 +26241,38 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     render(<WorkbenchLayout platformBridge={bridge} />);
     const sidebar = screen.getByLabelText("左侧导航栏");
     await waitFor(() => {
-      expect(screen.getByText("工作区 A 内容")).toBeTruthy();
+      expect(screen.getByText("组织一会话内容")).toBeTruthy();
     });
+    expect(useHarnessStore.getState().activeWorkspaceId).toBeNull();
+    expect(useHarnessStore.getState().workspaces).toEqual([]);
+    expect(
+      getValidSessionBucketCache("cloud:org-1:user-1", { orgId: "org-1", userId: "user-1" })
+        ?.sessions.map((s) => s.id)
+    ).toEqual(["org1-s1"]);
 
-    // 切到未加载过的工作区 B：走骨架
-    const wsBGate = createDeferred<void>();
-    router.setCloudGate(wsBGate.promise);
-    const selectBP = useHarnessStore.getState().selectWorkspace("ws-b");
+    // 切换组织至 org-2：走骨架并隔离清理 org-1 分桶
+    const org2Gate = createDeferred<void>();
+    router.setCloudGate(org2Gate.promise);
+    const switchP = useHarnessStore.getState().switchOrganization("org-2");
     await waitFor(() => {
       expect(within(sidebar).getByTestId("sidebar-sessions-skeleton")).toBeTruthy();
       expect(screen.getByTestId("chat-thread-skeleton")).toBeTruthy();
     });
 
     await act(async () => {
-      wsBGate.resolve();
-      await selectBP;
+      org2Gate.resolve();
+      await switchP;
     });
     await waitFor(() => {
-      expect(screen.getByText("工作区 B 内容")).toBeTruthy();
+      expect(screen.getByText("组织二会话内容")).toBeTruthy();
     });
-
-    // 切回工作区 A（命中 ws-a 缓存）：0ms 立即恢复 A 列表与对话，不闪骨架
-    const backAGate = createDeferred<void>();
-    router.setCloudGate(backAGate.promise);
-    let backAP!: Promise<void>;
-    act(() => {
-      backAP = useHarnessStore.getState().selectWorkspace("ws-a");
-    });
-    expect(within(sidebar).queryByTestId("sidebar-sessions-skeleton")).toBeNull();
-    expect(screen.queryByTestId("chat-thread-skeleton")).toBeNull();
-    expect(within(sidebar).getByText("工作区A会话")).toBeTruthy();
-    expect(screen.getByText("工作区 A 内容")).toBeTruthy();
-    expect(within(sidebar).queryByText("工作区B会话")).toBeNull();
-
-    await act(async () => {
-      backAGate.resolve();
-      await backAP;
-    });
-
-    // 切到从未访问的工作区 C（switchToCloudWorkspace）：未命中缓存，走骨架
-    const wsCGate = createDeferred<void>();
-    router.setCloudGate(wsCGate.promise);
-    const selectCP = useHarnessStore.getState().switchToCloudWorkspace("ws-c");
-    await waitFor(() => {
-      expect(within(sidebar).getByTestId("sidebar-sessions-skeleton")).toBeTruthy();
-      expect(screen.getByTestId("chat-thread-skeleton")).toBeTruthy();
-    });
-
-    await act(async () => {
-      wsCGate.resolve();
-      await selectCP;
-    });
-    await waitFor(() => {
-      expect(screen.getByText("工作区 C 内容")).toBeTruthy();
-    });
-
-    // 重选当前激活工作区 C（selectWorkspace("ws-c")）：显式使桶失活并触发骨架
-    const reloadCGate = createDeferred<void>();
-    router.setCloudGate(reloadCGate.promise);
-    const reloadCP = useHarnessStore.getState().selectWorkspace("ws-c");
-    await waitFor(() => {
-      expect(within(sidebar).getByTestId("sidebar-sessions-skeleton")).toBeTruthy();
-    });
-    await act(async () => {
-      reloadCGate.resolve();
-      await reloadCP;
-    });
+    expect(
+      getValidSessionBucketCache("cloud:org-1:user-1", { orgId: "org-1", userId: "user-1" })
+    ).toBeNull();
+    expect(
+      getValidSessionBucketCache("cloud:org-2:user-1", { orgId: "org-2", userId: "user-1" })
+        ?.sessions.map((s) => s.id)
+    ).toEqual(["org2-s1"]);
   });
 
   it("本地写操作同步刷新内存缓存；切换组织、登出与 TTL 过期均安全清理旧缓存", async () => {
@@ -26396,7 +26411,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       getValidSessionBucketCache("local-daemon", { orgId: "org-2", userId: "user-1" })
     ).toBeNull();
     expect(
-      getValidSessionBucketCache("cloud:ws-org2", { orgId: "org-2", userId: "user-1" })
+      getValidSessionBucketCache("cloud:org-2:user-1", { orgId: "org-2", userId: "user-1" })
     ).toBeNull();
   });
 
@@ -27196,5 +27211,125 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       );
       expect(useHarnessStore.getState().toastMessage?.text).toContain("解释接口");
     });
+  });
+
+  it("云端模式隐藏目录选择器/+添加文件夹/Worktree/工作区UI，本机模式保留目录选择，且 mountFolder 云端报错 (#246)", async () => {
+    const now = "2026-12-01T00:00:00.000Z";
+    const orgMock = {
+      id: "org-246",
+      slug: "org-246",
+      name: "Org 246",
+      status: "active" as const,
+      defaultPermissionMode: "auto" as const,
+      allowedPermissionModes: ["ask", "plan", "code", "auto"] as PermissionMode[],
+      maxSandboxes: 10,
+      maxRunningSandboxes: 5,
+      maxRunningSessionSpaces: 5,
+      maxRetainedSessionSpaces: 10,
+      sessionSpaceRetentionDays: 30,
+      sandboxImage: "tracking-harness-sandbox:latest",
+      systemInstructionsPrefix: "",
+      createdAt: now,
+      updatedAt: now
+    };
+    const userMock = {
+      id: "u-246",
+      email: "u246@example.com",
+      displayName: "Cloud User",
+      platformRole: "user" as const,
+      status: "active" as const,
+      createdAt: now
+    };
+
+    // 1. 云端模式：隐藏目录挂载触发器、+ 菜单中“添加文件夹”、Worktree 开关，且 mountFolder 拒绝执行
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      currentUser: userMock,
+      activeOrg: orgMock,
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      activeSessionId: null,
+      sessions: [],
+      workspaces: [],
+      activeWorkspaceId: null,
+      environment: {
+        hostLabel: "云端沙箱",
+        mode: "sandbox",
+        platform: "linux",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        gitRepoRoot: "/workspace",
+        gitBranch: "main",
+        vncAvailable: false
+      }
+    });
+
+    const cloudBridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      runtimeMode: "cloud",
+      requireControlCenterAuth: true
+    });
+    const view = render(<WorkbenchLayout platformBridge={cloudBridge} />);
+
+    expect(screen.queryByTestId("composer-workspace-btn")).toBeNull();
+    expect(screen.queryByTestId("composer-worktree-toggle")).toBeNull();
+    expect(screen.queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
+    expect(screen.queryByTestId("environment-workspace-label")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    const plusMenu = screen.getByTestId("composer-plus-menu");
+    expect(within(plusMenu).queryByText("添加文件夹")).toBeNull();
+    expect(within(plusMenu).getByText("添加文件或图片")).toBeTruthy();
+    expect(within(plusMenu).getByText("斜杠命令")).toBeTruthy();
+
+    await expect(useHarnessStore.getState().mountFolder("/tmp/forbidden")).rejects.toThrow(
+      "云端会话不支持切换工作目录"
+    );
+
+    view.unmount();
+    cleanup();
+
+    // 2. 本机模式：保留目录选择器与 + 菜单中的“添加文件夹”
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u-246",
+        email: "u246@example.com",
+        displayName: "U246",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      environment: {
+        hostLabel: "本机",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["D:/repo"],
+        activeRoot: "D:/repo",
+        gitRepoRoot: "D:/repo",
+        gitBranch: "main",
+        vncAvailable: false
+      }
+    });
+    const localBridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      platform: "windows",
+      runtimeMode: "local-daemon",
+      localDaemonUrl: "http://127.0.0.1:14310",
+      requireControlCenterAuth: true
+    });
+    render(<WorkbenchLayout platformBridge={localBridge} />);
+
+    expect(screen.getByTestId("composer-workspace-btn")).toBeTruthy();
+    expect(screen.getByTestId("environment-workspace-label").textContent).toBe("D: · repo");
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    const localPlusMenu = screen.getByTestId("composer-plus-menu");
+    expect(within(localPlusMenu).getByText("添加文件夹")).toBeTruthy();
   });
 });

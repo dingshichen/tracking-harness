@@ -213,17 +213,12 @@ export const LeftSidebar: React.FC = () => {
     setServerUrl,
     currentUser,
     activeOrg,
-    workspaces,
-    activeWorkspaceId,
-    selectWorkspace,
-    createWorkspace,
-    switchToCloudWorkspace,
+    switchExecutionMode,
     switchToLocalDaemon,
     activeCloudSessions,
     clientId,
     executionMode,
     switchingExecutionMode,
-    switchExecutionMode,
     platformBridge,
     openControlCenterPortal,
     logoutFromControlCenter,
@@ -239,7 +234,6 @@ export const LeftSidebar: React.FC = () => {
     refreshCloudSessions
   } = useHarnessStore();
 
-  const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const effectiveSelectedSessionId = loadingSessionId ?? activeSessionId;
   const isListLoading = sessionsLoading && sessions.length === 0;
   const showListSkeleton = useDelayedVisible(isListLoading, SKELETON_SHOW_DELAY_MS);
@@ -299,20 +293,19 @@ export const LeftSidebar: React.FC = () => {
   const activeGateway =
     settings?.gateways?.find((g) => g.id === settings.activeGatewayId) ??
     settings?.gateways?.[0];
-  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
   const accountDisplayName = currentUser
     ? currentUser.displayName
     : (activeGateway?.accountName ?? "forev");
   const environmentSubLabel = currentUser
     ? executionMode === "local-daemon"
       ? "本地守护进程"
-      : (activeWorkspace?.name ?? activeOrg?.name ?? "工作区")
+      : (activeOrg?.name ?? "云端")
     : (activeGateway?.label === "Local Daemon" ? "本地守护进程" : (activeGateway?.label ?? "网关"));
   const accountTriggerTitle = currentUser
-    ? `${accountDisplayName} · ${environmentSubLabel}${activeOrg?.name ? ` (${activeOrg.name})` : ""}`
+    ? `${accountDisplayName} · ${environmentSubLabel}`
     : `${accountDisplayName} · ${environmentSubLabel}`;
   const accountTriggerAriaLabel = currentUser
-    ? `账户与工作区菜单：${accountDisplayName} · ${environmentSubLabel}`
+    ? `账户菜单：${accountDisplayName} · ${environmentSubLabel}`
     : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
   const canUseWorktree = isEnvironmentGitRepo(environment);
@@ -464,9 +457,6 @@ export const LeftSidebar: React.FC = () => {
               onSelect: () => {
                 const linkUrl = new URL(window.location.origin);
                 linkUrl.searchParams.set("session", item.id);
-                if (activeWorkspaceId) {
-                  linkUrl.searchParams.set("workspace", activeWorkspaceId);
-                }
                 void copyTextToClipboard(linkUrl.toString(), showToast);
               }
             }
@@ -937,21 +927,6 @@ export const LeftSidebar: React.FC = () => {
               <span>云端</span>
             </button>
           </div>
-          {executionMode === "cloud" && activeWorkspace && (
-            <div
-              data-testid="desktop-cloud-workspace-bar"
-              title={`${activeWorkspace.name} · ${formatSandboxStatusLabel(activeWorkspace.sandboxStatus)}`}
-              className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-elevated/70 px-2.5 py-1 text-[11px] border border-subtle"
-            >
-              <span className="flex min-w-0 items-center gap-1.5 text-fg-secondary">
-                <Cloud className="h-3 w-3 shrink-0 text-accent" />
-                <span className="truncate font-medium text-fg">{activeWorkspace.name}</span>
-              </span>
-              <span className="font-code shrink-0 text-[10px] text-fg-muted">
-                {formatSandboxStatusLabel(activeWorkspace.sandboxStatus)}
-              </span>
-            </div>
-          )}
         </div>
       )}
 
@@ -1008,8 +983,7 @@ export const LeftSidebar: React.FC = () => {
             executionMode === "local-daemon"
               ? activeCloudSessions
               : activeCloudSessions.filter(
-                  (entry) =>
-                    entry.workspaceId !== activeWorkspaceId || !sessionsById.has(entry.session.id)
+                  (entry) => !sessionsById.has(entry.session.id)
                 );
           if (localRunning.length === 0 && cloudRunning.length === 0) {
             return null;
@@ -1056,19 +1030,18 @@ export const LeftSidebar: React.FC = () => {
                 })}
                 {cloudRunning.map((entry) => {
                   const titleText = formatSessionTitleForDisplay(entry.session.title);
-                  const isSameCloudWorkspace =
-                    executionMode === "cloud" && entry.workspaceId === activeWorkspaceId;
-                  const tagText = `${entry.workspaceName} · ${formatSessionStatusLabel(entry.session.status)}`;
+                  const isCloudMode = executionMode === "cloud";
+                  const tagText = `云端 · ${formatSessionStatusLabel(entry.session.status)}`;
                   return (
                     <button
-                      key={`cloud-run-${entry.workspaceId}-${entry.session.id}`}
+                      key={`cloud-run-${entry.session.id}`}
                       type="button"
                       data-testid={`sidebar-running-cloud-${entry.session.id}`}
                       title={`${titleText} · ${tagText}`}
                       onClick={() =>
-                        isSameCloudWorkspace
+                        isCloudMode
                           ? void selectSession(entry.session.id, true)
-                          : void switchToCloudWorkspace(entry.workspaceId, entry.session.id)
+                          : void switchExecutionMode("cloud", { sessionId: entry.session.id })
                       }
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-fg-secondary transition hover:bg-hover"
                     >
@@ -1326,7 +1299,7 @@ export const LeftSidebar: React.FC = () => {
           data-testid="sidebar-account-trigger"
           title={accountTriggerTitle}
           aria-label={accountTriggerAriaLabel}
-          menuAriaLabel="账户与工作区菜单"
+          menuAriaLabel={currentUser ? "账户菜单" : "账户与网关菜单"}
           variant="ghost"
           size="sm"
           hideChevron
@@ -1347,88 +1320,7 @@ export const LeftSidebar: React.FC = () => {
                   </div>
                 </div>
 
-                {executionMode === "cloud" && (
-                  <div>
-                    <div
-                      className="px-2 py-0.5 text-[10px] font-medium uppercase text-fg-muted"
-                    >
-                      工作区
-                    </div>
-                    <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
-                      {workspaces.map((ws) => (
-                        <button
-                          key={ws.id}
-                          type="button"
-                          onClick={() => {
-                            close();
-                            void selectWorkspace(ws.id);
-                          }}
-                          className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition hover:bg-hover ${ws.id === activeWorkspaceId ? "bg-active" : "bg-transparent"}`}
-                        >
-                          <span className="truncate text-fg">
-                            {ws.name}
-                          </span>
-                          <span className="font-code text-[10px] text-fg-muted">
-                            {formatSandboxStatusLabel(ws.sandboxStatus)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!newWorkspaceName.trim()) return;
-                        const name = newWorkspaceName.trim();
-                        setNewWorkspaceName("");
-                        close();
-                        void createWorkspace(name);
-                      }}
-                      className="mt-1.5 flex gap-1 px-1"
-                    >
-                      <Input
-                        type="text"
-                        placeholder="新工作区名称..."
-                        value={newWorkspaceName}
-                        onChange={(e) => setNewWorkspaceName(e.target.value)}
-                        surface="composer"
-                        controlSize="xs"
-                        className="min-w-0 flex-1"
-                      />
-                      <Button type="submit" variant="primary" size="xs">
-                        新建
-                      </Button>
-                    </form>
-                  </div>
-                )}
-
-                {executionMode === "local-daemon" && workspaces.length > 0 && (
-                  <div data-testid="sidebar-desktop-cloud-workspaces">
-                    <div className="px-2 py-0.5 text-[10px] font-medium text-fg-muted">
-                      云端工作区
-                    </div>
-                    <div className="slim-scroll max-h-36 space-y-0.5 overflow-y-auto">
-                      {workspaces.map((ws) => (
-                        <button
-                          key={ws.id}
-                          type="button"
-                          data-testid={`sidebar-cloud-workspace-${ws.id}`}
-                          onClick={() => {
-                            close();
-                            void switchToCloudWorkspace(ws.id);
-                          }}
-                          className="flex w-full items-center justify-between rounded-lg bg-transparent px-2 py-1.5 text-left transition hover:bg-hover"
-                        >
-                          <span className="truncate text-fg">{ws.name}</span>
-                          <span className="font-code text-[10px] text-fg-muted">
-                            {formatSandboxStatusLabel(ws.sandboxStatus)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className={executionMode === "cloud" || (executionMode === "local-daemon" && workspaces.length > 0) ? "space-y-0.5 pt-1 border-t border-subtle" : "space-y-0.5"}>
+                <div className="space-y-0.5">
                   {executionMode === "cloud" && platformBridge?.localDaemonUrl && (
                     <button
                       type="button"

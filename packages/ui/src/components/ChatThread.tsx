@@ -637,6 +637,7 @@ interface MessageActionsContextValue {
     userMessageId?: string;
     checkpointId?: string;
   }) => void;
+  canFork?: boolean;
 }
 
 const MessageActionsContext = createContext<MessageActionsContextValue | null>(null);
@@ -1065,13 +1066,17 @@ const UserMessageRow: React.FC = () => {
             disabled: isMutationBlocked,
             onSelect: startEditing
           },
-          {
-            id: "msg-user-fork",
-            label: "从此消息分叉新会话",
-            disabled: !activeSessionId || isRunning,
-            onSelect: () =>
-              actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
-          },
+          ...(actions?.canFork !== false
+            ? [
+                {
+                  id: "msg-user-fork",
+                  label: "从此消息分叉新会话",
+                  disabled: !activeSessionId || isRunning,
+                  onSelect: () =>
+                    actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
+                }
+              ]
+            : []),
           {
             id: "msg-user-rewind",
             label: "回退到此消息之前",
@@ -1246,20 +1251,22 @@ const UserMessageRow: React.FC = () => {
             <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
             <span>编辑重发</span>
           </button>
-          <button
-            type="button"
-            data-testid="msg-action-fork"
-            aria-label="从此分叉"
-            title={!activeSessionId || isRunning ? "当前回合运行中，暂不可分叉" : "从此消息分叉新会话"}
-            disabled={!activeSessionId || isRunning}
-            onClick={() =>
-              actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
-            }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-          >
-            <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>从此分叉</span>
-          </button>
+          {actions?.canFork !== false && (
+            <button
+              type="button"
+              data-testid="msg-action-fork"
+              aria-label="从此分叉"
+              title={!activeSessionId || isRunning ? "当前回合运行中，暂不可分叉" : "从此消息分叉新会话"}
+              disabled={!activeSessionId || isRunning}
+              onClick={() =>
+                actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
+              }
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+            >
+              <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>从此分叉</span>
+            </button>
+          )}
           <button
             type="button"
             data-testid="msg-action-rewind"
@@ -1514,17 +1521,21 @@ const AssistantMessageRow: React.FC = () => {
                   userMessageId: turnUserMsgId
                 })
             },
-            {
-              id: "msg-ast-fork",
-              label: "从此处分叉新会话",
-              disabled: isActionBusy,
-              onSelect: () =>
-                actions?.forkFromMessage({
-                  messageId: message.id,
-                  userMessageId: turnUserMsgId,
-                  checkpointId: resolvedCheckpointId
-                })
-            },
+            ...(actions?.canFork !== false
+              ? [
+                  {
+                    id: "msg-ast-fork",
+                    label: "从此处分叉新会话",
+                    disabled: isActionBusy,
+                    onSelect: () =>
+                      actions?.forkFromMessage({
+                        messageId: message.id,
+                        userMessageId: turnUserMsgId,
+                        checkpointId: resolvedCheckpointId
+                      })
+                  }
+                ]
+              : []),
             {
               id: "msg-ast-rewind",
               label: hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合",
@@ -1638,7 +1649,7 @@ const AssistantMessageRow: React.FC = () => {
             toastMessage="已复制回复内容"
             onToast={showToast}
           />
-          {Boolean(turnUserMsgId || resolvedCheckpointId) && (
+          {Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
             <button
               type="button"
               data-testid="msg-action-fork"
@@ -2892,14 +2903,22 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     [forkSession]
   );
 
+  const threadAuthStatus = useHarnessStore((s) => s.authStatus);
+  const threadExecutionMode = useHarnessStore((s) => s.executionMode);
+  const threadEnvironment = useHarnessStore((s) => s.environment);
+  const canFork = !(
+    threadEnvironment?.mode === "sandbox" ||
+    (threadAuthStatus === "authenticated" && threadExecutionMode === "cloud")
+  );
   const messageActionsValue = useMemo<MessageActionsContextValue>(
     () => ({
       openEditConfirm,
       openRegenerateConfirm,
       openRewindConfirm,
-      forkFromMessage
+      forkFromMessage,
+      canFork
     }),
-    [forkFromMessage, openEditConfirm, openRegenerateConfirm, openRewindConfirm]
+    [canFork, forkFromMessage, openEditConfirm, openRegenerateConfirm, openRewindConfirm]
   );
 
   useEffect(() => {

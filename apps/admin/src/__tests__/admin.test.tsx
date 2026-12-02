@@ -8,6 +8,8 @@ import {
   type AuditLogRecord,
   type AuthSessionSummary,
   type AuthTokensResponse,
+  type CloudSessionSpaceRuntimeDetail,
+  type CloudSessionSpaceSummary,
   type ControlModelSummary,
   type ControlProviderSummary,
   type ModelCatalogEntry,
@@ -18,9 +20,7 @@ import {
   type QuotaRule,
   type UsageDashboardStats,
   type UsageLogRecord,
-  type WebToolProviderSummary,
-  type WorkspaceRuntimeDetail,
-  type WorkspaceSummary
+  type WebToolProviderSummary
 } from "@tracking-harness/protocol";
 import {
   AdminControlCenterClient,
@@ -89,6 +89,9 @@ function makeOrg(): OrganizationSummary {
     allowedPermissionModes: ["ask", "auto", "plan"],
     maxSandboxes: 20,
     maxRunningSandboxes: 10,
+    maxRunningSessionSpaces: 10,
+    maxRetainedSessionSpaces: 20,
+    sessionSpaceRetentionDays: 30,
     sandboxImage: "tracking-harness-sandbox:latest",
     systemInstructionsPrefix: "Follow corporate policy.",
     createdAt: now,
@@ -131,6 +134,9 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     totalWorkspaces: 8,
     runningSandboxes: 3,
     errorSandboxes: 0,
+    runningSessionSpaces: 3,
+    retainedSessionSpaces: 8,
+    errorSessionSpaces: 0,
     todayUsage: {
       requests: 18,
       inputTokens: 12000,
@@ -207,16 +213,18 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     }
   ];
 
-  const workspaces: WorkspaceSummary[] = [
+  const sessionSpaces: CloudSessionSpaceSummary[] = [
     {
-      id: "ws-1",
+      sessionId: "sess-space-1",
       orgId: "org-1",
       ownerUserId: "u-member",
       ownerEmail: "member@acme.dev",
       ownerDisplayName: "Carl Member",
-      name: "Default Workspace",
-      status: "active",
-      sandboxStatus: "running",
+      title: "Default Cloud Session",
+      sessionStatus: "idle",
+      spaceId: "csp_sess-space-1",
+      spaceStatus: "running",
+      sandboxImage: "tracking-harness-sandbox:latest",
       lastActiveAt: now,
       createdAt: now,
       updatedAt: now
@@ -319,8 +327,8 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     }
   ];
 
-  const runtimeDetail: WorkspaceRuntimeDetail = {
-    workspace: workspaces[0]!,
+  const runtimeDetail: CloudSessionSpaceRuntimeDetail = {
+    space: sessionSpaces[0]!,
     health: { ok: true, mode: "sandbox", vncAvailable: true },
     sessions: [
       {
@@ -334,7 +342,6 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
         updatedAt: now
       }
     ],
-    routines: [],
     storageStats: {
       workspaceBytes: 1048576,
       dataBytes: 2097152,
@@ -344,7 +351,8 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
       skillsBytes: 2048,
       fileCount: 12,
       collectedAt: now
-    }
+    },
+    routines: []
   };
 
   const auditLogs: AuditLogRecord[] = [
@@ -407,7 +415,10 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     getOverview: vi.fn(async () => overview),
     getOrganization: vi.fn(async () => makeOrg()),
     listUsers: vi.fn(async () => members),
-    listWorkspaces: vi.fn(async () => workspaces),
+    listSessionSpaces: vi.fn(async () => sessionSpaces),
+    stopSessionSpace: vi.fn(async () => sessionSpaces[0]!),
+    restartSessionSpace: vi.fn(async () => sessionSpaces[0]!),
+    deleteSessionSpace: vi.fn(async () => ({ deleted: true })),
     listProviders: vi.fn(async () => providers),
     listModels: vi.fn(async () => models),
     listModelCatalog: vi.fn(async () => catalogResponse),
@@ -463,7 +474,7 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     listQuotas: vi.fn(async () => quotas),
     getUsageDashboard: vi.fn(async () => dashboard),
     listUsageLogs: vi.fn(async () => ({ items: usageLogs, total: usageLogs.length })),
-    getWorkspaceRuntimeDetail: vi.fn(async () => runtimeDetail),
+    getSessionSpaceRuntimeDetail: vi.fn(async () => runtimeDetail),
     listAuditLogs: vi.fn(async () => ({ items: auditLogs, total: auditLogs.length })),
     getWebToolsConfig: vi.fn(async () => ({
       enabled: false,
@@ -644,7 +655,7 @@ describe("apps/admin Control Center Console", () => {
     });
   });
 
-  it("allows member role to access personal portal (usage, profile, workspaces) without calling admin APIs", async () => {
+  it("allows member role to access personal portal (usage, profile, models) without calling admin APIs", async () => {
     const getOverviewSpy = vi.fn(async () => ({}) as AdminOverviewStats);
     const updateProfileSpy = vi.fn(async ({ displayName }: { displayName: string }) => ({
       ...makeTokens("member").user,
@@ -707,7 +718,7 @@ describe("apps/admin Control Center Console", () => {
           },
           byUser: [],
           byModel: [{ key: "m-1", label: "gpt-4o", requests: 12, totalTokens: 10000, costUsd: 0.25 }],
-          byWorkspace: [{ key: "ws-1", label: "Default Workspace", requests: 12, totalTokens: 10000, costUsd: 0.25 }],
+          byWorkspace: [],
           byDay: []
         },
         logs: []
@@ -728,19 +739,6 @@ describe("apps/admin Control Center Console", () => {
       listMySessions: listMySessionsSpy,
       revokeMySession: revokeMySessionSpy,
       updateMyProfile: updateProfileSpy,
-      listMyWorkspaces: vi.fn(async () => [
-        {
-          id: "ws-1",
-          orgId: "org-1",
-          ownerUserId: "u-member",
-          name: "My Cloud Space",
-          status: "active" as const,
-          sandboxStatus: "running" as const,
-          lastActiveAt: now,
-          createdAt: now,
-          updatedAt: now
-        }
-      ]),
       getMyCatalog: vi.fn(async () => ({
         models: [
           {
@@ -788,7 +786,7 @@ describe("apps/admin Control Center Console", () => {
     expect(within(nav).queryByText("总览")).toBeNull();
     expect(within(nav).getByText("我的用量")).toBeTruthy();
     expect(within(nav).getByText("个人资料与安全")).toBeTruthy();
-    expect(within(nav).getByText("我的工作区与模型")).toBeTruthy();
+    expect(within(nav).getByText("我的模型与策略")).toBeTruthy();
 
     // 切换至个人资料与安全，修改显示名并下线桌面设备
     fireEvent.click(within(nav).getByText("个人资料与安全"));
@@ -807,13 +805,13 @@ describe("apps/admin Control Center Console", () => {
       expect(revokeMySessionSpy).toHaveBeenCalledWith("sess-desktop");
     });
 
-    // 切换至我的工作区与模型
-    fireEvent.click(within(nav).getByText("我的工作区与模型"));
+    // 切换至我的模型与策略
+    fireEvent.click(within(nav).getByText("我的模型与策略"));
     await waitFor(() => {
       expect(screen.getByTestId("portal-my-resources-view")).toBeTruthy();
-      expect(screen.getByText("My Cloud Space")).toBeTruthy();
       expect(screen.getByText("GPT-4o Enterprise")).toBeTruthy();
     });
+    expect(screen.queryByPlaceholderText(/工作区名称/)).toBeNull();
   });
 
   it("handles /sso/authorize confirm page when already logged in and auto-authorizes on interactive login", async () => {
@@ -972,32 +970,32 @@ describe("apps/admin Control Center Console", () => {
     expect(await screen.findByText("provider.create")).toBeTruthy();
   });
 
-  it("displays local-process DB path, enforces webhook rotation guardrails, hides redundant archive and confirms delete (#91)", async () => {
+  it("displays local-process DB path, hides redundant archive and confirms delete (#246)", async () => {
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-admin-91"
     });
 
-    const sessionActionSpy = vi.fn(async () => ({ ok: true }));
-    const rotateRoutineSecretSpy = vi.fn(async () => ({ webhookSecret: "whs_rotated_91_secret" }));
+    const cloudSessionActionSpy = vi.fn(async () => ({ ok: true }));
 
-    const wsLocal: WorkspaceSummary = {
-      id: "ws-local-1",
+    const spLocal: CloudSessionSpaceSummary = {
+      sessionId: "sess-space-local-1",
       orgId: "org-1",
       ownerUserId: "u-member",
       ownerEmail: "member@acme.dev",
       ownerDisplayName: "Carl Member",
-      name: "Local Process Workspace",
-      status: "active",
-      sandboxStatus: "running",
+      title: "Local Process Session Space",
+      sessionStatus: "idle",
+      spaceId: "csp_sess-space-local-1",
+      spaceStatus: "running",
       sandboxImage: "local-process",
       lastActiveAt: now,
       createdAt: now,
       updatedAt: now
     };
 
-    const runtimeLocal: WorkspaceRuntimeDetail = {
-      workspace: wsLocal,
+    const runtimeLocal: CloudSessionSpaceRuntimeDetail = {
+      space: spLocal,
       health: { ok: true, mode: "local", vncAvailable: false },
       sessions: [
         {
@@ -1005,7 +1003,7 @@ describe("apps/admin Control Center Console", () => {
           title: "Active Work",
           status: "idle",
           permissionMode: "auto",
-          workspaceRoot: "/tmp/ws-local-1",
+          workspaceRoot: "/tmp/sp-local-1",
           lastSeq: 12,
           isArchived: false,
           createdAt: now,
@@ -1016,31 +1014,11 @@ describe("apps/admin Control Center Console", () => {
           title: "Archived Work",
           status: "idle",
           permissionMode: "auto",
-          workspaceRoot: "/tmp/ws-local-1",
+          workspaceRoot: "/tmp/sp-local-1",
           lastSeq: 4,
           isArchived: true,
           createdAt: now,
           updatedAt: now
-        }
-      ],
-      routines: [
-        {
-          id: "rtn-morning",
-          name: "E2E Morning Check",
-          prompt: "Check repository health",
-          webhookEnabled: false,
-          enabled: true,
-          workspaceId: "ws-local-1",
-          lastStatus: "idle"
-        },
-        {
-          id: "rtn-webhook",
-          name: "E2E Webhook Triggered",
-          prompt: "Trigger CI check",
-          webhookEnabled: true,
-          enabled: true,
-          workspaceId: "ws-local-1",
-          lastStatus: "idle"
         }
       ],
       storageStats: {
@@ -1053,15 +1031,15 @@ describe("apps/admin Control Center Console", () => {
         fileCount: 7,
         dbPath: ".tracking-harness/harness.db",
         collectedAt: now
-      }
+      },
+      routines: []
     };
 
     const mockClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
-      listWorkspaces: vi.fn(async () => [wsLocal]),
-      getWorkspaceRuntimeDetail: vi.fn(async () => runtimeLocal),
-      sessionAction: sessionActionSpy,
-      rotateRoutineSecret: rotateRoutineSecretSpy
+      listSessionSpaces: vi.fn(async () => [spLocal]),
+      getSessionSpaceRuntimeDetail: vi.fn(async () => runtimeLocal),
+      cloudSessionAction: cloudSessionActionSpy
     });
 
     render(<App initialClient={mockClient} />);
@@ -1079,41 +1057,29 @@ describe("apps/admin Control Center Console", () => {
     expect(await screen.findByTestId("runtime-db-path")).toBeTruthy();
     expect(screen.getByTestId("runtime-db-path").textContent).toBe(".tracking-harness/harness.db");
     expect(screen.getByTestId("runtime-db-bytes").textContent).toBe("64.0 KB");
-    expect(screen.getByTestId("runtime-counts").textContent).toBe("2 / 2 / 7");
+    expect(screen.getByTestId("runtime-counts").textContent).toBe("2 / 7");
 
-    // 2) Routines Webhook 状态徽章区分与轮换按钮隐藏
-    const morningRow = screen.getByTestId("admin-routine-item-rtn-morning");
-    expect(within(morningRow).getByText("Webhook 未启用")).toBeTruthy();
-    expect(within(morningRow).queryByRole("button", { name: "轮换 Webhook 密钥" })).toBeNull();
-    expect(within(morningRow).getByText("未启用 Webhook（不可轮换密钥）")).toBeTruthy();
-
-    const webhookRow = screen.getByTestId("admin-routine-item-rtn-webhook");
-    expect(within(webhookRow).getByText("Webhook 已启用")).toBeTruthy();
-    fireEvent.click(within(webhookRow).getByRole("button", { name: "轮换 Webhook 密钥" }));
-    expect(await screen.findByText("whs_rotated_91_secret")).toBeTruthy();
-    expect(rotateRoutineSecretSpy).toHaveBeenCalledWith("ws-local-1", "rtn-webhook");
-
-    // 3) 已归档会话不再重复显示「归档」按钮
+    // 2) 已归档会话不再重复显示「归档」按钮
     const activeRow = screen.getByText("Active Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;
     const archivedRow = screen.getByText("Archived Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;
     expect(within(activeRow).getByRole("button", { name: /归档/ })).toBeTruthy();
     expect(within(archivedRow).queryByRole("button", { name: /归档/ })).toBeNull();
 
-    // 4) 删除会话必须经过内联二次确认
+    // 3) 删除会话必须经过内联二次确认
     fireEvent.click(within(activeRow).getByRole("button", { name: "删除会话 Active Work" }));
-    expect(sessionActionSpy).not.toHaveBeenCalled();
+    expect(cloudSessionActionSpy).not.toHaveBeenCalled();
     expect(screen.getByTestId("delete-confirm-sess-active-1")).toBeTruthy();
 
     // 取消后退回普通态，不执行删除
     fireEvent.click(within(activeRow).getByRole("button", { name: "取消" }));
     expect(screen.queryByTestId("delete-confirm-sess-active-1")).toBeNull();
-    expect(sessionActionSpy).not.toHaveBeenCalled();
+    expect(cloudSessionActionSpy).not.toHaveBeenCalled();
 
     // 再次点击删除并点击确认删除，才发起删除请求
     fireEvent.click(within(activeRow).getByRole("button", { name: "删除会话 Active Work" }));
     fireEvent.click(within(activeRow).getByRole("button", { name: "确认删除会话 Active Work" }));
     await waitFor(() => {
-      expect(sessionActionSpy).toHaveBeenCalledWith("ws-local-1", "sess-active-1", "delete");
+      expect(cloudSessionActionSpy).toHaveBeenCalledWith("sess-space-local-1", "delete");
     });
   });
 
@@ -1332,7 +1298,6 @@ describe("apps/admin Control Center Console", () => {
     }));
     const mockClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
-      listMyWorkspaces: vi.fn(async () => []),
       getOrganization: vi.fn(async () => currentOrg),
       updateOrganization: updateOrgSpy as AdminControlCenterClient["updateOrganization"],
       getMyCatalog: vi.fn(async () => ({
@@ -1378,8 +1343,8 @@ describe("apps/admin Control Center Console", () => {
       );
     });
 
-    // 我的工作区与模型视图展示组织强制禁用工具
-    fireEvent.click(within(nav).getByText("我的工作区与模型"));
+    // 我的模型与策略视图展示组织强制禁用工具
+    fireEvent.click(within(nav).getByText("我的模型与策略"));
     await waitFor(() => {
       expect(screen.getByTestId("portal-my-resources-view")).toBeTruthy();
     });
@@ -1586,7 +1551,6 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
         logs: []
       })),
       getMyQuotas: vi.fn(async () => []),
-      listMyWorkspaces: vi.fn(async () => []),
       getMyCatalog: vi.fn(async () => ({
         models: [],
         policy: {
@@ -1705,7 +1669,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     ];
 
     let wsDef: ReturnType<typeof createDeferred<{ deleted: boolean }>> | null = null;
-    const deleteWorkspaceSpy = vi.fn(async () => {
+    const deleteSessionSpaceSpy = vi.fn(async () => {
       if (wsDef) return wsDef.promise;
       return { deleted: true };
     });
@@ -1753,7 +1717,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
 
     const mockClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
-      deleteWorkspace: deleteWorkspaceSpy,
+      deleteSessionSpace: deleteSessionSpaceSpy,
       deleteProvider: deleteProviderSpy,
       deleteModel: deleteModelSpy,
       deleteQuota: deleteQuotaSpy,
@@ -1768,25 +1732,25 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     });
     const nav = screen.getByLabelText("中控台导航");
 
-    // 1) WorkspacesView: 删除工作区两步确认、取消复位、挂起期间按钮禁用防双击、失败显 alert、成功执行
-    fireEvent.click(within(nav).getByText("工作区与沙箱"));
-    const wsRow = await screen.findByTestId("admin-workspace-row-ws-1");
-    fireEvent.click(within(wsRow).getByRole("button", { name: "删除工作区 Default Workspace" }));
-    expect(deleteWorkspaceSpy).not.toHaveBeenCalled();
-    expect(within(wsRow).getByTestId("workspace-delete-confirm-ws-1")).toBeTruthy();
+    // 1) WorkspacesView: 删除会话空间两步确认、取消复位、挂起期间按钮禁用防双击、失败显 alert、成功执行
+    fireEvent.click(within(nav).getByText("会话空间"));
+    const wsRow = await screen.findByTestId("admin-workspace-row-sess-space-1");
+    fireEvent.click(within(wsRow).getByRole("button", { name: "删除会话空间 Default Cloud Session" }));
+    expect(deleteSessionSpaceSpy).not.toHaveBeenCalled();
+    expect(within(wsRow).getByTestId("workspace-delete-confirm-sess-space-1")).toBeTruthy();
 
     fireEvent.click(within(wsRow).getByRole("button", { name: "取消" }));
-    expect(within(wsRow).queryByTestId("workspace-delete-confirm-ws-1")).toBeNull();
-    expect(deleteWorkspaceSpy).not.toHaveBeenCalled();
+    expect(within(wsRow).queryByTestId("workspace-delete-confirm-sess-space-1")).toBeNull();
+    expect(deleteSessionSpaceSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(within(wsRow).getByRole("button", { name: "删除工作区 Default Workspace" }));
+    fireEvent.click(within(wsRow).getByRole("button", { name: "删除会话空间 Default Cloud Session" }));
     wsDef = createDeferred<{ deleted: boolean }>();
-    const wsConfirmBtn = within(wsRow).getByRole("button", { name: "确认删除工作区 Default Workspace" }) as HTMLButtonElement;
+    const wsConfirmBtn = within(wsRow).getByRole("button", { name: "确认删除会话空间 Default Cloud Session" }) as HTMLButtonElement;
     const wsCancelBtn = within(wsRow).getByRole("button", { name: "取消" }) as HTMLButtonElement;
     const wsStopBtn = within(wsRow).getByRole("button", { name: "停止" }) as HTMLButtonElement;
     fireEvent.click(wsConfirmBtn);
     fireEvent.click(wsConfirmBtn);
-    expect(deleteWorkspaceSpy).toHaveBeenCalledTimes(1);
+    expect(deleteSessionSpaceSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(wsConfirmBtn.disabled).toBe(true);
       expect(wsCancelBtn.disabled).toBe(true);
@@ -1800,8 +1764,8 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     wsDef = null;
     fireEvent.click(wsConfirmBtn);
     await waitFor(() => {
-      expect(deleteWorkspaceSpy).toHaveBeenCalledTimes(2);
-      expect(deleteWorkspaceSpy).toHaveBeenLastCalledWith("ws-1");
+      expect(deleteSessionSpaceSpy).toHaveBeenCalledTimes(2);
+      expect(deleteSessionSpaceSpy).toHaveBeenLastCalledWith("sess-space-1");
     });
 
     // 2) ProvidersModelsView: 移除模型 & 删除供应商两步确认、防双击、失败显 alert
@@ -2107,10 +2071,10 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     });
     const nav = screen.getByLabelText("中控台导航");
 
-    fireEvent.click(within(nav).getByText("工作区与沙箱"));
-    await screen.findByTestId("admin-workspace-row-ws-1");
-    expect(screen.queryByRole("button", { name: /删除工作区/ })).toBeNull();
-    expect(screen.queryByTestId("workspace-delete-confirm-ws-1")).toBeNull();
+    fireEvent.click(within(nav).getByText("会话空间"));
+    await screen.findByTestId("admin-workspace-row-sess-space-1");
+    expect(screen.queryByRole("button", { name: /删除会话空间/ })).toBeNull();
+    expect(screen.queryByTestId("workspace-delete-confirm-sess-space-1")).toBeNull();
 
     fireEvent.click(within(nav).getByText("供应商与模型"));
     await screen.findByTestId("admin-provider-card-prov-org-1");
@@ -2271,12 +2235,12 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     const nav = screen.getByLabelText("中控台导航");
 
     // 先验证 WorkspacesView 的 Escape 取消确认态
-    fireEvent.click(within(nav).getByText("工作区与沙箱"));
-    const wsRow = await screen.findByTestId("admin-workspace-row-ws-1");
-    fireEvent.click(within(wsRow).getByRole("button", { name: "删除工作区 Default Workspace" }));
-    expect(within(wsRow).getByTestId("workspace-delete-confirm-ws-1")).toBeTruthy();
+    fireEvent.click(within(nav).getByText("会话空间"));
+    const wsRow = await screen.findByTestId("admin-workspace-row-sess-space-1");
+    fireEvent.click(within(wsRow).getByRole("button", { name: "删除会话空间 Default Cloud Session" }));
+    expect(within(wsRow).getByTestId("workspace-delete-confirm-sess-space-1")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(within(wsRow).queryByTestId("workspace-delete-confirm-ws-1")).toBeNull();
+    expect(within(wsRow).queryByTestId("workspace-delete-confirm-sess-space-1")).toBeNull();
 
     // 验证 McpCatalogView 两步确认、Escape 取消、按钮取消、并发锁与错误重试
     fireEvent.click(within(nav).getByText("MCP 目录"));
@@ -2852,17 +2816,36 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     try {
       const runtimeClient = makeMockAdminClient({
-        getWorkspaceRuntimeDetail: vi.fn(async (): Promise<WorkspaceRuntimeDetail> => ({
-          workspace: {
-            id: "ws-1",
+        listSessionSpaces: vi.fn(async (): Promise<CloudSessionSpaceSummary[]> => [
+          {
+            sessionId: "sess-long-125",
             orgId: "org-1",
             ownerUserId: "u-member",
             ownerEmail: "member@acme.dev",
             ownerDisplayName: "Carl Member",
-            name: "Default Workspace",
-            status: "active",
-            sandboxStatus: "running",
+            title: longTitle,
+            sessionStatus: "idle",
+            spaceId: "csp_sess-long-125",
+            spaceStatus: "running",
             sandboxImage: "local-process",
+            lastActiveAt: now,
+            createdAt: now,
+            updatedAt: now
+          }
+        ]),
+        getSessionSpaceRuntimeDetail: vi.fn(async (): Promise<CloudSessionSpaceRuntimeDetail> => ({
+          space: {
+            sessionId: "sess-long-125",
+            orgId: "org-1",
+            ownerUserId: "u-member",
+            ownerEmail: "member@acme.dev",
+            ownerDisplayName: "Carl Member",
+            title: longTitle,
+            sessionStatus: "idle",
+            spaceId: "csp_sess-long-125",
+            spaceStatus: "running",
+            sandboxImage: "local-process",
+            lastActiveAt: now,
             createdAt: now,
             updatedAt: now
           },
@@ -2879,17 +2862,6 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
               updatedAt: now
             }
           ],
-          routines: [
-            {
-              id: "rtn-wh-125",
-              workspaceId: "ws-1",
-              name: "巡检 Webhook",
-              prompt: "Check webhook health",
-              enabled: true,
-              webhookEnabled: true,
-              lastStatus: "idle"
-            }
-          ],
           storageStats: {
             workspaceBytes: 1024,
             dataBytes: 2048,
@@ -2899,9 +2871,9 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
             skillsBytes: 0,
             fileCount: 2,
             collectedAt: now
-          }
-        })),
-        rotateRoutineSecret: vi.fn(async () => ({ webhookSecret: "whsec_test_123456" }))
+          },
+          routines: []
+        }))
       });
 
       const runtimeView = render(<RuntimeView client={runtimeClient} canWrite={true} />);
@@ -2909,20 +2881,6 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(sessionTitleSpan.className).toContain("truncate");
       expect(sessionTitleSpan.className).toContain("min-w-0");
       expect(sessionTitleSpan.getAttribute("title")).toBe(longTitle);
-
-      fireEvent.click(screen.getByRole("button", { name: "轮换 Webhook 密钥" }));
-      const banner = await screen.findByTestId("runtime-rotated-secret-banner");
-      expect(banner.textContent).toContain("whsec_test_123456");
-
-      fireEvent.click(screen.getByTestId("runtime-copy-rotated-secret-btn"));
-      await waitFor(() => {
-        expect(writeTextSpy).toHaveBeenCalledWith("whsec_test_123456");
-        expect(screen.getByTestId("runtime-copy-rotated-secret-btn").textContent).toContain("已复制");
-      });
-
-      fireEvent.click(screen.getByTestId("runtime-dismiss-rotated-secret-btn"));
-      expect(screen.queryByTestId("runtime-rotated-secret-banner")).toBeNull();
-      expect(screen.queryByText("whsec_test_123456")).toBeNull();
       runtimeView.unmount();
     } finally {
       Object.defineProperty(navigator, "clipboard", {
@@ -3271,12 +3229,12 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(runtimeView.textContent).not.toContain("安全内网令牌代理 RPC");
     expect(runtimeView.textContent).not.toContain("SQLite 存储大小");
 
-    // 5. MCP 目录与工作区与沙箱：不含 AES-256-GCM 与内部隔离网络鉴权说明
+    // 5. MCP 目录与会话空间：不含 AES-256-GCM 与内部隔离网络鉴权说明
     fireEvent.click(within(nav).getByText("MCP 目录"));
     const mcpView = await screen.findByTestId("admin-mcp-catalog-view");
     expect(mcpView.textContent).not.toContain("AES-256-GCM");
 
-    fireEvent.click(within(nav).getByText("工作区与沙箱"));
+    fireEvent.click(within(nav).getByText("会话空间"));
     const workspacesView = await screen.findByTestId("admin-workspaces-view");
     expect(workspacesView.textContent).not.toContain("内部隔离网络鉴权");
   });
@@ -3373,5 +3331,75 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       );
       expect(membersTrigger.textContent).toContain("已授权 2 人");
     });
+  });
+
+  it("enforces cloud session-space limits in PolicyView, hides workspace quota targets, and removes workspaces from MyResourcesView (#246)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-246"
+    });
+    const updateOrgSpy = vi.fn(async (patch: Partial<OrganizationSummary>) => ({
+      ...makeOrg(),
+      ...patch
+    }));
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      updateOrganization: updateOrgSpy as AdminControlCenterClient["updateOrganization"]
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    expect(await screen.findByText("运行中 / 保留会话空间")).toBeTruthy();
+    expect(screen.queryByText(/最大工作区总数/)).toBeNull();
+
+    const nav = screen.getByLabelText("中控台导航");
+    expect(within(nav).queryByText("工作区与沙箱")).toBeNull();
+    expect(within(nav).queryByText("我的工作区与模型")).toBeNull();
+    expect(within(nav).getByText("会话空间")).toBeTruthy();
+    expect(within(nav).getByText("我的模型与策略")).toBeTruthy();
+
+    // 1. PolicyView: 三项会话空间限额且不含 "最大工作区总数"
+    fireEvent.click(within(nav).getByText("安全策略"));
+    const policyView = await screen.findByTestId("admin-policy-view");
+    expect(policyView.textContent).not.toContain("最大工作区总数");
+    expect(within(policyView).getByLabelText("最大同时运行会话空间数")).toBeTruthy();
+    expect(within(policyView).getByLabelText("最大保留会话空间数")).toBeTruthy();
+    expect(within(policyView).getByLabelText("会话空间保留天数")).toBeTruthy();
+
+    fireEvent.change(within(policyView).getByLabelText("最大同时运行会话空间数"), {
+      target: { value: "6" }
+    });
+    fireEvent.change(within(policyView).getByLabelText("最大保留会话空间数"), {
+      target: { value: "15" }
+    });
+    fireEvent.change(within(policyView).getByLabelText("会话空间保留天数"), {
+      target: { value: "14" }
+    });
+    fireEvent.click(within(policyView).getByRole("button", { name: "保存组织策略" }));
+    await waitFor(() => {
+      expect(updateOrgSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          maxRunningSessionSpaces: 6,
+          maxRetainedSessionSpaces: 15,
+          sessionSpaceRetentionDays: 14
+        })
+      );
+    });
+
+    // 2. QuotasUsageView: 目标维度仅包含 组织 / 成员 / 模型，不含 工作区
+    fireEvent.click(within(nav).getByText("配额与用量"));
+    const quotasView = await screen.findByTestId("admin-quotas-usage-view");
+    const targetTypeTrigger = within(quotasView).getByLabelText("目标维度");
+    const targetTypeOpts = readCustomSelectOptions(targetTypeTrigger);
+    expect(targetTypeOpts.map((o) => o.value)).toEqual(["org", "user", "model"]);
+    expect(targetTypeOpts.some((o) => o.text.includes("工作区"))).toBe(false);
+
+    // 3. MyResourcesView: 不包含工作区列表与创建表单
+    fireEvent.click(within(nav).getByText("我的模型与策略"));
+    const myRes = await screen.findByTestId("portal-my-resources-view");
+    expect(myRes.textContent).not.toContain("新建工作区");
+    expect(within(myRes).queryByPlaceholderText(/工作区/)).toBeNull();
   });
 });

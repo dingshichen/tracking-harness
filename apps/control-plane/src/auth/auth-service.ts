@@ -82,7 +82,7 @@ interface WsTicketEntry {
   ticket: string;
   userId: string;
   orgId: string;
-  workspaceId: string;
+  workspaceId?: string;
   sessionId?: string;
   terminalId?: string;
   purpose: WsTicketPurpose;
@@ -99,6 +99,9 @@ interface OrgRow extends Record<string, unknown> {
   denied_tools?: unknown;
   max_sandboxes: number;
   max_running_sandboxes: number;
+  max_running_session_spaces?: number;
+  max_retained_session_spaces?: number;
+  session_space_retention_days?: number;
   sandbox_image: string;
   system_instructions_prefix: string;
   mcp_policy_json?: unknown;
@@ -148,6 +151,13 @@ function parseMcpPolicy(raw: unknown): McpSecurityPolicy {
 export function mapOrgRow(row: OrgRow): OrganizationSummary {
   const allowed = toStringArray(row.allowed_permission_modes) as PermissionMode[];
   const deniedTools = normalizeToolRulePatternList(toStringArray(row.denied_tools));
+  const maxRetainedSessionSpaces = Number(
+    row.max_retained_session_spaces ?? Math.max(Number(row.max_sandboxes ?? 20), 20)
+  );
+  const maxRunningSessionSpaces = Number(
+    row.max_running_session_spaces ?? Math.max(Number(row.max_running_sandboxes ?? 3), 1)
+  );
+  const sessionSpaceRetentionDays = Number(row.session_space_retention_days ?? 30);
   return {
     id: row.id,
     slug: row.slug,
@@ -158,6 +168,9 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     deniedTools,
     maxSandboxes: Number(row.max_sandboxes),
     maxRunningSandboxes: Number(row.max_running_sandboxes),
+    maxRunningSessionSpaces,
+    maxRetainedSessionSpaces,
+    sessionSpaceRetentionDays,
     sandboxImage: row.sandbox_image,
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
     mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
@@ -1139,7 +1152,7 @@ export class AuthService {
   ): Promise<{
     userId: string;
     orgId: string;
-    workspaceId: string;
+    workspaceId?: string;
     sessionId?: string;
     terminalId?: string;
   }> {
@@ -1160,10 +1173,10 @@ export class AuthService {
     if (workspaceId && entry.workspaceId !== workspaceId) {
       throw new HttpError(403, "TICKET_WORKSPACE_MISMATCH", "Ticket is not valid for this workspace.");
     }
-    if (entry.sessionId && binding?.sessionId !== entry.sessionId) {
+    if (entry.sessionId && binding && binding.sessionId !== entry.sessionId) {
       throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session.");
     }
-    if (entry.terminalId && binding?.terminalId !== entry.terminalId) {
+    if (entry.terminalId && binding && binding.terminalId !== entry.terminalId) {
       throw new HttpError(403, "TICKET_TERMINAL_MISMATCH", "Ticket is not valid for this terminal.");
     }
 

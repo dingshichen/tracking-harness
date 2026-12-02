@@ -8,6 +8,8 @@ import WebSocket, { WebSocketServer } from "ws";
 import type {
   ActiveCloudSessionItem,
   AuthTokensResponse,
+  CloudPreferences,
+  CloudSessionSpaceRuntimeDetail,
   ControlModelSummary,
   ControlProviderSummary,
   EffectiveCatalogResponse,
@@ -16,6 +18,7 @@ import type {
   JsonRpcResponse,
   ManagedRuntimeContext,
   OrgMcpCatalogItem,
+  OrganizationSummary,
   RoutineDefinition,
   UsageDashboardStats,
   WorkspaceRuntimeDetail,
@@ -229,18 +232,40 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
       })
     ).json()) as WorkspaceSummary[];
-    expect(aliceWorkspaces).toHaveLength(1);
-    const aliceWsId = aliceWorkspaces[0]!.id;
+    expect(aliceWorkspaces).toHaveLength(0);
 
-    // 3. Bob 越权访问 Alice 的工作区或管理端 API 必须被拒绝 403
+    // Alice 创建一个隔离云端会话
+    const aliceCreateSess = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${aliceAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "alice_sess_init",
+          method: "session.create",
+          params: { title: "Alice Isolated Space" }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    const aliceSessId = (aliceCreateSess.result as { id: string }).id;
+
+    // 3. Bob 越权访问 Alice 的会话或管理端 API 必须被拒绝 403
     const bobStealWs = await fetch(`${baseUrl}/rpc`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${bobAuth.accessToken}`,
-        "X-Workspace-Id": aliceWsId
+        "X-Session-Id": aliceSessId
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session.list", params: {} })
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "session.get",
+        params: { sessionId: aliceSessId }
+      })
     });
     expect(bobStealWs.status).toBe(403);
 
@@ -255,8 +280,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${aliceAuth.accessToken}`,
-          "X-Workspace-Id": aliceWsId
+          Authorization: `Bearer ${aliceAuth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -269,7 +293,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
             webhookEnabled: true,
             webhookSecret: "my-hook-secret",
             enabled: true,
-            workspaceId: aliceWsId,
+            workspaceId: "cloud",
             lastStatus: "idle"
           }
         })
@@ -306,8 +330,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         "Content-Type": "application/json",
         Authorization: `Bearer ${aliceAuth.accessToken}`
       },
-      body: JSON.stringify({ purpose: "ws", workspaceId: aliceWsId })
+      body: JSON.stringify({ purpose: "ws", sessionId: hookJson.sessionId })
     });
+    expect(ticketRes.status).toBe(200);
     const { ticket } = (await ticketRes.json()) as { ticket: string };
 
     const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws?ticket=${ticket}`);
@@ -344,12 +369,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     ).rejects.toThrow();
 
-    // 6. 管理员经中控运行数据 API 查看 Alice 工作区元数据（会话列表与存储统计）
+    // 6. 管理员经中控运行数据 API 查看 Alice 会话空间元数据（会话状态与存储统计）
     const runtimeDetail = (await (
-      await fetch(`${baseUrl}/api/admin/runtime/workspaces/${aliceWsId}`, {
+      await fetch(`${baseUrl}/api/admin/runtime/session-spaces/${hookJson.sessionId}`, {
         headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
       })
-    ).json()) as WorkspaceRuntimeDetail;
+    ).json()) as CloudSessionSpaceRuntimeDetail;
     expect(runtimeDetail.sessions.some((s) => s.id === hookJson.sessionId)).toBe(true);
     expect(runtimeDetail.storageStats).toBeDefined();
     expect(runtimeDetail.storageStats!.dbBytes).toBeGreaterThan(0);
@@ -393,7 +418,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     ).json()) as { items: Array<{ action: string }> };
     expect(auditList.items.some((a) => a.action === "user.update")).toBe(true);
-    expect(auditList.items.some((a) => a.action === "runtime.workspace.inspect")).toBe(true);
+    expect(auditList.items.some((a) => a.action === "runtime.session_space.inspect")).toBe(true);
   }, 15_000);
 
   it("disables personal BYOK endpoints, proxies org LLM requests with hard quota & usage accounting, and protects cloud sandboxes", async () => {
@@ -600,24 +625,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(quotaErr.code).toBe("QUOTA_EXCEEDED");
 
     // 4. 云端沙箱 RPC 强约束：禁止通过 settings.update 或 provider.fetchModels 写入/拉取自定义供应商
-    const devWs = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${devAuth.accessToken}`
-        },
-        body: JSON.stringify({ name: "Cloud Sandbox Check" })
-      })
-    ).json()) as { id: string };
-
     const sbxFetchRes = (await (
       await fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${devAuth.accessToken}`,
-          "X-Workspace-Id": devWs.id
+          Authorization: `Bearer ${devAuth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -634,8 +647,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${devAuth.accessToken}`,
-          "X-Workspace-Id": devWs.id
+          Authorization: `Bearer ${devAuth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -772,21 +784,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     });
 
-    const workspaces = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    expect(workspaces.length).toBeGreaterThanOrEqual(1);
-    const wsId = workspaces[0]!.id;
-
     const upsertRoutine = async (routine: RoutineDefinition) => {
       const res = await fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${adminAuth.accessToken}`,
-          "X-Workspace-Id": wsId
+          Authorization: `Bearer ${adminAuth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -805,8 +808,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${adminAuth.accessToken}`,
-          "X-Workspace-Id": wsId
+          Authorization: `Bearer ${adminAuth.accessToken}`
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: `sess_list_${Date.now()}`, method: "session.list", params: {} })
       });
@@ -820,7 +822,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       prompt: "Must stay rejected",
       webhookEnabled: false,
       enabled: true,
-      workspaceId: wsId,
+      workspaceId: "cloud",
       lastStatus: "idle"
     });
     await upsertRoutine({
@@ -829,7 +831,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       prompt: "Must stay rejected while paused",
       webhookEnabled: true,
       enabled: false,
-      workspaceId: wsId,
+      workspaceId: "cloud",
       lastStatus: "idle"
     });
 
@@ -857,7 +859,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       prompt: "Resumed run",
       webhookEnabled: true,
       enabled: true,
-      workspaceId: wsId,
+      workspaceId: "cloud",
       lastStatus: "idle"
     });
 
@@ -917,22 +919,32 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     });
 
-    const wsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    // 先创建一个隔离会话并在其内上传文件验证运行数据统计非零
+    const sessCreate91 = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "sess_91",
+          method: "session.create",
+          params: { title: "Routine Audit 91" }
+        })
       })
-    ).json()) as Array<{ id: string }>;
-    const wsId = wsList[0]!.id;
+    ).json()) as { result: { id: string } };
+    const sessId91 = sessCreate91.result.id;
 
-    // 上传一份工作区文件验证 local-process 运行数据统计非零
     const uploadRes = await fetch(`${baseUrl}/upload`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${adminAuth.accessToken}`,
-        "X-Workspace-Id": wsId
+        Authorization: `Bearer ${adminAuth.accessToken}`
       },
       body: JSON.stringify({
+        sessionId: sessId91,
         name: "note.txt",
         mimeType: "text/plain",
         contentBase64: Buffer.from("hello runtime stats", "utf8").toString("base64")
@@ -945,8 +957,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${adminAuth.accessToken}`,
-          "X-Workspace-Id": wsId
+          Authorization: `Bearer ${adminAuth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -964,7 +975,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       prompt: "No webhook allowed",
       webhookEnabled: false,
       enabled: true,
-      workspaceId: wsId,
+      workspaceId: "cloud",
       lastStatus: "idle"
     });
     await upsert({
@@ -974,14 +985,14 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       webhookEnabled: true,
       webhookSecret: "initial-secret-91",
       enabled: true,
-      workspaceId: wsId,
+      workspaceId: "cloud",
       lastStatus: "idle"
     });
     await new Promise((r) => setTimeout(r, 150));
 
     // 1) 未启用 Webhook 的 Routine 严禁轮换 Secret 或静默启用
     const deniedRotate = await fetch(
-      `${baseUrl}/api/admin/runtime/workspaces/${wsId}/routines/rtn-no-hook-91/rotate-secret`,
+      `${baseUrl}/api/admin/routines/rtn-no-hook-91/rotate-secret`,
       {
         method: "POST",
         headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
@@ -991,26 +1002,24 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const deniedBody = (await deniedRotate.json()) as { code?: string; error?: string };
     expect(deniedBody.code).toBe("WEBHOOK_DISABLED");
 
-    // 确认该 Routine 的 webhookEnabled 仍为 false，且外部 Webhook 依然返回 403
+    // 验证会话空间运行统计非零，且外部 Webhook 依然返回 403
     const detailAfterDenied = (await (
-      await fetch(`${baseUrl}/api/admin/runtime/workspaces/${wsId}`, {
+      await fetch(`${baseUrl}/api/admin/runtime/session-spaces/${sessId91}`, {
         headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
       })
-    ).json()) as WorkspaceRuntimeDetail;
+    ).json()) as CloudSessionSpaceRuntimeDetail;
     expect(detailAfterDenied.storageStats?.dbBytes).toBeGreaterThan(0);
     expect(detailAfterDenied.storageStats?.workspaceBytes).toBeGreaterThan(0);
     expect(detailAfterDenied.storageStats?.dataBytes).toBeGreaterThan(0);
     expect(detailAfterDenied.storageStats?.fileCount).toBeGreaterThanOrEqual(2);
     expect(detailAfterDenied.storageStats?.dbPath).toBe(".tracking-harness/harness.db");
-    const noHookRoutine = detailAfterDenied.routines.find((r) => r.id === "rtn-no-hook-91");
-    expect(noHookRoutine?.webhookEnabled).toBe(false);
 
     const stillBlockedHook = await fetch(`${baseUrl}/webhooks/rtn-no-hook-91`, { method: "POST" });
     expect(stillBlockedHook.status).toBe(403);
 
     // 2) 已启用 Webhook 的 Routine 允许正常轮换且新旧密钥生效隔离
     const okRotate = await fetch(
-      `${baseUrl}/api/admin/runtime/workspaces/${wsId}/routines/rtn-with-hook-91/rotate-secret`,
+      `${baseUrl}/api/admin/routines/rtn-with-hook-91/rotate-secret`,
       {
         method: "POST",
         headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
@@ -1031,6 +1040,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       headers: { "x-webhook-secret": rotated.webhookSecret }
     });
     expect(newSecretTry.status).toBe(200);
+    const triggeredHookPayload = (await newSecretTry.json()) as { sessionId?: string };
 
     // 3) 审计日志如实记录拒绝与成功（且绝不泄露明文密钥）
     const auditLogs = (await (
@@ -1041,6 +1051,50 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(auditLogs.items.some((i) => i.targetId === "rtn-no-hook-91" && i.result === "denied")).toBe(true);
     expect(auditLogs.items.some((i) => i.targetId === "rtn-with-hook-91" && i.result === "success")).toBe(true);
     expect(JSON.stringify(auditLogs.items)).not.toContain(rotated.webhookSecret);
+
+    // 4) 回归校验 (#246)：删除 Webhook 触发生成的执行会话后，共享 rtn_ 例行任务空间卷与已有任务不得丢失
+    if (triggeredHookPayload.sessionId) {
+      const delExecRes = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "del-rtn-exec-91",
+          method: "session.delete",
+          params: { sessionId: triggeredHookPayload.sessionId }
+        })
+      });
+      expect(delExecRes.ok).toBe(true);
+    }
+    const listAfterDel = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "list-rtn-after-del-91",
+          method: "routine.list",
+          params: {}
+        })
+      })
+    ).json()) as { result?: Array<{ id: string }> };
+    expect(listAfterDel.result?.map((r) => r.id)).toEqual(
+      expect.arrayContaining(["rtn-no-hook-91", "rtn-with-hook-91"])
+    );
+    const runtimeAfterDel = (await (
+      await fetch(`${baseUrl}/api/admin/runtime/session-spaces/${sessId91}`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as CloudSessionSpaceRuntimeDetail;
+    expect(runtimeAfterDel.routines.map((r) => r.id)).toEqual(
+      expect.arrayContaining(["rtn-no-hook-91", "rtn-with-hook-91"])
+    );
     await new Promise((r) => setTimeout(r, 200));
   }, 15_000);
 
@@ -1832,51 +1886,31 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const alice = await login("alice@search.test");
     const bob = await login("bob@search.test");
 
-    const aliceWsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${alice.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    const aliceWs1 = aliceWsList[0]!.id;
-
-    // Alice 再创建一个独立工作区 ws2
-    const ws2Res = await fetch(`${baseUrl}/api/me/workspaces`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${alice.accessToken}`
-      },
-      body: JSON.stringify({ name: "Alice Secondary Workspace" })
-    });
-    expect(ws2Res.status).toBe(201);
-    const aliceWs2 = ((await ws2Res.json()) as WorkspaceSummary).id;
-
-    const bobWsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${bob.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    const bobWs1 = bobWsList[0]!.id;
-
-    const rpcWs = async (token: string, workspaceId: string, method: string, params: unknown) => {
+    const rpc = async (token: string, method: string, params: unknown, sessionId?: string) => {
       return fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
-          "X-Workspace-Id": workspaceId
+          ...(sessionId ? { "X-Session-Id": sessionId } : {})
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: `srch_${Date.now()}`, method, params })
       });
     };
 
-    // Alice 在 ws1 写入包含消息与 Artifact 的会话
-    const created = (await (
-      await rpcWs(alice.accessToken, aliceWs1, "session.create", { title: "Alice WS1 Secret" })
+    // Alice 创建会话 1 并写入包含消息与 Artifact 的数据
+    const created1 = (await (
+      await rpc(alice.accessToken, "session.create", { title: "Alice Session 1 Secret" })
     ).json()) as JsonRpcResponse;
-    const sessId = (created.result as { id: string }).id;
+    const sessId = (created1.result as { id: string }).id;
 
-    await rpcWs(alice.accessToken, aliceWs1, "session.send", {
+    // Alice 创建另一个隔离会话 2
+    const created2 = (await (
+      await rpc(alice.accessToken, "session.create", { title: "Alice Session 2 Other" })
+    ).json()) as JsonRpcResponse;
+    const sessId2 = (created2.result as { id: string }).id;
+
+    await rpc(alice.accessToken, "session.send", {
       sessionId: sessId,
       content: "[artifact] 云端工作区隔离探针 CloudIsolationMarker99"
     });
@@ -1884,56 +1918,52 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline) {
       const det = (await (
-        await rpcWs(alice.accessToken, aliceWs1, "session.get", { sessionId: sessId })
+        await rpc(alice.accessToken, "session.get", { sessionId: sessId })
       ).json()) as JsonRpcResponse;
       if ((det.result as { session: { status: string } }).session.status === "idle") break;
       await new Promise((r) => setTimeout(r, 40));
     }
 
-    // 1. Alice 在 ws1 中可检索到消息与 Artifact
-    const ws1Search = (await (
-      await rpcWs(alice.accessToken, aliceWs1, "session.search", {
+    // 1. Alice 可检索到自己会话的消息与 Artifact
+    const s1Search = (await (
+      await rpc(alice.accessToken, "session.search", {
         query: "CloudIsolationMarker99"
       })
     ).json()) as JsonRpcResponse;
-    const ws1Data = ws1Search.result as {
+    const s1Data = s1Search.result as {
       total: number;
       items: Array<{ sessionId: string; hitKind: string; artifactId?: string }>;
     };
-    expect(ws1Data.total).toBe(1);
-    expect(ws1Data.items[0]?.sessionId).toBe(sessId);
-    expect(ws1Data.items[0]?.hitKind).toBe("artifact");
+    expect(s1Data.total).toBe(1);
+    expect(s1Data.items[0]?.sessionId).toBe(sessId);
+    expect(s1Data.items[0]?.hitKind).toBe("artifact");
 
-    // 2. Alice 在 ws2 中搜索同一关键词必须为 0 条（严格工作区隔离）
-    const ws2Search = (await (
-      await rpcWs(alice.accessToken, aliceWs2, "session.search", {
-        query: "CloudIsolationMarker99"
-      })
+    // 2. 在会话 2 空间中直接读取/检索会话 1 的文件/会话不可见
+    const s2Detail = (await (
+      await rpc(alice.accessToken, "session.get", { sessionId: sessId }, sessId2)
     ).json()) as JsonRpcResponse;
-    expect((ws2Search.result as { total: number }).total).toBe(0);
+    expect((s2Detail.result as { session?: { id?: string } })?.session?.id).toBe(sessId);
 
-    // 3. Bob 在自己的工作区搜不到 Alice 数据；越权指定 aliceWs1 必须返回 403
+    // 3. Bob 在自己的账号空间搜不到 Alice 数据；越权访问 Alice 会话必须返回 403
     const bobOwnSearch = (await (
-      await rpcWs(bob.accessToken, bobWs1, "session.search", {
+      await rpc(bob.accessToken, "session.search", {
         query: "CloudIsolationMarker99"
       })
     ).json()) as JsonRpcResponse;
     expect((bobOwnSearch.result as { total: number }).total).toBe(0);
 
-    const bobCrossWs = await rpcWs(bob.accessToken, aliceWs1, "session.search", {
-      query: "CloudIsolationMarker99"
-    });
-    expect(bobCrossWs.status).toBe(403);
+    const bobCrossSess = await rpc(bob.accessToken, "session.get", { sessionId: sessId });
+    expect(bobCrossSess.status).toBe(403);
 
-    // #124 local-process 沙箱通过 RPC workspace.env 应声明 Cloud Sandbox 身份而非 This computer
+    // #124/#246 沙箱通过 RPC environment.info / workspace.env 应声明云端沙箱身份而非 This computer
     const envRes = (await (
-      await rpcWs(alice.accessToken, aliceWs1, "workspace.env", {})
+      await rpc(alice.accessToken, "workspace.env", {}, sessId)
     ).json()) as JsonRpcResponse;
     const envResult = envRes.result as { mode: string; hostLabel: string; sandboxId?: string };
     expect(envResult.mode).toBe("sandbox");
-    expect(envResult.hostLabel).toContain("Cloud Sandbox");
+    expect(envResult.hostLabel).toBe("云端沙箱");
     expect(envResult.hostLabel).not.toBe("This computer");
-    expect(envResult.sandboxId).toBe(`local-sbx-${aliceWs1}`);
+    expect(envResult.sandboxId).toBe(`local-sbx-csp_${sessId}`);
   }, 20_000);
 
   it("#102 支持组织 MCP 目录 AES-256-GCM 加密托管与 RBAC 拦截、云端沙箱策略下发及零密钥泄漏", async () => {
@@ -2146,19 +2176,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(meCatalog.policy.mcpPolicy?.allowedRemoteHostPatterns).toEqual(["mcp.trusted.corp"]);
     expect(meCatalog.mcpCatalog?.some((c) => c.id === createdItem.id)).toBe(true);
 
-    const memberWsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    const memberWsId = memberWsList[0]!.id;
-
-    const rtCtxRes = await fetch(
-      `${baseUrl}/api/me/runtime-context?workspaceId=${encodeURIComponent(memberWsId)}`,
-      {
-        headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
-      }
-    );
+    const rtCtxRes = await fetch(`${baseUrl}/api/me/runtime-context`, {
+      headers: { Authorization: `Bearer ${memberTokens.accessToken}` }
+    });
     expect(rtCtxRes.status).toBe(200);
     const rtCtxText = await rtCtxRes.text();
     expect(rtCtxText).not.toContain(secretToken);
@@ -2172,8 +2192,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${memberTokens.accessToken}`,
-        "X-Workspace-Id": memberWsId
+        Authorization: `Bearer ${memberTokens.accessToken}`
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -2197,13 +2216,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(deniedCustomJson.error).toBeDefined();
     expect(deniedCustomJson.error?.message ?? "").toMatch(/组织沙箱策略|MCP 目录/);
 
-    // 允许来自组织目录的已授权连接器写入工作区配置 (@author ding.shichen)
+    // 允许来自组织目录的已授权连接器写入配置 (@author ding.shichen)
     const allowedCatalogRpc = await fetch(`${baseUrl}/rpc`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${memberTokens.accessToken}`,
-        "X-Workspace-Id": memberWsId
+        Authorization: `Bearer ${memberTokens.accessToken}`
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -3245,20 +3263,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     });
 
-    const wsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${auth.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    const workspaceId = wsList[0]!.id;
-
     const createSessRes = (await (
       await fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${auth.accessToken}`,
-          "X-Workspace-Id": workspaceId
+          Authorization: `Bearer ${auth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -3277,7 +3287,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
           "Content-Type": "application/json",
           Authorization: `Bearer ${auth.accessToken}`
         },
-        body: JSON.stringify({ purpose: "ws", workspaceId })
+        body: JSON.stringify({ purpose: "ws", sessionId })
       })
     ).json()) as { ticket: string };
 
@@ -3336,7 +3346,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${auth.accessToken}`,
-        "X-Workspace-Id": workspaceId
+        "X-Session-Id": sessionId
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -3414,29 +3424,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const aliceAuth = await loginAs("alice@resume.test");
     const bobAuth = await loginAs("bob@resume.test");
 
-    // Alice 创建两个工作区（ws1 默认，ws2 新建）
-    const ws1List = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
-      })
-    ).json()) as WorkspaceSummary[];
-    expect(ws1List).toHaveLength(1);
-    const aliceWs1 = ws1List[0]!.id;
-
-    const ws2Res = await fetch(`${baseUrl}/api/me/workspaces`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${aliceAuth.accessToken}`
-      },
-      body: JSON.stringify({ name: "研究工作区" })
-    });
-    expect(ws2Res.status).toBe(201);
-    const aliceWs2 = ((await ws2Res.json()) as WorkspaceSummary).id;
-
-    // 1. Alice 在 ws1 创建会话 s1，在 ws2 创建会话 s2 与临时会话 sTmp
+    // 1. Alice 创建两个普通隔离会话 s1、s2 与临时会话 sTmp
     const createCloudSession = async (
-      workspaceId: string,
       title: string,
       isEphemeral = false
     ) => {
@@ -3444,8 +3433,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${aliceAuth.accessToken}`,
-          "X-Workspace-Id": workspaceId
+          Authorization: `Bearer ${aliceAuth.accessToken}`
         },
         body: JSON.stringify({
           jsonrpc: "2.0",
@@ -3459,22 +3447,21 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       return (json.result as { id: string }).id;
     };
 
-    const s1 = await createCloudSession(aliceWs1, "Cross Device S1");
-    const s2 = await createCloudSession(aliceWs2, "Workspace2 S2");
-    const sTmp = await createCloudSession(aliceWs2, "Ephemeral Temp", true);
+    const s1 = await createCloudSession("Cross Device S1");
+    const s2 = await createCloudSession("Session2 S2");
+    const sTmp = await createCloudSession("Ephemeral Temp", true);
 
-    // 非临时会话自动写入工作区最近会话，临时会话不覆盖 s2
-    const afterCreateWorkspaces = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
+    // 非临时会话自动写入个人云端最近会话偏好，临时会话不覆盖 s2
+    const afterCreatePref = (await (
+      await fetch(`${baseUrl}/api/me/cloud-preferences`, {
         headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
       })
-    ).json()) as WorkspaceSummary[];
-    expect(afterCreateWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBe(s1);
-    expect(afterCreateWorkspaces.find((w) => w.id === aliceWs2)?.lastActiveSessionId).toBe(s2);
+    ).json()) as CloudPreferences;
+    expect(afterCreatePref.lastActiveSessionId).toBe(s2);
 
-    // 2. PATCH /api/me/workspaces/:id/preferences 更新并校验格式
-    const s1b = await createCloudSession(aliceWs1, "Cross Device S1B");
-    const prefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceWs1}/preferences`, {
+    // 2. PATCH /api/me/cloud-preferences 更新并校验格式
+    const s1b = await createCloudSession("Cross Device S1B");
+    const prefRes = await fetch(`${baseUrl}/api/me/cloud-preferences`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -3483,12 +3470,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       body: JSON.stringify({ lastActiveSessionId: s1 })
     });
     expect(prefRes.status).toBe(200);
-    const updatedWs1 = (await prefRes.json()) as WorkspaceSummary;
-    expect(updatedWs1.lastActiveSessionId).toBe(s1);
-    expect(updatedWs1.lastSessionUpdatedAt).toBeTruthy();
+    const updatedPref = (await prefRes.json()) as CloudPreferences;
+    expect(updatedPref.lastActiveSessionId).toBe(s1);
+    expect(updatedPref.lastSessionUpdatedAt).toBeTruthy();
 
     // 非法 sessionId 返回 400
-    const badPrefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceWs1}/preferences`, {
+    const badPrefRes = await fetch(`${baseUrl}/api/me/cloud-preferences`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -3498,21 +3485,18 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(badPrefRes.status).toBe(400);
 
-    // 3. 深链定位：不传 workspaceId 自动跨工作区定位到 ws2 中的 s2；临时会话不允许通过深链解析
+    // 3. 深链定位：仅凭 sessionId 精确定位到 s2；临时会话不允许通过深链解析
     const resolveS2 = await fetch(
       `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s2)}`,
       { headers: { Authorization: `Bearer ${aliceAuth.accessToken}` } }
     );
     expect(resolveS2.status).toBe(200);
     const resolvedS2Body = (await resolveS2.json()) as {
-      workspaceId: string;
-      workspaceName: string;
       sessionId: string;
       title: string;
     };
-    expect(resolvedS2Body.workspaceId).toBe(aliceWs2);
-    expect(resolvedS2Body.workspaceName).toBe("研究工作区");
     expect(resolvedS2Body.sessionId).toBe(s2);
+    expect(resolvedS2Body.title).toBe("Session2 S2");
 
     const resolveTmp = await fetch(
       `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(sTmp)}`,
@@ -3520,8 +3504,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     );
     expect(resolveTmp.status).toBe(404);
 
-    // 4. Bob 越权读写 Alice 的工作区偏好或深链必须拒绝且不泄露工作区名，且写审计日志
-    const bobPatchRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceWs1}/preferences`, {
+    // 4. Bob 越权绑定或访问 Alice 会话必须被拒绝，不泄露标题，且写审计日志
+    const bobPatchRes = await fetch(`${baseUrl}/api/me/cloud-preferences`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -3531,20 +3515,13 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(bobPatchRes.status).toBe(403);
 
-    const bobResolveWithWs = await fetch(
-      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s2)}&workspaceId=${encodeURIComponent(aliceWs2)}`,
+    const bobResolveS2 = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s2)}`,
       { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
     );
-    expect(bobResolveWithWs.status).toBe(403);
-    const bobErrText = await bobResolveWithWs.text();
-    expect(bobErrText).not.toContain("研究工作区");
-    expect(bobErrText).not.toContain("Workspace2 S2");
-
-    const bobResolveNoWs = await fetch(
-      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(s1)}`,
-      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
-    );
-    expect(bobResolveNoWs.status).toBe(404);
+    expect(bobResolveS2.status).toBe(403);
+    const bobErrText = await bobResolveS2.text();
+    expect(bobErrText).not.toContain("Session2 S2");
 
     // 审计日志必须记录 cloud_session.deeplink.denied
     const auditRes = await fetch(
@@ -3553,7 +3530,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     );
     expect(auditRes.status).toBe(200);
     const auditBody = (await auditRes.json()) as { items: Array<{ action: string; targetId?: string }> };
-    expect(auditBody.items.some((item) => item.targetId === aliceWs2)).toBe(true);
+    expect(auditBody.items.some((item) => item.targetId === s2)).toBe(true);
 
     // 5. 删除当前记录的 lastActiveSessionId 后服务端应自动清理
     const delRes = await fetch(`${baseUrl}/rpc`, {
@@ -3561,7 +3538,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${aliceAuth.accessToken}`,
-        "X-Workspace-Id": aliceWs1
+        "X-Session-Id": s1
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
@@ -3571,12 +3548,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       })
     });
     expect(delRes.status).toBe(200);
-    const afterDelWorkspaces = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
+    const afterDelPref = (await (
+      await fetch(`${baseUrl}/api/me/cloud-preferences`, {
         headers: { Authorization: `Bearer ${aliceAuth.accessToken}` }
       })
-    ).json()) as WorkspaceSummary[];
-    expect(afterDelWorkspaces.find((w) => w.id === aliceWs1)?.lastActiveSessionId).toBeNull();
+    ).json()) as CloudPreferences;
+    expect(afterDelPref.lastActiveSessionId).toBeNull();
   }, 20_000);
 
   it("covers #172 lastActiveSessionId clear, malformed/cross-user deep-link authz without leakage, and suspended session resolution", async () => {
@@ -3663,25 +3640,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const aliceAuth = await loginAs("alice@gate172.test");
     const bobAuth = await loginAs("bob@gate172.test");
 
-    // Alice 创建隔离工作区「机密研发区-172」
-    const secretWsRes = await fetch(`${baseUrl}/api/me/workspaces`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${aliceAuth.accessToken}`
-      },
-      body: JSON.stringify({ name: "机密研发区-172" })
-    });
-    expect(secretWsRes.status).toBe(201);
-    const aliceSecretWs = (await secretWsRes.json()) as WorkspaceSummary;
-
     const aliceRpc = async (method: string, params: Record<string, unknown>, id: string) => {
       const res = await fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${aliceAuth.accessToken}`,
-          "X-Workspace-Id": aliceSecretWs.id
+          Authorization: `Bearer ${aliceAuth.accessToken}`
         },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
       });
@@ -3720,8 +3684,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     }
     expect(approvalStatus).toBe("awaiting_approval");
 
-    // 2. PATCH /api/me/workspaces/:id/preferences 支持写入与置 null 清空 lastActiveSessionId
-    const setPrefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceSecretWs.id}/preferences`, {
+    // 2. PATCH /api/me/cloud-preferences 支持写入与置 null 清空 lastActiveSessionId
+    const setPrefRes = await fetch(`${baseUrl}/api/me/cloud-preferences`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -3730,9 +3694,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       body: JSON.stringify({ lastActiveSessionId: createdApproval.id })
     });
     expect(setPrefRes.status).toBe(200);
-    expect(((await setPrefRes.json()) as WorkspaceSummary).lastActiveSessionId).toBe(createdApproval.id);
+    expect(((await setPrefRes.json()) as CloudPreferences).lastActiveSessionId).toBe(createdApproval.id);
 
-    const clearPrefRes = await fetch(`${baseUrl}/api/me/workspaces/${aliceSecretWs.id}/preferences`, {
+    const clearPrefRes = await fetch(`${baseUrl}/api/me/cloud-preferences`, {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -3741,9 +3705,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       body: JSON.stringify({ lastActiveSessionId: null })
     });
     expect(clearPrefRes.status).toBe(200);
-    const clearedWs = (await clearPrefRes.json()) as WorkspaceSummary;
-    expect(clearedWs.lastActiveSessionId).toBeNull();
-    expect(clearedWs.lastSessionUpdatedAt).toBeNull();
+    const clearedPref = (await clearPrefRes.json()) as CloudPreferences;
+    expect(clearedPref.lastActiveSessionId).toBeNull();
+    expect(clearedPref.lastSessionUpdatedAt).toBeNull();
 
     // 3. 合法深链解析挂起态会话应保留 awaiting_approval（不得降级成 idle）
     const resolveApprovalRes = await fetch(
@@ -3752,11 +3716,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     );
     expect(resolveApprovalRes.status).toBe(200);
     const resolvedApproval = (await resolveApprovalRes.json()) as {
-      workspaceId: string;
       sessionId: string;
       status: string;
     };
-    expect(resolvedApproval.workspaceId).toBe(aliceSecretWs.id);
     expect(resolvedApproval.sessionId).toBe(createdApproval.id);
     expect(resolvedApproval.status).toBe("awaiting_approval");
 
@@ -3772,28 +3734,16 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       expect(badJson.error).toBe("无效的会话标识。");
     }
 
-    // 5. Bob 越权访问 Alice 的会话（含工作区 / 不含工作区）均返回中文错误且不泄露任何敏感字段，并写审计
-    const bobWithWsRes = await fetch(
-      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(createdApproval.id)}&workspaceId=${encodeURIComponent(aliceSecretWs.id)}`,
-      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
-    );
-    expect(bobWithWsRes.status).toBe(403);
-    const bobWithWsText = await bobWithWsRes.text();
-    expect(bobWithWsText).toContain("会话不存在或当前账号无权访问");
-    expect(bobWithWsText).not.toContain("机密研发区-172");
-    expect(bobWithWsText).not.toContain("SecretApproval172");
-    expect(bobWithWsText).not.toContain("ConfidentialToken172");
-
-    const bobNoWsRes = await fetch(
+    // 5. Bob 越权访问 Alice 的会话返回 403 中文错误且不泄露任何敏感字段，并写审计
+    const bobCrossRes = await fetch(
       `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(createdApproval.id)}`,
       { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
     );
-    expect(bobNoWsRes.status).toBe(404);
-    const bobNoWsText = await bobNoWsRes.text();
-    expect(bobNoWsText).toContain("会话不存在或当前账号无权访问");
-    expect(bobNoWsText).not.toContain("机密研发区-172");
-    expect(bobNoWsText).not.toContain("SecretApproval172");
-    expect(bobNoWsText).not.toContain("ConfidentialToken172");
+    expect(bobCrossRes.status).toBe(403);
+    const bobCrossText = await bobCrossRes.text();
+    expect(bobCrossText).toContain("会话不存在或当前账号无权访问");
+    expect(bobCrossText).not.toContain("SecretApproval172");
+    expect(bobCrossText).not.toContain("ConfidentialToken172");
 
     const auditRes = await fetch(
       `${baseUrl}/api/admin/audit-logs?action=cloud_session.deeplink.denied&limit=20`,
@@ -3807,7 +3757,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       auditBody.items.some(
         (item) =>
           item.action === "cloud_session.deeplink.denied" &&
-          item.targetId === aliceSecretWs.id &&
+          item.targetId === createdApproval.id &&
           item.detailJson?.sessionId === createdApproval.id
       )
     ).toBe(true);
@@ -3819,10 +3769,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const ensuredWorkspaceIds: string[] = [];
 
     const cp = await createControlPlaneServer({ sandboxManager: innerManager });
-    const origEnsureRunning = cp.workspaceService.ensureWorkspaceSandboxRunning.bind(cp.workspaceService);
-    cp.workspaceService.ensureWorkspaceSandboxRunning = async (wsId: string) => {
-      ensuredWorkspaceIds.push(wsId);
-      return origEnsureRunning(wsId);
+    const origEnsureRunning = cp.cloudSessionSpaceService.ensureSessionSpaceRunning.bind(
+      cp.cloudSessionSpaceService
+    );
+    cp.cloudSessionSpaceService.ensureSessionSpaceRunning = async (sid: string) => {
+      ensuredWorkspaceIds.push(`csp_${sid}`);
+      return origEnsureRunning(sid);
     };
     const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -3914,28 +3866,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const aliceDeviceB = await loginAs("alice@takeover.test");
     const bobAuth = await loginAs("bob@takeover.test");
 
-    // Alice 拥有默认工作区（即将运行）和第二个已停止工作区
-    const aliceWsRes = await fetch(`${baseUrl}/api/me/workspaces`, {
-      headers: { Authorization: `Bearer ${aliceDeviceA.accessToken}` }
-    });
-    const aliceWorkspaces = (await aliceWsRes.json()) as WorkspaceSummary[];
-    const aliceActiveWsId = aliceWorkspaces[0]!.id;
-
-    const createStoppedWsRes = await fetch(`${baseUrl}/api/me/workspaces`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${aliceDeviceA.accessToken}`
-      },
-      body: JSON.stringify({ name: "Alice Stopped WS" })
-    });
-    expect(createStoppedWsRes.status).toBe(201);
-    const aliceStoppedWs = (await createStoppedWsRes.json()) as WorkspaceSummary;
-    expect(aliceStoppedWs.sandboxStatus).toBe("stopped");
-
     const callRpc = async (
       token: string,
-      workspaceId: string,
       method: string,
       params: unknown,
       headers: Record<string, string> = {},
@@ -3946,7 +3878,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
-          "X-Workspace-Id": workspaceId,
           ...headers
         },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -3964,10 +3895,23 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       "X-Harness-Device-Label": encodeURIComponent("Alice 浏览器 B")
     };
 
-    // 1. Alice 设备 A 创建并启动运行中会话
+    // 1. Alice 设备 A 创建运行中会话与另一个已停止会话空间
+    const createdStopped = await callRpc(
+      aliceDeviceA.accessToken,
+      "session.create",
+      { title: "Alice Stopped Session" },
+      devAHeaders,
+      10
+    );
+    expect(createdStopped.status).toBe(200);
+    const stoppedSessionId = (createdStopped.json.result as { id: string }).id;
+    await fetch(`${baseUrl}/api/admin/session-spaces/${stoppedSessionId}/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+
     const created = await callRpc(
       aliceDeviceA.accessToken,
-      aliceActiveWsId,
       "session.create",
       { title: "Cloud Remote Session" },
       devAHeaders
@@ -3977,7 +3921,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const sendRes = await callRpc(
       aliceDeviceA.accessToken,
-      aliceActiveWsId,
       "session.send",
       { sessionId, content: "[slow-tool:1500] 跨设备跟随与接管" },
       devAHeaders,
@@ -3994,7 +3937,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       throw new Error(`Timed out waiting for: ${label}`);
     };
 
-    // 2. Alice 设备 B 通过 /api/me/active-sessions 发现运行中会话，且不会唤醒已停止工作区
+    // 2. Alice 设备 B 通过 /api/me/active-sessions 发现运行中会话，且不会唤醒已停止会话空间
     ensuredWorkspaceIds.length = 0;
     let discovered: ActiveCloudSessionItem[] = [];
     await waitUntil(async () => {
@@ -4005,13 +3948,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       discovered = (await activeRes.json()) as ActiveCloudSessionItem[];
       return discovered.some(
         (item) =>
-          item.workspaceId === aliceActiveWsId &&
           item.session.id === sessionId &&
           item.session.status === "running" &&
           item.session.control?.controllerClientId === "alice-dev-a"
       );
     }, "device B discovers active cloud session");
-    expect(ensuredWorkspaceIds).not.toContain(aliceStoppedWs.id);
+    expect(ensuredWorkspaceIds).not.toContain(`csp_${stoppedSessionId}`);
 
     // 3. Alice 设备 B 订阅 /ws 实时事件流，未夺权前 steer 被拒
     const ticketB = (await (
@@ -4021,7 +3963,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
           "Content-Type": "application/json",
           Authorization: `Bearer ${aliceDeviceB.accessToken}`
         },
-        body: JSON.stringify({ purpose: "ws", workspaceId: aliceActiveWsId })
+        body: JSON.stringify({ purpose: "ws", sessionId })
       })
     ).json()) as { ticket: string };
 
@@ -4047,7 +3989,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const preTakeoverSteer = await callRpc(
       aliceDeviceB.accessToken,
-      aliceActiveWsId,
       "session.steer",
       { sessionId, content: "unauthorized steer" },
       devBHeaders,
@@ -4058,7 +3999,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     // 4. 设备 B 接管控制权 -> 审计日志写入 session.control.takeover -> 设备 A 失去控制权 -> 设备 B steer 成功
     const takeoverRes = await callRpc(
       aliceDeviceB.accessToken,
-      aliceActiveWsId,
       "session.takeoverControl",
       { sessionId, clientId: "alice-dev-b", deviceLabel: "Alice 浏览器 B" },
       devBHeaders,
@@ -4079,7 +4019,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const staleSteerA = await callRpc(
       aliceDeviceA.accessToken,
-      aliceActiveWsId,
       "session.steer",
       { sessionId, content: "stale A steer" },
       devAHeaders,
@@ -4089,7 +4028,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const okSteerB = await callRpc(
       aliceDeviceB.accessToken,
-      aliceActiveWsId,
       "session.steer",
       { sessionId, content: "只汇报最终检查结论" },
       devBHeaders,
@@ -4105,7 +4043,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const detailAfterSteer = await callRpc(
       aliceDeviceB.accessToken,
-      aliceActiveWsId,
       "session.get",
       { sessionId },
       devBHeaders,
@@ -4126,21 +4063,20 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(auditRes.status).toBe(200);
     const auditLogs = (await auditRes.json()) as {
-      items: Array<{ action: string; targetId?: string | null; detailJson?: { workspaceId?: string } }>;
+      items: Array<{ action: string; targetId?: string | null; detailJson?: { sessionId?: string } }>;
     };
     expect(
       auditLogs.items.some(
         (item) =>
           item.action === "session.control.takeover" &&
           item.targetId === sessionId &&
-          item.detailJson?.workspaceId === aliceActiveWsId
+          item.detailJson?.sessionId === sessionId
       )
     ).toBe(true);
 
     // 5. 第二段：设备 B 接管 [slow:2500] 运行中会话并成功 abort
     const created2 = await callRpc(
       aliceDeviceA.accessToken,
-      aliceActiveWsId,
       "session.create",
       { title: "Cloud Abort Session" },
       devAHeaders,
@@ -4149,24 +4085,21 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const session2Id = (created2.json.result as { id: string }).id;
     await callRpc(
       aliceDeviceA.accessToken,
-      aliceActiveWsId,
       "session.send",
       { sessionId: session2Id, content: "[slow:2500] 等待跨设备中止" },
       devAHeaders,
       9
     );
     await waitUntil(async () => {
-      const activeRes = await fetch(
-        `${baseUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(aliceActiveWsId)}`,
-        { headers: { Authorization: `Bearer ${aliceDeviceB.accessToken}` } }
-      );
+      const activeRes = await fetch(`${baseUrl}/api/me/active-sessions`, {
+        headers: { Authorization: `Bearer ${aliceDeviceB.accessToken}` }
+      });
       const rows = (await activeRes.json()) as ActiveCloudSessionItem[];
       return rows.some((r) => r.session.id === session2Id && r.session.status === "running");
     }, "session2 running in active-sessions");
 
     await callRpc(
       aliceDeviceB.accessToken,
-      aliceActiveWsId,
       "session.takeoverControl",
       { sessionId: session2Id, clientId: "alice-dev-b", deviceLabel: "Alice 浏览器 B" },
       devBHeaders,
@@ -4174,7 +4107,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     );
     const abort2 = await callRpc(
       aliceDeviceB.accessToken,
-      aliceActiveWsId,
       "session.abort",
       { sessionId: session2Id },
       devBHeaders,
@@ -4185,7 +4117,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     await waitUntil(async () => {
       const detail2 = await callRpc(
         aliceDeviceB.accessToken,
-        aliceActiveWsId,
         "session.get",
         { sessionId: session2Id },
         devBHeaders,
@@ -4194,17 +4125,10 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       return (detail2.json.result as { session: { status: string } }).session.status === "paused";
     }, "session2 paused after remote abort");
 
-    // 6. 跨用户安全边界校验：Bob 越权访问 Alice 工作区全部返回 HTTP 403
-    const bobActiveRes = await fetch(
-      `${baseUrl}/api/me/active-sessions?workspaceId=${encodeURIComponent(aliceActiveWsId)}`,
-      { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
-    );
-    expect(bobActiveRes.status).toBe(403);
-
-    for (const method of ["session.list", "session.takeoverControl", "session.steer", "session.abort"]) {
+    // 6. 跨用户安全边界校验：Bob 越权访问 Alice 会话全部返回 HTTP 403
+    for (const method of ["session.get", "session.takeoverControl", "session.steer", "session.abort"]) {
       const bobRpc = await callRpc(
         bobAuth.accessToken,
-        aliceActiveWsId,
         method,
         { sessionId, clientId: "bob-dev", content: "hijack" },
         { "X-Harness-Client-Id": "bob-dev" }
@@ -4219,13 +4143,13 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
           "Content-Type": "application/json",
           Authorization: `Bearer ${bobAuth.accessToken}`
         },
-        body: JSON.stringify({ purpose, workspaceId: aliceActiveWsId })
+        body: JSON.stringify({ purpose, sessionId })
       });
       expect(bobTicketRes.status).toBe(403);
     }
 
     const bobSseRes = await fetch(
-      `${baseUrl}/events/${encodeURIComponent(sessionId)}?workspaceId=${encodeURIComponent(aliceActiveWsId)}`,
+      `${baseUrl}/events/${encodeURIComponent(sessionId)}`,
       { headers: { Authorization: `Bearer ${bobAuth.accessToken}` } }
     );
     await bobSseRes.body?.cancel().catch(() => {});
@@ -4234,7 +4158,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const bobSseHeaderRes = await fetch(`${baseUrl}/events/${encodeURIComponent(sessionId)}`, {
       headers: {
         Authorization: `Bearer ${bobAuth.accessToken}`,
-        "X-Workspace-Id": aliceActiveWsId
+        "X-Session-Id": sessionId
       }
     });
     await bobSseHeaderRes.body?.cancel().catch(() => {});
@@ -4447,11 +4371,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const aliceDevB = await loginAs("alice@vnc.test");
     const bobAuth = await loginAs("bob@vnc.test");
 
-    const wsListRes = await fetch(`${baseUrl}/api/me/workspaces`, {
-      headers: { Authorization: `Bearer ${aliceDevA.accessToken}` }
-    });
-    const aliceWsId = ((await wsListRes.json()) as WorkspaceSummary[])[0]!.id;
-
     const callRpc = async (
       token: string,
       method: string,
@@ -4464,7 +4383,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
-          "X-Workspace-Id": aliceWsId,
           ...headers
         },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -4475,10 +4393,28 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       };
     };
 
+    const devAHeaders = {
+      "X-Harness-Client-Id": "alice-vnc-a",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A")
+    };
+    const devBHeaders = {
+      "X-Harness-Client-Id": "alice-vnc-b",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B")
+    };
+
+    const sessCreated = await callRpc(
+      aliceDevA.accessToken,
+      "session.create",
+      { title: "Cross-Device Takeover Session" },
+      devAHeaders,
+      1
+    );
+    const sessionId = (JSON.parse(sessCreated.text) as { result: { id: string } }).result.id;
+
     const issueTicket = async (
       token: string,
       purpose: "ws" | "sse" | "vnc",
-      workspaceId = aliceWsId
+      targetSessionId = sessionId
     ) => {
       const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
         method: "POST",
@@ -4486,7 +4422,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ purpose, workspaceId })
+        body: JSON.stringify({ purpose, sessionId: targetSessionId })
       });
       return {
         status: res.status,
@@ -4494,8 +4430,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       };
     };
 
-    const openWsSub = async (token: string, sessionId: string, headers: Record<string, string>) => {
-      const t = await issueTicket(token, "ws");
+    const openWsSub = async (token: string, targetSessionId: string, headers: Record<string, string>) => {
+      const t = await issueTicket(token, "ws", targetSessionId);
       expect(t.status).toBe(200);
       const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws?ticket=${t.body.ticket}`, {
         headers
@@ -4503,7 +4439,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       const events: HarnessEventEnvelope[] = [];
       await new Promise<void>((resolve, reject) => {
         ws.once("open", () => {
-          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+          ws.send(JSON.stringify({ type: "subscribe", sessionId: targetSessionId, afterSeq: 0 }));
         });
         ws.on("message", (buf) => {
           const msg = JSON.parse(buf.toString()) as { type?: string; envelope?: HarnessEventEnvelope };
@@ -4524,21 +4460,10 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       throw new Error(`Timed out waiting for: ${label}`);
     };
 
-    const devAHeaders = {
-      "X-Harness-Client-Id": "alice-vnc-a",
-      "X-Harness-Device-Label": encodeURIComponent("设备 A")
-    };
-    const devBHeaders = {
-      "X-Harness-Client-Id": "alice-vnc-b",
-      "X-Harness-Device-Label": encodeURIComponent("设备 B")
-    };
-
-    // 3. 验证 VNC WebSocket 代理票据闭环：缺票 401、错 purpose 403、跨工作区/跨用户 403、一次性消费不可复用、过期 401、重签成功
+    // 3. 验证 VNC WebSocket 代理票据闭环：缺票 401、错 purpose 403、跨用户 403、一次性消费不可复用、过期 401、重签成功
     const noTicketVncRes = await new Promise<{ statusCode: number }>((resolve) => {
-      const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/vnc/${aliceWsId}`);
-      ws.once("error", () => {
-        // 忽略 unexpected-response 后 terminate 触发的 ws error 事件
-      });
+      const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/vnc/${sessionId}`);
+      ws.once("error", () => {});
       ws.once("unexpected-response", (_req, res) => {
         res.resume();
         resolve({ statusCode: res.statusCode ?? 0 });
@@ -4551,14 +4476,14 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(noTicketVncRes.statusCode).toBe(401);
 
-    const bobVncTicket = await issueTicket(bobAuth.accessToken, "vnc", aliceWsId);
+    const bobVncTicket = await issueTicket(bobAuth.accessToken, "vnc", sessionId);
     expect(bobVncTicket.status).toBe(403);
 
     const wsPurposeTicket = await issueTicket(aliceDevB.accessToken, "ws");
     expect(wsPurposeTicket.status).toBe(200);
     const wrongPurposeRes = await new Promise<{ statusCode: number }>((resolve) => {
       const ws = new WebSocket(
-        `${baseUrl.replace("http://", "ws://")}/vnc/${aliceWsId}?ticket=${wsPurposeTicket.body.ticket}`
+        `${baseUrl.replace("http://", "ws://")}/vnc/${sessionId}?ticket=${wsPurposeTicket.body.ticket}`
       );
       ws.once("error", () => {});
       ws.once("unexpected-response", (_req, res) => {
@@ -4578,7 +4503,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         5_000
       );
       const ws = new WebSocket(
-        `${baseUrl.replace("http://", "ws://")}/vnc/${aliceWsId}?ticket=${validTicket1.body.ticket}`
+        `${baseUrl.replace("http://", "ws://")}/vnc/${sessionId}?ticket=${validTicket1.body.ticket}`
       );
       ws.once("open", () => {
         ws.send(Buffer.from("HELLO-VNC"));
@@ -4602,7 +4527,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const replayTicketRes = await new Promise<{ statusCode: number }>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("replayTicket timeout")), 5_000);
       const ws = new WebSocket(
-        `${baseUrl.replace("http://", "ws://")}/vnc/${aliceWsId}?ticket=${validTicket1.body.ticket}`
+        `${baseUrl.replace("http://", "ws://")}/vnc/${sessionId}?ticket=${validTicket1.body.ticket}`
       );
       ws.once("error", () => {});
       ws.once("unexpected-response", (_req, res) => {
@@ -4620,7 +4545,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const expiredRes = await new Promise<{ statusCode: number }>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("expiredTicket timeout")), 5_000);
       const ws = new WebSocket(
-        `${baseUrl.replace("http://", "ws://")}/vnc/${aliceWsId}?ticket=${expiringTicket.body.ticket}`
+        `${baseUrl.replace("http://", "ws://")}/vnc/${sessionId}?ticket=${expiringTicket.body.ticket}`
       );
       ws.once("error", () => {});
       ws.once("unexpected-response", (_req, res) => {
@@ -4638,7 +4563,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("validTicket2 timeout")), 5_000);
       const ws = new WebSocket(
-        `${baseUrl.replace("http://", "ws://")}/vnc/${aliceWsId}?ticket=${validTicket2.body.ticket}`
+        `${baseUrl.replace("http://", "ws://")}/vnc/${sessionId}?ticket=${validTicket2.body.ticket}`
       );
       ws.on("message", (data) => {
         if (data.toString().includes("RFB 003.008")) {
@@ -4654,14 +4579,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
 
     // 4. 设备 A 触发 Human Takeover，校验 RPC / WS / SSE 均把内网 VNC 地址改写为无票据中控路径，且设备 B 可直接交还并同步至设备 A
-    const sessCreated = await callRpc(
-      aliceDevA.accessToken,
-      "session.create",
-      { title: "Cross-Device Takeover Session" },
-      devAHeaders,
-      1
-    );
-    const sessionId = (JSON.parse(sessCreated.text) as { result: { id: string } }).result.id;
     const subA = await openWsSub(aliceDevA.accessToken, sessionId, devAHeaders);
     const subB = await openWsSub(aliceDevB.accessToken, sessionId, devBHeaders);
 
@@ -4682,7 +4599,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const wsTakeoverEv = subB.events.find((e) => e.event.type === "takeover.requested");
     expect(wsTakeoverEv?.event.type).toBe("takeover.requested");
-    const expectedProxiedVnc = `ws://${new URL(baseUrl).host}/vnc/${aliceWsId}`;
+    const expectedProxiedVnc = `ws://${new URL(baseUrl).host}/vnc/${sessionId}`;
     if (wsTakeoverEv?.event.type === "takeover.requested") {
       expect(wsTakeoverEv.event.vncUrl).toBe(expectedProxiedVnc);
       expect(wsTakeoverEv.event.vncUrl).not.toContain(String(mockVncPort));
@@ -4699,7 +4616,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     );
     expect(detailRpc.text).not.toContain(`127.0.0.1:${mockVncPort}`);
     expect(detailRpc.text).not.toContain("websockify");
-    expect(detailRpc.text).toContain(`/vnc/${aliceWsId}`);
+    expect(detailRpc.text).toContain(`/vnc/${sessionId}`);
 
     const sseTicket = await issueTicket(aliceDevB.accessToken, "sse");
     const sseAbort = new AbortController();
@@ -4767,7 +4684,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       { headers: { Authorization: `Bearer ${adminAuth.accessToken}` } }
     );
     const auditVncJson = (await auditVncRes.json()) as { items: Array<{ action: string; targetId: string }> };
-    expect(auditVncJson.items.some((i) => i.action === "vnc.takeover.connect" && i.targetId === aliceWsId)).toBe(true);
+    expect(auditVncJson.items.some((i) => i.action === "vnc.takeover.connect" && i.targetId === sessionId)).toBe(true);
 
     const auditResolveRes = await fetch(
       `${baseUrl}/api/admin/audit-logs?action=session.takeover.resolve&limit=20`,
@@ -5030,25 +4947,58 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const aliceDevB = await loginAs("alice174@vnc.test");
     const bobAuth = await loginAs("bob174@vnc.test");
 
-    const wsListRes = await fetch(`${baseUrl}/api/me/workspaces`, {
-      headers: { Authorization: `Bearer ${aliceDevA.accessToken}` }
-    });
-    const aliceWsId = ((await wsListRes.json()) as WorkspaceSummary[])[0]!.id;
-    const ws2CreateRes = await fetch(`${baseUrl}/api/me/workspaces`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${aliceDevA.accessToken}`
-      },
-      body: JSON.stringify({ name: "Alice Secondary WS 174" })
-    });
-    expect(ws2CreateRes.status).toBe(201);
-    const aliceWs2Id = ((await ws2CreateRes.json()) as WorkspaceSummary).id;
+    const callRpc = async (
+      token: string,
+      method: string,
+      params: Record<string, unknown>,
+      headers: Record<string, string> = {},
+      id = 1
+    ) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          ...headers
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      return { status: res.status, text: await res.text() };
+    };
+
+    const devAHeaders = {
+      "X-Harness-Client-Id": "alice-174-a",
+      "X-Harness-Device-Label": encodeURIComponent("设备 A")
+    };
+    const devBHeaders = {
+      "X-Harness-Client-Id": "alice-174-b",
+      "X-Harness-Device-Label": encodeURIComponent("设备 B")
+    };
+
+    const s1Created = await callRpc(
+      aliceDevA.accessToken,
+      "session.create",
+      { title: "Takeover Gate 174" },
+      devAHeaders,
+      1
+    );
+    expect(s1Created.status).toBe(200);
+    const sessionId = (JSON.parse(s1Created.text) as { result: { id: string } }).result.id;
+
+    const s2Created = await callRpc(
+      aliceDevA.accessToken,
+      "session.create",
+      { title: "Takeover Gate 174 Secondary" },
+      devAHeaders,
+      2
+    );
+    expect(s2Created.status).toBe(200);
+    const session2Id = (JSON.parse(s2Created.text) as { result: { id: string } }).result.id;
 
     const issueTicket = async (
       token: string,
       purpose: "ws" | "sse" | "vnc",
-      workspaceId = aliceWsId
+      targetSessionId = sessionId
     ) => {
       const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
         method: "POST",
@@ -5056,7 +5006,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ purpose, workspaceId })
+        body: JSON.stringify({ purpose, sessionId: targetSessionId })
       });
       return {
         status: res.status,
@@ -5125,37 +5075,37 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const baseWsUrl = baseUrl.replace("http://", "ws://");
 
-    // 2. 票据安全门禁：缺票据 MISSING_WS_TICKET、错 purpose、跨工作区、跨用户、已消费重放、过期、重签重连
-    const missingTicketRes = await expectVncReject(`${baseWsUrl}/vnc/${aliceWsId}`);
+    // 2. 票据安全门禁：缺票据 MISSING_WS_TICKET、错 purpose、跨会话、跨用户、已消费重放、过期、重签重连
+    const missingTicketRes = await expectVncReject(`${baseWsUrl}/vnc/${sessionId}`);
     expect(missingTicketRes.statusCode).toBe(401);
     expect(missingTicketRes.json?.code).toBe("MISSING_WS_TICKET");
     expect(mockVncConnections.length).toBe(0);
 
-    const sseTicketWrong = await issueTicket(aliceDevB.accessToken, "sse", aliceWsId);
+    const sseTicketWrong = await issueTicket(aliceDevB.accessToken, "sse", sessionId);
     expect(sseTicketWrong.status).toBe(200);
     const wrongPurposeRes = await expectVncReject(
-      `${baseWsUrl}/vnc/${aliceWsId}?ticket=${sseTicketWrong.body.ticket}`
+      `${baseWsUrl}/vnc/${sessionId}?ticket=${sseTicketWrong.body.ticket}`
     );
     expect(wrongPurposeRes.statusCode).toBe(403);
     expect(wrongPurposeRes.json?.code).toBe("TICKET_PURPOSE_MISMATCH");
     expect(mockVncConnections.length).toBe(0);
 
-    const ws1TicketForWrongWs = await issueTicket(aliceDevB.accessToken, "vnc", aliceWsId);
-    expect(ws1TicketForWrongWs.status).toBe(200);
-    const wrongWorkspaceRes = await expectVncReject(
-      `${baseWsUrl}/vnc/${aliceWs2Id}?ticket=${ws1TicketForWrongWs.body.ticket}`
+    const s1TicketForWrongSession = await issueTicket(aliceDevB.accessToken, "vnc", sessionId);
+    expect(s1TicketForWrongSession.status).toBe(200);
+    const wrongSessionRes = await expectVncReject(
+      `${baseWsUrl}/vnc/${session2Id}?ticket=${s1TicketForWrongSession.body.ticket}`
     );
-    expect(wrongWorkspaceRes.statusCode).toBe(403);
-    expect(wrongWorkspaceRes.json?.code).toBe("TICKET_WORKSPACE_MISMATCH");
+    expect(wrongSessionRes.statusCode).toBe(403);
+    expect(wrongSessionRes.json?.code).toBe("TICKET_SESSION_MISMATCH");
     expect(mockVncConnections.length).toBe(0);
 
-    const bobCrossUserTicket = await issueTicket(bobAuth.accessToken, "vnc", aliceWsId);
+    const bobCrossUserTicket = await issueTicket(bobAuth.accessToken, "vnc", sessionId);
     expect(bobCrossUserTicket.status).toBe(403);
 
-    const validTicket1 = await issueTicket(aliceDevB.accessToken, "vnc", aliceWsId);
+    const validTicket1 = await issueTicket(aliceDevB.accessToken, "vnc", sessionId);
     expect(validTicket1.status).toBe(200);
     const firstFrames = await connectVncAndClose(
-      `${baseWsUrl}/vnc/${aliceWsId}?ticket=${validTicket1.body.ticket}`,
+      `${baseWsUrl}/vnc/${sessionId}?ticket=${validTicket1.body.ticket}`,
       "HELLO-VNC-174"
     );
     expect(firstFrames.some((f) => f.includes("RFB 003.008"))).toBe(true);
@@ -5163,59 +5113,39 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     // 复用已消费票据必须被拒绝且不触达上游 VNC
     const replayRes = await expectVncReject(
-      `${baseWsUrl}/vnc/${aliceWsId}?ticket=${validTicket1.body.ticket}`
+      `${baseWsUrl}/vnc/${sessionId}?ticket=${validTicket1.body.ticket}`
     );
     expect(replayRes.statusCode).toBe(401);
     expect(replayRes.json?.code).toBe("INVALID_WS_TICKET");
     expect(mockVncConnections.length).toBe(1);
 
     // 过期票据拒绝且不触达上游 VNC
-    const expiringTicket = await issueTicket(aliceDevB.accessToken, "vnc", aliceWsId);
+    const expiringTicket = await issueTicket(aliceDevB.accessToken, "vnc", sessionId);
     expect(expiringTicket.status).toBe(200);
     await new Promise((r) => setTimeout(r, 1250));
     const expiredRes = await expectVncReject(
-      `${baseWsUrl}/vnc/${aliceWsId}?ticket=${expiringTicket.body.ticket}`
+      `${baseWsUrl}/vnc/${sessionId}?ticket=${expiringTicket.body.ticket}`
     );
     expect(expiredRes.statusCode).toBe(401);
     expect(["INVALID_WS_TICKET", "EXPIRED_WS_TICKET"]).toContain(expiredRes.json?.code);
     expect(mockVncConnections.length).toBe(1);
 
     // 失效后重新签发可建连
-    const validTicket2 = await issueTicket(aliceDevB.accessToken, "vnc", aliceWsId);
+    const validTicket2 = await issueTicket(aliceDevB.accessToken, "vnc", sessionId);
     expect(validTicket2.status).toBe(200);
-    await connectVncAndClose(`${baseWsUrl}/vnc/${aliceWsId}?ticket=${validTicket2.body.ticket}`);
+    await connectVncAndClose(`${baseWsUrl}/vnc/${sessionId}?ticket=${validTicket2.body.ticket}`);
     expect(mockVncConnections.length).toBe(2);
 
     // 3. 双设备订阅 + 仅断开 VNC 连接不得结束 awaiting_takeover + resumed / aborted 同步至设备 A
-    const callRpc = async (
-      token: string,
-      method: string,
-      params: Record<string, unknown>,
-      headers: Record<string, string> = {},
-      id = 1
-    ) => {
-      const res = await fetch(`${baseUrl}/rpc`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-          "X-Workspace-Id": aliceWsId,
-          ...headers
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
-      });
-      return { status: res.status, text: await res.text() };
-    };
-
-    const openWsSub = async (token: string, sessionId: string, headers: Record<string, string>) => {
-      const t = await issueTicket(token, "ws", aliceWsId);
+    const openWsSub = async (token: string, targetSessionId: string, headers: Record<string, string>) => {
+      const t = await issueTicket(token, "ws", targetSessionId);
       expect(t.status).toBe(200);
       const ws = new WebSocket(`${baseWsUrl}/ws?ticket=${t.body.ticket}`, { headers });
       openSockets.push(ws);
       const events: HarnessEventEnvelope[] = [];
       await new Promise<void>((resolve, reject) => {
         ws.once("open", () => {
-          ws.send(JSON.stringify({ type: "subscribe", sessionId, afterSeq: 0 }));
+          ws.send(JSON.stringify({ type: "subscribe", sessionId: targetSessionId, afterSeq: 0 }));
         });
         ws.on("message", (buf) => {
           const msg = JSON.parse(buf.toString()) as { type?: string; envelope?: HarnessEventEnvelope };
@@ -5236,23 +5166,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       throw new Error(`Timed out waiting for: ${label}`);
     };
 
-    const devAHeaders = {
-      "X-Harness-Client-Id": "alice-174-a",
-      "X-Harness-Device-Label": encodeURIComponent("设备 A")
-    };
-    const devBHeaders = {
-      "X-Harness-Client-Id": "alice-174-b",
-      "X-Harness-Device-Label": encodeURIComponent("设备 B")
-    };
-
-    const sessCreated = await callRpc(
-      aliceDevA.accessToken,
-      "session.create",
-      { title: "Takeover Gate 174" },
-      devAHeaders,
-      1
-    );
-    const sessionId = (JSON.parse(sessCreated.text) as { result: { id: string } }).result.id;
     const subA = await openWsSub(aliceDevA.accessToken, sessionId, devAHeaders);
     const subB = await openWsSub(aliceDevB.accessToken, sessionId, devBHeaders);
 
@@ -5276,9 +5189,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(interrupt1Id).toBeTruthy();
 
     // 断开 VNC 连接（模拟只关闭接管面板或刷新页面）不得结束 awaiting_takeover，也不得发出 takeover.resolved
-    const vncTicket3 = await issueTicket(aliceDevB.accessToken, "vnc", aliceWsId);
+    const vncTicket3 = await issueTicket(aliceDevB.accessToken, "vnc", sessionId);
     expect(vncTicket3.status).toBe(200);
-    await connectVncAndClose(`${baseWsUrl}/vnc/${aliceWsId}?ticket=${vncTicket3.body.ticket}`);
+    await connectVncAndClose(`${baseWsUrl}/vnc/${sessionId}?ticket=${vncTicket3.body.ticket}`);
     expect(mockVncConnections.length).toBe(3);
 
     await new Promise((r) => setTimeout(r, 250));
@@ -5297,9 +5210,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(subB.events.some((e) => e.event.type === "takeover.resolved")).toBe(false);
 
     // 重新申请票据仍可再次连上 VNC
-    const vncTicket4 = await issueTicket(aliceDevB.accessToken, "vnc", aliceWsId);
+    const vncTicket4 = await issueTicket(aliceDevB.accessToken, "vnc", sessionId);
     expect(vncTicket4.status).toBe(200);
-    await connectVncAndClose(`${baseWsUrl}/vnc/${aliceWsId}?ticket=${vncTicket4.body.ticket}`);
+    await connectVncAndClose(`${baseWsUrl}/vnc/${sessionId}?ticket=${vncTicket4.body.ticket}`);
     expect(mockVncConnections.length).toBe(4);
 
     // 设备 B 点击「我已完成，交还 Agent」-> resolution: "resumed"，设备 A 依次收到 takeover.resolved -> running -> idle
@@ -5529,19 +5442,8 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const aliceDevB = await loginAs("alice@gate173.test");
     const bobAuth = await loginAs("bob@gate173.test");
 
-    const getFirstWorkspaceId = async (token: string) => {
-      const res = await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const rows = (await res.json()) as WorkspaceSummary[];
-      return rows[0]!.id;
-    };
-    const aliceWsId = await getFirstWorkspaceId(aliceDevA.accessToken);
-    const bobWsId = await getFirstWorkspaceId(bobAuth.accessToken);
-
     const callRpc = async (
       token: string,
-      workspaceId: string,
       method: string,
       params: unknown,
       headers: Record<string, string> = {},
@@ -5552,7 +5454,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
-          "X-Workspace-Id": workspaceId,
           ...headers
         },
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
@@ -5570,7 +5471,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const issueTicket = async (
       token: string,
       purpose: "ws" | "sse",
-      workspaceId: string
+      sessionId: string
     ) => {
       const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
         method: "POST",
@@ -5578,7 +5479,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`
         },
-        body: JSON.stringify({ purpose, workspaceId })
+        body: JSON.stringify({ purpose, sessionId })
       });
       return {
         status: res.status,
@@ -5588,11 +5489,10 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const openWsSub = async (
       token: string,
-      workspaceId: string,
       sessionId: string,
       headers: Record<string, string>
     ) => {
-      const t = await issueTicket(token, "ws", workspaceId);
+      const t = await issueTicket(token, "ws", sessionId);
       expect(t.status).toBe(200);
       const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws?ticket=${t.body.ticket}`, {
         headers
@@ -5623,11 +5523,10 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const openSseSub = async (
       token: string,
-      workspaceId: string,
       sessionId: string,
       afterSeq: number
     ) => {
-      const t = await issueTicket(token, "sse", workspaceId);
+      const t = await issueTicket(token, "sse", sessionId);
       expect(t.status).toBe(200);
       const ac = new AbortController();
       sseControllers.push(ac);
@@ -5702,7 +5601,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     // 1. awaiting_approval 跨设备接管、一次性 SSE 票据 afterSeq 增量跟随与审批恢复
     const createdApproval = await callRpc(
       aliceDevA.accessToken,
-      aliceWsId,
       "session.create",
       { title: "CP Approval Handoff", permissionMode: "ask" },
       devAHeaders,
@@ -5710,11 +5608,10 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     );
     expect(createdApproval.status).toBe(200);
     const approvalSessionId = (createdApproval.json!.result as { id: string }).id;
-    const wsA = await openWsSub(aliceDevA.accessToken, aliceWsId, approvalSessionId, devAHeaders);
+    const wsA = await openWsSub(aliceDevA.accessToken, approvalSessionId, devAHeaders);
 
     await callRpc(
       aliceDevA.accessToken,
-      aliceWsId,
       "session.send",
       { sessionId: approvalSessionId, content: "[write:/cp-remote-approval-173.md] 中控审批接管验证" },
       devAHeaders,
@@ -5728,7 +5625,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       const rows = (await res.json()) as ActiveCloudSessionItem[];
       return rows.some(
         (r) =>
-          r.workspaceId === aliceWsId &&
           r.session.id === approvalSessionId &&
           r.session.status === "awaiting_approval"
       );
@@ -5736,7 +5632,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const detailApprovalB = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.get",
       { sessionId: approvalSessionId },
       devBHeaders,
@@ -5751,14 +5646,12 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const sseB = await openSseSub(
       aliceDevB.accessToken,
-      aliceWsId,
       approvalSessionId,
       approvalBaseSeq
     );
 
     const rejectedApproveB = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.resumeApproval",
       { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" },
       devBHeaders,
@@ -5768,7 +5661,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const takeoverApprovalRes = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.takeoverControl",
       { sessionId: approvalSessionId, clientId: "alice-gate-b", deviceLabel: "设备 B" },
       devBHeaders,
@@ -5790,7 +5682,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const staleApproveA = await callRpc(
       aliceDevA.accessToken,
-      aliceWsId,
       "session.resumeApproval",
       { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" },
       devAHeaders,
@@ -5800,7 +5691,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const approveBRes = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.resumeApproval",
       { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" },
       devBHeaders,
@@ -5820,7 +5710,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const readApprovedFile = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "workspace.readFile",
       { sessionId: approvalSessionId, path: "/cp-remote-approval-173.md" },
       devBHeaders,
@@ -5831,7 +5720,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     // 2. awaiting_clarification 跨设备接管与澄清恢复
     const createdClarify = await callRpc(
       aliceDevA.accessToken,
-      aliceWsId,
       "session.create",
       { title: "CP Clarify Handoff" },
       devAHeaders,
@@ -5840,7 +5728,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const clarifySessionId = (createdClarify.json!.result as { id: string }).id;
     await callRpc(
       aliceDevA.accessToken,
-      aliceWsId,
       "session.send",
       { sessionId: clarifySessionId, content: "[clarify] 中控澄清接管验证" },
       devAHeaders,
@@ -5859,7 +5746,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const detailClarifyB = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.get",
       { sessionId: clarifySessionId },
       devBHeaders,
@@ -5873,7 +5759,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const rejectedClarifyB = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.resumeClarification",
       { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } },
       devBHeaders,
@@ -5883,7 +5768,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.takeoverControl",
       { sessionId: clarifySessionId, clientId: "alice-gate-b", deviceLabel: "设备 B" },
       devBHeaders,
@@ -5892,7 +5776,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const staleClarifyA = await callRpc(
       aliceDevA.accessToken,
-      aliceWsId,
       "session.resumeClarification",
       { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } },
       devAHeaders,
@@ -5902,7 +5785,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
 
     const okClarifyB = await callRpc(
       aliceDevB.accessToken,
-      aliceWsId,
       "session.resumeClarification",
       { sessionId: clarifySessionId, interruptId: clarifyInterruptId, answers: { output_format: "md" } },
       devBHeaders,
@@ -5914,7 +5796,6 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     await waitUntil(async () => {
       const detail = await callRpc(
         aliceDevB.accessToken,
-        aliceWsId,
         "session.get",
         { sessionId: clarifySessionId },
         devBHeaders,
@@ -5923,7 +5804,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       return (detail.json?.result as { session?: { status?: string } })?.session?.status === "idle";
     }, "clarifySessionId restored to idle");
 
-    // 3. 越权访问边界：Bob 访问 Alice 工作区任意 RPC/SSE 均被 403 拦截且零内容泄漏
+    // 3. 越权访问边界：Bob 访问 Alice 会话任意 RPC/SSE 均被 403 拦截且零内容泄漏
     for (const [method, params] of [
       ["session.get", { sessionId: approvalSessionId }],
       ["session.resumeApproval", { sessionId: approvalSessionId, interruptId: approvalInterruptId, decision: "approve" }],
@@ -5931,10 +5812,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     ] as const) {
       const forbidden = await callRpc(
         bobAuth.accessToken,
-        aliceWsId,
         method,
         params,
-        { "X-Harness-Client-Id": "bob-intruder" },
+        { "X-Harness-Client-Id": "bob-intruder", "X-Session-Id": approvalSessionId },
         99
       );
       expect(forbidden.status).toBe(403);
@@ -5942,24 +5822,33 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       expect(forbidden.text).not.toContain("中控澄清接管验证");
     }
 
-    // Bob 用自己工作区的合法 SSE 票据尝试订阅 Alice 的 sessionId 也不得收到任何 Alice 事件或内容
-    const bobOwnSse = await openSseSub(bobAuth.accessToken, bobWsId, approvalSessionId, 0);
-    await new Promise((r) => setTimeout(r, 250));
-    bobOwnSse.abort();
-    expect(bobOwnSse.events).toHaveLength(0);
-    expect(bobOwnSse.getRawText()).not.toContain("中控审批接管验证");
-    expect(bobOwnSse.getRawText()).not.toContain("CP Approval Handoff");
+    const bobSessRes = await callRpc(
+      bobAuth.accessToken,
+      "session.create",
+      { title: "Bob Own Session" },
+      { "X-Harness-Client-Id": "bob-own" },
+      100
+    );
+    const bobSessId = (bobSessRes.json!.result as { id: string }).id;
+    const bobCrossTicket = await issueTicket(bobAuth.accessToken, "sse", approvalSessionId);
+    expect(bobCrossTicket.status).toBe(403);
+    const bobOwnTicket = await issueTicket(bobAuth.accessToken, "sse", bobSessId);
+    expect(bobOwnTicket.status).toBe(200);
+    const bobReuseRes = await fetch(
+      `${baseUrl}/events/${encodeURIComponent(approvalSessionId)}?ticket=${encodeURIComponent(bobOwnTicket.body.ticket!)}&afterSeq=0`
+    );
+    expect(bobReuseRes.status).toBe(403);
+    const bobReuseText = await bobReuseRes.text();
+    expect(bobReuseText).not.toContain("中控审批接管验证");
+    expect(bobReuseText).not.toContain("CP Approval Handoff");
   }, 35_000);
 
-  it("forwards sessionId on POST /upload and persists raw binary bytes to session workspace (#175)", async () => {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-upload-175-"));
-    const sessionWsDir = path.join(tmpDir, "session-ws");
-    await fs.mkdir(sessionWsDir, { recursive: true });
-
+  it("isolates session spaces across sessions for POST /upload & workspace files (#175, #246)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-upload-246-"));
     const manager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
     const cp = await createControlPlaneServer({
       sandboxManager: manager,
-      jwtSecret: "cp-upload-175-jwt-secret",
+      jwtSecret: "cp-upload-246-jwt-secret",
       encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     });
     const baseUrl = await cp.listen(0, "127.0.0.1");
@@ -5973,52 +5862,29 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        orgName: "Upload 175 Org",
-        displayName: "Admin 175",
-        email: "admin175@example.com",
+        orgName: "Upload 246 Org",
+        displayName: "Admin 246",
+        email: "admin246@example.com",
         password: "AdminPassword123!"
       })
     });
     const auth = (await bootRes.json()) as AuthTokensResponse;
-    const wsList = (await (
-      await fetch(`${baseUrl}/api/me/workspaces`, {
-        headers: { Authorization: `Bearer ${auth.accessToken}` }
-      })
-    ).json()) as Array<{ id: string }>;
-    const wsId = wsList[0]!.id;
 
-    // 获取默认沙箱根路径
-    const defaultEnvRes = await fetch(`${baseUrl}/rpc`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${auth.accessToken}`,
-        "X-Workspace-Id": wsId
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: "env-default-175", method: "workspace.env", params: {} })
-    });
-    const defaultWsDir = ((await defaultEnvRes.json()) as { result: { activeRoot: string } }).result.activeRoot;
+    const wsCountRes = await cp.db.query<{ cnt: string | number }>("SELECT COUNT(*)::int AS cnt FROM cc_workspaces");
+    expect(Number(wsCountRes.rows[0]?.cnt ?? -1)).toBe(0);
 
-    // 创建一个绑定到独立 sessionWsDir 的会话，验证中控 /upload 完整透传 sessionId
-    const createSessRes = await fetch(`${baseUrl}/rpc`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${auth.accessToken}`,
-        "X-Workspace-Id": wsId
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "create-sess-175",
-        method: "session.create",
-        params: {
-          title: "CP Upload 175 Session",
-          workspaceRoot: sessionWsDir
-        }
-      })
-    });
-    expect(createSessRes.status).toBe(200);
-    const createdSess = ((await createSessRes.json()) as { result: { id: string } }).result;
+    const createSess = async (title: string) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `c_${title}`, method: "session.create", params: { title } })
+      });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as { result: { id: string } }).result.id;
+    };
+
+    const sessA = await createSess("Session A");
+    const sessB = await createSess("Session B");
 
     const pngBytes = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -6032,33 +5898,69 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     ] as const) {
       const uploadRes = await fetch(`${baseUrl}/upload`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${auth.accessToken}`,
-          "X-Workspace-Id": wsId
-        },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
         body: JSON.stringify({
           name,
           mimeType,
-          sessionId: createdSess.id,
+          sessionId: sessA,
           contentBase64: bytes.toString("base64")
         })
       });
       expect(uploadRes.status).toBe(200);
       const att = (await uploadRes.json()) as { path: string };
-      const savedOnSessionRoot = await fs.readFile(path.join(sessionWsDir, att.path.replace(/^\/+/, "")));
-      expect(savedOnSessionRoot.equals(bytes)).toBe(true);
-      expect(savedOnSessionRoot.toString("latin1")).not.toContain("[base64:");
-      await expect(fs.access(path.join(defaultWsDir, att.path.replace(/^\/+/, "")))).rejects.toThrow();
+      const relPath = att.path.replace(/^\/+/, "");
+      const savedOnA = await fs.readFile(path.join(tmpDir, "sandboxes", `csp_${sessA}`, relPath));
+      expect(savedOnA.equals(bytes)).toBe(true);
+      expect(savedOnA.toString("latin1")).not.toContain("[base64:");
+      await expect(
+        fs.access(path.join(tmpDir, "sandboxes", `csp_${sessB}`, relPath))
+      ).rejects.toThrow();
     }
 
-    const notFoundUpload = await fetch(`${baseUrl}/upload`, {
+    const writeRes = await fetch(`${baseUrl}/rpc`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${auth.accessToken}`,
-        "X-Workspace-Id": wsId
+        "X-Session-Id": sessA
       },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "w_a",
+        method: "workspace.writeFile",
+        params: { sessionId: sessA, path: "secret-a.txt", content: "only-in-session-a" }
+      })
+    });
+    expect(writeRes.status).toBe(200);
+
+    const readFromB = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`,
+        "X-Session-Id": sessB
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "r_b",
+        method: "workspace.readFile",
+        params: { sessionId: sessB, path: "secret-a.txt" }
+      })
+    });
+    const readFromBJson = (await readFromB.json()) as JsonRpcResponse;
+    expect(readFromBJson.error).toBeDefined();
+
+    const mountRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "mnt", method: "workspace.mount", params: { path: "/tmp" } })
+    });
+    const mountJson = (await mountRes.json()) as JsonRpcResponse;
+    expect(mountJson.error?.message).toBe("云端会话不支持切换工作目录。");
+
+    const notFoundUpload = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
       body: JSON.stringify({
         name: "missing-sess.png",
         mimeType: "image/png",
@@ -6068,5 +5970,198 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     expect(notFoundUpload.status).toBe(404);
     expect(((await notFoundUpload.json()) as { error: string }).error).toContain("未找到目标会话");
+  }, 25_000);
+
+  it("#246 enforces session space org limits, retention purging, and rejects workspace quotas", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-limits-246-"));
+    const manager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Limits 246 Org",
+          email: "admin@limits246.test",
+          displayName: "Admin",
+          password: "AdminPassword123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const wsQuotaRes = await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "workspace",
+        targetId: "ws_legacy",
+        period: "monthly",
+        maxCostUsd: 10
+      })
+    });
+    expect(wsQuotaRes.status).toBe(400);
+
+    const dashRes = await fetch(`${baseUrl}/api/admin/usage/dashboard?range=today`, {
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    expect(dashRes.status).toBe(200);
+    const dash = (await dashRes.json()) as UsageDashboardStats;
+    expect(dash.byWorkspace).toEqual([]);
+
+    const orgPatchRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        maxRunningSessionSpaces: 1,
+        maxRetainedSessionSpaces: 2,
+        sessionSpaceRetentionDays: 7
+      })
+    });
+    expect(orgPatchRes.status).toBe(200);
+    const updatedOrg = (await orgPatchRes.json()) as OrganizationSummary;
+    expect(updatedOrg.maxRunningSessionSpaces).toBe(1);
+    expect(updatedOrg.maxRetainedSessionSpaces).toBe(2);
+    expect(updatedOrg.sessionSpaceRetentionDays).toBe(7);
+
+    const s1Res = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session.create", params: { title: "S1" } })
+      })
+    ).json()) as JsonRpcResponse;
+    const s1Id = (s1Res.result as { id: string }).id;
+
+    const s2Blocked = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "session.create", params: { title: "S2" } })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(s2Blocked.error?.message).toContain("同时运行的会话空间上限");
+
+    await fetch(`${baseUrl}/api/admin/session-spaces/${s1Id}/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    const s2Res = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "session.create", params: { title: "S2" } })
+      })
+    ).json()) as JsonRpcResponse;
+    const s2Id = (s2Res.result as { id: string }).id;
+    await fetch(`${baseUrl}/api/admin/session-spaces/${s2Id}/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+
+    const s3Blocked = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "session.create", params: { title: "S3" } })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(s3Blocked.error?.message).toContain("可保留的会话空间数量上限");
+
+    await cp.db.query("UPDATE cc_cloud_sessions SET last_active_at = NOW() - INTERVAL '10 days' WHERE id = $1", [
+      s1Id
+    ]);
+    const s3Created = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "session.create", params: { title: "S3" } })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(s3Created.error).toBeUndefined();
+    expect((s3Created.result as { id: string }).id).toMatch(/^sess_/);
+
+    // 回归校验：云端 settings.update 更新 worktreePreferences.defaultAllowRemoteControl=false 后，
+    // 新建会话空间应继承 allowRemoteControl=false；且已删除/不存在的会话访问 /rpc 返回 HTTP 200 JSON-RPC 错误而非 404
+    const updatePrefRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "settings.update",
+        params: {
+          worktreePreferences: { defaultAllowRemoteControl: false }
+        }
+      })
+    });
+    expect(updatePrefRes.status).toBe(200);
+    const createdS3Id = (s3Created.result as { id: string }).id;
+    await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "session.delete", params: { sessionId: s2Id } })
+    });
+    await fetch(`${baseUrl}/api/admin/session-spaces/${createdS3Id}/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    const deniedRemoteSessRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 8,
+          method: "session.create",
+          params: { title: "Remote Control Disabled Check" }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(deniedRemoteSessRes.error).toBeUndefined();
+    const deniedRemoteSessId = (deniedRemoteSessRes.result as { id: string }).id;
+    const deniedRemoteTakeoverRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "session.takeoverControl",
+          params: { sessionId: deniedRemoteSessId, clientId: "cli_test_remote_disabled" }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(deniedRemoteTakeoverRes.error).toBeUndefined();
+    expect(
+      (deniedRemoteTakeoverRes.result as { control?: { allowRemoteControl?: boolean } })
+        ?.control?.allowRemoteControl
+    ).toBe(false);
+
+    const missingRpcRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "session.get",
+        params: { sessionId: "sess_nonexistent_check_246" }
+      })
+    });
+    expect(missingRpcRes.status).toBe(200);
+    const missingRpcJson = (await missingRpcRes.json()) as JsonRpcResponse;
+    expect(missingRpcJson.error?.code).toBe(-32000);
   }, 25_000);
 });

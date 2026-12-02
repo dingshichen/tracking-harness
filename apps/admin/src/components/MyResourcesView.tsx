@@ -1,28 +1,22 @@
 import React, { useEffect, useState } from "react";
-import { Cpu, Play, Plus, RefreshCw, Shield, Square, Trash2 } from "lucide-react";
-import type { EffectiveCatalogResponse, WorkspaceSummary } from "@tracking-harness/protocol";
+import { Cpu, RefreshCw, Shield } from "lucide-react";
+import type { EffectiveCatalogResponse } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input } from "@tracking-harness/ui/primitives";
+import { Button } from "@tracking-harness/ui/primitives";
 import {
   formatPermissionModeLabel,
-  formatReasoningEffortLabel,
-  formatSandboxStatusLabel
+  formatReasoningEffortLabel
 } from "../utils/labels.js";
-import { InlineConfirmAction, PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 
 /**
- * 面向所有登录用户的「我的云端工作区与可用组织模型」自助视图。
+ * 面向所有登录用户的「我的可用组织模型与安全策略」自助视图。
  * @author ding.shichen
  */
 export const MyResourcesView: React.FC<{
   client: AdminControlCenterClient;
 }> = ({ client }) => {
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [catalog, setCatalog] = useState<EffectiveCatalogResponse | null>(null);
-  const [newName, setNewName] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,11 +24,7 @@ export const MyResourcesView: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [wsList, cat] = await Promise.all([
-        client.listMyWorkspaces(),
-        client.getMyCatalog()
-      ]);
-      setWorkspaces(wsList);
+      const cat = await client.getMyCatalog();
       setCatalog(cat);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -48,44 +38,13 @@ export const MyResourcesView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newName.trim();
-    if (!clean) return;
-    setCreating(true);
-    setError(null);
-    try {
-      await client.createMyWorkspace(clean);
-      setNewName("");
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const act = async (id: string, fn: () => Promise<unknown>) => {
-    setBusyId(id);
-    setError(null);
-    try {
-      await fn();
-      setConfirmDeleteId(null);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   return (
     <div className="space-y-4" data-testid="portal-my-resources-view">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="font-editorial text-xl font-semibold">我的工作区与模型</h1>
+          <h1 className="font-editorial text-xl font-semibold">我的模型与策略</h1>
           <p className="text-xs text-fg-secondary">
-            管理您名下的云端沙箱工作区，并查看当前组织为您授权的托管模型与安全策略。
+            查看当前组织为您授权的托管模型目录与安全策略基线。
           </p>
         </div>
         <Button
@@ -104,106 +63,6 @@ export const MyResourcesView: React.FC<{
           {error}
         </div>
       )}
-
-      <PanelCard title={`我的云端工作区 (${workspaces.length})`}>
-        <form onSubmit={(e) => void handleCreate(e)} className="mb-3 flex gap-2">
-          <Input
-            type="text"
-            aria-label="新工作区名称"
-            placeholder="输入新工作区名称..."
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            surface="composer"
-            controlSize="md"
-            className="flex-1"
-          />
-          <Button
-            type="submit"
-            variant="primary"
-            size="md"
-            disabled={creating || !newName.trim()}
-            className="gap-1"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建工作区</span>
-          </Button>
-        </form>
-
-        {workspaces.length === 0 ? (
-          <div className="py-6 text-center text-xs text-fg-muted">
-            暂无云端工作区
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {workspaces.map((ws) => {
-              const busy = busyId === ws.id;
-              const tone =
-                ws.sandboxStatus === "running"
-                  ? "success"
-                  : ws.sandboxStatus === "starting"
-                    ? "warn"
-                    : ws.sandboxStatus === "error"
-                      ? "danger"
-                      : "neutral";
-              return (
-                <div
-                  key={ws.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs bg-sidebar"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium">{ws.name}</span>
-                      <StatusBadge tone={tone} label={formatSandboxStatusLabel(ws.sandboxStatus)} />
-                    </div>
-                    <div className="font-code text-[11px] text-fg-muted">
-                      {ws.id} · 最近活跃: {formatDateTime(ws.lastActiveAt)}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {ws.sandboxStatus !== "running" ? (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={busy}
-                        onClick={() => void act(ws.id, () => client.wakeMyWorkspace(ws.id))}
-                        className="gap-1 border-0 px-2.5 font-normal text-success hover:bg-success/10"
-                      >
-                        <Play className="h-3 w-3" />
-                        <span>唤醒</span>
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={busy}
-                        onClick={() => void act(ws.id, () => client.stopMyWorkspace(ws.id))}
-                        className="gap-1 border-0 px-2.5 font-normal text-warn hover:bg-warn/10"
-                      >
-                        <Square className="h-3 w-3" />
-                        <span>停止</span>
-                      </Button>
-                    )}
-                    <InlineConfirmAction
-                      confirming={confirmDeleteId === ws.id}
-                      busy={busy}
-                      triggerLabel="删除"
-                      triggerAriaLabel={`删除工作区 ${ws.name}`}
-                      triggerIcon={<Trash2 className="h-3 w-3" />}
-                      confirmLabel="确认删除"
-                      confirmAriaLabel={`确认删除工作区 ${ws.name}`}
-                      confirmIcon={<Trash2 className="h-3 w-3" />}
-                      testId={`my-workspace-delete-confirm-${ws.id}`}
-                      onRequestConfirm={() => setConfirmDeleteId(ws.id)}
-                      onConfirm={() => void act(ws.id, () => client.deleteMyWorkspace(ws.id))}
-                      onCancel={() => setConfirmDeleteId(null)}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </PanelCard>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <PanelCard title={`已授权的组织模型 (${catalog?.models.length ?? 0})`}>

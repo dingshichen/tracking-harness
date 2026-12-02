@@ -8,8 +8,7 @@ import type {
   QuotaRule,
   QuotaTargetType,
   UsageDashboardStats,
-  UsageLogRecord,
-  WorkspaceSummary
+  UsageLogRecord
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Select } from "@tracking-harness/ui/primitives";
@@ -42,7 +41,6 @@ export const QuotasUsageView: React.FC<{
 }> = ({ client, canWrite, orgId, orgName }) => {
   const [quotas, setQuotas] = useState<QuotaRule[]>([]);
   const [users, setUsers] = useState<OrgMemberSummary[]>([]);
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [models, setModels] = useState<ControlModelSummary[]>([]);
   const [range, setRange] = useState<"today" | "7d" | "30d">("7d");
   const [billingFilter, setBillingFilter] = useState<"" | BillingSource>("");
@@ -51,7 +49,7 @@ export const QuotasUsageView: React.FC<{
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [targetType, setTargetType] = useState<QuotaTargetType>("org");
+  const [targetType, setTargetType] = useState<"org" | "user" | "model">("org");
   const [targetId, setTargetId] = useState(orgId);
   const [customTargetMode, setCustomTargetMode] = useState(false);
   const [period, setPeriod] = useState<QuotaPeriod>("monthly");
@@ -68,7 +66,7 @@ export const QuotasUsageView: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [qList, dash, logRows, userList, workspaceList, modelList] = await Promise.all([
+      const [qList, dash, logRows, userList, modelList] = await Promise.all([
         client.listQuotas(),
         client.getUsageDashboard({ range: nextRange }),
         client.listUsageLogs({
@@ -76,14 +74,12 @@ export const QuotasUsageView: React.FC<{
           ...(nextBilling ? { billingSource: nextBilling } : {})
         }),
         client.listUsers().catch(() => [] as OrgMemberSummary[]),
-        client.listWorkspaces().catch(() => [] as WorkspaceSummary[]),
         client.listModels().catch(() => [] as ControlModelSummary[])
       ]);
       setQuotas(qList);
       setDashboard(dash);
       setLogs(Array.isArray(logRows) ? logRows : (logRows.items ?? []));
       setUsers(Array.isArray(userList) ? userList : []);
-      setWorkspaces(Array.isArray(workspaceList) ? workspaceList : []);
       setModels(Array.isArray(modelList) ? modelList : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -116,27 +112,19 @@ export const QuotasUsageView: React.FC<{
         label: `${u.displayName} (${u.email})`
       }));
     }
-    if (targetType === "workspace") {
-      return workspaces.map((w) => ({
-        value: w.id,
-        label: w.ownerEmail ? `${w.name} (${w.ownerEmail})` : w.name
-      }));
-    }
     return models.map((m) => ({
       value: m.id,
       label: `${m.label} (${m.modelKey})`
     }));
-  }, [targetType, orgId, orgName, users, workspaces, models]);
+  }, [targetType, orgId, orgName, users, models]);
 
-  const handleTargetTypeChange = (next: QuotaTargetType) => {
+  const handleTargetTypeChange = (next: "org" | "user" | "model") => {
     setTargetType(next);
     setCustomTargetMode(false);
     if (next === "org") {
       setTargetId(orgId);
     } else if (next === "user") {
       setTargetId(users[0]?.userId ?? "");
-    } else if (next === "workspace") {
-      setTargetId(workspaces[0]?.id ?? "");
     } else {
       setTargetId(models[0]?.id ?? "");
     }
@@ -150,10 +138,6 @@ export const QuotasUsageView: React.FC<{
       const matched = users.find((u) => u.userId === rule.targetId);
       if (matched) return { primary: `${matched.displayName} (${matched.email})`, secondary: rule.targetId };
     }
-    if (rule.targetType === "workspace") {
-      const matched = workspaces.find((w) => w.id === rule.targetId);
-      if (matched) return { primary: matched.name, secondary: rule.targetId };
-    }
     if (rule.targetType === "model") {
       const matched = models.find((m) => m.id === rule.targetId);
       if (matched) return { primary: `${matched.label} (${matched.modelKey})`, secondary: rule.targetId };
@@ -164,11 +148,9 @@ export const QuotasUsageView: React.FC<{
   const targetPlaceholder =
     targetType === "user"
       ? "输入用户 ID（如 usr_...）"
-      : targetType === "workspace"
-        ? "输入工作区 ID（如 ws_...）"
-        : targetType === "model"
-          ? "输入模型 ID（如 mdl_...）"
-          : "输入组织 ID";
+      : targetType === "model"
+        ? "输入模型 ID（如 mdl_...）"
+        : "输入组织 ID";
 
   const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,7 +257,7 @@ export const QuotasUsageView: React.FC<{
 
       <PanelCard
         title={`配额规则 (${quotas.length})`}
-        subtitle="支持针对组织、成员、工作区、模型设置每日或每月费用及 Token 上限"
+        subtitle="支持针对组织、成员、模型设置每日或每月费用及 Token 上限"
       >
         {canWrite && (
           <form
@@ -296,12 +278,11 @@ export const QuotasUsageView: React.FC<{
                 controlSize="md"
                 fullWidth
                 value={targetType}
-                onValueChange={(val) => handleTargetTypeChange(val as QuotaTargetType)}
+                onValueChange={(val) => handleTargetTypeChange(val as "org" | "user" | "model")}
                 className="px-2.5"
                 options={[
                   { value: "org", label: "组织" },
                   { value: "user", label: "成员" },
-                  { value: "workspace", label: "工作区" },
                   { value: "model", label: "模型" }
                 ]}
               />

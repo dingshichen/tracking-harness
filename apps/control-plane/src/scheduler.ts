@@ -11,7 +11,8 @@ import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "./sandbox-ma
 export interface StoredRoutineRecord {
   id: string;
   orgId: string;
-  workspaceId: string;
+  workspaceId: string | null;
+  sessionId?: string | null;
   ownerUserId: string;
   enabled: boolean;
   webhookEnabled: boolean;
@@ -26,6 +27,15 @@ export interface RoutineSchedulerDeps {
     userId: string,
     workspaceId: string
   ) => Promise<string>;
+  onRoutineTriggered?: (input: {
+    orgId: string;
+    ownerUserId: string;
+    sessionId: string;
+    spaceId: string;
+    sandboxId: string;
+    internalToken?: string;
+    title?: string;
+  }) => Promise<void>;
 }
 
 export class RoutineScheduler {
@@ -47,7 +57,8 @@ export class RoutineScheduler {
     const res = await this.deps.db.query<{
       id: string;
       org_id: string;
-      workspace_id: string;
+      workspace_id: string | null;
+      session_id: string | null;
       owner_user_id: string;
       name: string;
       prompt: string;
@@ -71,7 +82,7 @@ export class RoutineScheduler {
         scheduleCron: row.schedule_cron ?? undefined,
         webhookEnabled: row.webhook_enabled,
         enabled: row.enabled,
-        workspaceId: row.workspace_id,
+        workspaceId: row.workspace_id || row.session_id || `rtn_${row.org_id}_${row.owner_user_id}`,
         lastStatus: row.last_status
       });
     }
@@ -142,13 +153,14 @@ export class RoutineScheduler {
       const res = await this.deps.db.query<{
         id: string;
         org_id: string;
-        workspace_id: string;
+        workspace_id: string | null;
+        session_id: string | null;
         owner_user_id: string;
         enabled: boolean;
         webhook_enabled: boolean;
         webhook_secret_hash: string | null;
       }>(
-        "SELECT id, org_id, workspace_id, owner_user_id, enabled, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
+        "SELECT id, org_id, workspace_id, session_id, owner_user_id, enabled, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
         [routineId]
       );
       const row = res.rows[0];
@@ -162,6 +174,7 @@ export class RoutineScheduler {
           id: row.id,
           orgId: row.org_id,
           workspaceId: row.workspace_id,
+          sessionId: row.session_id,
           ownerUserId: row.owner_user_id,
           enabled: Boolean(row.enabled),
           webhookEnabled: Boolean(row.webhook_enabled),
@@ -280,13 +293,18 @@ export class RoutineScheduler {
         throw new Error(`Webhook trigger is disabled for routine: ${routineId}`);
       }
     }
-    const workspaceId = dbRec?.workspaceId ?? known?.workspaceId ?? "default";
     const ownerUserId = userIdOverride ?? dbRec?.ownerUserId ?? "default";
     const orgId = dbRec?.orgId ?? this.metaById.get(routineId)?.orgId ?? "";
+    const spaceKey =
+      dbRec?.workspaceId ||
+      dbRec?.sessionId ||
+      known?.workspaceId ||
+      (orgId ? `rtn_${orgId}_${ownerUserId}` : "default");
 
-    const endpoint = this.deps.ensureSandbox
-      ? await this.deps.ensureSandbox(workspaceId, ownerUserId)
-      : await this.sandboxManager.ensureSandbox(ownerUserId, workspaceId);
+    const endpoint =
+      dbRec?.workspaceId && this.deps.ensureSandbox
+        ? await this.deps.ensureSandbox(dbRec.workspaceId, ownerUserId)
+        : await this.sandboxManager.ensureSandbox(ownerUserId, spaceKey);
 
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (endpoint.internalToken) {
@@ -296,7 +314,7 @@ export class RoutineScheduler {
       headers["x-harness-runtime-context"] = await this.deps.buildRuntimeContextHeader(
         orgId,
         ownerUserId,
-        workspaceId
+        spaceKey
       );
     }
 
@@ -315,6 +333,21 @@ export class RoutineScheduler {
       throw new Error(json.error.message);
     }
 
+    const result = json.result as { sessionId: string; runId: string };
+    if (orgId && result?.sessionId && this.deps.onRoutineTriggered) {
+      await this.deps
+        .onRoutineTriggered({
+          orgId,
+          ownerUserId,
+          sessionId: result.sessionId,
+          spaceId: spaceKey,
+          sandboxId: endpoint.sandboxId,
+          internalToken: endpoint.internalToken,
+          title: known?.name ? `例行任务：${known.name}` : undefined
+        })
+        .catch(() => {});
+    }
+
     if (this.deps.db) {
       await this.deps.db
         .query(
@@ -324,7 +357,7 @@ export class RoutineScheduler {
         .catch(() => {});
     }
 
-    return json.result as { sessionId: string; runId: string };
+    return result;
   }
 
   stopAll(): void {

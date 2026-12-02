@@ -57,6 +57,9 @@ export interface UpdateOrganizationInput {
   deniedTools?: string[];
   maxSandboxes?: number;
   maxRunningSandboxes?: number;
+  maxRunningSessionSpaces?: number;
+  maxRetainedSessionSpaces?: number;
+  sessionSpaceRetentionDays?: number;
   sandboxImage?: string;
   systemInstructionsPrefix?: string;
   mcpPolicy?: McpSecurityPolicy;
@@ -116,11 +119,20 @@ export class OrgUserService {
         : (current.deniedTools ?? []);
 
     const nextName = patch.name?.trim() || current.name;
-    const nextMaxSandboxes = patch.maxSandboxes ?? current.maxSandboxes;
-    const nextMaxRunning = Math.min(
-      patch.maxRunningSandboxes ?? current.maxRunningSandboxes,
-      nextMaxSandboxes
+    const nextMaxRetainedSpaces =
+      patch.maxRetainedSessionSpaces ??
+      patch.maxSandboxes ??
+      current.maxRetainedSessionSpaces;
+    const nextMaxRunningSpaces = Math.min(
+      patch.maxRunningSessionSpaces ??
+        patch.maxRunningSandboxes ??
+        current.maxRunningSessionSpaces,
+      nextMaxRetainedSpaces
     );
+    const nextRetentionDays =
+      patch.sessionSpaceRetentionDays ?? current.sessionSpaceRetentionDays;
+    const nextMaxSandboxes = nextMaxRetainedSpaces;
+    const nextMaxRunning = nextMaxRunningSpaces;
     const nextImage = patch.sandboxImage?.trim() || current.sandboxImage;
     const nextPrefix =
       patch.systemInstructionsPrefix !== undefined
@@ -138,11 +150,14 @@ export class OrgUserService {
            denied_tools = $4::text[],
            max_sandboxes = $5,
            max_running_sandboxes = $6,
-           sandbox_image = $7,
-           system_instructions_prefix = $8,
-           mcp_policy_json = $9::jsonb,
+           max_running_session_spaces = $7,
+           max_retained_session_spaces = $8,
+           session_space_retention_days = $9,
+           sandbox_image = $10,
+           system_instructions_prefix = $11,
+           mcp_policy_json = $12::jsonb,
            updated_at = NOW()
-       WHERE id = $10
+       WHERE id = $13
        RETURNING *`,
       [
         nextName,
@@ -151,6 +166,9 @@ export class OrgUserService {
         nextDeniedTools,
         nextMaxSandboxes,
         nextMaxRunning,
+        nextMaxRunningSpaces,
+        nextMaxRetainedSpaces,
+        nextRetentionDays,
         nextImage,
         nextPrefix,
         JSON.stringify(nextMcpPolicy),
