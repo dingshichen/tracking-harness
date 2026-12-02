@@ -1139,3 +1139,40 @@ export const TokenUsageSummarySchema = z.object({
  * @author ding.shichen
  */
 export type TokenUsageSummary = z.infer<typeof TokenUsageSummarySchema>;
+
+/**
+ * 只读 Explore 子代理唯一允许的工具白名单常量。
+ * @author ding.shichen
+ */
+export const EXPLORE_READ_ONLY_TOOL_NAMES = ["ls", "read_file", "glob", "grep"] as const;
+/**
+ * 只读 Explore 子代理允许的工具名称类型。
+ * @author ding.shichen
+ */
+export type ExploreReadOnlyToolName = (typeof EXPLORE_READ_ONLY_TOOL_NAMES)[number];
+
+/**
+ * Explore 子代理探索深度档位枚举 Schema。
+ * @author ding.shichen
+ */
+export const ExploreThoroughnessSchema = z.enum(["quick", "medium", "very thorough"]);
+/**
+ * Explore 子代理探索深度档位类型。
+ * @author ding.shichen
+ */
+export type ExploreThoroughness = z.infer<typeof ExploreThoroughnessSchema>;
+
+/**
+ * 内置子代理类型枚举 Schema。
+ * @author ding.shichen
+ */
+export const BuiltinSubagentTypeSchema = z.enum([
+  "general-purpose",
+  "explore",
+  "code-reviewer"
+]);
+/**
+ * 内置子代理类型。
+ * @author ding.shichen
+ */
+export type BuiltinSubagentType = z.infer<typeof BuiltinSubagentTypeSchema>;
