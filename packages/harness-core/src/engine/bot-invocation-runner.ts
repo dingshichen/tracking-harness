@@ -50,15 +50,25 @@ function sanitizeBotSegment(botId: string): string {
   return botId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "default_bot";
 }
 
+function buildBotMemoryFilePath(botId: string, memoryScopeKey?: string): string {
+  const safeId = sanitizeBotSegment(botId);
+  if (!memoryScopeKey) {
+    return `/.tracking-harness/bots/${safeId}/MEMORY.md`;
+  }
+  const safeScope = sanitizeBotSegment(memoryScopeKey);
+  return `/.tracking-harness/bots/${safeId}/MEMORY_${safeScope}.md`;
+}
+
 async function syncAndReadBotMemoryAssets(
   driver: IHarnessDriver,
   botId: string,
   instructions: string,
-  memoryContent: string
-): Promise<{ loadedInstructions: string; loadedMemory: string }> {
+  memoryContent: string,
+  memoryScopeKey?: string
+): Promise<{ loadedInstructions: string; loadedMemory: string; memoryPath: string }> {
   const safeId = sanitizeBotSegment(botId);
   const instructionsPath = `/.tracking-harness/bots/${safeId}/AGENTS.md`;
-  const memoryPath = `/.tracking-harness/bots/${safeId}/MEMORY.md`;
+  const memoryPath = buildBotMemoryFilePath(botId, memoryScopeKey);
 
   await driver.fs.write(instructionsPath, instructions);
   await driver.fs.write(memoryPath, memoryContent);
@@ -70,7 +80,8 @@ async function syncAndReadBotMemoryAssets(
 
   return {
     loadedInstructions: instRaw.content.join("\n").trim(),
-    loadedMemory: memRaw.content.join("\n").trim()
+    loadedMemory: memRaw.content.join("\n").trim(),
+    memoryPath
   };
 }
 
@@ -196,11 +207,12 @@ export async function runCloudBotInvocation(
   req: InternalBotInvokeRequest,
   deps: RunCloudBotInvocationDeps
 ): Promise<InternalBotInvokeResponse> {
-  const { loadedInstructions, loadedMemory } = await syncAndReadBotMemoryAssets(
+  const { loadedInstructions, loadedMemory, memoryPath } = await syncAndReadBotMemoryAssets(
     deps.driver,
     req.botId,
     req.instructions,
-    req.memoryContent
+    req.memoryContent,
+    req.memoryScopeKey
   );
 
   const model = await deps.resolveChatModel({
@@ -311,8 +323,7 @@ export async function runCloudBotInvocation(
     });
     if (mergedMemory !== null && mergedMemory !== loadedMemory) {
       updatedMemoryContent = mergedMemory;
-      const safeId = sanitizeBotSegment(req.botId);
-      await deps.driver.fs.write(`/.tracking-harness/bots/${safeId}/MEMORY.md`, mergedMemory);
+      await deps.driver.fs.write(memoryPath, mergedMemory);
     }
   }
 

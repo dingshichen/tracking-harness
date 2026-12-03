@@ -594,7 +594,16 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             name: typeof params.name === "string" ? params.name : undefined,
             instructions: typeof params.instructions === "string" ? params.instructions : undefined,
             memoryContent:
-              typeof params.memoryContent === "string" ? params.memoryContent : undefined
+              typeof params.memoryContent === "string" ? params.memoryContent : undefined,
+            shareScope:
+              params.shareScope === "private" ||
+              params.shareScope === "users" ||
+              params.shareScope === "org"
+                ? params.shareScope
+                : undefined,
+            sharedUserIds: Array.isArray(params.sharedUserIds)
+              ? params.sharedUserIds.map((id) => String(id))
+              : undefined
           }
         );
         return sendJsonRpcResult(reply, rpcId, updated);

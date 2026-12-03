@@ -396,6 +396,17 @@ export const MessageSenderSchema = z.object({
 export type MessageSender = z.infer<typeof MessageSenderSchema>;
 
 /**
+ * 云端 Bot 分享范围枚举 Schema（仅创建者 / 指定成员 / 当前组织）。
+ * @author ding.shichen
+ */
+export const BotShareScopeSchema = z.enum(["private", "users", "org"]);
+/**
+ * 云端 Bot 分享范围类型。
+ * @author ding.shichen
+ */
+export type BotShareScope = z.infer<typeof BotShareScopeSchema>;
+
+/**
  * 云端 Bot 摘要信息数据结构 Schema。
  * @author ding.shichen
  */
@@ -403,6 +414,9 @@ export const BotSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(80),
   dmSessionId: z.string().min(1),
+  isOwner: z.boolean().optional(),
+  shareScope: BotShareScopeSchema.optional(),
+  sharedUserIds: z.array(z.string().min(1)).optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });

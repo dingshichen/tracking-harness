@@ -16,6 +16,7 @@ import {
   type AuthUser,
   type BotDecisionCard,
   type BotDetail,
+  type BotShareScope,
   type BotSummary,
   type ClarifyingQuestion,
   type ContextSnapshot,
@@ -1183,6 +1184,8 @@ export interface HarnessUiState {
     name?: string;
     instructions?: string;
     memoryContent?: string;
+    shareScope?: BotShareScope;
+    sharedUserIds?: string[];
   }) => Promise<BotDetail>;
   deleteCloudBot: (botId: string) => Promise<void>;
   createCloudGroupSession: (input: {
@@ -9561,6 +9564,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...b,
               name: updated.name,
               dmSessionId: updated.dmSessionId,
+              ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+              ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
+              ...(updated.sharedUserIds !== undefined
+                ? { sharedUserIds: updated.sharedUserIds }
+                : {}),
               updatedAt: updated.updatedAt
             }
           : b

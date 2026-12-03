@@ -242,6 +242,11 @@ export async function createControlPlaneServer(
       buildRuntimeContextHeader,
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
         scheduler.registerRoutine(ownerUserId, routine, orgId);
+      },
+      onBotAccessRevoked: (sessionIds) => {
+        for (const sid of sessionIds) {
+          connections.disconnectSession?.(sid);
+        }
       }
     }
   );

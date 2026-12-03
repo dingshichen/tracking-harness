@@ -172,15 +172,18 @@ async function setupCloudBotTestCluster() {
 }
 
 describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
-  it("keeps 0011_bots_groups_and_inbox.sql strictly static DDL without dynamic SQL", async () => {
-    const migrationPath = fileURLToPath(
-      new URL("../../migrations/0011_bots_groups_and_inbox.sql", import.meta.url)
-    );
-    const sql = await fs.readFile(migrationPath, "utf8");
-    expect(sql).toContain("ding.shichen");
-    expect(sql).not.toMatch(/\bPREPARE\b/i);
-    expect(sql).not.toMatch(/\bEXECUTE\b/i);
-    expect(sql).not.toMatch(/\bDO\s+\$\$/i);
+  it("keeps 0011_bots_groups_and_inbox.sql and 0012_bot_sharing_and_memory_isolation.sql strictly static DDL without dynamic SQL", async () => {
+    for (const file of [
+      "../../migrations/0011_bots_groups_and_inbox.sql",
+      "../../migrations/0012_bot_sharing_and_memory_isolation.sql"
+    ]) {
+      const migrationPath = fileURLToPath(new URL(file, import.meta.url));
+      const sql = await fs.readFile(migrationPath, "utf8");
+      expect(sql).toContain("ding.shichen");
+      expect(sql).not.toMatch(/\bPREPARE\b/i);
+      expect(sql).not.toMatch(/\bEXECUTE\b/i);
+      expect(sql).not.toMatch(/\bDO\s+\$\$/i);
+    }
   });
 
   it(
@@ -530,6 +533,226 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
   );
 
   it(
+    "enforces owner-only default access, on-demand sharing, per-user & per-group memory isolation, and revocation",
+    async () => {
+      const { baseUrl, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+      // 1. 张三创建一个私有 Bot，默认只有创建者可见可用，李四列表与建群不可见不可用
+      const created = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "私密助理", instructions: "协助跟进个人事项" }
+      );
+      expect(created.bot.isOwner).toBe(true);
+      expect(created.bot.shareScope).toBe("private");
+
+      const lisiBotsBefore = await rpcCall<BotSummary[]>(baseUrl, lisi.accessToken, "bot.list");
+      expect(lisiBotsBefore.some((b) => b.id === created.bot.id)).toBe(false);
+
+      await expect(
+        rpcCall(baseUrl, lisi.accessToken, "bot.get", { botId: created.bot.id })
+      ).rejects.toThrow("无权访问");
+
+      await expect(
+        rpcCall(baseUrl, lisi.accessToken, "session.create", {
+          kind: "group",
+          title: "越权建群",
+          participantBotIds: [created.bot.id]
+        })
+      ).rejects.toThrow("无权");
+
+      // 2. 张三私聊交代个人偏好，写入张三个人记忆
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: created.session.id, content: "记住我的个人偏好是先给结论再列附件" },
+        created.session.id
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: created.session.id },
+            created.session.id
+          ),
+        (d) => d.events.some((e) => e.event.type === "message.completed")
+      );
+      const zhangsanDetail = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      expect(zhangsanDetail.memoryContent).toContain("先给结论再列附件");
+
+      // 3. 张三将 Bot 分享给指定成员李四
+      const sharedUpdated = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+        botId: created.bot.id,
+        shareScope: "users",
+        sharedUserIds: [lisi.user.id]
+      });
+      expect(sharedUpdated.shareScope).toBe("users");
+      expect(sharedUpdated.sharedUserIds).toEqual([lisi.user.id]);
+
+      const lisiBotsAfterShare = await rpcCall<BotSummary[]>(baseUrl, lisi.accessToken, "bot.list");
+      const lisiBotEntry = lisiBotsAfterShare.find((b) => b.id === created.bot.id);
+      expect(lisiBotEntry).toBeDefined();
+      expect(lisiBotEntry?.isOwner).toBe(false);
+
+      // 李四可以查看只读详情，但看不到张三的个人记忆，也不能修改定义
+      const lisiBotDetail = await rpcCall<BotDetail>(baseUrl, lisi.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      expect(lisiBotDetail.isOwner).toBe(false);
+      expect(lisiBotDetail.memoryContent).toBe("");
+
+      await expect(
+        rpcCall(baseUrl, lisi.accessToken, "bot.update", {
+          botId: created.bot.id,
+          name: "篡改名字"
+        })
+      ).rejects.toThrow("仅创建者");
+
+      // 4. 李四与该 Bot 一对一聊天并交代李四的偏好 -> 只落在李四侧，不影响张三记忆
+      await rpcCall(
+        baseUrl,
+        lisi.accessToken,
+        "session.send",
+        { sessionId: lisiBotDetail.dmSessionId, content: "记住我的习惯是按英文要点输出" },
+        lisiBotDetail.dmSessionId
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            lisi.accessToken,
+            "session.get",
+            { sessionId: lisiBotDetail.dmSessionId },
+            lisiBotDetail.dmSessionId
+          ),
+        (d) => d.events.some((e) => e.event.type === "message.completed")
+      );
+      const lisiDetailAfter = await rpcCall<BotDetail>(baseUrl, lisi.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      expect(lisiDetailAfter.memoryContent).toContain("按英文要点输出");
+      expect(lisiDetailAfter.memoryContent).not.toContain("先给结论再列附件");
+
+      const zhangsanDetailStill = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      expect(zhangsanDetailStill.memoryContent).toContain("先给结论再列附件");
+      expect(zhangsanDetailStill.memoryContent).not.toContain("按英文要点输出");
+
+      // 5. 李四可以把被分享的 Bot 拉进群聊；群里约定只留在群内续用，不写入任何人的私聊记忆
+      const grp = await rpcCall<SessionSummary>(baseUrl, lisi.accessToken, "session.create", {
+        kind: "group",
+        title: "项目同步群",
+        participantUserIds: [zhangsan.user.id],
+        participantBotIds: [created.bot.id]
+      });
+      await rpcCall(
+        baseUrl,
+        lisi.accessToken,
+        "session.send",
+        {
+          sessionId: grp.id,
+          content: "@私密助理 记住这个群约定每周五下午三点汇总"
+        },
+        grp.id
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            lisi.accessToken,
+            "session.get",
+            { sessionId: grp.id },
+            grp.id
+          ),
+        (d) => d.events.some((e) => e.event.type === "message.completed")
+      );
+      // 群里下一轮继续用群约定
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@私密助理 按刚才群里约定发一版摘要" },
+        grp.id
+      );
+      const grpTurn2 = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: grp.id },
+            grp.id
+          ),
+        (d) => d.events.filter((e) => e.event.type === "message.completed").length >= 2
+      );
+      const grpLastReply = [...grpTurn2.events]
+        .reverse()
+        .find((e) => e.event.type === "message.completed");
+      expect(
+        grpLastReply?.event.type === "message.completed" ? grpLastReply.event.content : ""
+      ).toContain("每周五下午三点汇总");
+
+      // 群约定未污染张三和李四的私聊记忆
+      const zhangsanAfterGrp = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      const lisiAfterGrp = await rpcCall<BotDetail>(baseUrl, lisi.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      expect(zhangsanAfterGrp.memoryContent).not.toContain("每周五下午三点汇总");
+      expect(lisiAfterGrp.memoryContent).not.toContain("每周五下午三点汇总");
+
+      // 6. 张三取消分享后，李四名单里不再出现该 Bot 与对应私聊，已有私聊不再能继续发送
+      await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+        botId: created.bot.id,
+        shareScope: "private",
+        sharedUserIds: []
+      });
+      const lisiBotsRevoked = await rpcCall<BotSummary[]>(baseUrl, lisi.accessToken, "bot.list");
+      expect(lisiBotsRevoked.some((b) => b.id === created.bot.id)).toBe(false);
+      const lisiSessionsRevoked = await rpcCall<SessionSummary[]>(
+        baseUrl,
+        lisi.accessToken,
+        "session.list"
+      );
+      expect(lisiSessionsRevoked.some((s) => s.id === lisiBotDetail.dmSessionId)).toBe(false);
+      const blockedSendRes = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${lisi.accessToken}`,
+          "X-Session-Id": lisiBotDetail.dmSessionId
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "rpc_blocked_after_revoke",
+          method: "session.send",
+          params: { sessionId: lisiBotDetail.dmSessionId, content: "还能发吗" }
+        })
+      });
+      expect(blockedSendRes.status).toBe(403);
+      const blockedBody = (await blockedSendRes.json()) as { error?: string; code?: string };
+      expect(blockedBody.error).toContain("未向你开放或已取消分享");
+
+      // 7. 分享给当前组织时，同组织其他成员均可见可用
+      await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+        botId: created.bot.id,
+        shareScope: "org"
+      });
+      const lisiBotsOrg = await rpcCall<BotSummary[]>(baseUrl, lisi.accessToken, "bot.list");
+      expect(lisiBotsOrg.some((b) => b.id === created.bot.id && b.isOwner === false)).toBe(true);
+    },
+    35_000
+  );
+
+  it(
     "supports leaving group, removing members/bots by creator or inviter, and cutting off events/bot processing after removal",
     async () => {
       const { baseUrl, zhangsan, lisi, adminAuth } = await setupCloudBotTestCluster();
@@ -694,4 +917,5 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     },
     30_000
   );
+
 });
