@@ -977,6 +977,16 @@ const UserMessageRow: React.FC = () => {
   const isMutationBlocked =
     !activeSessionId || isRunning || isAwaitingInterruptStatus(activeSessionStatus);
 
+  const isImSession = isBotOrGroupSession(activeSession);
+  const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
+  const isOtherGroupMember = Boolean(
+    isGroupChat &&
+      storeMessage?.sender &&
+      currentUser?.id &&
+      storeMessage.sender.id !== currentUser.id
+  );
+  const canMutateTurn = !isImSession && !isOtherGroupMember;
+
   useEffect(() => {
     setIsEditing(false);
   }, [message.id, activeSessionId]);
@@ -988,7 +998,7 @@ const UserMessageRow: React.FC = () => {
   }, [isEditing]);
 
   const startEditing = () => {
-    if (isMutationBlocked) return;
+    if (isMutationBlocked || !canMutateTurn) return;
     const raw = extractAuiMessageText(message) || storeMessage?.text || "";
     setDraftText(raw);
     setIsEditing(true);
@@ -1010,14 +1020,6 @@ const UserMessageRow: React.FC = () => {
       onConfirmedSuccess: () => setIsEditing(false)
     });
   };
-
-  const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
-  const isOtherGroupMember = Boolean(
-    isGroupChat &&
-      storeMessage?.sender &&
-      currentUser?.id &&
-      storeMessage.sender.id !== currentUser.id
-  );
   const senderDisplayName =
     storeMessage?.sender?.name || currentUser?.displayName || "";
 
@@ -1054,6 +1056,27 @@ const UserMessageRow: React.FC = () => {
               label: "复制整条消息",
               onSelect: () => {
                 void copyTextToClipboard(msgText, showToast, "已复制消息");
+              }
+            }
+          ]);
+          return;
+        }
+        if (!canMutateTurn) {
+          ctxMenu.openContextMenu(e, [
+            {
+              id: "msg-user-copy",
+              label: "复制消息",
+              disabled: !msgText,
+              onSelect: () => {
+                void copyTextToClipboard(msgText, showToast, "已复制消息");
+              }
+            },
+            {
+              id: "msg-user-quote",
+              label: "引用到输入框",
+              disabled: !msgText,
+              onSelect: () => {
+                insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
               }
             }
           ]);
@@ -1264,7 +1287,9 @@ const UserMessageRow: React.FC = () => {
 
       {!isEditing && (
         <div
-          className="mt-1 flex flex-wrap items-center justify-end gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+          className={`mt-1 flex flex-wrap items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto ${
+            isOtherGroupMember ? "justify-start" : "justify-end"
+          }`}
           data-testid="user-message-actions"
         >
           <MessageCopyActionButton
@@ -1273,51 +1298,55 @@ const UserMessageRow: React.FC = () => {
             toastMessage="已复制消息"
             onToast={showToast}
           />
-          <button
-            type="button"
-            data-testid="msg-action-edit"
-            aria-label="编辑重发"
-            title={isMutationBlocked ? "当前回合运行中，暂不可编辑重发" : "编辑并重发此消息"}
-            disabled={isMutationBlocked}
-            onClick={startEditing}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-          >
-            <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>编辑重发</span>
-          </button>
-          {actions?.canFork !== false && (
-            <button
-              type="button"
-              data-testid="msg-action-fork"
-              aria-label="从此分叉"
-              title={!activeSessionId || isRunning ? "当前回合运行中，暂不可分叉" : "从此消息分叉新会话"}
-              disabled={!activeSessionId || isRunning}
-              onClick={() =>
-                actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
-              }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-            >
-              <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>从此分叉</span>
-            </button>
+          {canMutateTurn && (
+            <>
+              <button
+                type="button"
+                data-testid="msg-action-edit"
+                aria-label="编辑重发"
+                title={isMutationBlocked ? "当前回合运行中，暂不可编辑重发" : "编辑并重发此消息"}
+                disabled={isMutationBlocked}
+                onClick={startEditing}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+              >
+                <Pencil className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>编辑重发</span>
+              </button>
+              {actions?.canFork !== false && (
+                <button
+                  type="button"
+                  data-testid="msg-action-fork"
+                  aria-label="从此分叉"
+                  title={!activeSessionId || isRunning ? "当前回合运行中，暂不可分叉" : "从此消息分叉新会话"}
+                  disabled={!activeSessionId || isRunning}
+                  onClick={() =>
+                    actions?.forkFromMessage({ messageId: message.id, userMessageId: message.id })
+                  }
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+                >
+                  <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>从此分叉</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="msg-action-rewind"
+                aria-label="回退到此处前"
+                title={!activeSessionId || isRunning ? "当前回合运行中，暂不可回退" : "回退到此消息之前"}
+                disabled={!activeSessionId || isRunning}
+                onClick={() =>
+                  actions?.openRewindConfirm({
+                    beforeMessageId: message.id,
+                    title: "确认回退到该消息之前"
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+              >
+                <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>回退到此处前</span>
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            data-testid="msg-action-rewind"
-            aria-label="回退到此处前"
-            title={!activeSessionId || isRunning ? "当前回合运行中，暂不可回退" : "回退到此消息之前"}
-            disabled={!activeSessionId || isRunning}
-            onClick={() =>
-              actions?.openRewindConfirm({
-                beforeMessageId: message.id,
-                title: "确认回退到该消息之前"
-              })
-            }
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-          >
-            <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>回退到此处前</span>
-          </button>
         </div>
       )}
     </div>
@@ -1380,13 +1409,18 @@ const AssistantMessageRow: React.FC = () => {
   const anyStreaming = messages.some((m) => m.isStreaming);
   const isActionBusy = !activeSessionId || isRunning || anyStreaming;
   const isRegenerateBlocked = isActionBusy || isAwaitingInterruptStatus(activeSessionStatus);
+  const isImSession = isBotOrGroupSession(activeSession);
   const assistantCopyText = extractAuiMessageText(message) || storeMsg?.text || "";
   const showTurnActions =
-    isTurnTail && !storeMsg?.isStreaming && Boolean(turnUserMsgId || resolvedCheckpointId);
-  const showAssistantActions =
+    !isImSession &&
     isTurnTail &&
     !storeMsg?.isStreaming &&
-    (Boolean(assistantCopyText) || Boolean(turnUserMsgId || resolvedCheckpointId));
+    Boolean(turnUserMsgId || resolvedCheckpointId);
+  const showAssistantActions = isImSession
+    ? !storeMsg?.isStreaming && Boolean(assistantCopyText)
+    : isTurnTail &&
+      !storeMsg?.isStreaming &&
+      (Boolean(assistantCopyText) || Boolean(turnUserMsgId || resolvedCheckpointId));
 
   const isAwaitingSession =
     Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
@@ -1466,7 +1500,6 @@ const AssistantMessageRow: React.FC = () => {
     }
   };
 
-  const isImSession = isBotOrGroupSession(activeSession);
   const isCloudImSession = executionMode === "cloud" && isImSession;
   const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
   const visibleDiffs = isImSession ? [] : diffs;
@@ -1558,6 +1591,18 @@ const AssistantMessageRow: React.FC = () => {
               void copyTextToClipboard(msgText, showToast, "已复制回复内容");
             }
           },
+          ...(isImSession
+            ? [
+                {
+                  id: "msg-ast-quote-full",
+                  label: "引用到输入框",
+                  disabled: !msgText,
+                  onSelect: () => {
+                    insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
+                  }
+                }
+              ]
+            : []),
           {
             id: "msg-ast-side-open",
             label: "在侧边对话中继续追问",
@@ -1727,7 +1772,7 @@ const AssistantMessageRow: React.FC = () => {
             toastMessage="已复制回复内容"
             onToast={showToast}
           />
-          {Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
+          {!isImSession && Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
             <button
               type="button"
               data-testid="msg-action-fork"
@@ -3048,6 +3093,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       onConfirmedSuccess?: () => void;
     }) => {
       const state = useHarnessStore.getState();
+      if (isBotOrGroupSession(resolveActiveSession(state))) return;
       const currentMessages = state.messages;
       const startIdx = currentMessages.findIndex((m) => m.id === userMessageId);
       const slice = startIdx >= 0 ? currentMessages.slice(startIdx) : [];
@@ -3088,7 +3134,9 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const openRegenerateConfirm = useCallback(
     ({ messageId, userMessageId }: { messageId: string; userMessageId: string }) => {
-      const currentMessages = useHarnessStore.getState().messages;
+      const state = useHarnessStore.getState();
+      if (isBotOrGroupSession(resolveActiveSession(state))) return;
+      const currentMessages = state.messages;
       const startIdx = currentMessages.findIndex((m) => m.id === userMessageId);
       const slice = startIdx >= 0 ? currentMessages.slice(startIdx) : [];
       const affectedFiles = summarizeAffectedFiles(slice);
@@ -3135,6 +3183,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       title?: string;
     }) => {
       const state = useHarnessStore.getState();
+      if (isBotOrGroupSession(resolveActiveSession(state))) return;
       const currentMessages = state.messages;
       let startIdx = -1;
       if (beforeMessageId) {
@@ -3178,6 +3227,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   const forkFromMessage = useCallback(
     (input: { messageId?: string; userMessageId?: string; checkpointId?: string }) => {
+      if (isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))) return;
       void forkSession(input);
     },
     [forkSession]
@@ -3187,6 +3237,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const threadExecutionMode = useHarnessStore((s) => s.executionMode);
   const threadEnvironment = useHarnessStore((s) => s.environment);
   const canFork = !(
+    isImSession ||
     threadEnvironment?.mode === "sandbox" ||
     (threadAuthStatus === "authenticated" && threadExecutionMode === "cloud")
   );
