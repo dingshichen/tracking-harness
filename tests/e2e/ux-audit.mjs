@@ -20364,6 +20364,45 @@ async function main() {
 
         const screenshotDm = await snap(wPage27, "27a-cloud-bot-dm-and-memory.png");
 
+        const assertNoTurnMutationActionsInIm = async (label) => {
+          const mutationBtnCounts = await wPage27.evaluate(() => ({
+            edit: document.querySelectorAll('[data-testid="msg-action-edit"]').length,
+            fork: document.querySelectorAll('[data-testid="msg-action-fork"]').length,
+            rewind: document.querySelectorAll('[data-testid="msg-action-rewind"]').length,
+            regenerate: document.querySelectorAll('[data-testid="msg-action-regenerate"]').length
+          }));
+          if (Object.values(mutationBtnCounts).some((count) => count > 0)) {
+            throw new Error(`27 ${label} 不应出现编辑重发/分叉/回退/重新生成按钮 (#269): ${JSON.stringify(mutationBtnCounts)}`);
+          }
+          const userBubble = wPage27.locator('[data-message-role="user"]').first();
+          await userBubble.click({ button: "right" });
+          const userCtxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await userCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await userCtxMenu.getByText("复制消息", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          for (const forbidden of ["重新填入输入框", "编辑并重发", "从此消息分叉新会话", "回退到此消息之前"]) {
+            if ((await userCtxMenu.getByText(forbidden).count()) > 0) {
+              throw new Error(`27 ${label} 用户消息右键菜单不应包含「${forbidden}」(#269)`);
+            }
+          }
+          await wPage27.keyboard.press("Escape");
+          await userCtxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+
+          const astBubble = wPage27.locator('[data-message-role="assistant"]').first();
+          await astBubble.click({ button: "right" });
+          const astCtxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await astCtxMenu.getByText("复制回复内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          for (const forbidden of ["重新生成回复", "从此处分叉新会话", "回退到此检查点", "撤销本回合"]) {
+            if ((await astCtxMenu.getByText(forbidden).count()) > 0) {
+              throw new Error(`27 ${label} Bot 回复右键菜单不应包含「${forbidden}」(#269)`);
+            }
+          }
+          await wPage27.keyboard.press("Escape");
+          await astCtxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+        };
+
+        await assertNoTurnMutationActionsInIm("Bot 私聊");
+
         await wPage27.getByRole("button", { name: "自定义", exact: true }).click();
         const memTextarea = wPage27.locator('[data-testid="customize-bot-memory-input"]');
         await memTextarea.waitFor({ state: "visible", timeout: 10_000 });
@@ -20466,6 +20505,7 @@ async function main() {
 
         const decisionRegion = wPage27.locator('[data-testid="bot-decision-cards-region"]');
         await decisionRegion.waitFor({ state: "visible", timeout: 15_000 });
+        await assertNoTurnMutationActionsInIm("群聊");
         const screenshotGroup = await snap(wPage27, "27b-cloud-group-and-decision-card.png");
 
         // 关掉卡片不等于答复，且不锁输入栏，继续口头约定每日例行任务

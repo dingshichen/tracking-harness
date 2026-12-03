@@ -1916,4 +1916,295 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   }, 15_000);
 
+  it("removes edit/fork/rewind/regenerate from user & assistant messages in bot_dm and group while keeping copy/quote and preserving direct session actions (#269)", async () => {
+    const callSpy = vi.fn(async () => ({ ok: true }));
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origEnvironment = useHarnessStore.getState().environment;
+
+    const grpSession: SessionSummary = {
+      id: "sess_grp_im_269",
+      title: "项目协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u_self", name: "张三" },
+        { type: "user", id: "u_other", name: "李四" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 3,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:05:00.000Z"
+    };
+    const dmSession: SessionSummary = {
+      id: "sess_dm_im_269",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:06:00.000Z"
+    };
+    const directSession: SessionSummary = {
+      id: "sess_direct_269",
+      title: "个人工作台会话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:07:00.000Z"
+    };
+
+    const groupMessages = [
+      {
+        id: "u_other_1",
+        role: "user" as const,
+        text: "李四的群内发言",
+        sender: { kind: "user" as const, id: "u_other", name: "李四" },
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:01:00.000Z",
+        isStreaming: false
+      },
+      {
+        id: "u_self_1",
+        role: "user" as const,
+        text: "张三的群内发言",
+        sender: { kind: "user" as const, id: "u_self", name: "张三" },
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:02:00.000Z",
+        isStreaming: false
+      },
+      {
+        id: "a_bot_1",
+        role: "assistant" as const,
+        text: "周报助手的群内回复",
+        sender: { kind: "bot" as const, id: "bot_1", name: "周报助手" },
+        turnUserMessageId: "u_self_1",
+        checkpointId: "cp_grp_1",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:03:00.000Z",
+        isStreaming: false
+      }
+    ];
+
+    const dmMessages = [
+      {
+        id: "u_dm_1",
+        role: "user" as const,
+        text: "帮我整理本周进展",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:04:00.000Z",
+        isStreaming: false
+      },
+      {
+        id: "a_dm_1",
+        role: "assistant" as const,
+        text: "本周核心进展如下",
+        turnUserMessageId: "u_dm_1",
+        checkpointId: "cp_dm_1",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:05:00.000Z",
+        isStreaming: false
+      }
+    ];
+
+    const directMessages = [
+      {
+        id: "u_dir_1",
+        role: "user" as const,
+        text: "修复登录逻辑",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:06:00.000Z",
+        isStreaming: false
+      },
+      {
+        id: "a_dir_1",
+        role: "assistant" as const,
+        text: "已完成登录逻辑修复",
+        turnUserMessageId: "u_dir_1",
+        checkpointId: "cp_dir_1",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T08:07:00.000Z",
+        isStreaming: false
+      }
+    ];
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u_self",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [grpSession, dmSession, directSession],
+      activeSessionId: grpSession.id,
+      messages: groupMessages,
+      checkpoints: [{ checkpointId: "cp_grp_1", seq: 1, userMessageId: "u_self_1", assistantMessageId: "a_bot_1", timestamp: "2026-12-03T08:03:00.000Z" }],
+      settings: baseSettings,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) 群聊中：他人消息、本人消息与 Bot 回复均只保留复制/引用，不提供编辑重发、分叉、回退、重新生成
+      for (const userMsgId of ["u_other_1", "u_self_1"]) {
+        const row = document.querySelector(`[data-user-message-id="${userMsgId}"]`) as HTMLElement;
+        expect(row).toBeTruthy();
+        const bar = within(row).getByTestId("user-message-actions");
+        expect(within(bar).getByTestId("msg-action-copy")).toBeTruthy();
+        expect(within(bar).queryByTestId("msg-action-edit")).toBeNull();
+        expect(within(bar).queryByTestId("msg-action-fork")).toBeNull();
+        expect(within(bar).queryByTestId("msg-action-rewind")).toBeNull();
+        if (userMsgId === "u_other_1") {
+          expect(bar.className).toContain("justify-start");
+        } else {
+          expect(bar.className).toContain("justify-end");
+        }
+
+        fireEvent.contextMenu(row);
+        const menuPortal = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+        expect(menuPortal).toBeTruthy();
+        expect(within(menuPortal).getByText("复制消息")).toBeTruthy();
+        expect(within(menuPortal).getByText("引用到输入框")).toBeTruthy();
+        expect(within(menuPortal).queryByText("重新填入输入框")).toBeNull();
+        expect(within(menuPortal).queryByText("编辑并重发")).toBeNull();
+        expect(within(menuPortal).queryByText("从此消息分叉新会话")).toBeNull();
+        expect(within(menuPortal).queryByText("回退到此消息之前")).toBeNull();
+        fireEvent.keyDown(window, { key: "Escape" });
+      }
+
+      const grpAstRow = document.querySelector('[data-message-id="a_bot_1"]') as HTMLElement;
+      expect(grpAstRow).toBeTruthy();
+      const grpAstBar = within(grpAstRow).getByTestId("assistant-message-actions");
+      expect(within(grpAstBar).getByTestId("msg-action-copy")).toBeTruthy();
+      expect(within(grpAstBar).queryByTestId("msg-action-fork")).toBeNull();
+      expect(within(grpAstBar).queryByTestId("msg-action-rewind")).toBeNull();
+
+      fireEvent.contextMenu(grpAstRow);
+      const grpAstMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(grpAstMenu).getByText("复制回复内容")).toBeTruthy();
+      expect(within(grpAstMenu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(grpAstMenu).queryByText("重新生成回复")).toBeNull();
+      expect(within(grpAstMenu).queryByText("从此处分叉新会话")).toBeNull();
+      expect(within(grpAstMenu).queryByText("回退到此检查点")).toBeNull();
+      expect(within(grpAstMenu).queryByText("撤销本回合")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // Store 守卫拦截直接调用
+      expect(await useHarnessStore.getState().editAndResendMessage({ messageId: "u_other_1", content: "篡改" })).toBe(false);
+      expect(await useHarnessStore.getState().regenerateMessage({ messageId: "a_bot_1", userMessageId: "u_self_1" })).toBe(false);
+      expect(await useHarnessStore.getState().forkSession({ messageId: "a_bot_1" })).toBeNull();
+      expect(await useHarnessStore.getState().rewindSession({ beforeMessageId: "u_self_1" })).toBe(false);
+      expect(callSpy).not.toHaveBeenCalled();
+
+      // 2) Bot 私聊中：本人消息与 Bot 回复同样不提供编辑重发、分叉、回退、重新生成
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: dmSession.id,
+          messages: dmMessages,
+          checkpoints: [{ checkpointId: "cp_dm_1", seq: 2, userMessageId: "u_dm_1", assistantMessageId: "a_dm_1", timestamp: "2026-12-03T08:05:00.000Z" }]
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      const dmUserRow = document.querySelector('[data-user-message-id="u_dm_1"]') as HTMLElement;
+      expect(within(dmUserRow).getByTestId("msg-action-copy")).toBeTruthy();
+      expect(within(dmUserRow).queryByTestId("msg-action-edit")).toBeNull();
+      expect(within(dmUserRow).queryByTestId("msg-action-fork")).toBeNull();
+      expect(within(dmUserRow).queryByTestId("msg-action-rewind")).toBeNull();
+
+      const dmAstRow = document.querySelector('[data-message-id="a_dm_1"]') as HTMLElement;
+      expect(within(dmAstRow).getByTestId("msg-action-copy")).toBeTruthy();
+      expect(within(dmAstRow).queryByTestId("msg-action-fork")).toBeNull();
+      fireEvent.contextMenu(dmAstRow);
+      const dmAstMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(dmAstMenu).queryByText("重新生成回复")).toBeNull();
+      expect(within(dmAstMenu).queryByText("从此处分叉新会话")).toBeNull();
+      expect(within(dmAstMenu).queryByText("撤销本回合")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // 3) 切回普通 direct 会话（本机工作台模式）：完整恢复编辑重发、分叉、回退、重新生成
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: "local-daemon",
+          environment: {
+            mode: "local",
+            hostLabel: "本机",
+            platform: "win32",
+            workspaceRoots: [],
+            activeRoot: "",
+            vncAvailable: false,
+            isGitRepo: false
+          },
+          activeSessionId: directSession.id,
+          messages: directMessages,
+          checkpoints: [{ checkpointId: "cp_dir_1", seq: 3, userMessageId: "u_dir_1", assistantMessageId: "a_dir_1", timestamp: "2026-12-03T08:07:00.000Z" }]
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      const dirUserRow = document.querySelector('[data-user-message-id="u_dir_1"]') as HTMLElement;
+      expect(within(dirUserRow).getByTestId("msg-action-edit")).toBeTruthy();
+      expect(within(dirUserRow).getByTestId("msg-action-fork")).toBeTruthy();
+      expect(within(dirUserRow).getByTestId("msg-action-rewind")).toBeTruthy();
+
+      const dirAstRow = document.querySelector('[data-message-id="a_dir_1"]') as HTMLElement;
+      expect(within(dirAstRow).getByTestId("msg-action-fork")).toBeTruthy();
+      fireEvent.contextMenu(dirAstRow);
+      const dirAstMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(dirAstMenu).getByText("重新生成回复")).toBeTruthy();
+      expect(within(dirAstMenu).getByText("从此处分叉新会话")).toBeTruthy();
+      expect(within(dirAstMenu).getByText("撤销本回合")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        checkpoints: [],
+        environment: origEnvironment,
+        bootstrapControlCenter: origBootstrap
+      });
+    }
+  });
+
 });

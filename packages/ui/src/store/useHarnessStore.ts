@@ -7926,6 +7926,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const preState = get();
     const targetSessionId = preState.activeSessionId;
     if (!targetSessionId) return false;
+    if (isBotOrGroupSession(resolveActiveSession(preState))) return false;
     if (
       preState.activeSessionStatus === "running" ||
       isAwaitingInterruptStatus(preState.activeSessionStatus) ||
@@ -8000,6 +8001,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const preState = get();
     const targetSessionId = preState.activeSessionId;
     if (!targetSessionId) return false;
+    if (isBotOrGroupSession(resolveActiveSession(preState))) return false;
     if (
       preState.activeSessionStatus === "running" ||
       isAwaitingInterruptStatus(preState.activeSessionStatus) ||
@@ -8073,6 +8075,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const preState = get();
     const targetSessionId = preState.activeSessionId;
     if (!targetSessionId) return null;
+    if (isBotOrGroupSession(resolveActiveSession(preState))) return null;
     if (preState.activeSessionStatus === "running") {
       preState.showToast("当前回合正在执行，请等待完成后再分叉会话。");
       return null;
@@ -8103,6 +8106,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const preState = get();
     const targetSessionId = preState.activeSessionId;
     if (!targetSessionId) return false;
+    if (isBotOrGroupSession(resolveActiveSession(preState))) return false;
     if (preState.activeSessionStatus === "running") {
       preState.showToast("当前回合正在执行，请先停止后再回退检查点。");
       return false;
