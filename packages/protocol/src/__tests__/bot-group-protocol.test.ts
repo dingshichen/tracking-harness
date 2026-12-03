@@ -3,7 +3,10 @@ import {
   BotDecisionCardSchema,
   BotDetailSchema,
   HarnessEventSchema,
+  InternalBotAbortRequestSchema,
+  InternalBotAbortResponseSchema,
   InternalBotInvokeRequestSchema,
+  InternalBotInvokeResponseSchema,
   OrgDirectoryMemberSchema,
   OrganizationSummarySchema,
   RoutineDefinitionSchema,
@@ -166,5 +169,46 @@ describe("cloud bot & group chat protocol contracts", () => {
       updatedAt: "2026-12-02T10:00:00.000Z"
     });
     expect(orgWithBotModel.botModelId).toBe("model_bot_1");
+
+    const abortParams = RpcMethodSchemas["session.abort"].params.parse({
+      sessionId: "sess_grp_1",
+      botId: "bot_1",
+      invocationId: "inv_9"
+    });
+    expect(abortParams.botId).toBe("bot_1");
+    const abortRes = RpcMethodSchemas["session.abort"].result.parse({
+      aborted: true,
+      abortedBotIds: ["bot_1"]
+    });
+    expect(abortRes.abortedBotIds).toEqual(["bot_1"]);
+
+    const abortNotice = HarnessEventSchema.parse({
+      type: "bot.notice",
+      noticeId: "ntc_abort_1",
+      botId: "bot_1",
+      botName: "周报助手",
+      content: "未能确认停止当前任务，已拦截本次结果送回。",
+      reason: "abort_failed"
+    });
+    expect(abortNotice.type).toBe("bot.notice");
+
+    const internalAbortReq = InternalBotAbortRequestSchema.parse({
+      invocationId: "inv_9",
+      sessionId: "sess_grp_1",
+      botId: "bot_1"
+    });
+    expect(internalAbortReq.invocationId).toBe("inv_9");
+    expect(() => InternalBotAbortRequestSchema.parse({})).toThrow();
+
+    const internalAbortRes = InternalBotAbortResponseSchema.parse({
+      aborted: true,
+      abortedInvocationIds: ["inv_9"]
+    });
+    expect(internalAbortRes.aborted).toBe(true);
+
+    const abortedInvokeRes = InternalBotInvokeResponseSchema.parse({
+      status: "aborted"
+    });
+    expect(abortedInvokeRes.status).toBe("aborted");
   });
 });

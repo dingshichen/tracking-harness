@@ -425,7 +425,16 @@ export async function createControlPlaneServer(
       cloudBotService.stop();
       scheduler.stopAll();
       connections.closeAll();
-      await app.close();
+      app.server.closeIdleConnections?.();
+      const forceCloseTimer = setTimeout(() => {
+        app.server.closeAllConnections?.();
+      }, 300);
+      forceCloseTimer.unref?.();
+      try {
+        await app.close();
+      } finally {
+        clearTimeout(forceCloseTimer);
+      }
       await sandboxManager.close();
       if (ownsDb) {
         await db.close();

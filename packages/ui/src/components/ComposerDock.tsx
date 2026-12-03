@@ -406,6 +406,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     compactSession,
     steerRun,
     abortRun,
+    activeBotActivities,
     clientId,
     activeSessionControl,
     sessionControlTakenOverBy,
@@ -2528,24 +2529,57 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           />
 
           <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="primary"
-              size="xs"
-              pill
-              aria-label="发送消息"
-              title={
-                isAwaitingInterrupt && !canRunSlashWhileAwaiting
-                  ? "请先处理上方的待确认提示后再继续"
-                  : sendShortcut === "ctrl_enter"
-                    ? "发送消息 (Ctrl+Enter)"
-                    : "发送消息 (Enter)"
-              }
-              disabled={sendDisabled}
-              onClick={handleSendButtonClick}
-              className="h-8 w-8 shrink-0 p-0 disabled:opacity-35"
-            >
-              <ArrowUp className="h-4 w-4" />
-            </Button>
+            {isCloudImSession &&
+            activeBotActivities.length > 0 &&
+            !isRemoteReadOnly &&
+            !isCloudOfflineReadOnly &&
+            !hasText &&
+            !hasPendingAttachments ? (
+              <Button
+                variant="primary"
+                size="xs"
+                pill
+                data-testid="composer-stop-btn"
+                aria-label="停止"
+                title="停止"
+                onClick={() => {
+                  const uniqueBots = Array.from(
+                    new Map(activeBotActivities.map((item) => [item.botId, item])).values()
+                  );
+                  if (uniqueBots.length === 1) {
+                    const only = uniqueBots[0]!;
+                    void abortRun({
+                      botId: only.botId,
+                      invocationId: only.invocationId
+                    });
+                  } else {
+                    void abortRun();
+                  }
+                }}
+                className="h-8 w-8 shrink-0 p-0"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="xs"
+                pill
+                aria-label="发送消息"
+                title={
+                  isAwaitingInterrupt && !canRunSlashWhileAwaiting
+                    ? "请先处理上方的待确认提示后再继续"
+                    : sendShortcut === "ctrl_enter"
+                      ? "发送消息 (Ctrl+Enter)"
+                      : "发送消息 (Enter)"
+                }
+                disabled={sendDisabled}
+                onClick={handleSendButtonClick}
+                className="h-8 w-8 shrink-0 p-0 disabled:opacity-35"
+              >
+                <ArrowUp className="h-4 w-4" />
+              </Button>
+            )}
           </div>
         </ComposerPrimitive.Root>
       </div>

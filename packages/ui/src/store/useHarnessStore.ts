@@ -1020,7 +1020,7 @@ export interface HarnessUiState {
   clearSessionLoadError: () => void;
   clearMcpWarnings: () => void;
   steerRun: (content: string) => Promise<void>;
-  abortRun: () => Promise<void>;
+  abortRun: (options?: { botId?: string; invocationId?: string }) => Promise<void>;
 
   submitClarification: (answers: Record<string, string | string[]>) => Promise<void>;
   submitApproval: (decision: "approve" | "edit" | "reject") => Promise<void>;
@@ -8185,12 +8185,47 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await client.call("session.steer", { sessionId: activeSessionId, content });
   },
 
-  abortRun: async () => {
+  abortRun: async (options?: { botId?: string; invocationId?: string }) => {
     const state = get();
     const { client, activeSessionId } = state;
     if (!activeSessionId) return;
     if (!assertControllerForAction(state)) return;
-    await client.call("session.abort", { sessionId: activeSessionId });
+    const activeSess = resolveActiveSession(state);
+    const isCloudImSession =
+      state.executionMode === "cloud" &&
+      (activeSess?.kind === "bot_dm" || activeSess?.kind === "group");
+    const params: { sessionId: string; botId?: string; invocationId?: string } = {
+      sessionId: activeSessionId
+    };
+    if (options?.botId) {
+      params.botId = options.botId;
+    }
+    if (options?.invocationId && options.invocationId !== "__optimistic__") {
+      params.invocationId = options.invocationId;
+    }
+    try {
+      const res = await client.call("session.abort", params);
+      if (isCloudImSession) {
+        if (res?.aborted) {
+          const stoppedIds = new Set(res.abortedBotIds ?? (options?.botId ? [options.botId] : []));
+          set((s) => ({
+            activeBotActivities:
+              stoppedIds.size > 0
+                ? s.activeBotActivities.filter((a) => !stoppedIds.has(a.botId))
+                : []
+          }));
+        } else if (res?.reason) {
+          get().showToast(res.reason);
+        }
+      }
+    } catch (err) {
+      if (isCloudImSession) {
+        const msg = err instanceof Error ? err.message : String(err);
+        get().showToast(msg || "停止失败，请稍后再试。");
+      } else {
+        throw err;
+      }
+    }
   },
 
   submitClarification: async (answers) => {

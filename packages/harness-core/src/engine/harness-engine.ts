@@ -292,6 +292,10 @@ export class HarnessEngine {
   private readonly steeringMailbox = new SteeringMailbox();
   private readonly mcpManager = new HarnessMcpManager();
   private readonly activeAbortControllers = new Map<string, AbortController>();
+  private readonly activeBotInvocations = new Map<
+    string,
+    { controller: AbortController; sessionId: string; botId: string }
+  >();
   private readonly activeAgents = new Map<string, DeepAgent>();
   private readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
@@ -6077,36 +6081,84 @@ export class HarnessEngine {
   }
 
   /**
-   * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片。
+   * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片，支持可跟踪取消。
    * @author ding.shichen
    */
   async invokeCloudBot(
     req: InternalBotInvokeRequest,
-    callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange">
+    callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange" | "signal">
   ): Promise<InternalBotInvokeResponse> {
-    const settings = await this.getSettings();
-    return runCloudBotInvocation(req, {
-      driver: this.driver,
-      onQuickReply: callbacks?.onQuickReply,
-      onActivityChange: callbacks?.onActivityChange,
-      resolveChatModel: async (input) => {
-        const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
-        const cfg =
-          input.reasoningEffort !== undefined
-            ? { ...target.config, reasoningEffort: input.reasoningEffort }
-            : target.config;
-        return createChatModel(
-          cfg,
-          this.createModelFactoryOptionsForTarget(
-            target,
-            input.sessionId,
-            input.callSource,
-            false,
-            input.runId
-          )
-        );
+    const controller = new AbortController();
+    const externalSignal = callbacks?.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
       }
+    }
+    this.activeBotInvocations.set(req.invocationId, {
+      controller,
+      sessionId: req.sessionId,
+      botId: req.botId
     });
+    try {
+      const settings = await this.getSettings();
+      return await runCloudBotInvocation(req, {
+        driver: this.driver,
+        onQuickReply: callbacks?.onQuickReply,
+        onActivityChange: callbacks?.onActivityChange,
+        signal: controller.signal,
+        resolveChatModel: async (input) => {
+          const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
+          const cfg =
+            input.reasoningEffort !== undefined
+              ? { ...target.config, reasoningEffort: input.reasoningEffort }
+              : target.config;
+          return createChatModel(
+            cfg,
+            this.createModelFactoryOptionsForTarget(
+              target,
+              input.sessionId,
+              input.callSource,
+              false,
+              input.runId
+            )
+          );
+        }
+      });
+    } finally {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      const existing = this.activeBotInvocations.get(req.invocationId);
+      if (existing?.controller === controller) {
+        this.activeBotInvocations.delete(req.invocationId);
+      }
+    }
+  }
+
+  /**
+   * 立即取消沙箱内匹配 invocationId / sessionId / botId 的在途 Bot 调用。
+   * @author ding.shichen
+   */
+  abortCloudBotInvocation(filter: {
+    invocationId?: string;
+    sessionId?: string;
+    botId?: string;
+  }): { aborted: boolean; abortedInvocationIds: string[] } {
+    const abortedInvocationIds: string[] = [];
+    for (const [invocationId, entry] of Array.from(this.activeBotInvocations.entries())) {
+      if (filter.invocationId && invocationId !== filter.invocationId) continue;
+      if (filter.sessionId && entry.sessionId !== filter.sessionId) continue;
+      if (filter.botId && entry.botId !== filter.botId) continue;
+      entry.controller.abort();
+      this.activeBotInvocations.delete(invocationId);
+      abortedInvocationIds.push(invocationId);
+    }
+    return {
+      aborted: abortedInvocationIds.length > 0,
+      abortedInvocationIds
+    };
   }
 }
 

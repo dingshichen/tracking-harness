@@ -46,6 +46,32 @@ export interface RunCloudBotInvocationDeps {
   resolveChatModel: (input: BotModelResolverInput) => Promise<BaseChatModel>;
   onQuickReply?: (content: string) => Promise<void> | void;
   onActivityChange?: (state: "thinking" | "working") => Promise<void> | void;
+  signal?: AbortSignal;
+}
+
+export function createAbortError(message = "Aborted"): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { name?: unknown; code?: unknown; message?: unknown };
+  if (e.name === "AbortError" || e.code === "ABORT_ERR" || e.code === "ERR_ABORTED") {
+    return true;
+  }
+  if (typeof e.message === "string") {
+    const lower = e.message.toLowerCase();
+    return lower === "aborted" || lower.includes("abort") || lower.includes("cancelled");
+  }
+  return false;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
 }
 
 type BotTriageDecision =
@@ -94,13 +120,18 @@ async function syncAndReadBotMemoryAssets(
   };
 }
 
-function createLightweightWorkspaceTools(driver: IHarnessDriver) {
+function createLightweightWorkspaceTools(driver: IHarnessDriver, signal?: AbortSignal) {
   const readFileTool = tool(
     async ({ filePath }) => {
+      throwIfAborted(signal);
       try {
         const text = await driver.fs.read(filePath);
+        throwIfAborted(signal);
         return text.slice(0, 16_000);
       } catch (err) {
+        if (isAbortError(err) || signal?.aborted) {
+          throw createAbortError();
+        }
         return `读取失败：${err instanceof Error ? err.message : String(err)}`;
       }
     },
@@ -115,7 +146,9 @@ function createLightweightWorkspaceTools(driver: IHarnessDriver) {
 
   const writeFileTool = tool(
     async ({ filePath, content }) => {
+      throwIfAborted(signal);
       const res = await driver.fs.write(filePath, content);
+      throwIfAborted(signal);
       if (res.error) return `写入失败：${res.error}`;
       return `已写入 ${res.path ?? filePath}`;
     },
@@ -131,7 +164,9 @@ function createLightweightWorkspaceTools(driver: IHarnessDriver) {
 
   const executeCommandTool = tool(
     async ({ command }) => {
-      const res = await driver.shell.execute(command, { timeoutMs: 30_000 });
+      throwIfAborted(signal);
+      const res = await driver.shell.execute(command, { timeoutMs: 30_000, signal });
+      throwIfAborted(signal);
       return `exit=${res.exitCode ?? -1}\n${(res.output ?? "").trim().slice(0, 8_000)}`;
     },
     {
@@ -331,203 +366,237 @@ function toHistoryMessages(req: InternalBotInvokeRequest): BaseMessage[] {
 }
 
 /**
- * 执行单次云端 Bot 调用或恢复已拍板的挂起调用。
+ * 执行单次云端 Bot 调用或恢复已拍板的挂起调用；支持外部 AbortSignal 立即中断执行并阻断后续副作用。
  * @author ding.shichen
  */
 export async function runCloudBotInvocation(
   req: InternalBotInvokeRequest,
   deps: RunCloudBotInvocationDeps
 ): Promise<InternalBotInvokeResponse> {
-  const { loadedInstructions, loadedMemory, memoryPath } = await syncAndReadBotMemoryAssets(
-    deps.driver,
-    req.botId,
-    req.instructions,
-    req.memoryContent,
-    req.memoryScopeKey
-  );
-
-  const model = await deps.resolveChatModel({
-    modelId: req.modelId,
-    reasoningEffort: req.reasoningEffort,
-    sessionId: req.sessionId,
-    runId: req.invocationId,
-    callSource: req.triggerKind === "routine_due" ? "routine" : "interactive"
-  });
-
-  // 创建 Bot 后首次建联澄清：根据创建时的名称与职责定义主动发问，把工作内容聊具体
-  if (req.triggerKind === "onboarding") {
-    const { systemPrompt, userPrompt } = buildOnboardingPrompts({
-      botName: req.botName,
-      loadedInstructions
-    });
-    const res = await model.invoke([
-      new SystemMessage(systemPrompt),
-      new HumanMessage(userPrompt)
-    ]);
-    const rawText = extractTextContent(res.content).trim();
-    const replyContent =
-      rawText && !isSilentBotReply(rawText)
-        ? rawText
-        : `你好，我是${req.botName}。方便先具体聊聊你希望我负责哪些事项、输出有什么要求吗？`;
-    return {
-      status: "completed",
-      replyContent,
-      scheduledRoutines: []
-    };
+  const signal = deps.signal;
+  if (signal?.aborted) {
+    return { status: "aborted", scheduledRoutines: [] };
   }
 
-  const historyMessages = toHistoryMessages(req);
-  const promptText = req.incomingText.trim() || "请继续处理。";
-  let quickReplySent: string | undefined;
+  try {
+    const { loadedInstructions, loadedMemory, memoryPath } = await syncAndReadBotMemoryAssets(
+      deps.driver,
+      req.botId,
+      req.instructions,
+      req.memoryContent,
+      req.memoryScopeKey
+    );
+    throwIfAborted(signal);
 
-  // 对话消息两阶段分流：先识别简单对话 vs 需要工具的任务；工具任务先快回一句，再进入工作态执行
-  if (req.triggerKind === "message") {
-    const triageSystemPrompt = buildTriageSystemPrompt({
+    const model = await deps.resolveChatModel({
+      modelId: req.modelId,
+      reasoningEffort: req.reasoningEffort,
+      sessionId: req.sessionId,
+      runId: req.invocationId,
+      callSource: req.triggerKind === "routine_due" ? "routine" : "interactive"
+    });
+    throwIfAborted(signal);
+
+    // 创建 Bot 后首次建联澄清：根据创建时的名称与职责定义主动发问，把工作内容聊具体
+    if (req.triggerKind === "onboarding") {
+      const { systemPrompt, userPrompt } = buildOnboardingPrompts({
+        botName: req.botName,
+        loadedInstructions
+      });
+      const res = await model.invoke(
+        [new SystemMessage(systemPrompt), new HumanMessage(userPrompt)],
+        signal ? { signal } : undefined
+      );
+      throwIfAborted(signal);
+      const rawText = extractTextContent(res.content).trim();
+      const replyContent =
+        rawText && !isSilentBotReply(rawText)
+          ? rawText
+          : `你好，我是${req.botName}。方便先具体聊聊你希望我负责哪些事项、输出有什么要求吗？`;
+      return {
+        status: "completed",
+        replyContent,
+        scheduledRoutines: []
+      };
+    }
+
+    const historyMessages = toHistoryMessages(req);
+    const promptText = req.incomingText.trim() || "请继续处理。";
+    let quickReplySent: string | undefined;
+
+    // 对话消息两阶段分流：先识别简单对话 vs 需要工具的任务；工具任务先快回一句，再进入工作态执行
+    if (req.triggerKind === "message") {
+      const triageSystemPrompt = buildTriageSystemPrompt({
+        botName: req.botName,
+        sessionKind: req.sessionKind,
+        loadedInstructions,
+        loadedMemory
+      });
+      const triageRes = await model.invoke(
+        [new SystemMessage(triageSystemPrompt), ...historyMessages, new HumanMessage(promptText)],
+        signal ? { signal } : undefined
+      );
+      throwIfAborted(signal);
+      const triage = parseTriageDecision(extractTextContent(triageRes.content));
+
+      if (triage.mode === "silent") {
+        return {
+          status: "silent",
+          scheduledRoutines: []
+        };
+      }
+
+      if (triage.mode === "direct_reply") {
+        let updatedMemoryContent: string | undefined;
+        if (req.incomingText.trim()) {
+          const mergedMemory = await extractAndMergeBotMemory({
+            model,
+            botName: req.botName,
+            instructions: loadedInstructions,
+            existingMemory: loadedMemory,
+            userText: req.incomingText,
+            assistantReply: triage.reply,
+            signal
+          });
+          throwIfAborted(signal);
+          if (mergedMemory !== null && mergedMemory !== loadedMemory) {
+            updatedMemoryContent = mergedMemory;
+            await deps.driver.fs.write(memoryPath, mergedMemory);
+          }
+        }
+        throwIfAborted(signal);
+        return {
+          status: "completed",
+          replyContent: triage.reply,
+          scheduledRoutines: [],
+          ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
+        };
+      }
+
+      quickReplySent = triage.quickReply;
+      throwIfAborted(signal);
+      await deps.onQuickReply?.(quickReplySent);
+      throwIfAborted(signal);
+      await deps.onActivityChange?.("working");
+      throwIfAborted(signal);
+    }
+
+    const collector: { scheduledRoutines: ScheduledBotRoutineSpec[] } = {
+      scheduledRoutines: []
+    };
+
+    const botTools = createCloudBotTools(collector, signal);
+    const workspaceTools = createLightweightWorkspaceTools(deps.driver, signal);
+    const systemPrompt = buildBotSystemPrompt({
       botName: req.botName,
       sessionKind: req.sessionKind,
+      triggerKind:
+        req.triggerKind === "decision_resume"
+          ? "decision_resume"
+          : req.triggerKind === "routine_due"
+            ? "routine_due"
+            : "message",
       loadedInstructions,
-      loadedMemory
+      loadedMemory,
+      quickReplySent
     });
-    const triageRes = await model.invoke([
-      new SystemMessage(triageSystemPrompt),
-      ...historyMessages,
-      new HumanMessage(promptText)
-    ]);
-    const triage = parseTriageDecision(extractTextContent(triageRes.content));
 
-    if (triage.mode === "silent") {
+    const checkpointer =
+      (deps.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
+      new MemorySaver();
+
+    const agent = createAgent({
+      model,
+      tools: [...botTools, ...workspaceTools],
+      systemPrompt,
+      checkpointer
+    });
+
+    const threadConfig = {
+      configurable: {
+        thread_id: `bot_inv_${req.invocationId}`
+      },
+      ...(signal ? { signal } : {})
+    };
+
+    let stateResult: unknown;
+    if (req.triggerKind === "decision_resume" && req.resumeDecision) {
+      stateResult = await agent.invoke(
+        new Command({ resume: req.resumeDecision }),
+        threadConfig
+      );
+    } else {
+      stateResult = await agent.invoke(
+        {
+          messages: [...historyMessages, new HumanMessage(promptText)]
+        },
+        threadConfig
+      );
+    }
+    throwIfAborted(signal);
+
+    const decisionInterrupt = extractDecisionInterrupt(stateResult);
+    if (decisionInterrupt) {
+      return {
+        status: "decision_requested",
+        ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
+        decision: {
+          actionSummary: decisionInterrupt.actionSummary,
+          consequence: decisionInterrupt.consequence
+        },
+        scheduledRoutines: collector.scheduledRoutines
+      };
+    }
+
+    const outMessages = (stateResult as { messages?: BaseMessage[] } | undefined)?.messages;
+    const rawReply = extractLastAssistantReply(outMessages);
+
+    if (isSilentBotReply(rawReply) && collector.scheduledRoutines.length === 0 && !quickReplySent) {
       return {
         status: "silent",
         scheduledRoutines: []
       };
     }
 
-    if (triage.mode === "direct_reply") {
-      let updatedMemoryContent: string | undefined;
-      if (req.incomingText.trim()) {
-        const mergedMemory = await extractAndMergeBotMemory({
-          model,
-          botName: req.botName,
-          instructions: loadedInstructions,
-          existingMemory: loadedMemory,
-          userText: req.incomingText,
-          assistantReply: triage.reply
-        });
-        if (mergedMemory !== null && mergedMemory !== loadedMemory) {
-          updatedMemoryContent = mergedMemory;
-          await deps.driver.fs.write(memoryPath, mergedMemory);
-        }
+    const replyContent = isSilentBotReply(rawReply)
+      ? collector.scheduledRoutines.length > 0
+        ? "好，已记下安排。"
+        : "已处理完成。"
+      : rawReply;
+
+    let updatedMemoryContent: string | undefined;
+    if (req.triggerKind === "message" && req.incomingText.trim()) {
+      const mergedMemory = await extractAndMergeBotMemory({
+        model,
+        botName: req.botName,
+        instructions: loadedInstructions,
+        existingMemory: loadedMemory,
+        userText: req.incomingText,
+        assistantReply: replyContent,
+        signal
+      });
+      throwIfAborted(signal);
+      if (mergedMemory !== null && mergedMemory !== loadedMemory) {
+        updatedMemoryContent = mergedMemory;
+        await deps.driver.fs.write(memoryPath, mergedMemory);
       }
+    }
+    throwIfAborted(signal);
+
+    return {
+      status: "completed",
+      ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
+      replyContent,
+      scheduledRoutines: collector.scheduledRoutines,
+      ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
+    };
+  } catch (err) {
+    if (signal?.aborted || isAbortError(err)) {
       return {
-        status: "completed",
-        replyContent: triage.reply,
-        scheduledRoutines: [],
-        ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
+        status: "aborted",
+        scheduledRoutines: []
       };
     }
-
-    quickReplySent = triage.quickReply;
-    await deps.onQuickReply?.(quickReplySent);
-    await deps.onActivityChange?.("working");
+    throw err;
   }
-
-  const collector: { scheduledRoutines: ScheduledBotRoutineSpec[] } = {
-    scheduledRoutines: []
-  };
-
-  const botTools = createCloudBotTools(collector);
-  const workspaceTools = createLightweightWorkspaceTools(deps.driver);
-  const systemPrompt = buildBotSystemPrompt({
-    botName: req.botName,
-    sessionKind: req.sessionKind,
-    triggerKind: req.triggerKind === "decision_resume" ? "decision_resume" : req.triggerKind === "routine_due" ? "routine_due" : "message",
-    loadedInstructions,
-    loadedMemory,
-    quickReplySent
-  });
-
-  const checkpointer =
-    (deps.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
-    new MemorySaver();
-
-  const agent = createAgent({
-    model,
-    tools: [...botTools, ...workspaceTools],
-    systemPrompt,
-    checkpointer
-  });
-
-  const threadConfig = {
-    configurable: {
-      thread_id: `bot_inv_${req.invocationId}`
-    }
-  };
-
-  let stateResult: unknown;
-  if (req.triggerKind === "decision_resume" && req.resumeDecision) {
-    stateResult = await agent.invoke(
-      new Command({ resume: req.resumeDecision }),
-      threadConfig
-    );
-  } else {
-    stateResult = await agent.invoke(
-      {
-        messages: [...historyMessages, new HumanMessage(promptText)]
-      },
-      threadConfig
-    );
-  }
-
-  const decisionInterrupt = extractDecisionInterrupt(stateResult);
-  if (decisionInterrupt) {
-    return {
-      status: "decision_requested",
-      ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
-      decision: {
-        actionSummary: decisionInterrupt.actionSummary,
-        consequence: decisionInterrupt.consequence
-      },
-      scheduledRoutines: collector.scheduledRoutines
-    };
-  }
-
-  const outMessages = (stateResult as { messages?: BaseMessage[] } | undefined)?.messages;
-  const rawReply = extractLastAssistantReply(outMessages);
-
-  if (isSilentBotReply(rawReply) && collector.scheduledRoutines.length === 0 && !quickReplySent) {
-    return {
-      status: "silent",
-      scheduledRoutines: []
-    };
-  }
-
-  const replyContent = isSilentBotReply(rawReply)
-    ? collector.scheduledRoutines.length > 0
-      ? "好，已记下安排。"
-      : "已处理完成。"
-    : rawReply;
-
-  let updatedMemoryContent: string | undefined;
-  if (req.triggerKind === "message" && req.incomingText.trim()) {
-    const mergedMemory = await extractAndMergeBotMemory({
-      model,
-      botName: req.botName,
-      instructions: loadedInstructions,
-      existingMemory: loadedMemory,
-      userText: req.incomingText,
-      assistantReply: replyContent
-    });
-    if (mergedMemory !== null && mergedMemory !== loadedMemory) {
-      updatedMemoryContent = mergedMemory;
-      await deps.driver.fs.write(memoryPath, mergedMemory);
-    }
-  }
-
-  return {
-    status: "completed",
-    ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
-    replyContent,
-    scheduledRoutines: collector.scheduledRoutines,
-    ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
-  };
 }

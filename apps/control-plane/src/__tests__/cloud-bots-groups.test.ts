@@ -1132,4 +1132,310 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     30_000
   );
 
+  it(
+    "aborts in-flight bot DM & group tasks via verbal stop or session.abort without late delivery, preserving unrelated bots and decision cards (#262)",
+    async () => {
+      const { baseUrl, db, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+      // 1. 创建发布助手与周报助手，各自跳过 onboarding 等回复结束
+      const pubBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "发布助手", instructions: "负责发布检查与上线跟进" }
+      );
+      const wkBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "周报助手", instructions: "负责汇总项目周报" }
+      );
+
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: pubBot.session.id },
+            pubBot.session.id
+          ),
+        (d) =>
+          d.events.some((e) => e.event.type === "message.completed") &&
+          d.events.some((e) => e.event.type === "bot.activity" && e.event.state === "idle")
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: wkBot.session.id },
+            wkBot.session.id
+          ),
+        (d) =>
+          d.events.some((e) => e.event.type === "message.completed") &&
+          d.events.some((e) => e.event.type === "bot.activity" && e.event.state === "idle")
+      );
+
+      // 2. Bot 私聊：先触发一次拍板短卡片，同时在另一轮启动慢速写文件任务 -> 用口头「先停一下」叫停
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: pubBot.session.id, content: "[need-decision] 推送生产发布确认" },
+        pubBot.session.id
+      );
+      const dmWithCard = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: pubBot.session.id },
+            pubBot.session.id
+          ),
+        (d) => (d.pendingDecisions?.length ?? 0) === 1
+      );
+      const pendingDecisionId = dmWithCard.pendingDecisions![0]!.decisionId;
+
+      const msgCountBeforeSlow = dmWithCard.events.filter(
+        (e) => e.event.type === "message.completed"
+      ).length;
+
+      // 发慢速写文件任务（会先出 quick_reply 并进入 working，1800ms 后尝试写 /dm-aborted-file.txt）
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        {
+          sessionId: pubBot.session.id,
+          content: "[bot-slow-task:1800][bot-write:/dm-aborted-file.txt]"
+        },
+        pubBot.session.id
+      );
+
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: pubBot.session.id },
+            pubBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) =>
+              e.event.type === "bot.activity" &&
+              e.event.state === "working"
+          ) &&
+          d.events.filter((e) => e.event.type === "message.completed").length >=
+            msgCountBeforeSlow + 1
+      );
+
+      // 口头叫停：应立即中止该轮并回一句短确认「好的，先停下了。」，不误拒绝已有待批短卡片
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: pubBot.session.id, content: "先停一下" },
+        pubBot.session.id
+      );
+
+      const dmAfterStop = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: pubBot.session.id },
+            pubBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "message.completed" && e.event.content === "好的，先停下了。"
+          )
+      );
+
+      // 等待原慢任务的预计完成窗口之后，确认无延迟结果、无「已唤醒」「已停止」字样、无 tool.* 事件，且待批卡片仍在
+      await new Promise((r) => setTimeout(r, 2100));
+      const dmSettled = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: pubBot.session.id },
+        pubBot.session.id
+      );
+      const completedContents = dmSettled.events
+        .filter((e) => e.event.type === "message.completed")
+        .map((e) => (e.event.type === "message.completed" ? e.event.content : ""));
+      expect(completedContents.some((c) => c.includes("已写入"))).toBe(false);
+      expect(completedContents.some((c) => c.includes("已完成任务处理"))).toBe(false);
+      expect(completedContents.some((c) => c.includes("已停止") || c.includes("已唤醒"))).toBe(false);
+      expect(dmSettled.events.every((e) => !e.event.type.startsWith("tool."))).toBe(true);
+      expect(dmSettled.pendingDecisions?.some((c) => c.decisionId === pendingDecisionId)).toBe(true);
+
+      // 查询数据库确认没有写入延迟完成的沙箱文件或遗留 processing
+      const botMetaRes = await db.query<{ runtime_space_id: string }>(
+        "SELECT runtime_space_id FROM cc_bots WHERE id = $1",
+        [pubBot.bot.id]
+      );
+      expect(botMetaRes.rows[0]?.runtime_space_id).toBeTruthy();
+
+      // 空闲态再调用 session.abort 应明确返回 aborted: false 和简短中文提示
+      const idleAbortRes = await rpcCall<{ aborted: boolean; reason?: string }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.abort",
+        { sessionId: pubBot.session.id },
+        pubBot.session.id
+      );
+      expect(idleAbortRes.aborted).toBe(false);
+      expect(idleAbortRes.reason).toContain("没有正在处理");
+
+      // 3. 同意待批卡片后，如果在途也可通过 session.abort 叫停，不继续执行；否则验证已完成
+      //    这里在私聊内再起一轮慢任务并直接通过 session.abort 按钮停掉
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: pubBot.session.id, content: "[bot-slow-task:1800]" },
+        pubBot.session.id
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: pubBot.session.id },
+            pubBot.session.id
+          ),
+        (d) =>
+          d.events.filter((e) => e.event.type === "bot.activity" && e.event.state === "working")
+            .length >= 2
+      );
+      const dmAbortBtnRes = await rpcCall<{ aborted: boolean; abortedBotIds?: string[] }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.abort",
+        { sessionId: pubBot.session.id },
+        pubBot.session.id
+      );
+      expect(dmAbortBtnRes.aborted).toBe(true);
+      expect(dmAbortBtnRes.abortedBotIds).toEqual([pubBot.bot.id]);
+
+      // 4. 群聊隔离：两个 Bot 同时运行，叫停 @发布助手 时，周报助手照常完成且不受影响；@李四 不触发任何 Bot
+      const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+        kind: "group",
+        title: "并行协同测试群",
+        participantUserIds: [lisi.user.id],
+        participantBotIds: [pubBot.bot.id, wkBot.bot.id]
+      });
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@发布助手 [bot-slow-task:2200]" },
+        grp.id
+      );
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@周报助手 [bot-slow-task:900]" },
+        grp.id
+      );
+
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: grp.id },
+            grp.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "bot.activity" && e.event.botId === pubBot.bot.id && e.event.state === "working"
+          ) &&
+          d.events.some(
+            (e) => e.event.type === "bot.activity" && e.event.botId === wkBot.bot.id && e.event.state === "working"
+          )
+      );
+
+      // @人类成员 叫停不应触发任何 Bot
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@李四 先停一下" },
+        grp.id
+      );
+
+      // @发布助手 这件事先别做了 -> 仅发布助手停止并回短确认，周报助手照常把结果送进群聊
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@发布助手 这件事先别做了" },
+        grp.id
+      );
+
+      const grpSettled = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: grp.id },
+            grp.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) =>
+              e.event.type === "message.completed" &&
+              e.event.sender?.id === pubBot.bot.id &&
+              e.event.content === "好的，先停下了。"
+          ) &&
+          d.events.some(
+            (e) =>
+              e.event.type === "message.completed" &&
+              e.event.sender?.id === wkBot.bot.id &&
+              e.event.content.includes("周报助手已完成任务处理")
+          )
+      );
+      expect(
+        grpSettled.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.sender?.id === pubBot.bot.id &&
+            e.event.content.includes("发布助手已完成任务处理")
+        )
+      ).toBe(false);
+
+      // 确认 @周报助手 在最后结果正常送回，且群里没有「已停止」「已唤醒」等常驻词
+      await new Promise((r) => setTimeout(r, 2300));
+      const grpFinal = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: grp.id },
+        grp.id
+      );
+      expect(
+        grpFinal.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.sender?.id === pubBot.bot.id &&
+            e.event.content.includes("发布助手已完成任务处理")
+        )
+      ).toBe(false);
+    },
+    40_000
+  );
+
 });

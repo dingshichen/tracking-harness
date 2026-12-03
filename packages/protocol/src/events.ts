@@ -506,7 +506,7 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     botId: z.string().optional(),
     botName: z.string().optional(),
     content: z.string().min(1),
-    reason: z.enum(["delivery_failed", "run_failed", "decision_timeout"])
+    reason: z.enum(["delivery_failed", "run_failed", "decision_timeout", "abort_failed"])
   }),
   z.object({
     type: z.literal("bot.activity"),

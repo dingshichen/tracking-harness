@@ -19,6 +19,7 @@ export interface BotMemoryExtractInput {
   existingMemory: string;
   userText: string;
   assistantReply?: string;
+  signal?: AbortSignal;
 }
 
 const DURABLE_MEMORY_CUE_RE =
@@ -66,6 +67,9 @@ export function extractDurableMemoryHeuristically(
 export async function extractAndMergeBotMemory(
   input: BotMemoryExtractInput
 ): Promise<string | null> {
+  if (input.signal?.aborted) {
+    return null;
+  }
   const userText = input.userText.trim();
   if (!userText || TRIVIAL_UTTERANCE_RE.test(userText)) {
     return null;
@@ -76,31 +80,37 @@ export async function extractAndMergeBotMemory(
   }
 
   try {
-    const response = await input.model.invoke([
-      new SystemMessage(
-        [
-          "[Bot Long-Term Memory Extractor]",
-          `正在为 Bot「${input.botName}」维护跨轮长期记忆。`,
-          "只保留后续办事真正需要复用的长期信息：用户明确偏好、已达成的固定约定、关键背景事实与未完结事项进度。",
-          "剔除寒暄、一次性问答细节与可随时重查的临时输出。",
-          `若本轮对话没有新增或修正任何长期信息，严格只输出 ${MEMORY_NO_CHANGE_SENTINEL}。`,
-          "若有新增或更新，在已有记忆基础上去重合并，直接输出完整的最新 Markdown 要点列表（不要输出解释前言或代码块围栏）。"
-        ].join("\n")
-      ),
-      new HumanMessage(
-        [
-          `【Bot 职责说明】\n${input.instructions.trim() || "（未额外指定）"}`,
-          `【已有长期记忆】\n${input.existingMemory.trim() || "（空）"}`,
-          `【本轮用户输入】\n${userText}`,
-          input.assistantReply?.trim()
-            ? `【本轮 Bot 回复】\n${input.assistantReply.trim()}`
-            : ""
-        ]
-          .filter(Boolean)
-          .join("\n\n")
-      )
-    ]);
+    const response = await input.model.invoke(
+      [
+        new SystemMessage(
+          [
+            "[Bot Long-Term Memory Extractor]",
+            `正在为 Bot「${input.botName}」维护跨轮长期记忆。`,
+            "只保留后续办事真正需要复用的长期信息：用户明确偏好、已达成的固定约定、关键背景事实与未完结事项进度。",
+            "剔除寒暄、一次性问答细节与可随时重查的临时输出。",
+            `若本轮对话没有新增或修正任何长期信息，严格只输出 ${MEMORY_NO_CHANGE_SENTINEL}。`,
+            "若有新增或更新，在已有记忆基础上去重合并，直接输出完整的最新 Markdown 要点列表（不要输出解释前言或代码块围栏）。"
+          ].join("\n")
+        ),
+        new HumanMessage(
+          [
+            `【Bot 职责说明】\n${input.instructions.trim() || "（未额外指定）"}`,
+            `【已有长期记忆】\n${input.existingMemory.trim() || "（空）"}`,
+            `【本轮用户输入】\n${userText}`,
+            input.assistantReply?.trim()
+              ? `【本轮 Bot 回复】\n${input.assistantReply.trim()}`
+              : ""
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        )
+      ],
+      input.signal ? { signal: input.signal } : undefined
+    );
 
+    if (input.signal?.aborted) {
+      return null;
+    }
     const raw = extractTextContent(response.content).trim();
     if (!raw || raw === MEMORY_NO_CHANGE_SENTINEL || raw.startsWith(MEMORY_NO_CHANGE_SENTINEL)) {
       return null;
@@ -114,6 +124,9 @@ export async function extractAndMergeBotMemory(
     }
     return stripped;
   } catch {
+    if (input.signal?.aborted) {
+      return null;
+    }
     return extractDurableMemoryHeuristically(input.existingMemory, userText);
   }
 }
