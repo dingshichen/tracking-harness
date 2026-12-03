@@ -371,7 +371,8 @@ export type SessionKind = z.infer<typeof SessionKindSchema>;
 export const SessionParticipantSchema = z.object({
   type: z.enum(["user", "bot"]),
   id: z.string().min(1),
-  name: z.string().min(1)
+  name: z.string().min(1),
+  canRemove: z.boolean().optional()
 });
 /**
  * 会话成员摘要类型。
