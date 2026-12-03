@@ -4,6 +4,7 @@ import {
   type AttachmentRef,
   type BotDecisionCard,
   type BotDetail,
+  type BotShareScope,
   type BotSummary,
   type EnvironmentInfo,
   type HarnessEvent,
@@ -46,6 +47,7 @@ interface BotRow extends Record<string, unknown> {
   name: string;
   instructions: string;
   memory_content: string;
+  share_scope: BotShareScope;
   dm_session_id: string;
   runtime_space_id: string;
   created_at: unknown;
@@ -119,6 +121,7 @@ export interface CloudBotServiceOptions {
   decisionReminderAfterMs?: number;
   buildRuntimeContextHeader: (orgId: string, userId: string, workspaceId: string) => Promise<string>;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
+  onBotAccessRevoked?: (sessionIds: string[]) => void;
 }
 
 function parseJsonValue<T>(raw: unknown, fallback: T): T {
@@ -140,21 +143,36 @@ function formatMessagePreview(text: string, senderName?: string): string {
   return full.length > 72 ? `${full.slice(0, 72)}…` : full;
 }
 
-function mapBotSummary(row: BotRow): BotSummary {
+function mapBotSummary(
+  row: BotRow,
+  viewerUserId?: string,
+  sharedUserIds?: string[]
+): BotSummary {
+  const isOwner = viewerUserId ? row.owner_user_id === viewerUserId : undefined;
   return {
     id: row.id,
     name: row.name,
     dmSessionId: row.dm_session_id,
+    ...(isOwner !== undefined ? { isOwner } : {}),
+    ...(isOwner ? { shareScope: row.share_scope ?? "private" } : {}),
+    ...(isOwner && sharedUserIds !== undefined ? { sharedUserIds } : {}),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
   };
 }
 
-function mapBotDetail(row: BotRow): BotDetail {
+function mapBotDetail(
+  row: BotRow,
+  opts: {
+    viewerUserId?: string;
+    memoryContent?: string;
+    sharedUserIds?: string[];
+  } = {}
+): BotDetail {
   return {
-    ...mapBotSummary(row),
+    ...mapBotSummary(row, opts.viewerUserId, opts.sharedUserIds),
     instructions: row.instructions ?? "",
-    memoryContent: row.memory_content ?? ""
+    memoryContent: opts.memoryContent ?? row.memory_content ?? ""
   };
 }
 
@@ -285,21 +303,92 @@ export class CloudBotService {
     return kind === "bot_dm" || kind === "group";
   }
 
+  private async canUserAccessBot(bot: BotRow, userId: string): Promise<boolean> {
+    if (bot.owner_user_id === userId) {
+      return true;
+    }
+    if (bot.share_scope === "org") {
+      return true;
+    }
+    if (bot.share_scope === "users") {
+      const shareRes = await this.db.query<{ user_id: string }>(
+        "SELECT user_id FROM cc_bot_shares WHERE bot_id = $1 AND user_id = $2 LIMIT 1",
+        [bot.id, userId]
+      );
+      return Boolean(shareRes.rows[0]);
+    }
+    return false;
+  }
+
+  private async listBotSharedUserIds(botId: string): Promise<string[]> {
+    const res = await this.db.query<{ user_id: string }>(
+      "SELECT user_id FROM cc_bot_shares WHERE bot_id = $1 ORDER BY created_at ASC",
+      [botId]
+    );
+    return res.rows.map((r) => r.user_id);
+  }
+
+  private async readScopedBotMemory(
+    botId: string,
+    scopeType: "user_dm" | "group_session",
+    scopeId: string,
+    ownerFallback?: string
+  ): Promise<string> {
+    const res = await this.db.query<{ memory_content: string }>(
+      `SELECT memory_content FROM cc_bot_memories
+       WHERE bot_id = $1 AND scope_type = $2 AND scope_id = $3
+       LIMIT 1`,
+      [botId, scopeType, scopeId]
+    );
+    if (res.rows[0]) {
+      return res.rows[0].memory_content ?? "";
+    }
+    return ownerFallback ?? "";
+  }
+
+  private async upsertScopedBotMemory(
+    botId: string,
+    scopeType: "user_dm" | "group_session",
+    scopeId: string,
+    memoryContent: string
+  ): Promise<void> {
+    await this.db.query(
+      `INSERT INTO cc_bot_memories (bot_id, scope_type, scope_id, memory_content, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
+       ON CONFLICT (bot_id, scope_type, scope_id)
+       DO UPDATE SET memory_content = EXCLUDED.memory_content, updated_at = NOW()`,
+      [botId, scopeType, scopeId, memoryContent]
+    );
+  }
+
   async listBots(orgId: string, userId: string): Promise<BotSummary[]> {
     const res = await this.db.query<BotRow>(
-      `SELECT * FROM cc_bots
-       WHERE org_id = $1
-       ORDER BY CASE WHEN owner_user_id = $2 THEN 0 ELSE 1 END, created_at ASC`,
+      `SELECT b.* FROM cc_bots b
+       WHERE b.org_id = $1
+         AND (
+           b.owner_user_id = $2
+           OR b.share_scope = 'org'
+           OR (
+             b.share_scope = 'users'
+             AND EXISTS (
+               SELECT 1 FROM cc_bot_shares sh
+               WHERE sh.bot_id = b.id AND sh.user_id = $2
+             )
+           )
+         )
+       ORDER BY CASE WHEN b.owner_user_id = $2 THEN 0 ELSE 1 END, b.created_at ASC`,
       [orgId, userId]
     );
     const out: BotSummary[] = [];
     for (const row of res.rows) {
       if (row.owner_user_id === userId) {
-        out.push(mapBotSummary(row));
+        const sharedUserIds =
+          row.share_scope === "users" ? await this.listBotSharedUserIds(row.id) : [];
+        out.push(mapBotSummary(row, userId, sharedUserIds));
       } else {
         const dmId = await this.ensureUserBotDmSession(orgId, userId, row);
         out.push({
-          ...mapBotSummary(row),
+          ...mapBotSummary(row, userId),
           dmSessionId: dmId
         });
       }
@@ -352,9 +441,26 @@ export class CloudBotService {
     if (!row) {
       throw new HttpError(404, "BOT_NOT_FOUND", "未找到指定的 Bot。");
     }
+    const allowed = await this.canUserAccessBot(row, userId);
+    if (!allowed) {
+      throw new HttpError(403, "BOT_ACCESS_DENIED", "无权访问该 Bot。");
+    }
+    const isOwner = row.owner_user_id === userId;
     const dmSessionId = await this.ensureUserBotDmSession(orgId, userId, row);
+    const memoryContent = await this.readScopedBotMemory(
+      row.id,
+      "user_dm",
+      userId,
+      isOwner ? (row.memory_content ?? "") : undefined
+    );
+    const sharedUserIds =
+      isOwner && row.share_scope === "users"
+        ? await this.listBotSharedUserIds(row.id)
+        : isOwner
+          ? []
+          : undefined;
     return {
-      ...mapBotDetail(row),
+      ...mapBotDetail(row, { viewerUserId: userId, memoryContent, sharedUserIds }),
       dmSessionId
     };
   }
@@ -424,7 +530,11 @@ export class CloudBotService {
 
     const sessionSummary = await this.buildChatSessionSummary(sessionRow, owner.userId);
     return {
-      bot: mapBotDetail(botRow),
+      bot: mapBotDetail(botRow, {
+        viewerUserId: owner.userId,
+        memoryContent: "",
+        sharedUserIds: []
+      }),
       session: sessionSummary
     };
   }
@@ -432,7 +542,14 @@ export class CloudBotService {
   async updateBot(
     orgId: string,
     actor: { userId: string; email?: string; isAdmin?: boolean },
-    patch: { botId: string; name?: string; instructions?: string; memoryContent?: string }
+    patch: {
+      botId: string;
+      name?: string;
+      instructions?: string;
+      memoryContent?: string;
+      shareScope?: BotShareScope;
+      sharedUserIds?: string[];
+    }
   ): Promise<BotDetail> {
     const res = await this.db.query<BotRow>(
       "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2",
@@ -441,6 +558,39 @@ export class CloudBotService {
     const existing = res.rows[0];
     if (!existing) {
       throw new HttpError(404, "BOT_NOT_FOUND", "未找到指定的 Bot。");
+    }
+    if (existing.owner_user_id !== actor.userId) {
+      throw new HttpError(403, "FORBIDDEN", "仅创建者可修改该 Bot。");
+    }
+
+    const nextShareScope: BotShareScope = patch.shareScope ?? existing.share_scope ?? "private";
+    const shouldUpdateShares =
+      patch.shareScope !== undefined || patch.sharedUserIds !== undefined;
+
+    let normalizedShareUserIds: string[] = [];
+    if (nextShareScope === "users") {
+      if (patch.sharedUserIds !== undefined) {
+        normalizedShareUserIds = Array.from(
+          new Set(
+            patch.sharedUserIds
+              .map((id) => id.trim())
+              .filter((id) => Boolean(id) && id !== existing.owner_user_id)
+          )
+        );
+      } else {
+        normalizedShareUserIds = await this.listBotSharedUserIds(existing.id);
+      }
+      if (normalizedShareUserIds.length > 0) {
+        const memberCheck = await this.db.query<{ user_id: string }>(
+          `SELECT m.user_id FROM cc_org_memberships m
+           JOIN cc_users u ON u.id = m.user_id
+           WHERE m.org_id = $1 AND m.status = 'active' AND u.status = 'active' AND m.user_id = ANY($2::text[])`,
+          [orgId, normalizedShareUserIds]
+        );
+        if (memberCheck.rows.length !== normalizedShareUserIds.length) {
+          throw new HttpError(403, "INVALID_PARTICIPANTS", "所选分享成员不存在或不属于当前组织。");
+        }
+      }
     }
 
     const sets: string[] = ["updated_at = NOW()"];
@@ -461,13 +611,44 @@ export class CloudBotService {
       values.push(patch.memoryContent);
       sets.push(`memory_content = $${values.length}`);
     }
+    if (patch.shareScope !== undefined) {
+      values.push(nextShareScope);
+      sets.push(`share_scope = $${values.length}`);
+    }
     values.push(existing.id);
 
-    const updatedRes = await this.db.query<BotRow>(
-      `UPDATE cc_bots SET ${sets.join(", ")} WHERE id = $${values.length} RETURNING *`,
-      values
-    );
-    const updated = updatedRes.rows[0]!;
+    let updated!: BotRow;
+    await this.db.transaction(async (tx) => {
+      const updatedRes = await tx.query<BotRow>(
+        `UPDATE cc_bots SET ${sets.join(", ")} WHERE id = $${values.length} RETURNING *`,
+        values
+      );
+      updated = updatedRes.rows[0]!;
+
+      if (patch.memoryContent !== undefined) {
+        await tx.query(
+          `INSERT INTO cc_bot_memories (bot_id, scope_type, scope_id, memory_content, updated_at)
+           VALUES ($1, 'user_dm', $2, $3, NOW())
+           ON CONFLICT (bot_id, scope_type, scope_id)
+           DO UPDATE SET memory_content = EXCLUDED.memory_content, updated_at = NOW()`,
+          [updated.id, actor.userId, patch.memoryContent]
+        );
+      }
+
+      if (shouldUpdateShares) {
+        await tx.query("DELETE FROM cc_bot_shares WHERE bot_id = $1", [updated.id]);
+        if (nextShareScope === "users" && normalizedShareUserIds.length > 0) {
+          for (const targetUid of normalizedShareUserIds) {
+            await tx.query(
+              `INSERT INTO cc_bot_shares (bot_id, user_id)
+               VALUES ($1, $2)
+               ON CONFLICT (bot_id, user_id) DO NOTHING`,
+              [updated.id, targetUid]
+            );
+          }
+        }
+      }
+    });
 
     if (patch.name !== undefined) {
       await this.db.query(
@@ -476,9 +657,47 @@ export class CloudBotService {
       );
     }
 
+    if (shouldUpdateShares) {
+      const otherDmRes = await this.db.query<{ id: string; owner_user_id: string }>(
+        `SELECT id, owner_user_id FROM cc_cloud_sessions
+         WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2 AND owner_user_id <> $3`,
+        [orgId, updated.id, updated.owner_user_id]
+      );
+      const revokedSessionIds: string[] = [];
+      for (const dmRow of otherDmRes.rows) {
+        const stillAllowed = await this.canUserAccessBot(updated, dmRow.owner_user_id);
+        if (!stillAllowed) {
+          revokedSessionIds.push(dmRow.id);
+        }
+      }
+      if (revokedSessionIds.length > 0) {
+        await this.db
+          .query(
+            `UPDATE cc_cloud_preferences
+             SET last_active_session_id = NULL, updated_at = NOW()
+             WHERE org_id = $1 AND last_active_session_id = ANY($2::text[])`,
+            [orgId, revokedSessionIds]
+          )
+          .catch(() => {});
+        this.options.onBotAccessRevoked?.(revokedSessionIds);
+      }
+    }
+
     const dmSessionId = await this.ensureUserBotDmSession(orgId, actor.userId, updated);
+    const memoryContent = await this.readScopedBotMemory(
+      updated.id,
+      "user_dm",
+      actor.userId,
+      updated.memory_content ?? ""
+    );
+    const sharedUserIds =
+      updated.share_scope === "users" ? await this.listBotSharedUserIds(updated.id) : [];
     return {
-      ...mapBotDetail(updated),
+      ...mapBotDetail(updated, {
+        viewerUserId: actor.userId,
+        memoryContent,
+        sharedUserIds
+      }),
       dmSessionId
     };
   }
@@ -659,6 +878,11 @@ export class CloudBotService {
       if (botRes.rows.length !== botIds.length) {
         throw new HttpError(404, "BOT_NOT_FOUND", "所选 Bot 不存在或不属于当前组织。");
       }
+      for (const botRow of botRes.rows) {
+        if (!(await this.canUserAccessBot(botRow, creator.userId))) {
+          throw new HttpError(403, "BOT_ACCESS_DENIED", "无权将未分享给你的 Bot 加入群聊。");
+        }
+      }
       botRows = botRes.rows;
     }
 
@@ -761,12 +985,17 @@ export class CloudBotService {
 
     const addBots = (input.addBotIds ?? []).map((id) => id.trim()).filter(Boolean);
     if (addBots.length > 0) {
-      const checkBotRes = await this.db.query<{ id: string }>(
-        "SELECT id FROM cc_bots WHERE org_id = $1 AND id = ANY($2::text[])",
+      const checkBotRes = await this.db.query<BotRow>(
+        "SELECT * FROM cc_bots WHERE org_id = $1 AND id = ANY($2::text[])",
         [orgId, addBots]
       );
       if (checkBotRes.rows.length !== new Set(addBots).size) {
         throw new HttpError(404, "BOT_NOT_FOUND", "所选 Bot 不存在或不属于当前组织。");
+      }
+      for (const botRow of checkBotRes.rows) {
+        if (!(await this.canUserAccessBot(botRow, actorUserId))) {
+          throw new HttpError(403, "BOT_ACCESS_DENIED", "无权将未分享给你的 Bot 加入群聊。");
+        }
       }
       for (const bid of addBots) {
         await this.db.query(
@@ -799,7 +1028,25 @@ export class CloudBotService {
     if (row.org_id !== actor.orgId) {
       throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
     }
-    if (row.owner_user_id === actor.userId || (actor.allowAdminInOrg && actor.isAdmin)) {
+
+    const ensureBotDmVisible = async (targetRow: ChatSessionRow): Promise<ChatSessionRow> => {
+      if (targetRow.kind === "bot_dm" && targetRow.bot_id) {
+        const botRes = await this.db.query<BotRow>(
+          "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2",
+          [targetRow.bot_id, actor.orgId]
+        );
+        const bot = botRes.rows[0];
+        if (!bot || !(await this.canUserAccessBot(bot, actor.userId))) {
+          throw new HttpError(403, "BOT_ACCESS_DENIED", "该 Bot 未向你开放或已取消分享。");
+        }
+      }
+      return targetRow;
+    };
+
+    if (row.owner_user_id === actor.userId) {
+      return ensureBotDmVisible(row);
+    }
+    if (actor.allowAdminInOrg && actor.isAdmin) {
       return row;
     }
     if (row.kind === "group" || row.kind === "bot_dm") {
@@ -809,7 +1056,7 @@ export class CloudBotService {
         [row.id, actor.userId]
       );
       if (memberRes.rows[0]) {
-        return row;
+        return ensureBotDmVisible(row);
       }
     }
     throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
@@ -909,9 +1156,31 @@ export class CloudBotService {
        FROM cc_cloud_sessions s
        LEFT JOIN cc_session_participants p
          ON p.session_id = s.id AND p.participant_type = 'user' AND p.participant_id = $2
+       LEFT JOIN cc_bots b
+         ON s.kind = 'bot_dm' AND b.id = s.bot_id
        WHERE s.org_id = $1
-         AND s.kind IN ('bot_dm', 'group')
-         AND (s.owner_user_id = $2 OR p.participant_id IS NOT NULL)
+         AND (
+           (
+             s.kind = 'bot_dm'
+             AND (s.owner_user_id = $2 OR p.participant_id IS NOT NULL)
+             AND b.id IS NOT NULL
+             AND (
+               b.owner_user_id = $2
+               OR b.share_scope = 'org'
+               OR (
+                 b.share_scope = 'users'
+                 AND EXISTS (
+                   SELECT 1 FROM cc_bot_shares sh
+                   WHERE sh.bot_id = b.id AND sh.user_id = $2
+                 )
+               )
+             )
+           )
+           OR (
+             s.kind = 'group'
+             AND (s.owner_user_id = $2 OR p.participant_id IS NOT NULL)
+           )
+         )
        ORDER BY s.updated_at DESC`,
       [orgId, userId]
     );
@@ -1495,6 +1764,20 @@ export class CloudBotService {
 
     const history = await this.loadRecentSessionHistory(sessionId, first.kind === "message" ? batch.length : 0);
 
+    const dmUserId = sess.kind === "bot_dm" ? sess.owner_user_id : null;
+    const memoryScopeType = sess.kind === "group" ? "group_session" : "user_dm";
+    const memoryScopeId = sess.kind === "group" ? sess.id : (dmUserId || bot.owner_user_id);
+    const memoryScopeKey =
+      sess.kind === "group" ? `group_${sess.id}` : `user_${memoryScopeId}`;
+    const scopedMemory = await this.readScopedBotMemory(
+      bot.id,
+      memoryScopeType,
+      memoryScopeId,
+      sess.kind === "bot_dm" && memoryScopeId === bot.owner_user_id
+        ? (bot.memory_content ?? "")
+        : undefined
+    );
+
     const invokePayload: InternalBotInvokeRequest = {
       invocationId,
       sessionId,
@@ -1502,7 +1785,8 @@ export class CloudBotService {
       botId: bot.id,
       botName: bot.name,
       instructions: bot.instructions ?? "",
-      memoryContent: bot.memory_content ?? "",
+      memoryContent: scopedMemory,
+      memoryScopeKey,
       triggerKind: first.kind,
       ...(sess.model_id ? { modelId: sess.model_id } : {}),
       ...(sess.reasoning_effort ? { reasoningEffort: sess.reasoning_effort } : {}),
@@ -1529,12 +1813,20 @@ export class CloudBotService {
         );
       }
 
-      // 2. 若静默提取出了新增长期记忆，静默写回 cc_bots（不发任何通知事件）
+      // 2. 若静默提取出了新增长期记忆，按「Bot + 私聊人 / 群聊」作用域静默写回（不发任何通知事件）
       if (response.updatedMemoryContent !== undefined) {
-        await this.db.query(
-          "UPDATE cc_bots SET memory_content = $1, updated_at = NOW() WHERE id = $2",
-          [response.updatedMemoryContent, bot.id]
+        await this.upsertScopedBotMemory(
+          bot.id,
+          memoryScopeType,
+          memoryScopeId,
+          response.updatedMemoryContent
         );
+        if (sess.kind === "bot_dm" && memoryScopeId === bot.owner_user_id) {
+          await this.db.query(
+            "UPDATE cc_bots SET memory_content = $1, updated_at = NOW() WHERE id = $2",
+            [response.updatedMemoryContent, bot.id]
+          );
+        }
       }
 
       // 3. 若需要人拍板，生成短卡片（绑定目标决策人）

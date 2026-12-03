@@ -354,4 +354,154 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(callSpy.mock.calls.some(([m]) => m === "bot.update")).toBe(true);
     });
   });
+
+  it("supports short on-demand sharing selector for owners and read-only view for shared recipients", async () => {
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.list") {
+        return [
+          {
+            id: "bot_own",
+            name: "我的助理",
+            dmSessionId: "sess_own",
+            isOwner: true,
+            shareScope: "private",
+            sharedUserIds: [],
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          {
+            id: "bot_shared",
+            name: "同事助理",
+            dmSessionId: "sess_shared",
+            isOwner: false,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          }
+        ];
+      }
+      if (method === "bot.get") {
+        if (params?.botId === "bot_shared") {
+          return {
+            id: "bot_shared",
+            name: "同事助理",
+            dmSessionId: "sess_shared",
+            isOwner: false,
+            instructions: "同事创建的职责",
+            memoryContent: "- 我的个人记忆",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          };
+        }
+        return {
+          id: "bot_own",
+          name: "我的助理",
+          dmSessionId: "sess_own",
+          isOwner: true,
+          shareScope: "private",
+          sharedUserIds: [],
+          instructions: "个人职责",
+          memoryContent: "",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        };
+      }
+      if (method === "bot.update") {
+        return {
+          id: "bot_own",
+          name: "我的助理",
+          dmSessionId: "sess_own",
+          isOwner: true,
+          shareScope: params?.shareScope ?? "users",
+          sharedUserIds: params?.sharedUserIds ?? ["usr_lisi"],
+          instructions: "个人职责",
+          memoryContent: "",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:10:00.000Z"
+        };
+      }
+      if (method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "unauthenticated",
+      customizeModalOpen: true,
+      currentUser: {
+        id: "usr_zhangsan",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      orgMembers: [
+        { userId: "usr_zhangsan", displayName: "张三" },
+        { userId: "usr_lisi", displayName: "李四" }
+      ],
+      bots: [
+        {
+          id: "bot_own",
+          name: "我的助理",
+          dmSessionId: "sess_own",
+          isOwner: true,
+          shareScope: "private",
+          sharedUserIds: [],
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        },
+        {
+          id: "bot_shared",
+          name: "同事助理",
+          dmSessionId: "sess_shared",
+          isOwner: false,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    render(<CustomizeModal />);
+    fireEvent.click(screen.getByTestId("customize-bots-toggle-btn"));
+
+    // 创建者看到分享短选择，可以选「指定的人」并勾选李四后保存
+    await screen.findByTestId("customize-bot-share-section");
+    fireEvent.click(screen.getByTestId("customize-bot-share-users"));
+    fireEvent.click(await screen.findByTestId("customize-bot-share-user-usr_lisi"));
+    fireEvent.click(screen.getByTestId("customize-bot-save-btn"));
+
+    await waitFor(() => {
+      const updateCall = callSpy.mock.calls.find(([m]) => m === "bot.update");
+      expect(updateCall?.[1]).toMatchObject({
+        botId: "bot_own",
+        shareScope: "users",
+        sharedUserIds: ["usr_lisi"]
+      });
+    });
+
+    // 切换到非自己创建的被分享 Bot：只读态、无分享开关、无保存按钮
+    fireEvent.click(screen.getByTestId("customize-select-bot-bot_shared"));
+    const nameInput = (await screen.findByTestId(
+      "customize-bot-name-input"
+    )) as HTMLInputElement;
+    await waitFor(() => {
+      expect(nameInput.value).toBe("同事助理");
+    });
+    expect(nameInput.readOnly).toBe(true);
+    expect(
+      (screen.getByTestId("customize-bot-instructions-input") as HTMLTextAreaElement).readOnly
+    ).toBe(true);
+    expect(
+      (screen.getByTestId("customize-bot-memory-input") as HTMLTextAreaElement).readOnly
+    ).toBe(true);
+    expect(screen.queryByTestId("customize-bot-share-section")).toBeNull();
+    expect(screen.queryByTestId("customize-bot-save-btn")).toBeNull();
+  });
 });
