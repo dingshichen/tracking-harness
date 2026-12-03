@@ -1,12 +1,14 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { buildContextSnapshot, HarnessMcpManager } from "@tracking-harness/harness-core";
 import {
+  BotAvatarInputSchema,
   evaluateMcpSandboxPolicy,
   formatSessionExport,
   redactMcpServerConfig,
   restoreMaskedMcpSecrets,
   TerminalIdSchema,
   type AttachmentRef,
+  type BotAvatarInput,
   type HarnessEventEnvelope,
   type HarnessSettings,
   type HarnessSettingsPatch,
@@ -606,13 +608,22 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     if (method === "bot.create") {
       if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      let avatarInput: BotAvatarInput | undefined;
+      if (params.avatar !== undefined) {
+        const parsedAvatar = BotAvatarInputSchema.safeParse(params.avatar);
+        if (!parsedAvatar.success) {
+          return sendJsonRpcError(reply, rpcId, -32602, "头像配置无效。");
+        }
+        avatarInput = parsedAvatar.data;
+      }
       try {
         const created = await deps.cloudBotService.createBot(
           ctx.activeOrg.id,
           { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp },
           {
             name: String(params.name ?? ""),
-            instructions: typeof params.instructions === "string" ? params.instructions : ""
+            instructions: typeof params.instructions === "string" ? params.instructions : "",
+            avatar: avatarInput
           }
         );
         return sendJsonRpcResult(reply, rpcId, created);
@@ -623,16 +634,25 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     if (method === "bot.update") {
       if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      let avatarInput: BotAvatarInput | undefined;
+      if (params.avatar !== undefined) {
+        const parsedAvatar = BotAvatarInputSchema.safeParse(params.avatar);
+        if (!parsedAvatar.success) {
+          return sendJsonRpcError(reply, rpcId, -32602, "头像配置无效。");
+        }
+        avatarInput = parsedAvatar.data;
+      }
       try {
         const updated = await deps.cloudBotService.updateBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, email: ctx.user.email, isAdmin },
+          { userId: ctx.user.id, email: ctx.user.email, isAdmin, sourceIp: ctx.sourceIp },
           {
             botId: String(params.botId ?? ""),
             name: typeof params.name === "string" ? params.name : undefined,
             instructions: typeof params.instructions === "string" ? params.instructions : undefined,
             memoryContent:
               typeof params.memoryContent === "string" ? params.memoryContent : undefined,
+            avatar: avatarInput,
             shareScope:
               params.shareScope === "private" ||
               params.shareScope === "users" ||
@@ -1629,6 +1649,41 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         error: text || `文件上传失败（状态码 ${upstream.status}）`
       });
     }
+  });
+
+  app.post("/api/bot-avatars", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    if (!deps.cloudBotService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用");
+    }
+    const body = (req.body ?? {}) as { contentBase64?: unknown; mimeType?: unknown };
+    const uploaded = await deps.cloudBotService.uploadBotAvatar(
+      ctx.activeOrg.id,
+      { userId: ctx.user.id },
+      {
+        contentBase64: typeof body.contentBase64 === "string" ? body.contentBase64 : "",
+        mimeType: typeof body.mimeType === "string" ? body.mimeType : undefined
+      }
+    );
+    return reply.status(200).send(uploaded);
+  });
+
+  app.get("/api/bot-avatars/:avatarId", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    if (!deps.cloudBotService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用");
+    }
+    const { avatarId } = req.params as { avatarId: string };
+    const asset = await deps.cloudBotService.getBotAvatarAsset(
+      ctx.activeOrg.id,
+      ctx.user.id,
+      avatarId
+    );
+    reply.header("Content-Type", asset.mimeType);
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    reply.header("Cache-Control", "private, max-age=31536000, immutable");
+    return reply.status(200).send(asset.buffer);
   });
 
   // 代理 SSE 流，支持 Bearer Token 或一次性 ?ticket=...

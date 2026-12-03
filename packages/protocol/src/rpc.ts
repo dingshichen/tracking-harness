@@ -14,6 +14,7 @@ import {
 import {
   AssetScopeSchema,
   AttachmentRefSchema,
+  BotAvatarInputSchema,
   BotDecisionCardSchema,
   BotDetailSchema,
   BotShareScopeSchema,
@@ -935,7 +936,8 @@ export const RpcMethodSchemas = {
   "bot.create": {
     params: z.object({
       name: z.string().trim().min(1).max(80),
-      instructions: z.string().default("")
+      instructions: z.string().default(""),
+      avatar: BotAvatarInputSchema.optional()
     }),
     result: z.object({
       bot: BotDetailSchema,
@@ -948,6 +950,7 @@ export const RpcMethodSchemas = {
       name: z.string().trim().min(1).max(80).optional(),
       instructions: z.string().optional(),
       memoryContent: z.string().optional(),
+      avatar: BotAvatarInputSchema.optional(),
       shareScope: BotShareScopeSchema.optional(),
       sharedUserIds: z.array(z.string().trim().min(1)).optional()
     }),

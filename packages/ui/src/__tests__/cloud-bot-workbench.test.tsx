@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HarnessSettingsSchema,
   type BotDecisionCard,
+  type BotDetail,
   type HarnessSettings,
   type SessionSummary
 } from "@tracking-harness/protocol";
+import { clearBotAvatarCache } from "../utils/bot-avatar-cache.js";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
@@ -2482,6 +2484,458 @@ describe("cloud bot & group chat workbench UI", () => {
       useHarnessStore.setState({
         createCloudGroupSession: origCreateGroup,
         refreshCloudBotsAndMembers: origRefreshBots
+      });
+    }
+  });
+
+  it("supports optional preset/uploaded avatar in create-bot dialog without turning it into a theme gallery or crop wizard (#281)", async () => {
+    const nowIso = "2026-12-03T10:00:00.000Z";
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.create") {
+        const idx = callSpy.mock.calls.filter(([m]) => m === "bot.create").length;
+        const avatar =
+          (params?.avatar as BotDetail["avatar"]) ??
+          ({ kind: "preset", presetId: "spark", color: "terracotta" } as const);
+        const normalizedAvatar =
+          avatar.kind === "upload"
+            ? {
+                kind: "upload" as const,
+                avatarId: avatar.avatarId,
+                url: `/api/bot-avatars/${avatar.avatarId}`
+              }
+            : avatar;
+        const dmId = `sess_dm_281_${idx}`;
+        const botId = `bot_281_${idx}`;
+        const name = String(params?.name ?? "Bot");
+        return {
+          bot: {
+            id: botId,
+            name,
+            avatar: normalizedAvatar,
+            dmSessionId: dmId,
+            isOwner: true,
+            shareScope: "private",
+            sharedUserIds: [],
+            instructions: String(params?.instructions ?? ""),
+            memoryContent: "",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          },
+          session: {
+            id: dmId,
+            title: name,
+            kind: "bot_dm",
+            botId,
+            participants: [
+              { type: "user", id: "u_self", name: "张三" },
+              { type: "bot", id: botId, name, avatar: normalizedAvatar }
+            ],
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          }
+        };
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "sess_dm_281_1");
+        const sess = useHarnessStore.getState().sessions.find((s) => s.id === sid);
+        return {
+          session: sess ?? {
+            id: sid,
+            title: "默认助手",
+            kind: "bot_dm",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: "云端沙箱",
+            mode: "sandbox",
+            platform: "linux-container",
+            workspaceRoots: [],
+            activeRoot: "",
+            isGitRepo: false,
+            vncAvailable: false
+          }
+        };
+      }
+      return { ok: true };
+    });
+
+    const uploadBotAvatarSpy = vi.fn(async () => ({
+      avatarId: "avt_uploaded_281",
+      url: "/api/bot-avatars/avt_uploaded_281",
+      mimeType: "image/png" as const,
+      byteSize: 64
+    }));
+
+    const origClient = useHarnessStore.getState().client;
+    const origCcClient = useHarnessStore.getState().controlCenterClient;
+    const origRefreshBots = useHarnessStore.getState().refreshCloudBotsAndMembers;
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      sessions: [],
+      bots: [],
+      refreshCloudBotsAndMembers: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
+      controlCenterClient: {
+        ...origCcClient,
+        getBaseUrl: () => "http://127.0.0.1:17721",
+        uploadBotAvatar: uploadBotAvatarSpy,
+        fetchBotAvatarBlob: vi.fn(async () => null)
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["controlCenterClient"]
+    });
+
+    try {
+      render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      // 1) 打开创建弹窗：默认聚焦名字与职责，头像选择器收起，不含裁剪向导或说明文案
+      fireEvent.click(screen.getByTestId("sidebar-cloud-im-create-btn"));
+      fireEvent.click(screen.getByTestId("sidebar-create-bot-item"));
+      const form1 = screen.getByTestId("create-bot-dialog-form");
+      expect(within(form1).queryByTestId("bot-avatar-picker")).toBeNull();
+      expect(within(form1).queryByText(/裁剪/)).toBeNull();
+
+      // 不选头像直接创建 -> bot.create 省略 avatar，使用默认预置头像
+      fireEvent.change(within(form1).getByTestId("create-bot-name-input"), {
+        target: { value: "默认助手" }
+      });
+      fireEvent.change(within(form1).getByTestId("create-bot-instructions-input"), {
+        target: { value: "处理常见值班事务" }
+      });
+      fireEvent.click(within(form1).getByTestId("create-bot-submit-btn"));
+
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("bot.create", {
+          name: "默认助手",
+          instructions: "处理常见值班事务"
+        });
+      });
+
+      // 2) 再次打开创建弹窗：展开紧凑选择器，切换预置形象与颜色，验证非法文件提示，然后上传 PNG 即用
+      fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+      const form2 = screen.getByTestId("create-bot-dialog-form");
+      fireEvent.click(within(form2).getByTestId("create-bot-avatar-trigger"));
+      expect(within(form2).getByTestId("bot-avatar-picker")).toBeTruthy();
+
+      fireEvent.click(within(form2).getByTestId("bot-avatar-preset-compass"));
+      fireEvent.click(within(form2).getByTestId("bot-avatar-color-ocean"));
+      const preview = within(form2).getByTestId("create-bot-avatar-preview");
+      expect(preview.getAttribute("data-bot-avatar-preset")).toBe("compass");
+      expect(preview.getAttribute("data-bot-avatar-color")).toBe("ocean");
+
+      // 非法文件（SVG）立即给出简短中文原因
+      const fileInput = within(form2).getByTestId("bot-avatar-file-input") as HTMLInputElement;
+      const svgFile = new File(["<svg></svg>"], "bad.svg", { type: "image/svg+xml" });
+      fireEvent.change(fileInput, { target: { files: [svgFile] } });
+      expect(within(form2).getByRole("alert").textContent).toBe("仅支持 PNG、JPG、WebP 或 GIF 图片");
+
+      // 上传合法 PNG 后直接生效并可提交创建
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+      const pngFile = new File([pngBytes], "bot.png", { type: "image/png" });
+      fireEvent.change(fileInput, { target: { files: [pngFile] } });
+
+      await waitFor(() => {
+        expect(uploadBotAvatarSpy).toHaveBeenCalledTimes(1);
+        expect(
+          within(form2).getByTestId("create-bot-avatar-preview").getAttribute("data-bot-avatar-kind")
+        ).toBe("upload");
+      });
+      const previewImg = within(form2)
+        .getByTestId("create-bot-avatar-preview")
+        .querySelector("img");
+      expect(previewImg).toBeTruthy();
+
+      fireEvent.change(within(form2).getByTestId("create-bot-name-input"), {
+        target: { value: "自传头像助手" }
+      });
+      fireEvent.click(within(form2).getByTestId("create-bot-submit-btn"));
+
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("bot.create", {
+          name: "自传头像助手",
+          instructions: "",
+          avatar: { kind: "upload", avatarId: "avt_uploaded_281" }
+        });
+      });
+    } finally {
+      clearBotAvatarCache();
+      useHarnessStore.setState({
+        client: origClient,
+        controlCenterClient: origCcClient,
+        refreshCloudBotsAndMembers: origRefreshBots
+      });
+    }
+  });
+
+  it("opens customize only when clicking bot avatar on a chat message for owner, and syncs renamed name and avatar across sidebar, group header/members, and messages (#281)", async () => {
+    const nowIso = "2026-12-03T10:30:00.000Z";
+    const initialAvatar = { kind: "preset" as const, presetId: "spark" as const, color: "terracotta" as const };
+    const updatedAvatar = { kind: "preset" as const, presetId: "feather" as const, color: "ocean" as const };
+
+    let currentOwnedBot: BotDetail = {
+      id: "bot_own_281",
+      name: "周报助手",
+      avatar: initialAvatar,
+      dmSessionId: "sess_dm_281",
+      isOwner: true,
+      shareScope: "private",
+      sharedUserIds: [],
+      instructions: "汇总每日与每周进展",
+      memoryContent: "- 按要点分栏",
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const sharedOtherBot: BotDetail = {
+      id: "bot_shared_281",
+      name: "组织共用助手",
+      avatar: { kind: "preset", presetId: "terminal", color: "sage" },
+      dmSessionId: "sess_dm_shared_281",
+      isOwner: false,
+      instructions: "不可修改定义",
+      memoryContent: "",
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.get") {
+        return params?.botId === sharedOtherBot.id ? sharedOtherBot : currentOwnedBot;
+      }
+      if (method === "bot.update") {
+        currentOwnedBot = {
+          ...currentOwnedBot,
+          name: typeof params?.name === "string" ? params.name : currentOwnedBot.name,
+          avatar: (params?.avatar as BotDetail["avatar"]) ?? currentOwnedBot.avatar,
+          instructions:
+            typeof params?.instructions === "string"
+              ? params.instructions
+              : currentOwnedBot.instructions,
+          memoryContent:
+            typeof params?.memoryContent === "string"
+              ? params.memoryContent
+              : currentOwnedBot.memoryContent,
+          updatedAt: "2026-12-03T10:35:00.000Z"
+        };
+        return currentOwnedBot;
+      }
+      return { ok: true };
+    });
+
+    const dmSession: SessionSummary = {
+      id: "sess_dm_281",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_own_281",
+      participants: [
+        { type: "user", id: "u_self", name: "张三" },
+        { type: "bot", id: "bot_own_281", name: "周报助手", avatar: initialAvatar }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const groupSession: SessionSummary = {
+      id: "sess_grp_281",
+      title: "版本发布群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u_self", name: "张三" },
+        { type: "bot", id: "bot_own_281", name: "周报助手", avatar: initialAvatar },
+        { type: "bot", id: "bot_shared_281", name: "组织共用助手", avatar: sharedOtherBot.avatar }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const callSpyWithSessionGet = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "sess_grp_281");
+        const targetSess =
+          useHarnessStore.getState().sessions.find((s) => s.id === sid) ?? groupSession;
+        return {
+          session: targetSess,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: "云端沙箱",
+            mode: "sandbox",
+            platform: "linux-container",
+            workspaceRoots: [],
+            activeRoot: "",
+            isGitRepo: false,
+            vncAvailable: false
+          }
+        };
+      }
+      return callSpy(method, params);
+    });
+
+    const origClient = useHarnessStore.getState().client;
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origRefreshBots = useHarnessStore.getState().refreshCloudBotsAndMembers;
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u_self",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: nowIso
+      },
+      bots: [currentOwnedBot, sharedOtherBot],
+      sessions: [groupSession, dmSession],
+      activeSessionId: groupSession.id,
+      messages: [
+        {
+          id: "msg_ast_own_281",
+          role: "assistant",
+          text: "这是我的群内汇报。",
+          sender: {
+            kind: "bot",
+            id: "bot_own_281",
+            name: "周报助手",
+            avatar: initialAvatar
+          },
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: nowIso,
+          isStreaming: false
+        },
+        {
+          id: "msg_ast_shared_281",
+          role: "assistant",
+          text: "这是被分享 Bot 的群内回复。",
+          sender: {
+            kind: "bot",
+            id: "bot_shared_281",
+            name: "组织共用助手",
+            avatar: sharedOtherBot.avatar
+          },
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: nowIso,
+          isStreaming: false
+        }
+      ],
+      settings: baseSettings,
+      customizeModalOpen: false,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      refreshCloudBotsAndMembers: vi.fn(async () => {}),
+      client: {
+        call: callSpyWithSessionGet,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) 群顶栏头像按钮仅打开成员弹窗、不打开自定义；成员行不挂更换入口也不叠状态徽章
+      fireEvent.click(screen.getByTestId("header-group-members-btn"));
+      const memberPopover = await screen.findByTestId("group-members-popover");
+      expect(useHarnessStore.getState().customizeModalOpen).toBe(false);
+      expect(within(memberPopover).queryByLabelText(/更换头像/)).toBeNull();
+      expect(within(memberPopover).queryByText(/运行中|空闲/)).toBeNull();
+
+      // 2) 非创建者被分享的 Bot 消息头像不可点击进入自定义
+      expect(screen.queryByTestId("msg-bot-avatar-btn-msg_ast_shared_281")).toBeNull();
+
+      // 3) 仅创建者在对话消息里点击 Bot 头像 -> 打开自定义并自动选中对应 Bot
+      fireEvent.click(screen.getByTestId("msg-bot-avatar-btn-msg_ast_own_281"));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().customizeModalOpen).toBe(true);
+        const nameInput = screen.getByTestId("customize-bot-name-input") as HTMLInputElement;
+        expect(nameInput.value).toBe("周报助手");
+      });
+
+      // 4) 在自定义里修改名字与预置形象/颜色并保存 -> 侧栏、群成员与消息归属立即同步更新
+      fireEvent.change(screen.getByTestId("customize-bot-name-input"), {
+        target: { value: "发布官" }
+      });
+      fireEvent.click(screen.getByTestId("customize-bot-avatar-trigger"));
+      fireEvent.click(screen.getByTestId("bot-avatar-preset-feather"));
+      fireEvent.click(screen.getByTestId("bot-avatar-color-ocean"));
+      fireEvent.click(screen.getByTestId("customize-bot-save-btn"));
+
+      await waitFor(() => {
+        expect(screen.getByTestId("customize-bot-feedback").textContent).toBe("已保存");
+      });
+
+      // 关掉自定义弹窗，校验全界面立即同步到新名字「发布官」与新头像 feather/ocean
+      fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+
+      const sidebarRow = document.querySelector('[data-session-id="sess_dm_281"]') as HTMLElement;
+      expect(sidebarRow.textContent).toContain("发布官");
+      const sidebarAvatar = screen.getByTestId("sidebar-bot-avatar-sess_dm_281");
+      expect(sidebarAvatar.getAttribute("data-bot-avatar-preset")).toBe(updatedAvatar.presetId);
+      expect(sidebarAvatar.getAttribute("data-bot-avatar-color")).toBe(updatedAvatar.color);
+
+      const groupRow = screen.getByTestId("group-member-row-bot-bot_own_281");
+      expect(groupRow.textContent).toContain("发布官");
+      const memberAvatar = groupRow.querySelector("[data-bot-avatar-preset]") as HTMLElement;
+      expect(memberAvatar.getAttribute("data-bot-avatar-preset")).toBe(updatedAvatar.presetId);
+      expect(memberAvatar.getAttribute("data-bot-avatar-color")).toBe(updatedAvatar.color);
+
+      const msgSender = screen.getByTestId("group-msg-sender-msg_ast_own_281");
+      expect(msgSender.textContent).toContain("发布官");
+      const msgAvatar = msgSender.querySelector("[data-bot-avatar-preset]") as HTMLElement;
+      expect(msgAvatar.getAttribute("data-bot-avatar-preset")).toBe(updatedAvatar.presetId);
+      expect(msgAvatar.getAttribute("data-bot-avatar-color")).toBe(updatedAvatar.color);
+
+      // 5) 点击侧栏 Bot 头像仅切换至私聊会话，不会打开自定义
+      fireEvent.click(sidebarAvatar);
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeSessionId).toBe("sess_dm_281");
+      });
+      expect(useHarnessStore.getState().customizeModalOpen).toBe(false);
+    } finally {
+      clearBotAvatarCache();
+      useHarnessStore.setState({
+        client: origClient,
+        bootstrapControlCenter: origBootstrap,
+        refreshCloudBotsAndMembers: origRefreshBots,
+        customizeModalOpen: false,
+        customizeTargetBotId: null
       });
     }
   });

@@ -365,6 +365,123 @@ export const SessionKindSchema = z.enum(["direct", "bot_dm", "group"]);
 export type SessionKind = z.infer<typeof SessionKindSchema>;
 
 /**
+ * 云端 Bot 预置形象标识集合。
+ * @author ding.shichen
+ */
+export const BOT_AVATAR_PRESET_IDS = [
+  "spark",
+  "bot",
+  "compass",
+  "feather",
+  "terminal",
+  "planet"
+] as const;
+
+/**
+ * 云端 Bot 预置形象标识 Schema。
+ * @author ding.shichen
+ */
+export const BotAvatarPresetIdSchema = z.enum(BOT_AVATAR_PRESET_IDS);
+/**
+ * 云端 Bot 预置形象标识类型。
+ * @author ding.shichen
+ */
+export type BotAvatarPresetId = z.infer<typeof BotAvatarPresetIdSchema>;
+
+/**
+ * 云端 Bot 预置头像色调集合。
+ * @author ding.shichen
+ */
+export const BOT_AVATAR_COLORS = [
+  "terracotta",
+  "ocean",
+  "sage",
+  "amber",
+  "plum",
+  "slate"
+] as const;
+
+/**
+ * 云端 Bot 预置头像色调 Schema。
+ * @author ding.shichen
+ */
+export const BotAvatarColorSchema = z.enum(BOT_AVATAR_COLORS);
+/**
+ * 云端 Bot 预置头像色调类型。
+ * @author ding.shichen
+ */
+export type BotAvatarColor = z.infer<typeof BotAvatarColorSchema>;
+
+/**
+ * 云端 Bot 默认预置头像配置。
+ * @author ding.shichen
+ */
+export const DEFAULT_BOT_AVATAR = {
+  kind: "preset",
+  presetId: "spark",
+  color: "terracotta"
+} as const;
+
+/**
+ * 云端 Bot 轻量头像展示数据结构 Schema（预置形象标识或已持久化的资源路径，不含位图或运行状态）。
+ * @author ding.shichen
+ */
+export const BotAvatarSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("preset"),
+    presetId: BotAvatarPresetIdSchema,
+    color: BotAvatarColorSchema
+  }),
+  z.object({
+    kind: z.literal("upload"),
+    avatarId: z.string().trim().min(1).max(120),
+    url: z.string().trim().min(1).max(500)
+  })
+]);
+/**
+ * 云端 Bot 轻量头像展示类型。
+ * @author ding.shichen
+ */
+export type BotAvatar = z.infer<typeof BotAvatarSchema>;
+
+/**
+ * 创建或更新云端 Bot 时传入的头像入参 Schema。
+ * @author ding.shichen
+ */
+export const BotAvatarInputSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("preset"),
+    presetId: BotAvatarPresetIdSchema,
+    color: BotAvatarColorSchema
+  }),
+  z.object({
+    kind: z.literal("upload"),
+    avatarId: z.string().trim().min(1).max(120)
+  })
+]);
+/**
+ * 创建或更新云端 Bot 头像入参类型。
+ * @author ding.shichen
+ */
+export type BotAvatarInput = z.infer<typeof BotAvatarInputSchema>;
+
+/**
+ * 上传云端 Bot 自定义头像图片后的响应数据结构 Schema。
+ * @author ding.shichen
+ */
+export const BotAvatarUploadResponseSchema = z.object({
+  avatarId: z.string().min(1),
+  url: z.string().min(1),
+  mimeType: z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
+  byteSize: z.number().int().positive()
+});
+/**
+ * 上传云端 Bot 自定义头像响应类型。
+ * @author ding.shichen
+ */
+export type BotAvatarUploadResponse = z.infer<typeof BotAvatarUploadResponseSchema>;
+
+/**
  * 群聊或 Bot 会话成员摘要数据结构 Schema（仅展示名字与头像所需标识，不暴露职责或运行状态）。
  * @author ding.shichen
  */
@@ -372,6 +489,7 @@ export const SessionParticipantSchema = z.object({
   type: z.enum(["user", "bot"]),
   id: z.string().min(1),
   name: z.string().min(1),
+  avatar: BotAvatarSchema.optional(),
   canRemove: z.boolean().optional()
 });
 /**
@@ -387,7 +505,8 @@ export type SessionParticipant = z.infer<typeof SessionParticipantSchema>;
 export const MessageSenderSchema = z.object({
   kind: z.enum(["user", "bot"]),
   id: z.string().min(1),
-  name: z.string().min(1)
+  name: z.string().min(1),
+  avatar: BotAvatarSchema.optional()
 });
 /**
  * 消息发言人身份标识类型。
@@ -413,6 +532,7 @@ export type BotShareScope = z.infer<typeof BotShareScopeSchema>;
 export const BotSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(80),
+  avatar: BotAvatarSchema.optional(),
   dmSessionId: z.string().min(1),
   isOwner: z.boolean().optional(),
   shareScope: BotShareScopeSchema.optional(),

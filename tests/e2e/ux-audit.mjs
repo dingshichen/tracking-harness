@@ -20265,6 +20265,18 @@ async function main() {
 
         await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
         await wPage27.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await wPage27.locator('[data-testid="create-bot-dialog-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await wPage27.locator('[data-testid="bot-avatar-picker"]').count()) !== 0) {
+          throw new Error("27 创建 Bot 弹窗默认不应展开大型头像选择面板 (#281)");
+        }
+        await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
+        const createDialogText27 = await wPage27.locator('[data-testid="create-bot-dialog-form"]').textContent();
+        if (/裁剪|向导|支持\s*PNG/.test(createDialogText27 || "")) {
+          throw new Error(`27 创建 Bot 弹窗不应包含裁剪向导或说明文案 (#281): ${createDialogText27}`);
+        }
+        const screenshotCreateAvatar = await snap(wPage27, "27e-cloud-create-bot-avatar.png");
+        await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
         await wPage27.locator('[data-testid="create-bot-name-input"]').fill("周报助手");
         await wPage27.locator('[data-testid="create-bot-instructions-input"]').fill("负责汇总每周进展并跟进发布事项。");
         await wPage27.locator('[data-testid="create-bot-submit-btn"]').click();
@@ -20343,6 +20355,14 @@ async function main() {
         const botsAfterCreate = await rpcCloud27("bot.list");
         const createdBot = botsAfterCreate.find((b) => b.name === "周报助手");
         if (!createdBot) throw new Error("27 未找到新创建的周报助手");
+        if (
+          createdBot.avatar?.kind !== "preset" ||
+          createdBot.avatar?.presetId !== "spark" ||
+          createdBot.avatar?.color !== "terracotta"
+        ) {
+          throw new Error(`27 未选头像创建应使用默认预置头像 (#281): ${JSON.stringify(createdBot.avatar)}`);
+        }
+        await wPage27.locator(`[data-testid="sidebar-bot-avatar-${createdBot.dmSessionId}"]`).waitFor({ state: "visible", timeout: 5_000 });
         createdBotIds27.push(createdBot.id);
         createdSessionIds27.push(createdBot.dmSessionId);
 
@@ -20665,13 +20685,168 @@ async function main() {
           ).catch(() => {});
         }
 
-        // 7) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
+        // 6b) Bot 头像与改名：点击群成员按钮仅开成员列表，仅对话消息头像进入自定义，上传图片与改名同步到全界面 (#281)
+        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0) {
+          throw new Error("27 点击群顶栏成员头像不应打开自定义 (#281)");
+        }
+        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+
+        const msgAvatarBtn27 = wPage27.locator('[data-testid^="msg-bot-avatar-btn-"]').first();
+        await msgAvatarBtn27.waitFor({ state: "visible", timeout: 5_000 });
+        await msgAvatarBtn27.click();
+        await wPage27.locator('[data-testid="customize-bot-name-input"]').waitFor({ state: "visible", timeout: 10_000 });
+
+        await wPage27.locator('[data-testid="customize-bot-avatar-trigger"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
+
+        // 前端拦截非法 SVG 文件并显示一句短中文原因
+        await wPage27.locator('[data-testid="bot-avatar-file-input"]').setInputFiles({
+          name: "invalid.svg",
+          mimeType: "image/svg+xml",
+          buffer: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+        });
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-feedback"]')?.textContent || "").includes("仅支持 PNG、JPG、WebP 或 GIF 图片"),
+          undefined,
+          { timeout: 5_000 }
+        );
+
+        // 先试切预置形象与颜色，再直接上传合法 16x16 PNG 即用
+        await wPage27.locator('[data-testid="bot-avatar-preset-feather"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-color-ocean"]').click();
+        const e2eAvatarPngBuf = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGNQTX79nxLMMGrAqAGjBgwXAwBTenIf6qOsqQAAAABJRU5ErkJggg==",
+          "base64"
+        );
+        await wPage27.locator('[data-testid="bot-avatar-file-input"]').setInputFiles({
+          name: "bot-avatar.png",
+          mimeType: "image/png",
+          buffer: e2eAvatarPngBuf
+        });
+        await wPage27.waitForFunction(
+          () => {
+            const img = document.querySelector('[data-testid="customize-bot-avatar-preview"] img');
+            return Boolean(img && img.complete && img.naturalWidth > 0);
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        const screenshotCustomizeAvatar = await snap(wPage27, "27f-cloud-bot-customize-avatar.png");
+
+        await wPage27.locator('[data-testid="customize-bot-name-input"]').fill("发布总管");
+        await wPage27.locator('[data-testid="customize-bot-save-btn"]').click();
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-feedback"]')?.textContent || "").trim() === "已保存",
+          undefined,
+          { timeout: 10_000 }
+        );
+        await wPage27.locator('button[aria-label="关闭弹窗"]').click();
+
+        // 不刷新页面：验证侧栏名单、群消息归属、群顶栏与群成员弹窗立即显示新名字与新上传头像
+        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "visible", timeout: 5_000 });
+        await wPage27.waitForFunction(
+          ({ dmSessionId, botId }) => {
+            const sideRow = document.querySelector(`[data-session-id="${dmSessionId}"]`);
+            const sideImg = document.querySelector(`[data-testid="sidebar-bot-avatar-${dmSessionId}"] img`);
+            const msgSender = document.querySelector(`[data-testid^="group-msg-sender-"][data-bot-sender-id="${botId}"]`);
+            const msgImg = msgSender?.querySelector("img");
+            const memberRow = document.querySelector(`[data-testid="group-member-row-bot-${botId}"]`);
+            const memberImg = memberRow?.querySelector("img");
+            const imgReady = (img) => Boolean(img && img.complete && img.naturalWidth > 0);
+            return Boolean(
+              sideRow?.textContent?.includes("发布总管") &&
+                imgReady(sideImg) &&
+                msgSender?.textContent?.includes("发布总管") &&
+                imgReady(msgImg) &&
+                memberRow?.textContent?.includes("发布总管") &&
+                imgReady(memberImg)
+            );
+          },
+          { dmSessionId: createdBot.dmSessionId, botId: createdBot.id },
+          { timeout: 10_000 }
+        );
+        const screenshotAvatarSynced = await snap(wPage27, "27g-cloud-bot-avatar-synced.png");
+        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+
+        // 点侧栏 Bot 头像仅切至私聊（不进自定义），且私聊消息归属与刷新后持久保持最新头像与名字
+        await wPage27.locator(`[data-testid="sidebar-bot-avatar-${createdBot.dmSessionId}"]`).click();
+        await wPage27.waitForFunction(
+          (botId) => {
+            const title = (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim();
+            const dmSender = document.querySelector(`[data-testid^="bot-msg-sender-"][data-bot-sender-id="${botId}"]`);
+            const img = dmSender?.querySelector("img");
+            return (
+              title === "发布总管" &&
+              Boolean(dmSender?.textContent?.includes("发布总管")) &&
+              Boolean(img && img.complete && img.naturalWidth > 0)
+            );
+          },
+          createdBot.id,
+          { timeout: 10_000 }
+        );
+        if ((await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0) {
+          throw new Error("27 点击侧栏 Bot 头像不应打开自定义 (#281)");
+        }
+
+        await wPage27.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await wPage27.waitForFunction(
+          ({ dmSessionId, botId }) => {
+            const title = (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim();
+            const sideImg = document.querySelector(`[data-testid="sidebar-bot-avatar-${dmSessionId}"] img`);
+            const dmSender = document.querySelector(`[data-testid^="bot-msg-sender-"][data-bot-sender-id="${botId}"]`);
+            const dmImg = dmSender?.querySelector("img");
+            const imgReady = (img) => Boolean(img && img.complete && img.naturalWidth > 0);
+            return (
+              title === "发布总管" &&
+              imgReady(sideImg) &&
+              Boolean(dmSender?.textContent?.includes("发布总管")) &&
+              imgReady(dmImg)
+            );
+          },
+          { dmSessionId: createdBot.dmSessionId, botId: createdBot.id },
+          { timeout: 15_000 }
+        );
+
+        // Node 侧探测服务端头像安全边界：拒收伪造 PNG 魔数且未登录读取返回 401（不污染页面 httpErrors）
+        const updatedBot27 = await rpcCloud27("bot.get", { botId: createdBot.id }, "27-bot-get-avatar");
+        if (updatedBot27.avatar?.kind !== "upload" || !updatedBot27.avatar?.url) {
+          throw new Error(`27 刷新后 bot.get 未持久化上传头像 (#281): ${JSON.stringify(updatedBot27.avatar)}`);
+        }
+        const spoofedUploadRes27 = await fetch(`${controlPlaneUrl}/api/bot-avatars`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            contentBase64: Buffer.from("fake-png-content").toString("base64"),
+            mimeType: "image/png"
+          })
+        });
+        if (spoofedUploadRes27.status !== 400) {
+          throw new Error(`27 服务端应拒收伪造 PNG 魔数头像 (status=${spoofedUploadRes27.status})`);
+        }
+        const unauthAvatarRes27 = await fetch(`${controlPlaneUrl}${updatedBot27.avatar.url}`);
+        if (unauthAvatarRes27.status !== 401) {
+          throw new Error(`27 未登录读取 Bot 上传头像应返回 401 (status=${unauthAvatarRes27.status})`);
+        }
+
+        // 7) 从群聊/Bot 对话切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
         await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
 
         return {
           screenshots: [
             screenshotDm,
+            screenshotCreateAvatar,
+            screenshotCustomizeAvatar,
+            screenshotAvatarSynced,
             stopBotScreenshot,
             createGroupDialogShot,
             screenshotGroup,
@@ -20679,6 +20854,9 @@ async function main() {
           ],
           stopBotScreenshot,
           createGroupDialogShot,
+          screenshotCreateAvatar,
+          screenshotCustomizeAvatar,
+          screenshotAvatarSynced,
           telemetry,
           botId: createdBot.id,
           groupSessionId: grp27?.id,

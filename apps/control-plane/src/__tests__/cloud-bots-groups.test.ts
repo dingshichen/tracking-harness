@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AuthTokensResponse,
+  BotAvatarUploadResponse,
   BotDetail,
   BotSummary,
   ControlProviderSummary,
@@ -177,7 +178,8 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     for (const file of [
       "0011_bots_groups_and_inbox.sql",
       "0012_org_bot_model.sql",
-      "0013_bot_sharing_and_memory_isolation.sql"
+      "0013_bot_sharing_and_memory_isolation.sql",
+      "0016_bot_avatars.sql"
     ]) {
       const migrationPath = fileURLToPath(new URL(`../../migrations/${file}`, import.meta.url));
       const sql = await fs.readFile(migrationPath, "utf8");
@@ -1772,5 +1774,255 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     expect(removedGrp.kind).toBe("group");
     expect(removedGrp.groupId).toBeUndefined();
   });
+
+  it("supports preset and uploaded bot avatars with permission boundaries, history hydration, and asset cleanup (#281)", async () => {
+    const { db, baseUrl, adminAuth, zhangsan, lisi } = await setupCloudBotTestCluster();
+    const createWangwuRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "wangwu-avatar@bot.test",
+        displayName: "王五",
+        password: "Password123!",
+        orgRole: "member"
+      })
+    });
+    expect(createWangwuRes.status).toBe(201);
+    const wangwuLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "wangwu-avatar@bot.test", password: "Password123!" })
+    });
+    expect(wangwuLoginRes.status).toBe(200);
+    const wangwuLogin = (await wangwuLoginRes.json()) as AuthTokensResponse;
+
+    const tinyPngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+
+    // 1. 不传 avatar 创建 Bot -> 落库默认预置头像，并在 bot.list / session.participants 中携带
+    const defaultCreated = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "默认头像助手", instructions: "整理日常事项" }
+    );
+    expect(defaultCreated.bot.avatar).toEqual({
+      kind: "preset",
+      presetId: "spark",
+      color: "terracotta"
+    });
+    expect(
+      defaultCreated.session.participants?.find((p) => p.type === "bot")?.avatar
+    ).toEqual(defaultCreated.bot.avatar);
+
+    // 等待首次 onboarding 欢迎消息落库，验证 message.completed 事件包含头像标识且不含位图
+    let onboardingEvents: SessionDetail["events"] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const detail = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: defaultCreated.session.id },
+        defaultCreated.session.id
+      );
+      if (detail.events.some((ev) => ev.event.type === "message.completed")) {
+        onboardingEvents = detail.events;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const onboardingMsg = onboardingEvents.find((ev) => ev.event.type === "message.completed");
+    expect(onboardingMsg).toBeDefined();
+    if (onboardingMsg && onboardingMsg.event.type === "message.completed") {
+      expect(onboardingMsg.event.sender?.avatar).toEqual({
+        kind: "preset",
+        presetId: "spark",
+        color: "terracotta"
+      });
+    }
+
+    // 2. 传自定义预置形象与颜色创建 Bot
+    const presetCreated = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      {
+        name: "巡检向导",
+        instructions: "跟进值班发布",
+        avatar: { kind: "preset", presetId: "compass", color: "ocean" }
+      }
+    );
+    expect(presetCreated.bot.avatar).toEqual({
+      kind: "preset",
+      presetId: "compass",
+      color: "ocean"
+    });
+
+    // 3. 上传校验：拒绝 SVG、伪造魔数与超 2MB 图片，仅接收合法 PNG/JPG/WebP/GIF
+    const svgUploadRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>").toString("base64"),
+        mimeType: "image/svg+xml"
+      })
+    });
+    expect(svgUploadRes.status).toBe(400);
+    const svgErr = (await svgUploadRes.json()) as { error: string };
+    expect(svgErr.error).toContain("仅支持 PNG、JPG、WebP 或 GIF 图片");
+
+    const spoofedRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: Buffer.from("not-a-real-png").toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    expect(spoofedRes.status).toBe(400);
+
+    const oversizedRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: Buffer.alloc(2 * 1024 * 1024 + 64, 0x41).toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    expect(oversizedRes.status).toBe(400);
+    const oversizedErr = (await oversizedRes.json()) as { error: string };
+    expect(oversizedErr.error).toContain("图片不能超过 2MB");
+
+    // 4. 张三上传合法 PNG 并通过 bot.update 更新名字与头像；非创建者李四不可修改
+    const uploadRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: tinyPngBytes.toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as BotAvatarUploadResponse;
+    expect(uploaded.avatarId).toMatch(/^avt_/);
+    expect(uploaded.url).toBe(`/api/bot-avatars/${uploaded.avatarId}`);
+    expect(uploaded.mimeType).toBe("image/png");
+
+    await expect(
+      rpcCall(baseUrl, lisi.accessToken, "bot.update", {
+        botId: defaultCreated.bot.id,
+        name: "越权改名",
+        avatar: { kind: "preset", presetId: "bot", color: "sage" }
+      })
+    ).rejects.toThrow("仅创建者可修改该 Bot");
+
+    const updated = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+      botId: defaultCreated.bot.id,
+      name: "发布总管",
+      avatar: { kind: "upload", avatarId: uploaded.avatarId }
+    });
+    expect(updated.name).toBe("发布总管");
+    expect(updated.avatar).toEqual({
+      kind: "upload",
+      avatarId: uploaded.avatarId,
+      url: uploaded.url
+    });
+
+    // 5. 头像读取鉴权与隔离：未登录 401；无权限成员王五 403；私密 Bot 拉入与李四的群后，同群成员李四可读取且带安全响应头
+    const unauthAssetRes = await fetch(`${baseUrl}${uploaded.url}`);
+    expect(unauthAssetRes.status).toBe(401);
+
+    const wangwuAssetRes = await fetch(`${baseUrl}${uploaded.url}`, {
+      headers: { Authorization: `Bearer ${wangwuLogin.accessToken}` }
+    });
+    expect(wangwuAssetRes.status).toBe(403);
+
+    const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+      kind: "group",
+      title: "头像验证群",
+      participantUserIds: [lisi.user.id],
+      participantBotIds: [defaultCreated.bot.id]
+    });
+    expect(
+      grp.participants?.find((p) => p.type === "bot" && p.id === defaultCreated.bot.id)?.avatar
+    ).toEqual(updated.avatar);
+
+    const lisiAssetRes = await fetch(`${baseUrl}${uploaded.url}`, {
+      headers: { Authorization: `Bearer ${lisi.accessToken}` }
+    });
+    expect(lisiAssetRes.status).toBe(200);
+    expect(lisiAssetRes.headers.get("content-type")).toBe("image/png");
+    expect(lisiAssetRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(lisiAssetRes.headers.get("content-security-policy")).toContain("sandbox");
+    const fetchedBuf = Buffer.from(await lisiAssetRes.arrayBuffer());
+    expect(fetchedBuf.equals(tinyPngBytes)).toBe(true);
+
+    // 6. 改名与换头像后，重新读取 session.get 的历史消息与 bot.list / session.list 均立即水合最新名字与头像
+    const refreshedDm = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: defaultCreated.session.id },
+      defaultCreated.session.id
+    );
+    const hydratedMsg = refreshedDm.events.find((ev) => ev.event.type === "message.completed");
+    if (hydratedMsg && hydratedMsg.event.type === "message.completed") {
+      expect(hydratedMsg.event.sender?.name).toBe("发布总管");
+      expect(hydratedMsg.event.sender?.avatar).toEqual(updated.avatar);
+    }
+
+    // 7. 切回预置头像时自动清理旧上传资产，且删除 Bot 时一并清理资产
+    await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+      botId: defaultCreated.bot.id,
+      avatar: { kind: "preset", presetId: "feather", color: "plum" }
+    });
+    const oldAssetCheck = await db.query<{ id: string }>(
+      "SELECT id FROM cc_bot_avatars WHERE id = $1",
+      [uploaded.avatarId]
+    );
+    expect(oldAssetCheck.rows).toHaveLength(0);
+
+    const upload2Res = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: tinyPngBytes.toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    const uploaded2 = (await upload2Res.json()) as BotAvatarUploadResponse;
+    await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+      botId: presetCreated.bot.id,
+      avatar: { kind: "upload", avatarId: uploaded2.avatarId }
+    });
+    await rpcCall(baseUrl, zhangsan.accessToken, "bot.delete", {
+      botId: presetCreated.bot.id
+    });
+    const deletedBotAssetCheck = await db.query<{ id: string }>(
+      "SELECT id FROM cc_bot_avatars WHERE id = $1",
+      [uploaded2.avatarId]
+    );
+    expect(deletedBotAssetCheck.rows).toHaveLength(0);
+  }, 40_000);
 
 });

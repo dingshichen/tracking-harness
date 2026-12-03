@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   ActiveBotRoutineSummarySchema,
+  BotAvatarInputSchema,
+  BotAvatarSchema,
+  BotAvatarUploadResponseSchema,
   BotDecisionCardSchema,
   BotDetailSchema,
+  DEFAULT_BOT_AVATAR,
   HarnessEventSchema,
   InternalBotAbortRequestSchema,
   InternalBotAbortResponseSchema,
   InternalBotInvokeRequestSchema,
   InternalBotInvokeResponseSchema,
+  MessageSenderSchema,
   OrgDirectoryMemberSchema,
   OrganizationSummarySchema,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
+  SessionParticipantSchema,
   SessionSummarySchema
 } from "../index.js";
 
@@ -246,5 +252,81 @@ describe("cloud bot & group chat protocol contracts", () => {
       status: "aborted"
     });
     expect(abortedInvokeRes.status).toBe("aborted");
+  });
+
+  it("validates BotAvatar schemas, optional avatar in bot.create/update, and lightweight participant/sender fields (#281)", () => {
+    const presetAvatar = BotAvatarSchema.parse(DEFAULT_BOT_AVATAR);
+    expect(presetAvatar).toEqual({
+      kind: "preset",
+      presetId: "spark",
+      color: "terracotta"
+    });
+
+    const uploadAvatar = BotAvatarSchema.parse({
+      kind: "upload",
+      avatarId: "avt_1234567890",
+      url: "/api/bot-avatars/avt_1234567890"
+    });
+    expect(uploadAvatar.kind).toBe("upload");
+
+    // 传入带 url 的完整 BotAvatar 给 BotAvatarInputSchema 也能安全剥离 url 并校验通过
+    const uploadInput = BotAvatarInputSchema.parse(uploadAvatar);
+    expect(uploadInput).toEqual({ kind: "upload", avatarId: "avt_1234567890" });
+
+    expect(() =>
+      BotAvatarSchema.parse({ kind: "preset", presetId: "unknown_icon", color: "terracotta" })
+    ).toThrow();
+    expect(() =>
+      BotAvatarSchema.parse({ kind: "preset", presetId: "bot", color: "neon_pink" })
+    ).toThrow();
+
+    const uploadResp = BotAvatarUploadResponseSchema.parse({
+      avatarId: "avt_1234567890",
+      url: "/api/bot-avatars/avt_1234567890",
+      mimeType: "image/png",
+      byteSize: 128
+    });
+    expect(uploadResp.mimeType).toBe("image/png");
+
+    // bot.create 省略 avatar 时正常通过，携带预置或上传头像时保留 avatar
+    const createWithoutAvatar = RpcMethodSchemas["bot.create"].params.parse({
+      name: "默认头像助手",
+      instructions: "处理常规事务"
+    });
+    expect(createWithoutAvatar.avatar).toBeUndefined();
+
+    const createWithPreset = RpcMethodSchemas["bot.create"].params.parse({
+      name: "航海助手",
+      instructions: "汇总每日船期",
+      avatar: { kind: "preset", presetId: "compass", color: "ocean" }
+    });
+    expect(createWithPreset.avatar).toEqual({
+      kind: "preset",
+      presetId: "compass",
+      color: "ocean"
+    });
+
+    const updateWithUpload = RpcMethodSchemas["bot.update"].params.parse({
+      botId: "bot_1",
+      name: "新名字",
+      avatar: { kind: "upload", avatarId: "avt_abc12345", url: "/api/bot-avatars/avt_abc12345" }
+    });
+    expect(updateWithUpload.avatar).toEqual({ kind: "upload", avatarId: "avt_abc12345" });
+
+    const participant = SessionParticipantSchema.parse({
+      type: "bot",
+      id: "bot_1",
+      name: "航海助手",
+      avatar: uploadAvatar
+    });
+    expect(participant.avatar).toEqual(uploadAvatar);
+
+    const sender = MessageSenderSchema.parse({
+      kind: "bot",
+      id: "bot_1",
+      name: "航海助手",
+      avatar: presetAvatar
+    });
+    expect(sender.avatar).toEqual(presetAvatar);
   });
 });
