@@ -14,6 +14,9 @@ import {
   type AuthStatusResponse,
   type AuthTokensResponse,
   type AuthUser,
+  type BotDecisionCard,
+  type BotDetail,
+  type BotSummary,
   type ClarifyingQuestion,
   type ContextSnapshot,
   type CreateOrgShareInput,
@@ -36,6 +39,7 @@ import {
   type McpServerConfig,
   type McpTestResult,
   type MemoryFileSummary,
+  type MessageSender,
   type ModelCatalogEntry,
   type ModelCatalogMatchResult,
   type ModelCatalogSyncStatus,
@@ -43,6 +47,7 @@ import {
   type ModelConfig,
   type MyQuotaStatusItem,
   type OrganizationSummary,
+  type OrgDirectoryMember,
   type OrgMembershipItem,
   type OrgRole,
   type OrgShareDetail,
@@ -180,6 +185,8 @@ export interface UiChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  sender?: MessageSender;
+  isNotice?: boolean;
   reasoning?: string;
   attachments?: AttachmentRef[];
   toolCalls: UiToolCallRecord[];
@@ -194,6 +201,15 @@ export interface UiChatMessage {
   turnUserMessageId?: string;
   checkpointId?: string;
   runId?: string;
+}
+
+export interface InlineBotDraftState {
+  sessionId: string;
+  name: string;
+  instructions: string;
+  loading: boolean;
+  submitting: boolean;
+  error?: string | null;
 }
 
 /**
@@ -766,6 +782,13 @@ export interface HarnessUiState {
   pendingSearchTarget: PendingSearchLocateState | null;
   highlightedMessageId: string | null;
 
+  // 云端 Bot、群聊成员、原位短稿与非阻塞拍板短卡片（仅 executionMode === "cloud" 有效）
+  bots: BotSummary[];
+  orgMembers: OrgDirectoryMember[];
+  inlineBotDraft: InlineBotDraftState | null;
+  pendingBotDecisions: BotDecisionCard[];
+  dismissedDecisionIds: Record<string, boolean>;
+
   // 执行追踪与分析
   traceRuns: TraceRunSummary[];
   traceSpansByRunId: Record<string, TraceSpanSummary[]>;
@@ -1144,6 +1167,41 @@ export interface HarnessUiState {
   ) => Promise<void>;
   deleteModel: (modelId: string) => Promise<void>;
   refreshWorkspaceTree: () => Promise<void>;
+  refreshCloudBotsAndMembers: () => Promise<void>;
+  createCloudBot: (input: {
+    name: string;
+    instructions: string;
+    sourceSessionId?: string;
+  }) => Promise<SessionSummary | null>;
+  openInlineBotDraft: () => Promise<void>;
+  updateInlineBotDraft: (patch: { name?: string; instructions?: string }) => void;
+  cancelInlineBotDraft: () => void;
+  confirmInlineBotDraft: () => Promise<SessionSummary | null>;
+  getCloudBotDetail: (botId: string) => Promise<BotDetail>;
+  updateCloudBot: (patch: {
+    botId: string;
+    name?: string;
+    instructions?: string;
+    memoryContent?: string;
+  }) => Promise<BotDetail>;
+  deleteCloudBot: (botId: string) => Promise<void>;
+  createCloudGroupSession: (input: {
+    title?: string;
+    participantUserIds: string[];
+    participantBotIds: string[];
+  }) => Promise<SessionSummary | null>;
+  updateCloudGroupParticipants: (input: {
+    sessionId: string;
+    addUserIds?: string[];
+    addBotIds?: string[];
+    removeParticipant?: { type: "user" | "bot"; id: string };
+  }) => Promise<SessionSummary | null>;
+  resolveCloudBotDecision: (
+    decisionId: string,
+    resolution: "approved" | "rejected"
+  ) => Promise<void>;
+  dismissCloudBotDecisionCard: (decisionId: string) => void;
+  reopenDismissedBotDecisions: () => void;
   applyEventEnvelope: (env: HarnessEventEnvelope) => void;
 }
 
@@ -2170,6 +2228,7 @@ function buildMessagesFromEvents(
   checkpoints: TurnCheckpoint[];
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
+  pendingBotDecisions: BotDecisionCard[];
   sessionError: SessionErrorState | null;
   mcpWarnings: McpRuntimeWarningItem[];
   sessionUsage: SessionUsageSummary;
@@ -2185,6 +2244,7 @@ function buildMessagesFromEvents(
   const checkpoints: TurnCheckpoint[] = [];
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
+  const decisionsMap = new Map<string, BotDecisionCard>();
   let sessionError: SessionErrorState | null = null;
   let mcpWarnings: McpRuntimeWarningItem[] = [];
   let sessionUsage = createEmptySessionUsage();
@@ -2271,6 +2331,7 @@ function buildMessagesFromEvents(
           id: ev.messageId,
           role: "user",
           text: ev.content,
+          ...(ev.sender ? { sender: ev.sender } : {}),
           attachments: ev.attachments,
           toolCalls: [],
           diffs: [],
@@ -2305,6 +2366,7 @@ function buildMessagesFromEvents(
       case "message.completed": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
         msg.text = ev.content;
+        if (ev.sender) msg.sender = ev.sender;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
         msg.segments = finalizeSegmentsOnComplete(
           msg.segments,
@@ -2501,6 +2563,32 @@ function buildMessagesFromEvents(
           timestamp: env.timestamp
         }));
         break;
+      case "bot.decision.requested":
+        if (ev.decision.status === "pending") {
+          decisionsMap.set(ev.decision.decisionId, ev.decision);
+        }
+        break;
+      case "bot.decision.resolved":
+        decisionsMap.delete(ev.decisionId);
+        break;
+      case "bot.notice":
+        messages.push({
+          id: `ntc_${ev.noticeId}_${env.seq}`,
+          role: "assistant",
+          text: ev.content,
+          isNotice: true,
+          ...(ev.botName
+            ? { sender: { kind: "bot", id: ev.botId || "bot", name: ev.botName } }
+            : {}),
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          segments: [{ id: `ntc_seg_${env.seq}`, kind: "text", text: ev.content }],
+          createdAt: env.timestamp,
+          isStreaming: false,
+          seq: env.seq
+        });
+        break;
       case "error":
         messages = settleMessagesOnTerminate(messages, true);
         sessionError = {
@@ -2550,6 +2638,7 @@ function buildMessagesFromEvents(
     checkpoints,
     compactions,
     pendingInterrupt,
+    pendingBotDecisions: Array.from(decisionsMap.values()),
     sessionError,
     mcpWarnings,
     sessionUsage,
@@ -3389,6 +3478,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   lastSeenSeq: 0,
   pendingSearchTarget: null,
   highlightedMessageId: null,
+  bots: [],
+  orgMembers: [],
+  inlineBotDraft: null,
+  pendingBotDecisions: [],
+  dismissedDecisionIds: {},
   traceRuns: [],
   traceSpansByRunId: {},
   tracePayloadsBySpanId: {},
@@ -4924,6 +5018,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       switchingExecutionMode: true,
       connected: false,
       connectionError: null,
+      ...(mode === "local-daemon"
+        ? {
+            bots: [],
+            orgMembers: [],
+            inlineBotDraft: null,
+            pendingBotDecisions: [],
+            dismissedDecisionIds: {}
+          }
+        : {}),
       ...initialHydration.patch
     });
 
@@ -5226,6 +5329,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             client.call("workspace.env")
           ]);
         if (currentSeq !== initSeq || currentEpoch !== serverEpoch) return;
+        if (get().executionMode === "cloud") {
+          void get().refreshCloudBotsAndMembers();
+        }
         const sessionGroups = Array.isArray(sessionGroupsRaw) ? sessionGroupsRaw : [];
 
         // 合并 init() 在途期间并发新建或删除的会话，避免拉取结果回写时丢失新建会话
@@ -6708,6 +6814,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           isControlCenterVncUrl(built.pendingInterrupt.vncUrl)
             ? { ...built.pendingInterrupt, vncUrl: undefined }
             : built.pendingInterrupt,
+        pendingBotDecisions: detail.pendingDecisions ?? built.pendingBotDecisions,
+        inlineBotDraft:
+          s.inlineBotDraft && s.inlineBotDraft.sessionId === sessionId
+            ? s.inlineBotDraft
+            : null,
         interruptSubmitting: false,
         interruptError: null,
         takeoverVncBaseUrl:
@@ -6793,6 +6904,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...item,
               status: detail.session.status,
               title: detail.session.title,
+              ...(detail.session.kind ? { kind: detail.session.kind } : {}),
+              ...(detail.session.botId ? { botId: detail.session.botId } : {}),
+              ...(detail.session.lastMessagePreview !== undefined
+                ? { lastMessagePreview: detail.session.lastMessagePreview }
+                : {}),
+              ...(detail.session.participants ? { participants: detail.session.participants } : {}),
               workspaceRoot: detail.session.workspaceRoot,
               updatedAt: detail.session.updatedAt,
               ...(detail.session.control ? { control: detail.session.control } : {}),
@@ -7447,11 +7564,41 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const optSeq = ++optimisticMsgSeq;
     const optUserId = `opt_usr_${Date.now()}_${optSeq}`;
     const optAstId = `opt_ast_${Date.now()}_${optSeq}`;
+    const currentActiveSessForSend = resolveActiveSession(get());
+    const isCloudImSession =
+      get().executionMode === "cloud" &&
+      (currentActiveSessForSend?.kind === "bot_dm" ||
+        currentActiveSessForSend?.kind === "group");
+
+    // 云端普通对话中口头提出把当前对话约定收成 Bot 时，直接在当前对话展开可改短稿确认卡
+    if (
+      get().executionMode === "cloud" &&
+      !isCloudImSession &&
+      currentActiveSessForSend &&
+      get().messages.length > 0 &&
+      /(?:把(?:这场|刚才|上面|这些|我们).*?(?:约定|内容|讨论|规则)?.*?(?:收成|做成|存为|建个|创建个?)\s*bot|(?:基于|根据|从)(?:当前|这场)对话.*?(?:创建|建个?)\s*bot)/i.test(
+        content.trim()
+      )
+    ) {
+      await get().openInlineBotDraft();
+      return true;
+    }
+
+    const currentSender = get().currentUser;
     const initialOptimisticAttachments = get().pendingAttachments;
     const optUserMsg: UiChatMessage = {
       id: optUserId,
       role: "user",
       text: content,
+      ...(isCloudImSession && currentSender
+        ? {
+            sender: {
+              kind: "user",
+              id: currentSender.id,
+              name: currentSender.displayName
+            }
+          }
+        : {}),
       ...(initialOptimisticAttachments.length > 0
         ? { attachments: initialOptimisticAttachments }
         : {}),
@@ -7481,7 +7628,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       userMsg: optUserMsg,
       astMsg: optAstMsg
     };
-    inFlightOptimisticTurn = optimisticHandle;
+    inFlightOptimisticTurn = isCloudImSession ? null : optimisticHandle;
     set((s) => ({
       messages: [
         ...s.messages.filter(
@@ -7495,7 +7642,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             )
         ),
         optUserMsg,
-        optAstMsg
+        ...(isCloudImSession ? [] : [optAstMsg])
       ],
       sessionError: null,
       mcpWarnings: []
@@ -9258,6 +9405,245 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
+  refreshCloudBotsAndMembers: async () => {
+    const { executionMode, client, controlCenterClient, authStatus } = get();
+    if (executionMode !== "cloud") return;
+    const [botsRes, membersRes] = await Promise.all([
+      client.call("bot.list", {}).catch(() => null),
+      authStatus === "authenticated"
+        ? controlCenterClient.listOrgMembers().catch(() => null)
+        : Promise.resolve(null)
+    ]);
+    set((s) => {
+      if (s.executionMode !== "cloud") return {};
+      return {
+        ...(Array.isArray(botsRes) ? { bots: botsRes } : {}),
+        ...(Array.isArray(membersRes) ? { orgMembers: membersRes } : {})
+      };
+    });
+  },
+
+  createCloudBot: async (input) => {
+    const { executionMode, client } = get();
+    if (executionMode !== "cloud") return null;
+    const created = await client.call("bot.create", {
+      name: input.name.trim(),
+      instructions: input.instructions,
+      ...(input.sourceSessionId ? { sourceSessionId: input.sourceSessionId } : {})
+    });
+    set((s) => ({
+      bots: [...s.bots.filter((b) => b.id !== created.bot.id), created.bot],
+      sessions: [
+        created.session,
+        ...s.sessions.filter((sess) => sess.id !== created.session.id)
+      ],
+      inlineBotDraft: null
+    }));
+    await get().selectSession(created.session.id, true);
+    return created.session;
+  },
+
+  openInlineBotDraft: async () => {
+    const { executionMode, activeSessionId, sessions, client } = get();
+    if (executionMode !== "cloud" || !activeSessionId) return;
+    const active = sessions.find((s) => s.id === activeSessionId);
+    if (active?.kind === "bot_dm" || active?.kind === "group") return;
+    set({
+      inlineBotDraft: {
+        sessionId: activeSessionId,
+        name: "",
+        instructions: "",
+        loading: true,
+        submitting: false,
+        error: null
+      }
+    });
+    try {
+      const drafted = await client.call("bot.draftFromSession", { sessionId: activeSessionId });
+      set((s) => {
+        if (!s.inlineBotDraft || s.inlineBotDraft.sessionId !== activeSessionId) return {};
+        return {
+          inlineBotDraft: {
+            ...s.inlineBotDraft,
+            name: drafted.suggestedName,
+            instructions: drafted.draftInstructions,
+            loading: false,
+            error: null
+          }
+        };
+      });
+    } catch (err) {
+      set((s) => {
+        if (!s.inlineBotDraft || s.inlineBotDraft.sessionId !== activeSessionId) return {};
+        return {
+          inlineBotDraft: {
+            ...s.inlineBotDraft,
+            name: active?.title && active.title !== "新对话" ? active.title.slice(0, 20) : "协作助手",
+            instructions: "",
+            loading: false,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        };
+      });
+    }
+  },
+
+  updateInlineBotDraft: (patch) => {
+    set((s) => {
+      if (!s.inlineBotDraft) return {};
+      return {
+        inlineBotDraft: {
+          ...s.inlineBotDraft,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.instructions !== undefined ? { instructions: patch.instructions } : {}),
+          error: null
+        }
+      };
+    });
+  },
+
+  cancelInlineBotDraft: () => {
+    set({ inlineBotDraft: null });
+  },
+
+  confirmInlineBotDraft: async () => {
+    const draft = get().inlineBotDraft;
+    if (!draft) return null;
+    if (!draft.name.trim()) {
+      set({
+        inlineBotDraft: {
+          ...draft,
+          error: "请填写 Bot 名字"
+        }
+      });
+      return null;
+    }
+    set({
+      inlineBotDraft: {
+        ...draft,
+        submitting: true,
+        error: null
+      }
+    });
+    try {
+      return await get().createCloudBot({
+        name: draft.name.trim(),
+        instructions: draft.instructions,
+        sourceSessionId: draft.sessionId
+      });
+    } catch (err) {
+      set((s) => {
+        if (!s.inlineBotDraft) return {};
+        return {
+          inlineBotDraft: {
+            ...s.inlineBotDraft,
+            submitting: false,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        };
+      });
+      return null;
+    }
+  },
+
+  getCloudBotDetail: async (botId) => {
+    const { client } = get();
+    return client.call("bot.get", { botId });
+  },
+
+  updateCloudBot: async (patch) => {
+    const { client } = get();
+    const updated = await client.call("bot.update", patch);
+    set((s) => ({
+      bots: s.bots.map((b) =>
+        b.id === updated.id
+          ? {
+              ...b,
+              name: updated.name,
+              dmSessionId: updated.dmSessionId,
+              updatedAt: updated.updatedAt
+            }
+          : b
+      ),
+      sessions: s.sessions.map((sess) =>
+        sess.kind === "bot_dm" && sess.botId === updated.id
+          ? { ...sess, title: updated.name }
+          : sess
+      )
+    }));
+    return updated;
+  },
+
+  deleteCloudBot: async (botId) => {
+    const { client, bots, activeSessionId } = get();
+    const targetBot = bots.find((b) => b.id === botId);
+    await client.call("bot.delete", { botId });
+    set((s) => ({
+      bots: s.bots.filter((b) => b.id !== botId),
+      sessions: s.sessions.filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
+    }));
+    if (targetBot && activeSessionId === targetBot.dmSessionId) {
+      await get().createNewSession();
+    }
+  },
+
+  createCloudGroupSession: async (input) => {
+    const { executionMode, client } = get();
+    if (executionMode !== "cloud") return null;
+    const created = await client.call("session.create", {
+      kind: "group",
+      ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+      participantUserIds: input.participantUserIds,
+      participantBotIds: input.participantBotIds
+    });
+    set((s) => ({
+      sessions: [created, ...s.sessions.filter((sess) => sess.id !== created.id)]
+    }));
+    await get().selectSession(created.id, true);
+    return created;
+  },
+
+  updateCloudGroupParticipants: async (input) => {
+    const { executionMode, client } = get();
+    if (executionMode !== "cloud") return null;
+    const updated = await client.call("session.updateParticipants", input);
+    set((s) => ({
+      sessions: s.sessions.map((sess) => (sess.id === updated.id ? updated : sess))
+    }));
+    return updated;
+  },
+
+  resolveCloudBotDecision: async (decisionId, resolution) => {
+    const { activeSessionId, client } = get();
+    if (!activeSessionId) return;
+    await client.call("session.resolveBotDecision", {
+      sessionId: activeSessionId,
+      decisionId,
+      resolution
+    });
+    set((s) => {
+      const nextDismissed = { ...s.dismissedDecisionIds };
+      delete nextDismissed[decisionId];
+      return {
+        pendingBotDecisions: s.pendingBotDecisions.filter((d) => d.decisionId !== decisionId),
+        dismissedDecisionIds: nextDismissed
+      };
+    });
+  },
+
+  dismissCloudBotDecisionCard: (decisionId) => {
+    set((s) => ({
+      dismissedDecisionIds: {
+        ...s.dismissedDecisionIds,
+        [decisionId]: true
+      }
+    }));
+  },
+
+  reopenDismissedBotDecisions: () => {
+    set({ dismissedDecisionIds: {} });
+  },
+
   applyEventEnvelope: (env: HarnessEventEnvelope) => {
     const state = get();
     if (env.sessionId !== state.activeSessionId) return;
@@ -9492,6 +9878,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextAutoOpened = s.browserAutoOpenedForTakeover;
       let nextSessionControl = s.activeSessionControl;
       let nextTakenOverBy = s.sessionControlTakenOverBy;
+      let nextPendingBotDecisions = s.pendingBotDecisions;
+      let nextPreviewUpdate: string | undefined;
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -9629,13 +10017,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           if (existingIdx >= 0) {
             break;
           }
-          const optIdx = nextMsgs.findIndex((m) => m.role === "user" && m.optimistic);
+          const isSelfSender =
+            !ev.sender || !s.currentUser || ev.sender.id === s.currentUser.id;
+          const optIdx = isSelfSender
+            ? nextMsgs.findIndex((m) => m.role === "user" && m.optimistic)
+            : -1;
           if (optIdx >= 0) {
             const prevOptId = nextMsgs[optIdx]!.id;
             nextMsgs[optIdx] = {
               ...nextMsgs[optIdx]!,
               id: ev.messageId,
               text: ev.content,
+              ...(ev.sender ? { sender: ev.sender } : {}),
               attachments: ev.attachments ?? nextMsgs[optIdx]!.attachments,
               createdAt: env.timestamp,
               seq: env.seq,
@@ -9655,6 +10048,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               id: ev.messageId,
               role: "user",
               text: ev.content,
+              ...(ev.sender ? { sender: ev.sender } : {}),
               attachments: ev.attachments,
               toolCalls: [],
               diffs: [],
@@ -9663,6 +10057,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               seq: env.seq,
               turnUserMessageId: ev.messageId
             });
+          }
+          if (ev.content.trim()) {
+            const oneLine = ev.content.replace(/\s+/g, " ").trim().slice(0, 72);
+            nextPreviewUpdate = oneLine;
           }
           break;
         }
@@ -9701,6 +10099,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           nextMsgs[i] = {
             ...cur,
             text: ev.content,
+            ...(ev.sender ? { sender: ev.sender } : {}),
             reasoning: nextReasoning,
             segments: finalizeSegmentsOnComplete(
               cur.segments,
@@ -9713,6 +10112,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             isStreaming: false,
             optimistic: false
           };
+          if (ev.content.trim()) {
+            const oneLine = ev.content.replace(/\s+/g, " ").trim().slice(0, 72);
+            nextPreviewUpdate = ev.sender?.name ? `${ev.sender.name}：${oneLine}` : oneLine;
+          }
           if (ev.usage) {
             nextSessionUsage = mergeUsageIntoSessionSummary(nextSessionUsage, ev.usage, 1);
           }
@@ -10006,6 +10409,39 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
           break;
         }
+        case "bot.decision.requested":
+          if (ev.decision.status === "pending") {
+            nextPendingBotDecisions = [
+              ...nextPendingBotDecisions.filter(
+                (item) => item.decisionId !== ev.decision.decisionId
+              ),
+              ev.decision
+            ];
+          }
+          break;
+        case "bot.decision.resolved":
+          nextPendingBotDecisions = nextPendingBotDecisions.filter(
+            (item) => item.decisionId !== ev.decisionId
+          );
+          break;
+        case "bot.notice":
+          nextMsgs.push({
+            id: `ntc_${ev.noticeId}_${env.seq}`,
+            role: "assistant",
+            text: ev.content,
+            isNotice: true,
+            ...(ev.botName
+              ? { sender: { kind: "bot", id: ev.botId || "bot", name: ev.botName } }
+              : {}),
+            toolCalls: [],
+            diffs: [],
+            artifacts: [],
+            segments: [{ id: `ntc_seg_${env.seq}`, kind: "text", text: ev.content }],
+            createdAt: env.timestamp,
+            isStreaming: false,
+            seq: env.seq
+          });
+          break;
         case "error":
           nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
           nextSessionError = {
@@ -10050,14 +10486,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         browserAutoOpenedForTakeover: nextAutoOpened,
         activeSessionControl: nextSessionControl,
         sessionControlTakenOverBy: nextTakenOverBy,
-        ...(ev.type === "session.status" || ev.type === "control.transferred"
+        pendingBotDecisions: nextPendingBotDecisions,
+        ...(ev.type === "session.status" ||
+        ev.type === "control.transferred" ||
+        nextPreviewUpdate !== undefined
           ? {
               sessions: s.sessions.map((item) => {
                 if (item.id !== env.sessionId) return item;
                 return {
                   ...item,
                   ...(ev.type === "session.status" ? { status: nextStatus } : {}),
-                  ...(nextSessionControl ? { control: nextSessionControl } : {})
+                  ...(nextSessionControl ? { control: nextSessionControl } : {}),
+                  ...(nextPreviewUpdate !== undefined
+                    ? { lastMessagePreview: nextPreviewUpdate, updatedAt: env.timestamp }
+                    : {})
                 };
               }),
               activeCloudSessions:

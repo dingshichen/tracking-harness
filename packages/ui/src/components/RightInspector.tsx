@@ -541,28 +541,33 @@ export const RightInspector: React.FC<{
           >
             ±
           </button>
-          <button
-            type="button"
-            title="打开/关闭内置浏览器 / noVNC"
-            aria-pressed={browserActive}
-            onClick={() => togglePanel("browser")}
-            className={`relative rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${
-              pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover"
-                ? "text-accent"
-                : browserActive
-                  ? "text-fg"
-                  : "text-fg-secondary"
-            }`}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            {(pendingInterrupt?.kind === "takeover" ||
-              activeSessionStatus === "awaiting_takeover") && (
-              <span
-                aria-hidden="true"
-                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
-              />
-            )}
-          </button>
+          {!(
+            executionMode === "cloud" &&
+            (activeSession?.kind === "bot_dm" || activeSession?.kind === "group")
+          ) && (
+            <button
+              type="button"
+              title="打开/关闭内置浏览器 / noVNC"
+              aria-pressed={browserActive}
+              onClick={() => togglePanel("browser")}
+              className={`relative rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${
+                pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover"
+                  ? "text-accent"
+                  : browserActive
+                    ? "text-fg"
+                    : "text-fg-secondary"
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              {(pendingInterrupt?.kind === "takeover" ||
+                activeSessionStatus === "awaiting_takeover") && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+                />
+              )}
+            </button>
+          )}
           <button
             type="button"
             title="打开/关闭文件浏览"

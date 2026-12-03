@@ -13,6 +13,12 @@ export interface StoredRoutineRecord {
   orgId: string;
   workspaceId: string | null;
   sessionId?: string | null;
+  botId?: string | null;
+  targetSessionId?: string | null;
+  name?: string;
+  prompt?: string;
+  runAt?: string | null;
+  oneShot?: boolean;
   ownerUserId: string;
   enabled: boolean;
   webhookEnabled: boolean;
@@ -36,10 +42,21 @@ export interface RoutineSchedulerDeps {
     internalToken?: string;
     title?: string;
   }) => Promise<void>;
+  onBotRoutineDue?: (input: {
+    routineId: string;
+    orgId: string;
+    ownerUserId: string;
+    botId: string;
+    targetSessionId: string;
+    name: string;
+    prompt: string;
+    oneShot?: boolean;
+  }) => Promise<{ sessionId: string; runId: string }>;
 }
 
 export class RoutineScheduler {
   private readonly jobs = new Map<string, Cron>();
+  private readonly oneShotTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly routinesById = new Map<string, RoutineDefinition>();
   private readonly metaById = new Map<string, { orgId: string; ownerUserId: string; webhookSecretHash: string | null }>();
   private readonly registrationErrors = new Map<string, string>();
@@ -59,6 +76,10 @@ export class RoutineScheduler {
       org_id: string;
       workspace_id: string | null;
       session_id: string | null;
+      bot_id: string | null;
+      target_session_id: string | null;
+      run_at: unknown;
+      one_shot: boolean | null;
       owner_user_id: string;
       name: string;
       prompt: string;
@@ -70,21 +91,35 @@ export class RoutineScheduler {
     }>("SELECT * FROM cc_routines WHERE enabled = TRUE");
 
     for (const row of res.rows) {
+      const runAtIso =
+        row.run_at instanceof Date
+          ? row.run_at.toISOString()
+          : typeof row.run_at === "string" && row.run_at
+            ? row.run_at
+            : undefined;
       this.metaById.set(row.id, {
         orgId: row.org_id,
         ownerUserId: row.owner_user_id,
         webhookSecretHash: row.webhook_secret_hash
       });
-      this.registerRoutine(row.owner_user_id, {
-        id: row.id,
-        name: row.name,
-        prompt: row.prompt,
-        scheduleCron: row.schedule_cron ?? undefined,
-        webhookEnabled: row.webhook_enabled,
-        enabled: row.enabled,
-        workspaceId: row.workspace_id || row.session_id || `rtn_${row.org_id}_${row.owner_user_id}`,
-        lastStatus: row.last_status
-      });
+      this.registerRoutine(
+        row.owner_user_id,
+        {
+          id: row.id,
+          name: row.name,
+          prompt: row.prompt,
+          scheduleCron: row.schedule_cron ?? undefined,
+          ...(runAtIso ? { runAt: runAtIso } : {}),
+          ...(row.one_shot ? { oneShot: true } : {}),
+          ...(row.bot_id ? { botId: row.bot_id } : {}),
+          ...(row.target_session_id ? { targetSessionId: row.target_session_id } : {}),
+          webhookEnabled: row.webhook_enabled,
+          enabled: row.enabled,
+          workspaceId: row.workspace_id || row.session_id || `rtn_${row.org_id}_${row.owner_user_id}`,
+          lastStatus: row.last_status
+        },
+        row.org_id
+      );
     }
   }
 
@@ -155,12 +190,18 @@ export class RoutineScheduler {
         org_id: string;
         workspace_id: string | null;
         session_id: string | null;
+        bot_id: string | null;
+        target_session_id: string | null;
+        name: string;
+        prompt: string;
+        run_at: unknown;
+        one_shot: boolean | null;
         owner_user_id: string;
         enabled: boolean;
         webhook_enabled: boolean;
         webhook_secret_hash: string | null;
       }>(
-        "SELECT id, org_id, workspace_id, session_id, owner_user_id, enabled, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
+        "SELECT id, org_id, workspace_id, session_id, bot_id, target_session_id, name, prompt, run_at, one_shot, owner_user_id, enabled, webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
         [routineId]
       );
       const row = res.rows[0];
@@ -175,6 +216,17 @@ export class RoutineScheduler {
           orgId: row.org_id,
           workspaceId: row.workspace_id,
           sessionId: row.session_id,
+          botId: row.bot_id,
+          targetSessionId: row.target_session_id,
+          name: row.name,
+          prompt: row.prompt,
+          runAt:
+            row.run_at instanceof Date
+              ? row.run_at.toISOString()
+              : typeof row.run_at === "string"
+                ? row.run_at
+                : null,
+          oneShot: Boolean(row.one_shot),
           ownerUserId: row.owner_user_id,
           enabled: Boolean(row.enabled),
           webhookEnabled: Boolean(row.webhook_enabled),
@@ -190,6 +242,12 @@ export class RoutineScheduler {
       id: mem.id,
       orgId: meta?.orgId ?? "",
       workspaceId: mem.workspaceId,
+      botId: mem.botId ?? null,
+      targetSessionId: mem.targetSessionId ?? null,
+      name: mem.name,
+      prompt: mem.prompt,
+      runAt: mem.runAt ?? null,
+      oneShot: Boolean(mem.oneShot),
       ownerUserId: meta?.ownerUserId ?? "default",
       enabled: mem.enabled,
       webhookEnabled: mem.webhookEnabled,
@@ -200,58 +258,106 @@ export class RoutineScheduler {
   }
 
   /**
-   * 注册单条 Routine 的 Cron 调度；非法 Cron 记录错误并跳过，不影响其余任务注册或进程存活。
+   * 注册单条 Routine 的 Cron 或单次定时调度；非法 Cron 记录错误并跳过，不影响其余任务注册或进程存活。
    * @author ding.shichen
    */
-  registerRoutine(userId: string, routine: RoutineDefinition): boolean {
+  registerRoutine(userId: string, routine: RoutineDefinition, orgIdOverride?: string): boolean {
     this.jobs.get(routine.id)?.stop();
     this.jobs.delete(routine.id);
+    const oldTimer = this.oneShotTimers.get(routine.id);
+    if (oldTimer) {
+      clearTimeout(oldTimer);
+      this.oneShotTimers.delete(routine.id);
+    }
     this.registrationErrors.delete(routine.id);
     this.routinesById.set(routine.id, routine);
+    if (orgIdOverride) {
+      const prev = this.metaById.get(routine.id);
+      this.metaById.set(routine.id, {
+        orgId: orgIdOverride,
+        ownerUserId: userId,
+        webhookSecretHash: prev?.webhookSecretHash ?? null
+      });
+    }
 
-    if (!routine.enabled || routine.scheduleCron == null) {
+    if (!routine.enabled) {
       return true;
     }
 
-    const validation = validateCronExpression(routine.scheduleCron);
-    if (!validation.valid) {
-      this.recordRegistrationError(routine, validation.error ?? "Invalid cron expression.");
-      return false;
+    if (routine.scheduleCron != null) {
+      const validation = validateCronExpression(routine.scheduleCron);
+      if (!validation.valid) {
+        this.recordRegistrationError(routine, validation.error ?? "Invalid cron expression.");
+        return false;
+      }
+
+      try {
+        const job = new Cron(
+          routine.scheduleCron.trim(),
+          {
+            catch: (err) => {
+              console.error(
+                `[RoutineScheduler] Cron execution failed for routine "${routine.id}":`,
+                err
+              );
+            }
+          },
+          () => {
+            void this.triggerRoutine(routine.id, "cron", userId).catch((err) => {
+              console.error(
+                `[RoutineScheduler] Failed to trigger routine "${routine.id}":`,
+                err
+              );
+            });
+          }
+        );
+        this.jobs.set(routine.id, job);
+        return true;
+      } catch (err) {
+        this.recordRegistrationError(
+          routine,
+          err instanceof Error ? err.message : String(err)
+        );
+        return false;
+      }
     }
 
-    try {
-      const job = new Cron(
-        routine.scheduleCron.trim(),
-        {
-          catch: (err) => {
-            console.error(
-              `[RoutineScheduler] Cron execution failed for routine "${routine.id}":`,
-              err
-            );
-          }
-        },
-        () => {
+    if (routine.runAt) {
+      const targetMs = Date.parse(routine.runAt);
+      if (Number.isFinite(targetMs)) {
+        const delayMs = Math.max(10, Math.min(2_147_483_647, targetMs - Date.now()));
+        const timer = setTimeout(() => {
+          this.oneShotTimers.delete(routine.id);
           void this.triggerRoutine(routine.id, "cron", userId).catch((err) => {
             console.error(
-              `[RoutineScheduler] Failed to trigger routine "${routine.id}":`,
+              `[RoutineScheduler] Failed to trigger one-shot routine "${routine.id}":`,
               err
             );
           });
-        }
-      );
-      this.jobs.set(routine.id, job);
-      return true;
-    } catch (err) {
-      this.recordRegistrationError(
-        routine,
-        err instanceof Error ? err.message : String(err)
-      );
-      return false;
+        }, delayMs);
+        timer.unref?.();
+        this.oneShotTimers.set(routine.id, timer);
+      }
     }
+
+    return true;
+  }
+
+  removeRoutine(routineId: string): void {
+    this.jobs.get(routineId)?.stop();
+    this.jobs.delete(routineId);
+    const timer = this.oneShotTimers.get(routineId);
+    if (timer) {
+      clearTimeout(timer);
+      this.oneShotTimers.delete(routineId);
+    }
+    this.routinesById.delete(routineId);
+    this.metaById.delete(routineId);
+    this.registrationErrors.delete(routineId);
   }
 
   hasScheduledJob(routineId: string): boolean {
-    return this.jobs.has(routineId);
+    return this.jobs.has(routineId) || this.oneShotTimers.has(routineId);
   }
 
   getRoutine(routineId: string): RoutineDefinition | undefined {
@@ -295,6 +401,33 @@ export class RoutineScheduler {
     }
     const ownerUserId = userIdOverride ?? dbRec?.ownerUserId ?? "default";
     const orgId = dbRec?.orgId ?? this.metaById.get(routineId)?.orgId ?? "";
+
+    const targetBotId = dbRec?.botId ?? known?.botId;
+    const targetSessionId = dbRec?.targetSessionId ?? known?.targetSessionId;
+    if (orgId && targetBotId && targetSessionId && this.deps.onBotRoutineDue) {
+      if (dbRec?.oneShot || known?.oneShot) {
+        const current = this.routinesById.get(routineId);
+        if (current) {
+          this.routinesById.set(routineId, { ...current, enabled: false, lastStatus: "success" });
+        }
+        const oldTimer = this.oneShotTimers.get(routineId);
+        if (oldTimer) {
+          clearTimeout(oldTimer);
+          this.oneShotTimers.delete(routineId);
+        }
+      }
+      return this.deps.onBotRoutineDue({
+        routineId,
+        orgId,
+        ownerUserId,
+        botId: targetBotId,
+        targetSessionId,
+        name: dbRec?.name ?? known?.name ?? "例行跟进",
+        prompt: dbRec?.prompt ?? known?.prompt ?? "请执行例行检查。",
+        oneShot: Boolean(dbRec?.oneShot ?? known?.oneShot)
+      });
+    }
+
     const spaceKey =
       dbRec?.workspaceId ||
       dbRec?.sessionId ||
@@ -365,5 +498,9 @@ export class RoutineScheduler {
       job.stop();
     }
     this.jobs.clear();
+    for (const timer of this.oneShotTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.oneShotTimers.clear();
   }
 }

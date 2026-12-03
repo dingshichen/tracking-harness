@@ -1,0 +1,399 @@
+import { describe, expect, it } from "vitest";
+import { MemorySaver } from "@langchain/langgraph";
+import type {
+  HarnessEventEnvelope,
+  IHarnessDriver
+} from "@tracking-harness/protocol";
+import {
+  DeterministicMockChatModel,
+  draftCloudBotFromHistory,
+  extractAndMergeBotMemory,
+  routeGroupMessageToBots,
+  runCloudBotInvocation
+} from "../index.js";
+
+/**
+ * 云端 Bot 引擎调用、静默长期记忆提取、群聊点名路由、非阻塞拍板挂起恢复与口头例行任务单测。
+ * @author ding.shichen
+ */
+
+function createInMemorySandboxDriver() {
+  const files = new Map<string, string>();
+  const eventsBySession = new Map<string, HarnessEventEnvelope[]>();
+  const checkpointer = new MemorySaver();
+
+  const driver: IHarnessDriver = {
+    mode: "sandbox",
+    fs: {
+      id: "mem-fs",
+      getRootPath: () => "/workspace",
+      setRootPath: async () => {},
+      lsInfo: async () => [],
+      read: async (filePath) => files.get(filePath) ?? "",
+      readRaw: async (filePath) => {
+        const content = files.get(filePath);
+        if (content === undefined) {
+          throw new Error(`ENOENT: ${filePath}`);
+        }
+        return {
+          content: content.split("\n"),
+          createdAt: new Date().toISOString(),
+          modifiedAt: new Date().toISOString()
+        };
+      },
+      write: async (filePath, content) => {
+        files.set(filePath, content);
+        return { path: filePath };
+      },
+      edit: async (filePath, oldStr, newStr) => {
+        const cur = files.get(filePath) ?? "";
+        files.set(filePath, cur.replace(oldStr, newStr));
+        return { path: filePath, occurrences: 1 };
+      },
+      globInfo: async () => [],
+      grepRaw: async () => [],
+      exists: async (filePath) => files.has(filePath),
+      tree: async () => []
+    },
+    shell: {
+      id: "mem-shell",
+      execute: async (command) => ({
+        output: `executed: ${command}`,
+        exitCode: 0,
+        truncated: false
+      })
+    },
+    persistence: {
+      checkpointer,
+      kvStore: {
+        get: async () => null,
+        put: async () => {},
+        delete: async () => {},
+        list: async () => []
+      },
+      sessions: {
+        create: async () => {
+          throw new Error("not used");
+        },
+        get: async () => null,
+        list: async () => [],
+        update: async () => {
+          throw new Error("not used");
+        },
+        setStatus: async () => {
+          throw new Error("not used");
+        },
+        delete: async () => false
+      },
+      sessionGroups: {
+        list: async () => [],
+        get: async () => null,
+        create: async () => {
+          throw new Error("not used");
+        },
+        rename: async () => {
+          throw new Error("not used");
+        },
+        update: async () => {
+          throw new Error("not used");
+        },
+        delete: async () => false
+      },
+      events: {
+        append: async (sessionId, runId, event) => {
+          const list = eventsBySession.get(sessionId) ?? [];
+          const env: HarnessEventEnvelope = {
+            seq: list.length + 1,
+            sessionId,
+            runId,
+            timestamp: new Date().toISOString(),
+            event
+          };
+          list.push(env);
+          eventsBySession.set(sessionId, list);
+          return env;
+        },
+        readAfter: async (sessionId, afterSeq) =>
+          (eventsBySession.get(sessionId) ?? []).filter((e) => e.seq > (afterSeq ?? 0)),
+        truncateAfter: async () => ({ deletedCount: 0, nextSeqBase: 0 }),
+        subscribe: () => () => {}
+      },
+      routines: {
+        list: async () => [],
+        get: async () => null,
+        upsert: async (r) => r,
+        delete: async () => false
+      },
+      settings: {
+        get: async () => null,
+        save: async (s) => s,
+        listPresets: async () => [],
+        savePreset: async (p) => p,
+        deletePreset: async () => false
+      },
+      close: async () => {}
+    },
+    env: {
+      getEnvironmentInfo: async () => ({
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux-container",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: false
+      }),
+      listSkills: async () => [],
+      readSkillFile: async () => null,
+      listMemoryFiles: async () => [],
+      readMemoryFile: async () => null,
+      writeMemoryFile: async () => {
+        throw new Error("not used");
+      }
+    },
+    close: async () => {}
+  };
+
+  return { driver, files, eventsBySession };
+}
+
+describe("group-router & cloud bot invocation runner", () => {
+  it("routes group messages strictly to mentioned or clearly addressed bots without interrupting human chatter", () => {
+    const bots = [
+      { id: "bot_weekly", name: "周报助手", instructions: "负责汇总每周进展与周报" },
+      { id: "bot_deploy", name: "发布值班", instructions: "负责线上发布检查与回滚跟进" }
+    ];
+    const humans = ["张三", "李四"];
+
+    expect(
+      routeGroupMessageToBots({
+        content: "@发布值班 帮我看一下今晚的发布窗口",
+        bots,
+        humanNames: humans
+      })
+    ).toEqual(["bot_deploy"]);
+
+    expect(
+      routeGroupMessageToBots({
+        content: "@李四 你那边接口联调完了吗？",
+        bots,
+        humanNames: humans
+      })
+    ).toEqual([]);
+
+    expect(
+      routeGroupMessageToBots({
+        content: "好的收到，辛苦了！",
+        bots,
+        humanNames: humans
+      })
+    ).toEqual([]);
+
+    expect(
+      routeGroupMessageToBots({
+        content: "请帮我汇总一下这周的周报进展",
+        bots,
+        humanNames: humans
+      })
+    ).toEqual(["bot_weekly"]);
+  });
+
+  it("loads bot instructions into cross-turn memory, silently extracts durable memory, and reuses it on later turns", async () => {
+    const { driver, files } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const turn1 = await runCloudBotInvocation(
+      {
+        invocationId: "inv_mem_1",
+        sessionId: "sess_dm_1",
+        sessionKind: "bot_dm",
+        botId: "bot_1",
+        botName: "纪要助手",
+        instructions: "协助整理项目会议纪要。",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "记住以后纪要一律按结论先行、待办附负责人的格式整理"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+
+    expect(turn1.status).toBe("completed");
+    expect(turn1.updatedMemoryContent).toContain("结论先行");
+    expect(files.get("/.tracking-harness/bots/bot_1/AGENTS.md")).toContain(
+      "协助整理项目会议纪要"
+    );
+
+    const sessionEvents = await driver.persistence.events.readAfter("sess_dm_1", 0);
+    expect(sessionEvents).toHaveLength(0);
+
+    const noChange = await extractAndMergeBotMemory({
+      model,
+      botName: "纪要助手",
+      instructions: "协助整理项目会议纪要。",
+      existingMemory: turn1.updatedMemoryContent!,
+      userText: "好的谢谢"
+    });
+    expect(noChange).toBeNull();
+
+    const turn2 = await runCloudBotInvocation(
+      {
+        invocationId: "inv_mem_2",
+        sessionId: "sess_dm_1",
+        sessionKind: "bot_dm",
+        botId: "bot_1",
+        botName: "纪要助手",
+        instructions: "协助整理项目会议纪要。",
+        memoryContent: turn1.updatedMemoryContent!,
+        triggerKind: "message",
+        history: [],
+        incomingText: "按之前的约定帮我整理今天的评审记录"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+
+    expect(turn2.status).toBe("completed");
+    expect(turn2.replyContent).toContain("结论先行");
+  });
+
+  it("suspends only the pending decision invocation without blocking other work, then resumes cleanly", async () => {
+    const { driver } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const pendingRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_dec_a",
+        sessionId: "sess_dm_2",
+        sessionKind: "bot_dm",
+        botId: "bot_ops",
+        botName: "运维助手",
+        instructions: "协助处理日常运维任务",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[need-decision] 清理生产缓存集群"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+
+    expect(pendingRes.status).toBe("decision_requested");
+    expect(pendingRes.decision?.actionSummary).toContain("清理生产缓存集群");
+    expect(pendingRes.decision?.consequence).toBeTruthy();
+
+    const parallelRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_other_b",
+        sessionId: "sess_dm_2",
+        sessionKind: "bot_dm",
+        botId: "bot_ops",
+        botName: "运维助手",
+        instructions: "协助处理日常运维任务",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "顺便查一下当前网关状态"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+    expect(parallelRes.status).toBe("completed");
+    expect(parallelRes.replyContent).toContain("运维助手已处理");
+
+    const resumedRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_dec_a",
+        sessionId: "sess_dm_2",
+        sessionKind: "bot_dm",
+        botId: "bot_ops",
+        botName: "运维助手",
+        instructions: "协助处理日常运维任务",
+        memoryContent: "",
+        triggerKind: "decision_resume",
+        history: [],
+        incomingText: "",
+        resumeDecision: {
+          decisionId: "dec_1",
+          resolution: "approved"
+        }
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+    expect(resumedRes.status).toBe("completed");
+    expect(resumedRes.replyContent).toContain("同意");
+  });
+
+  it("supports silent NO_REPLY on no-op checks, verbal routine scheduling, and session bot drafting", async () => {
+    const { driver } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const silentRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_silent_1",
+        sessionId: "sess_dm_3",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "routine_due",
+        history: [],
+        incomingText: "检查构建状态，无异常则保持安静"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+    expect(silentRes.status).toBe("silent");
+    expect(silentRes.replyContent).toBeUndefined();
+
+    const schedRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_sched_1",
+        sessionId: "sess_dm_3",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "每天早上 9 点帮我看一眼错误日志"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+    expect(schedRes.status).toBe("completed");
+    expect(schedRes.scheduledRoutines).toHaveLength(1);
+    expect(schedRes.scheduledRoutines[0]?.scheduleCron).toBe("0 9 * * *");
+    expect(schedRes.replyContent).toContain("记下");
+
+    const draft = await draftCloudBotFromHistory(
+      {
+        sessionTitle: "日报整理约定",
+        history: [
+          { role: "user", content: "每天帮我收集各端合入记录并按模块归类" },
+          { role: "assistant", content: "没问题，我会按前端、中控、引擎三个模块精炼输出。" }
+        ]
+      },
+      { resolveChatModel: async () => model }
+    );
+    expect(draft.suggestedName).toBe("日报整理约定");
+    expect(draft.draftInstructions).toContain("收集各端合入记录");
+  });
+});

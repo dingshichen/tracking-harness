@@ -26,6 +26,7 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
+import { CloudBotService } from "./services/cloud-bot-service.js";
 import { CloudSessionSpaceService } from "./services/cloud-session-space-service.js";
 import { McpOAuthService } from "./services/mcp-oauth-service.js";
 import { ModelCatalogService } from "./services/model-catalog-service.js";
@@ -62,6 +63,7 @@ export interface ControlPlaneInstance {
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
+  cloudBotService: CloudBotService;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -187,6 +189,34 @@ export async function createControlPlaneServer(
   const resolvePublicMcpOAuthGatewayUrl = (reqHost?: string, proto = "http"): string =>
     resolvePublicLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/mcp-oauth");
 
+  const buildRuntimeContextHeader = async (
+    orgId: string,
+    userId: string,
+    workspaceId: string
+  ): Promise<string> => {
+    const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
+      providerModelService.getEffectiveCatalog(orgId, userId),
+      orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
+      webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
+      authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
+    ]);
+    const ctx: ManagedRuntimeContext = {
+      managed: true,
+      allowLocalCustomProviders: false,
+      llmGatewayBaseUrl: resolveInternalLlmGatewayUrl(),
+      mcpOAuthGatewayBaseUrl: resolveInternalMcpOAuthGatewayUrl(),
+      llmToken,
+      models: catalog.models,
+      defaultModelId: catalog.defaultModelId,
+      policy: catalog.policy,
+      mcpCatalog,
+      webTools
+    };
+    return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
+  };
+
+  let cloudBotServiceRef: CloudBotService | undefined;
+
   const scheduler = new RoutineScheduler(sandboxManager, {
     db,
     ensureSandbox: (workspaceId, userId) =>
@@ -194,28 +224,28 @@ export async function createControlPlaneServer(
         ? sandboxManager.ensureSandbox(userId || "system", workspaceId)
         : workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
     onRoutineTriggered: (info) => cloudSessionSpaceService.registerRoutineSession(info),
-    buildRuntimeContextHeader: async (orgId, userId, workspaceId) => {
-      const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
-        providerModelService.getEffectiveCatalog(orgId, userId),
-        orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
-        webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
-        authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
-      ]);
-      const ctx: ManagedRuntimeContext = {
-        managed: true,
-        allowLocalCustomProviders: false,
-        llmGatewayBaseUrl: resolveInternalLlmGatewayUrl(),
-        mcpOAuthGatewayBaseUrl: resolveInternalMcpOAuthGatewayUrl(),
-        llmToken,
-        models: catalog.models,
-        defaultModelId: catalog.defaultModelId,
-        policy: catalog.policy,
-        mcpCatalog,
-        webTools
-      };
-      return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
-    }
+    onBotRoutineDue: async (info) => {
+      if (!cloudBotServiceRef) {
+        throw new Error("CloudBotService is not initialized.");
+      }
+      return cloudBotServiceRef.enqueueRoutineDue(info);
+    },
+    buildRuntimeContextHeader
   });
+
+  const cloudBotService = new CloudBotService(
+    db,
+    sandboxManager,
+    cloudSessionSpaceService,
+    auditService,
+    {
+      buildRuntimeContextHeader,
+      onRoutineCreated: async (orgId, ownerUserId, routine) => {
+        scheduler.registerRoutine(ownerUserId, routine, orgId);
+      }
+    }
+  );
+  cloudBotServiceRef = cloudBotService;
 
   // 停用用户或吊销会话时，即时断开 WS / PTY / SSE / VNC 长连接并停止该用户沙箱
   authService.setSessionRevokedHandler(async (userId) => {
@@ -230,6 +260,7 @@ export async function createControlPlaneServer(
   await authService.ensureBootstrapFromEnv();
   await modelCatalogService.ensureSeeded();
   await scheduler.bootstrapFromDb();
+  await cloudBotService.bootstrapRecovery();
 
   const shouldAutoSyncCatalog =
     options.autoSyncModelCatalog === true ||
@@ -274,6 +305,7 @@ export async function createControlPlaneServer(
   registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });
   registerMeRoutes(app, {
     authService,
+    orgUserService,
     workspaceService,
     cloudSessionSpaceService,
     providerModelService,
@@ -319,6 +351,7 @@ export async function createControlPlaneServer(
     authService,
     workspaceService,
     cloudSessionSpaceService,
+    cloudBotService,
     sandboxManager,
     providerModelService,
     orgMcpCatalogService,
@@ -341,6 +374,7 @@ export async function createControlPlaneServer(
     orgUserService,
     workspaceService,
     cloudSessionSpaceService,
+    cloudBotService,
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
@@ -357,6 +391,7 @@ export async function createControlPlaneServer(
     },
     close: async () => {
       modelCatalogService.stopPeriodicSync();
+      cloudBotService.stop();
       scheduler.stopAll();
       connections.closeAll();
       await app.close();

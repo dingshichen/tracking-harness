@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
   AttachmentRefSchema,
+  BotDecisionCardSchema,
   LlmProviderIdSchema,
+  MessageSenderSchema,
   TokenUsageSourceSchema,
   TokenUsageSummarySchema,
   ToolCategorySchema,
@@ -305,13 +307,15 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     messageId: z.string(),
     content: z.string(),
     attachments: z.array(AttachmentRefSchema).default([]),
-    skillId: z.string().trim().min(1).optional()
+    skillId: z.string().trim().min(1).optional(),
+    sender: MessageSenderSchema.optional()
   }),
   z.object({
     type: z.literal("token.delta"),
     messageId: z.string(),
     delta: z.string(),
-    segmentIndex: z.number().int().nonnegative().optional()
+    segmentIndex: z.number().int().nonnegative().optional(),
+    sender: MessageSenderSchema.optional()
   }),
   z.object({
     type: z.literal("reasoning.delta"),
@@ -324,7 +328,8 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     messageId: z.string(),
     content: z.string(),
     reasoning: z.string().optional(),
-    usage: TokenUsageSummarySchema.optional()
+    usage: TokenUsageSummarySchema.optional(),
+    sender: MessageSenderSchema.optional()
   }),
   z.object({
     type: z.literal("usage.recorded"),
@@ -485,6 +490,23 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("trace.span.updated"),
     span: TraceSpanSummarySchema
+  }),
+  z.object({
+    type: z.literal("bot.decision.requested"),
+    decision: BotDecisionCardSchema
+  }),
+  z.object({
+    type: z.literal("bot.decision.resolved"),
+    decisionId: z.string().min(1),
+    resolution: z.enum(["approved", "rejected"])
+  }),
+  z.object({
+    type: z.literal("bot.notice"),
+    noticeId: z.string().min(1),
+    botId: z.string().optional(),
+    botName: z.string().optional(),
+    content: z.string().min(1),
+    reason: z.enum(["delivery_failed", "run_failed", "decision_timeout"])
   }),
   z.object({
     type: z.literal("error"),

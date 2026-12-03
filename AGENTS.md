@@ -72,9 +72,8 @@ pnpm test
 
 ## Antigravity Automations
 
-本项目在 Antigravity 中配置了四个定时后台 Automation（`Asia/Shanghai` 时区），分别对应 `.agents/skills/` 下的自动化闭环流程：
+本项目在 Antigravity 中配置了三个定时后台 Automation（`Asia/Shanghai` 时区），分别对应 `.agents/skills/` 下的自动化闭环流程：
 
 - **Tracking Harness QA & UX Audit**（`tracking-harness-qa-audit`，每日 `01:00`、`13:00`，cron：`0 1,13 * * *`）：对应 `.agents/skills/ux-qa-auditor/SKILL.md`。自动执行 `pnpm verify:qa` 全栈回归验证（9 项目 Vitest + 5 服务 E2E）与 8 维度多模态 UX 视觉审计（覆盖对话工作台对标 Claude/Codex 与 `apps/admin` 中控台/认证流对标 Stripe/Linear），双线配额均衡并去重将最多 3 个高价值问题附截图提交至 GitHub Issue。
-- **Tracking Harness Issue Solver**（`tracking-harness-issue-solver`，每 4 小时错峰 `02:30`、`06:30`、`10:30`、`14:30`、`18:30`、`22:30`，cron：`30 2,6,10,14,18,22 * * *`）：对应 `.agents/skills/issue-solver/SKILL.md`。从 GitHub 原子认领优先级最高的 1 个 `autopilot::ready` Issue，在隔离 worktree 与分支中完成开发（严守静态 DDL 迁移、RBAC、审计与零明文密钥泄漏红线）、补充回归测试并运行全栈门禁验证，创建带前后对比图与验证矩阵的 GitHub PR 后将 Issue 切为 `autopilot::in-review` 并清理 worktree。
 - **Tracking Harness PR Sync & Review**（`tracking-harness-pr-sync`，每日 `09:00`、`15:00`、`21:00`，cron：`0 9,15,21 * * *`）：对应 `.agents/skills/pr-review-responder/SKILL.md`。同步带 `autopilot::in-review` 标签的 GitHub PR 状态，清理已合入 PR 遗留的本地分支与 worktree，在隔离 worktree 中自动响应并修复未解决的人工 Review 评论（同步执行中控与全栈复验）、推送跟进提交与回复，最后将远程 `main` 合并到本地 `main` 分支。
 - **Tracking Harness Control Center Security & RBAC Audit**（`tracking-harness-cc-security-audit`，每周日 `04:00`，cron：`0 4 * * 0`）：对应 `.agents/skills/control-center-security-auditor/SKILL.md`。定期对中控系统开展身份会话、RBAC 权限隔离、AES-256-GCM 密钥防泄漏、LLM 配额拦截、静态 DDL 迁移与沙箱内网边界 6 大安全维度专项审计，将高价值可验证缺陷去重提交至 GitHub Issue 并推送飞书通知。

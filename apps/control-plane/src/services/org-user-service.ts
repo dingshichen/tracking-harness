@@ -206,6 +206,27 @@ export class OrgUserService {
     return res.rows.map(mapMemberRow);
   }
 
+  /**
+   * 面向同组织已认证成员返回活跃成员轻量名单（仅含 userId 与 displayName，供云端建群与拉成员使用）。
+   * @author ding.shichen
+   */
+  async listDirectoryMembers(orgId: string): Promise<Array<{ userId: string; displayName: string }>> {
+    const res = await this.db.query<{ user_id: string; display_name: string }>(
+      `SELECT m.user_id, u.display_name
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       WHERE m.org_id = $1
+         AND m.status = 'active'
+         AND u.status = 'active'
+       ORDER BY m.created_at ASC`,
+      [orgId]
+    );
+    return res.rows.map((r) => ({
+      userId: r.user_id,
+      displayName: r.display_name || r.user_id
+    }));
+  }
+
   async createUser(
     orgId: string,
     input: CreateOrgUserInput,

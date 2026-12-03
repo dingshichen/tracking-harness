@@ -15,6 +15,7 @@ import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
+import type { OrgUserService } from "../services/org-user-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
@@ -22,6 +23,7 @@ import type { WorkspaceService } from "../services/workspace-service.js";
 
 export interface MeRoutesDeps {
   authService: AuthService;
+  orgUserService?: OrgUserService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
   providerModelService: ProviderModelService;
@@ -74,6 +76,14 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
   app.get("/api/me/active-sessions", async (req): Promise<ActiveCloudSessionItem[]> => {
     const ctx = await requireAuth(req, deps.authService);
     return deps.cloudSessionSpaceService.listActiveCloudSessions(ctx.activeOrg.id, ctx.user.id);
+  });
+
+  app.get("/api/me/org-members", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    if (!deps.orgUserService) {
+      return [{ userId: ctx.user.id, displayName: ctx.user.displayName }];
+    }
+    return deps.orgUserService.listDirectoryMembers(ctx.activeOrg.id);
   });
 
   app.get("/api/me/cloud-sessions/resolve", async (req) => {

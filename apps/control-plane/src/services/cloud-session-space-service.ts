@@ -35,6 +35,9 @@ interface CloudSessionRow extends Record<string, unknown> {
   owner_email?: string;
   owner_display_name?: string;
   title: string;
+  kind?: "direct" | "bot_dm" | "group";
+  bot_id?: string | null;
+  last_message_preview?: string | null;
   session_status: string;
   permission_mode: PermissionMode;
   model_id: string | null;
@@ -44,11 +47,11 @@ interface CloudSessionRow extends Record<string, unknown> {
   is_archived: boolean;
   is_unread: boolean;
   is_ephemeral: boolean;
-  space_id: string;
+  space_id: string | null;
   space_status: CloudSessionSpaceStatus;
   sandbox_id: string | null;
   sandbox_image: string | null;
-  internal_token_encrypted: string;
+  internal_token_encrypted: string | null;
   last_active_at: unknown;
   last_error: string | null;
   created_at: unknown;
@@ -78,6 +81,9 @@ function mapRowToSessionSummary(row: CloudSessionRow): SessionSummary {
   return {
     id: row.id,
     title: row.title || "新对话",
+    ...(row.kind && row.kind !== "direct" ? { kind: row.kind } : {}),
+    ...(row.bot_id ? { botId: row.bot_id } : {}),
+    ...(row.last_message_preview ? { lastMessagePreview: row.last_message_preview } : {}),
     status: (row.session_status || "idle") as SessionStatus,
     permissionMode: row.permission_mode || "auto",
     workspaceRoot: "",
@@ -103,7 +109,7 @@ function mapRowToSpaceSummary(row: CloudSessionRow): CloudSessionSpaceSummary {
     ownerDisplayName: row.owner_display_name,
     title: row.title || "新对话",
     sessionStatus: row.session_status || "idle",
-    spaceId: row.space_id,
+    spaceId: row.space_id || `chat_${row.id}`,
     spaceStatus: row.space_status,
     sandboxId: row.sandbox_id,
     sandboxImage: row.sandbox_image,
@@ -190,6 +196,7 @@ export class CloudSessionSpaceService {
     const expiredRes = await this.db.query<CloudSessionRow>(
       `SELECT * FROM cc_cloud_sessions
        WHERE org_id = $1
+         AND space_id IS NOT NULL
          AND space_status NOT IN ('purged', 'running')
          AND last_active_at < $2::timestamptz`,
       [orgId, cutoffIso]
@@ -197,7 +204,7 @@ export class CloudSessionSpaceService {
 
     let purgedCount = 0;
     for (const row of expiredRes.rows) {
-      if (!row.space_id.startsWith("rtn_")) {
+      if (row.space_id && !row.space_id.startsWith("rtn_")) {
         await this.sandboxManager.removeSandbox?.(row.space_id, true).catch(() => false);
         if (!this.sandboxManager.removeSandbox) {
           await this.sandboxManager.stopSandbox(row.space_id).catch(() => false);
@@ -239,7 +246,11 @@ export class CloudSessionSpaceService {
   async listUserSessions(orgId: string, userId: string): Promise<SessionSummary[]> {
     const res = await this.db.query<CloudSessionRow>(
       `SELECT * FROM cc_cloud_sessions
-       WHERE org_id = $1 AND owner_user_id = $2 AND is_ephemeral = FALSE AND space_status <> 'purged'
+       WHERE org_id = $1
+         AND owner_user_id = $2
+         AND is_ephemeral = FALSE
+         AND space_status <> 'purged'
+         AND COALESCE(kind, 'direct') = 'direct'
        ORDER BY updated_at DESC`,
       [orgId, userId]
     );
@@ -383,7 +394,7 @@ export class CloudSessionSpaceService {
       `SELECT s.*, u.email AS owner_email, u.display_name AS owner_display_name
        FROM cc_cloud_sessions s
        JOIN cc_users u ON u.id = s.owner_user_id
-       WHERE s.org_id = $1 AND s.space_status <> 'purged'
+       WHERE s.org_id = $1 AND s.space_id IS NOT NULL AND s.space_status <> 'purged'
        ORDER BY s.updated_at DESC`,
       [orgId]
     );
@@ -417,6 +428,16 @@ export class CloudSessionSpaceService {
     const isOwner = row.owner_user_id === actor.userId;
     const adminAllowed = Boolean(actor.allowAdminInOrg && actor.isAdmin);
     if (!isOwner && !adminAllowed) {
+      if (row.kind === "group" || row.kind === "bot_dm") {
+        const partRes = await this.db.query<{ participant_id: string }>(
+          `SELECT participant_id FROM cc_session_participants
+           WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+          [row.id, actor.userId]
+        );
+        if (partRes.rows[0]) {
+          return mapRowToSpaceSummary(row);
+        }
+      }
       throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
     }
     return mapRowToSpaceSummary(row);
@@ -471,7 +492,7 @@ export class CloudSessionSpaceService {
 
       const retainedRes = await tx.query<{ cnt: string | number }>(
         `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
-         WHERE org_id = $1 AND space_status <> 'purged'`,
+         WHERE org_id = $1 AND space_id IS NOT NULL AND space_status <> 'purged'`,
         [orgId]
       );
       const retainedLimit = Number(org.max_retained_session_spaces);
@@ -485,7 +506,7 @@ export class CloudSessionSpaceService {
 
       const runningRes = await tx.query<{ cnt: string | number }>(
         `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
-         WHERE org_id = $1 AND space_status = 'running'`,
+         WHERE org_id = $1 AND space_id IS NOT NULL AND space_status = 'running'`,
         [orgId]
       );
       const runningLimit = Number(org.max_running_session_spaces);
@@ -595,6 +616,9 @@ export class CloudSessionSpaceService {
     if (row.space_status === "purged") {
       throw new HttpError(410, "SESSION_SPACE_PURGED", "该会话空间已超过保留期并被清理。");
     }
+    if (!row.space_id || !row.internal_token_encrypted) {
+      throw new HttpError(400, "CHAT_SESSION_NO_DEDICATED_SPACE", "该会话不绑定独立沙箱空间。");
+    }
     const existing = await this.sandboxManager.getSandbox(row.space_id);
     const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
 
@@ -609,7 +633,7 @@ export class CloudSessionSpaceService {
       const org = orgRes.rows[0];
       const runningRes = await this.db.query<{ cnt: string | number }>(
         `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
-         WHERE org_id = $1 AND space_status = 'running' AND id <> $2`,
+         WHERE org_id = $1 AND space_id IS NOT NULL AND space_status = 'running' AND id <> $2`,
         [row.org_id, sessionId]
       );
       const limit = Number(org?.max_running_session_spaces ?? 20);
@@ -654,7 +678,7 @@ export class CloudSessionSpaceService {
 
   async getRunningSessionSpaceEndpoint(sessionId: string): Promise<SandboxEndpointInfo | null> {
     const row = await this.getSessionRowOrThrow(sessionId);
-    if (row.space_status !== "running") return null;
+    if (row.space_status !== "running" || !row.space_id || !row.internal_token_encrypted) return null;
     const existing = await this.sandboxManager.getSandbox(row.space_id);
     if (!existing || existing.status !== "running") return null;
     const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
@@ -669,7 +693,7 @@ export class CloudSessionSpaceService {
     actor?: { userId: string; email: string; orgId: string; sourceIp?: string }
   ): Promise<boolean> {
     const row = await this.getSessionRowOrThrow(sessionId);
-    const stopped = await this.sandboxManager.stopSandbox(row.space_id);
+    const stopped = row.space_id ? await this.sandboxManager.stopSandbox(row.space_id) : false;
     await this.db.query(
       "UPDATE cc_cloud_sessions SET space_status = 'stopped', updated_at = NOW() WHERE id = $1 AND space_status <> 'purged'",
       [sessionId]
@@ -731,30 +755,34 @@ export class CloudSessionSpaceService {
       isAdmin: actor.isAdmin
     });
 
-    if (row.space_id.startsWith("rtn_")) {
-      const running = await this.sandboxManager.getSandbox(row.space_id).catch(() => null);
-      if (running && running.status === "running") {
-        const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        const token = running.internalToken || internalToken;
-        if (token) {
-          headers["x-harness-internal-token"] = token;
+    if (row.space_id) {
+      if (row.space_id.startsWith("rtn_")) {
+        const running = await this.sandboxManager.getSandbox(row.space_id).catch(() => null);
+        if (running && running.status === "running") {
+          const internalToken = row.internal_token_encrypted
+            ? decryptSecret(row.internal_token_encrypted, this.encryptionKey)
+            : "";
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          const token = running.internalToken || internalToken;
+          if (token) {
+            headers["x-harness-internal-token"] = token;
+          }
+          await fetch(`${running.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `del_rtn_sess_${Date.now()}`,
+              method: "session.delete",
+              params: { sessionId }
+            })
+          }).catch(() => {});
         }
-        await fetch(`${running.serverUrl}/rpc`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: `del_rtn_sess_${Date.now()}`,
-            method: "session.delete",
-            params: { sessionId }
-          })
-        }).catch(() => {});
-      }
-    } else {
-      await this.sandboxManager.removeSandbox?.(row.space_id, true).catch(() => {});
-      if (!this.sandboxManager.removeSandbox) {
-        await this.sandboxManager.stopSandbox(row.space_id).catch(() => {});
+      } else {
+        await this.sandboxManager.removeSandbox?.(row.space_id, true).catch(() => {});
+        if (!this.sandboxManager.removeSandbox) {
+          await this.sandboxManager.stopSandbox(row.space_id).catch(() => {});
+        }
       }
     }
 
@@ -996,7 +1024,7 @@ export class CloudSessionSpaceService {
     if (!row || row.is_ephemeral || row.space_status === "purged") {
       throw new HttpError(404, "CLOUD_SESSION_NOT_FOUND", "会话不存在或当前账号无权访问。");
     }
-    if (row.org_id !== orgId || row.owner_user_id !== userId) {
+    if (row.org_id !== orgId) {
       await this.audit
         .record({
           orgId,
@@ -1011,6 +1039,33 @@ export class CloudSessionSpaceService {
         })
         .catch(() => {});
       throw new HttpError(403, "CLOUD_SESSION_UNAVAILABLE", "会话不存在或当前账号无权访问。");
+    }
+    if (row.owner_user_id !== userId) {
+      let memberAllowed = false;
+      if (row.kind === "group" || row.kind === "bot_dm") {
+        const partRes = await this.db.query<{ participant_id: string }>(
+          `SELECT participant_id FROM cc_session_participants
+           WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+          [row.id, userId]
+        );
+        memberAllowed = Boolean(partRes.rows[0]);
+      }
+      if (!memberAllowed) {
+        await this.audit
+          .record({
+            orgId,
+            actorUserId: userId,
+            actorEmail: actor.email,
+            action: "cloud_session.deeplink.denied",
+            targetType: "session",
+            targetId: cleanId,
+            sourceIp: actor.sourceIp,
+            result: "denied",
+            detail: { sessionId: cleanId }
+          })
+          .catch(() => {});
+        throw new HttpError(403, "CLOUD_SESSION_UNAVAILABLE", "会话不存在或当前账号无权访问。");
+      }
     }
     return {
       sessionId: row.id,

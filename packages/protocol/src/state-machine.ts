@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { ReasoningEffortSchema, SessionWorktreeInfoSchema } from "./models.js";
+import {
+  ReasoningEffortSchema,
+  SessionKindSchema,
+  SessionParticipantSchema,
+  SessionWorktreeInfoSchema
+} from "./models.js";
 
 /**
  * 会话状态枚举 Schema，定义会话在生命周期内可能处于的所有状态。
@@ -120,6 +125,10 @@ export type SessionControlState = z.infer<typeof SessionControlStateSchema>;
 export const SessionSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
+  kind: SessionKindSchema.optional(),
+  botId: z.string().optional(),
+  lastMessagePreview: z.string().optional(),
+  participants: z.array(SessionParticipantSchema).optional(),
   status: SessionStatusSchema,
   permissionMode: z.enum(["ask", "plan", "code", "auto"]).default("auto"),
   workspaceRoot: z.string(),

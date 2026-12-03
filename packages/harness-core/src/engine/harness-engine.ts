@@ -66,6 +66,10 @@ import {
   type IFileSystemDriver,
   type IHarnessDriver,
   type InlineDiffComment,
+  type InternalBotDraftRequest,
+  type InternalBotDraftResponse,
+  type InternalBotInvokeRequest,
+  type InternalBotInvokeResponse,
   type LlmProviderId,
   type LocalUsageSummary,
   type ManagedRuntimeContext,
@@ -169,6 +173,10 @@ import {
   matchCatalogModels,
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
+import {
+  draftCloudBotFromHistory,
+  runCloudBotInvocation
+} from "./bot-invocation-runner.js";
 import { createId, nowIso } from "../utils/id.js";
 import {
   extractReasoningAndTextFromMessage,
@@ -6068,6 +6076,55 @@ export class HarnessEngine {
       return { clearedSpans: 0, freedBytes: 0 };
     }
     return this.driver.persistence.traces.prunePayloads({ clearAll: true });
+  }
+
+  /**
+   * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片。
+   * @author ding.shichen
+   */
+  async invokeCloudBot(req: InternalBotInvokeRequest): Promise<InternalBotInvokeResponse> {
+    const settings = await this.getSettings();
+    return runCloudBotInvocation(req, {
+      driver: this.driver,
+      resolveChatModel: async (input) => {
+        const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
+        const cfg =
+          input.reasoningEffort !== undefined
+            ? { ...target.config, reasoningEffort: input.reasoningEffort }
+            : target.config;
+        return createChatModel(
+          cfg,
+          this.createModelFactoryOptionsForTarget(
+            target,
+            input.sessionId,
+            input.callSource,
+            false,
+            input.runId
+          )
+        );
+      }
+    });
+  }
+
+  /**
+   * 供云端中控从当前对话历史提炼可修改的 Bot 名称与职责约定短稿。
+   * @author ding.shichen
+   */
+  async draftCloudBot(req: InternalBotDraftRequest): Promise<InternalBotDraftResponse> {
+    const settings = await this.getSettings();
+    return draftCloudBotFromHistory(req, {
+      resolveChatModel: async (modelId) => {
+        try {
+          const target = this.resolveModelExecutionTarget(settings, modelId, false);
+          return createChatModel(
+            target.config,
+            this.createModelFactoryOptionsForTarget(target, "bot-draft", "interactive", true)
+          );
+        } catch {
+          return null;
+        }
+      }
+    });
   }
 }
 

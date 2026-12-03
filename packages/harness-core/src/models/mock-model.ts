@@ -385,6 +385,19 @@ export class DeterministicMockChatModel extends BaseChatModel {
         toolOutput = binarySummaries.join(" ").slice(0, 280);
       }
       const toolName = targetToolMsg.name ?? "tool";
+      if (toolName === "schedule_bot_routine") {
+        return {
+          content: "好，已经记下这个安排，到点我会跟进处理。"
+        };
+      }
+      if (toolName === "request_bot_decision") {
+        const isApproved = toolOutput.includes('"approved"');
+        return {
+          content: isApproved
+            ? "已收到你的同意，相关操作已执行完毕。"
+            : "好的，已按你的决定取消该操作。"
+        };
+      }
       const steerNote =
         turnSteerDirectives.length > 0
           ? ` (incorporating your live steering update: ${turnSteerDirectives.join("; ")})`
@@ -702,6 +715,91 @@ export class DeterministicMockChatModel extends BaseChatModel {
         chunkDelayMs: delayMs,
         reasoning: "Streaming long-running response across multiple chunks.",
         content: `Streaming slow response chunk 1, chunk 2, chunk 3, chunk 4, chunk 5, chunk 6 for: "${prompt}".`
+      };
+    }
+
+    const systemTexts = messages
+      .filter((m) => m.getType() === "system")
+      .map((m) => extractTextContent(m.content))
+      .join("\n");
+    if (systemTexts.includes("[Cloud Bot Runtime]")) {
+      if (
+        lower.includes("[bot-silent]") ||
+        lower.includes("[no-op]") ||
+        prompt.includes("无需通知") ||
+        prompt.includes("无异常则保持安静")
+      ) {
+        return {
+          content: "NO_REPLY"
+        };
+      }
+
+      if (
+        this.boundToolNames.includes("request_bot_decision") &&
+        (lower.includes("[need-decision]") ||
+          prompt.includes("需拍板") ||
+          prompt.includes("需要批准") ||
+          prompt.includes("对外群发") ||
+          prompt.includes("清理生产"))
+      ) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "request_bot_decision",
+              args: {
+                actionSummary: `执行「${prompt.replace(/\[[^\]]+\]/g, "").trim().slice(0, 36) || "关键变更"}」`,
+                consequence: "确认后将立即生效并同步结果至当前对话"
+              }
+            }
+          ]
+        };
+      }
+
+      if (this.boundToolNames.includes("schedule_bot_routine")) {
+        const delayMinMatch = prompt.match(/(\d+)\s*分钟后/);
+        const halfHour = prompt.includes("半小时后") || prompt.includes("过一阵再看");
+        const dailyMatch = prompt.match(/每天(?:早上|上午)?\s*(\d{1,2})\s*点/);
+        if (delayMinMatch || halfHour || dailyMatch || lower.includes("[schedule-routine]")) {
+          const mins = delayMinMatch ? Number(delayMinMatch[1]) : halfHour ? 30 : undefined;
+          const hour = dailyMatch ? Math.min(23, Math.max(0, Number(dailyMatch[1]))) : 9;
+          const scheduleArgs: Record<string, unknown> = dailyMatch
+            ? {
+                name: `每日 ${hour}:00 例行检查`,
+                prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
+                scheduleCron: `0 ${hour} * * *`
+              }
+            : {
+                name: "稍后跟进检查",
+                prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
+                delayMinutes: mins ?? 30
+              };
+          return {
+            content: "",
+            toolCalls: [
+              {
+                name: "schedule_bot_routine",
+                args: scheduleArgs
+              }
+            ]
+          };
+        }
+      }
+
+      const memMatch = systemTexts.match(/\[Bot Long-Term Memory\]\n([\s\S]+)$/);
+      const memorySnippet = memMatch?.[1]?.trim();
+      const botNameMatch = systemTexts.match(/你是「([^」]+)」/);
+      const botLabel = botNameMatch?.[1] ?? "助手";
+      const cleanPrompt = prompt.replace(/^\[[^\]]+\]:\s*/, "").trim();
+      if (memorySnippet && (cleanPrompt.includes("按之前") || cleanPrompt.includes("记得") || cleanPrompt.includes("约定") || cleanPrompt.includes("偏好") || cleanPrompt.includes("整理") || cleanPrompt.includes("怎么办"))) {
+        const firstMem = memorySnippet.split(/\r?\n/)[0]?.replace(/^[-*]\s*/, "") ?? memorySnippet;
+        return {
+          content: `${botLabel}已按之前记下的约定（${firstMem}）处理：${cleanPrompt}`
+        };
+      }
+
+      return {
+        content: `${botLabel}已处理：${cleanPrompt}`
       };
     }
 

@@ -934,5 +934,15 @@ async function executeRpcMethod(
     case "trace.clearPayloads": {
       return engine.clearTracePayloads();
     }
+    case "bot.list":
+    case "bot.get":
+    case "bot.draftFromSession":
+    case "bot.create":
+    case "bot.update":
+    case "bot.delete":
+    case "session.updateParticipants":
+    case "session.resolveBotDecision": {
+      throw new Error("Bot 与群聊仅在云端模式下可用。");
+    }
   }
 }

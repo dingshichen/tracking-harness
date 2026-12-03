@@ -19,6 +19,7 @@ import type {
   ModelCatalogMatchResult,
   ModelCatalogResponse,
   MyQuotaStatusItem,
+  OrgDirectoryMember,
   OrgShareDetail,
   OrgShareSummary,
   SsoExchangeRequest,
@@ -459,5 +460,9 @@ export class ControlCenterClient {
       `/api/me/mcp-oauth/${encodeURIComponent(mcpServerId)}`,
       { method: "DELETE" }
     );
+  }
+
+  async listOrgMembers(): Promise<OrgDirectoryMember[]> {
+    return this.request<OrgDirectoryMember[]>("/api/me/org-members");
   }
 }

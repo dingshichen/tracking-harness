@@ -10,6 +10,8 @@ export * from "./auth/oidc-provider.js";
 export * from "./services/audit-service.js";
 export * from "./services/org-user-service.js";
 export * from "./services/workspace-service.js";
+export * from "./services/cloud-session-space-service.js";
+export * from "./services/cloud-bot-service.js";
 export * from "./services/provider-model-service.js";
 export * from "./services/model-catalog-service.js";
 export * from "./services/quota-usage-service.js";

@@ -4,9 +4,11 @@ import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   DiscoveredModelSchema,
   LlmProviderIdSchema,
+  MessageSenderSchema,
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
+  ScheduledBotRoutineSpecSchema,
   TerminalIdSchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
@@ -400,6 +402,20 @@ export const UpdateOrgMemberInputSchema = z.object({
  * @author ding.shichen
  */
 export type UpdateOrgMemberInput = z.infer<typeof UpdateOrgMemberInputSchema>;
+
+/**
+ * 同组织普通成员可见的轻量成员目录项数据结构 Schema（供云端建群与拉成员使用，不暴露管理后台敏感字段）。
+ * @author ding.shichen
+ */
+export const OrgDirectoryMemberSchema = z.object({
+  userId: z.string().min(1),
+  displayName: z.string().min(1)
+});
+/**
+ * 同组织轻量成员目录项类型。
+ * @author ding.shichen
+ */
+export type OrgDirectoryMember = z.infer<typeof OrgDirectoryMemberSchema>;
 
 /**
  * 中控托管工作区摘要信息数据结构 Schema。
@@ -1343,3 +1359,79 @@ export const ActiveCloudSessionItemSchema = z.object({
  * @author ding.shichen
  */
 export type ActiveCloudSessionItem = z.infer<typeof ActiveCloudSessionItemSchema>;
+
+/**
+ * 传入轻量 Bot 沙箱的历史对话消息摘要 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotHistoryMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  sender: MessageSenderSchema.optional()
+});
+export type InternalBotHistoryMessage = z.infer<typeof InternalBotHistoryMessageSchema>;
+
+/**
+ * 中控向轻量无桌面沙箱发起单次云端 Bot 调用或恢复拍板的内部请求 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotInvokeRequestSchema = z.object({
+  invocationId: z.string().min(1),
+  sessionId: z.string().min(1),
+  sessionKind: z.enum(["bot_dm", "group"]),
+  botId: z.string().min(1),
+  botName: z.string().min(1),
+  instructions: z.string().default(""),
+  memoryContent: z.string().default(""),
+  triggerKind: z.enum(["message", "routine_due", "decision_resume"]),
+  modelId: z.string().optional(),
+  reasoningEffort: ReasoningEffortSchema.optional(),
+  history: z.array(InternalBotHistoryMessageSchema).default([]),
+  incomingText: z.string().default(""),
+  resumeDecision: z
+    .object({
+      decisionId: z.string().min(1),
+      resolution: z.enum(["approved", "rejected"])
+    })
+    .optional()
+});
+export type InternalBotInvokeRequest = z.infer<typeof InternalBotInvokeRequestSchema>;
+
+/**
+ * 轻量无桌面沙箱执行云端 Bot 单次调用的返回结果 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotInvokeResponseSchema = z.object({
+  status: z.enum(["completed", "silent", "decision_requested"]),
+  replyContent: z.string().optional(),
+  decision: z
+    .object({
+      actionSummary: z.string().min(1),
+      consequence: z.string().min(1)
+    })
+    .optional(),
+  scheduledRoutines: z.array(ScheduledBotRoutineSpecSchema).default([]),
+  updatedMemoryContent: z.string().optional()
+});
+export type InternalBotInvokeResponse = z.infer<typeof InternalBotInvokeResponseSchema>;
+
+/**
+ * 中控请求轻量沙箱从已有对话历史提炼 Bot 定义短稿的内部请求 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotDraftRequestSchema = z.object({
+  sessionTitle: z.string().optional(),
+  modelId: z.string().optional(),
+  history: z.array(InternalBotHistoryMessageSchema).default([])
+});
+export type InternalBotDraftRequest = z.infer<typeof InternalBotDraftRequestSchema>;
+
+/**
+ * 从已有对话提炼出的可改 Bot 定义短稿结果 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotDraftResponseSchema = z.object({
+  suggestedName: z.string().trim().min(1).max(80),
+  draftInstructions: z.string().trim().min(1)
+});
+export type InternalBotDraftResponse = z.infer<typeof InternalBotDraftResponseSchema>;

@@ -14,6 +14,9 @@ import {
 import {
   AssetScopeSchema,
   AttachmentRefSchema,
+  BotDecisionCardSchema,
+  BotDetailSchema,
+  BotSummarySchema,
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
   EnvironmentPresetSchema,
@@ -26,6 +29,7 @@ import {
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
+  SessionKindSchema,
   SessionWorktreeStatusSchema,
   SkillSummarySchema,
   TerminalIdSchema,
@@ -197,7 +201,8 @@ export const SessionDetailSchema = z.object({
   checkpoints: z.array(TurnCheckpointSchema).optional(),
   context: ContextSnapshotSchema.optional(),
   environment: EnvironmentInfoSchema.optional(),
-  usage: SessionUsageSummarySchema.optional()
+  usage: SessionUsageSummarySchema.optional(),
+  pendingDecisions: z.array(BotDecisionCardSchema).optional()
 });
 /**
  * 会话完整详情响应类型。
@@ -214,6 +219,10 @@ export const RpcMethodSchemas = {
     params: z.object({
       id: z.string().trim().min(1).max(128).optional(),
       title: z.string().optional(),
+      kind: SessionKindSchema.optional(),
+      botId: z.string().trim().min(1).optional(),
+      participantUserIds: z.array(z.string().trim().min(1)).optional(),
+      participantBotIds: z.array(z.string().trim().min(1)).optional(),
       workspaceRoot: z.string().optional(),
       permissionMode: PermissionModeSchema.optional(),
       modelId: z.string().optional(),
@@ -904,6 +913,77 @@ export const RpcMethodSchemas = {
     result: z.object({
       clearedSpans: z.number().int().nonnegative(),
       freedBytes: z.number().int().nonnegative()
+    })
+  },
+  "bot.list": {
+    params: z.object({}).optional(),
+    result: z.array(BotSummarySchema)
+  },
+  "bot.get": {
+    params: z.object({
+      botId: z.string().trim().min(1)
+    }),
+    result: BotDetailSchema
+  },
+  "bot.draftFromSession": {
+    params: z.object({
+      sessionId: z.string().trim().min(1)
+    }),
+    result: z.object({
+      suggestedName: z.string().trim().min(1).max(80),
+      draftInstructions: z.string()
+    })
+  },
+  "bot.create": {
+    params: z.object({
+      name: z.string().trim().min(1).max(80),
+      instructions: z.string().default(""),
+      sourceSessionId: z.string().trim().min(1).optional()
+    }),
+    result: z.object({
+      bot: BotDetailSchema,
+      session: SessionSummarySchema
+    })
+  },
+  "bot.update": {
+    params: z.object({
+      botId: z.string().trim().min(1),
+      name: z.string().trim().min(1).max(80).optional(),
+      instructions: z.string().optional(),
+      memoryContent: z.string().optional()
+    }),
+    result: BotDetailSchema
+  },
+  "bot.delete": {
+    params: z.object({
+      botId: z.string().trim().min(1)
+    }),
+    result: z.object({
+      deleted: z.boolean()
+    })
+  },
+  "session.updateParticipants": {
+    params: z.object({
+      sessionId: z.string().trim().min(1),
+      addUserIds: z.array(z.string().trim().min(1)).optional(),
+      addBotIds: z.array(z.string().trim().min(1)).optional(),
+      removeParticipant: z
+        .object({
+          type: z.enum(["user", "bot"]),
+          id: z.string().trim().min(1)
+        })
+        .optional()
+    }),
+    result: SessionSummarySchema
+  },
+  "session.resolveBotDecision": {
+    params: z.object({
+      sessionId: z.string().trim().min(1),
+      decisionId: z.string().trim().min(1),
+      resolution: z.enum(["approved", "rejected"])
+    }),
+    result: z.object({
+      resolved: z.boolean()
     })
   }
 } as const;

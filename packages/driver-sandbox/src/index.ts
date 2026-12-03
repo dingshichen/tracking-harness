@@ -18,6 +18,7 @@ export interface SandboxDriverOptions {
   dbPath?: string;
   homeDir?: string;
   vncEndpoint?: string;
+  enableDesktop?: boolean;
 }
 
 /**
@@ -33,15 +34,26 @@ export function createSandboxDriver(options: SandboxDriverOptions = {}): IHarnes
     options.dbPath ??
     process.env.SANDBOX_DB_PATH ??
     path.join(dataDir, "harness.db");
+  const enableDesktop =
+    options.enableDesktop ?? process.env.SANDBOX_ENABLE_DESKTOP !== "false";
 
   const fs = new SandboxVolumeFsDriver(workspaceRoot);
   const shell = new SandboxShellDriver(workspaceRoot);
-  const browser = new SandboxPlaywrightGuiDriver({
-    profileDir: path.join(dataDir, "browser-profile"),
-    vncEndpoint: options.vncEndpoint ?? process.env.SANDBOX_VNC_WS_URL ?? "ws://127.0.0.1:6080"
-  });
+  const browser = enableDesktop
+    ? new SandboxPlaywrightGuiDriver({
+        profileDir: path.join(dataDir, "browser-profile"),
+        vncEndpoint:
+          options.vncEndpoint ?? process.env.SANDBOX_VNC_WS_URL ?? "ws://127.0.0.1:6080"
+      })
+    : undefined;
   const persistence = new SqlitePersistenceDriver(dbPath);
-  const env = new SandboxEnvMetadataDriver(sandboxId, dataDir, dbPath, options.homeDir);
+  const env = new SandboxEnvMetadataDriver(
+    sandboxId,
+    dataDir,
+    dbPath,
+    options.homeDir,
+    enableDesktop
+  );
 
   return {
     mode: "sandbox",
@@ -51,7 +63,9 @@ export function createSandboxDriver(options: SandboxDriverOptions = {}): IHarnes
     persistence,
     env,
     close: async () => {
-      await browser.close();
+      if (browser) {
+        await browser.close();
+      }
       await persistence.close();
     }
   };
