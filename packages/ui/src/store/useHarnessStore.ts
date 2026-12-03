@@ -9583,15 +9583,42 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   deleteCloudBot: async (botId) => {
-    const { client, bots, activeSessionId } = get();
+    const { client, bots, activeSessionId, sessions } = get();
     const targetBot = bots.find((b) => b.id === botId);
+    const removedDmIds = new Set(
+      sessions
+        .filter((sess) => sess.kind === "bot_dm" && sess.botId === botId)
+        .map((sess) => sess.id)
+    );
+    if (targetBot?.dmSessionId) {
+      removedDmIds.add(targetBot.dmSessionId);
+    }
     await client.call("bot.delete", { botId });
+    if (activeSessionId && removedDmIds.has(activeSessionId)) {
+      clearActiveSubscription();
+    }
     set((s) => ({
       bots: s.bots.filter((b) => b.id !== botId),
-      sessions: s.sessions.filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
+      sessions: s.sessions
+        .filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
+        .map((sess) =>
+          sess.kind === "group" && sess.participants
+            ? {
+                ...sess,
+                participants: sess.participants.filter(
+                  (p) => !(p.type === "bot" && p.id === botId)
+                )
+              }
+            : sess
+        )
     }));
-    if (targetBot && activeSessionId === targetBot.dmSessionId) {
-      await get().createNewSession();
+    if (activeSessionId && removedDmIds.has(activeSessionId)) {
+      const remaining = get().sessions.filter((sess) => !sess.isArchived);
+      if (remaining[0]) {
+        await get().selectSession(remaining[0].id, true);
+      } else {
+        await get().createNewSession();
+      }
     }
   },
 

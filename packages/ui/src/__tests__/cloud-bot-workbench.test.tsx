@@ -654,4 +654,197 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
+  it("supports deleting own bot with short inline confirmation inside CustomizeModal, hides delete for non-owners, and avoids sidebar delete-bot buttons", async () => {
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.list") {
+        return [
+          {
+            id: "bot_own",
+            name: "待删助理",
+            dmSessionId: "sess_dm_own",
+            isOwner: true,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          {
+            id: "bot_other",
+            name: "他人助理",
+            dmSessionId: "sess_dm_other",
+            isOwner: false,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          }
+        ];
+      }
+      if (method === "bot.get") {
+        if (params?.botId === "bot_other") {
+          return {
+            id: "bot_other",
+            name: "他人助理",
+            dmSessionId: "sess_dm_other",
+            isOwner: false,
+            instructions: "他人创建",
+            memoryContent: "",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          };
+        }
+        return {
+          id: "bot_own",
+          name: "待删助理",
+          dmSessionId: "sess_dm_own",
+          isOwner: true,
+          instructions: "我的助理",
+          memoryContent: "",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        };
+      }
+      if (method === "bot.delete") {
+        if (params?.botId === "bot_own") {
+          return { deleted: true };
+        }
+        throw new Error("仅创建者可删除该 Bot。");
+      }
+      if (method === "session.delete") {
+        return { deleted: true };
+      }
+      if (method === "session.get") {
+        return {
+          session: {
+            id: String(params?.sessionId ?? "sess_grp_keep"),
+            title: "协同群",
+            kind: "group",
+            participants: [{ type: "user", id: "u1", name: "张三" }],
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      if (method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      return {};
+    });
+
+    const dmOwn: SessionSummary = {
+      id: "sess_dm_own",
+      title: "待删助理",
+      kind: "bot_dm",
+      botId: "bot_own",
+      lastMessagePreview: "收到",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:05:00.000Z"
+    };
+    const grpKeep: SessionSummary = {
+      id: "sess_grp_keep",
+      title: "协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_own", name: "待删助理" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:04:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "unauthenticated",
+      customizeModalOpen: true,
+      activeSessionId: "sess_dm_own",
+      sessions: [dmOwn, grpKeep],
+      bots: [
+        {
+          id: "bot_own",
+          name: "待删助理",
+          dmSessionId: "sess_dm_own",
+          isOwner: true,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        },
+        {
+          id: "bot_other",
+          name: "他人助理",
+          dmSessionId: "sess_dm_other",
+          isOwner: false,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+        <CustomizeModal />
+      </ContextMenuProvider>
+    );
+
+    // 侧栏会话行上不常驻删除 Bot 按钮
+    expect(screen.queryByTestId("sidebar-delete-bot-bot_own")).toBeNull();
+
+    // 切到非创建者的 Bot：看不到删除入口
+    fireEvent.click(screen.getByTestId("customize-select-bot-bot_other"));
+    await waitFor(() => {
+      expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe(
+        "他人助理"
+      );
+    });
+    expect(screen.queryByTestId("customize-bot-delete-btn")).toBeNull();
+
+    // 切回自己的 Bot，打开行内短确认 -> 取消 -> 再确认删除
+    fireEvent.click(screen.getByTestId("customize-select-bot-bot_own"));
+    await waitFor(() => {
+      expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe(
+        "待删助理"
+      );
+    });
+
+    fireEvent.click(screen.getByTestId("customize-bot-delete-btn"));
+    const confirmBox = screen.getByTestId("customize-bot-delete-confirm");
+    expect(confirmBox.textContent).toContain("确认删除「待删助理」？");
+    fireEvent.click(screen.getByTestId("customize-bot-delete-cancel-btn"));
+    expect(screen.queryByTestId("customize-bot-delete-confirm")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("customize-bot-delete-btn"));
+    fireEvent.click(screen.getByTestId("customize-bot-delete-confirm-btn"));
+
+    await waitFor(() => {
+      const stateAfter = useHarnessStore.getState();
+      expect(stateAfter.bots.some((b) => b.id === "bot_own")).toBe(false);
+      expect(stateAfter.sessions.some((s) => s.id === "sess_dm_own")).toBe(false);
+      const updatedGrp = stateAfter.sessions.find((s) => s.id === "sess_grp_keep");
+      expect(updatedGrp?.participants?.some((p) => p.type === "bot" && p.id === "bot_own")).toBe(
+        false
+      );
+    });
+
+    // 只删对话（deleteSession）不误删 remaining bot
+    await useHarnessStore.getState().deleteSession("sess_grp_keep");
+    expect(callSpy.mock.calls.some(([m]) => m === "session.delete")).toBe(true);
+    expect(useHarnessStore.getState().bots.some((b) => b.id === "bot_other")).toBe(true);
+  });
+
 });

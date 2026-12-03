@@ -1295,7 +1295,8 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     activeSessionId,
     refreshCloudBotsAndMembers,
     getCloudBotDetail,
-    updateCloudBot
+    updateCloudBot,
+    deleteCloudBot
   } = useHarnessStore();
 
   const [expanded, setExpanded] = useState(false);
@@ -1308,6 +1309,8 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [sharedUserIdsDraft, setSharedUserIdsDraft] = useState<string[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [savingBot, setSavingBot] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletingBot, setDeletingBot] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -1332,6 +1335,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     }
     let cancelled = false;
     setLoadingDetail(true);
+    setConfirmingDelete(false);
     setFeedback(null);
     void getCloudBotDetail(effectiveBotId)
       .then((detail) => {
@@ -1360,6 +1364,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
 
   if (executionMode !== "cloud") return null;
 
+  const selectedBot = bots.find((b) => b.id === selectedBotId);
   const shareCandidateUsers = orgMembers.filter((m) => m.userId !== currentUser?.id);
 
   const toggleSharedUser = (userId: string) => {
@@ -1370,7 +1375,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   };
 
   const handleSaveBot = async () => {
-    if (!selectedBotId || savingBot || !isOwner) return;
+    if (!selectedBotId || savingBot || deletingBot || !isOwner) return;
     setSavingBot(true);
     setFeedback(null);
     try {
@@ -1392,6 +1397,25 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
       });
     } finally {
       setSavingBot(false);
+    }
+  };
+
+  const handleDeleteBot = async () => {
+    if (!selectedBotId || deletingBot || !isOwner) return;
+    setDeletingBot(true);
+    setFeedback(null);
+    try {
+      await deleteCloudBot(selectedBotId);
+      setConfirmingDelete(false);
+      setSelectedBotId("");
+    } catch (err) {
+      setConfirmingDelete(false);
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : "删除失败，请稍后重试。"
+      });
+    } finally {
+      setDeletingBot(false);
     }
   };
 
@@ -1574,26 +1598,77 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                     </div>
                   )}
                   {(isOwner || feedback) && (
-                    <div className="flex items-center justify-end gap-2">
-                      {feedback && (
-                        <span
-                          role="status"
-                          className={`text-xs ${feedback.ok ? "text-fg-secondary" : "text-danger"}`}
+                    <div className="space-y-2">
+                      {confirmingDelete && isOwner && (
+                        <div
+                          data-testid="customize-bot-delete-confirm"
+                          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-composer border border-subtle"
                         >
-                          {feedback.text}
-                        </span>
+                          <span className="truncate text-fg">
+                            确认删除「{nameDraft.trim() || selectedBot?.name || "该 Bot"}」？
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid="customize-bot-delete-cancel-btn"
+                              disabled={deletingBot}
+                              onClick={() => setConfirmingDelete(false)}
+                              className="rounded-lg px-2.5 py-1 text-xs text-fg-secondary hover:bg-hover disabled:opacity-60"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="customize-bot-delete-confirm-btn"
+                              disabled={deletingBot}
+                              onClick={() => void handleDeleteBot()}
+                              className="rounded-lg px-2.5 py-1 text-xs font-medium text-danger bg-danger/10 hover:opacity-85 disabled:opacity-60"
+                            >
+                              {deletingBot ? "删除中..." : "删除"}
+                            </button>
+                          </div>
+                        </div>
                       )}
-                      {isOwner && (
-                        <button
-                          type="button"
-                          data-testid="customize-bot-save-btn"
-                          disabled={savingBot || !nameDraft.trim()}
-                          onClick={() => void handleSaveBot()}
-                          className="rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-60 bg-accent"
-                        >
-                          {savingBot ? "保存中..." : "保存"}
-                        </button>
-                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          {isOwner && !confirmingDelete && (
+                            <button
+                              type="button"
+                              data-testid="customize-bot-delete-btn"
+                              disabled={savingBot || deletingBot}
+                              onClick={() => {
+                                setFeedback(null);
+                                setConfirmingDelete(true);
+                              }}
+                              className="rounded-lg px-2 py-1 text-xs text-fg-muted hover:text-danger hover:bg-hover disabled:opacity-60"
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {feedback && (
+                            <span
+                              role={feedback.ok ? "status" : "alert"}
+                              data-testid="customize-bot-feedback"
+                              className={`text-xs ${feedback.ok ? "text-fg-secondary" : "text-danger"}`}
+                            >
+                              {feedback.text}
+                            </span>
+                          )}
+                          {isOwner && (
+                            <button
+                              type="button"
+                              data-testid="customize-bot-save-btn"
+                              disabled={savingBot || deletingBot || !nameDraft.trim()}
+                              onClick={() => void handleSaveBot()}
+                              className="rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-60 bg-accent"
+                            >
+                              {savingBot ? "保存中..." : "保存"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
