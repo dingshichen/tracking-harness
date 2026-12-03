@@ -7796,8 +7796,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({ sessionError: null });
       }
 
+      const isImConversation = isCloudImSession || isBotOrGroupSession(currentActiveSessForSend);
       const trimmedExplicitId = options?.skillId?.trim();
-      const leadingToken = trimmedExplicitId ? null : extractLeadingSlashSkillToken(content);
+      const leadingToken =
+        isImConversation || trimmedExplicitId ? null : extractLeadingSlashSkillToken(content);
       const matchedSkillId =
         trimmedExplicitId ||
         (leadingToken &&
