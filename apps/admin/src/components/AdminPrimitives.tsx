@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 
 /**
@@ -222,5 +223,110 @@ export const InlineConfirmAction: React.FC<{
       {triggerIcon}
       {triggerLabel && <span>{triggerLabel}</span>}
     </Button>
+  );
+};
+
+/**
+ * 格式化服务端分页列表标题：有命中总数时展示「共 N 条」，未知总数时不将本页条数写入标题。
+ * @author ding.shichen
+ */
+export function formatPaginatedTitle(baseTitle: string, total: number | null | undefined): string {
+  if (typeof total === "number" && Number.isFinite(total)) {
+    return `${baseTitle} · 共 ${total} 条`;
+  }
+  return baseTitle;
+}
+
+/**
+ * 统一解析服务端分页响应（同时兼容单测中直接返回数组或未提供 total 的存量 Mock）。
+ * @author ding.shichen
+ */
+export function normalizePaginatedResult<T>(
+  res: { items?: T[]; total?: number } | T[] | null | undefined
+): { items: T[]; total: number | null } {
+  if (Array.isArray(res)) {
+    return { items: res, total: null };
+  }
+  const items = Array.isArray(res?.items) ? res.items : [];
+  const total =
+    typeof res?.total === "number" && Number.isFinite(res.total) ? res.total : null;
+  return { items, total };
+}
+
+/**
+ * 服务端分页列表统一空结果提示。
+ * @author ding.shichen
+ */
+export const TableEmptyState: React.FC<{ testId?: string }> = ({ testId }) => (
+  <div data-testid={testId} className="py-6 text-center text-xs text-fg-muted">
+    没有匹配的结果
+  </div>
+);
+
+/**
+ * 精简底部分页器：仅保留上一页 / 页码 / 下一页，不堆叠冗余数量说明文案。
+ * @author ding.shichen
+ */
+export const TablePagination: React.FC<{
+  page: number;
+  pageSize: number;
+  total: number | null;
+  itemCount: number;
+  loading?: boolean;
+  onPageChange: (nextPage: number) => void;
+  testId?: string;
+}> = ({
+  page,
+  pageSize,
+  total,
+  itemCount,
+  loading = false,
+  onPageChange,
+  testId
+}) => {
+  const hasKnownTotal = typeof total === "number" && Number.isFinite(total);
+  if (hasKnownTotal && total <= 0) {
+    return null;
+  }
+  if (!hasKnownTotal && itemCount === 0 && page <= 1) {
+    return null;
+  }
+
+  const totalPages = hasKnownTotal ? Math.max(1, Math.ceil(total / pageSize)) : null;
+  const disablePrev = loading || page <= 1;
+  const disableNext =
+    loading || (totalPages !== null ? page >= totalPages : itemCount < pageSize);
+
+  return (
+    <div
+      data-testid={testId}
+      className="mt-3 flex items-center justify-end gap-2 border-t border-subtle pt-3 text-xs"
+    >
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        disabled={disablePrev}
+        onClick={() => onPageChange(Math.max(1, page - 1))}
+        className="gap-1 px-2.5 font-normal"
+      >
+        <ChevronLeft className="h-3.5 w-3.5" />
+        <span>上一页</span>
+      </Button>
+      <span className="font-code px-2 text-[11px] tabular-nums text-fg-secondary">
+        {totalPages !== null ? `${page} / ${totalPages}` : `第 ${page} 页`}
+      </span>
+      <Button
+        type="button"
+        variant="secondary"
+        size="xs"
+        disabled={disableNext}
+        onClick={() => onPageChange(page + 1)}
+        className="gap-1 px-2.5 font-normal"
+      >
+        <span>下一页</span>
+        <ChevronRight className="h-3.5 w-3.5" />
+      </Button>
+    </div>
   );
 };

@@ -14148,6 +14148,8 @@ async function main() {
         await nav.getByText("用户与角色").click();
         await adminPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText(/成员列表 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="users-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Users");
         const usersDisableConfirm = await assertInlineConfirmFlow(
           "Users Disable",
@@ -14156,8 +14158,12 @@ async function main() {
           /确认禁用/
         );
         await usersDisableConfirm.cancel();
-        await adminPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+        await adminPage
+          .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
+          .locator('button:has-text("在线会话")')
+          .click();
         await adminPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="user-sessions-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         if ((await adminPage.locator('button[aria-label^="强踢吊销会话 "]').count()) > 0) {
           const sessionConfirm = await assertInlineConfirmFlow(
             "Users Session Revoke",
@@ -14654,6 +14660,8 @@ async function main() {
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText(/审计事件流 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.waitForTimeout(200);
 
         // #116 校验深色模式下非激活菜单项、主题按钮及顶部查询按钮 :hover 背景变化
@@ -14762,6 +14770,8 @@ async function main() {
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText(/审计事件流 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
 
         await adminPage.setViewportSize({ width: 1024, height: 768 });
         await adminPage.waitForTimeout(200);
@@ -15031,7 +15041,10 @@ async function main() {
       ) {
         throw new Error("auditor 角色在用户管理页不应看到成员禁用或二次确认控件 (#123)");
       }
-      await rbacPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+      await rbacPage
+        .locator('[data-testid^="admin-user-row-"]', { hasText: auditorCreds.email })
+        .locator('button:has-text("在线会话")')
+        .click();
       await rbacPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if (
         (await rbacPage.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0

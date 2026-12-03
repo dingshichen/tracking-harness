@@ -30,6 +30,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
 import { hashPassword, randomTokenHex, sha256Hex, verifyPassword } from "../db/crypto.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableIso, toStringArray } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
 import { parseOrgWebToolsConfig } from "../services/web-tools-service.js";
@@ -1053,12 +1054,8 @@ export class AuthService {
     return { ok: true, revokedSessions };
   }
 
-  async listUserSessions(userId: string): Promise<AuthSessionSummary[]> {
-    const res = await this.db.query<AuthSessionRow>(
-      "SELECT * FROM cc_auth_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50",
-      [userId]
-    );
-    return res.rows.map((r) => ({
+  private mapAuthSessionRow(r: AuthSessionRow): AuthSessionSummary {
+    return {
       id: r.id,
       userId: r.user_id,
       activeOrgId: r.active_org_id,
@@ -1069,7 +1066,80 @@ export class AuthService {
       lastSeenAt: toIso(r.last_seen_at),
       expiresAt: toIso(r.expires_at),
       revokedAt: toNullableIso(r.revoked_at)
-    }));
+    };
+  }
+
+  /**
+   * 校验指定会话是否归属于当前用户（轻量单行查询）。
+   * @author ding.shichen
+   */
+  async hasUserSession(userId: string, sessionId: string): Promise<boolean> {
+    const res = await this.db.query<{ ok: number }>(
+      "SELECT 1 AS ok FROM cc_auth_sessions WHERE id = $1 AND user_id = $2 LIMIT 1",
+      [sessionId, userId]
+    );
+    return res.rows.length > 0;
+  }
+
+  async listUserSessions(userId: string): Promise<AuthSessionSummary[]> {
+    const res = await this.db.query<AuthSessionRow>(
+      "SELECT * FROM cc_auth_sessions WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50",
+      [userId]
+    );
+    return res.rows.map((r) => this.mapAuthSessionRow(r));
+  }
+
+  /**
+   * 服务端分页检索用户登录设备与会话（默认按创建时间从新到旧排序，支持设备/IP/UA 搜索与状态过滤）。
+   * @author ding.shichen
+   */
+  async listUserSessionsPaginated(
+    userId: string,
+    query: {
+      query?: string;
+      status?: "active" | "revoked";
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<{ items: AuthSessionSummary[]; total: number }> {
+    const clauses = ["user_id = $1"];
+    const params: unknown[] = [userId];
+
+    if (query.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
+      const p = `$${params.length}`;
+      clauses.push(
+        `(device_label ILIKE ${p} ESCAPE '\\' OR COALESCE(ip_address, '') ILIKE ${p} ESCAPE '\\' OR COALESCE(user_agent, '') ILIKE ${p} ESCAPE '\\')`
+      );
+    }
+    if (query.status === "active") {
+      clauses.push("revoked_at IS NULL");
+    } else if (query.status === "revoked") {
+      clauses.push("revoked_at IS NOT NULL");
+    }
+
+    const whereSql = `WHERE ${clauses.join(" AND ")}`;
+    const countRes = await this.db.query<{ cnt: string | number }>(
+      `SELECT COUNT(*)::int AS cnt FROM cc_auth_sessions ${whereSql}`,
+      params
+    );
+    const total = Number(countRes.rows[0]?.cnt ?? 0);
+
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 20, maxLimit: 100 }
+    );
+    params.push(limit, offset);
+
+    const res = await this.db.query<AuthSessionRow>(
+      `SELECT * FROM cc_auth_sessions ${whereSql} ORDER BY created_at DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
+    );
+
+    return {
+      items: res.rows.map((r) => this.mapAuthSessionRow(r)),
+      total
+    };
   }
 
   async revokeSession(
