@@ -2207,6 +2207,153 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
+  it("excludes move-to-group and new-group from bot_dm/group context menus, allows removing legacy misgrouped IM sessions, and preserves direct grouping (#270)", async () => {
+    const nowIso = new Date().toISOString();
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.update") {
+        const target = useHarnessStore.getState().sessions.find((s) => s.id === params?.sessionId);
+        return {
+          ...target,
+          groupId: params?.groupId === null ? undefined : (params?.groupId as string | undefined)
+        };
+      }
+      return { ok: true };
+    });
+
+    const dmNormal: SessionSummary = {
+      id: "sess_dm_270",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const grpNormal: SessionSummary = {
+      id: "sess_grp_270",
+      title: "版本发布群",
+      kind: "group",
+      participants: [{ type: "bot", id: "bot_1", name: "周报助手" }],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const legacyMisgroupedDm: SessionSummary = {
+      id: "sess_dm_legacy_270",
+      title: "历史误分组 Bot",
+      kind: "bot_dm",
+      botId: "bot_2",
+      groupId: "grp_folder_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const directSess: SessionSummary = {
+      id: "sess_direct_270",
+      title: "个人代码任务",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      sessions: [dmNormal, grpNormal, legacyMisgroupedDm, directSess],
+      sessionGroups: [
+        {
+          id: "grp_folder_1",
+          name: "个人专项",
+          sortOrder: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ],
+      activeSessionId: legacyMisgroupedDm.id,
+      settings: baseSettings,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) 已误入会话分组的 IM 会话打开后仍为即时通讯对话（不展示右侧检查器）
+      expect(screen.queryByRole("complementary", { name: "右侧检查器" })).toBeNull();
+
+      // 2) 普通 bot_dm 与 group 侧栏右键菜单不出现「移动到分组」「+ 新建分组...」
+      for (const sid of [dmNormal.id, grpNormal.id]) {
+        const row = document.querySelector(`[data-session-id="${sid}"]`) as HTMLElement;
+        expect(row).toBeTruthy();
+        fireEvent.contextMenu(row);
+        const menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+        expect(menu).toBeTruthy();
+        expect(within(menu).getByText("重命名")).toBeTruthy();
+        expect(within(menu).queryByText("移动到分组")).toBeNull();
+        expect(within(menu).queryByText("+ 新建分组...")).toBeNull();
+        expect(within(menu).queryByText("移出分组")).toBeNull();
+        fireEvent.keyDown(window, { key: "Escape" });
+      }
+
+      // 3) Store 拦截对 IM 会话加入分组，不发 RPC
+      await useHarnessStore.getState().moveSessionToGroup(dmNormal.id, "grp_folder_1");
+      await useHarnessStore.getState().moveSessionToGroup(grpNormal.id, "grp_folder_1");
+      expect(callSpy).not.toHaveBeenCalled();
+
+      // 4) 历史误分入会话分组的 IM 会话右键仅提供「移出分组」，点击后移出并归回 Bot 分区
+      const legacyRow = document.querySelector(`[data-session-id="${legacyMisgroupedDm.id}"]`) as HTMLElement;
+      expect(legacyRow).toBeTruthy();
+      fireEvent.contextMenu(legacyRow);
+      const legacyMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(legacyMenu).queryByText("移动到分组")).toBeNull();
+      expect(within(legacyMenu).queryByText("+ 新建分组...")).toBeNull();
+      const removeBtn = within(legacyMenu).getByText("移出分组");
+      fireEvent.click(removeBtn);
+
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("session.update", {
+          sessionId: legacyMisgroupedDm.id,
+          groupId: null
+        });
+      });
+      const botsSection = screen.getByTestId("sidebar-cloud-bots-section");
+      expect(within(botsSection).getByText("历史误分组 Bot")).toBeTruthy();
+
+      // 5) 普通 direct 会话仍保留「移动到分组」
+      const directRow = document.querySelector(`[data-session-id="${directSess.id}"]`) as HTMLElement;
+      fireEvent.contextMenu(directRow);
+      const directMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(directMenu).getByText("移动到分组")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        bootstrapControlCenter: origBootstrap
+      });
+    }
+  });
+
   it("unifies create-group candidate picker with mention list, removes section headers/empty copy and placeholder hint (#271)", async () => {
     const nowIso = "2026-12-03T08:00:00.000Z";
     const createGroupSpy = vi.fn(async () => ({
