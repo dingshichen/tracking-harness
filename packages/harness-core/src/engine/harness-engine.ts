@@ -302,6 +302,10 @@ export class HarnessEngine {
   private readonly steeringMailbox = new SteeringMailbox();
   private readonly mcpManager = new HarnessMcpManager();
   private readonly activeAbortControllers = new Map<string, AbortController>();
+  private readonly activeBotInvocations = new Map<
+    string,
+    { controller: AbortController; sessionId: string; botId: string }
+  >();
   private readonly activeAgents = new Map<string, DeepAgent>();
   private readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
@@ -309,7 +313,6 @@ export class HarnessEngine {
   private readonly resolvedControlLookups = new Set<string>();
   private readonly controlClaimingRuns = new Set<string>();
   private readonly startingRuns = new Set<string>();
-  private activeBotInvocations = 0;
   private readonly idleWaiters = new Set<() => void>();
   private readonly fallbackCheckpointer = new MemorySaver();
   private readonly defaultSettings: HarnessSettings;
@@ -410,7 +413,7 @@ export class HarnessEngine {
   getActivitySnapshot(): EngineActivitySnapshot {
     const activeRuns = this.activeAbortControllers.size;
     const startingRuns = this.startingRuns.size;
-    const activeBotInvocations = this.activeBotInvocations;
+    const activeBotInvocations = this.activeBotInvocations.size;
     const pendingInterrupts = this.pendingInterrupts.size;
     const busyReasons: string[] = [];
     if (activeRuns > 0 || startingRuns > 0) busyReasons.push("agent_run");
@@ -434,7 +437,7 @@ export class HarnessEngine {
     return (
       this.activeAbortControllers.size > 0 ||
       this.startingRuns.size > 0 ||
-      this.activeBotInvocations > 0
+      this.activeBotInvocations.size > 0
     );
   }
 
@@ -6182,20 +6185,35 @@ export class HarnessEngine {
   }
 
   /**
-   * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片。
+   * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片，支持可跟踪取消。
    * @author ding.shichen
    */
   async invokeCloudBot(
     req: InternalBotInvokeRequest,
-    callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange">
+    callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange" | "signal">
   ): Promise<InternalBotInvokeResponse> {
-    this.activeBotInvocations += 1;
+    const controller = new AbortController();
+    const externalSignal = callbacks?.signal;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
+    this.activeBotInvocations.set(req.invocationId, {
+      controller,
+      sessionId: req.sessionId,
+      botId: req.botId
+    });
     try {
       const settings = await this.getSettings();
       return await runCloudBotInvocation(req, {
         driver: this.driver,
         onQuickReply: callbacks?.onQuickReply,
         onActivityChange: callbacks?.onActivityChange,
+        signal: controller.signal,
         resolveChatModel: async (input) => {
           const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
           const cfg =
@@ -6215,9 +6233,40 @@ export class HarnessEngine {
         }
       });
     } finally {
-      this.activeBotInvocations = Math.max(0, this.activeBotInvocations - 1);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      const existing = this.activeBotInvocations.get(req.invocationId);
+      if (existing?.controller === controller) {
+        this.activeBotInvocations.delete(req.invocationId);
+      }
       this.notifyIdleWaitersIfIdle();
     }
+  }
+
+  /**
+   * 立即取消沙箱内匹配 invocationId / sessionId / botId 的在途 Bot 调用。
+   * @author ding.shichen
+   */
+  abortCloudBotInvocation(filter: {
+    invocationId?: string;
+    sessionId?: string;
+    botId?: string;
+  }): { aborted: boolean; abortedInvocationIds: string[] } {
+    const abortedInvocationIds: string[] = [];
+    for (const [invocationId, entry] of Array.from(this.activeBotInvocations.entries())) {
+      if (filter.invocationId && invocationId !== filter.invocationId) continue;
+      if (filter.sessionId && entry.sessionId !== filter.sessionId) continue;
+      if (filter.botId && entry.botId !== filter.botId) continue;
+      entry.controller.abort();
+      this.activeBotInvocations.delete(invocationId);
+      abortedInvocationIds.push(invocationId);
+    }
+    if (abortedInvocationIds.length > 0) {
+      this.notifyIdleWaitersIfIdle();
+    }
+    return {
+      aborted: abortedInvocationIds.length > 0,
+      abortedInvocationIds
+    };
   }
 }
 

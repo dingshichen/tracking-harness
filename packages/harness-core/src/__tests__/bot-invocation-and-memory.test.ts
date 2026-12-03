@@ -7,6 +7,8 @@ import type {
 import {
   DeterministicMockChatModel,
   extractAndMergeBotMemory,
+  extractExplicitlyAddressedBots,
+  isBotStopDirective,
   routeGroupMessageToBots,
   runCloudBotInvocation
 } from "../index.js";
@@ -551,6 +553,89 @@ describe("group-router & cloud bot invocation runner", () => {
     expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_b.md")).toContain("长段总结");
     expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_a.md")).not.toContain("长段总结");
   });
+
+  it("recognizes verbal stop directives strictly without false positives on questions or memories", () => {
+    const botNames = ["发布助手", "周报助手"];
+    expect(isBotStopDirective("先停一下", botNames)).toBe(true);
+    expect(isBotStopDirective("这件事先别做了", botNames)).toBe(true);
+    expect(isBotStopDirective("@发布助手 先别查了", botNames)).toBe(true);
+    expect(isBotStopDirective("发布助手，停止当前任务", botNames)).toBe(true);
+    expect(isBotStopDirective("stop", botNames)).toBe(true);
+
+    expect(isBotStopDirective("先停一下行不行？", botNames)).toBe(false);
+    expect(isBotStopDirective("记住以后不要超过三条", botNames)).toBe(false);
+    expect(isBotStopDirective("帮我查一下什么时候可以停止部署", botNames)).toBe(false);
+    expect(isBotStopDirective("@发布助手 帮我看看线上接口", botNames)).toBe(false);
+
+    const addressed = extractExplicitlyAddressedBots({
+      content: "@发布助手 这件事先别做了",
+      bots: [
+        { id: "bot_pub", name: "发布助手" },
+        { id: "bot_wk", name: "周报助手" }
+      ],
+      humanNames: ["张三"]
+    });
+    expect(addressed.mentionedBotIds).toEqual(["bot_pub"]);
+    expect(addressed.mentionedHumanCount).toBe(0);
+  });
+
+  it("cancels in-flight bot invocation cleanly via AbortSignal without writing files or returning results", async () => {
+    const { driver, files } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const preAc = new AbortController();
+    preAc.abort();
+    const preRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_pre_abort",
+        sessionId: "sess_dm_abort",
+        sessionKind: "bot_dm",
+        botId: "bot_1",
+        botName: "运维助手",
+        instructions: "协助运维",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[bot-slow-task:2000][bot-write:/pre-aborted.txt]"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model,
+        signal: preAc.signal
+      }
+    );
+    expect(preRes.status).toBe("aborted");
+    expect(files.has("/pre-aborted.txt")).toBe(false);
+
+    const ac = new AbortController();
+    const runPromise = runCloudBotInvocation(
+      {
+        invocationId: "inv_live_abort",
+        sessionId: "sess_dm_abort",
+        sessionKind: "bot_dm",
+        botId: "bot_1",
+        botName: "运维助手",
+        instructions: "协助运维",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[bot-slow-task:1200][bot-write:/aborted-output.txt] 记住以后不再写这个文件"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model,
+        signal: ac.signal
+      }
+    );
+
+    setTimeout(() => ac.abort(), 120);
+    const liveRes = await runPromise;
+    expect(liveRes.status).toBe("aborted");
+    expect(liveRes.replyContent).toBeUndefined();
+    expect(liveRes.updatedMemoryContent).toBeUndefined();
+    expect(liveRes.scheduledRoutines).toEqual([]);
+    expect(files.has("/aborted-output.txt")).toBe(false);
+  }, 15_000);
 
   it("cancels active verbal routines in conversation cleanly and asks a short clarifying question only when ambiguous", async () => {
     const { driver } = createInMemorySandboxDriver();

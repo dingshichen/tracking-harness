@@ -1420,7 +1420,7 @@ export type InternalBotInvokeRequest = z.infer<typeof InternalBotInvokeRequestSc
  * @author ding.shichen
  */
 export const InternalBotInvokeResponseSchema = z.object({
-  status: z.enum(["completed", "silent", "decision_requested"]),
+  status: z.enum(["completed", "silent", "decision_requested", "aborted"]),
   quickReplyContent: z.string().optional(),
   replyContent: z.string().optional(),
   decision: z
@@ -1527,3 +1527,28 @@ export const SingleSpaceUpgradeResultSchema = z.object({
   error: z.string().optional()
 });
 export type SingleSpaceUpgradeResult = z.infer<typeof SingleSpaceUpgradeResultSchema>;
+
+/**
+ * 中控向轻量无桌面沙箱发起云端 Bot 调用取消的内部请求 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotAbortRequestSchema = z
+  .object({
+    invocationId: z.string().min(1).optional(),
+    sessionId: z.string().min(1).optional(),
+    botId: z.string().min(1).optional()
+  })
+  .refine((val) => Boolean(val.invocationId || val.sessionId || val.botId), {
+    message: "至少需要指定 invocationId、sessionId 或 botId 之一"
+  });
+export type InternalBotAbortRequest = z.infer<typeof InternalBotAbortRequestSchema>;
+
+/**
+ * 轻量无桌面沙箱执行云端 Bot 取消的返回结果 Schema。
+ * @author ding.shichen
+ */
+export const InternalBotAbortResponseSchema = z.object({
+  aborted: z.boolean(),
+  abortedInvocationIds: z.array(z.string()).default([])
+});
+export type InternalBotAbortResponse = z.infer<typeof InternalBotAbortResponseSchema>;

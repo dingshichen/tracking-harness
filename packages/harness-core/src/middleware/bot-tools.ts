@@ -355,23 +355,38 @@ export function isSilentBotReply(text: string): boolean {
   );
 }
 
+function makeAbortError(): Error {
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
 /**
  * 创建绑定到当次云端 Bot 调用上下文的原生工具列表。
  * @author ding.shichen
  */
-export function createCloudBotTools(collector: {
-  scheduledRoutines: ScheduledBotRoutineSpec[];
-  cancelledRoutineIds: string[];
-  activeRoutines: ActiveBotRoutineSummary[];
-}) {
+export function createCloudBotTools(
+  collector: {
+    scheduledRoutines: ScheduledBotRoutineSpec[];
+    cancelledRoutineIds: string[];
+    activeRoutines: ActiveBotRoutineSummary[];
+  },
+  signal?: AbortSignal
+) {
   const requestBotDecisionTool = tool(
     async (input) => {
+      if (signal?.aborted) {
+        throw makeAbortError();
+      }
       const payload: BotDecisionInterruptPayload = {
         kind: "bot_decision",
         actionSummary: input.actionSummary,
         consequence: input.consequence
       };
       const resumed = interrupt(payload) as BotDecisionResumePayload | string | undefined;
+      if (signal?.aborted) {
+        throw makeAbortError();
+      }
       const resolution =
         typeof resumed === "object" && resumed !== null && "resolution" in resumed
           ? resumed.resolution
@@ -396,6 +411,9 @@ export function createCloudBotTools(collector: {
 
   const scheduleBotRoutineTool = tool(
     async (input) => {
+      if (signal?.aborted) {
+        throw makeAbortError();
+      }
       const cron = input.scheduleCron?.trim() || undefined;
       if (cron) {
         const check = validateCronExpression(cron);
@@ -442,6 +460,9 @@ export function createCloudBotTools(collector: {
 
   const cancelBotRoutineTool = tool(
     async (input) => {
+      if (signal?.aborted) {
+        throw makeAbortError();
+      }
       const remaining = collector.activeRoutines.filter(
         (r) => !collector.cancelledRoutineIds.includes(r.id)
       );

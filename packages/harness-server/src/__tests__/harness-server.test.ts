@@ -4565,4 +4565,121 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       .map((e) => e.event.diff?.filePath);
     expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/strict-edit.ts"]);
   }, 30_000);
+
+  it("aborts an in-flight /internal/bot-invoke execution via /internal/bot-invoke/abort and enforces internal token (#262)", async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-bot-abort-srv-"));
+    const wsDir = path.join(baseDir, "ws");
+    const dataDir = path.join(baseDir, "data");
+    await fs.mkdir(wsDir, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+
+    const driver = createLocalDriver({
+      workspaceRoot: wsDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      enableBrowser: false
+    });
+    const internalToken = "bot-abort-internal-secret";
+    const server = await createHarnessServer({
+      driver,
+      internalToken,
+      allowLocalCustomProviders: false
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 });
+    });
+
+    const ctxPayload = {
+      managed: true,
+      allowLocalCustomProviders: false,
+      llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+      llmToken: "tok",
+      models: [
+        {
+          id: "mock::echo",
+          providerId: "mock",
+          providerName: "Mock",
+          providerType: "mock",
+          modelKey: "mock-echo-agent",
+          label: "Mock Echo",
+          enabled: true,
+          scope: "org",
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModelIds: []
+        }
+      ],
+      defaultModelId: "mock::echo",
+      mcpCatalog: []
+    };
+    const ctxB64 = Buffer.from(JSON.stringify(ctxPayload), "utf8").toString("base64url");
+
+    // 缺少 internalToken 必须拒绝 /internal/bot-invoke/abort
+    const unauthRes = await fetch(`${baseUrl}/internal/bot-invoke/abort`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ invocationId: "inv_any" })
+    });
+    expect(unauthRes.status).toBe(401);
+
+    // 启动一个慢速写文件 Bot 调用
+    const invokePromise = fetch(`${baseUrl}/internal/bot-invoke`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        "x-harness-internal-token": internalToken,
+        "x-harness-runtime-context": ctxB64
+      },
+      body: JSON.stringify({
+        invocationId: "inv_srv_abort_1",
+        sessionId: "sess_dm_srv_abort",
+        sessionKind: "bot_dm",
+        botId: "bot_srv_1",
+        botName: "运维助手",
+        instructions: "协助运维",
+        memoryContent: "",
+        triggerKind: "message",
+        modelId: "mock::echo",
+        history: [],
+        incomingText: "[bot-slow-task:1800][bot-write:/srv-aborted.txt]"
+      })
+    });
+
+    // 等快回流发出后再发取消
+    await new Promise((r) => setTimeout(r, 150));
+    const abortRes = await fetch(`${baseUrl}/internal/bot-invoke/abort`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": internalToken
+      },
+      body: JSON.stringify({
+        invocationId: "inv_srv_abort_1",
+        sessionId: "sess_dm_srv_abort",
+        botId: "bot_srv_1"
+      })
+    });
+    expect(abortRes.status).toBe(200);
+    const abortBody = (await abortRes.json()) as { aborted: boolean; abortedInvocationIds: string[] };
+    expect(abortBody.aborted).toBe(true);
+    expect(abortBody.abortedInvocationIds).toEqual(["inv_srv_abort_1"]);
+
+    const invokeRes = await invokePromise;
+    expect(invokeRes.status).toBe(200);
+    const bodyText = await invokeRes.text();
+    const lines = bodyText
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { type: string; response?: { status: string } });
+    const resultEvt = lines.find((l) => l.type === "result");
+    expect(resultEvt?.response?.status).toBe("aborted");
+
+    await new Promise((r) => setTimeout(r, 300));
+    await expect(fs.access(path.join(wsDir, "srv-aborted.txt"))).rejects.toThrow();
+  }, 20_000);
 });

@@ -361,10 +361,16 @@ export const RpcMethodSchemas = {
   "session.abort": {
     params: z.object({
       sessionId: z.string(),
+      botId: z.string().min(1).optional(),
+      invocationId: z.string().min(1).optional(),
       clientId: z.string().min(1).optional(),
       deviceLabel: z.string().max(120).optional()
     }),
-    result: z.object({ aborted: z.boolean() })
+    result: z.object({
+      aborted: z.boolean(),
+      abortedBotIds: z.array(z.string()).optional(),
+      reason: z.string().optional()
+    })
   },
   "session.resumeApproval": {
     params: z.object({

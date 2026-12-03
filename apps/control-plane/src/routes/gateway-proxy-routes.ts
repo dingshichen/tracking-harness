@@ -1333,10 +1333,24 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           return sendJsonRpcResult(reply, rpcId, []);
         }
 
-        if (method === "session.abort" || method === "session.steer") {
+        if (method === "session.abort") {
+          const abortRes = await deps.cloudBotService.abortChatSession(
+            ctx.activeOrg.id,
+            { userId: ctx.user.id, displayName: ctx.user.displayName },
+            {
+              sessionId: targetSessionId,
+              botId: typeof params.botId === "string" ? params.botId : undefined,
+              invocationId:
+                typeof params.invocationId === "string" ? params.invocationId : undefined
+            }
+          );
+          return sendJsonRpcResult(reply, rpcId, abortRes);
+        }
+
+        if (method === "session.steer") {
           return sendJsonRpcResult(reply, rpcId, {
-            aborted: chatRow.session_status === "running",
-            accepted: true
+            steerId: "",
+            queued: false
           });
         }
 
@@ -1415,11 +1429,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         upstream = retry.res;
         text = retry.bodyText;
       } catch {
-        throw firstErr;
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        return sendJsonRpcError(reply, rpcId, -32000, msg || "沙箱连接已中断，请重试。");
       }
     }
+    const upstreamOk = upstream.ok;
+    const upstreamStatus = upstream.status;
 
-    if (upstream.ok) {
+    if (upstreamOk) {
       try {
         if (method === "session.update") {
           const updatedMeta = await deps.cloudSessionSpaceService.updateCloudSessionMetadata(
@@ -1536,12 +1553,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
     }
 
-    if (upstream.status === 503) {
+    if (upstreamStatus === 503) {
       return sendJsonRpcError(reply, rpcId, -32000, "会话空间已停止或正在关闭，请稍后重试。");
     }
 
     const rewritten = rewriteVncUrls(text, req, targetSessionId, endpoint.vncWsUrl);
-    return reply.status(upstream.status).type("application/json").send(rewritten);
+    return reply.status(upstreamStatus).type("application/json").send(rewritten);
   });
 
   app.post("/upload", async (req, reply) => {
