@@ -1,0 +1,1809 @@
+import { EventEmitter } from "node:events";
+import { draftCloudBotFromHistory, routeGroupMessageToBots } from "@tracking-harness/harness-core";
+import {
+  type AttachmentRef,
+  type BotDecisionCard,
+  type BotDetail,
+  type BotSummary,
+  type EnvironmentInfo,
+  type HarnessEvent,
+  type HarnessEventEnvelope,
+  type InternalBotHistoryMessage,
+  type InternalBotInvokeRequest,
+  type InternalBotInvokeResponse,
+  type PermissionMode,
+  type ReasoningEffort,
+  type RoutineDefinition,
+  type ScheduledBotRoutineSpec,
+  type SessionDetail,
+  type SessionParticipant,
+  type SessionSummary
+} from "@tracking-harness/protocol";
+import type { ControlPlaneDatabase } from "../db/client.js";
+import { HttpError, newId, toIso } from "../errors.js";
+import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
+import type { AuditService } from "./audit-service.js";
+import type { CloudSessionSpaceService } from "./cloud-session-space-service.js";
+import { assertValidCloudSessionId } from "./workspace-service.js";
+
+/**
+ * 云端 Bot 身份、长期记忆、人与多 Bot 群聊、收件箱唤醒调度与非阻塞拍板短卡片核心编排服务。
+ *
+ * 架构边界：
+ * 1. 权威会话日志（`cc_chat_events`）、收件箱（`cc_bot_inbox`）、拍板卡（`cc_bot_decisions`）与 Bot 档案（`cc_bots`）
+ *    全部持久化在中心数据库，与无桌面轻量沙箱容器生命周期彻底解耦；
+ * 2. 按「睡 → 入收件箱短窗合并 → 唤醒续聊 → 留下结果/记忆 → 空闲再睡」运行，不默认分配虚拟电脑；
+ * 3. 单张待批拍板卡仅挂起对应 `invocationId`，不锁输入栏，也不卡住同一 Bot 处理后续事项；
+ *    群内拍板卡片严格按 `recipientUserId` 过滤，仅投递给目标决策人。
+ *
+ * @author ding.shichen
+ */
+
+interface BotRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  name: string;
+  instructions: string;
+  memory_content: string;
+  dm_session_id: string;
+  runtime_space_id: string;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+interface ChatSessionRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  title: string;
+  kind: "direct" | "bot_dm" | "group";
+  bot_id: string | null;
+  last_message_preview: string | null;
+  session_status: string;
+  permission_mode: PermissionMode;
+  model_id: string | null;
+  reasoning_effort: ReasoningEffort | null;
+  group_id: string | null;
+  is_pinned: boolean;
+  is_archived: boolean;
+  is_unread: boolean;
+  is_ephemeral: boolean;
+  created_at: unknown;
+  updated_at: unknown;
+}
+
+interface ChatEventRow extends Record<string, unknown> {
+  session_id: string;
+  seq: number;
+  run_id: string;
+  timestamp: unknown;
+  event_json: unknown;
+}
+
+interface InboxRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  bot_id: string;
+  session_id: string;
+  trigger_user_id: string | null;
+  invocation_id: string | null;
+  kind: "message" | "routine_due" | "decision_resume";
+  payload_json: unknown;
+  status: "pending" | "processing" | "done" | "failed";
+  attempt_count: number;
+  available_at: unknown;
+  lease_expires_at: unknown;
+  last_error: string | null;
+  created_at: unknown;
+}
+
+interface DecisionRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  session_id: string;
+  bot_id: string;
+  bot_name: string;
+  invocation_id: string;
+  recipient_user_id: string;
+  action_summary: string;
+  consequence: string;
+  status: "pending" | "approved" | "rejected";
+  reminded_at: unknown;
+  created_at: unknown;
+}
+
+export interface CloudBotServiceOptions {
+  coalesceWindowMs?: number;
+  idleSleepMs?: number;
+  decisionReminderAfterMs?: number;
+  buildRuntimeContextHeader: (orgId: string, userId: string, workspaceId: string) => Promise<string>;
+  onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
+}
+
+function parseJsonValue<T>(raw: unknown, fallback: T): T {
+  if (raw == null) return fallback;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return raw as T;
+}
+
+function formatMessagePreview(text: string, senderName?: string): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  if (!oneLine) return "";
+  const full = senderName ? `${senderName}：${oneLine}` : oneLine;
+  return full.length > 72 ? `${full.slice(0, 72)}…` : full;
+}
+
+function mapBotSummary(row: BotRow): BotSummary {
+  return {
+    id: row.id,
+    name: row.name,
+    dmSessionId: row.dm_session_id,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at)
+  };
+}
+
+function mapBotDetail(row: BotRow): BotDetail {
+  return {
+    ...mapBotSummary(row),
+    instructions: row.instructions ?? "",
+    memoryContent: row.memory_content ?? ""
+  };
+}
+
+function mapDecisionRow(row: DecisionRow): BotDecisionCard {
+  return {
+    decisionId: row.id,
+    sessionId: row.session_id,
+    botId: row.bot_id,
+    botName: row.bot_name,
+    invocationId: row.invocation_id,
+    recipientUserId: row.recipient_user_id,
+    actionSummary: row.action_summary,
+    consequence: row.consequence,
+    status: row.status,
+    createdAt: toIso(row.created_at),
+    ...(row.reminded_at ? { remindedAt: toIso(row.reminded_at) } : {})
+  };
+}
+
+export function isEventVisibleToUser(envelope: HarnessEventEnvelope, userId: string): boolean {
+  if (envelope.event.type === "bot.decision.requested") {
+    return envelope.event.decision.recipientUserId === userId;
+  }
+  return true;
+}
+
+export class CloudBotService {
+  private readonly bus = new EventEmitter();
+  private readonly coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly activeDrains = new Set<string>();
+  private readonly activeBotRuns = new Map<string, number>();
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private reminderInterval: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
+
+  private readonly coalesceWindowMs: number;
+  private readonly idleSleepMs: number;
+  private readonly decisionReminderAfterMs: number;
+
+  constructor(
+    private readonly db: ControlPlaneDatabase,
+    private readonly sandboxManager: ISandboxLifecycleManager,
+    private readonly cloudSessionSpaceService: CloudSessionSpaceService,
+    private readonly audit: AuditService,
+    private readonly options: CloudBotServiceOptions
+  ) {
+    this.bus.setMaxListeners(0);
+    this.coalesceWindowMs = options.coalesceWindowMs ?? 120;
+    this.idleSleepMs = options.idleSleepMs ?? 45_000;
+    this.decisionReminderAfterMs = options.decisionReminderAfterMs ?? 30 * 60_000;
+  }
+
+  /**
+   * 启动时恢复中断遗留的收件箱任务并开启拍板超时巡检。
+   * @author ding.shichen
+   */
+  async bootstrapRecovery(): Promise<void> {
+    await this.db.query(
+      `UPDATE cc_bot_inbox
+       SET status = 'pending',
+           lease_expires_at = NULL,
+           updated_at = NOW()
+       WHERE status = 'processing'`
+    );
+
+    const pendingPairs = await this.db.query<{ bot_id: string; session_id: string }>(
+      `SELECT DISTINCT bot_id, session_id
+       FROM cc_bot_inbox
+       WHERE status = 'pending'`
+    );
+    for (const row of pendingPairs.rows) {
+      this.scheduleDrain(row.bot_id, row.session_id, 20);
+    }
+
+    if (!this.reminderInterval) {
+      const checkEvery = Math.min(60_000, Math.max(1_000, Math.floor(this.decisionReminderAfterMs / 2)));
+      this.reminderInterval = setInterval(() => {
+        void this.checkOverdueDecisions().catch(() => {});
+      }, checkEvery);
+      this.reminderInterval.unref?.();
+    }
+  }
+
+  stop(): void {
+    this.closed = true;
+    if (this.reminderInterval) {
+      clearInterval(this.reminderInterval);
+      this.reminderInterval = null;
+    }
+    for (const timer of this.coalesceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.coalesceTimers.clear();
+    for (const timer of this.idleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.idleTimers.clear();
+  }
+
+  /**
+   * 订阅指定云端 Bot 私聊或群聊会话的实时事件（已按订阅用户自动过滤目标决策人短卡片）。
+   * @author ding.shichen
+   */
+  subscribeSessionEvents(
+    sessionId: string,
+    subscriberUserId: string,
+    listener: (envelope: HarnessEventEnvelope) => void
+  ): () => void {
+    const channel = `session:${sessionId}`;
+    const handler = (envelope: HarnessEventEnvelope) => {
+      if (isEventVisibleToUser(envelope, subscriberUserId)) {
+        listener(envelope);
+      }
+    };
+    this.bus.on(channel, handler);
+    return () => {
+      this.bus.off(channel, handler);
+    };
+  }
+
+  async isManagedChatSession(sessionId: string): Promise<boolean> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const res = await this.db.query<{ kind: string }>(
+      "SELECT kind FROM cc_cloud_sessions WHERE id = $1",
+      [cleanId]
+    );
+    const kind = res.rows[0]?.kind;
+    return kind === "bot_dm" || kind === "group";
+  }
+
+  async listBots(orgId: string, userId: string): Promise<BotSummary[]> {
+    const res = await this.db.query<BotRow>(
+      `SELECT * FROM cc_bots
+       WHERE org_id = $1
+       ORDER BY CASE WHEN owner_user_id = $2 THEN 0 ELSE 1 END, created_at ASC`,
+      [orgId, userId]
+    );
+    const out: BotSummary[] = [];
+    for (const row of res.rows) {
+      if (row.owner_user_id === userId) {
+        out.push(mapBotSummary(row));
+      } else {
+        const dmId = await this.ensureUserBotDmSession(orgId, userId, row);
+        out.push({
+          ...mapBotSummary(row),
+          dmSessionId: dmId
+        });
+      }
+    }
+    return out;
+  }
+
+  private async ensureUserBotDmSession(
+    orgId: string,
+    userId: string,
+    bot: BotRow
+  ): Promise<string> {
+    if (bot.owner_user_id === userId) {
+      return bot.dm_session_id;
+    }
+    const existing = await this.db.query<{ id: string }>(
+      `SELECT id FROM cc_cloud_sessions
+       WHERE org_id = $1 AND owner_user_id = $2 AND kind = 'bot_dm' AND bot_id = $3
+       LIMIT 1`,
+      [orgId, userId, bot.id]
+    );
+    if (existing.rows[0]?.id) {
+      return existing.rows[0].id;
+    }
+    const dmSessionId = newId("sess");
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO cc_cloud_sessions (
+           id, org_id, owner_user_id, title, kind, bot_id,
+           session_status, permission_mode, space_id, space_status, internal_token_encrypted
+         ) VALUES ($1, $2, $3, $4, 'bot_dm', $5, 'idle', 'auto', NULL, 'stopped', NULL)`,
+        [dmSessionId, orgId, userId, bot.name, bot.id]
+      );
+      await tx.query(
+        `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+         VALUES ($1, 'user', $2, $2), ($1, 'bot', $3, $2)
+         ON CONFLICT DO NOTHING`,
+        [dmSessionId, userId, bot.id]
+      );
+    });
+    return dmSessionId;
+  }
+
+  async getBot(orgId: string, userId: string, botId: string): Promise<BotDetail> {
+    const res = await this.db.query<BotRow>(
+      "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2",
+      [botId.trim(), orgId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到指定的 Bot。");
+    }
+    const dmSessionId = await this.ensureUserBotDmSession(orgId, userId, row);
+    return {
+      ...mapBotDetail(row),
+      dmSessionId
+    };
+  }
+
+  async createBot(
+    orgId: string,
+    owner: { userId: string; email: string; sourceIp?: string },
+    input: { name: string; instructions?: string; sourceSessionId?: string }
+  ): Promise<{ bot: BotDetail; session: SessionSummary }> {
+    const name = input.name.trim();
+    if (!name) {
+      throw new HttpError(400, "VALIDATION_ERROR", "请填写 Bot 名字。");
+    }
+    const instructions = (input.instructions ?? "").trim();
+    const botId = newId("bot");
+    const dmSessionId = newId("sess");
+    const safeBot = botId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
+    const runtimeSpaceId = `bot_rt_${safeBot}`;
+
+    let botRow!: BotRow;
+    let sessionRow!: ChatSessionRow;
+
+    await this.db.transaction(async (tx) => {
+      const botRes = await tx.query<BotRow>(
+        `INSERT INTO cc_bots (
+           id, org_id, owner_user_id, name, instructions, memory_content, dm_session_id, runtime_space_id
+         ) VALUES ($1, $2, $3, $4, $5, '', $6, $7)
+         RETURNING *`,
+        [botId, orgId, owner.userId, name, instructions, dmSessionId, runtimeSpaceId]
+      );
+      botRow = botRes.rows[0]!;
+
+      const sessRes = await tx.query<ChatSessionRow>(
+        `INSERT INTO cc_cloud_sessions (
+           id, org_id, owner_user_id, title, kind, bot_id,
+           session_status, permission_mode, space_id, space_status, internal_token_encrypted
+         ) VALUES ($1, $2, $3, $4, 'bot_dm', $5, 'idle', 'auto', NULL, 'stopped', NULL)
+         RETURNING *`,
+        [dmSessionId, orgId, owner.userId, name, botId]
+      );
+      sessionRow = sessRes.rows[0]!;
+
+      await tx.query(
+        `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+         VALUES ($1, 'user', $2, $2), ($1, 'bot', $3, $2)`,
+        [dmSessionId, owner.userId, botId]
+      );
+    });
+
+    await this.cloudSessionSpaceService
+      .recordLastActiveSessionId(orgId, owner.userId, dmSessionId)
+      .catch(() => {});
+
+    await this.audit
+      .record({
+        orgId,
+        actorUserId: owner.userId,
+        actorEmail: owner.email,
+        action: "bot.create",
+        targetType: "bot",
+        targetId: botId,
+        sourceIp: owner.sourceIp,
+        result: "success",
+        detail: { name, dmSessionId, sourceSessionId: input.sourceSessionId ?? null }
+      })
+      .catch(() => {});
+
+    const sessionSummary = await this.buildChatSessionSummary(sessionRow, owner.userId);
+    return {
+      bot: mapBotDetail(botRow),
+      session: sessionSummary
+    };
+  }
+
+  async updateBot(
+    orgId: string,
+    actor: { userId: string; email?: string; isAdmin?: boolean },
+    patch: { botId: string; name?: string; instructions?: string; memoryContent?: string }
+  ): Promise<BotDetail> {
+    const res = await this.db.query<BotRow>(
+      "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2",
+      [patch.botId.trim(), orgId]
+    );
+    const existing = res.rows[0];
+    if (!existing) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到指定的 Bot。");
+    }
+
+    const sets: string[] = ["updated_at = NOW()"];
+    const values: unknown[] = [];
+    if (patch.name !== undefined) {
+      const cleanName = patch.name.trim();
+      if (!cleanName) {
+        throw new HttpError(400, "VALIDATION_ERROR", "Bot 名字不能为空。");
+      }
+      values.push(cleanName);
+      sets.push(`name = $${values.length}`);
+    }
+    if (patch.instructions !== undefined) {
+      values.push(patch.instructions);
+      sets.push(`instructions = $${values.length}`);
+    }
+    if (patch.memoryContent !== undefined) {
+      values.push(patch.memoryContent);
+      sets.push(`memory_content = $${values.length}`);
+    }
+    values.push(existing.id);
+
+    const updatedRes = await this.db.query<BotRow>(
+      `UPDATE cc_bots SET ${sets.join(", ")} WHERE id = $${values.length} RETURNING *`,
+      values
+    );
+    const updated = updatedRes.rows[0]!;
+
+    if (patch.name !== undefined) {
+      await this.db.query(
+        "UPDATE cc_cloud_sessions SET title = $1, updated_at = NOW() WHERE kind = 'bot_dm' AND bot_id = $2",
+        [updated.name, updated.id]
+      );
+    }
+
+    const dmSessionId = await this.ensureUserBotDmSession(orgId, actor.userId, updated);
+    return {
+      ...mapBotDetail(updated),
+      dmSessionId
+    };
+  }
+
+  async deleteBot(
+    orgId: string,
+    actor: { userId: string; isAdmin?: boolean },
+    botId: string
+  ): Promise<{ deleted: boolean }> {
+    const res = await this.db.query<BotRow>(
+      "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2",
+      [botId.trim(), orgId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return { deleted: false };
+    }
+    if (row.owner_user_id !== actor.userId && !actor.isAdmin) {
+      throw new HttpError(403, "FORBIDDEN", "仅创建者或管理员可删除该 Bot。");
+    }
+
+    await this.sandboxManager.removeSandbox?.(row.runtime_space_id, true).catch(() => {});
+    if (!this.sandboxManager.removeSandbox) {
+      await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
+    }
+
+    await this.db.query("DELETE FROM cc_cloud_sessions WHERE kind = 'bot_dm' AND bot_id = $1", [
+      row.id
+    ]);
+    await this.db.query("DELETE FROM cc_session_participants WHERE participant_type = 'bot' AND participant_id = $1", [
+      row.id
+    ]);
+    await this.db.query("DELETE FROM cc_bots WHERE id = $1", [row.id]);
+    return { deleted: true };
+  }
+
+  /**
+   * 从当前云端会话消息中提炼可修改的 Bot 名称与职责约定短稿。
+   * @author ding.shichen
+   */
+  async draftBotFromSession(
+    orgId: string,
+    userId: string,
+    sessionId: string
+  ): Promise<{ suggestedName: string; draftInstructions: string }> {
+    const row = await this.cloudSessionSpaceService.getSessionRowOrThrow(sessionId);
+    await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
+
+    const history: InternalBotHistoryMessage[] = [];
+    if (row.kind === "bot_dm" || row.kind === "group") {
+      const evRes = await this.db.query<ChatEventRow>(
+        "SELECT * FROM cc_chat_events WHERE session_id = $1 ORDER BY seq ASC",
+        [sessionId]
+      );
+      for (const r of evRes.rows) {
+        const ev = parseJsonValue<HarnessEvent | null>(r.event_json, null);
+        if (ev?.type === "message.user") {
+          history.push({ role: "user", content: ev.content, sender: ev.sender });
+        } else if (ev?.type === "message.completed") {
+          history.push({ role: "assistant", content: ev.content, sender: ev.sender });
+        }
+      }
+    } else {
+      const runningEndpoint = await this.cloudSessionSpaceService
+        .ensureSessionSpaceRunning(sessionId)
+        .catch(() => null);
+      if (runningEndpoint) {
+        try {
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (runningEndpoint.internalToken) {
+            headers["x-harness-internal-token"] = runningEndpoint.internalToken;
+          }
+          headers["x-harness-runtime-context"] = await this.options.buildRuntimeContextHeader(
+            orgId,
+            userId,
+            sessionId
+          );
+          const getRes = await fetch(`${runningEndpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: `draft_hist_${Date.now()}`,
+              method: "session.get",
+              params: { sessionId }
+            })
+          });
+          if (getRes.ok) {
+            const rpc = (await getRes.json()) as { result?: SessionDetail };
+            for (const env of rpc.result?.events ?? []) {
+              if (env.event.type === "message.user") {
+                history.push({ role: "user", content: env.event.content });
+              } else if (env.event.type === "message.completed") {
+                history.push({ role: "assistant", content: env.event.content });
+              }
+            }
+
+            const draftRes = await fetch(`${runningEndpoint.serverUrl}/internal/bot-draft`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                sessionTitle: row.title,
+                modelId: row.model_id ?? undefined,
+                history
+              })
+            });
+            if (draftRes.ok) {
+              const drafted = (await draftRes.json()) as {
+                suggestedName?: string;
+                draftInstructions?: string;
+              };
+              if (drafted.suggestedName && drafted.draftInstructions) {
+                return {
+                  suggestedName: drafted.suggestedName,
+                  draftInstructions: drafted.draftInstructions
+                };
+              }
+            }
+          }
+        } catch {
+          // 降级本地启发式提炼
+        }
+      }
+    }
+
+    return draftCloudBotFromHistory(
+      {
+        sessionTitle: row.title,
+        modelId: row.model_id ?? undefined,
+        history
+      },
+      { resolveChatModel: async () => null }
+    );
+  }
+
+  /**
+   * 创建多人与多 Bot 加入的同一云端群聊会话。
+   * @author ding.shichen
+   */
+  async createGroupSession(
+    orgId: string,
+    creator: { userId: string; displayName: string },
+    input: {
+      title?: string;
+      participantUserIds?: string[];
+      participantBotIds?: string[];
+      modelId?: string;
+      reasoningEffort?: ReasoningEffort;
+    }
+  ): Promise<SessionSummary> {
+    const userIdSet = new Set<string>([
+      creator.userId,
+      ...(input.participantUserIds ?? []).map((id) => id.trim()).filter(Boolean)
+    ]);
+    const botIdSet = new Set<string>(
+      (input.participantBotIds ?? []).map((id) => id.trim()).filter(Boolean)
+    );
+
+    const userIds = Array.from(userIdSet);
+    const memberRes = await this.db.query<{ user_id: string; display_name: string }>(
+      `SELECT m.user_id, u.display_name
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       WHERE m.org_id = $1 AND m.status = 'active' AND u.status = 'active' AND m.user_id = ANY($2::text[])`,
+      [orgId, userIds]
+    );
+    if (memberRes.rows.length !== userIds.length) {
+      throw new HttpError(403, "INVALID_PARTICIPANTS", "所选成员不存在或不属于当前组织。");
+    }
+
+    const botIds = Array.from(botIdSet);
+    let botRows: BotRow[] = [];
+    if (botIds.length > 0) {
+      const botRes = await this.db.query<BotRow>(
+        "SELECT * FROM cc_bots WHERE org_id = $1 AND id = ANY($2::text[])",
+        [orgId, botIds]
+      );
+      if (botRes.rows.length !== botIds.length) {
+        throw new HttpError(404, "BOT_NOT_FOUND", "所选 Bot 不存在或不属于当前组织。");
+      }
+      botRows = botRes.rows;
+    }
+
+    const allNames = [
+      ...memberRes.rows.map((u) => u.display_name || u.user_id),
+      ...botRows.map((b) => b.name)
+    ];
+    const resolvedTitle =
+      input.title?.trim() ||
+      allNames.slice(0, 4).join("、").slice(0, 60) ||
+      "群聊";
+
+    const sessionId = newId("sess");
+    let createdRow!: ChatSessionRow;
+
+    await this.db.transaction(async (tx) => {
+      const sessRes = await tx.query<ChatSessionRow>(
+        `INSERT INTO cc_cloud_sessions (
+           id, org_id, owner_user_id, title, kind, bot_id,
+           session_status, permission_mode, model_id, reasoning_effort,
+           space_id, space_status, internal_token_encrypted
+         ) VALUES ($1, $2, $3, $4, 'group', NULL, 'idle', 'auto', $5, $6, NULL, 'stopped', NULL)
+         RETURNING *`,
+        [
+          sessionId,
+          orgId,
+          creator.userId,
+          resolvedTitle,
+          input.modelId ?? null,
+          input.reasoningEffort ?? null
+        ]
+      );
+      createdRow = sessRes.rows[0]!;
+
+      for (const uid of userIds) {
+        await tx.query(
+          `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+           VALUES ($1, 'user', $2, $3)
+           ON CONFLICT DO NOTHING`,
+          [sessionId, uid, creator.userId]
+        );
+      }
+      for (const bid of botIds) {
+        await tx.query(
+          `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+           VALUES ($1, 'bot', $2, $3)
+           ON CONFLICT DO NOTHING`,
+          [sessionId, bid, creator.userId]
+        );
+      }
+    });
+
+    await this.cloudSessionSpaceService
+      .recordLastActiveSessionId(orgId, creator.userId, sessionId)
+      .catch(() => {});
+
+    return this.buildChatSessionSummary(createdRow, creator.userId);
+  }
+
+  /**
+   * 增减群聊会话的成员（人或已有 Bot）。
+   * @author ding.shichen
+   */
+  async updateSessionParticipants(
+    orgId: string,
+    actorUserId: string,
+    input: {
+      sessionId: string;
+      addUserIds?: string[];
+      addBotIds?: string[];
+      removeParticipant?: { type: "user" | "bot"; id: string };
+    }
+  ): Promise<SessionSummary> {
+    const row = await this.getChatSessionRowOrThrow(input.sessionId);
+    if (row.kind !== "group") {
+      throw new HttpError(400, "NOT_GROUP_SESSION", "仅群聊支持管理成员名单。");
+    }
+    await this.assertChatOrSpaceAccess(row.id, { userId: actorUserId, orgId });
+
+    const addUsers = (input.addUserIds ?? []).map((id) => id.trim()).filter(Boolean);
+    if (addUsers.length > 0) {
+      const checkRes = await this.db.query<{ user_id: string }>(
+        `SELECT m.user_id FROM cc_org_memberships m
+         JOIN cc_users u ON u.id = m.user_id
+         WHERE m.org_id = $1 AND m.status = 'active' AND u.status = 'active' AND m.user_id = ANY($2::text[])`,
+        [orgId, addUsers]
+      );
+      if (checkRes.rows.length !== new Set(addUsers).size) {
+        throw new HttpError(403, "INVALID_PARTICIPANTS", "所选成员不存在或不属于当前组织。");
+      }
+      for (const uid of addUsers) {
+        await this.db.query(
+          `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+           VALUES ($1, 'user', $2, $3)
+           ON CONFLICT DO NOTHING`,
+          [row.id, uid, actorUserId]
+        );
+      }
+    }
+
+    const addBots = (input.addBotIds ?? []).map((id) => id.trim()).filter(Boolean);
+    if (addBots.length > 0) {
+      const checkBotRes = await this.db.query<{ id: string }>(
+        "SELECT id FROM cc_bots WHERE org_id = $1 AND id = ANY($2::text[])",
+        [orgId, addBots]
+      );
+      if (checkBotRes.rows.length !== new Set(addBots).size) {
+        throw new HttpError(404, "BOT_NOT_FOUND", "所选 Bot 不存在或不属于当前组织。");
+      }
+      for (const bid of addBots) {
+        await this.db.query(
+          `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+           VALUES ($1, 'bot', $2, $3)
+           ON CONFLICT DO NOTHING`,
+          [row.id, bid, actorUserId]
+        );
+      }
+    }
+
+    if (input.removeParticipant) {
+      await this.db.query(
+        `DELETE FROM cc_session_participants
+         WHERE session_id = $1 AND participant_type = $2 AND participant_id = $3`,
+        [row.id, input.removeParticipant.type, input.removeParticipant.id]
+      );
+    }
+
+    await this.db.query("UPDATE cc_cloud_sessions SET updated_at = NOW() WHERE id = $1", [row.id]);
+    const refreshed = await this.getChatSessionRowOrThrow(row.id);
+    return this.buildChatSessionSummary(refreshed, actorUserId);
+  }
+
+  async assertChatOrSpaceAccess(
+    sessionId: string,
+    actor: { userId: string; orgId: string; allowAdminInOrg?: boolean; isAdmin?: boolean }
+  ): Promise<ChatSessionRow> {
+    const row = await this.getChatSessionRowOrThrow(sessionId);
+    if (row.org_id !== actor.orgId) {
+      throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
+    }
+    if (row.owner_user_id === actor.userId || (actor.allowAdminInOrg && actor.isAdmin)) {
+      return row;
+    }
+    if (row.kind === "group" || row.kind === "bot_dm") {
+      const memberRes = await this.db.query<{ participant_id: string }>(
+        `SELECT participant_id FROM cc_session_participants
+         WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+        [row.id, actor.userId]
+      );
+      if (memberRes.rows[0]) {
+        return row;
+      }
+    }
+    throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
+  }
+
+  private async getChatSessionRowOrThrow(sessionId: string): Promise<ChatSessionRow> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const res = await this.db.query<ChatSessionRow>(
+      "SELECT * FROM cc_cloud_sessions WHERE id = $1",
+      [cleanId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new HttpError(404, "SESSION_NOT_FOUND", `未找到目标会话：${cleanId}`);
+    }
+    return row;
+  }
+
+  async listParticipants(sessionId: string): Promise<SessionParticipant[]> {
+    const res = await this.db.query<{
+      participant_type: "user" | "bot";
+      participant_id: string;
+      user_name: string | null;
+      bot_name: string | null;
+    }>(
+      `SELECT p.participant_type, p.participant_id,
+              u.display_name AS user_name,
+              b.name AS bot_name
+       FROM cc_session_participants p
+       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
+       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
+       WHERE p.session_id = $1
+       ORDER BY p.created_at ASC`,
+      [sessionId]
+    );
+    return res.rows
+      .filter((r) => Boolean(r.user_name || r.bot_name))
+      .map((r) => ({
+        type: r.participant_type,
+        id: r.participant_id,
+        name: (r.participant_type === "user" ? r.user_name : r.bot_name) || r.participant_id
+      }));
+  }
+
+  async buildChatSessionSummary(
+    row: ChatSessionRow,
+    viewerUserId: string
+  ): Promise<SessionSummary> {
+    const [participants, seqRes, unreadRes] = await Promise.all([
+      row.kind === "group" || row.kind === "bot_dm"
+        ? this.listParticipants(row.id)
+        : Promise.resolve([]),
+      this.db.query<{ max_seq: number | null }>(
+        "SELECT MAX(seq)::int AS max_seq FROM cc_chat_events WHERE session_id = $1",
+        [row.id]
+      ),
+      this.db.query<{ is_unread: boolean }>(
+        `SELECT is_unread FROM cc_session_participants
+         WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+        [row.id, viewerUserId]
+      )
+    ]);
+
+    const isUnread = unreadRes.rows[0]
+      ? Boolean(unreadRes.rows[0].is_unread)
+      : Boolean(row.is_unread);
+
+    return {
+      id: row.id,
+      title: row.title || "对话",
+      kind: row.kind,
+      ...(row.bot_id ? { botId: row.bot_id } : {}),
+      ...(row.last_message_preview ? { lastMessagePreview: row.last_message_preview } : {}),
+      ...(participants.length > 0 ? { participants } : {}),
+      status: "idle",
+      permissionMode: row.permission_mode || "auto",
+      workspaceRoot: "",
+      ...(row.model_id ? { modelId: row.model_id } : {}),
+      ...(row.reasoning_effort ? { reasoningEffort: row.reasoning_effort } : {}),
+      lastSeq: Number(seqRes.rows[0]?.max_seq ?? 0),
+      isUnread,
+      isPinned: Boolean(row.is_pinned),
+      isArchived: Boolean(row.is_archived),
+      ...(row.group_id ? { groupId: row.group_id } : {}),
+      createdAt: toIso(row.created_at),
+      updatedAt: toIso(row.updated_at)
+    };
+  }
+
+  /**
+   * 列出当前用户在组织内可见的全部 Bot 私聊与群聊会话摘要。
+   * @author ding.shichen
+   */
+  async listUserChatSessions(orgId: string, userId: string): Promise<SessionSummary[]> {
+    const res = await this.db.query<ChatSessionRow>(
+      `SELECT DISTINCT s.*
+       FROM cc_cloud_sessions s
+       LEFT JOIN cc_session_participants p
+         ON p.session_id = s.id AND p.participant_type = 'user' AND p.participant_id = $2
+       WHERE s.org_id = $1
+         AND s.kind IN ('bot_dm', 'group')
+         AND (s.owner_user_id = $2 OR p.participant_id IS NOT NULL)
+       ORDER BY s.updated_at DESC`,
+      [orgId, userId]
+    );
+    return Promise.all(res.rows.map((row) => this.buildChatSessionSummary(row, userId)));
+  }
+
+  /**
+   * 读取 `bot_dm` 或 `group` 会话详情，清空当前成员未读标记，并按 `recipientUserId` 严格过滤待决拍板短卡片。
+   * @author ding.shichen
+   */
+  async getChatSessionDetail(
+    orgId: string,
+    userId: string,
+    sessionId: string,
+    isAdmin = false
+  ): Promise<SessionDetail> {
+    const row = await this.assertChatOrSpaceAccess(sessionId, {
+      userId,
+      orgId,
+      allowAdminInOrg: true,
+      isAdmin
+    });
+
+    await this.db.query(
+      `UPDATE cc_session_participants
+       SET is_unread = FALSE
+       WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+      [row.id, userId]
+    );
+    if (row.owner_user_id === userId && row.is_unread) {
+      await this.db.query("UPDATE cc_cloud_sessions SET is_unread = FALSE WHERE id = $1", [row.id]);
+    }
+
+    const [summary, events, decRes] = await Promise.all([
+      this.buildChatSessionSummary({ ...row, is_unread: false }, userId),
+      this.readChatEventsAfter(row.id, 0, userId),
+      this.db.query<DecisionRow>(
+        `SELECT * FROM cc_bot_decisions
+         WHERE session_id = $1 AND recipient_user_id = $2 AND status = 'pending'
+         ORDER BY created_at ASC`,
+        [row.id, userId]
+      )
+    ]);
+
+    const environment: EnvironmentInfo = {
+      hostLabel: "云端沙箱",
+      mode: "sandbox",
+      platform: "linux-container",
+      workspaceRoots: [],
+      activeRoot: "",
+      isGitRepo: false,
+      vncAvailable: false
+    };
+
+    await this.cloudSessionSpaceService
+      .recordLastActiveSessionId(orgId, userId, row.id)
+      .catch(() => {});
+
+    return {
+      session: summary,
+      events,
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      environment,
+      pendingDecisions: decRes.rows.map(mapDecisionRow)
+    };
+  }
+
+  async readChatEventsAfter(
+    sessionId: string,
+    afterSeq: number,
+    viewerUserId: string
+  ): Promise<HarnessEventEnvelope[]> {
+    const res = await this.db.query<ChatEventRow>(
+      `SELECT * FROM cc_chat_events
+       WHERE session_id = $1 AND seq > $2
+       ORDER BY seq ASC`,
+      [sessionId, Math.max(0, afterSeq)]
+    );
+    const out: HarnessEventEnvelope[] = [];
+    for (const r of res.rows) {
+      const event = parseJsonValue<HarnessEvent | null>(r.event_json, null);
+      if (!event) continue;
+      const env: HarnessEventEnvelope = {
+        seq: Number(r.seq),
+        sessionId: r.session_id,
+        runId: r.run_id,
+        timestamp: toIso(r.timestamp),
+        event
+      };
+      if (isEventVisibleToUser(env, viewerUserId)) {
+        out.push(env);
+      }
+    }
+    return out;
+  }
+
+  private async appendChatEvent(
+    sessionId: string,
+    runId: string,
+    event: HarnessEvent,
+    opts: {
+      previewText?: string;
+      senderUserId?: string;
+    } = {}
+  ): Promise<HarnessEventEnvelope> {
+    let seq = 1;
+    const nowIso = new Date().toISOString();
+
+    await this.db.transaction(async (tx) => {
+      const maxRes = await tx.query<{ max_seq: number | null }>(
+        "SELECT COALESCE(MAX(seq), 0)::int AS max_seq FROM cc_chat_events WHERE session_id = $1",
+        [sessionId]
+      );
+      seq = Number(maxRes.rows[0]?.max_seq ?? 0) + 1;
+
+      await tx.query(
+        `INSERT INTO cc_chat_events (session_id, seq, run_id, timestamp, event_json)
+         VALUES ($1, $2, $3, $4::timestamptz, $5::jsonb)`,
+        [sessionId, seq, runId, nowIso, JSON.stringify(event)]
+      );
+
+      if (opts.previewText !== undefined && opts.previewText.trim()) {
+        await tx.query(
+          `UPDATE cc_cloud_sessions
+           SET last_message_preview = $1,
+               last_active_at = NOW(),
+               updated_at = NOW()
+           WHERE id = $2`,
+          [opts.previewText.trim(), sessionId]
+        );
+      } else {
+        await tx.query(
+          `UPDATE cc_cloud_sessions SET last_active_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [sessionId]
+        );
+      }
+
+      if (opts.previewText !== undefined && opts.previewText.trim()) {
+        if (opts.senderUserId) {
+          await tx.query(
+            `UPDATE cc_session_participants
+             SET is_unread = CASE WHEN participant_id = $2 THEN FALSE ELSE TRUE END
+             WHERE session_id = $1 AND participant_type = 'user'`,
+            [sessionId, opts.senderUserId]
+          );
+        } else {
+          await tx.query(
+            `UPDATE cc_session_participants
+             SET is_unread = TRUE
+             WHERE session_id = $1 AND participant_type = 'user'`,
+            [sessionId]
+          );
+        }
+      }
+    });
+
+    const envelope: HarnessEventEnvelope = {
+      seq,
+      sessionId,
+      runId,
+      timestamp: nowIso,
+      event
+    };
+    this.bus.emit(`session:${sessionId}`, envelope);
+    return envelope;
+  }
+
+  /**
+   * 在 Bot 私聊或群聊中发送用户消息：写入权威会话流，经点名/职责路由入收件箱并异步唤醒。
+   * @author ding.shichen
+   */
+  async sendChatMessage(
+    orgId: string,
+    sender: { userId: string; displayName: string },
+    input: {
+      sessionId: string;
+      content: string;
+      attachments?: AttachmentRef[];
+      modelId?: string;
+    }
+  ): Promise<{ runId: string; accepted: boolean }> {
+    const row = await this.assertChatOrSpaceAccess(input.sessionId, {
+      userId: sender.userId,
+      orgId
+    });
+    const text = input.content.trim();
+    if (!text && (!input.attachments || input.attachments.length === 0)) {
+      throw new HttpError(400, "EMPTY_MESSAGE", "消息内容不能为空。");
+    }
+
+    if (input.modelId && input.modelId !== row.model_id) {
+      await this.db.query("UPDATE cc_cloud_sessions SET model_id = $1 WHERE id = $2", [
+        input.modelId,
+        row.id
+      ]);
+    }
+
+    const runId = newId("run");
+    const messageId = newId("msg");
+    const preview =
+      row.kind === "group"
+        ? formatMessagePreview(text || "[附件]", sender.displayName)
+        : formatMessagePreview(text || "[附件]");
+
+    await this.appendChatEvent(
+      row.id,
+      runId,
+      {
+        type: "message.user",
+        messageId,
+        content: input.content,
+        attachments: input.attachments ?? [],
+        sender: {
+          kind: "user",
+          id: sender.userId,
+          name: sender.displayName
+        }
+      },
+      {
+        previewText: preview,
+        senderUserId: sender.userId
+      }
+    );
+
+    let targetBotIds: string[] = [];
+    if (row.kind === "bot_dm" && row.bot_id) {
+      targetBotIds = [row.bot_id];
+    } else if (row.kind === "group") {
+      const [botParticipants, humanParticipants] = await Promise.all([
+        this.db.query<BotRow>(
+          `SELECT b.*
+           FROM cc_session_participants p
+           JOIN cc_bots b ON b.id = p.participant_id
+           WHERE p.session_id = $1 AND p.participant_type = 'bot'`,
+          [row.id]
+        ),
+        this.db.query<{ display_name: string }>(
+          `SELECT u.display_name
+           FROM cc_session_participants p
+           JOIN cc_users u ON u.id = p.participant_id
+           WHERE p.session_id = $1 AND p.participant_type = 'user'`,
+          [row.id]
+        )
+      ]);
+      targetBotIds = routeGroupMessageToBots({
+        content: text,
+        bots: botParticipants.rows.map((b) => ({
+          id: b.id,
+          name: b.name,
+          instructions: b.instructions
+        })),
+        humanNames: humanParticipants.rows.map((u) => u.display_name)
+      });
+    }
+
+    for (const botId of targetBotIds) {
+      await this.db.query(
+        `INSERT INTO cc_bot_inbox (
+           id, org_id, bot_id, session_id, trigger_user_id, kind, payload_json, status
+         ) VALUES ($1, $2, $3, $4, $5, 'message', $6::jsonb, 'pending')`,
+        [
+          newId("inb"),
+          orgId,
+          botId,
+          row.id,
+          sender.userId,
+          JSON.stringify({
+            content: text,
+            senderName: sender.displayName,
+            senderUserId: sender.userId
+          })
+        ]
+      );
+      this.scheduleDrain(botId, row.id, this.coalesceWindowMs);
+    }
+
+    await this.cloudSessionSpaceService
+      .recordLastActiveSessionId(orgId, sender.userId, row.id)
+      .catch(() => {});
+
+    return { runId, accepted: true };
+  }
+
+  /**
+   * 到期例行任务或稍后跟进写入收件箱后再唤醒原会话，不直接抢跑或新建孤立会话。
+   * @author ding.shichen
+   */
+  async enqueueRoutineDue(input: {
+    routineId: string;
+    orgId: string;
+    ownerUserId: string;
+    botId: string;
+    targetSessionId: string;
+    name: string;
+    prompt: string;
+    oneShot?: boolean;
+  }): Promise<{ sessionId: string; runId: string }> {
+    const runId = newId("rtnrun");
+    await this.db.query(
+      `INSERT INTO cc_bot_inbox (
+         id, org_id, bot_id, session_id, trigger_user_id, kind, payload_json, status
+       ) VALUES ($1, $2, $3, $4, $5, 'routine_due', $6::jsonb, 'pending')`,
+      [
+        newId("inb"),
+        input.orgId,
+        input.botId,
+        input.targetSessionId,
+        input.ownerUserId,
+        JSON.stringify({
+          routineId: input.routineId,
+          routineName: input.name,
+          prompt: input.prompt
+        })
+      ]
+    );
+
+    if (input.oneShot) {
+      await this.db.query(
+        `UPDATE cc_routines
+         SET enabled = FALSE, last_run_at = NOW(), last_status = 'success', updated_at = NOW()
+         WHERE id = $1`,
+        [input.routineId]
+      );
+    } else {
+      await this.db.query(
+        `UPDATE cc_routines
+         SET last_run_at = NOW(), last_status = 'success', updated_at = NOW()
+         WHERE id = $1`,
+        [input.routineId]
+      );
+    }
+
+    this.scheduleDrain(input.botId, input.targetSessionId, 20);
+    return { sessionId: input.targetSessionId, runId };
+  }
+
+  /**
+   * 目标决策人答复非阻塞拍板短卡片，将恢复指令入队收件箱续跑对应 `invocationId`。
+   * @author ding.shichen
+   */
+  async resolveBotDecision(
+    orgId: string,
+    actorUserId: string,
+    input: {
+      sessionId: string;
+      decisionId: string;
+      resolution: "approved" | "rejected";
+    }
+  ): Promise<{ resolved: boolean }> {
+    const res = await this.db.query<DecisionRow>(
+      `SELECT * FROM cc_bot_decisions
+       WHERE id = $1 AND session_id = $2 AND org_id = $3`,
+      [input.decisionId.trim(), input.sessionId.trim(), orgId]
+    );
+    const dec = res.rows[0];
+    if (!dec) {
+      throw new HttpError(404, "DECISION_NOT_FOUND", "未找到该待确认项。");
+    }
+    if (dec.recipient_user_id !== actorUserId) {
+      throw new HttpError(403, "FORBIDDEN", "仅目标决策人可处理该确认卡片。");
+    }
+    if (dec.status !== "pending") {
+      return { resolved: true };
+    }
+
+    await this.db.query(
+      `UPDATE cc_bot_decisions
+       SET status = $1, updated_at = NOW()
+       WHERE id = $2`,
+      [input.resolution, dec.id]
+    );
+
+    await this.appendChatEvent(dec.session_id, dec.invocation_id, {
+      type: "bot.decision.resolved",
+      decisionId: dec.id,
+      resolution: input.resolution
+    });
+
+    await this.db.query(
+      `INSERT INTO cc_bot_inbox (
+         id, org_id, bot_id, session_id, trigger_user_id, invocation_id, kind, payload_json, status
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'decision_resume', $7::jsonb, 'pending')`,
+      [
+        newId("inb"),
+        orgId,
+        dec.bot_id,
+        dec.session_id,
+        actorUserId,
+        dec.invocation_id,
+        JSON.stringify({
+          decisionId: dec.id,
+          resolution: input.resolution
+        })
+      ]
+    );
+
+    this.scheduleDrain(dec.bot_id, dec.session_id, 10);
+    return { resolved: true };
+  }
+
+  private scheduleDrain(botId: string, sessionId: string, delayMs: number): void {
+    if (this.closed) return;
+    const key = `${botId}::${sessionId}`;
+    if (this.coalesceTimers.has(key)) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.coalesceTimers.delete(key);
+      void this.drainBotSessionInbox(botId, sessionId).catch((err) => {
+        console.error(`[CloudBotService] Drain failed for ${key}:`, err);
+      });
+    }, Math.max(0, delayMs));
+    timer.unref?.();
+    this.coalesceTimers.set(key, timer);
+  }
+
+  private markBotActive(runtimeSpaceId: string): void {
+    const existingTimer = this.idleTimers.get(runtimeSpaceId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      this.idleTimers.delete(runtimeSpaceId);
+    }
+    this.activeBotRuns.set(runtimeSpaceId, (this.activeBotRuns.get(runtimeSpaceId) ?? 0) + 1);
+  }
+
+  private markBotIdle(runtimeSpaceId: string): void {
+    const next = Math.max(0, (this.activeBotRuns.get(runtimeSpaceId) ?? 1) - 1);
+    if (next > 0) {
+      this.activeBotRuns.set(runtimeSpaceId, next);
+      return;
+    }
+    this.activeBotRuns.delete(runtimeSpaceId);
+    if (this.closed) return;
+
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(runtimeSpaceId);
+      if ((this.activeBotRuns.get(runtimeSpaceId) ?? 0) === 0) {
+        void this.sandboxManager.stopSandbox(runtimeSpaceId).catch(() => {});
+      }
+    }, this.idleSleepMs);
+    timer.unref?.();
+    this.idleTimers.set(runtimeSpaceId, timer);
+  }
+
+  private async drainBotSessionInbox(botId: string, sessionId: string): Promise<void> {
+    if (this.closed) return;
+    const key = `${botId}::${sessionId}`;
+    if (this.activeDrains.has(key)) {
+      return;
+    }
+    this.activeDrains.add(key);
+
+    try {
+      while (!this.closed) {
+        const claimed = await this.claimNextBatch(botId, sessionId);
+        if (claimed.length === 0) {
+          break;
+        }
+        await this.processClaimedBatch(botId, sessionId, claimed);
+      }
+    } finally {
+      this.activeDrains.delete(key);
+      // 检查期间是否又有新入队条目
+      const remain = await this.db
+        .query<{ id: string }>(
+          `SELECT id FROM cc_bot_inbox
+           WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'
+           LIMIT 1`,
+          [botId, sessionId]
+        )
+        .catch(() => ({ rows: [] }));
+      if (remain.rows.length > 0 && !this.closed) {
+        this.scheduleDrain(botId, sessionId, 20);
+      }
+    }
+  }
+
+  /**
+   * 从收件箱取走下一批待消费事件：
+   * - `decision_resume` 单条独立恢复原 `invocation_id`；
+   * - `routine_due` 单条独立唤醒；
+   * - 短时间内连续多条 `message` 自动合并为一次唤醒。
+   * @author ding.shichen
+   */
+  private async claimNextBatch(botId: string, sessionId: string): Promise<InboxRow[]> {
+    return this.db.transaction(async (tx) => {
+      const pendingRes = await tx.query<InboxRow>(
+        `SELECT * FROM cc_bot_inbox
+         WHERE bot_id = $1
+           AND session_id = $2
+           AND (status = 'pending' OR (status = 'processing' AND lease_expires_at < NOW()))
+           AND available_at <= NOW()
+         ORDER BY created_at ASC
+         LIMIT 10`,
+        [botId, sessionId]
+      );
+      const first = pendingRes.rows[0];
+      if (!first) return [];
+
+      let batch: InboxRow[];
+      if (first.kind === "message") {
+        batch = [];
+        for (const row of pendingRes.rows) {
+          if (row.kind !== "message") break;
+          batch.push(row);
+        }
+      } else {
+        batch = [first];
+      }
+
+      const ids = batch.map((b) => b.id);
+      const leaseIso = new Date(Date.now() + 120_000).toISOString();
+      await tx.query(
+        `UPDATE cc_bot_inbox
+         SET status = 'processing',
+             attempt_count = attempt_count + 1,
+             lease_expires_at = $1::timestamptz,
+             updated_at = NOW()
+         WHERE id = ANY($2::text[])`,
+        [leaseIso, ids]
+      );
+
+      return batch;
+    });
+  }
+
+  private async processClaimedBatch(
+    botId: string,
+    sessionId: string,
+    batch: InboxRow[]
+  ): Promise<void> {
+    const first = batch[0]!;
+    const ids = batch.map((b) => b.id);
+
+    const [botRes, sessRes] = await Promise.all([
+      this.db.query<BotRow>("SELECT * FROM cc_bots WHERE id = $1", [botId]),
+      this.db.query<ChatSessionRow>("SELECT * FROM cc_cloud_sessions WHERE id = $1", [sessionId])
+    ]);
+    const bot = botRes.rows[0];
+    const sess = sessRes.rows[0];
+    if (!bot || !sess) {
+      await this.db.query("UPDATE cc_bot_inbox SET status = 'done', updated_at = NOW() WHERE id = ANY($1::text[])", [
+        ids
+      ]);
+      return;
+    }
+
+    const triggerUserId = first.trigger_user_id || sess.owner_user_id || bot.owner_user_id;
+    const invocationId =
+      first.kind === "decision_resume" && first.invocation_id
+        ? first.invocation_id
+        : newId("inv");
+
+    let incomingText = "";
+    let resumeDecision: InternalBotInvokeRequest["resumeDecision"];
+    if (first.kind === "message") {
+      const mergedParts = batch.map((item) => {
+        const p = parseJsonValue<{ content?: string; senderName?: string }>(item.payload_json, {});
+        const txt = (p.content ?? "").trim();
+        if (sess.kind === "group" && p.senderName) {
+          return `[${p.senderName}]: ${txt}`;
+        }
+        return txt;
+      });
+      incomingText = mergedParts.filter(Boolean).join("\n");
+    } else if (first.kind === "routine_due") {
+      const p = parseJsonValue<{ routineName?: string; prompt?: string }>(first.payload_json, {});
+      incomingText = p.prompt?.trim() || p.routineName?.trim() || "请执行例行检查。";
+    } else if (first.kind === "decision_resume") {
+      const p = parseJsonValue<{ decisionId: string; resolution: "approved" | "rejected" }>(
+        first.payload_json,
+        { decisionId: "", resolution: "rejected" }
+      );
+      resumeDecision = {
+        decisionId: p.decisionId,
+        resolution: p.resolution
+      };
+    }
+
+    const history = await this.loadRecentSessionHistory(sessionId, first.kind === "message" ? batch.length : 0);
+
+    const invokePayload: InternalBotInvokeRequest = {
+      invocationId,
+      sessionId,
+      sessionKind: sess.kind === "group" ? "group" : "bot_dm",
+      botId: bot.id,
+      botName: bot.name,
+      instructions: bot.instructions ?? "",
+      memoryContent: bot.memory_content ?? "",
+      triggerKind: first.kind,
+      ...(sess.model_id ? { modelId: sess.model_id } : {}),
+      ...(sess.reasoning_effort ? { reasoningEffort: sess.reasoning_effort } : {}),
+      history,
+      incomingText,
+      ...(resumeDecision ? { resumeDecision } : {})
+    };
+
+    this.markBotActive(bot.runtime_space_id);
+    try {
+      const response = await this.invokeSandboxWithRecovery(
+        bot,
+        triggerUserId,
+        invokePayload
+      );
+
+      // 1. 若有口头约定的例行任务或稍后跟进，直接落入现有 Routines
+      if (response.scheduledRoutines.length > 0) {
+        await this.persistScheduledBotRoutines(
+          bot,
+          sess.id,
+          triggerUserId,
+          response.scheduledRoutines
+        );
+      }
+
+      // 2. 若静默提取出了新增长期记忆，静默写回 cc_bots（不发任何通知事件）
+      if (response.updatedMemoryContent !== undefined) {
+        await this.db.query(
+          "UPDATE cc_bots SET memory_content = $1, updated_at = NOW() WHERE id = $2",
+          [response.updatedMemoryContent, bot.id]
+        );
+      }
+
+      // 3. 若需要人拍板，生成短卡片（绑定目标决策人）
+      if (response.status === "decision_requested" && response.decision) {
+        const decisionId = newId("dec");
+        const decInsert = await this.db.query<DecisionRow>(
+          `INSERT INTO cc_bot_decisions (
+             id, org_id, session_id, bot_id, bot_name, invocation_id,
+             recipient_user_id, action_summary, consequence, status
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending')
+           RETURNING *`,
+          [
+            decisionId,
+            bot.org_id,
+            sess.id,
+            bot.id,
+            bot.name,
+            invocationId,
+            triggerUserId,
+            response.decision.actionSummary,
+            response.decision.consequence
+          ]
+        );
+        const card = mapDecisionRow(decInsert.rows[0]!);
+        await this.appendChatEvent(sess.id, invocationId, {
+          type: "bot.decision.requested",
+          decision: card
+        });
+      } else if (response.status === "completed" && response.replyContent?.trim()) {
+        const msgId = newId("msg");
+        const replyText = response.replyContent.trim();
+        const preview =
+          sess.kind === "group"
+            ? formatMessagePreview(replyText, bot.name)
+            : formatMessagePreview(replyText);
+
+        await this.appendChatEvent(
+          sess.id,
+          invocationId,
+          {
+            type: "message.completed",
+            messageId: msgId,
+            content: replyText,
+            sender: {
+              kind: "bot",
+              id: bot.id,
+              name: bot.name
+            }
+          },
+          {
+            previewText: preview
+          }
+        );
+      }
+
+      await this.db.query(
+        "UPDATE cc_bot_inbox SET status = 'done', lease_expires_at = NULL, updated_at = NOW() WHERE id = ANY($1::text[])",
+        [ids]
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      await this.db.query(
+        `UPDATE cc_bot_inbox
+         SET status = 'failed',
+             lease_expires_at = NULL,
+             last_error = $1,
+             updated_at = NOW()
+         WHERE id = ANY($2::text[])`,
+        [errMsg, ids]
+      );
+
+      // 仅在真正失败时向原对话补一句简短克制的中文提醒
+      const shortNotice = errMsg.includes("未配置已启用的模型")
+        ? "当前尚未配置可用模型，配置后可继续处理。"
+        : `${bot.name}刚才处理未完成，稍后再试一次即可。`;
+      await this.appendChatEvent(sess.id, invocationId, {
+        type: "bot.notice",
+        noticeId: newId("ntc"),
+        botId: bot.id,
+        botName: bot.name,
+        content: shortNotice,
+        reason: "run_failed"
+      }).catch(() => {});
+    } finally {
+      this.markBotIdle(bot.runtime_space_id);
+    }
+  }
+
+  /**
+   * 按需拉起无虚拟桌面沙箱执行；若沙箱崩溃不可达则静默重建另起一次，仅在仍失败时抛出异常。
+   * @author ding.shichen
+   */
+  private async invokeSandboxWithRecovery(
+    bot: BotRow,
+    actorUserId: string,
+    payload: InternalBotInvokeRequest
+  ): Promise<InternalBotInvokeResponse> {
+    const callOnce = async (forceRecreate: boolean): Promise<InternalBotInvokeResponse> => {
+      if (forceRecreate) {
+        await this.sandboxManager.stopSandbox(bot.runtime_space_id).catch(() => {});
+      }
+      const endpoint: SandboxEndpointInfo = await this.sandboxManager.ensureSandbox(
+        bot.owner_user_id,
+        bot.runtime_space_id,
+        { enableDesktop: false }
+      );
+      const runtimeCtxB64 = await this.options.buildRuntimeContextHeader(
+        bot.org_id,
+        actorUserId,
+        bot.runtime_space_id
+      );
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-harness-runtime-context": runtimeCtxB64
+      };
+      if (endpoint.internalToken) {
+        headers["x-harness-internal-token"] = endpoint.internalToken;
+      }
+
+      const res = await fetch(`${endpoint.serverUrl}/internal/bot-invoke`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errBody.error || `Bot runtime error (${res.status})`);
+      }
+      return (await res.json()) as InternalBotInvokeResponse;
+    };
+
+    try {
+      return await callOnce(false);
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      // 业务级缺模型错误无需重启沙箱
+      if (msg.includes("未配置已启用的模型") || msg.includes("Quota") || msg.includes("配额")) {
+        throw firstErr;
+      }
+      return callOnce(true);
+    }
+  }
+
+  private async loadRecentSessionHistory(
+    sessionId: string,
+    excludeTrailingUserCount: number
+  ): Promise<InternalBotHistoryMessage[]> {
+    const res = await this.db.query<ChatEventRow>(
+      `SELECT * FROM cc_chat_events
+       WHERE session_id = $1
+       ORDER BY seq DESC
+       LIMIT 36`,
+      [sessionId]
+    );
+    const ordered = [...res.rows].reverse();
+    const history: InternalBotHistoryMessage[] = [];
+    for (const r of ordered) {
+      const ev = parseJsonValue<HarnessEvent | null>(r.event_json, null);
+      if (ev?.type === "message.user") {
+        history.push({ role: "user", content: ev.content, sender: ev.sender });
+      } else if (ev?.type === "message.completed") {
+        history.push({ role: "assistant", content: ev.content, sender: ev.sender });
+      }
+    }
+    if (excludeTrailingUserCount > 0) {
+      let remaining = excludeTrailingUserCount;
+      for (let i = history.length - 1; i >= 0 && remaining > 0; i -= 1) {
+        if (history[i]!.role === "user") {
+          history.splice(i, 1);
+          remaining -= 1;
+        }
+      }
+    }
+    return history.slice(-20);
+  }
+
+  /**
+   * 将 Bot 口头答应的定时或稍后跟进直接写入现有例行任务表（`cc_routines`）并同步注册调度。
+   * @author ding.shichen
+   */
+  private async persistScheduledBotRoutines(
+    bot: BotRow,
+    sessionId: string,
+    ownerUserId: string,
+    specs: ScheduledBotRoutineSpec[]
+  ): Promise<void> {
+    const routineSpaceKey = `rtn_${bot.org_id}_${ownerUserId}`;
+    for (const spec of specs) {
+      const routineId = newId("rtn");
+      const runAtIso =
+        spec.runAt ||
+        (!spec.scheduleCron && spec.delayMinutes
+          ? new Date(Date.now() + Math.round(spec.delayMinutes * 60_000)).toISOString()
+          : undefined);
+      const oneShot = Boolean(!spec.scheduleCron && runAtIso);
+
+      await this.db.query(
+        `INSERT INTO cc_routines (
+           id, org_id, workspace_id, session_id, owner_user_id,
+           name, prompt, schedule_cron, run_at, one_shot,
+           bot_id, target_session_id, webhook_enabled, enabled, last_status
+         ) VALUES (
+           $1, $2, NULL, $3, $4,
+           $5, $6, $7, $8::timestamptz, $9,
+           $10, $11, FALSE, TRUE, 'idle'
+         )`,
+        [
+          routineId,
+          bot.org_id,
+          routineSpaceKey,
+          ownerUserId,
+          spec.name,
+          spec.prompt,
+          spec.scheduleCron ?? null,
+          runAtIso ?? null,
+          oneShot,
+          bot.id,
+          sessionId
+        ]
+      );
+
+      const routineDef: RoutineDefinition = {
+        id: routineId,
+        name: spec.name,
+        prompt: spec.prompt,
+        ...(spec.scheduleCron ? { scheduleCron: spec.scheduleCron } : {}),
+        ...(runAtIso ? { runAt: runAtIso } : {}),
+        oneShot,
+        botId: bot.id,
+        targetSessionId: sessionId,
+        webhookEnabled: false,
+        enabled: true,
+        workspaceId: routineSpaceKey,
+        lastStatus: "idle"
+      };
+
+      await this.options.onRoutineCreated?.(bot.org_id, ownerUserId, routineDef);
+    }
+  }
+
+  /**
+   * 检查等待过久仍未答复的拍板短卡片，仅发送一次简短中文提醒。
+   * @author ding.shichen
+   */
+  async checkOverdueDecisions(): Promise<number> {
+    const cutoffIso = new Date(Date.now() - this.decisionReminderAfterMs).toISOString();
+    const overdueRes = await this.db.query<DecisionRow>(
+      `SELECT * FROM cc_bot_decisions
+       WHERE status = 'pending'
+         AND reminded_at IS NULL
+         AND created_at <= $1::timestamptz`,
+      [cutoffIso]
+    );
+    let reminded = 0;
+    for (const dec of overdueRes.rows) {
+      await this.db.query(
+        "UPDATE cc_bot_decisions SET reminded_at = NOW(), updated_at = NOW() WHERE id = $1",
+        [dec.id]
+      );
+      await this.appendChatEvent(dec.session_id, dec.invocation_id, {
+        type: "bot.notice",
+        noticeId: newId("ntc"),
+        botId: dec.bot_id,
+        botName: dec.bot_name,
+        content: `「${dec.action_summary}」仍在等待确认，处理后将继续执行。`,
+        reason: "decision_timeout"
+      }).catch(() => {});
+      reminded += 1;
+    }
+    return reminded;
+  }
+}

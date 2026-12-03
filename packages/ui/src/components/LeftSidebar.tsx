@@ -15,6 +15,7 @@ import {
   GitBranch,
   Laptop,
   LogOut,
+  MessageSquarePlus,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
@@ -27,6 +28,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Users,
   WifiOff
 } from "lucide-react";
 import type {
@@ -43,6 +45,7 @@ import {
   Select,
   SessionListSkeleton,
   SKELETON_SHOW_DELAY_MS,
+  Textarea,
   useDelayedVisible
 } from "../primitives/index.js";
 import {
@@ -231,7 +234,12 @@ export const LeftSidebar: React.FC = () => {
     lastCloudSyncedAt,
     sessionSyncById,
     sessionSyncConflict,
-    refreshCloudSessions
+    refreshCloudSessions,
+    bots,
+    orgMembers,
+    refreshCloudBotsAndMembers,
+    createCloudBot,
+    createCloudGroupSession
   } = useHarnessStore();
 
   const effectiveSelectedSessionId = loadingSessionId ?? activeSessionId;
@@ -244,6 +252,18 @@ export const LeftSidebar: React.FC = () => {
   });
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [newPresetMenuOpen, setNewPresetMenuOpen] = useState(false);
+  const [cloudImMenuOpen, setCloudImMenuOpen] = useState(false);
+  const [botCreateDialogOpen, setBotCreateDialogOpen] = useState(false);
+  const [botNameDraft, setBotNameDraft] = useState("");
+  const [botInstructionsDraft, setBotInstructionsDraft] = useState("");
+  const [botCreateSubmitting, setBotCreateSubmitting] = useState(false);
+  const [botCreateError, setBotCreateError] = useState<string | null>(null);
+  const [groupChatDialogOpen, setGroupChatDialogOpen] = useState(false);
+  const [groupChatTitleDraft, setGroupChatTitleDraft] = useState("");
+  const [selectedGroupUserIds, setSelectedGroupUserIds] = useState<string[]>([]);
+  const [selectedGroupBotIds, setSelectedGroupBotIds] = useState<string[]>([]);
+  const [groupChatSubmitting, setGroupChatSubmitting] = useState(false);
+  const [groupChatError, setGroupChatError] = useState<string | null>(null);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
   const [deletingSession, setDeletingSession] = useState(false);
@@ -488,8 +508,10 @@ export const LeftSidebar: React.FC = () => {
   const renderSessionRow = (item: SessionSummary) => {
     const active = item.id === effectiveSelectedSessionId;
     const isRenaming = renamingSessionId === item.id;
+    const isImSession = item.kind === "bot_dm" || item.kind === "group";
     const displayTitle = formatSessionTitleForDisplay(item.title);
     const shouldShowSyncMeta =
+      !isImSession &&
       !item.isEphemeral &&
       (executionMode === "cloud" ||
         Boolean(sessionSyncById[item.id]) ||
@@ -505,14 +527,14 @@ export const LeftSidebar: React.FC = () => {
         })
       : null;
     const showSessionSyncMeta =
+      !isImSession &&
       Boolean(syncMeta) &&
       (syncMeta!.syncStatus === "error" ||
         syncMeta!.syncStatus === "offline" ||
         syncMeta!.syncStatus === "conflict");
-    const fullRowTitle = buildSessionRowTooltip(
-      item.title.trim() || displayTitle,
-      syncMeta
-    );
+    const fullRowTitle = isImSession
+      ? displayTitle
+      : buildSessionRowTooltip(item.title.trim() || displayTitle, syncMeta);
     const syncMetaToneClass =
       syncMeta?.syncStatus === "error"
         ? "text-status-danger-fg"
@@ -578,7 +600,23 @@ export const LeftSidebar: React.FC = () => {
                   className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                 />
               )}
-              {item.worktree && (
+              {isImSession && (
+                <span
+                  aria-hidden="true"
+                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
+                    item.kind === "group"
+                      ? "bg-elevated border border-subtle text-fg-secondary"
+                      : "bg-accent-soft text-accent"
+                  }`}
+                >
+                  {item.kind === "group" ? (
+                    <Users className="h-3 w-3" />
+                  ) : (
+                    (displayTitle.trim()[0] ?? "B")
+                  )}
+                </span>
+              )}
+              {!isImSession && item.worktree && (
                 <span
                   className="mt-1 inline-flex shrink-0"
                   title={item.worktree.branch}
@@ -591,6 +629,14 @@ export const LeftSidebar: React.FC = () => {
               )}
               <span className="min-w-0 flex-1 flex flex-col">
                 <span className="truncate">{displayTitle}</span>
+                {isImSession && item.lastMessagePreview && (
+                  <span
+                    data-testid={`im-session-preview-${item.id}`}
+                    className="mt-0.5 truncate text-[11px] leading-tight font-normal text-fg-muted"
+                  >
+                    {item.lastMessagePreview}
+                  </span>
+                )}
                 {showSessionSyncMeta && syncMeta && (
                   <span
                     data-testid="session-sync-meta"
@@ -611,7 +657,7 @@ export const LeftSidebar: React.FC = () => {
                   </span>
                 )}
               </span>
-              {isSessionActiveOrAwaiting(item.status) && (() => {
+              {!isImSession && isSessionActiveOrAwaiting(item.status) && (() => {
                 const isRemoteControlled = Boolean(
                   item.control?.controllerClientId && item.control.controllerClientId !== clientId
                 );
@@ -793,12 +839,63 @@ export const LeftSidebar: React.FC = () => {
             title="新建临时会话"
             onClick={() => {
               setNewPresetMenuOpen(false);
+              setCloudImMenuOpen(false);
               void createNewSession({ isEphemeral: true });
             }}
             className="shrink-0"
           >
             <EyeOff className="h-3.5 w-3.5" />
           </Button>
+          {executionMode === "cloud" && (
+            <DropdownButton
+              data-testid="sidebar-cloud-im-create-btn"
+              menuTestId="sidebar-cloud-im-create-menu"
+              aria-label="创建 Bot 或发起群聊"
+              menuAriaLabel="创建 Bot 或发起群聊"
+              title="创建或建群"
+              variant="ghost"
+              size="icon"
+              hideChevron
+              open={cloudImMenuOpen}
+              onOpenChange={(next) => {
+                setCloudImMenuOpen(next);
+                if (next) {
+                  setNewPresetMenuOpen(false);
+                  void refreshCloudBotsAndMembers();
+                }
+              }}
+              placement="bottom-end"
+              triggerClassName="shrink-0"
+              menuClassName="w-40"
+              icon={<MessageSquarePlus className="h-3.5 w-3.5" />}
+              items={[
+                {
+                  id: "create-bot",
+                  label: "创建 Bot",
+                  testId: "sidebar-create-bot-item",
+                  onSelect: () => {
+                    setBotNameDraft("");
+                    setBotInstructionsDraft("");
+                    setBotCreateError(null);
+                    setBotCreateDialogOpen(true);
+                  }
+                },
+                {
+                  id: "create-group",
+                  label: "发起群聊",
+                  testId: "sidebar-create-group-item",
+                  onSelect: () => {
+                    setGroupChatTitleDraft("");
+                    setSelectedGroupUserIds([]);
+                    setSelectedGroupBotIds([]);
+                    setGroupChatError(null);
+                    void refreshCloudBotsAndMembers();
+                    setGroupChatDialogOpen(true);
+                  }
+                }
+              ]}
+            />
+          )}
           {presets.length > 0 && (
             <DropdownButton
               aria-label="从环境预设新建对话"
@@ -977,13 +1074,24 @@ export const LeftSidebar: React.FC = () => {
       {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
         {(() => {
-          const localRunning = activeSessions.filter((s) => isSessionActiveOrAwaiting(s.status));
+          const localRunning = activeSessions.filter(
+            (s) =>
+              s.kind !== "bot_dm" &&
+              s.kind !== "group" &&
+              isSessionActiveOrAwaiting(s.status)
+          );
           const sessionsById = new Set(sessions.map((s) => s.id));
           const cloudRunning =
             executionMode === "local-daemon"
-              ? activeCloudSessions
+              ? activeCloudSessions.filter(
+                  (entry) =>
+                    entry.session.kind !== "bot_dm" && entry.session.kind !== "group"
+                )
               : activeCloudSessions.filter(
-                  (entry) => !sessionsById.has(entry.session.id)
+                  (entry) =>
+                    entry.session.kind !== "bot_dm" &&
+                    entry.session.kind !== "group" &&
+                    !sessionsById.has(entry.session.id)
                 );
           if (localRunning.length === 0 && cloudRunning.length === 0) {
             return null;
@@ -1612,6 +1720,249 @@ export const LeftSidebar: React.FC = () => {
               </Button>
               <Button type="submit" variant="primary" size="sm" disabled={!groupNameInput.trim()} className="px-3.5">
                 {groupDialog.kind === "settings" ? "保存配置" : "确定"}
+              </Button>
+            </div>
+          </form>
+        </ModalBackdrop>
+      )}
+
+      {/* 云端创建 Bot 轻量弹窗 */}
+      {executionMode === "cloud" && botCreateDialogOpen && (
+        <ModalBackdrop
+          title="创建 Bot"
+          maxWidthClass="max-w-md"
+          onClose={() => {
+            if (botCreateSubmitting) return;
+            setBotCreateDialogOpen(false);
+          }}
+        >
+          <form
+            data-testid="create-bot-dialog-form"
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (botCreateSubmitting) return;
+              const trimmedName = botNameDraft.trim();
+              if (!trimmedName) {
+                setBotCreateError("请填写名字");
+                return;
+              }
+              setBotCreateSubmitting(true);
+              setBotCreateError(null);
+              void (async () => {
+                try {
+                  await createCloudBot({
+                    name: trimmedName,
+                    instructions: botInstructionsDraft
+                  });
+                  setBotCreateDialogOpen(false);
+                } catch (err) {
+                  setBotCreateError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setBotCreateSubmitting(false);
+                }
+              })();
+            }}
+          >
+            <div>
+              <label className="mb-1 block text-xs font-medium text-fg-secondary">名字</label>
+              <Input
+                autoFocus
+                data-testid="create-bot-name-input"
+                value={botNameDraft}
+                onChange={(e) => {
+                  setBotNameDraft(e.target.value);
+                  setBotCreateError(null);
+                }}
+                placeholder="例如：周报助手"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-fg-secondary">职责</label>
+              <Textarea
+                rows={3}
+                data-testid="create-bot-instructions-input"
+                value={botInstructionsDraft}
+                onChange={(e) => setBotInstructionsDraft(e.target.value)}
+                placeholder="几句话写清它负责什么事"
+              />
+            </div>
+            {botCreateError && (
+              <p role="alert" className="text-xs text-danger">
+                {botCreateError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={botCreateSubmitting}
+                onClick={() => setBotCreateDialogOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                data-testid="create-bot-submit-btn"
+                disabled={botCreateSubmitting || !botNameDraft.trim()}
+              >
+                {botCreateSubmitting ? "创建中..." : "创建"}
+              </Button>
+            </div>
+          </form>
+        </ModalBackdrop>
+      )}
+
+      {/* 云端发起群聊弹窗 */}
+      {executionMode === "cloud" && groupChatDialogOpen && (
+        <ModalBackdrop
+          title="发起群聊"
+          maxWidthClass="max-w-md"
+          onClose={() => {
+            if (groupChatSubmitting) return;
+            setGroupChatDialogOpen(false);
+          }}
+        >
+          <form
+            data-testid="create-group-dialog-form"
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (groupChatSubmitting) return;
+              if (selectedGroupUserIds.length === 0 && selectedGroupBotIds.length === 0) {
+                setGroupChatError("请至少选择一位成员或一个 Bot");
+                return;
+              }
+              setGroupChatSubmitting(true);
+              setGroupChatError(null);
+              void (async () => {
+                try {
+                  await createCloudGroupSession({
+                    title: groupChatTitleDraft.trim() || undefined,
+                    participantUserIds: selectedGroupUserIds,
+                    participantBotIds: selectedGroupBotIds
+                  });
+                  setGroupChatDialogOpen(false);
+                } catch (err) {
+                  setGroupChatError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setGroupChatSubmitting(false);
+                }
+              })();
+            }}
+          >
+            <div>
+              <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                群名称（可选）
+              </label>
+              <Input
+                data-testid="create-group-title-input"
+                value={groupChatTitleDraft}
+                onChange={(e) => setGroupChatTitleDraft(e.target.value)}
+                placeholder="留空则按成员名称生成"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 text-xs font-medium text-fg-secondary">选择 Bot</div>
+              {bots.length === 0 ? (
+                <div className="rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle text-fg-muted">
+                  还没有 Bot
+                </div>
+              ) : (
+                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle">
+                  {bots.map((b) => {
+                    const checked = selectedGroupBotIds.includes(b.id);
+                    return (
+                      <label
+                        key={b.id}
+                        className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setGroupChatError(null);
+                            setSelectedGroupBotIds((prev) =>
+                              checked ? prev.filter((id) => id !== b.id) : [...prev, b.id]
+                            );
+                          }}
+                          className="accent-accent"
+                        />
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent">
+                          {b.name.trim()[0] ?? "B"}
+                        </span>
+                        <span className="truncate">{b.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {orgMembers.filter((m) => m.userId !== currentUser?.id).length > 0 && (
+              <div>
+                <div className="mb-1 text-xs font-medium text-fg-secondary">选择成员</div>
+                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle">
+                  {orgMembers
+                    .filter((m) => m.userId !== currentUser?.id)
+                    .map((m) => {
+                      const checked = selectedGroupUserIds.includes(m.userId);
+                      return (
+                        <label
+                          key={m.userId}
+                          className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              setGroupChatError(null);
+                              setSelectedGroupUserIds((prev) =>
+                                checked
+                                  ? prev.filter((id) => id !== m.userId)
+                                  : [...prev, m.userId]
+                              );
+                            }}
+                            className="accent-accent"
+                          />
+                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary">
+                            {m.displayName.trim()[0] ?? "U"}
+                          </span>
+                          <span className="truncate">{m.displayName}</span>
+                        </label>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {groupChatError && (
+              <p role="alert" className="text-xs text-danger">
+                {groupChatError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={groupChatSubmitting}
+                onClick={() => setGroupChatDialogOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                data-testid="create-group-submit-btn"
+                disabled={groupChatSubmitting}
+              >
+                {groupChatSubmitting ? "创建中..." : "创建"}
               </Button>
             </div>
           </form>

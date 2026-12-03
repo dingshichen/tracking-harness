@@ -636,13 +636,37 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const showModelWarning = modelWarning && enabledModels.length === 0;
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
+  const isGroupChatSession =
+    isCloudMode && activeSession?.kind === "group";
   const atMatch = inputValue.match(/@([^\s@]*)$/);
-  const slashMode = inputValue.startsWith("/");
-  const atCandidates = useMemo(() => {
+  const slashMode = !isGroupChatSession && inputValue.startsWith("/");
+  const atCandidates = useMemo<
+    Array<{ key: string; insertName: string; label: string; avatarKind?: "user" | "bot" }>
+  >(() => {
     if (!atMatch) return [];
     const q = (atMatch[1] ?? "").toLowerCase();
-    return allPaths.filter((p) => p.toLowerCase().includes(q)).slice(0, 8);
-  }, [atMatch, allPaths]);
+    if (isGroupChatSession) {
+      const currentUserId = useHarnessStore.getState().currentUser?.id;
+      return (activeSession?.participants ?? [])
+        .filter((p) => !(p.type === "user" && currentUserId && p.id === currentUserId))
+        .filter((p) => p.name.toLowerCase().includes(q))
+        .slice(0, 12)
+        .map((p) => ({
+          key: `${p.type}:${p.id}`,
+          insertName: p.name,
+          label: p.name,
+          avatarKind: p.type
+        }));
+    }
+    return allPaths
+      .filter((p) => p.toLowerCase().includes(q))
+      .slice(0, 8)
+      .map((p) => ({
+        key: `path:${p}`,
+        insertName: p,
+        label: p
+      }));
+  }, [atMatch, allPaths, isGroupChatSession, activeSession?.participants]);
 
   type SlashPaletteItem =
     | { kind: "command"; key: string; cmd: string; desc: string }
@@ -1391,8 +1415,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         openSubMenu(item, true);
       }
     } else if (activeMenu === "at") {
-      const p = atCandidates[index]!;
-      setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
+      const candidate = atCandidates[index]!;
+      setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${candidate.insertName} `));
       focusComposerInput(true);
     } else if (activeMenu === "slash") {
       void handleSlashExecute(slashItems[index]!);
@@ -2323,22 +2347,46 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ? createPortal(plusMenuPortal, document.body)
             : plusMenuPortal)}
 
-        {/* @ File Autocomplete Menu */}
+        {/* @ Autocomplete Menu (群聊成员点名名单 / 工作区文件路径补全) */}
         {atCandidates.length > 0 && !paletteDismissed && (
           <div
-            className="absolute bottom-16 left-10 z-30 w-80 rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+            data-testid={isGroupChatSession ? "group-mention-menu" : "file-mention-menu"}
+            className="absolute bottom-16 left-10 z-30 w-72 rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
           >
-            {atCandidates.map((p, i) => (
+            {atCandidates.map((cand, i) => (
               <button
-                key={p}
+                key={cand.key}
                 type="button"
+                data-testid={isGroupChatSession ? `group-mention-option-${cand.insertName}` : undefined}
                 onClick={() => {
-                  setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${p} `));
+                  setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${cand.insertName} `));
                   focusComposerInput(true);
                 }}
-                className={itemCls("at", i, "font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left")}
+                className={itemCls(
+                  "at",
+                  i,
+                  cand.avatarKind
+                    ? "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
+                    : "font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left"
+                )}
               >
-                {p}
+                {cand.avatarKind ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
+                        cand.avatarKind === "bot"
+                          ? "bg-accent-soft text-accent"
+                          : "bg-sidebar border border-subtle text-fg-secondary"
+                      }`}
+                    >
+                      {cand.label.trim()[0] ?? "?"}
+                    </span>
+                    <span className="truncate text-fg">{cand.label}</span>
+                  </>
+                ) : (
+                  cand.label
+                )}
               </button>
             ))}
           </div>

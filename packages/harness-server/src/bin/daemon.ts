@@ -35,7 +35,8 @@ async function main() {
           sandboxId: process.env.SANDBOX_ID ?? "sandbox-1",
           dataDir,
           dbPath,
-          vncEndpoint: process.env.SANDBOX_VNC_WS_URL
+          vncEndpoint: process.env.SANDBOX_VNC_WS_URL,
+          enableDesktop: process.env.SANDBOX_ENABLE_DESKTOP !== "false"
         })
       : createLocalDriver({
           workspaceRoot,

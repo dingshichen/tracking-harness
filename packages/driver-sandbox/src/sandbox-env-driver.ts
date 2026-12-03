@@ -43,7 +43,8 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     private readonly sandboxId: string,
     private readonly dataDir = "/data",
     private readonly dbPath = path.join(dataDir, "harness.db"),
-    private readonly homeDir = os.homedir()
+    private readonly homeDir = os.homedir(),
+    private readonly vncAvailable = true
   ) {}
 
   async getEnvironmentInfo(activeRoot: string): Promise<EnvironmentInfo> {
@@ -61,7 +62,7 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
       gitBranch: gitCtx.gitBranch,
       gitDirtyCount: gitCtx.gitDirtyCount,
       sandboxId: this.sandboxId,
-      vncAvailable: true
+      vncAvailable: this.vncAvailable
     };
   }
 

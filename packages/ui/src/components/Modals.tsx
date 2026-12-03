@@ -35,7 +35,11 @@ import {
   isTextEditableElement,
   useOptionalContextMenu
 } from "./ContextMenu.js";
-import { CustomizeMemorySection, CustomizeSkillsSection } from "./CustomizeSections.js";
+import {
+  CustomizeBotsSection,
+  CustomizeMemorySection,
+  CustomizeSkillsSection
+} from "./CustomizeSections.js";
 
 export { SettingsModal } from "./settings/SettingsModal.js";
 
@@ -1010,6 +1014,8 @@ export const CustomizeModal: React.FC = () => {
         <CustomizeSkillsSection modalOpen={customizeModalOpen} />
 
         <CustomizeMemorySection modalOpen={customizeModalOpen} />
+
+        <CustomizeBotsSection modalOpen={customizeModalOpen} />
       </div>
     </ModalBackdrop>
   );

@@ -281,7 +281,7 @@ export class RuntimeDataService {
     await this.db.transaction(async (tx) => {
       const existingIds = new Set(routines.map((r) => r.id));
       const dbRes = await tx.query<{ id: string }>(
-        "SELECT id FROM cc_routines WHERE org_id = $1 AND owner_user_id = $2 AND workspace_id IS NULL",
+        "SELECT id FROM cc_routines WHERE org_id = $1 AND owner_user_id = $2 AND workspace_id IS NULL AND bot_id IS NULL",
         [orgId, ownerUserId]
       );
       for (const row of dbRes.rows) {
@@ -487,6 +487,112 @@ export class RuntimeDataService {
       [orgId, ownerUserId]
     );
     return Number(res.rows[0]?.cnt ?? 0) > 0;
+  }
+
+  /**
+   * 列出当前用户在对话中与云端 Bot 口头约定的例行任务或单次跟进记录。
+   * @author ding.shichen
+   */
+  async listUserBotRoutines(orgId: string, ownerUserId: string): Promise<RoutineDefinition[]> {
+    const res = await this.db.query<{
+      id: string;
+      session_id: string | null;
+      bot_id: string;
+      target_session_id: string | null;
+      name: string;
+      prompt: string;
+      schedule_cron: string | null;
+      run_at: unknown;
+      one_shot: boolean;
+      webhook_enabled: boolean;
+      enabled: boolean;
+      last_run_at: unknown;
+      next_run_at: unknown;
+      last_status: string | null;
+    }>(
+      `SELECT id, session_id, bot_id, target_session_id, name, prompt,
+              schedule_cron, run_at, one_shot, webhook_enabled, enabled,
+              last_run_at, next_run_at, last_status
+       FROM cc_routines
+       WHERE org_id = $1 AND owner_user_id = $2 AND bot_id IS NOT NULL
+       ORDER BY created_at ASC`,
+      [orgId, ownerUserId]
+    );
+    const fmtIso = (v: unknown): string | undefined => {
+      if (!v) return undefined;
+      if (v instanceof Date) return v.toISOString();
+      return String(v);
+    };
+    return res.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      prompt: r.prompt,
+      ...(r.schedule_cron ? { scheduleCron: r.schedule_cron } : {}),
+      ...(fmtIso(r.run_at) ? { runAt: fmtIso(r.run_at) } : {}),
+      ...(r.one_shot ? { oneShot: true } : {}),
+      botId: r.bot_id,
+      ...(r.target_session_id ? { targetSessionId: r.target_session_id } : {}),
+      webhookEnabled: Boolean(r.webhook_enabled),
+      enabled: Boolean(r.enabled),
+      workspaceId: r.session_id || `rtn_${orgId}_${ownerUserId}`,
+      ...(fmtIso(r.last_run_at) ? { lastRunAt: fmtIso(r.last_run_at) } : {}),
+      ...(fmtIso(r.next_run_at) ? { nextRunAt: fmtIso(r.next_run_at) } : {}),
+      lastStatus: (r.last_status as RoutineDefinition["lastStatus"]) ?? "idle"
+    }));
+  }
+
+  async isUserBotRoutine(orgId: string, ownerUserId: string, routineId: string): Promise<boolean> {
+    const res = await this.db.query<{ id: string }>(
+      "SELECT id FROM cc_routines WHERE id = $1 AND org_id = $2 AND owner_user_id = $3 AND bot_id IS NOT NULL",
+      [routineId, orgId, ownerUserId]
+    );
+    return Boolean(res.rows[0]);
+  }
+
+  async upsertUserBotRoutine(
+    orgId: string,
+    ownerUserId: string,
+    routine: RoutineDefinition
+  ): Promise<RoutineDefinition> {
+    const spaceKey = `rtn_${orgId}_${ownerUserId}`;
+    await this.db.query(
+      `UPDATE cc_routines
+       SET name = $1,
+           prompt = $2,
+           schedule_cron = $3,
+           run_at = $4::timestamptz,
+           one_shot = $5,
+           enabled = $6,
+           webhook_enabled = $7,
+           updated_at = NOW()
+       WHERE id = $8 AND org_id = $9 AND owner_user_id = $10`,
+      [
+        routine.name,
+        routine.prompt,
+        routine.scheduleCron ?? null,
+        routine.runAt ?? null,
+        Boolean(routine.oneShot),
+        routine.enabled,
+        routine.webhookEnabled,
+        routine.id,
+        orgId,
+        ownerUserId
+      ]
+    );
+    const list = await this.listUserBotRoutines(orgId, ownerUserId);
+    return list.find((r) => r.id === routine.id) ?? { ...routine, workspaceId: spaceKey };
+  }
+
+  async deleteUserBotRoutine(
+    orgId: string,
+    ownerUserId: string,
+    routineId: string
+  ): Promise<boolean> {
+    const res = await this.db.query<{ id: string }>(
+      "DELETE FROM cc_routines WHERE id = $1 AND org_id = $2 AND owner_user_id = $3 AND bot_id IS NOT NULL RETURNING id",
+      [routineId, orgId, ownerUserId]
+    );
+    return Boolean(res.rows[0]);
   }
 
   async syncWorkspaceRoutinesToDb(

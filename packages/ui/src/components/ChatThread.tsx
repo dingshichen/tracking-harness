@@ -952,6 +952,11 @@ const UserMessageRow: React.FC = () => {
   const attachments = storeMessage?.attachments ?? EMPTY_ATTACHMENTS;
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const executionMode = useHarnessStore((s) => s.executionMode);
+  const currentUser = useHarnessStore((s) => s.currentUser);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
   const anyStreaming = useHarnessStore((s) => s.messages.some((m) => m.isStreaming));
   const sendShortcut = useHarnessStore((s) => s.sendShortcut);
@@ -1003,9 +1008,19 @@ const UserMessageRow: React.FC = () => {
     });
   };
 
+  const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
+  const isOtherGroupMember = Boolean(
+    isGroupChat &&
+      storeMessage?.sender &&
+      currentUser?.id &&
+      storeMessage.sender.id !== currentUser.id
+  );
+  const senderDisplayName =
+    storeMessage?.sender?.name || currentUser?.displayName || "";
+
   return (
     <div
-      className="group flex flex-col items-end py-2"
+      className={`group flex flex-col py-2 ${isOtherGroupMember ? "items-start" : "items-end"}`}
       data-message-role="user"
       data-user-message-id={message.id}
       data-search-highlighted={highlighted ? "true" : undefined}
@@ -1090,10 +1105,26 @@ const UserMessageRow: React.FC = () => {
         ]);
       }}
     >
+      {isGroupChat && senderDisplayName && (
+        <div
+          data-testid={`group-msg-sender-${message.id}`}
+          className={`mb-1 flex items-center gap-1.5 px-1 text-xs text-fg-secondary ${
+            isOtherGroupMember ? "" : "flex-row-reverse"
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
+          >
+            {senderDisplayName.trim()[0] ?? "U"}
+          </span>
+          <span className="truncate">{senderDisplayName}</span>
+        </div>
+      )}
       <div
         className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
           isEditing ? "w-full max-w-[82%]" : "max-w-[82%]"
-        } bg-composer border text-fg text-chat-user ${
+        } ${isOtherGroupMember ? "bg-sidebar" : "bg-composer"} border text-fg text-chat-user ${
           highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
         }`}
       >
@@ -1298,6 +1329,11 @@ const AssistantMessageRow: React.FC = () => {
   const messages = useHarnessStore((s) => s.messages);
   const checkpoints = useHarnessStore((s) => s.checkpoints);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const executionMode = useHarnessStore((s) => s.executionMode);
+  const currentUser = useHarnessStore((s) => s.currentUser);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
   const pendingInterrupt = useHarnessStore((s) => s.pendingInterrupt);
   const diffs = storeMsg?.diffs ?? [];
@@ -1426,6 +1462,27 @@ const AssistantMessageRow: React.FC = () => {
       });
     }
   };
+
+  const isCloudImSession =
+    executionMode === "cloud" &&
+    (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
+  const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
+  const botSenderName =
+    storeMsg?.sender?.name ||
+    (activeSession?.kind === "bot_dm" ? activeSession.title : "");
+
+  if (isCloudImSession && storeMsg?.isNotice) {
+    return (
+      <div
+        data-testid="bot-short-notice"
+        className="my-2 flex items-center justify-center"
+      >
+        <span className="rounded-full px-3 py-1 text-xs bg-sidebar border border-subtle text-fg-muted">
+          {storeMsg.text}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1558,10 +1615,28 @@ const AssistantMessageRow: React.FC = () => {
         ctxMenu.openContextMenu(e, menuItems);
       }}
     >
+      {isGroupChat && botSenderName && (
+        <div
+          data-testid={`group-msg-sender-${message.id}`}
+          className="mb-1.5 flex items-center gap-1.5 text-xs text-fg-secondary"
+        >
+          <span
+            aria-hidden="true"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent"
+          >
+            {botSenderName.trim()[0] ?? "B"}
+          </span>
+          <span className="truncate font-medium text-fg">{botSenderName}</span>
+        </div>
+      )}
+
       {storeMsg ? (
         <div className="space-y-2" data-testid="assistant-timeline-segments">
           {timelineSegments.map((seg, segIdx) => {
             if (seg.kind === "activity") {
+              if (isCloudImSession) {
+                return null;
+              }
               const segTools = seg.toolCallIds
                 .map((id) => toolCallById.get(id))
                 .filter((item): item is UiToolCallRecord => Boolean(item));
@@ -1672,7 +1747,7 @@ const AssistantMessageRow: React.FC = () => {
         </div>
       )}
 
-      {matchedTraceRun && (
+      {!isCloudImSession && matchedTraceRun && (
         <div className="mt-1.5 flex items-center">
           <button
             type="button"
@@ -2370,6 +2445,217 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
 };
 
 /**
+ * 云端普通对话原位确认收成 Bot 的可修改短稿卡片（不跳页，确认后直入与该 Bot 的对话）。
+ * @author ding.shichen
+ */
+export const InlineBotDraftCard: React.FC = () => {
+  const executionMode = useHarnessStore((s) => s.executionMode);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const inlineBotDraft = useHarnessStore((s) => s.inlineBotDraft);
+  const updateInlineBotDraft = useHarnessStore((s) => s.updateInlineBotDraft);
+  const cancelInlineBotDraft = useHarnessStore((s) => s.cancelInlineBotDraft);
+  const confirmInlineBotDraft = useHarnessStore((s) => s.confirmInlineBotDraft);
+
+  if (
+    executionMode !== "cloud" ||
+    !inlineBotDraft ||
+    inlineBotDraft.sessionId !== activeSessionId
+  ) {
+    return null;
+  }
+
+  return (
+    <div
+      data-testid="inline-bot-draft-card"
+      className="my-3 rounded-2xl p-4 text-xs bg-elevated border border-strong"
+    >
+      <div className="mb-2.5 flex items-center justify-between">
+        <span className="text-sm font-medium text-fg">创建 Bot</span>
+        <button
+          type="button"
+          aria-label="取消创建"
+          disabled={inlineBotDraft.submitting}
+          onClick={cancelInlineBotDraft}
+          className="rounded p-1 hover:bg-hover text-fg-muted"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {inlineBotDraft.loading ? (
+        <div className="py-3 text-fg-muted">正在整理约定短稿...</div>
+      ) : (
+        <div className="space-y-2.5">
+          <div>
+            <label className="mb-1 block font-medium text-fg-secondary">名字</label>
+            <input
+              type="text"
+              data-testid="inline-bot-draft-name"
+              value={inlineBotDraft.name}
+              onChange={(e) => updateInlineBotDraft({ name: e.target.value })}
+              placeholder="输入名字"
+              className="w-full rounded-xl px-3 py-1.5 outline-none bg-composer border border-subtle text-fg"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-medium text-fg-secondary">职责约定</label>
+            <textarea
+              rows={3}
+              data-testid="inline-bot-draft-instructions"
+              value={inlineBotDraft.instructions}
+              onChange={(e) => updateInlineBotDraft({ instructions: e.target.value })}
+              placeholder="几句职责说明"
+              className="w-full rounded-xl p-2.5 outline-none bg-composer border border-subtle text-fg"
+            />
+          </div>
+          {inlineBotDraft.error && (
+            <p role="alert" className="text-xs text-danger">
+              {inlineBotDraft.error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={inlineBotDraft.submitting}
+              onClick={cancelInlineBotDraft}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              data-testid="inline-bot-draft-confirm-btn"
+              disabled={inlineBotDraft.submitting || !inlineBotDraft.name.trim()}
+              onClick={() => void confirmInlineBotDraft()}
+            >
+              {inlineBotDraft.submitting ? "创建中..." : "确认创建"}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * 云端 Bot 非阻塞拍板短卡片：
+ * 仅展示要批准的内容、关键后果、同意与拒绝按钮；关掉卡片仅本地收起，绝不等于答复，且不锁输入栏。
+ * @author ding.shichen
+ */
+export const BotDecisionShortCards: React.FC = () => {
+  const executionMode = useHarnessStore((s) => s.executionMode);
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const pendingBotDecisions = useHarnessStore((s) => s.pendingBotDecisions);
+  const dismissedDecisionIds = useHarnessStore((s) => s.dismissedDecisionIds);
+  const resolveCloudBotDecision = useHarnessStore((s) => s.resolveCloudBotDecision);
+  const dismissCloudBotDecisionCard = useHarnessStore((s) => s.dismissCloudBotDecisionCard);
+  const reopenDismissedBotDecisions = useHarnessStore((s) => s.reopenDismissedBotDecisions);
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
+
+  if (
+    executionMode !== "cloud" ||
+    !activeSession ||
+    (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
+    pendingBotDecisions.length === 0
+  ) {
+    return null;
+  }
+
+  const visibleCards = pendingBotDecisions.filter(
+    (d) => d.status === "pending" && !dismissedDecisionIds[d.decisionId]
+  );
+  const hiddenCount = pendingBotDecisions.filter(
+    (d) => d.status === "pending" && Boolean(dismissedDecisionIds[d.decisionId])
+  ).length;
+
+  const handleDecision = async (decisionId: string, resolution: "approved" | "rejected") => {
+    if (submittingId) return;
+    setSubmittingId(decisionId);
+    try {
+      await resolveCloudBotDecision(decisionId, resolution);
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
+  return (
+    <div className="my-2.5 space-y-2" data-testid="bot-decision-cards-region">
+      {visibleCards.map((card) => {
+        const isBusy = submittingId === card.decisionId;
+        return (
+          <div
+            key={card.decisionId}
+            data-testid={`bot-decision-card-${card.decisionId}`}
+            className="rounded-2xl p-3.5 text-xs bg-elevated border border-strong"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="text-sm font-medium text-fg">{card.actionSummary}</div>
+                <div className="text-fg-secondary">{card.consequence}</div>
+              </div>
+              <button
+                type="button"
+                data-testid={`bot-decision-dismiss-${card.decisionId}`}
+                aria-label="关掉卡片"
+                disabled={isBusy}
+                onClick={() => dismissCloudBotDecisionCard(card.decisionId)}
+                className="rounded p-1 hover:bg-hover text-fg-muted"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-3 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                data-testid={`bot-decision-reject-${card.decisionId}`}
+                disabled={isBusy}
+                onClick={() => void handleDecision(card.decisionId, "rejected")}
+              >
+                拒绝
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                data-testid={`bot-decision-approve-${card.decisionId}`}
+                disabled={isBusy}
+                onClick={() => void handleDecision(card.decisionId, "approved")}
+              >
+                同意
+              </Button>
+            </div>
+          </div>
+        );
+      })}
+
+      {hiddenCount > 0 && (
+        <div
+          data-testid="bot-decision-dismissed-bar"
+          className="flex items-center justify-between rounded-xl px-3 py-1.5 text-xs bg-sidebar border border-subtle text-fg-secondary"
+        >
+          <span>还有 {hiddenCount} 项待确认</span>
+          <button
+            type="button"
+            data-testid="bot-decision-reopen-btn"
+            onClick={reopenDismissedBotDecisions}
+            className="font-medium text-accent hover:opacity-85"
+          >
+            查看
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
  * 会话或回合执行失败时在对话流尾部渲染的温暖低对比度语义化错误卡片（role="alert"），
  * 展示错误码、可读消息与非侵入式恢复引导。
  *
@@ -2539,6 +2825,12 @@ const EmptySessionWelcome: React.FC = () => {
   const applyPreset = useHarnessStore((s) => s.applyPreset);
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
 
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const isCloudImSession =
+    executionMode === "cloud" &&
+    (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
 
   const pendingGroup = useMemo(
@@ -2564,6 +2856,20 @@ const EmptySessionWelcome: React.FC = () => {
       setBusyPresetId(null);
     }
   };
+
+  if (isCloudImSession && activeSession) {
+    return (
+      <div
+        data-testid="empty-im-session"
+        className="mx-auto flex w-full max-w-[640px] flex-col items-center py-6 text-center"
+      >
+        <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full text-sm font-medium bg-accent-soft text-accent">
+          {activeSession.title.trim()[0] ?? "B"}
+        </div>
+        <h1 className="text-lg font-medium text-fg">{activeSession.title}</h1>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -3127,6 +3433,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <div data-testid="empty-session-welcome-wrapper" className="my-auto w-full">
               <EmptySessionWelcome />
             </div>
+            <BotDecisionShortCards />
+            <InlineBotDraftCard />
             <SessionErrorCard />
           </div>
         ) : (
@@ -3158,6 +3466,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             )}
             <McpRuntimeWarningCard />
             <PendingInterruptCard platformBridge={platformBridge} />
+            <BotDecisionShortCards />
+            <InlineBotDraftCard />
             <SessionErrorCard />
           </div>
         )}

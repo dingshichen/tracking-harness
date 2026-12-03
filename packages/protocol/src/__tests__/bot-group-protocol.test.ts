@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import {
+  BotDecisionCardSchema,
+  BotDetailSchema,
+  HarnessEventSchema,
+  OrgDirectoryMemberSchema,
+  RoutineDefinitionSchema,
+  RpcMethodSchemas,
+  SessionSummarySchema
+} from "../index.js";
+
+/**
+ * 云端 Bot、群聊会话、非阻塞拍板短卡片与例行任务扩展协议契约测试。
+ * @author ding.shichen
+ */
+describe("cloud bot & group chat protocol contracts", () => {
+  it("keeps SessionSummarySchema backward compatible while supporting bot_dm and group kinds", () => {
+    const legacy = SessionSummarySchema.parse({
+      id: "sess_legacy",
+      title: "普通会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 3,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:05:00.000Z"
+    });
+    expect(legacy.kind).toBeUndefined();
+
+    const group = SessionSummarySchema.parse({
+      id: "sess_grp_1",
+      title: "产品发布群",
+      kind: "group",
+      lastMessagePreview: "周报助手：本周发布计划已汇总",
+      participants: [
+        { type: "user", id: "usr_1", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 8,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:08:00.000Z"
+    });
+    expect(group.kind).toBe("group");
+    expect(group.participants).toHaveLength(2);
+    expect(group.lastMessagePreview).toContain("周报助手");
+  });
+
+  it("validates BotDetailSchema, BotDecisionCardSchema, and OrgDirectoryMemberSchema", () => {
+    const bot = BotDetailSchema.parse({
+      id: "bot_1",
+      name: "值班助手",
+      dmSessionId: "sess_dm_1",
+      instructions: "负责跟进每日告警与构建结果。",
+      memoryContent: "- 默认只汇报失败构建",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:00:00.000Z"
+    });
+    expect(bot.name).toBe("值班助手");
+
+    const card = BotDecisionCardSchema.parse({
+      decisionId: "dec_1",
+      sessionId: "sess_grp_1",
+      botId: "bot_1",
+      botName: "值班助手",
+      invocationId: "inv_1",
+      recipientUserId: "usr_1",
+      actionSummary: "执行回滚发布脚本",
+      consequence: "线上服务将回退至上一稳定版本",
+      status: "pending",
+      createdAt: "2026-12-02T10:10:00.000Z"
+    });
+    expect(card.recipientUserId).toBe("usr_1");
+
+    const member = OrgDirectoryMemberSchema.parse({
+      userId: "usr_2",
+      displayName: "李四"
+    });
+    expect(member.displayName).toBe("李四");
+  });
+
+  it("supports one-shot follow-up fields on RoutineDefinitionSchema and bot RPC schemas", () => {
+    const oneShotRoutine = RoutineDefinitionSchema.parse({
+      id: "rtn_follow_1",
+      name: "30分钟后跟进构建",
+      prompt: "检查流水线是否通过，无异常保持安静",
+      runAt: "2026-12-02T12:00:00.000Z",
+      oneShot: true,
+      botId: "bot_1",
+      targetSessionId: "sess_dm_1",
+      enabled: true
+    });
+    expect(oneShotRoutine.oneShot).toBe(true);
+    expect(oneShotRoutine.botId).toBe("bot_1");
+
+    const createBotParams = RpcMethodSchemas["bot.create"].params.parse({
+      name: "周报助手",
+      instructions: "每周五汇总团队进展"
+    });
+    expect(createBotParams.name).toBe("周报助手");
+
+    const resolveDecisionParams = RpcMethodSchemas["session.resolveBotDecision"].params.parse({
+      sessionId: "sess_dm_1",
+      decisionId: "dec_1",
+      resolution: "approved"
+    });
+    expect(resolveDecisionParams.resolution).toBe("approved");
+
+    const decisionEvent = HarnessEventSchema.parse({
+      type: "bot.decision.requested",
+      decision: {
+        decisionId: "dec_2",
+        sessionId: "sess_dm_1",
+        botId: "bot_1",
+        botName: "周报助手",
+        invocationId: "inv_2",
+        recipientUserId: "usr_1",
+        actionSummary: "发送周报汇总",
+        consequence: "全组成员将收到本周汇总消息",
+        status: "pending",
+        createdAt: "2026-12-02T10:15:00.000Z"
+      }
+    });
+    expect(decisionEvent.type).toBe("bot.decision.requested");
+  });
+});

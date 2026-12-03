@@ -20154,6 +20154,245 @@ async function main() {
       }
     });
 
+    // 27. Issue #253-#256：云端 Bot 创建定义、静默长期记忆、群聊 @ 点名、非阻塞拍板短卡片与口头例行任务
+    await runScenario(scenarios, "27-cloud-bots-memory-groups-decisions-routines", async () => {
+      const rpcCloud27 = async (method, params = {}, id = `27-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`27 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx27 = null;
+      let desktopCtx27 = null;
+      let origCloudSettings27 = null;
+      let cloudSettingsPatched27 = false;
+      const createdBotIds27 = [];
+      const createdSessionIds27 = [];
+      const createdRoutineIds27 = [];
+
+      try {
+        origCloudSettings27 = await rpcCloud27("settings.get", {}, "27-orig-cloud-settings");
+        const cloudMock27 = (origCloudSettings27?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (cloudMock27 && origCloudSettings27?.activeModelId !== cloudMock27.id) {
+          await rpcCloud27("settings.update", { activeModelId: cloudMock27.id }, "27-select-cloud-mock");
+          cloudSettingsPatched27 = true;
+        }
+
+        // 1) 验证 Desktop 本机模式下不展示云端专属的创建 Bot / 发起群聊入口
+        desktopCtx27 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        await desktopCtx27.addInitScript((daemonUrl) => {
+          const storageKey = "desktop-e2e-cc-auth-27";
+          window.electronAPI = {
+            platform: "win32",
+            minimizeWindow: async () => {},
+            toggleMaximizeWindow: async () => {},
+            closeWindow: async () => {},
+            pickFolder: async () => null,
+            pickFiles: async () => [],
+            getDaemonUrl: async () => daemonUrl,
+            openExternalUrl: async () => {},
+            sendNotification: async () => {},
+            setPreventSleep: async () => {},
+            loadAuthSession: async () => {
+              try {
+                const raw = window.localStorage.getItem(storageKey);
+                return raw ? JSON.parse(raw) : null;
+              } catch {
+                return null;
+              }
+            },
+            saveAuthSession: async (session) => {
+              if (!session) window.localStorage.removeItem(storageKey);
+              else window.localStorage.setItem(storageKey, JSON.stringify(session));
+            }
+          };
+        }, serverUrl);
+        const dPage27 = await desktopCtx27.newPage();
+        attachListeners(dPage27, "desktop-27-bot-local-gate");
+        await dPage27.goto(desktopUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await dPage27.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [dPopup] = await Promise.all([
+          desktopCtx27.waitForEvent("page", { timeout: 15_000 }),
+          dPage27.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await dPopup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await dPopup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await dPopup.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await dPopup.locator('button[type="submit"]').click();
+        await dPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        if ((await dPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').count()) !== 0) {
+          throw new Error("27 Desktop 本机模式下不应出现创建 Bot / 建群按钮");
+        }
+        await desktopCtx27.close();
+        desktopCtx27 = null;
+
+        // 2) 登录 Web 云端工作台，从侧栏新建对话旁创建「周报助手」并直入对话
+        webCtx27 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const wPage27 = await webCtx27.newPage();
+        attachListeners(wPage27, "web-27-cloud-bots");
+        await wPage27.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage27.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup27] = await Promise.all([
+          webCtx27.waitForEvent("page", { timeout: 15_000 }),
+          wPage27.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup27.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup27.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup27.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup27.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup27.locator('button[type="submit"]').click();
+        await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await wPage27.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await wPage27.locator('[data-testid="create-bot-name-input"]').fill("周报助手");
+        await wPage27.locator('[data-testid="create-bot-instructions-input"]').fill("负责汇总每周进展并跟进发布事项。");
+        await wPage27.locator('[data-testid="create-bot-submit-btn"]').click();
+
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "周报助手",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const botsAfterCreate = await rpcCloud27("bot.list");
+        const createdBot = botsAfterCreate.find((b) => b.name === "周报助手");
+        if (!createdBot) throw new Error("27 未找到新创建的周报助手");
+        createdBotIds27.push(createdBot.id);
+        createdSessionIds27.push(createdBot.dmSessionId);
+
+        // 3) 私聊中交代偏好 -> 后台静默归纳长期记忆 -> 在「自定义」中按需打开查看
+        await sendPrompt(wPage27, "记住以后周报统一按核心进展和风险两栏整理");
+        await wPage27.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 1,
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const screenshotDm = await snap(wPage27, "27a-cloud-bot-dm-and-memory.png");
+
+        await wPage27.getByRole("button", { name: "自定义", exact: true }).click();
+        const memTextarea = wPage27.locator('[data-testid="customize-bot-memory-input"]');
+        await memTextarea.waitFor({ state: "visible", timeout: 10_000 });
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-memory-input"]')?.value || "").includes("核心进展和风险"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await closeAnyModal(wPage27);
+
+        // 4) 发起群聊 -> @ 点名名单 -> 非阻塞拍板短卡片（收起不等于答复 & 不锁输入栏）-> 口头例行任务
+        await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await wPage27.locator('[data-testid="sidebar-create-group-item"]').click();
+        await wPage27.locator('[data-testid="create-group-title-input"]').fill("版本发布协同群");
+        await wPage27.locator('[data-testid="create-group-dialog-form"] input[type="checkbox"]').first().check();
+        await wPage27.locator('[data-testid="create-group-submit-btn"]').click();
+
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "版本发布协同群",
+          undefined,
+          { timeout: 15_000 }
+        );
+        const sessionsList27 = await rpcCloud27("session.list");
+        const grp27 = sessionsList27.find((s) => s.kind === "group" && s.title === "版本发布协同群");
+        if (grp27) createdSessionIds27.push(grp27.id);
+
+        // 验证按需打开的成员名单只显示名字与头像
+        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "visible", timeout: 5_000 });
+        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+
+        // 验证输入 @ 弹出跟聊天一样的成员名单
+        const composerInput27 = wPage27.locator('[data-testid="composer-input"]');
+        await composerInput27.click();
+        await composerInput27.fill("@");
+        await wPage27.locator('[data-testid="group-mention-menu"]').waitFor({ state: "visible", timeout: 5_000 });
+        await wPage27.locator('[data-testid="group-mention-option-周报助手"]').click();
+        await sendPrompt(wPage27, "@周报助手 [need-decision] 对外群发版本发布公告");
+
+        const decisionRegion = wPage27.locator('[data-testid="bot-decision-cards-region"]');
+        await decisionRegion.waitFor({ state: "visible", timeout: 15_000 });
+        const screenshotGroup = await snap(wPage27, "27b-cloud-group-and-decision-card.png");
+
+        // 关掉卡片不等于答复，且不锁输入栏，继续口头约定每日例行任务
+        await decisionRegion.locator('button[aria-label="关掉卡片"]').first().click();
+        await wPage27.locator('[data-testid="bot-decision-dismissed-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+
+        await sendPrompt(wPage27, "@周报助手 每天早上 9 点帮我检查发布状态");
+        await wPage27.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 1,
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const routines27 = await rpcCloud27("routine.list");
+        const matchedRoutine27 = routines27.find((r) => r.botId === createdBot.id);
+        if (!matchedRoutine27) {
+          throw new Error("27 口头约定的定时任务未进入现有例行任务列表");
+        }
+        createdRoutineIds27.push(matchedRoutine27.id);
+
+        // 重新展开短卡片并点击同意
+        await wPage27.locator('[data-testid="bot-decision-reopen-btn"]').click();
+        await decisionRegion.locator('button:has-text("同意")').first().click();
+        await wPage27.waitForFunction(
+          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 2,
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const telemetry = await collectDomTelemetry(wPage27);
+        if (
+          telemetry.horizontalOverflowPx > 0 ||
+          telemetry.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry.composerVisible ||
+          !telemetry.composerUnobstructed
+        ) {
+          throw new Error(`27 Web 云端 Bot 与群聊遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+
+        return {
+          screenshots: [screenshotDm, screenshotGroup],
+          telemetry,
+          botId: createdBot.id,
+          groupSessionId: grp27?.id,
+          routineId: matchedRoutine27.id
+        };
+      } finally {
+        if (desktopCtx27) await desktopCtx27.close().catch(() => {});
+        if (webCtx27) await webCtx27.close().catch(() => {});
+        if (cloudSettingsPatched27 && origCloudSettings27?.activeModelId !== undefined) {
+          await rpcCloud27(
+            "settings.update",
+            { activeModelId: origCloudSettings27.activeModelId },
+            "27-restore-cloud-mock"
+          ).catch(() => {});
+        }
+        for (const rId of createdRoutineIds27) {
+          await rpcCloud27("routine.delete", { id: rId }, "27-clean-rtn").catch(() => {});
+        }
+        for (const sId of createdSessionIds27) {
+          await rpcCloud27("session.delete", { sessionId: sId }, "27-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds27) {
+          await rpcCloud27("bot.delete", { botId: bId }, "27-clean-bot").catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

@@ -335,6 +335,10 @@ export const RoutineDefinitionSchema = z.object({
       }
     })
     .optional(),
+  runAt: z.string().optional(),
+  oneShot: z.boolean().optional(),
+  botId: z.string().optional(),
+  targetSessionId: z.string().optional(),
   webhookEnabled: z.boolean().default(false),
   webhookSecret: z.string().optional(),
   enabled: z.boolean().default(true),
@@ -348,6 +352,119 @@ export const RoutineDefinitionSchema = z.object({
  * @author ding.shichen
  */
 export type RoutineDefinition = z.infer<typeof RoutineDefinitionSchema>;
+
+/**
+ * 会话形态枚举 Schema：普通单人会话（direct）、云端 Bot 一对一会话（bot_dm）、人与 Bot 群聊（group）。
+ * @author ding.shichen
+ */
+export const SessionKindSchema = z.enum(["direct", "bot_dm", "group"]);
+/**
+ * 会话形态枚举类型。
+ * @author ding.shichen
+ */
+export type SessionKind = z.infer<typeof SessionKindSchema>;
+
+/**
+ * 群聊或 Bot 会话成员摘要数据结构 Schema（仅展示名字与头像所需标识，不暴露职责或运行状态）。
+ * @author ding.shichen
+ */
+export const SessionParticipantSchema = z.object({
+  type: z.enum(["user", "bot"]),
+  id: z.string().min(1),
+  name: z.string().min(1)
+});
+/**
+ * 会话成员摘要类型。
+ * @author ding.shichen
+ */
+export type SessionParticipant = z.infer<typeof SessionParticipantSchema>;
+
+/**
+ * 消息发言人身份标识 Schema（用于群聊与 Bot 私聊中区分说话人与名字/头像）。
+ * @author ding.shichen
+ */
+export const MessageSenderSchema = z.object({
+  kind: z.enum(["user", "bot"]),
+  id: z.string().min(1),
+  name: z.string().min(1)
+});
+/**
+ * 消息发言人身份标识类型。
+ * @author ding.shichen
+ */
+export type MessageSender = z.infer<typeof MessageSenderSchema>;
+
+/**
+ * 云端 Bot 摘要信息数据结构 Schema。
+ * @author ding.shichen
+ */
+export const BotSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  dmSessionId: z.string().min(1),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+/**
+ * 云端 Bot 摘要信息类型。
+ * @author ding.shichen
+ */
+export type BotSummary = z.infer<typeof BotSummarySchema>;
+
+/**
+ * 云端 Bot 完整详情（含职责说明与长期记忆）数据结构 Schema。
+ * @author ding.shichen
+ */
+export const BotDetailSchema = BotSummarySchema.extend({
+  instructions: z.string().default(""),
+  memoryContent: z.string().default("")
+});
+/**
+ * 云端 Bot 完整详情类型。
+ * @author ding.shichen
+ */
+export type BotDetail = z.infer<typeof BotDetailSchema>;
+
+/**
+ * 云端 Bot 非阻塞拍板短卡片数据结构 Schema（仅含要批准的内容、关键后果及目标决策人）。
+ * @author ding.shichen
+ */
+export const BotDecisionCardSchema = z.object({
+  decisionId: z.string().min(1),
+  sessionId: z.string().min(1),
+  botId: z.string().min(1),
+  botName: z.string().min(1),
+  invocationId: z.string().min(1),
+  recipientUserId: z.string().min(1),
+  actionSummary: z.string().min(1),
+  consequence: z.string().min(1),
+  status: z.enum(["pending", "approved", "rejected"]).default("pending"),
+  createdAt: z.string(),
+  remindedAt: z.string().optional()
+});
+/**
+ * 云端 Bot 非阻塞拍板短卡片类型。
+ * @author ding.shichen
+ */
+export type BotDecisionCard = z.infer<typeof BotDecisionCardSchema>;
+
+/**
+ * Bot 在对话中承接口头定时或稍后跟进生成的待注册例行任务描述 Schema。
+ * @author ding.shichen
+ */
+export const ScheduledBotRoutineSpecSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(1),
+  scheduleCron: z.string().trim().optional(),
+  runAt: z.string().optional(),
+  delayMinutes: z.number().positive().max(43200).optional(),
+  oneShot: z.boolean().default(false)
+});
+/**
+ * Bot 口头定时/跟进待注册例行任务描述类型。
+ * @author ding.shichen
+ */
+export type ScheduledBotRoutineSpec = z.infer<typeof ScheduledBotRoutineSpecSchema>;
 
 /**
  * 当前运行环境元数据信息数据结构 Schema。

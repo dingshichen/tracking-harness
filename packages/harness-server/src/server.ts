@@ -4,6 +4,8 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
+  InternalBotDraftRequestSchema,
+  InternalBotInvokeRequestSchema,
   ManagedRuntimeContextSchema,
   resolveAttachmentMimeAndKind,
   type AttachmentRef,
@@ -121,7 +123,7 @@ export async function createHarnessServer(
     return { ok: true, managed: parsed.data.managed, modelCount: parsed.data.models.length };
   });
 
-  app.post("/rpc", async (request) => {
+  function applyRuntimeContextHeader(request: FastifyRequest): void {
     const ctxHeader = request.headers["x-harness-runtime-context"];
     if (typeof ctxHeader === "string" && ctxHeader.trim()) {
       try {
@@ -134,6 +136,38 @@ export async function createHarnessServer(
         // 忽略格式错误的运行时上下文头
       }
     }
+  }
+
+  app.post("/internal/bot-invoke", async (request, reply) => {
+    applyRuntimeContextHeader(request);
+    const parsed = InternalBotInvokeRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: "Invalid bot invoke request", details: parsed.error.flatten() });
+    }
+    try {
+      return await engine.invokeCloudBot(parsed.data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.status(500).send({ error: msg });
+    }
+  });
+
+  app.post("/internal/bot-draft", async (request, reply) => {
+    applyRuntimeContextHeader(request);
+    const parsed = InternalBotDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: "Invalid bot draft request", details: parsed.error.flatten() });
+    }
+    try {
+      return await engine.draftCloudBot(parsed.data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.status(500).send({ error: msg });
+    }
+  });
+
+  app.post("/rpc", async (request) => {
+    applyRuntimeContextHeader(request);
     const clientContext = parseClientContext(request.headers as Record<string, unknown>);
     return dispatchJsonRpc(request.body, { engine, driver, ptyManager, clientContext });
   });

@@ -7,9 +7,12 @@ import {
   MessageSquareDashed,
   PanelLeftOpen,
   PanelRightOpen,
+  Plus,
   RefreshCw,
   Share2,
+  Sparkles,
   Upload,
+  Users,
   WifiOff,
   X
 } from "lucide-react";
@@ -219,8 +222,18 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setCloudSyncOffline,
     backgroundRefreshError,
     retryBackgroundRefresh,
-    clearBackgroundRefreshError
+    clearBackgroundRefreshError,
+    messages,
+    currentUser,
+    bots,
+    orgMembers,
+    refreshCloudBotsAndMembers,
+    openInlineBotDraft,
+    updateCloudGroupParticipants
   } = useHarnessStore();
+
+  const [groupMembersOpen, setGroupMembersOpen] = useState(false);
+  const [groupAddExpand, setGroupAddExpand] = useState(false);
 
   const { openContextMenu } = useContextMenu();
   const requiresCcAuth = Boolean(
@@ -913,7 +926,167 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="relative flex shrink-0 items-center gap-1.5">
+            {executionMode === "cloud" &&
+              activeSession &&
+              (!activeSession.kind || activeSession.kind === "direct") &&
+              !isEphemeralActive &&
+              messages.length > 0 && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  pill
+                  data-testid="header-draft-bot-btn"
+                  title="存为 Bot"
+                  onClick={() => void openInlineBotDraft()}
+                  className="px-2.5 py-1 font-normal"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>存为 Bot</span>
+                </Button>
+              )}
+
+            {executionMode === "cloud" && activeSession?.kind === "group" && (
+              <div className="relative">
+                <Button
+                  variant={groupMembersOpen ? "soft" : "ghost"}
+                  size="xs"
+                  pill
+                  data-testid="header-group-members-btn"
+                  aria-expanded={groupMembersOpen}
+                  title="成员"
+                  onClick={() => {
+                    const next = !groupMembersOpen;
+                    setGroupMembersOpen(next);
+                    setGroupAddExpand(false);
+                    if (next) {
+                      void refreshCloudBotsAndMembers();
+                    }
+                  }}
+                  className="px-2.5 py-1 font-normal"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>成员{activeSession.participants ? ` · ${activeSession.participants.length}` : ""}</span>
+                </Button>
+
+                {groupMembersOpen && (
+                  <div
+                    data-testid="group-members-popover"
+                    className="absolute right-0 top-9 z-40 w-60 rounded-xl p-2.5 text-xs bg-elevated border border-strong shadow-popover"
+                  >
+                    <div className="mb-1.5 flex items-center justify-between px-1">
+                      <span className="font-medium text-fg">群成员</span>
+                      <button
+                        type="button"
+                        aria-label="关闭成员名单"
+                        onClick={() => setGroupMembersOpen(false)}
+                        className="rounded p-0.5 hover:bg-hover text-fg-muted"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="max-h-52 space-y-1 overflow-y-auto">
+                      {(activeSession.participants ?? []).map((part) => (
+                        <div
+                          key={`${part.type}:${part.id}`}
+                          data-testid={`group-member-row-${part.type}-${part.id}`}
+                          className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
+                              part.type === "bot"
+                                ? "bg-accent-soft text-accent"
+                                : "bg-sidebar border border-subtle text-fg-secondary"
+                            }`}
+                          >
+                            {part.name.trim()[0] ?? "?"}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{part.name}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {(() => {
+                      const existingUserIds = new Set(
+                        (activeSession.participants ?? [])
+                          .filter((p) => p.type === "user")
+                          .map((p) => p.id)
+                      );
+                      const existingBotIds = new Set(
+                        (activeSession.participants ?? [])
+                          .filter((p) => p.type === "bot")
+                          .map((p) => p.id)
+                      );
+                      const candidateUsers = orgMembers.filter(
+                        (m) => m.userId !== currentUser?.id && !existingUserIds.has(m.userId)
+                      );
+                      const candidateBots = bots.filter((b) => !existingBotIds.has(b.id));
+                      if (candidateUsers.length === 0 && candidateBots.length === 0) {
+                        return null;
+                      }
+                      return (
+                        <div className="mt-2 pt-2 border-t border-subtle">
+                          {!groupAddExpand ? (
+                            <button
+                              type="button"
+                              data-testid="group-members-add-toggle-btn"
+                              onClick={() => setGroupAddExpand(true)}
+                              className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-fg-secondary hover:bg-hover"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>添加成员</span>
+                            </button>
+                          ) : (
+                            <div className="max-h-36 space-y-1 overflow-y-auto">
+                              {candidateBots.map((b) => (
+                                <button
+                                  key={`add-bot-${b.id}`}
+                                  type="button"
+                                  data-testid={`group-add-bot-${b.id}`}
+                                  onClick={() =>
+                                    void updateCloudGroupParticipants({
+                                      sessionId: activeSession.id,
+                                      addBotIds: [b.id]
+                                    })
+                                  }
+                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-hover text-fg"
+                                >
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent">
+                                    {b.name.trim()[0] ?? "B"}
+                                  </span>
+                                  <span className="truncate">{b.name}</span>
+                                </button>
+                              ))}
+                              {candidateUsers.map((m) => (
+                                <button
+                                  key={`add-user-${m.userId}`}
+                                  type="button"
+                                  data-testid={`group-add-user-${m.userId}`}
+                                  onClick={() =>
+                                    void updateCloudGroupParticipants({
+                                      sessionId: activeSession.id,
+                                      addUserIds: [m.userId]
+                                    })
+                                  }
+                                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-hover text-fg"
+                                >
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary">
+                                    {m.displayName.trim()[0] ?? "U"}
+                                  </span>
+                                  <span className="truncate">{m.displayName}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+              </div>
+            )}
+
             {activeSessionId && (
               <DropdownButton
                 data-testid="workbench-export-btn"

@@ -16,6 +16,7 @@ export interface EnsureSandboxOptions {
   image?: string;
   internalToken?: string;
   limits?: SandboxResourceLimits;
+  enableDesktop?: boolean;
 }
 
 export interface SandboxEndpointInfo {
@@ -134,6 +135,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     this.tokenByWorkspace.set(workspaceId, internalToken);
 
     let container: Docker.Container;
+    const enableDesktop = options.enableDesktop !== false;
     if (!match) {
       const safe = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
       const limits = {
@@ -141,29 +143,35 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
         nanoCpus: options.limits?.nanoCpus ?? this.defaultLimits.nanoCpus,
         pidsLimit: options.limits?.pidsLimit ?? this.defaultLimits.pidsLimit
       };
+      const containerEnv = [
+        `SANDBOX_ID=${name}`,
+        `HARNESS_DRIVER_MODE=sandbox`,
+        `HARNESS_SERVER_HOST=0.0.0.0`,
+        `HARNESS_SERVER_PORT=14310`,
+        `SANDBOX_WORKSPACE_DIR=/workspace`,
+        `SANDBOX_DATA_DIR=/data`,
+        `SANDBOX_DB_PATH=/data/harness.db`,
+        `HARNESS_INTERNAL_TOKEN=${internalToken}`,
+        `SANDBOX_ENABLE_DESKTOP=${enableDesktop ? "true" : "false"}`,
+        ...(enableDesktop ? ["DISPLAY=:99"] : [])
+      ];
       container = await this.docker.createContainer({
         name,
         Image: targetImage,
-        Env: [
-          `SANDBOX_ID=${name}`,
-          `HARNESS_DRIVER_MODE=sandbox`,
-          `HARNESS_SERVER_HOST=0.0.0.0`,
-          `HARNESS_SERVER_PORT=14310`,
-          `SANDBOX_WORKSPACE_DIR=/workspace`,
-          `SANDBOX_DATA_DIR=/data`,
-          `SANDBOX_DB_PATH=/data/harness.db`,
-          `HARNESS_INTERNAL_TOKEN=${internalToken}`,
-          `DISPLAY=:99`
-        ],
+        Env: containerEnv,
         Labels: {
           "th.managed": "true",
           "th.userId": userId,
           "th.workspaceId": workspaceId
         },
-        ExposedPorts: {
-          "14310/tcp": {},
-          "6080/tcp": {}
-        },
+        ExposedPorts: enableDesktop
+          ? {
+              "14310/tcp": {},
+              "6080/tcp": {}
+            }
+          : {
+              "14310/tcp": {}
+            },
         HostConfig: {
           NetworkMode: this.networkName,
           Binds: [`th_ws_${safe}:/workspace`, `th_data_${safe}:/data`],
@@ -200,7 +208,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       status: "running",
       image: inspect.Config?.Image || targetImage,
       serverUrl,
-      vncWsUrl,
+      vncWsUrl: enableDesktop ? vncWsUrl : "",
       internalToken,
       createdAt: inspect.Created
     };
@@ -339,7 +347,7 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
       status: "running",
       image: "local-process",
       serverUrl,
-      vncWsUrl: "ws://127.0.0.1:6080",
+      vncWsUrl: options.enableDesktop === false ? "" : "ws://127.0.0.1:6080",
       internalToken,
       createdAt: new Date().toISOString()
     };

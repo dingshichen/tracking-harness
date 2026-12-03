@@ -1,0 +1,357 @@
+// @vitest-environment happy-dom
+import React from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotDecisionCard, SessionSummary } from "@tracking-harness/protocol";
+import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
+import { ContextMenuProvider } from "../components/ContextMenu.js";
+import { LeftSidebar } from "../components/LeftSidebar.js";
+import { RightInspector } from "../components/RightInspector.js";
+import { CustomizeModal, SettingsModal } from "../components/Modals.js";
+import { BotDecisionShortCards, InlineBotDraftCard } from "../components/ChatThread.js";
+import { useHarnessStore } from "../store/useHarnessStore.js";
+
+/**
+ * 云端工作台 Bot 创建、原位短稿、会话列表净化、拍板短卡片非阻塞收起及自定义说明/记忆测试。
+ * @author ding.shichen
+ */
+
+const defaultBridge = createBrowserPlatformBridge({
+  defaultServerUrl: "http://127.0.0.1:17721",
+  defaultControlCenterUrl: "http://127.0.0.1:17721"
+});
+
+describe("cloud bot & group chat workbench UI", () => {
+  beforeEach(() => {
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      authStatus: "authenticated",
+      connected: true,
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      sessions: [],
+      sessionGroups: [],
+      activeSessionId: null,
+      messages: [],
+      bots: [],
+      orgMembers: [],
+      inlineBotDraft: null,
+      pendingBotDecisions: [],
+      dismissedDecisionIds: {},
+      pendingInterrupt: null
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("hides all bot and group entry points in local-daemon mode, and shows sidebar create entry only in cloud mode", () => {
+    const { rerender } = render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+
+    // 本机模式下不出现创建 Bot / 建群入口
+    expect(screen.queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
+
+    // 切换至云端模式后，新建对话旁出现创建/建群入口，且设置弹窗内不重复堆放创建入口
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      settingsModalOpen: true
+    });
+    rerender(
+      <ContextMenuProvider>
+        <LeftSidebar />
+        <SettingsModal />
+      </ContextMenuProvider>
+    );
+
+    expect(screen.getByTestId("sidebar-cloud-im-create-btn")).toBeTruthy();
+    expect(screen.queryByText("创建 Bot")).toBeNull();
+  });
+
+  it("renders bot_dm and group session rows with only name and latest message preview (no status badges or sync tags)", () => {
+    const dmSession: SessionSummary = {
+      id: "sess_bot_dm_1",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      lastMessagePreview: "已整理好本周重点进展",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 4,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:05:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_1",
+      title: "发布协同群",
+      kind: "group",
+      lastMessagePreview: "发布助手：今晚窗口一切正常",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_2", name: "发布助手" }
+      ],
+      status: "awaiting_approval",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 6,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:06:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      sessions: [grpSession, dmSession],
+      activeSessionId: dmSession.id,
+      cloudSyncStatus: "error",
+      cloudSyncError: "network error"
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+        <RightInspector platformBridge={defaultBridge} />
+      </ContextMenuProvider>
+    );
+
+    // 侧栏显示名字与最近一句，不显示运行中聚合区、运行状态胶囊、同步状态提示
+    expect(screen.getByText("周报助手")).toBeTruthy();
+    expect(screen.getByTestId("im-session-preview-sess_bot_dm_1").textContent).toBe(
+      "已整理好本周重点进展"
+    );
+    expect(screen.getByTestId("im-session-preview-sess_grp_1").textContent).toBe(
+      "发布助手：今晚窗口一切正常"
+    );
+    expect(screen.queryByTestId("sidebar-running-sessions")).toBeNull();
+    expect(screen.queryByTestId("session-status-badge-sess_bot_dm_1")).toBeNull();
+    expect(screen.queryByTestId("session-status-badge-sess_grp_1")).toBeNull();
+    expect(screen.queryByTestId("session-sync-meta")).toBeNull();
+
+    // 右侧检查器在 Bot 会话下不显示内置浏览器 / noVNC 虚拟桌面按钮
+    expect(screen.queryByTitle("打开/关闭内置浏览器 / noVNC")).toBeNull();
+  });
+
+  it("supports inline editable bot draft confirmation and non-blocking dismissible decision short cards", async () => {
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.create") {
+        return {
+          bot: {
+            id: "bot_new",
+            name: "巡检搭档",
+            dmSessionId: "sess_new_dm",
+            instructions: "每天跟进构建",
+            memoryContent: "",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          session: {
+            id: "sess_new_dm",
+            title: "巡检搭档",
+            kind: "bot_dm" as const,
+            botId: "bot_new",
+            status: "idle" as const,
+            permissionMode: "auto" as const,
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          }
+        };
+      }
+      if (method === "session.get") {
+        return {
+          session: {
+            id: "sess_new_dm",
+            title: "巡检搭档",
+            kind: "bot_dm",
+            botId: "bot_new",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          pendingDecisions: []
+        };
+      }
+      return {};
+    });
+
+    const card: BotDecisionCard = {
+      decisionId: "dec_short_1",
+      sessionId: "sess_new_dm",
+      botId: "bot_new",
+      botName: "巡检搭档",
+      invocationId: "inv_1",
+      recipientUserId: "usr_1",
+      actionSummary: "执行全组告警静音 1 小时",
+      consequence: "静音期间非紧急告警将暂不推送",
+      status: "pending",
+      createdAt: "2026-12-02T10:20:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
+      activeSessionId: "sess_src",
+      sessions: [
+        {
+          id: "sess_src",
+          title: "原对话",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 2,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      inlineBotDraft: {
+        sessionId: "sess_src",
+        name: "巡检助手初稿",
+        instructions: "每天跟进构建",
+        loading: false,
+        submitting: false
+      }
+    });
+
+    const { rerender } = render(
+      <>
+        <InlineBotDraftCard />
+        <BotDecisionShortCards />
+      </>
+    );
+
+    const nameInput = screen.getByTestId("inline-bot-draft-name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "巡检搭档" } });
+    fireEvent.click(screen.getByTestId("inline-bot-draft-confirm-btn"));
+
+    await waitFor(() => {
+      expect(useHarnessStore.getState().activeSessionId).toBe("sess_new_dm");
+    });
+
+    // 注入一张待决拍板短卡片，验证关掉卡片不等于答复，且不会设置阻塞输入栏的 pendingInterrupt
+    useHarnessStore.setState({
+      pendingBotDecisions: [card]
+    });
+    rerender(
+      <>
+        <InlineBotDraftCard />
+        <BotDecisionShortCards />
+      </>
+    );
+
+    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
+    const cardEl = screen.getByTestId("bot-decision-card-dec_short_1");
+    expect(within(cardEl).getByText("执行全组告警静音 1 小时")).toBeTruthy();
+    expect(within(cardEl).getByText("静音期间非紧急告警将暂不推送")).toBeTruthy();
+
+    // 点击关掉卡片按钮：仅收起，绝不调用 session.resolveBotDecision
+    fireEvent.click(screen.getByTestId("bot-decision-dismiss-dec_short_1"));
+    expect(
+      callSpy.mock.calls.some(([m]) => m === "session.resolveBotDecision")
+    ).toBe(false);
+    expect(screen.getByTestId("bot-decision-dismissed-bar").textContent).toContain(
+      "还有 1 项待确认"
+    );
+
+    // 重新展开并点击同意
+    fireEvent.click(screen.getByTestId("bot-decision-reopen-btn"));
+    fireEvent.click(screen.getByTestId("bot-decision-approve-dec_short_1"));
+    await waitFor(() => {
+      expect(
+        callSpy.mock.calls.some(([m]) => m === "session.resolveBotDecision")
+      ).toBe(true);
+    });
+  });
+
+  it("allows viewing and editing bot instructions and long-term memory on demand inside CustomizeModal", async () => {
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.list") {
+        return [
+          {
+            id: "bot_1",
+            name: "周报助手",
+            dmSessionId: "sess_dm_1",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          }
+        ];
+      }
+      if (method === "bot.get") {
+        return {
+          id: "bot_1",
+          name: "周报助手",
+          dmSessionId: "sess_dm_1",
+          instructions: "负责收集团队每周重点",
+          memoryContent: "- 周五下午 4 点前截稿",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        };
+      }
+      if (method === "bot.update") {
+        return {
+          id: "bot_1",
+          name: "周报助手",
+          dmSessionId: "sess_dm_1",
+          instructions: "负责收集并精简团队每周重点",
+          memoryContent: "- 周五下午 5 点前截稿",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:10:00.000Z"
+        };
+      }
+      if (method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "unauthenticated",
+      customizeModalOpen: true,
+      bots: [
+        {
+          id: "bot_1",
+          name: "周报助手",
+          dmSessionId: "sess_dm_1",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    render(<CustomizeModal />);
+
+    fireEvent.click(screen.getByTestId("customize-bots-toggle-btn"));
+    const memInput = (await screen.findByTestId(
+      "customize-bot-memory-input"
+    )) as HTMLTextAreaElement;
+    expect(memInput.value).toContain("周五下午 4 点前截稿");
+
+    fireEvent.change(memInput, { target: { value: "- 周五下午 5 点前截稿" } });
+    fireEvent.click(screen.getByTestId("customize-bot-save-btn"));
+
+    await waitFor(() => {
+      expect(callSpy.mock.calls.some(([m]) => m === "bot.update")).toBe(true);
+    });
+  });
+});

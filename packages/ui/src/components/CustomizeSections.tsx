@@ -1279,3 +1279,224 @@ export const CustomizeMemorySection: React.FC<{
     </section>
   );
 };
+
+/**
+ * 云端模式下按需打开查看与修改指定 Bot 的职责说明与长期记忆。
+ * @author ding.shichen
+ */
+export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
+  const {
+    executionMode,
+    bots,
+    sessions,
+    activeSessionId,
+    refreshCloudBotsAndMembers,
+    getCloudBotDetail,
+    updateCloudBot
+  } = useHarnessStore();
+
+  const [expanded, setExpanded] = useState(false);
+  const [selectedBotId, setSelectedBotId] = useState<string>("");
+  const [nameDraft, setNameDraft] = useState("");
+  const [instructionsDraft, setInstructionsDraft] = useState("");
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [savingBot, setSavingBot] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!modalOpen || executionMode !== "cloud") return;
+    void refreshCloudBotsAndMembers();
+    const activeSess = sessions.find((s) => s.id === activeSessionId);
+    if (activeSess?.kind === "bot_dm" && activeSess.botId) {
+      setSelectedBotId(activeSess.botId);
+      setExpanded(true);
+    }
+  }, [modalOpen, executionMode, activeSessionId, sessions, refreshCloudBotsAndMembers]);
+
+  useEffect(() => {
+    if (!expanded || executionMode !== "cloud") return;
+    const targetId = selectedBotId || bots[0]?.id || "";
+    if (!targetId) return;
+    if (targetId !== selectedBotId) {
+      setSelectedBotId(targetId);
+      return;
+    }
+    let cancelled = false;
+    setLoadingDetail(true);
+    setFeedback(null);
+    void getCloudBotDetail(targetId)
+      .then((detail) => {
+        if (cancelled) return;
+        setNameDraft(detail.name);
+        setInstructionsDraft(detail.instructions);
+        setMemoryDraft(detail.memoryContent);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setFeedback({
+          ok: false,
+          text: err instanceof Error ? err.message : String(err)
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDetail(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, executionMode, selectedBotId, bots, getCloudBotDetail]);
+
+  if (executionMode !== "cloud") return null;
+
+  const handleSaveBot = async () => {
+    if (!selectedBotId || savingBot) return;
+    setSavingBot(true);
+    setFeedback(null);
+    try {
+      await updateCloudBot({
+        botId: selectedBotId,
+        name: nameDraft.trim() || undefined,
+        instructions: instructionsDraft,
+        memoryContent: memoryDraft
+      });
+      setFeedback({ ok: true, text: "已保存" });
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text: `保存失败：${err instanceof Error ? err.message : String(err)}`
+      });
+    } finally {
+      setSavingBot(false);
+    }
+  };
+
+  return (
+    <section
+      data-testid="customize-cloud-bots-section"
+      className="pt-3 border-t border-subtle"
+    >
+      <div className="flex items-center justify-between">
+        <button
+          type="button"
+          data-testid="customize-bots-toggle-btn"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex items-center gap-1.5 text-sm font-semibold text-fg hover:opacity-85"
+        >
+          <span>Bot 说明与记忆</span>
+          <span className="text-xs font-normal text-fg-muted">
+            {expanded ? "收起" : "打开"}
+          </span>
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="mt-2.5 space-y-3">
+          {bots.length === 0 ? (
+            <div className="rounded-xl px-3 py-2.5 text-xs bg-sidebar border border-subtle text-fg-muted">
+              还没有 Bot
+            </div>
+          ) : (
+            <>
+              {bots.length > 1 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {bots.map((b) => {
+                    const isSelected = b.id === selectedBotId;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        data-testid={`customize-select-bot-${b.id}`}
+                        onClick={() => setSelectedBotId(b.id)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                          isSelected
+                            ? "bg-active text-fg border border-strong"
+                            : "bg-sidebar text-fg-secondary border border-subtle hover:bg-hover"
+                        }`}
+                      >
+                        {b.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {loadingDetail ? (
+                <div className="py-3 text-xs text-fg-muted">加载中...</div>
+              ) : (
+                <div className="space-y-3 rounded-xl p-3 bg-sidebar border border-subtle">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                      名字
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="customize-bot-name-input"
+                      value={nameDraft}
+                      onChange={(e) => {
+                        setNameDraft(e.target.value);
+                        setFeedback(null);
+                      }}
+                      className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                      说明
+                    </label>
+                    <textarea
+                      rows={3}
+                      data-testid="customize-bot-instructions-input"
+                      value={instructionsDraft}
+                      onChange={(e) => {
+                        setInstructionsDraft(e.target.value);
+                        setFeedback(null);
+                      }}
+                      placeholder="暂无说明"
+                      className="w-full rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                      记忆
+                    </label>
+                    <textarea
+                      rows={4}
+                      data-testid="customize-bot-memory-input"
+                      value={memoryDraft}
+                      onChange={(e) => {
+                        setMemoryDraft(e.target.value);
+                        setFeedback(null);
+                      }}
+                      placeholder="暂无记录"
+                      className="w-full rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    {feedback && (
+                      <span
+                        role="status"
+                        className={`text-xs ${feedback.ok ? "text-fg-secondary" : "text-danger"}`}
+                      >
+                        {feedback.text}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="customize-bot-save-btn"
+                      disabled={savingBot || !nameDraft.trim()}
+                      onClick={() => void handleSaveBot()}
+                      className="rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-60 bg-accent"
+                    >
+                      {savingBot ? "保存中..." : "保存"}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
