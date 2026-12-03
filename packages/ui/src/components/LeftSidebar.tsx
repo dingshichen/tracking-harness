@@ -342,6 +342,25 @@ export const LeftSidebar: React.FC = () => {
     () => (isCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
     [isCloudGroupedMode, ungroupedSessions]
   );
+  const groupChatCandidates = useMemo<
+    Array<{ key: string; kind: "bot" | "user"; id: string; name: string }>
+  >(() => {
+    const botItems = bots.map((b) => ({
+      key: `bot:${b.id}`,
+      kind: "bot" as const,
+      id: b.id,
+      name: b.name
+    }));
+    const userItems = orgMembers
+      .filter((m) => m.userId !== currentUser?.id)
+      .map((m) => ({
+        key: `user:${m.userId}`,
+        kind: "user" as const,
+        id: m.userId,
+        name: m.displayName
+      }));
+    return [...botItems, ...userItems];
+  }, [bots, orgMembers, currentUser?.id]);
 
   if (!leftSidebarOpen) return null;
 
@@ -2041,7 +2060,7 @@ export const LeftSidebar: React.FC = () => {
               e.preventDefault();
               if (groupChatSubmitting) return;
               if (selectedGroupUserIds.length === 0 && selectedGroupBotIds.length === 0) {
-                setGroupChatError("请至少选择一位成员或一个 Bot");
+                setGroupChatError("请至少选择一位成员");
                 return;
               }
               setGroupChatSubmitting(true);
@@ -2063,90 +2082,67 @@ export const LeftSidebar: React.FC = () => {
             }}
           >
             <div>
-              <label className="mb-1 block text-xs font-medium text-fg-secondary">
-                群名称（可选）
+              <label
+                htmlFor="create-group-title-input"
+                className="mb-1 block text-xs font-medium text-fg-secondary"
+              >
+                群名称
               </label>
               <Input
+                id="create-group-title-input"
                 data-testid="create-group-title-input"
                 value={groupChatTitleDraft}
                 onChange={(e) => setGroupChatTitleDraft(e.target.value)}
-                placeholder="留空则按成员名称生成"
               />
             </div>
 
-            <div>
-              <div className="mb-1 text-xs font-medium text-fg-secondary">选择 Bot</div>
-              {bots.length === 0 ? (
-                <div className="rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle text-fg-muted">
-                  还没有 Bot
-                </div>
-              ) : (
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle">
-                  {bots.map((b) => {
-                    const checked = selectedGroupBotIds.includes(b.id);
-                    return (
-                      <label
-                        key={b.id}
-                        className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => {
-                            setGroupChatError(null);
-                            setSelectedGroupBotIds((prev) =>
-                              checked ? prev.filter((id) => id !== b.id) : [...prev, b.id]
-                            );
-                          }}
-                          className="accent-accent"
-                        />
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent">
-                          {b.name.trim()[0] ?? "B"}
-                        </span>
-                        <span className="truncate">{b.name}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
+            <div
+              data-testid="create-group-candidates-list"
+              className="slim-scroll max-h-56 min-h-12 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle"
+            >
+              {groupChatCandidates.map((cand) => {
+                const checked =
+                  cand.kind === "bot"
+                    ? selectedGroupBotIds.includes(cand.id)
+                    : selectedGroupUserIds.includes(cand.id);
+                return (
+                  <label
+                    key={cand.key}
+                    data-testid={`create-group-candidate-${cand.kind}-${cand.id}`}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        setGroupChatError(null);
+                        if (cand.kind === "bot") {
+                          setSelectedGroupBotIds((prev) =>
+                            checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
+                          );
+                        } else {
+                          setSelectedGroupUserIds((prev) =>
+                            checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
+                          );
+                        }
+                      }}
+                      className="accent-accent"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
+                        cand.kind === "bot"
+                          ? "bg-accent-soft text-accent"
+                          : "bg-elevated border border-subtle text-fg-secondary"
+                      }`}
+                    >
+                      {cand.name.trim()[0] ?? "?"}
+                    </span>
+                    <span className="truncate">{cand.name}</span>
+                  </label>
+                );
+              })}
             </div>
-
-            {orgMembers.filter((m) => m.userId !== currentUser?.id).length > 0 && (
-              <div>
-                <div className="mb-1 text-xs font-medium text-fg-secondary">选择成员</div>
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle">
-                  {orgMembers
-                    .filter((m) => m.userId !== currentUser?.id)
-                    .map((m) => {
-                      const checked = selectedGroupUserIds.includes(m.userId);
-                      return (
-                        <label
-                          key={m.userId}
-                          className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              setGroupChatError(null);
-                              setSelectedGroupUserIds((prev) =>
-                                checked
-                                  ? prev.filter((id) => id !== m.userId)
-                                  : [...prev, m.userId]
-                              );
-                            }}
-                            className="accent-accent"
-                          />
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary">
-                            {m.displayName.trim()[0] ?? "U"}
-                          </span>
-                          <span className="truncate">{m.displayName}</span>
-                        </label>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
 
             {groupChatError && (
               <p role="alert" className="text-xs text-danger">

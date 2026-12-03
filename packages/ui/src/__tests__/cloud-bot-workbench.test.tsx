@@ -2207,4 +2207,136 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
+  it("unifies create-group candidate picker with mention list, removes section headers/empty copy and placeholder hint (#271)", async () => {
+    const nowIso = "2026-12-03T08:00:00.000Z";
+    const createGroupSpy = vi.fn(async () => ({
+      id: "sess_grp_created_271",
+      title: "周报助手、李四",
+      kind: "group" as const,
+      status: "idle" as const,
+      permissionMode: "auto" as const,
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    }));
+    const origCreateGroup = useHarnessStore.getState().createCloudGroupSession;
+    const origRefreshBots = useHarnessStore.getState().refreshCloudBotsAndMembers;
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u_self",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [
+        {
+          id: "sess_grp_existing_271",
+          title: "已有协同群",
+          kind: "group",
+          participants: [{ type: "user", id: "u_self", name: "张三" }],
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ],
+      bots: [],
+      orgMembers: [],
+      refreshCloudBotsAndMembers: vi.fn(async () => {}),
+      createCloudGroupSession: createGroupSpy
+    });
+
+    try {
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      // 1) 从「群聊」分段标题旁 + 按钮打开发起群聊弹窗，无可选对象时不显示「还没有 Bot」「选择 Bot」「选择成员」和解释性 placeholder
+      fireEvent.click(screen.getByTestId("sidebar-group-chats-section-add-btn"));
+
+      const emptyDialogForm = screen.getByTestId("create-group-dialog-form");
+      expect(within(emptyDialogForm).queryByText("选择 Bot")).toBeNull();
+      expect(within(emptyDialogForm).queryByText("选择成员")).toBeNull();
+      expect(within(emptyDialogForm).queryByText("还没有 Bot")).toBeNull();
+      const emptyList = within(emptyDialogForm).getByTestId("create-group-candidates-list");
+      expect(emptyList.children.length).toBe(0);
+
+      const titleInput = within(emptyDialogForm).getByTestId(
+        "create-group-title-input"
+      ) as HTMLInputElement;
+      expect(titleInput.getAttribute("placeholder") ?? "").not.toContain("留空则按成员名称生成");
+
+      // 空勾选提交时显示统一的提示
+      fireEvent.click(within(emptyDialogForm).getByTestId("create-group-submit-btn"));
+      expect(within(emptyDialogForm).getByRole("alert").textContent).toBe("请至少选择一位成员");
+
+      // 2) 同时存在 Bot 与其他成员时：合并为单一列表，只展示头像和名字，并排除当前登录用户本人
+      act(() => {
+        useHarnessStore.setState({
+          bots: [
+            {
+              id: "bot_1",
+              name: "周报助手",
+              dmSessionId: "sess_dm_1",
+              isOwner: true,
+              shareScope: "private",
+              sharedUserIds: [],
+              createdAt: nowIso,
+              updatedAt: nowIso
+            }
+          ],
+          orgMembers: [
+            { userId: "u_self", displayName: "张三" },
+            { userId: "u_other", displayName: "李四" }
+          ]
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      const dialogForm = screen.getByTestId("create-group-dialog-form");
+      expect(within(dialogForm).queryByText("选择 Bot")).toBeNull();
+      expect(within(dialogForm).queryByText("选择成员")).toBeNull();
+      const list = within(dialogForm).getByTestId("create-group-candidates-list");
+      expect(within(list).getByTestId("create-group-candidate-bot-bot_1")).toBeTruthy();
+      expect(within(list).getByTestId("create-group-candidate-user-u_other")).toBeTruthy();
+      expect(within(list).queryByTestId("create-group-candidate-user-u_self")).toBeNull();
+
+      // 勾选 Bot 与成员、群名留空提交 -> title 为 undefined，成员与 Bot 均传入
+      fireEvent.click(
+        within(within(list).getByTestId("create-group-candidate-bot-bot_1")).getByRole("checkbox")
+      );
+      fireEvent.click(
+        within(within(list).getByTestId("create-group-candidate-user-u_other")).getByRole("checkbox")
+      );
+      fireEvent.click(within(dialogForm).getByTestId("create-group-submit-btn"));
+
+      await waitFor(() => {
+        expect(createGroupSpy).toHaveBeenCalledWith({
+          title: undefined,
+          participantUserIds: ["u_other"],
+          participantBotIds: ["bot_1"]
+        });
+      });
+    } finally {
+      useHarnessStore.setState({
+        createCloudGroupSession: origCreateGroup,
+        refreshCloudBotsAndMembers: origRefreshBots
+      });
+    }
+  });
+
 });
