@@ -51,6 +51,8 @@ import {
 } from "../utils/labels.js";
 import {
   isAwaitingInterruptStatus,
+  isBotOrGroupSession,
+  resolveActiveSession,
   resolveMessageTimelineSegments,
   resolveRightPaneVisibility,
   resolveSessionControlRole,
@@ -1464,10 +1466,10 @@ const AssistantMessageRow: React.FC = () => {
     }
   };
 
-  const isCloudImSession =
-    executionMode === "cloud" &&
-    (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
+  const isImSession = isBotOrGroupSession(activeSession);
+  const isCloudImSession = executionMode === "cloud" && isImSession;
   const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
+  const visibleDiffs = isImSession ? [] : diffs;
   const botSenderName =
     storeMsg?.sender?.name ||
     (activeSession?.kind === "bot_dm" ? activeSession.title : "");
@@ -1635,7 +1637,7 @@ const AssistantMessageRow: React.FC = () => {
         <div className="space-y-2" data-testid="assistant-timeline-segments">
           {timelineSegments.map((seg, segIdx) => {
             if (seg.kind === "activity") {
-              if (isCloudImSession) {
+              if (isImSession) {
                 return null;
               }
               const segTools = seg.toolCallIds
@@ -1677,9 +1679,9 @@ const AssistantMessageRow: React.FC = () => {
       )}
 
       {/* Inline Diff & Artifact Pills */}
-      {(diffs.length > 0 || artifacts.length > 0) && (
+      {(visibleDiffs.length > 0 || artifacts.length > 0) && (
         <div className="mt-2.5 flex flex-wrap gap-2" data-message-pills>
-          {diffs.slice(-3).map((d) => (
+          {visibleDiffs.slice(-3).map((d) => (
             <button
               key={d.diffId}
               type="button"
@@ -1748,7 +1750,7 @@ const AssistantMessageRow: React.FC = () => {
         </div>
       )}
 
-      {!isCloudImSession && matchedTraceRun && (
+      {!isImSession && matchedTraceRun && (
         <div className="mt-1.5 flex items-center">
           <button
             type="button"
@@ -1770,9 +1772,10 @@ const AssistantMessageRow: React.FC = () => {
 
 export const LiveTodoStrip: React.FC = () => {
   const todos = useHarnessStore((s) => s.todos);
+  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const [expanded, setExpanded] = useState(true);
   const contentId = React.useId();
-  if (todos.length === 0) return null;
+  if (isImSession || todos.length === 0) return null;
 
   return (
     <div data-live-todo-container className="min-w-0 shrink-0 px-6 pb-3">
@@ -2976,6 +2979,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
 }) => {
   const messages = useHarnessStore((s) => s.messages);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const sessionsLoading = useHarnessStore((s) => s.sessionsLoading);
   const sessionsCount = useHarnessStore((s) => s.sessions.length);
   const loadingSessionId = useHarnessStore((s) => s.loadingSessionId);
@@ -3324,12 +3328,16 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             shortcut: "Ctrl+O",
             onSelect: cycleViewDensity
           },
-          {
-            id: "thread-terminal",
-            label: "切换内置终端",
-            shortcut: "Ctrl+`",
-            onSelect: () => togglePanel("terminal")
-          }
+          ...(isImSession
+            ? []
+            : [
+                {
+                  id: "thread-terminal",
+                  label: "切换内置终端",
+                  shortcut: "Ctrl+`",
+                  onSelect: () => togglePanel("terminal")
+                }
+              ])
         ]);
       }}
       className="flex h-full flex-col overflow-hidden"
@@ -3416,7 +3424,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
               }}
             />
             <BotActivityStatusBar />
-            {compactions.length > 0 && (
+            {!isImSession && compactions.length > 0 && (
               <div
                 data-testid="chat-compaction-banner"
                 className="my-3 flex items-center justify-center"
@@ -3442,7 +3450,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
       </ThreadPrimitive.Viewport>
-      <LiveTodoStrip />
+      {!isImSession && <LiveTodoStrip />}
     </ThreadPrimitive.Root>
     {actionDialog && (
       <MessageActionConfirmDialog

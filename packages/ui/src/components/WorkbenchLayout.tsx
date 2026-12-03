@@ -20,6 +20,7 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button, DropdownButton } from "../primitives/index.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import {
+  isBotOrGroupSession,
   resolveActiveSession,
   resolveRightPaneVisibility,
   useHarnessStore
@@ -298,6 +299,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         setModalOpen("sideChat", !sideChatOpen);
       } else if (mod && e.key === "`") {
         e.preventDefault();
+        if (isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))) return;
         if (window.innerWidth <= 1200 && sideChatOpen) setModalOpen("sideChat", false);
         togglePanel("terminal");
       }
@@ -412,13 +414,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ]);
   };
 
-  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace } =
-    resolveRightPaneVisibility(openPanels, activeArtifactId);
   const activeSession = resolveActiveSession({
     sessions,
     activeSessionId,
     activeEphemeralSession
   });
+  const isImSession = isBotOrGroupSession(activeSession);
+  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace } =
+    resolveRightPaneVisibility(openPanels, activeArtifactId, {
+      disableWorkbenchPanels: isImSession
+    });
   const isEphemeralActive = Boolean(
     activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
   );
@@ -461,14 +466,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     };
   }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
-  const rightInspectorVisible = rightInspectorOpen && !sideChatOpen;
+  const effectiveRightInspectorOpen = !isImSession && rightInspectorOpen;
+  const rightInspectorVisible = effectiveRightInspectorOpen && !sideChatOpen;
   const hasRightSplit =
     (showArtifact && artifacts.length > 0) || showDiff || showBrowser || showTrace;
   const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
     viewportWidth,
     compactWorkspace,
     leftSidebarOpen,
-    rightInspectorOpen,
+    rightInspectorOpen: effectiveRightInspectorOpen,
     sideChatOpen,
     showFiles,
     hasRightSplit
@@ -515,6 +521,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   // 收到人工接管中断或回放 awaiting_takeover 会话时，自动展开接管画面（不重复强弹用户手动收起或刚刚交还的中断）
   useEffect(() => {
+    if (isImSession) {
+      lastAutoTakeoverKeyRef.current = null;
+      return;
+    }
     const sessionPrefix = `${activeSessionId ?? ""}:`;
     if (pendingInterrupt?.kind === "takeover") {
       const takeoverKey = `${sessionPrefix}${pendingInterrupt.interruptId}`;
@@ -536,7 +546,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       return;
     }
     lastAutoTakeoverKeyRef.current = null;
-  }, [activeSessionId, activeSessionStatus, openBrowserPanel, pendingInterrupt]);
+  }, [activeSessionId, activeSessionStatus, isImSession, openBrowserPanel, pendingInterrupt]);
 
   useLayoutEffect(() => {
     if (!toastMessage || hasOpenModal) {
@@ -564,7 +574,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           leftBound = Math.max(leftBound, leftRect.right + 8);
         }
       }
-      if (compactWorkspace && (sideChatOpen || rightInspectorOpen)) {
+      if (compactWorkspace && (sideChatOpen || effectiveRightInspectorOpen)) {
         const rightDrawer = document.querySelector(
           'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"]'
         );
@@ -606,7 +616,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     deferredLeftOverlayOpen,
     compactWorkspace,
     rightInspectorVisible,
-    rightInspectorOpen,
+    effectiveRightInspectorOpen,
     sideChatOpen,
     renderFilesPane,
     viewportWidth
@@ -1163,7 +1173,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <span>侧边对话</span>
             </Button>
 
-            {!rightInspectorVisible && (
+            {!isImSession && !rightInspectorVisible && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -1175,7 +1185,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </Button>
             )}
 
-            {!sideChatOpen && !rightInspectorOpen && platformBridge.isDesktop && (
+            {!sideChatOpen && !effectiveRightInspectorOpen && platformBridge.isDesktop && (
               <>
                 <span
                   aria-hidden="true"
@@ -1400,8 +1410,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {sideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
-      ) : compactWorkspace ? (
-        rightInspectorOpen && (
+      ) : isImSession ? null : compactWorkspace ? (
+        effectiveRightInspectorOpen && (
           <>
             <button
               type="button"
