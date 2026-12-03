@@ -20392,13 +20392,67 @@ async function main() {
           const astCtxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
           await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
           await astCtxMenu.getByText("复制回复内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
-          for (const forbidden of ["重新生成回复", "从此处分叉新会话", "回退到此检查点", "撤销本回合"]) {
+          await astCtxMenu.getByText("引用到输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          for (const forbidden of [
+            "重新生成回复",
+            "从此处分叉新会话",
+            "回退到此检查点",
+            "撤销本回合",
+            "在侧边对话中继续追问",
+            "在侧边对话中追问"
+          ]) {
             if ((await astCtxMenu.getByText(forbidden).count()) > 0) {
-              throw new Error(`27 ${label} Bot 回复右键菜单不应包含「${forbidden}」(#269)`);
+              throw new Error(`27 ${label} Bot 回复右键菜单不应包含「${forbidden}」(#269/#273)`);
             }
           }
           await wPage27.keyboard.press("Escape");
           await astCtxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+
+          // 划选助手回复文本后右键也不应出现「在侧边对话中追问」(#273)
+          const selectedOk = await astBubble.evaluate((el) => {
+            const prose = el.querySelector('[data-testid="editorial-prose-block"]') || el;
+            const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+            let node = walker.nextNode();
+            while (node && !(node.textContent || "").trim()) {
+              node = walker.nextNode();
+            }
+            if (!node || !node.textContent) return false;
+            const text = node.textContent.trim();
+            const range = document.createRange();
+            const start = node.textContent.indexOf(text[0]);
+            range.setStart(node, Math.max(0, start));
+            range.setEnd(node, Math.min(node.textContent.length, Math.max(0, start) + Math.min(4, text.length)));
+            const sel = window.getSelection();
+            if (!sel) return false;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            if (!sel.toString().trim()) return false;
+            const rect = range.getBoundingClientRect();
+            const target = prose instanceof HTMLElement ? prose : el;
+            target.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.round(rect.left + Math.max(4, rect.width / 2)),
+                clientY: Math.round(rect.top + Math.max(4, rect.height / 2))
+              })
+            );
+            return true;
+          });
+          if (!selectedOk) {
+            throw new Error(`27 ${label} 未能选中 Bot 回复文本以校验划选右键菜单 (#273)`);
+          }
+          await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await astCtxMenu.getByText("复制选中内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          await astCtxMenu.getByText("引用到输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          for (const forbidden of ["在侧边对话中追问", "在侧边对话中继续追问"]) {
+            if ((await astCtxMenu.getByText(forbidden).count()) > 0) {
+              throw new Error(`27 ${label} 划选菜单不应包含「${forbidden}」(#273)`);
+            }
+          }
+          await wPage27.keyboard.press("Escape");
+          await astCtxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+          await wPage27.evaluate(() => window.getSelection()?.removeAllRanges());
         };
 
         await assertNoTurnMutationActionsInIm("Bot 私聊");

@@ -360,15 +360,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
           }
         },
-        {
-          id: "fb-side-sel",
-          label: "在侧边对话中追问",
-          shortcut: "Ctrl+;",
-          onSelect: () => {
-            setModalOpen("sideChat", true);
-            void sendSideChat(`请解释以下内容：\n\n${selected}`);
-          }
-        }
+        ...(isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))
+          ? []
+          : [
+              {
+                id: "fb-side-sel",
+                label: "在侧边对话中追问",
+                shortcut: "Ctrl+;",
+                onSelect: () => {
+                  setModalOpen("sideChat", true);
+                  void sendSideChat(`请解释以下内容：\n\n${selected}`);
+                }
+              }
+            ])
       ]);
       return;
     }
