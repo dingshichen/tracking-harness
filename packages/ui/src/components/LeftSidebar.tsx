@@ -73,6 +73,22 @@ import {
 } from "./ContextMenu.js";
 import { ModalBackdrop } from "./Modals.js";
 
+/**
+ * 云端模式下 Bot 分组默认预览条数。
+ * @author ding.shichen
+ */
+const CLOUD_BOT_PREVIEW_LIMIT = 3;
+/**
+ * 云端模式下群聊分组默认预览条数。
+ * @author ding.shichen
+ */
+const CLOUD_GROUP_CHAT_PREVIEW_LIMIT = 3;
+/**
+ * 云端模式下普通聊天记录分组默认预览条数。
+ * @author ding.shichen
+ */
+const CLOUD_CHAT_PREVIEW_LIMIT = 5;
+
 function groupSessionsByDate(sessions: SessionSummary[]): Array<{
   label: string;
   items: SessionSummary[];
@@ -250,6 +266,9 @@ export const LeftSidebar: React.FC = () => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     __archived__: true
   });
+  const [cloudBotsExpanded, setCloudBotsExpanded] = useState(false);
+  const [cloudGroupChatsExpanded, setCloudGroupChatsExpanded] = useState(false);
+  const [cloudChatsExpanded, setCloudChatsExpanded] = useState(false);
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [newPresetMenuOpen, setNewPresetMenuOpen] = useState(false);
   const [cloudImMenuOpen, setCloudImMenuOpen] = useState(false);
@@ -303,9 +322,25 @@ export const LeftSidebar: React.FC = () => {
       ),
     [activeSessions, validGroupIds]
   );
+  const isCloudGroupedMode = executionMode === "cloud";
+  const cloudBotSessions = useMemo(
+    () => (isCloudGroupedMode ? ungroupedSessions.filter((s) => s.kind === "bot_dm") : []),
+    [isCloudGroupedMode, ungroupedSessions]
+  );
+  const cloudGroupSessions = useMemo(
+    () => (isCloudGroupedMode ? ungroupedSessions.filter((s) => s.kind === "group") : []),
+    [isCloudGroupedMode, ungroupedSessions]
+  );
+  const cloudDirectSessions = useMemo(
+    () =>
+      isCloudGroupedMode
+        ? ungroupedSessions.filter((s) => s.kind !== "bot_dm" && s.kind !== "group")
+        : [],
+    [isCloudGroupedMode, ungroupedSessions]
+  );
   const grouped = useMemo(
-    () => groupSessionsByDate(ungroupedSessions),
-    [ungroupedSessions]
+    () => (isCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
+    [isCloudGroupedMode, ungroupedSessions]
   );
 
   if (!leftSidebarOpen) return null;
@@ -331,6 +366,22 @@ export const LeftSidebar: React.FC = () => {
   const canUseWorktree = isEnvironmentGitRepo(environment);
   const canSwitchCloudMode =
     canSwitchCloudExecutionMode(platformBridge) && Boolean(currentUser);
+
+  const openCreateBotDialog = () => {
+    setBotNameDraft("");
+    setBotInstructionsDraft("");
+    setBotCreateError(null);
+    setBotCreateDialogOpen(true);
+  };
+
+  const openCreateGroupDialog = () => {
+    setGroupChatTitleDraft("");
+    setSelectedGroupUserIds([]);
+    setSelectedGroupBotIds([]);
+    setGroupChatError(null);
+    void refreshCloudBotsAndMembers();
+    setGroupChatDialogOpen(true);
+  };
 
   const openGroupPrompt = (state: GroupDialogState) => {
     setGroupNameInput(state.group?.name ?? state.initialName ?? "");
@@ -594,7 +645,7 @@ export const LeftSidebar: React.FC = () => {
               } ${active || item.isUnread ? "text-fg" : "text-fg-secondary"}`}
               title={fullRowTitle}
             >
-              {item.isUnread && (
+              {!isImSession && item.isUnread && (
                 <span
                   aria-label="未读"
                   className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
@@ -657,6 +708,12 @@ export const LeftSidebar: React.FC = () => {
                   </span>
                 )}
               </span>
+              {isImSession && item.isUnread && (
+                <span
+                  aria-label="未读"
+                  className="ml-auto mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+                />
+              )}
               {!isImSession && isSessionActiveOrAwaiting(item.status) && (() => {
                 const isRemoteControlled = Boolean(
                   item.control?.controllerClientId && item.control.controllerClientId !== clientId
@@ -702,6 +759,98 @@ export const LeftSidebar: React.FC = () => {
               <MoreHorizontal className="h-3.5 w-3.5" />
             </button>
           </>
+        )}
+      </div>
+    );
+  };
+
+  const renderCloudSection = ({
+    testId,
+    groupKey,
+    title,
+    items,
+    previewLimit,
+    expanded,
+    onToggleExpanded,
+    expandBtnTestId,
+    expandAriaLabel,
+    collapseAriaLabel,
+    expandButtonIndentClass,
+    hasTopDivider,
+    addAction
+  }: {
+    testId: string;
+    groupKey: string;
+    title: string;
+    items: SessionSummary[];
+    previewLimit: number;
+    expanded: boolean;
+    onToggleExpanded: () => void;
+    expandBtnTestId: string;
+    expandAriaLabel: string;
+    collapseAriaLabel: string;
+    expandButtonIndentClass: string;
+    hasTopDivider: boolean;
+    addAction?: {
+      testId: string;
+      ariaLabel: string;
+      onClick: () => void;
+    };
+  }) => {
+    if (items.length === 0) return null;
+    const isCollapsed = collapsedGroups[groupKey] ?? false;
+    const hasOverflow = items.length > previewLimit;
+    const visibleItems = expanded || !hasOverflow ? items : items.slice(0, previewLimit);
+
+    return (
+      <div
+        data-testid={testId}
+        className={`mb-3 ${hasTopDivider ? "pt-2.5 border-t border-subtle" : ""}`}
+      >
+        <div className="group/grp mb-1 flex items-center justify-between gap-1 px-1 py-0.5">
+          <button
+            type="button"
+            onClick={() =>
+              setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
+            }
+            className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
+          >
+            <span>{title}</span>
+            <ChevronDown
+              className={`h-3 w-3 shrink-0 transition-transform ${
+                isCollapsed ? "-rotate-90" : ""
+              }`}
+            />
+          </button>
+          {addAction && (
+            <button
+              type="button"
+              data-testid={addAction.testId}
+              aria-label={addAction.ariaLabel}
+              title={addAction.ariaLabel}
+              onClick={addAction.onClick}
+              className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover hover:text-fg"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {!isCollapsed && (
+          <div className="space-y-0.5">
+            {visibleItems.map(renderSessionRow)}
+            {hasOverflow && (
+              <button
+                type="button"
+                data-testid={expandBtnTestId}
+                aria-label={expanded ? collapseAriaLabel : expandAriaLabel}
+                onClick={onToggleExpanded}
+                className={`w-full rounded-lg ${expandButtonIndentClass} py-1.5 text-left text-xs text-fg-muted transition hover:bg-hover hover:text-fg`}
+              >
+                {expanded ? "收起" : "展开"}
+              </button>
+            )}
+          </div>
         )}
       </div>
     );
@@ -873,25 +1022,13 @@ export const LeftSidebar: React.FC = () => {
                   id: "create-bot",
                   label: "创建 Bot",
                   testId: "sidebar-create-bot-item",
-                  onSelect: () => {
-                    setBotNameDraft("");
-                    setBotInstructionsDraft("");
-                    setBotCreateError(null);
-                    setBotCreateDialogOpen(true);
-                  }
+                  onSelect: openCreateBotDialog
                 },
                 {
                   id: "create-group",
                   label: "发起群聊",
                   testId: "sidebar-create-group-item",
-                  onSelect: () => {
-                    setGroupChatTitleDraft("");
-                    setSelectedGroupUserIds([]);
-                    setSelectedGroupBotIds([]);
-                    setGroupChatError(null);
-                    void refreshCloudBotsAndMembers();
-                    setGroupChatDialogOpen(true);
-                  }
+                  onSelect: openCreateGroupDialog
                 }
               ]}
             />
@@ -1214,6 +1351,57 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
 
+        {isCloudGroupedMode &&
+          renderCloudSection({
+            testId: "sidebar-cloud-bots-section",
+            groupKey: "__cloud_bots__",
+            title: "Bot",
+            items: cloudBotSessions,
+            previewLimit: CLOUD_BOT_PREVIEW_LIMIT,
+            expanded: cloudBotsExpanded,
+            onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
+            expandBtnTestId: "sidebar-bots-expand-btn",
+            expandAriaLabel: "展开全部 Bot",
+            collapseAriaLabel: "收起 Bot 列表",
+            expandButtonIndentClass: "pl-9 pr-2.5",
+            hasTopDivider: pinnedSessions.length > 0,
+            addAction: {
+              testId: "sidebar-bots-section-add-btn",
+              ariaLabel: "新建 Bot",
+              onClick: openCreateBotDialog
+            }
+          })}
+
+        {isCloudGroupedMode &&
+          renderCloudSection({
+            testId: "sidebar-cloud-groups-section",
+            groupKey: "__cloud_groups__",
+            title: "群聊",
+            items: cloudGroupSessions,
+            previewLimit: CLOUD_GROUP_CHAT_PREVIEW_LIMIT,
+            expanded: cloudGroupChatsExpanded,
+            onToggleExpanded: () => setCloudGroupChatsExpanded((v) => !v),
+            expandBtnTestId: "sidebar-group-chats-expand-btn",
+            expandAriaLabel: "展开全部群聊",
+            collapseAriaLabel: "收起群聊列表",
+            expandButtonIndentClass: "pl-9 pr-2.5",
+            hasTopDivider: pinnedSessions.length > 0 || cloudBotSessions.length > 0,
+            addAction: {
+              testId: "sidebar-group-chats-section-add-btn",
+              ariaLabel: "发起群聊",
+              onClick: openCreateGroupDialog
+            }
+          })}
+
+        <div
+          className={
+            isCloudGroupedMode &&
+            sessionGroups.length > 0 &&
+            (cloudBotSessions.length > 0 || cloudGroupSessions.length > 0)
+              ? "pt-2.5 border-t border-subtle"
+              : undefined
+          }
+        >
         {sessionGroups.map((grp) => {
           const groupKey = `__group_${grp.id}`;
           const isCollapsed = collapsedGroups[groupKey] ?? false;
@@ -1344,8 +1532,28 @@ export const LeftSidebar: React.FC = () => {
             </div>
           );
         })}
+        </div>
 
-        {grouped.map((group) => {
+        {isCloudGroupedMode
+          ? renderCloudSection({
+              testId: "sidebar-cloud-chats-section",
+              groupKey: "__cloud_chats__",
+              title: "聊天",
+              items: cloudDirectSessions,
+              previewLimit: CLOUD_CHAT_PREVIEW_LIMIT,
+              expanded: cloudChatsExpanded,
+              onToggleExpanded: () => setCloudChatsExpanded((v) => !v),
+              expandBtnTestId: "sidebar-chats-expand-btn",
+              expandAriaLabel: "展开全部聊天",
+              collapseAriaLabel: "收起聊天列表",
+              expandButtonIndentClass: "px-2.5",
+              hasTopDivider:
+                pinnedSessions.length > 0 ||
+                cloudBotSessions.length > 0 ||
+                cloudGroupSessions.length > 0 ||
+                sessionGroups.length > 0
+            })
+          : grouped.map((group) => {
           const isCollapsed = collapsedGroups[group.label] ?? false;
           return (
             <div key={group.label} className="mb-3">
