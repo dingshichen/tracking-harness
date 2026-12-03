@@ -497,4 +497,155 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(callSpy.mock.calls.some(([m]) => m === "bot.update")).toBe(true);
     });
   });
+
+  it("groups cloud sessions into Bot, 群聊, and 聊天 sections with preview limits, expand/collapse toggles, quick create buttons, and preserves date groups in local mode", () => {
+    const nowIso = new Date().toISOString();
+    const makeBotSession = (idx: number, isUnread = false): SessionSummary => ({
+      id: `sess_bot_${idx}`,
+      title: `机器人-${idx}`,
+      kind: "bot_dm",
+      botId: `bot_${idx}`,
+      lastMessagePreview: `来自机器人-${idx} 的回复`,
+      isUnread,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+    const makeGroupSession = (idx: number): SessionSummary => ({
+      id: `sess_grp_${idx}`,
+      title: `协作群-${idx}`,
+      kind: "group",
+      lastMessagePreview: `协作群-${idx} 最新消息`,
+      participants: [{ type: "bot", id: "bot_1", name: "机器人-1" }],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+    const makeDirectSession = (idx: number): SessionSummary => ({
+      id: `sess_chat_${idx}`,
+      title: `普通聊天-${idx}`,
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    });
+
+    const botSessions = [
+      makeBotSession(1, true),
+      makeBotSession(2),
+      makeBotSession(3),
+      makeBotSession(4)
+    ];
+    const groupSessions = [
+      makeGroupSession(1),
+      makeGroupSession(2),
+      makeGroupSession(3),
+      makeGroupSession(4)
+    ];
+    const directSessions = [
+      makeDirectSession(1),
+      makeDirectSession(2),
+      makeDirectSession(3),
+      makeDirectSession(4),
+      makeDirectSession(5),
+      makeDirectSession(6)
+    ];
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      sessions: [...botSessions, ...groupSessions, ...directSessions],
+      sessionGroups: [
+        {
+          id: "grp_custom_1",
+          name: "架构专项",
+          sortOrder: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ]
+    });
+
+    const { rerender } = render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+
+    const botsSection = screen.getByTestId("sidebar-cloud-bots-section");
+    const groupsSection = screen.getByTestId("sidebar-cloud-groups-section");
+    const chatsSection = screen.getByTestId("sidebar-cloud-chats-section");
+
+    // 1) 云端模式下不再按日期标题（今天）分组，分别归入 Bot / 群聊 / 聊天，且保留未读标记
+    expect(screen.queryByText("今天")).toBeNull();
+    expect(within(botsSection).getByLabelText("未读")).toBeTruthy();
+
+    // 2) 默认预览截断：Bot 3 条、群聊 3 条、聊天 5 条
+    expect(within(botsSection).getByText("机器人-1")).toBeTruthy();
+    expect(within(botsSection).getByText("机器人-3")).toBeTruthy();
+    expect(within(botsSection).queryByText("机器人-4")).toBeNull();
+    expect(within(groupsSection).getByText("协作群-1")).toBeTruthy();
+    expect(within(groupsSection).getByText("协作群-3")).toBeTruthy();
+    expect(within(groupsSection).queryByText("协作群-4")).toBeNull();
+    expect(within(chatsSection).getByText("普通聊天-1")).toBeTruthy();
+    expect(within(chatsSection).getByText("普通聊天-5")).toBeTruthy();
+    expect(within(chatsSection).queryByText("普通聊天-6")).toBeNull();
+
+    // 3) 点击展开 / 收起按钮可切换完整列表
+    const botsExpandBtn = screen.getByTestId("sidebar-bots-expand-btn");
+    expect(botsExpandBtn.textContent).toBe("展开");
+    fireEvent.click(botsExpandBtn);
+    expect(within(botsSection).getByText("机器人-4")).toBeTruthy();
+    expect(botsExpandBtn.textContent).toBe("收起");
+    fireEvent.click(botsExpandBtn);
+    expect(within(botsSection).queryByText("机器人-4")).toBeNull();
+
+    const groupsExpandBtn = screen.getByTestId("sidebar-group-chats-expand-btn");
+    fireEvent.click(groupsExpandBtn);
+    expect(within(groupsSection).getByText("协作群-4")).toBeTruthy();
+    expect(groupsExpandBtn.textContent).toBe("收起");
+    fireEvent.click(groupsExpandBtn);
+    expect(within(groupsSection).queryByText("协作群-4")).toBeNull();
+
+    const chatsExpandBtn = screen.getByTestId("sidebar-chats-expand-btn");
+    fireEvent.click(chatsExpandBtn);
+    expect(within(chatsSection).getByText("普通聊天-6")).toBeTruthy();
+    expect(chatsExpandBtn.textContent).toBe("收起");
+    fireEvent.click(chatsExpandBtn);
+    expect(within(chatsSection).queryByText("普通聊天-6")).toBeNull();
+
+    // 4) 分区标题栏 + 按钮可直接打开创建 Bot / 发起群聊弹窗
+    fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+    expect(screen.getByTestId("create-bot-dialog-form")).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId("create-bot-dialog-form")).getByText("取消"));
+    expect(screen.queryByTestId("create-bot-dialog-form")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("sidebar-group-chats-section-add-btn"));
+    expect(screen.getByTestId("create-group-dialog-form")).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId("create-group-dialog-form")).getByText("取消"));
+    expect(screen.queryByTestId("create-group-dialog-form")).toBeNull();
+
+    // 5) 切回本机模式时恢复时间轴分组，不再显示云端分组容器
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      sessions: [makeDirectSession(1), makeDirectSession(6)]
+    });
+    rerender(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
+    expect(screen.getByText("今天")).toBeTruthy();
+  });
 });
