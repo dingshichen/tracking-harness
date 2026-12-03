@@ -20706,6 +20706,257 @@ async function main() {
       }
     });
 
+    // 30. Issue #275：拍板短卡片待批时不锁输入、不挡同一 Bot 后续结果，且群里不当群公告
+    await runScenario(scenarios, "30-cloud-bot-pending-card-does-not-block", async () => {
+      const rpcCloud30 = async (method, params = {}, id = `30-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`30 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx30A = null;
+      let webCtx30B = null;
+      let origCloudSettings30 = null;
+      let cloudSettingsPatched30 = false;
+      const createdBotIds30 = [];
+      const createdSessionIds30 = [];
+      const suffix30 = Date.now();
+      const memberBCreds = {
+        email: `e2e-member-275-${suffix30}@tracking-harness.dev`,
+        displayName: "群协作同事275",
+        password: "MemberPass275!",
+        orgRole: "member"
+      };
+
+      try {
+        origCloudSettings30 = await rpcCloud30("settings.get", {}, "30-orig-cloud-settings");
+        const cloudMock30 = (origCloudSettings30?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (cloudMock30 && origCloudSettings30?.activeModelId !== cloudMock30.id) {
+          await rpcCloud30("settings.update", { activeModelId: cloudMock30.id }, "30-select-cloud-mock");
+          cloudSettingsPatched30 = true;
+        }
+
+        // 1) 创建组织第二名成员用于校验群内「不当群公告」
+        const createUserRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(memberBCreds)
+        });
+        if (!createUserRes.ok) {
+          throw new Error(`30 创建第二名成员失败: HTTP ${createUserRes.status} ${await createUserRes.text()}`);
+        }
+        const createdUserPayload = await createUserRes.json();
+        const memberBUserId = createdUserPayload?.userId || createdUserPayload?.id;
+        if (!memberBUserId) {
+          throw new Error(`30 创建成员未返回 userId: ${JSON.stringify(createdUserPayload)}`);
+        }
+
+        // 2) 成员 A 登录 Web 工作台，创建 Bot「发布审批助手」与群聊「审批协同群275」
+        webCtx30A = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page30A = await webCtx30A.newPage();
+        attachListeners(page30A, "web-30-member-a");
+        await page30A.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page30A.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup30A] = await Promise.all([
+          webCtx30A.waitForEvent("page", { timeout: 15_000 }),
+          page30A.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup30A.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup30A.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup30A.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup30A.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup30A.locator('button[type="submit"]').click();
+        await page30A.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await page30A.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await page30A.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await page30A.locator('[data-testid="create-bot-name-input"]').fill("发布审批助手");
+        await page30A.locator('[data-testid="create-bot-instructions-input"]').fill("负责处理发布审批与每日清单汇总。");
+        await page30A.locator('[data-testid="create-bot-submit-btn"]').click();
+        await page30A.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "发布审批助手",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const bots30 = await rpcCloud30("bot.list", {}, "30-bot-list");
+        const approvalBot = bots30.find((b) => b.name === "发布审批助手");
+        if (!approvalBot) throw new Error("30 未找到新创建的发布审批助手");
+        createdBotIds30.push(approvalBot.id);
+        createdSessionIds30.push(approvalBot.dmSessionId);
+
+        // 发起群聊（包含成员 A + 成员 B + 发布审批助手）
+        await page30A.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await page30A.locator('[data-testid="sidebar-create-group-item"]').click();
+        await page30A.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page30A.locator('[data-testid="create-group-title-input"]').fill("审批协同群275");
+        await page30A.locator(`[data-testid="create-group-candidate-bot-${approvalBot.id}"] input[type="checkbox"]`).check();
+        await page30A.locator(`[data-testid="create-group-candidate-user-${memberBUserId}"] input[type="checkbox"]`).check();
+        await page30A.locator('[data-testid="create-group-submit-btn"]').click();
+        await page30A.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "审批协同群275",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const sessions30 = await rpcCloud30("session.list", {}, "30-session-list");
+        const grp30 = sessions30.find((s) => s.kind === "group" && s.title === "审批协同群275");
+        if (!grp30) throw new Error("30 未找到创建的群聊「审批协同群275」");
+        createdSessionIds30.push(grp30.id);
+
+        // 3) AC 1：发出需拍板消息 -> 验证短卡片仅含待批动作与关键后果 + 同意/拒绝，无冗余说明书或徽章
+        await sendPrompt(page30A, "@发布审批助手 [need-decision] 对外群发版本发布公告");
+        const decisionRegion30 = page30A.locator('[data-testid="bot-decision-cards-region"]');
+        await decisionRegion30.waitFor({ state: "visible", timeout: 15_000 });
+        const cardAudit30 = await decisionRegion30.evaluate((el) => {
+          const text = (el.textContent || "").trim();
+          const buttons = Array.from(el.querySelectorAll("button")).map((b) => (b.textContent || "").trim());
+          return {
+            text,
+            buttons,
+            cardCount: el.querySelectorAll('[data-testid^="bot-decision-card-"]').length
+          };
+        });
+        if (
+          cardAudit30.cardCount !== 1 ||
+          !cardAudit30.text.includes("对外群发版本发布公告") ||
+          !cardAudit30.buttons.includes("同意") ||
+          !cardAudit30.buttons.includes("拒绝") ||
+          /已同步|健康|操作说明|如何审批/.test(cardAudit30.text)
+        ) {
+          throw new Error(`30 拍板短卡片内容不符合克制规范 (#275): ${JSON.stringify(cardAudit30)}`);
+        }
+        const pendingCardMemberAScreenshot = await snap(page30A, "30a-pending-decision-card-member-a.png");
+
+        // 4) AC 2 & AC 3：卡片仍处于待批可见态、绝不关掉也不答复，输入栏保持可用且同一 Bot 仍可办完后续事项
+        const input30A = page30A.locator('[data-testid="composer-input"]');
+        if (!(await input30A.isEnabled())) {
+          throw new Error("30 待批短卡片可见时输入栏被意外锁定 (#275)");
+        }
+        await sendPrompt(page30A, "@发布审批助手 帮我汇总一下今天的发布清单");
+        await page30A.waitForFunction(
+          () => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.some((el) => (el.textContent || "").includes("今天的发布清单")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        const cardCountAfterNextResult = await page30A.locator('[data-testid^="bot-decision-card-"]').count();
+        if (cardCountAfterNextResult !== 1) {
+          throw new Error(`30 同一 Bot 办完后续事项后待批短卡片应仍保持可见待批态，实际数量=${cardCountAfterNextResult}`);
+        }
+        const pendingCardNonblockingScreenshot = await snap(page30A, "30b-pending-card-still-visible-after-next-result.png");
+
+        // 5) AC 4：成员 B 在独立浏览器上下文登录并打开同一群聊，确认能看正常消息但看不到待批短卡片（不当群公告）
+        webCtx30B = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page30B = await webCtx30B.newPage();
+        attachListeners(page30B, "web-30-member-b");
+        await page30B.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page30B.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup30B] = await Promise.all([
+          webCtx30B.waitForEvent("page", { timeout: 15_000 }),
+          page30B.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup30B.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup30B.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup30B.locator('input[aria-label="邮箱"]').fill(memberBCreds.email);
+        await popup30B.locator('input[aria-label="密码"]').fill(memberBCreds.password);
+        await popup30B.locator('button[type="submit"]').click();
+        await page30B.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await page30B.locator(`[data-session-id="${grp30.id}"]`).waitFor({ state: "visible", timeout: 15_000 });
+        await page30B.locator(`[data-session-id="${grp30.id}"]`).click();
+        await page30B.waitForFunction(
+          () => {
+            const title = (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim();
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return title === "审批协同群275" && msgs.some((el) => (el.textContent || "").includes("今天的发布清单"));
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        const memberBDecisionCheck = await page30B.evaluate(() => ({
+          regionCount: document.querySelectorAll('[data-testid="bot-decision-cards-region"]').length,
+          cardCount: document.querySelectorAll('[data-testid^="bot-decision-card-"]').length,
+          dismissedBarCount: document.querySelectorAll('[data-testid="bot-decision-dismissed-bar"]').length
+        }));
+        if (
+          memberBDecisionCheck.regionCount !== 0 ||
+          memberBDecisionCheck.cardCount !== 0 ||
+          memberBDecisionCheck.dismissedBarCount !== 0
+        ) {
+          throw new Error(`30 群内无关成员 B 不应把待批卡片当群公告看到 (#275): ${JSON.stringify(memberBDecisionCheck)}`);
+        }
+        const memberBNoAnnouncementScreenshot = await snap(page30B, "30c-group-member-b-no-decision-announcement.png");
+
+        // 6) 回归：成员 A 关掉卡片不等于答复，且重新展开仍为待批态
+        const msgCountBeforeDismiss = await page30A.locator('[data-message-role="assistant"]').count();
+        await decisionRegion30.locator('button[aria-label="关掉卡片"]').first().click();
+        await page30A.locator('[data-testid="bot-decision-dismissed-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page30A.waitForTimeout(800);
+        const msgCountAfterDismiss = await page30A.locator('[data-message-role="assistant"]').count();
+        if (msgCountAfterDismiss !== msgCountBeforeDismiss) {
+          throw new Error("30 关掉拍板短卡片不应触发同意或拒绝答复 (#275)");
+        }
+        await page30A.locator('[data-testid="bot-decision-reopen-btn"]').click();
+        await page30A.locator('[data-testid^="bot-decision-card-"]').first().waitFor({ state: "visible", timeout: 5_000 });
+
+        const telemetry30 = await collectDomTelemetry(page30A);
+        if (
+          telemetry30.horizontalOverflowPx > 0 ||
+          telemetry30.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry30.composerVisible ||
+          !telemetry30.composerUnobstructed
+        ) {
+          throw new Error(`30 页面遥测异常: ${JSON.stringify(telemetry30)}`);
+        }
+
+        return {
+          pendingCardMemberAScreenshot,
+          pendingCardNonblockingScreenshot,
+          memberBNoAnnouncementScreenshot,
+          botId: approvalBot.id,
+          groupSessionId: grp30.id,
+          memberBUserId
+        };
+      } finally {
+        if (webCtx30B) await webCtx30B.close().catch(() => {});
+        if (webCtx30A) await webCtx30A.close().catch(() => {});
+        if (cloudSettingsPatched30 && origCloudSettings30?.activeModelId !== undefined) {
+          await rpcCloud30(
+            "settings.update",
+            { activeModelId: origCloudSettings30.activeModelId },
+            "30-restore-cloud-mock"
+          ).catch(() => {});
+        }
+        for (const sId of createdSessionIds30) {
+          await rpcCloud30("session.delete", { sessionId: sId }, "30-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds30) {
+          await rpcCloud30("bot.delete", { botId: bId }, "30-clean-bot").catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
