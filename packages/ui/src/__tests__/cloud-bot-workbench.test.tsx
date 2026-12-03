@@ -111,10 +111,15 @@ describe("cloud bot & group chat workbench UI", () => {
       </ContextMenuProvider>
     );
 
-    // 本机模式下不出现创建 Bot / 建群入口
+    // 本机模式下不出现创建 Bot / 建群入口及云端分段
     expect(screen.queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
+    expect(screen.queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-group-chats-section-add-btn")).toBeNull();
 
-    // 切换至云端模式后，新建对话旁出现创建/建群入口，设置弹窗内不堆放创建入口，普通对话头部也不再有存为 Bot 入口
+    // 切换至云端模式后，新建对话旁不再保留合并入口，创建/建群入口分别常驻于 Bot 与群聊分段标题旁；设置弹窗与普通对话头部均不堆放创建入口
     useHarnessStore.setState({
       executionMode: "cloud",
       settingsModalOpen: true,
@@ -155,7 +160,13 @@ describe("cloud bot & group chat workbench UI", () => {
       </ContextMenuProvider>
     );
 
-    expect(screen.getByTestId("sidebar-cloud-im-create-btn")).toBeTruthy();
+    expect(screen.queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
+    const botAddBtn = screen.getByTestId("sidebar-bots-section-add-btn");
+    const groupAddBtn = screen.getByTestId("sidebar-group-chats-section-add-btn");
+    expect(botAddBtn).toBeTruthy();
+    expect(groupAddBtn).toBeTruthy();
+    expect(botAddBtn.className).not.toContain("opacity-0");
+    expect(groupAddBtn.className).not.toContain("opacity-0");
     expect(screen.queryByTestId("header-draft-bot-btn")).toBeNull();
     expect(screen.queryByTestId("inline-bot-draft-card")).toBeNull();
     expect(screen.queryByText("创建 Bot")).toBeNull();
@@ -600,9 +611,14 @@ describe("cloud bot & group chat workbench UI", () => {
     const groupsSection = screen.getByTestId("sidebar-cloud-groups-section");
     const chatsSection = screen.getByTestId("sidebar-cloud-chats-section");
 
-    // 1) 云端模式下不再按日期标题（今天）分组，分别归入 Bot / 群聊 / 聊天，且保留未读标记
+    // 1) 云端模式下不再按日期标题（今天）分组，分别归入 Bot / 群聊 / 聊天，用户会话分组归属到聊天段下，且保留未读标记
     expect(screen.queryByText("今天")).toBeNull();
     expect(within(botsSection).getByLabelText("未读")).toBeTruthy();
+    expect(within(chatsSection).getByTestId("sidebar-session-group-grp_custom_1")).toBeTruthy();
+    expect(within(chatsSection).getByText("架构专项")).toBeTruthy();
+    expect(within(chatsSection).queryByText("暂无对话")).toBeNull();
+    expect(within(botsSection).getByTestId("sidebar-bots-section-add-btn").className).not.toContain("opacity-0");
+    expect(within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn").className).not.toContain("opacity-0");
 
     // 2) 默认预览截断：Bot 3 条、群聊 3 条、聊天 5 条
     expect(within(botsSection).getByText("机器人-1")).toBeTruthy();
@@ -2484,6 +2500,173 @@ describe("cloud bot & group chat workbench UI", () => {
         refreshCloudBotsAndMembers: origRefreshBots
       });
     }
+  });
+
+  it("keeps Bot/Group/Chat section headers visible when empty with always-visible + buttons and removes merged create button (#282)", async () => {
+    const createNewSessionSpy = vi.fn(async () => {});
+    const origCreateNewSession = useHarnessStore.getState().createNewSession;
+    const origRefreshBots = useHarnessStore.getState().refreshCloudBotsAndMembers;
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      sessions: [],
+      sessionGroups: [],
+      sessionsLoading: false,
+      activeSessionId: null,
+      createNewSession: createNewSessionSpy,
+      refreshCloudBotsAndMembers: vi.fn(async () => {})
+    });
+
+    try {
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      const sidebar = screen.getByLabelText("左侧导航栏");
+      expect(within(sidebar).queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
+      expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
+      expect(within(sidebar).queryByText("暂无对话")).toBeNull();
+
+      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
+      const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
+      const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
+
+      expect(within(botsSection).getByText("Bot")).toBeTruthy();
+      expect(within(groupsSection).getByText("群聊")).toBeTruthy();
+      expect(within(chatsSection).getByText("聊天")).toBeTruthy();
+
+      // Bot 与群聊旁的 + 无需悬停直接可见；聊天段无 + 按钮
+      const botAddBtn = within(botsSection).getByTestId("sidebar-bots-section-add-btn");
+      const groupAddBtn = within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn");
+      expect(botAddBtn.className).not.toContain("opacity-0");
+      expect(botAddBtn.className).not.toContain("group-hover");
+      expect(groupAddBtn.className).not.toContain("opacity-0");
+      expect(groupAddBtn.className).not.toContain("group-hover");
+      expect(within(chatsSection).queryByTestId("sidebar-chats-section-add-btn")).toBeNull();
+
+      // 「新建对话」只负责新建普通聊天
+      fireEvent.click(within(sidebar).getByRole("button", { name: "新建对话" }));
+      expect(createNewSessionSpy).toHaveBeenCalledTimes(1);
+      expect(createNewSessionSpy).toHaveBeenCalledWith();
+
+      // 从 Bot 与群聊分段标题旁 + 分别直接打开弹窗，建群仍保持 #271 单一名单收口
+      fireEvent.click(botAddBtn);
+      expect(screen.getByTestId("create-bot-dialog-form")).toBeTruthy();
+      fireEvent.click(within(screen.getByTestId("create-bot-dialog-form")).getByText("取消"));
+      expect(screen.queryByTestId("create-bot-dialog-form")).toBeNull();
+
+      fireEvent.click(groupAddBtn);
+      const groupDialog = screen.getByTestId("create-group-dialog-form");
+      expect(within(groupDialog).queryByText("选择 Bot")).toBeNull();
+      expect(within(groupDialog).queryByText("选择成员")).toBeNull();
+      expect(within(groupDialog).queryByText("还没有 Bot")).toBeNull();
+      fireEvent.click(within(groupDialog).getByText("取消"));
+      expect(screen.queryByTestId("create-group-dialog-form")).toBeNull();
+
+      // 切回本机模式时恢复本机空态，不展示云端三段
+      useHarnessStore.setState({ executionMode: "local-daemon" });
+      rerender(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+      expect(within(sidebar).queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(within(sidebar).queryByTestId("sidebar-cloud-groups-section")).toBeNull();
+      expect(within(sidebar).queryByTestId("sidebar-cloud-chats-section")).toBeNull();
+      expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        createNewSession: origCreateNewSession,
+        refreshCloudBotsAndMembers: origRefreshBots
+      });
+    }
+  });
+
+  it("nests user session groups under Cloud Chat section without empty copy while keeping IM sessions out (#282)", () => {
+    const nowIso = "2026-12-04T00:00:00.000Z";
+    const groupedDirect: SessionSummary = {
+      id: "sess_direct_grouped_282",
+      title: "普通任务A",
+      kind: "direct",
+      groupId: "grp_filled_282",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const botDm: SessionSummary = {
+      id: "sess_bot_282",
+      title: "值班助理",
+      kind: "bot_dm",
+      botId: "bot_282",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      sessions: [groupedDirect, botDm],
+      sessionGroups: [
+        {
+          id: "grp_empty_282",
+          name: "空专题",
+          sortOrder: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        },
+        {
+          id: "grp_filled_282",
+          name: "研发专项",
+          sortOrder: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ],
+      sessionsLoading: false
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
+    const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
+    const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
+
+    // Bot 仍在 Bot 分段，群聊常驻空标题，两个会话分组均归到「聊天」段下且各有标题
+    expect(within(botsSection).getByText("值班助理")).toBeTruthy();
+    expect(within(groupsSection).getByText("群聊")).toBeTruthy();
+    const emptyGrp = within(chatsSection).getByTestId("sidebar-session-group-grp_empty_282");
+    const filledGrp = within(chatsSection).getByTestId("sidebar-session-group-grp_filled_282");
+    expect(within(emptyGrp).getByText("空专题")).toBeTruthy();
+    expect(within(filledGrp).getByText("研发专项")).toBeTruthy();
+    expect(within(filledGrp).getByText("普通任务A")).toBeTruthy();
+
+    // 空分组和空段不渲染「暂无对话」或「暂无对话记录」
+    expect(within(sidebar).queryByText("暂无对话")).toBeNull();
+    expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
+
+    // 折叠「聊天」段时，下属分组随之一并折叠，再展开恢复
+    const chatsToggle = within(chatsSection).getByRole("button", { name: "聊天" });
+    fireEvent.click(chatsToggle);
+    expect(within(chatsSection).queryByTestId("sidebar-session-group-grp_empty_282")).toBeNull();
+    expect(within(chatsSection).queryByTestId("sidebar-session-group-grp_filled_282")).toBeNull();
+    fireEvent.click(chatsToggle);
+    expect(within(chatsSection).getByTestId("sidebar-session-group-grp_empty_282")).toBeTruthy();
+    expect(within(chatsSection).getByTestId("sidebar-session-group-grp_filled_282")).toBeTruthy();
   });
 
 });

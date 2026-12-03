@@ -822,10 +822,34 @@ async function main() {
       if (initialSessionCount !== 0) {
         throw new Error(`冷启动初始会话数应为 0（未发消息不产生占位会话），实际为: ${initialSessionCount}`);
       }
-      await page.locator('aside[aria-label="左侧导航栏"]').getByText("暂无对话记录", { exact: true }).waitFor({
-        state: "visible",
-        timeout: 5_000
+      const cloudSectionsEmptyCheck = await page.evaluate(() => {
+        const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
+        if (!aside) return null;
+        const botAdd = aside.querySelector('[data-testid="sidebar-bots-section-add-btn"]');
+        const groupAdd = aside.querySelector('[data-testid="sidebar-group-chats-section-add-btn"]');
+        return {
+          hasBots: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
+          hasGroups: Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')),
+          hasChats: Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')),
+          mergedCreateCount: aside.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
+          botAddOpacity: botAdd ? getComputedStyle(botAdd).opacity : null,
+          groupAddOpacity: groupAdd ? getComputedStyle(groupAdd).opacity : null,
+          text: aside.textContent || ""
+        };
       });
+      if (
+        !cloudSectionsEmptyCheck ||
+        !cloudSectionsEmptyCheck.hasBots ||
+        !cloudSectionsEmptyCheck.hasGroups ||
+        !cloudSectionsEmptyCheck.hasChats ||
+        cloudSectionsEmptyCheck.mergedCreateCount !== 0 ||
+        cloudSectionsEmptyCheck.botAddOpacity !== "1" ||
+        cloudSectionsEmptyCheck.groupAddOpacity !== "1" ||
+        cloudSectionsEmptyCheck.text.includes("暂无对话记录") ||
+        cloudSectionsEmptyCheck.text.includes("暂无对话")
+      ) {
+        throw new Error(`01 云端空态侧栏分段/入口断言失败 (#282): ${JSON.stringify(cloudSectionsEmptyCheck)}`);
+      }
       const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
       if (starterPromptCount !== 0) {
         throw new Error(`空会话欢迎页不应渲染示例问题卡片，实际为: ${starterPromptCount}`);
@@ -7410,7 +7434,16 @@ async function main() {
         await page.waitForFunction(
           () => {
             const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
-            return Boolean(aside && aside.querySelectorAll("[data-session-id]").length === 0 && (aside.textContent || "").includes("暂无对话记录"));
+            if (!aside) return false;
+            const text = aside.textContent || "";
+            return (
+              aside.querySelectorAll("[data-session-id]").length === 0 &&
+              Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')) &&
+              Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')) &&
+              Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')) &&
+              !text.includes("暂无对话记录") &&
+              !text.includes("暂无对话")
+            );
           },
           undefined,
           { timeout: 10_000 }
@@ -20239,13 +20272,21 @@ async function main() {
         await dPopup.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
         await dPopup.locator('button[type="submit"]').click();
         await dPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
-        if ((await dPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').count()) !== 0) {
-          throw new Error("27 Desktop 本机模式下不应出现创建 Bot / 建群按钮");
+        const desktopHiddenCounts = await dPage27.evaluate(() => ({
+          mergedCreate: document.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
+          botsSection: document.querySelectorAll('[data-testid="sidebar-cloud-bots-section"]').length,
+          groupsSection: document.querySelectorAll('[data-testid="sidebar-cloud-groups-section"]').length,
+          chatsSection: document.querySelectorAll('[data-testid="sidebar-cloud-chats-section"]').length,
+          botsAdd: document.querySelectorAll('[data-testid="sidebar-bots-section-add-btn"]').length,
+          groupsAdd: document.querySelectorAll('[data-testid="sidebar-group-chats-section-add-btn"]').length
+        }));
+        if (Object.values(desktopHiddenCounts).some((count) => count !== 0)) {
+          throw new Error(`27 Desktop 本机模式下不应出现云端分段或创建 Bot / 建群按钮: ${JSON.stringify(desktopHiddenCounts)}`);
         }
         await desktopCtx27.close();
         desktopCtx27 = null;
 
-        // 2) 登录 Web 云端工作台，从侧栏新建对话旁创建「周报助手」并直入对话
+        // 2) 登录 Web 云端工作台，确认三段标题常驻且 + 无需悬停可见、新建对话旁无合并按钮，再从 Bot 分段 + 创建「周报助手」并直入对话
         webCtx27 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const wPage27 = await webCtx27.newPage();
         attachListeners(wPage27, "web-27-cloud-bots");
@@ -20263,8 +20304,37 @@ async function main() {
         await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
 
-        await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
-        await wPage27.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await wPage27.locator('[data-testid="sidebar-cloud-bots-section"]').waitFor({ state: "visible", timeout: 10_000 });
+        const sidebarEntryCheck27 = await wPage27.evaluate(() => {
+          const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
+          if (!aside) return null;
+          const botAdd = aside.querySelector('[data-testid="sidebar-bots-section-add-btn"]');
+          const groupAdd = aside.querySelector('[data-testid="sidebar-group-chats-section-add-btn"]');
+          return {
+            mergedCreateCount: aside.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
+            hasBots: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
+            hasGroups: Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')),
+            hasChats: Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')),
+            botAddOpacity: botAdd ? getComputedStyle(botAdd).opacity : null,
+            groupAddOpacity: groupAdd ? getComputedStyle(groupAdd).opacity : null,
+            text: aside.textContent || ""
+          };
+        });
+        if (
+          !sidebarEntryCheck27 ||
+          sidebarEntryCheck27.mergedCreateCount !== 0 ||
+          !sidebarEntryCheck27.hasBots ||
+          !sidebarEntryCheck27.hasGroups ||
+          !sidebarEntryCheck27.hasChats ||
+          sidebarEntryCheck27.botAddOpacity !== "1" ||
+          sidebarEntryCheck27.groupAddOpacity !== "1" ||
+          sidebarEntryCheck27.text.includes("暂无对话记录") ||
+          sidebarEntryCheck27.text.includes("暂无对话")
+        ) {
+          throw new Error(`27 云端侧栏分段标题常驻或 + 可见性异常 (#282): ${JSON.stringify(sidebarEntryCheck27)}`);
+        }
+
+        await wPage27.locator('[data-testid="sidebar-bots-section-add-btn"]').click();
         await wPage27.locator('[data-testid="create-bot-name-input"]').fill("周报助手");
         await wPage27.locator('[data-testid="create-bot-instructions-input"]').fill("负责汇总每周进展并跟进发布事项。");
         await wPage27.locator('[data-testid="create-bot-submit-btn"]').click();
@@ -20472,9 +20542,8 @@ async function main() {
         }
         const stopBotScreenshot = await snap(wPage27, "27c-cloud-bot-stop-confirm.png");
 
-        // 4) 发起群聊 -> @ 点名名单 -> 非阻塞拍板短卡片（收起不等于答复 & 不锁输入栏）-> 口头例行任务
-        await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
-        await wPage27.locator('[data-testid="sidebar-create-group-item"]').click();
+        // 4) 从群聊分段标题旁 + 发起群聊 -> @ 点名名单 -> 非阻塞拍板短卡片（收起不等于答复 & 不锁输入栏）-> 口头例行任务
+        await wPage27.locator('[data-testid="sidebar-group-chats-section-add-btn"]').click();
         await wPage27.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
         const groupDialogCheck27 = await wPage27.evaluate(() => {
           const form = document.querySelector('[data-testid="create-group-dialog-form"]');
@@ -20641,6 +20710,7 @@ async function main() {
           { name: "E2E分组隔离验证" },
           "27-create-temp-group"
         );
+        let sidebarSectionsScreenshot = "";
         try {
           for (const imSid of [createdBot.dmSessionId, ...(grp27 ? [grp27.id] : [])]) {
             let rejected = false;
@@ -20657,6 +20727,37 @@ async function main() {
               throw new Error(`27 服务端未拒绝将 IM 会话 ${imSid} 移入会话分组 (#270)`);
             }
           }
+
+          // 7) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
+          await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
+          await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
+
+          // 8) 刷新页面验证用户会话分组归属在「聊天」段下、空分组无「暂无对话」文案且三段常驻 (#282)
+          await wPage27.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+          await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+          const chatGroupLoc = wPage27.locator(
+            `[data-testid="sidebar-cloud-chats-section"] [data-testid="sidebar-session-group-${tempSessionGroup27.id}"]`
+          );
+          await chatGroupLoc.waitFor({ state: "visible", timeout: 10_000 });
+          const sidebarGroupAudit27 = await wPage27.evaluate((gid) => {
+            const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
+            const chats = aside?.querySelector('[data-testid="sidebar-cloud-chats-section"]');
+            const grp = chats?.querySelector(`[data-testid="sidebar-session-group-${gid}"]`);
+            const text = aside?.textContent || "";
+            return {
+              groupTitleFound: Boolean(grp && (grp.textContent || "").includes("E2E分组隔离验证")),
+              hasEmptyCopy: text.includes("暂无对话") || text.includes("暂无对话记录"),
+              mergedCreateCount: aside?.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length ?? -1
+            };
+          }, tempSessionGroup27.id);
+          if (
+            !sidebarGroupAudit27.groupTitleFound ||
+            sidebarGroupAudit27.hasEmptyCopy ||
+            sidebarGroupAudit27.mergedCreateCount !== 0
+          ) {
+            throw new Error(`27 云端会话分组归属「聊天」段校验失败 (#282): ${JSON.stringify(sidebarGroupAudit27)}`);
+          }
+          sidebarSectionsScreenshot = await snap(wPage27, "27e-cloud-sidebar-sections.png");
         } finally {
           await rpcCloud27(
             "sessionGroup.delete",
@@ -20665,20 +20766,18 @@ async function main() {
           ).catch(() => {});
         }
 
-        // 7) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
-        await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
-        await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
-
         return {
           screenshots: [
             screenshotDm,
             stopBotScreenshot,
             createGroupDialogShot,
             screenshotGroup,
-            screenshotCancel
+            screenshotCancel,
+            ...(sidebarSectionsScreenshot ? [sidebarSectionsScreenshot] : [])
           ],
           stopBotScreenshot,
           createGroupDialogShot,
+          sidebarSectionsScreenshot,
           telemetry,
           botId: createdBot.id,
           groupSessionId: grp27?.id,
