@@ -358,6 +358,17 @@ export interface RightPaneVisibility {
 }
 
 /**
+ * 判断当前会话是否为 Bot 一对一私聊或群聊。
+ *
+ * @author ding.shichen
+ */
+export function isBotOrGroupSession(
+  session: Pick<SessionSummary, "kind"> | null | undefined
+): boolean {
+  return session?.kind === "bot_dm" || session?.kind === "group";
+}
+
+/**
  * 右侧主分屏槽位与辅助面板可见性的单一事实来源：Artifact、Diff、Built-in Browser 与执行分析互斥，
  * 确保工作区实际渲染与检查器顶栏激活态严格一致。
  *
@@ -365,9 +376,20 @@ export interface RightPaneVisibility {
  */
 export function resolveRightPaneVisibility(
   openPanels: readonly AuxPanelKind[],
-  activeArtifactId: string | null
+  activeArtifactId: string | null,
+  options?: { disableWorkbenchPanels?: boolean }
 ): RightPaneVisibility {
   const showArtifact = Boolean(activeArtifactId);
+  if (options?.disableWorkbenchPanels) {
+    return {
+      showFiles: false,
+      showTerminal: false,
+      showArtifact,
+      showDiff: false,
+      showBrowser: false,
+      showTrace: false
+    };
+  }
   return {
     showFiles: openPanels.includes("files"),
     showTerminal: openPanels.includes("terminal"),
@@ -5731,6 +5753,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   setViewDensity: (density: ViewDensity) => set({ viewDensity: density }),
 
   togglePanel: (panel: AuxPanelKind) => {
+    if (isBotOrGroupSession(resolveActiveSession(get()))) {
+      if (!get().openPanels.includes(panel)) {
+        return;
+      }
+      set((s) => ({
+        openPanels: s.openPanels.filter((p) => p !== panel)
+      }));
+      return;
+    }
     let shouldRefreshVncTicket = false;
     set((s) => {
       if (RIGHT_SPLIT_PANELS.has(panel)) {
@@ -5788,6 +5819,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
    * @author ding.shichen
    */
   openBrowserPanel: (mode = "preview", options) => {
+    if (isBotOrGroupSession(resolveActiveSession(get()))) {
+      return;
+    }
     let shouldRefreshVncTicket = false;
     set((s) => {
       const wasVisible = s.activeArtifactId === null && s.openPanels.includes("browser");
@@ -5994,6 +6028,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }),
   openDiff: (diffId: string | null) =>
     set((s) => {
+      if (diffId !== null && isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
       const wasBrowserVisible =
         s.activeArtifactId === null && s.openPanels.includes("browser");
       const isTakeoverState =
@@ -6012,6 +6049,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }),
 
   openTracePanel: async (runId?: string) => {
+    if (isBotOrGroupSession(resolveActiveSession(get()))) {
+      return;
+    }
     const activeSessionId = get().activeSessionId;
     set((s) => ({
       activeArtifactId: null,
@@ -6788,9 +6828,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         inFlightOptimisticTurn = null;
       }
 
+      const isImTarget = isBotOrGroupSession(detail.session);
       const isTakeoverSession =
-        built.pendingInterrupt?.kind === "takeover" ||
-        detail.session.status === "awaiting_takeover";
+        !isImTarget &&
+        (built.pendingInterrupt?.kind === "takeover" ||
+          detail.session.status === "awaiting_takeover");
       const sameTakeoverInterrupt =
         isSameSession &&
         isTakeoverSession &&
@@ -6804,19 +6846,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sameTakeoverInterrupt && !wasBrowserVisible;
       const resolvedNextArtifactId =
         isTakeoverSession && !preserveCollapsedTakeover ? null : nextActiveArtifactId;
-      const nextOpenPanels = isTakeoverSession
-        ? preserveCollapsedTakeover
-          ? s.openPanels
-          : [...stripRightSplitPanels(s.openPanels), "browser" as AuxPanelKind]
-        : resolvedNextArtifactId
-          ? stripRightSplitPanels(s.openPanels)
-          : s.browserAutoOpenedForTakeover
-            ? s.openPanels.filter((p) => p !== "browser")
-            : s.openPanels;
-      const nextAutoOpenedForTakeover = isTakeoverSession
-        ? (isSameSession ? s.browserAutoOpenedForTakeover : false) ||
-          (!preserveCollapsedTakeover && !wasBrowserVisible)
-        : false;
+      const nextOpenPanels = isImTarget
+        ? []
+        : isTakeoverSession
+          ? preserveCollapsedTakeover
+            ? s.openPanels
+            : [...stripRightSplitPanels(s.openPanels), "browser" as AuxPanelKind]
+          : resolvedNextArtifactId
+            ? stripRightSplitPanels(s.openPanels)
+            : s.browserAutoOpenedForTakeover
+              ? s.openPanels.filter((p) => p !== "browser")
+              : s.openPanels;
+      const nextAutoOpenedForTakeover = isImTarget
+        ? false
+        : isTakeoverSession
+          ? (isSameSession ? s.browserAutoOpenedForTakeover : false) ||
+            (!preserveCollapsedTakeover && !wasBrowserVisible)
+          : false;
 
       return {
         activeSessionId: sessionId,
@@ -9955,6 +10001,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextPendingBotDecisions = s.pendingBotDecisions;
       let nextBotActivities = s.activeBotActivities;
       let nextPreviewUpdate: string | undefined;
+      const isImActiveSession = isBotOrGroupSession(resolveActiveSession(s));
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -10007,7 +10054,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         case "session.status":
           nextStatus = ev.status;
           if (ev.status === "awaiting_takeover") {
-            if (s.activeSessionStatus !== "awaiting_takeover") {
+            if (!isImActiveSession && s.activeSessionStatus !== "awaiting_takeover") {
               const wasBrowserVisible =
                 nextActiveArtifactId === null && nextOpenPanels.includes("browser");
               nextAutoOpened = nextAutoOpened || !wasBrowserVisible;
@@ -10405,12 +10452,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             nextTakeoverVncConnecting = false;
             nextTakeoverVncDisconnected = false;
             nextTakeoverVncError = null;
-            const wasBrowserVisible =
-              nextActiveArtifactId === null && nextOpenPanels.includes("browser");
-            nextAutoOpened = nextAutoOpened || !wasBrowserVisible;
-            nextActiveArtifactId = null;
-            nextOpenPanels = [...stripRightSplitPanels(nextOpenPanels), "browser"];
-            nextTakeoverSurface = ev.target === "desktop" ? "desktop" : "browser";
+            if (!isImActiveSession) {
+              const wasBrowserVisible =
+                nextActiveArtifactId === null && nextOpenPanels.includes("browser");
+              nextAutoOpened = nextAutoOpened || !wasBrowserVisible;
+              nextActiveArtifactId = null;
+              nextOpenPanels = [...stripRightSplitPanels(nextOpenPanels), "browser"];
+              nextTakeoverSurface = ev.target === "desktop" ? "desktop" : "browser";
+            }
           }
           nextInterrupt = {
             kind: "takeover",

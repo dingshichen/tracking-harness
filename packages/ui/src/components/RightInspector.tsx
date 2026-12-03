@@ -27,6 +27,7 @@ import {
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
+  isBotOrGroupSession,
   resolveActiveSession,
   resolveRightPaneVisibility,
   resolveSessionControlRole,
@@ -254,6 +255,7 @@ export const RightInspector: React.FC<{
     activeSessionId,
     activeEphemeralSession
   });
+  const isImSession = isBotOrGroupSession(activeSession);
   const activePermissionMode =
     activeSession?.permissionMode ??
     pendingSessionPermissionMode ??
@@ -262,7 +264,7 @@ export const RightInspector: React.FC<{
 
   // 紧凑屏覆盖抽屉态支持 Esc 收起；模态弹窗打开或浮层已消费 Esc 时跳过
   useEffect(() => {
-    if (!compact || !rightInspectorOpen) return;
+    if (!compact || !rightInspectorOpen || isImSession) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('[data-modal-backdrop="true"]')) return;
       if (e.key === "Escape") {
@@ -270,13 +272,10 @@ export const RightInspector: React.FC<{
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    const isTakeoverAwaiting =
-    pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [compact, isImSession, rightInspectorOpen, setRightInspectorOpen]);
 
-  return () => window.removeEventListener("keydown", onKeyDown);
-  }, [compact, rightInspectorOpen, setRightInspectorOpen]);
-
-  if (!rightInspectorOpen) return null;
+  if (!rightInspectorOpen || isImSession) return null;
 
   const rootSegments = (environment?.activeRoot ?? "")
     .replaceAll("\\", "/")
