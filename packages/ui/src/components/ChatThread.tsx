@@ -2105,6 +2105,7 @@ const ClarificationCard: React.FC<{
 
   return (
     <div
+      data-testid="chat-clarification-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-strong shadow-popover"
     >
       <div className="flex items-start justify-between gap-2">
@@ -2259,6 +2260,7 @@ const ApprovalCard: React.FC<{
 
   return (
     <div
+      data-testid="chat-approval-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
       <div className="flex items-center gap-2 text-sm font-semibold">
@@ -2431,6 +2433,7 @@ const TakeoverCard: React.FC<{
 export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }> = ({
   platformBridge
 }) => {
+  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const {
     pendingInterrupt,
     interruptSubmitting,
@@ -2444,7 +2447,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
     submitTakeover
   } = useHarnessStore();
 
-  if (!pendingInterrupt) return null;
+  if (isImSession || !pendingInterrupt) return null;
 
   const isRemoteReadOnly =
     resolveSessionControlRole({
@@ -2680,11 +2683,12 @@ export const BotDecisionShortCards: React.FC = () => {
  * @author ding.shichen
  */
 export const SessionErrorCard: React.FC = () => {
+  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const sessionError = useHarnessStore((s) => s.sessionError);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearSessionError = useHarnessStore((s) => s.clearSessionError);
 
-  if (!sessionError) return null;
+  if (isImSession || !sessionError) return null;
 
   const isSendFailure = sessionError.code === "SEND_MESSAGE_ERROR";
   const titleText = isSendFailure ? "发送消息失败" : "执行失败";
@@ -2759,11 +2763,12 @@ export const SessionErrorCard: React.FC = () => {
  * @author ding.shichen
  */
 export const McpRuntimeWarningCard: React.FC = () => {
+  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const mcpWarnings = useHarnessStore((s) => s.mcpWarnings);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearMcpWarnings = useHarnessStore((s) => s.clearMcpWarnings);
 
-  if (mcpWarnings.length === 0) return null;
+  if (isImSession || mcpWarnings.length === 0) return null;
 
   const titleText =
     mcpWarnings.length === 1
@@ -3464,7 +3469,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             </div>
             <BotActivityStatusBar />
             <BotDecisionShortCards />
-            <SessionErrorCard />
+            {!isImSession && <SessionErrorCard />}
           </div>
         ) : (
           <div className="mx-auto max-w-[740px]">
@@ -3494,10 +3499,10 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 </span>
               </div>
             )}
-            <McpRuntimeWarningCard />
-            <PendingInterruptCard platformBridge={platformBridge} />
+            {!isImSession && <McpRuntimeWarningCard />}
+            {!isImSession && <PendingInterruptCard platformBridge={platformBridge} />}
             <BotDecisionShortCards />
-            <SessionErrorCard />
+            {!isImSession && <SessionErrorCard />}
           </div>
         )}
       </ThreadPrimitive.Viewport>

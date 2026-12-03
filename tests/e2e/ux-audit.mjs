@@ -20285,10 +20285,15 @@ async function main() {
             traceToggleCount: document.querySelectorAll('[data-testid="inspector-toggle-trace-btn"]').length,
             browserToggleCount: document.querySelectorAll('button[title="打开/关闭内置浏览器 / noVNC"]').length,
             liveTodoCount: document.querySelectorAll('section[aria-label="实时执行计划"]').length,
-            compactionBannerCount: document.querySelectorAll('[data-testid="chat-compaction-banner"]').length
+            compactionBannerCount: document.querySelectorAll('[data-testid="chat-compaction-banner"]').length,
+            sessionErrorCardCount: document.querySelectorAll('[data-testid="session-error-card"]').length,
+            mcpWarningCardCount: document.querySelectorAll('[data-testid="mcp-runtime-warning-card"]').length,
+            clarificationCardCount: document.querySelectorAll('[data-testid="chat-clarification-card"]').length,
+            approvalCardCount: document.querySelectorAll('[data-testid="chat-approval-card"]').length,
+            takeoverCardCount: document.querySelectorAll('[data-testid="chat-takeover-card"]').length
           }));
           if (Object.values(check).some((count) => count !== 0)) {
-            throw new Error(`27 ${label} 不应展示工作台检查器或过程条 (#264): ${JSON.stringify(check)}`);
+            throw new Error(`27 ${label} 不应展示工作台检查器、过程条或工作台错误/中断卡 (#264/#274): ${JSON.stringify(check)}`);
           }
           await wPage27.keyboard.press("Control+Backquote");
           const terminalPaneCount = await wPage27.locator('section[aria-label="终端"]').count();

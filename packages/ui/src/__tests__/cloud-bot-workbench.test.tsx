@@ -2486,4 +2486,190 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
+  it("hides SessionErrorCard, McpRuntimeWarningCard, and PendingInterruptCard in bot_dm and group while keeping bot.notice, BotDecisionShortCards, and direct session cards intact (#274)", () => {
+    const nowIso = "2026-12-03T10:00:00.000Z";
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+
+    const dmSession: SessionSummary = {
+      id: "sess_dm_274",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "awaiting_approval",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 3,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_274",
+      title: "发布协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u_self", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "awaiting_approval",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 3,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const directSession: SessionSummary = {
+      id: "sess_direct_274",
+      title: "编码任务",
+      kind: "direct",
+      status: "awaiting_approval",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 3,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const noticeAndChatMessages = [
+      {
+        id: "u_274",
+        role: "user" as const,
+        text: "请帮我发公告",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: nowIso,
+        isStreaming: false
+      },
+      {
+        id: "n_274",
+        role: "assistant" as const,
+        text: "刚才处理未完成，稍后再试一次即可。",
+        isNotice: true,
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: nowIso,
+        isStreaming: false
+      }
+    ];
+
+    const pendingDecision: BotDecisionCard = {
+      decisionId: "dec_274",
+      botId: "bot_1",
+      botName: "周报助手",
+      sessionId: dmSession.id,
+      invocationId: "inv_274",
+      recipientUserId: "u_self",
+      actionSummary: "对外群发版本发布公告",
+      consequence: "确认后将立即群发",
+      status: "pending",
+      createdAt: nowIso
+    };
+
+    const baseInterrupt = {
+      kind: "approval" as const,
+      interruptId: "int_274",
+      toolName: "execute",
+      args: { command: "echo test" },
+      description: "需要审批执行"
+    };
+
+    try {
+      // 1) bot_dm 空会话：不展示工作台错误卡，保留 BotDecisionShortCards
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        sessions: [dmSession, grpSession, directSession],
+        activeSessionId: dmSession.id,
+        messages: [],
+        sessionError: { code: "ERR_MODEL_500", message: "模型暂不可用", recoverable: true },
+        mcpWarnings: [{ serverId: "mcp_1", serverName: "github", error: "连接失败" }],
+        pendingInterrupt: baseInterrupt,
+        pendingBotDecisions: [pendingDecision],
+        settings: baseSettings,
+        init: vi.fn(async () => {}),
+        bootstrapControlCenter: vi.fn(async () => {})
+      });
+
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      expect(screen.queryByTestId("session-error-card")).toBeNull();
+      expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
+      expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+      expect(screen.getByTestId("bot-decision-cards-region")).toBeTruthy();
+
+      // 2) bot_dm 非空时间线：保留 bot.notice 与拍板短卡片，屏蔽三张工作台卡片
+      act(() => {
+        useHarnessStore.setState({ messages: noticeAndChatMessages });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      expect(screen.getByTestId("bot-short-notice").textContent).toContain("刚才处理未完成，稍后再试一次即可。");
+      expect(screen.getByTestId("bot-decision-cards-region")).toBeTruthy();
+      expect(screen.queryByTestId("session-error-card")).toBeNull();
+      expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
+      expect(screen.queryByTestId("chat-approval-card")).toBeNull();
+
+      // 3) group 会话（包含 clarification / takeover 中断）也屏蔽三张工作台卡片
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: grpSession.id,
+          pendingBotDecisions: [{ ...pendingDecision, sessionId: grpSession.id }],
+          pendingInterrupt: {
+            kind: "takeover",
+            interruptId: "int_takeover_274",
+            target: "browser",
+            reason: "login",
+            url: "https://example.com",
+            message: "需要登录"
+          }
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      expect(screen.queryByTestId("session-error-card")).toBeNull();
+      expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
+      expect(screen.queryByTestId("chat-takeover-card")).toBeNull();
+      expect(screen.getByTestId("bot-decision-cards-region")).toBeTruthy();
+
+      // 4) 普通 direct 会话：三张工作台卡片保持正常渲染
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: directSession.id,
+          pendingBotDecisions: [],
+          pendingInterrupt: baseInterrupt
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      expect(screen.getByTestId("session-error-card")).toBeTruthy();
+      expect(screen.getByTestId("mcp-runtime-warning-card")).toBeTruthy();
+      expect(screen.getByTestId("chat-approval-card")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        sessionError: null,
+        mcpWarnings: [],
+        pendingInterrupt: null,
+        pendingBotDecisions: [],
+        bootstrapControlCenter: origBootstrap
+      });
+    }
+  });
+
 });
