@@ -17,6 +17,7 @@ import {
   ImagePlus,
   Loader2,
   Monitor,
+  Paperclip,
   Plug,
   Plus,
   Puzzle,
@@ -40,6 +41,7 @@ import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button, Select } from "../primitives/index.js";
 import {
   isAwaitingInterruptStatus,
+  isBotOrGroupSession,
   isEnvironmentGitRepo,
   resolveActiveSession,
   resolveRightPaneVisibility,
@@ -469,8 +471,6 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const hasText = inputValue.trim().length > 0;
   const hasPendingAttachments = pendingAttachments.length > 0;
   const hasImageAttachment = pendingAttachments.some((a) => a.kind === "image");
-  const canRunSlashWhileAwaiting = isAwaitingInterrupt && isLocalSlashCommand(inputValue);
-  const canRunSlashWhileRemoteReadOnly = isRemoteReadOnly && isLocalSlashCommand(inputValue);
   const activeSession = resolveActiveSession({
     sessions,
     activeSessionId,
@@ -479,6 +479,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const isCloudMode =
     environment?.mode === "sandbox" ||
     (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+  const isCloudImSession = isBotOrGroupSession(activeSession);
+  const isGroupChatSession = activeSession?.kind === "group";
+  const canRunSlashWhileAwaiting =
+    !isCloudImSession && isAwaitingInterrupt && isLocalSlashCommand(inputValue);
+  const canRunSlashWhileRemoteReadOnly =
+    !isCloudImSession && isRemoteReadOnly && isLocalSlashCommand(inputValue);
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
   const canToggleDraftWorktree =
     !isCloudMode && activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
@@ -523,7 +529,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||
     isCloudOfflineReadOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
-    (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
+    (visionUnsupported && (isCloudImSession || !isLocalSlashCommand(inputValue))) ||
     (!hasText && !hasPendingAttachments);
   const awaitingKind =
     pendingInterrupt?.kind ??
@@ -532,12 +538,13 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       : activeSessionStatus === "awaiting_takeover"
         ? "takeover"
         : "clarification");
+  const slashHintSuffix = isCloudImSession ? "" : "斜杠命令（/）仍可使用。";
   const awaitingNoticeText =
     awaitingKind === "approval"
-      ? "等待你在上方批准工具执行后继续。斜杠命令（/）仍可使用。"
+      ? `等待你在上方批准工具执行后继续。${slashHintSuffix}`
       : awaitingKind === "takeover"
-        ? "请先在接管画面完成验证或登录并交还 Agent 后再继续。斜杠命令（/）仍可使用。"
-        : "等待你在上方回答澄清问题后继续。斜杠命令（/）仍可使用。";
+        ? `请先在接管画面完成验证或登录并交还 Agent 后再继续。${slashHintSuffix}`
+        : `等待你在上方回答澄清问题后继续。${slashHintSuffix}`;
   const composerPlaceholder =
     isAwaitingInterrupt && awaitingKind === "takeover"
       ? "请先处理上方的待确认提示..."
@@ -551,7 +558,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ? "当前网络已离线，恢复连接后可继续发送..."
             : isAwaitingInterrupt
               ? "请先处理上方的待确认提示..."
-              : "输入 / 查看快捷命令";
+              : isCloudImSession
+                ? "输入消息..."
+                : "输入 / 查看快捷命令";
   const [modelWarning, setModelWarning] = useState(false);
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
@@ -637,12 +646,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const showModelWarning = modelWarning && enabledModels.length === 0;
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
-  const isCloudImSession =
-    isCloudMode && (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
-  const isGroupChatSession =
-    isCloudMode && activeSession?.kind === "group";
   const atMatch = inputValue.match(/@([^\s@]*)$/);
-  const slashMode = !isGroupChatSession && inputValue.startsWith("/");
+  const slashMode = !isCloudImSession && inputValue.startsWith("/");
   const atCandidates = useMemo<
     Array<{ key: string; insertName: string; label: string; avatarKind?: "user" | "bot" }>
   >(() => {
@@ -661,6 +666,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           avatarKind: p.type
         }));
     }
+    if (isCloudImSession) return [];
     return allPaths
       .filter((p) => p.toLowerCase().includes(q))
       .slice(0, 8)
@@ -669,7 +675,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         insertName: p,
         label: p
       }));
-  }, [atMatch, allPaths, isGroupChatSession, activeSession?.participants]);
+  }, [atMatch, allPaths, isCloudImSession, isGroupChatSession, activeSession?.participants]);
 
   type SlashPaletteItem =
     | { kind: "command"; key: string; cmd: string; desc: string }
@@ -707,16 +713,17 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     return [...builtinItems, ...skillItems];
   }, [slashMode, inputValue, skills]);
   // 键盘可导航的浮层：+ 菜单优先，其次 @ 补全，再次 / 命令面板；无条目则不接管按键
-  const activeMenu: "plus" | "at" | "slash" | null = plusMenuOpen
-    ? "plus"
-    : !paletteDismissed && atCandidates.length > 0
-      ? "at"
-      : !paletteDismissed && !plusMenuOpen && slashItems.length > 0
-        ? "slash"
-        : null;
+  const activeMenu: "plus" | "at" | "slash" | null =
+    !isCloudImSession && plusMenuOpen
+      ? "plus"
+      : !paletteDismissed && atCandidates.length > 0
+        ? "at"
+        : !paletteDismissed && !plusMenuOpen && slashItems.length > 0
+          ? "slash"
+          : null;
   const visiblePlusItems = useMemo(
-    () => PLUS_ITEMS.filter((item) => !(isCloudMode && item === "folder")),
-    [isCloudMode]
+    () => (isCloudImSession ? [] : PLUS_ITEMS.filter((item) => !(isCloudMode && item === "folder"))),
+    [isCloudImSession, isCloudMode]
   );
   const menuLength =
     activeMenu === "plus" ? visiblePlusItems.length : activeMenu === "at" ? atCandidates.length : activeMenu === "slash" ? slashItems.length : 0;
@@ -927,13 +934,18 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   }, [folderPromptOpen]);
 
-  // 切换会话时清除前序会话的瞬态上传、拖放高亮与挂载错误提示
+  // 切换会话或进入 Bot / 群聊即时通讯会话时清除前序瞬态弹层、上传与挂载错误提示
   useEffect(() => {
     setUploadError(null);
     setFolderError(null);
     localDragDepthRef.current = 0;
     setLocalDragActive(false);
-  }, [activeSessionId]);
+    if (isCloudImSession) {
+      setStatusMenu(null);
+      closePlusMenu();
+      setFolderPromptOpen(false);
+    }
+  }, [activeSessionId, isCloudImSession, closePlusMenu]);
 
   useEffect(() => {
     setTakeoverConfirmOpen(false);
@@ -1222,6 +1234,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
    * Returns true if handled locally so normal chat submission is skipped.
    */
   const executeSlashCommand = (rawCmd: string, fromMenu: boolean): boolean => {
+    if (isCloudImSession) {
+      return false;
+    }
     if (fromMenu && rawCmd.startsWith("/side ")) {
       setComposerText(rawCmd);
       focusComposerInput(true);
@@ -1453,7 +1468,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   };
 
   useEffect(() => {
-    if (!plusMenuOpen) return;
+    if (!plusMenuOpen || isCloudImSession) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('[data-modal-backdrop="true"]')) return;
       const st = plusKeyStateRef.current;
@@ -1555,7 +1570,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [plusMenuOpen]);
+  }, [plusMenuOpen, isCloudImSession]);
 
   // 捕获阶段拦截：先于输入框自身的 Enter 发送逻辑执行（+ 菜单已由 window 捕获监听器统一处理）
   const onComposerKeyDownCapture = (e: React.KeyboardEvent) => {
@@ -1590,7 +1605,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const itemCls = (menu: "plus" | "at" | "slash", i: number, base: string) =>
     `${base} ${activeMenu === menu && hl === i ? "bg-hover" : "hover:bg-hover"}`;
 
-  const plusMenuPortal = plusMenuOpen ? (
+  const plusMenuPortal =
+    !isCloudImSession && plusMenuOpen ? (
     <div ref={plusPortalRef} data-plus-menu-portal="true">
       <div
         ref={mainMenuRef}
@@ -2451,22 +2467,35 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 : "border-strong"
           }`}
         >
-          <button
-            type="button"
-            aria-label="添加上下文"
-            onClick={() => {
-              if (plusMenuOpen) {
-                closePlusMenu();
-              } else {
-                setPlusMenuOpen(true);
-                setSubMenu(null);
-                setSubMenuFocused(false);
-              }
-            }}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
-          >
-            +
-          </button>
+          {isCloudImSession ? (
+            <button
+              type="button"
+              data-testid="composer-attach-btn"
+              aria-label="添加文件或图片"
+              title="添加文件或图片 (Ctrl+U)"
+              onClick={() => void handlePickFiles()}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover text-fg-secondary hover:text-fg"
+            >
+              <Paperclip className="h-4 w-4" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="添加上下文"
+              onClick={() => {
+                if (plusMenuOpen) {
+                  closePlusMenu();
+                } else {
+                  setPlusMenuOpen(true);
+                  setSubMenu(null);
+                  setSubMenuFocused(false);
+                }
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
+            >
+              +
+            </button>
+          )}
 
           <ComposerPrimitive.Input
             ref={inputRef}
@@ -2502,16 +2531,20 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 buildEditableContextMenuItems(target, {
                   onToast: showToast,
                   extraItems: [
-                    {
-                      id: "composer-slash",
-                      label: "打开斜杠指令菜单",
-                      shortcut: "/",
-                      onSelect: () => {
-                        closePlusMenu();
-                        setComposerText("/");
-                        focusComposerInput(true);
-                      }
-                    },
+                    ...(!isCloudImSession
+                      ? [
+                          {
+                            id: "composer-slash",
+                            label: "打开斜杠指令菜单",
+                            shortcut: "/",
+                            onSelect: () => {
+                              closePlusMenu();
+                              setComposerText("/");
+                              focusComposerInput(true);
+                            }
+                          }
+                        ]
+                      : []),
                     {
                       id: "composer-clear",
                       label: "清空输入框",

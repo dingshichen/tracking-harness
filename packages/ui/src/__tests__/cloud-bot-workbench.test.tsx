@@ -14,7 +14,11 @@ import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
-import { BotActivityStatusBar, BotDecisionShortCards } from "../components/ChatThread.js";
+import {
+  BotActivityStatusBar,
+  BotDecisionShortCards,
+  LiveTodoStrip
+} from "../components/ChatThread.js";
 import { ComposerDock } from "../components/ComposerDock.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
@@ -72,6 +76,12 @@ describe("cloud bot & group chat workbench UI", () => {
       connected: true,
       leftSidebarOpen: true,
       rightInspectorOpen: true,
+      sideChatOpen: false,
+      openPanels: [],
+      activeArtifactId: null,
+      activeDiffId: null,
+      todos: [],
+      compactions: [],
       searchModalOpen: false,
       customizeModalOpen: false,
       routinesModalOpen: false,
@@ -1276,5 +1286,634 @@ describe("cloud bot & group chat workbench UI", () => {
       });
     }
   });
+
+  it("hides RightInspector, workbench panel toggles, and terminal shortcuts in bot_dm and group while preserving desktop window controls and restoring direct sessions (#264)", async () => {
+    const directSession: SessionSummary = {
+      id: "sess_direct_insp",
+      title: "普通工作台会话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T02:00:00.000Z",
+      updatedAt: "2026-12-03T02:00:00.000Z"
+    };
+    const dmSession: SessionSummary = {
+      id: "sess_dm_insp",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T02:01:00.000Z",
+      updatedAt: "2026-12-03T02:01:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_insp",
+      title: "研发协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T02:02:00.000Z",
+      updatedAt: "2026-12-03T02:02:00.000Z"
+    };
+
+    const origInnerWidth = window.innerWidth;
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const desktopBridge = {
+      ...defaultBridge,
+      platform: "windows" as const,
+      isDesktop: true,
+      minimizeWindow: vi.fn(async () => {}),
+      toggleMaximizeWindow: vi.fn(async () => {}),
+      closeWindow: vi.fn(async () => {})
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      settings: baseSettings,
+      sessions: [directSession, dmSession, grpSession],
+      activeSessionId: directSession.id,
+      rightInspectorOpen: true,
+      openPanels: []
+    });
+
+    try {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1440
+      });
+
+      const { rerender } = render(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+      // 普通 direct 会话保留右侧检查器与 5 个工作台入口
+      const directInspector = screen.getByLabelText("右侧检查器");
+      expect(within(directInspector).getByTitle("打开/关闭终端 (Ctrl+`)")).toBeTruthy();
+      expect(within(directInspector).getByTitle("打开/关闭 Diff 审查")).toBeTruthy();
+      expect(within(directInspector).getByTitle("打开/关闭内置浏览器 / noVNC")).toBeTruthy();
+      expect(within(directInspector).getByTitle("打开/关闭文件浏览")).toBeTruthy();
+      expect(within(directInspector).getByTestId("inspector-toggle-trace-btn")).toBeTruthy();
+
+      // 切换到 bot_dm（即使预设了 openPanels）：不展示右侧检查器、展开按钮与任何工作台面板，同时保留桌面窗口控件
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: dmSession.id,
+          openPanels: ["terminal", "files", "diff"]
+        });
+      });
+      rerender(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+      expect(screen.queryByLabelText("右侧检查器")).toBeNull();
+      expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
+      expect(screen.queryByTitle("打开/关闭终端 (Ctrl+`)")).toBeNull();
+      expect(screen.queryByTitle("打开/关闭 Diff 审查")).toBeNull();
+      expect(screen.queryByTitle("打开/关闭文件浏览")).toBeNull();
+      expect(screen.queryByTestId("inspector-toggle-trace-btn")).toBeNull();
+      expect(screen.queryByTitle("打开/关闭内置浏览器 / noVNC")).toBeNull();
+      expect(screen.queryByRole("region", { name: "终端" })).toBeNull();
+      expect(screen.getByTestId("desktop-window-controls")).toBeTruthy();
+
+      // 尝试通过 store action 或 Ctrl+` 打开工作台面板均被拦截
+      act(() => {
+        useHarnessStore.getState().togglePanel("trace");
+        useHarnessStore.getState().openBrowserPanel("browser");
+        useHarnessStore.getState().openDiff("diff_1");
+        void useHarnessStore.getState().openTracePanel("run_1");
+      });
+      fireEvent.keyDown(window, { key: "`", ctrlKey: true });
+      expect(screen.queryByRole("region", { name: "终端" })).toBeNull();
+
+      // 切换到 group 并在紧凑屏（1024px）下验证：不渲染检查器与「关闭紧凑检查器」遮罩
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1024
+      });
+      fireEvent(window, new Event("resize"));
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: grpSession.id, rightInspectorOpen: true });
+      });
+      rerender(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+      expect(screen.queryByLabelText("右侧检查器")).toBeNull();
+      expect(screen.queryByLabelText("关闭紧凑检查器")).toBeNull();
+      expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
+      expect(screen.getByTestId("desktop-window-controls")).toBeTruthy();
+
+      // 恢复宽屏并切回 direct 会话：右侧检查器与工作台入口完好恢复
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: 1440
+      });
+      fireEvent(window, new Event("resize"));
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: directSession.id, openPanels: [] });
+      });
+      rerender(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+      const restoredInspector = screen.getByLabelText("右侧检查器");
+      expect(within(restoredInspector).getByTitle("打开/关闭终端 (Ctrl+`)")).toBeTruthy();
+      expect(within(restoredInspector).getByTestId("inspector-toggle-trace-btn")).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth
+      });
+      useHarnessStore.setState({ bootstrapControlCenter: origBootstrap });
+    }
+  });
+
+  it("hides LiveTodoStrip, compaction banner, inline diff pills, and terminal context menu in bot_dm and group while keeping them in direct sessions (#264)", () => {
+    const directSession: SessionSummary = {
+      id: "sess_direct_proc",
+      title: "普通工作台会话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T02:10:00.000Z",
+      updatedAt: "2026-12-03T02:10:00.000Z"
+    };
+    const dmSession: SessionSummary = {
+      id: "sess_dm_proc",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T02:11:00.000Z",
+      updatedAt: "2026-12-03T02:11:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_proc",
+      title: "研发协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T02:12:00.000Z",
+      updatedAt: "2026-12-03T02:12:00.000Z"
+    };
+
+    const sampleMessages = [
+      {
+        id: "u_1",
+        role: "user" as const,
+        text: "帮我整理周报",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: "2026-12-03T02:10:01.000Z",
+        isStreaming: false
+      },
+      {
+        id: "a_1",
+        role: "assistant" as const,
+        text: "本周核心进展已整理完毕。",
+        toolCalls: [],
+        diffs: [
+          {
+            diffId: "diff_1",
+            filePath: "weekly.md",
+            additions: 12,
+            deletions: 2,
+            patch: "@@ -1,2 +1,12 @@",
+            timestamp: "2026-12-03T02:10:05.000Z"
+          }
+        ],
+        artifacts: [],
+        createdAt: "2026-12-03T02:10:05.000Z",
+        isStreaming: false
+      }
+    ];
+    const sampleTodos = [
+      {
+        id: "todo_1",
+        content: "收集本周提交记录",
+        status: "in_progress" as const
+      }
+    ];
+    const sampleCompactions = [
+      {
+        id: "cmp_1",
+        trigger: "auto" as const,
+        beforeTokens: 24_000,
+        afterTokens: 4_200,
+        summarizedCount: 6,
+        timestamp: "2026-12-03T02:10:08.000Z"
+      }
+    ];
+
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      settings: baseSettings,
+      sessions: [directSession, dmSession, grpSession],
+      activeSessionId: dmSession.id,
+      messages: sampleMessages,
+      todos: sampleTodos,
+      compactions: sampleCompactions
+    });
+
+    try {
+      const { container, rerender } = render(
+        <>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+          <LiveTodoStrip />
+        </>
+      );
+
+      // bot_dm 会话不渲染执行计划条、上下文压缩条与 Diff 胶囊
+      expect(screen.queryByRole("region", { name: "实时执行计划" })).toBeNull();
+      expect(screen.queryByTestId("chat-compaction-banner")).toBeNull();
+      expect(screen.queryByText(/上下文已自动压缩/)).toBeNull();
+      expect(container.querySelector('[data-pill-kind="diff"]')).toBeNull();
+
+      // bot_dm 空白区右键菜单正常打开，但不出现「切换内置终端」
+      const dmViewport = container.querySelector('[data-testid="main-conversation-column"] .slim-scroll');
+      expect(dmViewport).toBeTruthy();
+      fireEvent.contextMenu(dmViewport!);
+      expect(screen.getByText("切换视图密度")).toBeTruthy();
+      expect(screen.queryByText("切换内置终端")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // group 会话同样隐藏执行计划条、上下文压缩条与 Diff 胶囊
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: grpSession.id });
+      });
+      rerender(
+        <>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+          <LiveTodoStrip />
+        </>
+      );
+      expect(screen.queryByRole("region", { name: "实时执行计划" })).toBeNull();
+      expect(screen.queryByTestId("chat-compaction-banner")).toBeNull();
+      expect(container.querySelector('[data-pill-kind="diff"]')).toBeNull();
+
+      // 切回普通 direct 会话后，实时执行计划、上下文压缩提示与 Diff 胶囊均正常显示
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: directSession.id });
+      });
+      rerender(
+        <>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+          <LiveTodoStrip />
+        </>
+      );
+      expect(screen.getAllByRole("region", { name: "实时执行计划" }).length).toBeGreaterThan(0);
+      const banner = screen.getByTestId("chat-compaction-banner");
+      expect(banner.textContent).toContain("上下文已自动压缩");
+      expect(banner.textContent).toContain("Token");
+      expect(container.querySelector('[data-pill-kind="diff"]')).toBeTruthy();
+
+      const directViewport = container.querySelector('[data-testid="main-conversation-column"] .slim-scroll');
+      expect(directViewport).toBeTruthy();
+      fireEvent.contextMenu(directViewport!);
+      expect(screen.getByText("切换视图密度")).toBeTruthy();
+      expect(screen.getByText("切换内置终端")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({ bootstrapControlCenter: origBootstrap });
+    }
+  });
+
+  it("renders quiet IM composer chrome (attach button, no status bar or plus menu, clean placeholder) in bot_dm and group while keeping workbench controls in direct sessions (#263)", async () => {
+    const pickFilesSpy = vi.fn(async () => []);
+    const customBridge = {
+      ...defaultBridge,
+      pickFiles: pickFilesSpy
+    };
+    const origBootstrapControlCenter = useHarnessStore.getState().bootstrapControlCenter;
+    const dmSession: SessionSummary = {
+      id: "sess_bot_dm_im_263",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:05:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_im_263",
+      title: "研发协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:06:00.000Z"
+    };
+    const directSession: SessionSummary = {
+      id: "sess_direct_im_263",
+      title: "普通工作台对话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:07:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u1",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [dmSession, grpSession, directSession],
+      activeSessionId: dmSession.id,
+      settings: baseSettings,
+      workspaceTree: [{ name: "README.md", path: "README.md", kind: "file" }],
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {})
+    });
+
+    try {
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={customBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) bot_dm：无模型、推理、权限、上下文环与 + 扩展菜单，仅保留安静附件按钮与 IM 占位符
+      expect(screen.queryByLabelText("当前模型")).toBeNull();
+      expect(screen.queryByTestId("session-reasoning-select")).toBeNull();
+      expect(screen.queryByLabelText("执行权限模式")).toBeNull();
+      expect(screen.queryByTestId("context-ring-gauge")).toBeNull();
+      expect(screen.queryByRole("button", { name: "添加上下文" })).toBeNull();
+      const dmAttachBtn = screen.getByTestId("composer-attach-btn");
+      expect(dmAttachBtn.getAttribute("aria-label")).toBe("添加文件或图片");
+      const dmInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      expect(dmInput.placeholder).toBe("输入消息...");
+
+      fireEvent.click(dmAttachBtn);
+      await waitFor(() => {
+        expect(pickFilesSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
+
+      // bot_dm 中输入 @ 不回落到工作区文件路径补全
+      fireEvent.change(dmInput, { target: { value: "@" } });
+      expect(screen.queryByTestId("file-mention-menu")).toBeNull();
+      fireEvent.change(dmInput, { target: { value: "" } });
+
+      // 2) group：同样无工作台状态条与 + 扩展菜单，保留安静附件按钮与群内 @ 点名
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: grpSession.id });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={customBridge} />
+        </ContextMenuProvider>
+      );
+      expect(screen.queryByLabelText("当前模型")).toBeNull();
+      expect(screen.queryByTestId("session-reasoning-select")).toBeNull();
+      expect(screen.queryByLabelText("执行权限模式")).toBeNull();
+      expect(screen.queryByTestId("context-ring-gauge")).toBeNull();
+      expect(screen.queryByRole("button", { name: "添加上下文" })).toBeNull();
+      const grpAttachBtn = screen.getByTestId("composer-attach-btn");
+      expect(grpAttachBtn).toBeTruthy();
+      const grpInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      expect(grpInput.placeholder).toBe("输入消息...");
+      fireEvent.change(grpInput, { target: { value: "@" } });
+      expect(screen.getByTestId("group-mention-menu")).toBeTruthy();
+      fireEvent.change(grpInput, { target: { value: "" } });
+
+      // 3) direct：保持原有工作台状态条、+ 菜单与斜杠占位符不变
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: directSession.id });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={customBridge} />
+        </ContextMenuProvider>
+      );
+      expect(screen.getByLabelText("当前模型")).toBeTruthy();
+      expect(screen.getByTestId("session-reasoning-select")).toBeTruthy();
+      expect(screen.getByLabelText("执行权限模式")).toBeTruthy();
+      expect(screen.getByTestId("context-ring-gauge")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "添加上下文" })).toBeTruthy();
+      expect(screen.queryByTestId("composer-attach-btn")).toBeNull();
+      expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe(
+        "输入 / 查看快捷命令"
+      );
+    } finally {
+      useHarnessStore.setState({
+        workspaceTree: [],
+        bootstrapControlCenter: origBootstrapControlCenter
+      });
+    }
+  }, 15_000);
+
+  it("disables slash command palette, slash context menu entry, and slash execution (including skills) in bot_dm and group while keeping them active in direct sessions (#263)", async () => {
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.send") {
+        sentPayloads.push(params ?? {});
+        return { runId: "run_im_263" };
+      }
+      return {};
+    });
+    const origBootstrapControlCenter = useHarnessStore.getState().bootstrapControlCenter;
+
+    const dmSession: SessionSummary = {
+      id: "sess_bot_dm_slash_263",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:05:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_slash_263",
+      title: "研发协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:06:00.000Z"
+    };
+    const directSession: SessionSummary = {
+      id: "sess_direct_slash_263",
+      title: "普通工作台对话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:07:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u1",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [dmSession, grpSession, directSession],
+      activeSessionId: dmSession.id,
+      settings: baseSettings,
+      skills: [
+        {
+          id: "weekly-report",
+          name: "周报技能",
+          description: "汇总周报",
+          path: "/skills/weekly-report/SKILL.md",
+          scope: "global",
+          enabled: true,
+          tokensEstimate: 120
+        }
+      ],
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      for (const targetSess of [dmSession, grpSession]) {
+        act(() => {
+          useHarnessStore.setState({ activeSessionId: targetSess.id });
+        });
+        rerender(
+          <ContextMenuProvider>
+            <WorkbenchLayout platformBridge={defaultBridge} />
+          </ContextMenuProvider>
+        );
+
+        const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+        for (const probe of ["/", "/new", "/mode", "/weekly-report"]) {
+          fireEvent.change(input, { target: { value: probe } });
+          expect(screen.queryByTestId("composer-slash-palette")).toBeNull();
+        }
+
+        // 右键菜单不含「打开斜杠指令菜单」
+        fireEvent.contextMenu(input);
+        const menuPortal = document.querySelector('[data-context-menu-portal="true"]');
+        expect(menuPortal).toBeTruthy();
+        expect(within(menuPortal as HTMLElement).getByText("清空输入框")).toBeTruthy();
+        expect(within(menuPortal as HTMLElement).queryByText("打开斜杠指令菜单")).toBeNull();
+        fireEvent.keyDown(window, { key: "Escape" });
+
+        // 直接发送斜杠文本与技能前缀，均作为普通聊天发送，不触发本地斜杠命令且不附带 skillId
+        for (const slashText of [
+          "/new",
+          "/mode plan",
+          "/routines",
+          "/side 追问",
+          "/compact",
+          "/weekly-report 汇总"
+        ]) {
+          const prevSendCount = sentPayloads.length;
+          fireEvent.change(input, { target: { value: slashText } });
+          fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+          await waitFor(() => {
+            expect(sentPayloads.length).toBe(prevSendCount + 1);
+          });
+          const lastPayload = sentPayloads[sentPayloads.length - 1];
+          expect(lastPayload).toMatchObject({
+            sessionId: targetSess.id,
+            content: slashText
+          });
+          expect(lastPayload?.skillId).toBeUndefined();
+          expect(useHarnessStore.getState().activeSessionId).toBe(targetSess.id);
+          expect(useHarnessStore.getState().routinesModalOpen).toBe(false);
+          expect(useHarnessStore.getState().sideChatOpen).toBe(false);
+        }
+      }
+
+      expect(callSpy.mock.calls.some(([m]) => m === "session.create")).toBe(false);
+      expect(callSpy.mock.calls.some(([m]) => m === "session.updateMode")).toBe(false);
+      expect(callSpy.mock.calls.some(([m]) => m === "session.compact")).toBe(false);
+
+      // 切回 direct 普通工作台会话后，斜杠命令面板与右键菜单入口保持可用
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: directSession.id });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+      const directInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      fireEvent.change(directInput, { target: { value: "/" } });
+      expect(screen.getByTestId("composer-slash-palette")).toBeTruthy();
+
+      fireEvent.contextMenu(directInput);
+      const directMenuPortal = document.querySelector('[data-context-menu-portal="true"]');
+      expect(directMenuPortal).toBeTruthy();
+      expect(within(directMenuPortal as HTMLElement).getByText("打开斜杠指令菜单")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        skills: [],
+        routinesModalOpen: false,
+        sideChatOpen: false,
+        bootstrapControlCenter: origBootstrapControlCenter
+      });
+    }
+  }, 15_000);
 
 });

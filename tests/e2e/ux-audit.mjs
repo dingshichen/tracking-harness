@@ -454,7 +454,7 @@ async function assertDiffHeaderSingleLine(page, contextLabel) {
 
 async function sendPrompt(page, text) {
   await closeAnyModal(page);
-  const input = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+  const input = page.locator('[data-testid="composer-input"]');
   await input.waitFor({ state: "visible", timeout: 10_000 });
   await input.click({ timeout: 8_000 });
   await input.fill(text);
@@ -20261,6 +20261,7 @@ async function main() {
         await popup27.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
         await popup27.locator('button[type="submit"]').click();
         await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
 
         await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
         await wPage27.locator('[data-testid="sidebar-create-bot-item"]').click();
@@ -20273,6 +20274,71 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
+
+        const assertNoWorkbenchChromeInIm = async (label) => {
+          const check = await wPage27.evaluate(() => ({
+            rightInspectorCount: document.querySelectorAll('aside[aria-label="右侧检查器"]').length,
+            expandInspectorCount: document.querySelectorAll('button[aria-label="展开右侧检查器"]').length,
+            terminalToggleCount: document.querySelectorAll('button[title="打开/关闭终端 (Ctrl+`)"]').length,
+            diffToggleCount: document.querySelectorAll('button[title="打开/关闭 Diff 审查"]').length,
+            filesToggleCount: document.querySelectorAll('button[title="打开/关闭文件浏览"]').length,
+            traceToggleCount: document.querySelectorAll('[data-testid="inspector-toggle-trace-btn"]').length,
+            browserToggleCount: document.querySelectorAll('button[title="打开/关闭内置浏览器 / noVNC"]').length,
+            liveTodoCount: document.querySelectorAll('section[aria-label="实时执行计划"]').length,
+            compactionBannerCount: document.querySelectorAll('[data-testid="chat-compaction-banner"]').length
+          }));
+          if (Object.values(check).some((count) => count !== 0)) {
+            throw new Error(`27 ${label} 不应展示工作台检查器或过程条 (#264): ${JSON.stringify(check)}`);
+          }
+          await wPage27.keyboard.press("Control+Backquote");
+          const terminalPaneCount = await wPage27.locator('section[aria-label="终端"]').count();
+          if (terminalPaneCount !== 0) {
+            throw new Error(`27 ${label} 按 Ctrl+\` 不应弹出终端面板 (#264)`);
+          }
+        };
+
+        await assertNoWorkbenchChromeInIm("Bot 私聊");
+
+        const assertImComposerChrome = async (label) => {
+          const forbiddenCounts = await wPage27.evaluate(() => ({
+            model: document.querySelectorAll('button[aria-label="当前模型"]').length,
+            reasoning: document.querySelectorAll('[data-testid="session-reasoning-select"]').length,
+            permission: document.querySelectorAll('button[aria-label="执行权限模式"]').length,
+            contextRing: document.querySelectorAll('[data-testid="context-ring-gauge"]').length,
+            plusBtn: document.querySelectorAll('button[aria-label="添加上下文"]').length,
+            plusMenu: document.querySelectorAll('[data-testid="composer-plus-menu"]').length
+          }));
+          if (Object.values(forbiddenCounts).some((count) => count > 0)) {
+            throw new Error(`27 ${label} 输入栏仍包含工作台控件 (#263): ${JSON.stringify(forbiddenCounts)}`);
+          }
+          const attachBtn = wPage27.locator('[data-testid="composer-attach-btn"]');
+          await attachBtn.waitFor({ state: "visible", timeout: 5_000 });
+          const imInput = wPage27.locator('[data-testid="composer-input"]');
+          const placeholderText = await imInput.getAttribute("placeholder");
+          if (placeholderText !== "输入消息...") {
+            throw new Error(`27 ${label} 输入框占位符异常 (#263): ${placeholderText}`);
+          }
+          await imInput.click();
+          await imInput.fill("/");
+          await wPage27.waitForTimeout(120);
+          const slashCount = await wPage27.locator('[data-testid="composer-slash-palette"]').count();
+          if (slashCount !== 0) {
+            throw new Error(`27 ${label} 不应弹出斜杠命令面板 (#263, count=${slashCount})`);
+          }
+          await imInput.click({ button: "right" });
+          const ctxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await ctxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await ctxMenu.getByText("清空输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          const slashMenuItemCount = await ctxMenu.getByText("打开斜杠指令菜单").count();
+          if (slashMenuItemCount !== 0) {
+            throw new Error(`27 ${label} 右键菜单不应包含「打开斜杠指令菜单」(#263)`);
+          }
+          await wPage27.keyboard.press("Escape");
+          await ctxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+          await imInput.fill("");
+        };
+
+        await assertImComposerChrome("Bot 私聊");
 
         const botsAfterCreate = await rpcCloud27("bot.list");
         const createdBot = botsAfterCreate.find((b) => b.name === "周报助手");
@@ -20379,6 +20445,8 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
+        await assertNoWorkbenchChromeInIm("群聊");
+        await assertImComposerChrome("群聊");
         const sessionsList27 = await rpcCloud27("session.list");
         const grp27 = sessionsList27.find((s) => s.kind === "group" && s.title === "版本发布协同群");
         if (grp27) createdSessionIds27.push(grp27.id);
@@ -20488,6 +20556,10 @@ async function main() {
         ) {
           throw new Error(`27 Web 云端 Bot 与群聊遥测异常: ${JSON.stringify(telemetry)}`);
         }
+
+        // 6) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
+        await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
+        await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
 
         return {
           screenshots: [screenshotDm, stopBotScreenshot, screenshotGroup, screenshotCancel],
