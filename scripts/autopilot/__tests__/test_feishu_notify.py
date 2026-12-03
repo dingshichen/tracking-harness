@@ -24,6 +24,11 @@ if str(AUTOPILOT_DIR) not in sys.path:
 import feishu_notify  # noqa: E402
 
 EXPECTED_CONFIG = {
+    "issue-solver": {
+        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/3d9898f5-b20a-4211-8d78-68c44be443ce",
+        "keywords": ["issue", "完成", "解决", "代码"],
+        "statuses": ("in-review", "blocked", "skipped"),
+    },
     "pr-review-responder": {
         "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/def1954a-63fd-4395-ad16-5dd52eb4752c",
         "keywords": ["review", "审查", "完成", "issue"],
@@ -105,28 +110,29 @@ class FeishuTemplatesAndRenderTests(unittest.TestCase):
         self.assertTrue(meta["hit_keywords"])
 
     def test_literal_braces_in_user_content_are_preserved(self) -> None:
-        tpl = feishu_notify.load_template(REPO_ROOT, "pr-review-responder")
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
         payload, _ = feishu_notify.build_payload(
             tpl,
             {
-                "status": "responded",
-                "pr_number": 9,
-                "summary": "修复模板字符串 {{unknown_literal}} 被误删的问题，已完成审查",
+                "status": "in-review",
+                "issue_iid": 9,
+                "changes_summary": "修复模板字符串 {{unknown_literal}} 被误删的问题",
+                "summary": "已完成代码修复",
             },
         )
         visible = feishu_notify.extract_visible_text(payload)
         self.assertIn("{{unknown_literal}}", visible)
 
     def test_invalid_url_does_not_produce_broken_markdown_link(self) -> None:
-        tpl = feishu_notify.load_template(REPO_ROOT, "pr-review-responder")
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
         payload, _ = feishu_notify.build_payload(
             tpl,
             {
-                "status": "responded",
+                "status": "in-review",
                 "issue_iid": 3,
                 "issue_title": "标题含 [方括号]",
                 "issue_url": "not-a-valid-url",
-                "summary": "完成审查",
+                "summary": "完成修复",
             },
         )
         visible = feishu_notify.extract_visible_text(payload)
@@ -134,17 +140,35 @@ class FeishuTemplatesAndRenderTests(unittest.TestCase):
         self.assertIn("#3 标题含 [方括号]", visible)
 
     def test_payload_size_limit_truncates_huge_content_and_keeps_keyword(self) -> None:
-        tpl = feishu_notify.load_template(REPO_ROOT, "pr-review-responder")
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
         huge_summary = "长日志内容-" * 4000
         payload, meta = feishu_notify.build_payload(
             tpl,
-            {"status": "blocked", "pr_number": 7, "error_reason": huge_summary},
+            {"status": "blocked", "issue_iid": 7, "error_reason": huge_summary},
             title_override="无关键词标题",
         )
         raw_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.assertLessEqual(len(raw_bytes), feishu_notify.MAX_PAYLOAD_BYTES)
         self.assertLessEqual(meta["payload_bytes"], feishu_notify.MAX_PAYLOAD_BYTES)
         self.assertTrue(meta["hit_keywords"])
+
+    def test_issue_solver_renders_github_pr_number_display(self) -> None:
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
+        payload, _ = feishu_notify.build_payload(
+            tpl,
+            {
+                "status": "in-review",
+                "issue_number": 12,
+                "issue_title": "修复输入框清空问题",
+                "issue_url": "https://github.com/dingshichen/tracking-harness/issues/12",
+                "pr_number": 18,
+                "pr_url": "https://github.com/dingshichen/tracking-harness/pull/18",
+                "summary": "已完成代码修复并提交 PR",
+            },
+        )
+        visible = feishu_notify.extract_visible_text(payload)
+        self.assertIn("#18 查看 Pull Request", visible)
+        self.assertIn("https://github.com/dingshichen/tracking-harness/pull/18", visible)
 
     def test_merge_verify_report_for_ux_qa_auditor(self) -> None:
         tpl = feishu_notify.load_template(REPO_ROOT, "ux-qa-auditor")
@@ -208,7 +232,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
         self.assertEqual(sent_payload["msg_type"], "interactive")
 
     def test_retry_on_transient_url_error(self) -> None:
-        tpl = feishu_notify.load_template(REPO_ROOT, "pr-review-responder")
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
         payload, _ = feishu_notify.build_payload(tpl, tpl["example_data"])
         calls = 0
 
@@ -255,7 +279,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
         )
 
     def test_keyword_error_19024_raises_without_fallback(self) -> None:
-        tpl = feishu_notify.load_template(REPO_ROOT, "pr-review-responder")
+        tpl = feishu_notify.load_template(REPO_ROOT, "issue-solver")
         payload, _ = feishu_notify.build_payload(tpl, tpl["example_data"])
 
         def fake_urlopen(req, timeout=15.0):

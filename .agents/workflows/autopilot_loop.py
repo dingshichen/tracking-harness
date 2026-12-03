@@ -2,8 +2,9 @@
 Tracking Harness 多 Agent 自循环编排工作流（供 Antigravity run_workflow 工具调用）。
 串联阶段：
   1. Phase 1: Full-Stack QA & Multimodal UX Audit (ux-qa-auditor)
-  2. Phase 2: PR Sync & Review Responder (pr-review-responder)
-  3. Optional Security Mode: Control Center Security & RBAC Audit (control-center-security-auditor)
+  2. Phase 2: Isolated Issue Solving & Full-Stack Verification (issue-solver)
+  3. Phase 3: PR Sync & Review Responder (pr-review-responder)
+  4. Optional Security Mode: Control Center Security & RBAC Audit (control-center-security-auditor)
 
 @author ding.shichen
 """
@@ -20,6 +21,7 @@ max_new_issues = int(args.get("max_new_issues", 3))
 log(f"启动 Tracking Harness Autopilot Workflow: mode={mode}, focus_area={focus_area}, target_number={target_number}")
 
 qa_result = None
+solve_result = None
 sync_result = None
 security_result = None
 
@@ -63,8 +65,47 @@ if mode in ("full-cycle", "qa-only"):
     )
     log(f"QA 阶段完成: verify_ok={qa_result['verify_ok']}, areas={qa_result.get('areas_covered', [])}, issues={len(qa_result['filed_issues'])}")
 
+if mode in ("full-cycle", "solve-issue"):
+    phase("Phase 2: Isolated Worktree Fix & PR Publish")
+    chosen_number = target_number
+    if not chosen_number and qa_result and qa_result.get("filed_issues"):
+        chosen_number = qa_result["filed_issues"][0]["number"]
+
+    if chosen_number:
+        number_clause = f"请优先处理 GitHub Issue #{chosen_number}。"
+    elif focus_area in ("control-center", "admin"):
+        number_clause = (
+            "请从 GitHub autopilot::ready 队列中优先认领带有 area::admin / area::control-plane / area::auth-security 标签且优先级最高的 1 个 Issue；"
+            "若中控相关标签暂无待办，则回退认领全队列优先级最高的 1 个 Issue。"
+        )
+    else:
+        number_clause = "请从 GitHub autopilot::ready 队列中自动认领优先级最高的 1 个 Issue。"
+
+    solve_schema = {
+        "type": "object",
+        "properties": {
+            "issue_number": {"type": "integer"},
+            "status": {"type": "string", "enum": ["in-review", "blocked", "skipped"]},
+            "branch": {"type": "string"},
+            "pr_url": {"type": "string"},
+            "summary": {"type": "string"}
+        },
+        "required": ["status", "summary"]
+    }
+    solve_result = await agent(
+        prompt=(
+            "请阅读工作区内的 .agents/skills/issue-solver/SKILL.md，"
+            f"{number_clause}"
+            "严格在独立 .worktrees/issue-<number> 隔离目录内完成修复（严守静态 DDL 迁移、RBAC 与密钥脱敏红线）、补充自动化测试、运行全栈强门禁复验、"
+            "自审修复后截图、推送分支并创建 GitHub PR（严禁直推 main），按 SOP 推送飞书群摘要通知，最后通过 finish 返回结果。"
+        ),
+        schema=solve_schema,
+        role="Autonomous Issue Solver",
+    )
+    log(f"开发阶段完成: status={solve_result['status']}, pr={solve_result.get('pr_url', '')}")
+
 if mode == "sync-pr":
-    phase("Phase 2: PR Sync & Review Responder")
+    phase("Phase 3: PR Sync & Review Responder")
     sync_schema = {
         "type": "object",
         "properties": {
@@ -126,6 +167,7 @@ if mode == "security-audit":
     "mode": mode,
     "focus_area": focus_area,
     "qa": qa_result,
+    "solve": solve_result,
     "sync": sync_result,
     "security": security_result
 }

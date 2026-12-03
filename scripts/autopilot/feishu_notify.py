@@ -33,6 +33,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 SUPPORTED_SKILLS: tuple[str, ...] = (
+    "issue-solver",
     "pr-review-responder",
     "ux-qa-auditor",
     "control-center-security-auditor",
@@ -227,6 +228,51 @@ def merge_verify_report(data: dict[str, Any], report_path: Path) -> dict[str, An
     return merged
 
 
+def _normalize_issue_solver(data: dict[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    issue_num = out.get("issue_number") if out.get("issue_number") is not None else out.get("issue_iid")
+    pr_num = out.get("pr_number") if out.get("pr_number") is not None else out.get("mr_iid")
+    pr_url = out.get("pr_url") or out.get("mr_url")
+
+    if issue_num is not None:
+        out["issue_number"] = issue_num
+        out["issue_iid"] = issue_num
+    if pr_num is not None:
+        out["pr_number"] = pr_num
+        out["mr_iid"] = pr_num
+    if pr_url:
+        out["pr_url"] = pr_url
+
+    if not out.get("status"):
+        if out.get("verify_ok") is False:
+            out["status"] = "blocked"
+        elif not issue_num and out.get("error_reason"):
+            out["status"] = "skipped"
+        else:
+            out["status"] = "in-review"
+
+    out["issue_display"] = out.get("issue_display") or format_ref_display(
+        "#", issue_num, out.get("issue_title"), out.get("issue_url")
+    )
+    pr_display = out.get("pr_display") or out.get("mr_display")
+    if not pr_display and (pr_url or pr_num):
+        pr_label = f"#{pr_num} 查看 Pull Request" if pr_num else "查看 Pull Request"
+        pr_display = format_link(pr_label, pr_url)
+    if pr_display:
+        out["pr_display"] = pr_display
+        out["mr_display"] = pr_display
+
+    if not out.get("files_changed_text") and out.get("files_changed") is not None:
+        out["files_changed_text"] = format_list_items(
+            out.get("files_changed"),
+            lambda p: f"`{p}`",
+            max_items=10,
+        )
+    if not out.get("verify_summary") and "verify_ok" in out:
+        out["verify_summary"] = "全栈验证通过" if out["verify_ok"] else "全栈验证未通过"
+    return out
+
+
 def _normalize_pr_review_responder(data: dict[str, Any]) -> dict[str, Any]:
     out = dict(data)
     pr_num = out.get("pr_number") if out.get("pr_number") is not None else out.get("mr_iid")
@@ -372,6 +418,7 @@ def _normalize_ux_qa_auditor(data: dict[str, Any]) -> dict[str, Any]:
 
 
 SKILL_NORMALIZERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "issue-solver": _normalize_issue_solver,
     "pr-review-responder": _normalize_pr_review_responder,
     "ux-qa-auditor": _normalize_ux_qa_auditor,
     "control-center-security-auditor": _normalize_ux_qa_auditor,
