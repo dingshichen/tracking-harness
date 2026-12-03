@@ -870,17 +870,6 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }
 
     if (systemTexts.includes("[Cloud Bot Triage]")) {
-      if (
-        lower.includes("[bot-silent]") ||
-        lower.includes("[no-op]") ||
-        prompt.includes("无需通知") ||
-        prompt.includes("无异常则保持安静")
-      ) {
-        return {
-          content: JSON.stringify({ mode: "silent" })
-        };
-      }
-
       const activeRoutines = parseActiveRoutinesFromSystemText(systemTexts);
       const isCancelFlow =
         isCancelRoutineIntent(prompt, activeRoutines.length > 0) ||
@@ -914,6 +903,19 @@ export class DeterministicMockChatModel extends BaseChatModel {
         prompt.includes("写入文件") ||
         prompt.includes("帮我查") ||
         prompt.includes("检查文件");
+
+      if (
+        !needsRoutine &&
+        !needsDecision &&
+        (lower.includes("[bot-silent]") ||
+          lower.includes("[no-op]") ||
+          prompt.includes("无需通知") ||
+          prompt.includes("无异常则保持安静"))
+      ) {
+        return {
+          content: JSON.stringify({ mode: "silent" })
+        };
+      }
 
       if (needsDecision || needsRoutine || needsWorkspaceTool) {
         return {
@@ -956,11 +958,20 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }
 
     if (systemTexts.includes("[Cloud Bot Runtime]")) {
+      const isRoutineDue = systemTexts.includes("当前为到点例行检查或跟进唤醒");
+      const delayMinMatch = prompt.match(/(\d+)\s*分钟后/);
+      const halfHour = prompt.includes("半小时后") || prompt.includes("过一阵再看");
+      const dailyMatch = prompt.match(/每天(?:早上|上午)?\s*(\d{1,2})\s*点/);
+      const hasScheduleCue = Boolean(
+        delayMinMatch || halfHour || dailyMatch || lower.includes("[schedule-routine]")
+      );
+
       if (
-        lower.includes("[bot-silent]") ||
-        lower.includes("[no-op]") ||
-        prompt.includes("无需通知") ||
-        prompt.includes("无异常则保持安静")
+        (isRoutineDue || !hasScheduleCue) &&
+        (lower.includes("[bot-silent]") ||
+          lower.includes("[no-op]") ||
+          prompt.includes("无需通知") ||
+          prompt.includes("无异常则保持安静"))
       ) {
         return {
           content: "NO_REPLY"
@@ -1016,34 +1027,29 @@ export class DeterministicMockChatModel extends BaseChatModel {
         };
       }
 
-      if (this.boundToolNames.includes("schedule_bot_routine")) {
-        const delayMinMatch = prompt.match(/(\d+)\s*分钟后/);
-        const halfHour = prompt.includes("半小时后") || prompt.includes("过一阵再看");
-        const dailyMatch = prompt.match(/每天(?:早上|上午)?\s*(\d{1,2})\s*点/);
-        if (delayMinMatch || halfHour || dailyMatch || lower.includes("[schedule-routine]")) {
-          const mins = delayMinMatch ? Number(delayMinMatch[1]) : halfHour ? 30 : undefined;
-          const hour = dailyMatch ? Math.min(23, Math.max(0, Number(dailyMatch[1]))) : 9;
-          const scheduleArgs: Record<string, unknown> = dailyMatch
-            ? {
-                name: `每日 ${hour}:00 例行检查`,
-                prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
-                scheduleCron: `0 ${hour} * * *`
-              }
-            : {
-                name: "稍后跟进检查",
-                prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
-                delayMinutes: mins ?? 30
-              };
-          return {
-            content: "",
-            toolCalls: [
-              {
-                name: "schedule_bot_routine",
-                args: scheduleArgs
-              }
-            ]
-          };
-        }
+      if (!isRoutineDue && this.boundToolNames.includes("schedule_bot_routine") && hasScheduleCue) {
+        const mins = delayMinMatch ? Number(delayMinMatch[1]) : halfHour ? 30 : undefined;
+        const hour = dailyMatch ? Math.min(23, Math.max(0, Number(dailyMatch[1]))) : 9;
+        const scheduleArgs: Record<string, unknown> = dailyMatch
+          ? {
+              name: `每日 ${hour}:00 例行检查`,
+              prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
+              scheduleCron: `0 ${hour} * * *`
+            }
+          : {
+              name: "稍后跟进检查",
+              prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
+              delayMinutes: mins ?? 30
+            };
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "schedule_bot_routine",
+              args: scheduleArgs
+            }
+          ]
+        };
       }
 
       if (lower.includes("[bot-slow-shell")) {
@@ -1102,13 +1108,21 @@ export class DeterministicMockChatModel extends BaseChatModel {
           prompt.includes("执行命令") ||
           prompt.includes("帮我查"))
       ) {
+        const asciiTaskTokens = prompt
+          .replace(/^\[[^\]]+\]:\s*/, "")
+          .replace(/\[[^\]]+\]/g, "")
+          .replace(/@\S+/g, "")
+          .match(/[a-zA-Z][a-zA-Z0-9._-]*/g)
+          ?.join(" ")
+          .trim()
+          .slice(0, 40);
         return {
           content: "",
           toolCalls: [
             {
               name: "execute",
               args: {
-                command: `echo ${prompt.replace(/\[[^\]]+\]/g, "").trim().slice(0, 40) || "task-ok"}`
+                command: `echo ${asciiTaskTokens || "task-ok"}`
               }
             }
           ]

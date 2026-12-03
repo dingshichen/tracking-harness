@@ -3340,21 +3340,42 @@ export class CloudBotService {
    * 检查等待过久仍未答复的拍板短卡片，仅发送一次简短中文提醒。
    * @author ding.shichen
    */
-  async checkOverdueDecisions(): Promise<number> {
-    const cutoffIso = new Date(Date.now() - this.decisionReminderAfterMs).toISOString();
+  async checkOverdueDecisions(options?: {
+    maxAgeMs?: number;
+    sessionId?: string;
+    orgId?: string;
+  }): Promise<number> {
+    const thresholdMs =
+      options?.maxAgeMs !== undefined && Number.isFinite(options.maxAgeMs)
+        ? Math.max(0, options.maxAgeMs)
+        : this.decisionReminderAfterMs;
+    const cutoffIso = new Date(Date.now() - thresholdMs).toISOString();
+    const conditions = [
+      "status = 'pending'",
+      "reminded_at IS NULL",
+      "created_at <= $1::timestamptz"
+    ];
+    const params: unknown[] = [cutoffIso];
+    if (options?.sessionId?.trim()) {
+      params.push(options.sessionId.trim());
+      conditions.push(`session_id = $${params.length}`);
+    }
+    if (options?.orgId?.trim()) {
+      params.push(options.orgId.trim());
+      conditions.push(`org_id = $${params.length}`);
+    }
     const overdueRes = await this.db.query<DecisionRow>(
       `SELECT * FROM cc_bot_decisions
-       WHERE status = 'pending'
-         AND reminded_at IS NULL
-         AND created_at <= $1::timestamptz`,
-      [cutoffIso]
+       WHERE ${conditions.join(" AND ")}`,
+      params
     );
     let reminded = 0;
     for (const dec of overdueRes.rows) {
-      await this.db.query(
-        "UPDATE cc_bot_decisions SET reminded_at = NOW(), updated_at = NOW() WHERE id = $1",
+      const updated = await this.db.query<{ id: string }>(
+        "UPDATE cc_bot_decisions SET reminded_at = NOW(), updated_at = NOW() WHERE id = $1 AND reminded_at IS NULL RETURNING id",
         [dec.id]
       );
+      if (!updated.rows[0]) continue;
       await this.appendChatEvent(dec.session_id, dec.invocation_id, {
         type: "bot.notice",
         noticeId: newId("ntc"),

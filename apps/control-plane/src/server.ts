@@ -81,6 +81,8 @@ export interface ControlPlaneOptions {
   botLeaseRenewIntervalMs?: number;
   /** Bot 收件箱 pending 扫描间隔毫秒数。 */
   botPendingScanIntervalMs?: number;
+  /** Bot 拍板短卡片超时提醒等待毫秒数。 */
+  botDecisionReminderAfterMs?: number;
 }
 
 export interface ControlPlaneInstance {
@@ -314,6 +316,14 @@ export async function createControlPlaneServer(
     buildRuntimeContextHeader
   });
 
+  const envDecisionReminderMs = Number(process.env.CONTROL_PLANE_BOT_DECISION_REMINDER_MS);
+  const botDecisionReminderAfterMs =
+    options.botDecisionReminderAfterMs !== undefined
+      ? options.botDecisionReminderAfterMs
+      : Number.isFinite(envDecisionReminderMs) && envDecisionReminderMs > 0
+        ? envDecisionReminderMs
+        : undefined;
+
   const cloudBotService = new CloudBotService(
     db,
     sandboxManager,
@@ -322,6 +332,7 @@ export async function createControlPlaneServer(
     {
       instanceId: lifecycle.instanceId,
       lifecycle,
+      decisionReminderAfterMs: botDecisionReminderAfterMs,
       leaseDurationMs: options.botLeaseDurationMs,
       leaseRenewIntervalMs: options.botLeaseRenewIntervalMs,
       pendingScanIntervalMs: options.botPendingScanIntervalMs,
@@ -512,7 +523,9 @@ export async function createControlPlaneServer(
   const configuredOpsToken =
     options.opsToken?.trim() || process.env.CONTROL_PLANE_OPS_TOKEN?.trim() || "";
 
-  const assertOpsAuthorized = async (req: FastifyRequest): Promise<void> => {
+  const assertOpsAuthorized = async (
+    req: FastifyRequest
+  ): Promise<{ mode: "ops_token" } | { mode: "admin_jwt"; orgId: string }> => {
     const opsHeader = req.headers["x-control-plane-ops-token"];
     if (
       configuredOpsToken &&
@@ -520,13 +533,13 @@ export async function createControlPlaneServer(
       opsHeader.trim() &&
       timingSafeTokenEquals(opsHeader.trim(), configuredOpsToken)
     ) {
-      return;
+      return { mode: "ops_token" };
     }
     const authHeader = req.headers.authorization;
     if (typeof authHeader === "string" && authHeader.trim()) {
       const ctx = await requireAuth(req, authService);
       assertOrgRole(ctx, ["org_admin"]);
-      return;
+      return { mode: "admin_jwt", orgId: ctx.activeOrg.id };
     }
     throw new HttpError(401, "OPS_UNAUTHORIZED", "Unauthorized: valid ops token or admin credential required.");
   };
@@ -587,6 +600,35 @@ export async function createControlPlaneServer(
     return sandboxUpgradeService.triggerRollout({
       orgId: typeof body.orgId === "string" && body.orgId.trim() ? body.orgId.trim() : undefined
     });
+  });
+
+  app.post("/internal/ops/bot-decisions/check-overdue", async (req) => {
+    const caller = await assertOpsAuthorized(req);
+    const body = (req.body ?? {}) as {
+      maxAgeMs?: unknown;
+      sessionId?: unknown;
+      orgId?: unknown;
+    };
+    const maxAgeMs =
+      typeof body.maxAgeMs === "number" && Number.isFinite(body.maxAgeMs) && body.maxAgeMs >= 0
+        ? body.maxAgeMs
+        : undefined;
+    const sessionId =
+      typeof body.sessionId === "string" && body.sessionId.trim()
+        ? body.sessionId.trim()
+        : undefined;
+    const scopedOrgId =
+      caller.mode === "admin_jwt"
+        ? caller.orgId
+        : typeof body.orgId === "string" && body.orgId.trim()
+          ? body.orgId.trim()
+          : undefined;
+    const reminded = await cloudBotService.checkOverdueDecisions({
+      ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
+      ...(sessionId ? { sessionId } : {}),
+      ...(scopedOrgId ? { orgId: scopedOrgId } : {})
+    });
+    return { ok: true, reminded };
   });
 
   registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });

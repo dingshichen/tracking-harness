@@ -20659,6 +20659,683 @@ async function main() {
       }
     });
 
+    await runScenario(scenarios, "29-cloud-bot-unattended-result-and-silence", async () => {
+      const rpcCloud29 = async (method, params = {}, id = `29-${method}`, sessionIdHeader) => {
+        const headers = {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${e2eAuth.accessToken}`
+        };
+        if (sessionIdHeader) {
+          headers["X-Session-Id"] = sessionIdHeader;
+        }
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`29 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const adminFetch29 = async (apiPath, init = {}) => {
+        const headers = {
+          Authorization: `Bearer ${e2eAuth.accessToken}`,
+          ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+          ...(init.headers || {})
+        };
+        const res = await fetch(`${controlPlaneUrl}${apiPath}`, {
+          ...init,
+          headers
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(`29 Admin API ${apiPath} 失败 (${res.status}): ${JSON.stringify(body)}`);
+        }
+        return body;
+      };
+
+      let webCtx29 = null;
+      let origCloudSettings29 = null;
+      let cloudSettingsPatched29 = false;
+      let origOrgBotModelId29;
+      let orgBotModelPatched29 = false;
+      let tempFailModel29 = null;
+      const createdBotIds29 = [];
+      const createdSessionIds29 = [];
+      const createdRoutineIds29 = [];
+
+      try {
+        origCloudSettings29 = await rpcCloud29("settings.get", {}, "29-orig-cloud-settings");
+        const cloudMock29 = (origCloudSettings29?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (!cloudMock29) {
+          throw new Error("29 未找到可用的云端 Mock 模型");
+        }
+        if (origCloudSettings29?.activeModelId !== cloudMock29.id) {
+          await rpcCloud29("settings.update", { activeModelId: cloudMock29.id }, "29-select-cloud-mock");
+          cloudSettingsPatched29 = true;
+        }
+
+        const orgInfo29 = await adminFetch29("/api/admin/organization");
+        origOrgBotModelId29 = orgInfo29.botModelId ?? null;
+
+        // 1) 打开独立浏览器上下文并通过 SSO 登录 Web 工作台
+        webCtx29 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const wPage29 = await webCtx29.newPage();
+        attachListeners(wPage29, "web-29-unattended-silence");
+        await wPage29.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage29.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup29] = await Promise.all([
+          webCtx29.waitForEvent("page", { timeout: 15_000 }),
+          wPage29.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup29.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup29.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup29.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup29.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup29.locator('button[type="submit"]').click();
+        await wPage29.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await wPage29.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
+
+        // 2) 创建「巡检助手」Bot、等待首次建联结束，并创建群聊「巡检协同群」与旁路普通对照会话
+        await wPage29.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await wPage29.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await wPage29.locator('[data-testid="create-bot-name-input"]').fill("巡检助手");
+        await wPage29
+          .locator('[data-testid="create-bot-instructions-input"]')
+          .fill("只汇报真正需要用户知道的结果，无异常保持安静；需要查进度或执行命令时直接完成并把有用结果送回原对话。");
+        await wPage29.locator('[data-testid="create-bot-submit-btn"]').click();
+
+        await wPage29.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "巡检助手",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const botsAfterCreate29 = await rpcCloud29("bot.list", {}, "29-bot-list");
+        const watchBot = botsAfterCreate29.find((b) => b.name === "巡检助手");
+        if (!watchBot) {
+          throw new Error("29 未找到新创建的巡检助手 Bot");
+        }
+        createdBotIds29.push(watchBot.id);
+        const dmSessionId = watchBot.dmSessionId;
+        createdSessionIds29.push(dmSessionId);
+
+        // 等待首次建联欢迎语写完并回到 idle，避免与后续断言竞态
+        await wPage29.waitForFunction(
+          () =>
+            document.querySelectorAll('[data-message-role="assistant"]').length >= 1 &&
+            !document.querySelector('[data-testid="bot-activity-status-bar"]'),
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        // 创建旁路对照普通会话，用于校验后台结果不误推到其他会话
+        const otherSession = await rpcCloud29(
+          "session.create",
+          { title: "旁路对照会话-29" },
+          "29-create-other-session"
+        );
+        createdSessionIds29.push(otherSession.id);
+
+        // 创建群聊「巡检协同群」
+        await wPage29.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await wPage29.locator('[data-testid="sidebar-create-group-item"]').click();
+        await wPage29.locator('[data-testid="create-group-title-input"]').fill("巡检协同群");
+        await wPage29
+          .locator('[data-testid="create-group-dialog-form"] label', { hasText: "巡检助手" })
+          .locator('input[type="checkbox"]')
+          .check();
+        await wPage29.locator('[data-testid="create-group-submit-btn"]').click();
+
+        await wPage29.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "巡检协同群",
+          undefined,
+          { timeout: 15_000 }
+        );
+        const sessionsAfterGroup29 = await rpcCloud29("session.list", {}, "29-list-after-group");
+        const grp29 = sessionsAfterGroup29.find((s) => s.kind === "group" && s.title === "巡检协同群");
+        if (!grp29) {
+          throw new Error("29 未找到新创建的巡检协同群");
+        }
+        const groupSessionId = grp29.id;
+        createdSessionIds29.push(groupSessionId);
+
+        const switchSessionInSidebar29 = async (sessionId, expectedTitle) => {
+          const btn = wPage29.locator(`[data-session-id="${sessionId}"] button`).first();
+          await btn.waitFor({ state: "visible", timeout: 10_000 });
+          await btn.click();
+          await wPage29.waitForFunction(
+            (title) => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === title,
+            expectedTitle,
+            { timeout: 10_000 }
+          );
+        };
+
+        // 3) 校验 Bot 私聊与群聊默认不提供虚拟电脑或桌面画面（AC 4）
+        const assertNoVirtualDesktopInSession = async (sessionId, label) => {
+          const envRes = await rpcCloud29("workspace.env", {}, `29-env-${label}`, sessionId);
+          if (envRes?.vncAvailable !== false) {
+            throw new Error(`29 ${label} 不应默认提供虚拟电脑/noVNC: ${JSON.stringify(envRes)}`);
+          }
+          const desktopProbe = await wPage29.evaluate(() => {
+            const bodyText = document.body?.innerText || "";
+            return {
+              browserToggleCount: document.querySelectorAll('button[title="打开/关闭内置浏览器 / noVNC"]').length,
+              openDesktopBtnCount: document.querySelectorAll('[data-testid="takeover-card-open-desktop-btn"]').length,
+              vncViewerCount: document.querySelectorAll('[data-testid="desktop-vnc-viewer"]').length,
+              browserPaneCount: document.querySelectorAll('section[aria-label*="浏览器"], section[aria-label*="桌面"]').length,
+              mentionsVirtualDesktop:
+                bodyText.includes("虚拟电脑") ||
+                bodyText.includes("沙箱桌面") ||
+                bodyText.includes("远程桌面") ||
+                bodyText.includes("noVNC")
+            };
+          });
+          if (
+            desktopProbe.browserToggleCount !== 0 ||
+            desktopProbe.openDesktopBtnCount !== 0 ||
+            desktopProbe.vncViewerCount !== 0 ||
+            desktopProbe.browserPaneCount !== 0 ||
+            desktopProbe.mentionsVirtualDesktop
+          ) {
+            throw new Error(`29 ${label} 出现虚拟电脑或桌面画面入口: ${JSON.stringify(desktopProbe)}`);
+          }
+        };
+
+        await assertNoVirtualDesktopInSession(groupSessionId, "群聊");
+        await switchSessionInSidebar29(dmSessionId, "巡检助手");
+        await assertNoVirtualDesktopInSession(dmSessionId, "Bot 私聊");
+        await switchSessionInSidebar29(groupSessionId, "巡检协同群");
+
+        // 4) 路径 A：群聊里交代后台定时任务后切到别的对话；后台到期跑完，结果只送回原群聊，不另开会话、不推到私聊或旁路会话，且屏蔽中间步骤（AC 1）
+        const msgCountBeforeScheduleGrp = await wPage29.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(wPage29, "@巡检助手 每天早上 9 点帮我查一下版本构建结果");
+        await wPage29.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > minCount &&
+              msgs.slice(minCount).some((el) => (el.textContent || "").includes("记下")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          msgCountBeforeScheduleGrp,
+          { timeout: 15_000 }
+        );
+
+        let resultRoutine29 = null;
+        const rtnDeadline29 = Date.now() + 10_000;
+        while (Date.now() < rtnDeadline29) {
+          const rList = await rpcCloud29("routine.list", {}, "29-poll-result-routine");
+          resultRoutine29 = rList.find(
+            (r) => r.botId === watchBot.id && r.targetSessionId === groupSessionId
+          ) || null;
+          if (resultRoutine29) break;
+          await wPage29.waitForTimeout(200);
+        }
+        if (!resultRoutine29) {
+          throw new Error("29 未在 routine.list 中找到群聊口头约定的例行任务");
+        }
+        createdRoutineIds29.push(resultRoutine29.id);
+
+        const sessionIdsBeforeBgGrp = (await rpcCloud29("session.list", {}, "29-sess-before-bg-grp"))
+          .map((s) => s.id)
+          .sort();
+        const dmEventsBeforeBgGrp = (
+          await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-before-bg-grp")
+        ).events.length;
+        const otherEventsBeforeBgGrp = (
+          await rpcCloud29("session.get", { sessionId: otherSession.id }, "29-other-before-bg-grp")
+        ).events.length;
+        const grpEventsBeforeBgGrp = (
+          await rpcCloud29("session.get", { sessionId: groupSessionId }, "29-grp-before-bg-grp")
+        ).events.length;
+
+        // 用户切出群聊，不必守在原群聊等待
+        await switchSessionInSidebar29(dmSessionId, "巡检助手");
+        const dmDomCountBeforeBgGrp = await wPage29.locator('[data-message-role="assistant"]').count();
+
+        await rpcCloud29(
+          "routine.trigger",
+          { id: resultRoutine29.id, trigger: "cron" },
+          "29-trigger-result-routine"
+        );
+
+        // 等待后台在原群聊产出最终结果（而非重新调度）
+        let grpDetailAfterBg = null;
+        const bgGrpDeadline = Date.now() + 20_000;
+        while (Date.now() < bgGrpDeadline) {
+          const det = await rpcCloud29("session.get", { sessionId: groupSessionId }, "29-poll-grp-bg");
+          const newEvents = (det.events || []).slice(grpEventsBeforeBgGrp);
+          if (
+            newEvents.some(
+              (e) =>
+                e.event?.type === "message.completed" &&
+                e.event?.sender?.id === watchBot.id &&
+                (e.event?.content || "").includes("巡检助手已完成任务处理")
+            )
+          ) {
+            grpDetailAfterBg = det;
+            break;
+          }
+          await wPage29.waitForTimeout(200);
+        }
+        if (!grpDetailAfterBg) {
+          throw new Error("29 后台定时任务完成结果未送回原群聊");
+        }
+
+        // 校验未另开新会话、未串推到私聊与旁路会话
+        const sessionIdsAfterBgGrp = (await rpcCloud29("session.list", {}, "29-sess-after-bg-grp"))
+          .map((s) => s.id)
+          .sort();
+        if (JSON.stringify(sessionIdsAfterBgGrp) !== JSON.stringify(sessionIdsBeforeBgGrp)) {
+          throw new Error(
+            `29 后台办完事不应另开会话: before=${JSON.stringify(sessionIdsBeforeBgGrp)}, after=${JSON.stringify(sessionIdsAfterBgGrp)}`
+          );
+        }
+        const dmEventsAfterBgGrp = (
+          await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-after-bg-grp")
+        ).events.length;
+        const otherEventsAfterBgGrp = (
+          await rpcCloud29("session.get", { sessionId: otherSession.id }, "29-other-after-bg-grp")
+        ).events.length;
+        const dmDomCountAfterBgGrp = await wPage29.locator('[data-message-role="assistant"]').count();
+        if (
+          dmEventsAfterBgGrp !== dmEventsBeforeBgGrp ||
+          otherEventsAfterBgGrp !== otherEventsBeforeBgGrp ||
+          dmDomCountAfterBgGrp !== dmDomCountBeforeBgGrp
+        ) {
+          throw new Error(
+            `29 原群聊后台结果不应推送到其他会话 (dm=${dmEventsBeforeBgGrp}->${dmEventsAfterBgGrp}, other=${otherEventsBeforeBgGrp}->${otherEventsAfterBgGrp})`
+          );
+        }
+
+        // 切回原群聊，核对结果真实呈现且无工具步骤过程、无「已唤醒」「正在整理记忆」、无 Toast
+        await switchSessionInSidebar29(groupSessionId, "巡检协同群");
+        await wPage29.waitForFunction(
+          () =>
+            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
+              (el.textContent || "").includes("巡检助手已完成任务处理")
+            ),
+          undefined,
+          { timeout: 10_000 }
+        );
+        const grpNewEventsCheck = (grpDetailAfterBg.events || []).slice(grpEventsBeforeBgGrp);
+        if (grpNewEventsCheck.some((e) => e.event?.type === "tool.started" || e.event?.type === "tool.completed")) {
+          throw new Error("29 原群聊后台执行不应暴露逐步工具过程事件");
+        }
+        const grpUiProbe = await wPage29.evaluate(() => {
+          const allText = Array.from(document.querySelectorAll('[data-message-role="assistant"]'))
+            .map((el) => el.textContent || "")
+            .join("\n");
+          return {
+            toolCards: document.querySelectorAll('[data-testid="tool-call-card"]').length,
+            toasts: document.querySelectorAll('[data-testid="workbench-toast"]').length,
+            hasWokenWord: allText.includes("已唤醒"),
+            hasMemoryWord: allText.includes("正在整理记忆")
+          };
+        });
+        if (
+          grpUiProbe.toolCards !== 0 ||
+          grpUiProbe.toasts !== 0 ||
+          grpUiProbe.hasWokenWord ||
+          grpUiProbe.hasMemoryWord
+        ) {
+          throw new Error(`29 原群聊结果呈现异常: ${JSON.stringify(grpUiProbe)}`);
+        }
+        const resultScreenshot = await snap(wPage29, "29a-cloud-bot-unattended-result-in-origin.png");
+
+        // 5) 路径 B：在一对一私聊交代后台慢任务后立刻切到群聊，完成后结果只回原私聊对话
+        await switchSessionInSidebar29(dmSessionId, "巡检助手");
+        const dmEventsBeforeSlow = (
+          await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-before-slow")
+        ).events.length;
+        const grpEventsBeforeSlow = (
+          await rpcCloud29("session.get", { sessionId: groupSessionId }, "29-grp-before-slow")
+        ).events.length;
+
+        await sendPrompt(wPage29, "[bot-slow-task:900] 后台核对发布清单");
+        // 等待用户消息已落地入队后立即切到群聊（不等慢任务执行完成）
+        const sendDeadline = Date.now() + 8_000;
+        while (Date.now() < sendDeadline) {
+          const det = await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-wait-dm-user-enqueued");
+          if ((det.events || []).length > dmEventsBeforeSlow) break;
+          await wPage29.waitForTimeout(80);
+        }
+        await switchSessionInSidebar29(groupSessionId, "巡检协同群");
+
+        const dmSlowDeadline = Date.now() + 20_000;
+        let dmSlowCompleted = false;
+        while (Date.now() < dmSlowDeadline) {
+          const det = await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-poll-dm-slow");
+          const slice = (det.events || []).slice(dmEventsBeforeSlow);
+          const hasResult = slice.some(
+            (e) =>
+              e.event?.type === "message.completed" &&
+              e.event?.sender?.id === watchBot.id &&
+              (e.event?.content || "").includes("巡检助手已完成任务处理")
+          );
+          const lastAct = [...slice].reverse().find((e) => e.event?.type === "bot.activity");
+          if (hasResult && (!lastAct || lastAct.event?.state === "idle")) {
+            dmSlowCompleted = true;
+            break;
+          }
+          await wPage29.waitForTimeout(200);
+        }
+        if (!dmSlowCompleted) {
+          throw new Error("29 私聊后台慢任务未完成或未回传至原私聊对话");
+        }
+        const grpEventsAfterSlow = (
+          await rpcCloud29("session.get", { sessionId: groupSessionId }, "29-grp-after-slow")
+        ).events.length;
+        const otherEventsAfterSlow = (
+          await rpcCloud29("session.get", { sessionId: otherSession.id }, "29-other-after-slow")
+        ).events.length;
+        if (grpEventsAfterSlow !== grpEventsBeforeSlow || otherEventsAfterSlow !== otherEventsBeforeBgGrp) {
+          throw new Error("29 私聊后台结果不应泄漏到群聊或旁路会话");
+        }
+
+        await switchSessionInSidebar29(dmSessionId, "巡检助手");
+        await wPage29.waitForFunction(
+          () =>
+            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
+              (el.textContent || "").includes("巡检助手已完成任务处理")
+            ) && !document.querySelector('[data-testid="bot-activity-status-bar"]'),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        // 6) 无事可报时保持安静（AC 2）
+        const countBeforeScheduleSilent = await wPage29.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(wPage29, "30分钟后巡检服务状态，无异常则保持安静");
+        await wPage29.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > minCount &&
+              msgs.slice(minCount).some((el) => (el.textContent || "").includes("记下")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeScheduleSilent,
+          { timeout: 15_000 }
+        );
+
+        let silentRoutine29 = null;
+        const silentRtnDeadline = Date.now() + 10_000;
+        while (Date.now() < silentRtnDeadline) {
+          const rList = await rpcCloud29("routine.list", {}, "29-poll-silent-routine");
+          silentRoutine29 =
+            rList.find(
+              (r) =>
+                r.botId === watchBot.id &&
+                r.targetSessionId === dmSessionId &&
+                r.id !== resultRoutine29.id
+            ) || null;
+          if (silentRoutine29) break;
+          await wPage29.waitForTimeout(200);
+        }
+        if (!silentRoutine29) {
+          throw new Error("29 未找到无异常静默巡检例行任务");
+        }
+        createdRoutineIds29.push(silentRoutine29.id);
+
+        const dmEventsBeforeSilent = (
+          await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-before-silent")
+        ).events.length;
+        const dmDomAstBeforeSilent = await wPage29.locator('[data-message-role="assistant"]').count();
+        const dmNoticeBeforeSilent = await wPage29.locator('[data-testid="bot-short-notice"]').count();
+        const sessionIdsBeforeSilent = (await rpcCloud29("session.list", {}, "29-sess-before-silent"))
+          .map((s) => s.id)
+          .sort();
+
+        await rpcCloud29(
+          "routine.trigger",
+          { id: silentRoutine29.id, trigger: "cron" },
+          "29-trigger-silent-routine"
+        );
+        const silentExecDeadline = Date.now() + 10_000;
+        while (Date.now() < silentExecDeadline) {
+          const rList = await rpcCloud29("routine.list", {}, "29-check-silent-fired");
+          const hit = rList.find((r) => r.id === silentRoutine29.id);
+          if (hit && hit.enabled === false && hit.lastRunAt) break;
+          await wPage29.waitForTimeout(150);
+        }
+        // 等待足够窗口确保异步沙箱 NO_REPLY 已完全静默收尾且无延迟事件写入
+        await wPage29.waitForTimeout(1_800);
+
+        const dmEventsAfterSilent = (
+          await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-after-silent")
+        ).events.length;
+        const dmDomAstAfterSilent = await wPage29.locator('[data-message-role="assistant"]').count();
+        const dmNoticeAfterSilent = await wPage29.locator('[data-testid="bot-short-notice"]').count();
+        const sessionIdsAfterSilent = (await rpcCloud29("session.list", {}, "29-sess-after-silent"))
+          .map((s) => s.id)
+          .sort();
+        const silentUiProbe = await wPage29.evaluate(() => {
+          const allText = document.body?.innerText || "";
+          return {
+            activityBars: document.querySelectorAll('[data-testid="bot-activity-status-bar"]').length,
+            toolCards: document.querySelectorAll('[data-testid="tool-call-card"]').length,
+            toasts: document.querySelectorAll('[data-testid="workbench-toast"]').length,
+            hasForbiddenTokens:
+              allText.includes("已唤醒") ||
+              allText.includes("正在整理记忆") ||
+              allText.includes("NO_REPLY")
+          };
+        });
+        if (
+          dmEventsAfterSilent !== dmEventsBeforeSilent ||
+          dmDomAstAfterSilent !== dmDomAstBeforeSilent ||
+          dmNoticeAfterSilent !== dmNoticeBeforeSilent ||
+          JSON.stringify(sessionIdsAfterSilent) !== JSON.stringify(sessionIdsBeforeSilent) ||
+          silentUiProbe.activityBars !== 0 ||
+          silentUiProbe.toolCards !== 0 ||
+          silentUiProbe.toasts !== 0 ||
+          silentUiProbe.hasForbiddenTokens
+        ) {
+          throw new Error(
+            `29 无事可报时未能保持安静: events ${dmEventsBeforeSilent}->${dmEventsAfterSilent}, domAst ${dmDomAstBeforeSilent}->${dmDomAstAfterSilent}, notices ${dmNoticeBeforeSilent}->${dmNoticeAfterSilent}, ui=${JSON.stringify(silentUiProbe)}`
+          );
+        }
+
+        // 7) 拍板卡片等待过久仅给一句短中文提醒，且幂等不刷屏、不弹 Toast（AC 3）
+        await sendPrompt(wPage29, "[need-decision] 清理过期缓存目录");
+        await wPage29.locator('[data-testid="bot-decision-cards-region"]').waitFor({ state: "visible", timeout: 15_000 });
+        await wPage29.waitForTimeout(150);
+
+        const noticeCountBeforeTimeout = await wPage29.locator('[data-testid="bot-short-notice"]').count();
+        const overdueRes1 = await adminFetch29("/internal/ops/bot-decisions/check-overdue", {
+          method: "POST",
+          body: JSON.stringify({ maxAgeMs: 50, sessionId: dmSessionId })
+        });
+        if (!overdueRes1?.ok || overdueRes1.reminded !== 1) {
+          throw new Error(`29 拍板卡片超时巡检返回异常: ${JSON.stringify(overdueRes1)}`);
+        }
+
+        await wPage29.waitForFunction(
+          (prevCount) => document.querySelectorAll('[data-testid="bot-short-notice"]').length === prevCount + 1,
+          noticeCountBeforeTimeout,
+          { timeout: 10_000 }
+        );
+        const timeoutNoticeText = (
+          await wPage29.locator('[data-testid="bot-short-notice"]').last().innerText()
+        ).trim();
+        if (!timeoutNoticeText.includes("仍在等待确认") || timeoutNoticeText.length > 80) {
+          throw new Error(`29 拍板卡片超时短提醒文案异常: ${timeoutNoticeText}`);
+        }
+
+        // 二次扫描幂等：不再重复刷提醒且零 Toast
+        const overdueRes2 = await adminFetch29("/internal/ops/bot-decisions/check-overdue", {
+          method: "POST",
+          body: JSON.stringify({ maxAgeMs: 0, sessionId: dmSessionId })
+        });
+        if (!overdueRes2?.ok || overdueRes2.reminded !== 0) {
+          throw new Error(`29 拍板卡片二次巡检不应重复提醒: ${JSON.stringify(overdueRes2)}`);
+        }
+        await wPage29.waitForTimeout(400);
+        if ((await wPage29.locator('[data-testid="bot-short-notice"]').count()) !== noticeCountBeforeTimeout + 1) {
+          throw new Error("29 拍板卡片等待过久产生了多条重复提醒");
+        }
+        if ((await wPage29.locator('[data-testid="workbench-toast"]').count()) !== 0) {
+          throw new Error("29 拍板卡片等待提醒不应弹出 Toast");
+        }
+
+        // 8) 后台失败只给一句短中文提醒，不刷一串状态、不弹跟进 Toast（AC 3）
+        const adminModels29 = await adminFetch29("/api/admin/models");
+        const mockAdminModel29 =
+          adminModels29.find((m) => m.id === cloudMock29.id) ||
+          adminModels29.find((m) => m.enabled && m.providerId);
+        if (!mockAdminModel29) {
+          throw new Error("29 未找到用于派生临时失败模型的组织供应商");
+        }
+        tempFailModel29 = await adminFetch29("/api/admin/models", {
+          method: "POST",
+          body: JSON.stringify({
+            providerId: mockAdminModel29.providerId,
+            modelKey: "mock-temp-fail-272",
+            label: "临时故障模型-272",
+            enabled: true
+          })
+        });
+        await adminFetch29("/api/admin/organization", {
+          method: "PATCH",
+          body: JSON.stringify({ botModelId: tempFailModel29.id })
+        });
+        orgBotModelPatched29 = true;
+        await adminFetch29("/api/admin/models", {
+          method: "POST",
+          body: JSON.stringify({
+            id: tempFailModel29.id,
+            providerId: tempFailModel29.providerId,
+            modelKey: "mock-temp-fail-272",
+            label: "临时故障模型-272",
+            enabled: false
+          })
+        });
+
+        const noticeCountBeforeFail = await wPage29.locator('[data-testid="bot-short-notice"]').count();
+        const astCountBeforeFail = await wPage29.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(wPage29, "帮我核对当前配置");
+
+        await wPage29.waitForFunction(
+          (prevNoticeCount) =>
+            document.querySelectorAll('[data-testid="bot-short-notice"]').length === prevNoticeCount + 1 &&
+            !document.querySelector('[data-testid="bot-activity-status-bar"]'),
+          noticeCountBeforeFail,
+          { timeout: 15_000 }
+        );
+        await wPage29.waitForTimeout(300);
+
+        const noticeCountAfterFail = await wPage29.locator('[data-testid="bot-short-notice"]').count();
+        const astCountAfterFail = await wPage29.locator('[data-message-role="assistant"]').count();
+        const failNoticeText = (
+          await wPage29.locator('[data-testid="bot-short-notice"]').last().innerText()
+        ).trim();
+        const toastCountAfterFail = await wPage29.locator('[data-testid="workbench-toast"]').count();
+        const dmAfterFailDet = await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-after-fail");
+        const runFailedEvents = (dmAfterFailDet.events || []).filter(
+          (e) => e.event?.type === "bot.notice" && e.event?.reason === "run_failed"
+        );
+        if (
+          noticeCountAfterFail !== noticeCountBeforeFail + 1 ||
+          astCountAfterFail !== astCountBeforeFail ||
+          !failNoticeText.includes("Bot 运行模型已停用") ||
+          failNoticeText.length > 80 ||
+          toastCountAfterFail !== 0 ||
+          runFailedEvents.length !== 1
+        ) {
+          throw new Error(
+            `29 失败短提醒断言失败: notices=${noticeCountBeforeFail}->${noticeCountAfterFail}, ast=${astCountBeforeFail}->${astCountAfterFail}, text=${failNoticeText}, toasts=${toastCountAfterFail}, events=${runFailedEvents.length}`
+          );
+        }
+
+        // 立即恢复组织 botModelId 并清理临时故障模型，避免影响后续校验
+        await adminFetch29("/api/admin/organization", {
+          method: "PATCH",
+          body: JSON.stringify({ botModelId: origOrgBotModelId29 ?? null })
+        });
+        orgBotModelPatched29 = false;
+        await adminFetch29(`/api/admin/models/${encodeURIComponent(tempFailModel29.id)}`, {
+          method: "DELETE"
+        });
+        tempFailModel29 = null;
+
+        // 9) 浅色/深色双主题遥测与截图采集
+        const telemetry = await collectDomTelemetry(wPage29);
+        if (
+          telemetry.horizontalOverflowPx > 0 ||
+          telemetry.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry.composerVisible ||
+          !telemetry.composerUnobstructed
+        ) {
+          throw new Error(`29 浅色主题遥测异常: ${JSON.stringify(telemetry)}`);
+        }
+        const noticeScreenshot = await snap(wPage29, "29b-cloud-bot-silence-and-short-notices.png");
+
+        await wPage29.locator('button[title="切换到深色主题"]').click();
+        await wPage29.waitForTimeout(200);
+        const darkTelemetry = await collectDomTelemetry(wPage29);
+        if (
+          !darkTelemetry.darkTheme ||
+          darkTelemetry.horizontalOverflowPx > 0 ||
+          darkTelemetry.unlabeledVisibleButtonsCount > 0 ||
+          !darkTelemetry.composerVisible ||
+          !darkTelemetry.composerUnobstructed
+        ) {
+          throw new Error(`29 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
+        }
+        const darkScreenshot = await snap(wPage29, "29c-cloud-bot-short-notices-dark.png");
+        await wPage29.locator('button[title="切换到浅色主题"]').click();
+
+        return {
+          screenshot: noticeScreenshot,
+          resultScreenshot,
+          noticeScreenshot,
+          darkScreenshot,
+          telemetry,
+          darkTelemetry,
+          botId: watchBot.id,
+          dmSessionId,
+          groupSessionId
+        };
+      } finally {
+        if (webCtx29) await webCtx29.close().catch(() => {});
+        if (orgBotModelPatched29) {
+          await adminFetch29("/api/admin/organization", {
+            method: "PATCH",
+            body: JSON.stringify({ botModelId: origOrgBotModelId29 ?? null })
+          }).catch(() => {});
+        }
+        if (tempFailModel29?.id) {
+          await adminFetch29(`/api/admin/models/${encodeURIComponent(tempFailModel29.id)}`, {
+            method: "DELETE"
+          }).catch(() => {});
+        }
+        if (cloudSettingsPatched29 && origCloudSettings29?.activeModelId !== undefined) {
+          await rpcCloud29(
+            "settings.update",
+            { activeModelId: origCloudSettings29.activeModelId },
+            "29-restore-cloud-mock"
+          ).catch(() => {});
+        }
+        for (const rId of createdRoutineIds29) {
+          await rpcCloud29("routine.delete", { id: rId }, "29-clean-rtn").catch(() => {});
+        }
+        for (const sId of createdSessionIds29) {
+          await rpcCloud29("session.delete", { sessionId: sId }, "29-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds29) {
+          await rpcCloud29("bot.delete", { botId: bId }, "29-clean-bot").catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

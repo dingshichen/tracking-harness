@@ -81,7 +81,7 @@ async function waitForCondition<T>(
   return last;
 }
 
-async function setupCloudBotTestCluster() {
+async function setupCloudBotTestCluster(clusterOpts?: { botDecisionReminderAfterMs?: number }) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-bots-"));
   const db = await createPgliteDatabase();
   await runControlPlaneMigrations(db);
@@ -92,7 +92,10 @@ async function setupCloudBotTestCluster() {
     sandboxManager,
     jwtSecret: "test-jwt-secret-cloud-bots-32-chars!!",
     encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    autoSyncModelCatalog: false
+    autoSyncModelCatalog: false,
+    ...(clusterOpts?.botDecisionReminderAfterMs !== undefined
+      ? { botDecisionReminderAfterMs: clusterOpts.botDecisionReminderAfterMs }
+      : {})
   });
   const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -169,7 +172,7 @@ async function setupCloudBotTestCluster() {
   const zhangsan = await createMember("zhangsan@bot.test", "张三");
   const lisi = await createMember("lisi@bot.test", "李四");
 
-  return { cp, db, baseUrl, adminAuth, prov, model, zhangsan, lisi };
+  return { cp, db, baseUrl, sandboxManager, adminAuth, prov, model, zhangsan, lisi };
 }
 
 describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
@@ -1657,6 +1660,280 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
             e.event.content.includes("发布助手已完成任务处理")
         )
       ).toBe(false);
+    },
+    40_000
+  );
+
+  it(
+    "keeps silent on NO_REPLY routines, emits single short Chinese notices on failure and overdue decisions, enforces ops RBAC, and disables virtual desktop for bots (#272)",
+    async () => {
+      const { cp, db, baseUrl, sandboxManager, adminAuth, prov, model, zhangsan } =
+        await setupCloudBotTestCluster({ botDecisionReminderAfterMs: 120 });
+
+      // 创建只读审计员账号，校验 ops 超时巡检接口 RBAC
+      const auditorCreateRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email: "auditor@bot.test",
+          displayName: "审计员",
+          password: "AuditorPassword123!",
+          orgRole: "auditor"
+        })
+      });
+      expect(auditorCreateRes.status).toBe(201);
+      const auditorLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "auditor@bot.test", password: "AuditorPassword123!" })
+      });
+      const auditorAuth = (await auditorLoginRes.json()) as AuthTokensResponse;
+
+      const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
+
+      // 1. 创建 Bot 与旁路会话，确保 Bot 沙箱始终禁用虚拟桌面
+      const watchBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        {
+          name: "巡检助手",
+          instructions: "只汇报真正需要用户知道的结果，无异常保持安静。"
+        }
+      );
+      const otherSession = await rpcCall<SessionSummary>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.create",
+        { title: "旁路对照会话" }
+      );
+
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some((e) => e.event.type === "message.completed") &&
+          d.events.some((e) => e.event.type === "bot.activity" && e.event.state === "idle")
+      );
+
+      const botSpaceRes = await db.query<{ runtime_space_id: string }>(
+        "SELECT runtime_space_id FROM cc_bots WHERE id = $1",
+        [watchBot.bot.id]
+      );
+      const botRuntimeSpaceId = botSpaceRes.rows[0]?.runtime_space_id;
+      expect(botRuntimeSpaceId).toBeTruthy();
+
+      const botEnsureCalls = ensureSpy.mock.calls.filter(
+        (call) => call[1] === botRuntimeSpaceId
+      );
+      expect(botEnsureCalls.length).toBeGreaterThanOrEqual(1);
+      for (const call of botEnsureCalls) {
+        expect(call[2]?.enableDesktop).toBe(false);
+      }
+      const botSandboxEp = await sandboxManager.getSandbox(botRuntimeSpaceId!);
+      expect(botSandboxEp?.vncWsUrl).toBe("");
+
+      // 2. 口头约定无异常则保持安静的跟进任务：触发后零事件追加、零广播、不推送其他会话
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        {
+          sessionId: watchBot.session.id,
+          content: "30分钟后巡检服务状态，无异常则保持安静"
+        },
+        watchBot.session.id
+      );
+
+      const routinesAfterSchedule = await waitForCondition(
+        () => rpcCall<RoutineDefinition[]>(baseUrl, zhangsan.accessToken, "routine.list"),
+        (list) => list.some((r) => r.botId === watchBot.bot.id)
+      );
+      const silentRoutine = routinesAfterSchedule.find((r) => r.botId === watchBot.bot.id)!;
+      expect(silentRoutine).toBeDefined();
+
+      const beforeSilentDetail = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "message.completed" && e.event.content.includes("记下")
+          )
+      );
+      const otherBeforeSilent = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: otherSession.id },
+        otherSession.id
+      );
+
+      await cp.scheduler.triggerRoutine(silentRoutine.id, "cron", zhangsan.user.id);
+      await waitForCondition(
+        () =>
+          db.query<{ status: string }>(
+            "SELECT status FROM cc_bot_inbox WHERE session_id = $1 AND kind = 'routine_due'",
+            [watchBot.session.id]
+          ),
+        (res) => res.rows.length > 0 && res.rows.every((r) => r.status === "done")
+      );
+      await new Promise((r) => setTimeout(r, 350));
+
+      const afterSilentDetail = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: watchBot.session.id },
+        watchBot.session.id
+      );
+      const otherAfterSilent = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: otherSession.id },
+        otherSession.id
+      );
+      expect(afterSilentDetail.events.length).toBe(beforeSilentDetail.events.length);
+      expect(otherAfterSilent.events.length).toBe(otherBeforeSilent.events.length);
+
+      // 3. 拍板卡片等待过久：定时巡检自动写回 1 条 decision_timeout 短提醒，且幂等不重复；RBAC 保护 ops 接口
+      const unauthOps = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ maxAgeMs: 0 })
+      });
+      expect(unauthOps.status).toBe(401);
+
+      const memberOps = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${zhangsan.accessToken}`
+        },
+        body: JSON.stringify({ maxAgeMs: 0 })
+      });
+      expect(memberOps.status).toBe(403);
+
+      const auditorOps = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${auditorAuth.accessToken}`
+        },
+        body: JSON.stringify({ maxAgeMs: 0 })
+      });
+      expect(auditorOps.status).toBe(403);
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: watchBot.session.id, content: "[need-decision] 清理过期构建产物" },
+        watchBot.session.id
+      );
+
+      // 等待拍板卡片出现后，由 120ms 后台巡检或显式调用触发且保证仅 1 条
+      const afterOverdue = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "bot.notice" && e.event.reason === "decision_timeout"
+          ),
+        8_000
+      );
+      const timeoutNotices = afterOverdue.events.filter(
+        (e) => e.event.type === "bot.notice" && e.event.reason === "decision_timeout"
+      );
+      expect(timeoutNotices).toHaveLength(1);
+
+      // 管理员调用 ops 巡检且传入其他 orgId 时必须强制绑定到自身组织，且已提醒的卡片幂等返回 0
+      const adminOpsRes = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ maxAgeMs: 0, orgId: "org_foreign_should_be_ignored" })
+      });
+      expect(adminOpsRes.status).toBe(200);
+      const adminOpsBody = (await adminOpsRes.json()) as { ok: boolean; reminded: number };
+      expect(adminOpsBody).toEqual({ ok: true, reminded: 0 });
+
+      // 4. 停用组织指定 Bot 运行模型后发送消息：只产生 1 条简短中文 run_failed 提醒
+      await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ botModelId: model.id })
+      });
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          id: model.id,
+          providerId: prov.id,
+          modelKey: "mock-echo-agent",
+          label: "Mock Echo",
+          enabled: false
+        })
+      });
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: watchBot.session.id, content: "帮我检查一下当前服务状态" },
+        watchBot.session.id
+      );
+
+      const afterRunFailed = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "bot.notice" && e.event.reason === "run_failed"
+          )
+      );
+      const runFailedNotices = afterRunFailed.events.filter(
+        (e) => e.event.type === "bot.notice" && e.event.reason === "run_failed"
+      );
+      expect(runFailedNotices).toHaveLength(1);
+      if (runFailedNotices[0]!.event.type === "bot.notice") {
+        expect(runFailedNotices[0]!.event.content).toContain("Bot 运行模型已停用");
+      }
     },
     40_000
   );

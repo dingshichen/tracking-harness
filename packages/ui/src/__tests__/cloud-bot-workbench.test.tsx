@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HarnessSettingsSchema,
   type BotDecisionCard,
+  type HarnessEventEnvelope,
   type HarnessSettings,
+  type SessionDetail,
   type SessionSummary
 } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
@@ -2335,6 +2337,224 @@ describe("cloud bot & group chat workbench UI", () => {
       useHarnessStore.setState({
         createCloudGroupSession: origCreateGroup,
         refreshCloudBotsAndMembers: origRefreshBots
+      });
+    }
+  });
+
+  it("renders short inline Chinese bot.notice alerts on both live push and history replay without triggering toasts or desktop takeover chrome (#272)", async () => {
+    const dmSession: SessionSummary = {
+      id: "sess_bot_notice_dm",
+      kind: "bot_dm",
+      botId: "bot_watch_ui",
+      title: "巡检助手",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:00:00.000Z",
+      status: "idle"
+    };
+    const groupSession: SessionSummary = {
+      id: "sess_bot_notice_grp",
+      kind: "group",
+      title: "发布巡检群",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T08:00:00.000Z",
+      updatedAt: "2026-12-03T08:00:00.000Z",
+      status: "idle"
+    };
+
+    const listeners = new Map<string, (env: HarnessEventEnvelope) => void>();
+    const replayEvents: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: groupSession.id,
+        runId: "run_grp_1",
+        timestamp: "2026-12-03T08:01:00.000Z",
+        event: {
+          type: "message.user",
+          messageId: "u_grp_1",
+          content: "@巡检助手 汇报构建结果",
+          attachments: [],
+          sender: { kind: "user", id: "u_self", name: "张三" }
+        }
+      },
+      {
+        seq: 2,
+        sessionId: groupSession.id,
+        runId: "run_grp_1",
+        timestamp: "2026-12-03T08:02:00.000Z",
+        event: {
+          type: "bot.notice",
+          noticeId: "ntc_replay_delivery",
+          botId: "bot_watch_ui",
+          botName: "巡检助手",
+          content: "巡检结果未送达，请稍后再试。",
+          reason: "delivery_failed"
+        }
+      }
+    ];
+
+    const dmInitDetail: SessionDetail = {
+      session: dmSession,
+      events: [
+        {
+          seq: 1,
+          sessionId: dmSession.id,
+          runId: "run_dm_1",
+          timestamp: "2026-12-03T08:00:10.000Z",
+          event: {
+            type: "message.user",
+            messageId: "u_dm_notice_1",
+            content: "清理旧构建缓存",
+            attachments: [],
+            sender: { kind: "user", id: "u_self", name: "张三" }
+          }
+        }
+      ],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      environment: {
+        mode: "sandbox",
+        hostLabel: "云端沙箱",
+        platform: "linux-container",
+        workspaceRoots: [],
+        activeRoot: "",
+        vncAvailable: false,
+        isGitRepo: false
+      }
+    };
+
+    const grpReplayDetail: SessionDetail = {
+      session: groupSession,
+      events: replayEvents,
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      environment: {
+        mode: "sandbox",
+        hostLabel: "云端沙箱",
+        platform: "linux-container",
+        workspaceRoots: [],
+        activeRoot: "",
+        vncAvailable: false,
+        isGitRepo: false
+      }
+    };
+
+    const origEnvironment = useHarnessStore.getState().environment;
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u_self",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [dmSession, groupSession],
+      activeSessionId: null,
+      messages: [],
+      settings: baseSettings,
+      toastMessage: null,
+      environment: dmInitDetail.environment,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      client: {
+        call: vi.fn(async (method: string, params?: { sessionId?: string }) => {
+          if (method === "session.get") {
+            return params?.sessionId === groupSession.id ? grpReplayDetail : dmInitDetail;
+          }
+          if (method === "session.list") {
+            return [dmSession, groupSession];
+          }
+          return {};
+        }),
+        subscribe: (sessionId: string, _afterSeq: number, cb: (env: HarnessEventEnvelope) => void) => {
+          listeners.set(sessionId, cb);
+          return () => {
+            listeners.delete(sessionId);
+          };
+        },
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(dmSession.id);
+      });
+
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) 实时推送 decision_timeout 与 run_failed 短提醒，各只显示 1 条短居中提醒且不弹 Toast、不渲染虚拟电脑入口
+      act(() => {
+        const cb = listeners.get(dmSession.id);
+        cb?.({
+          seq: 2,
+          sessionId: dmSession.id,
+          runId: "run_dm_1",
+          timestamp: "2026-12-03T08:01:00.000Z",
+          event: {
+            type: "bot.notice",
+            noticeId: "ntc_live_timeout",
+            botId: "bot_watch_ui",
+            botName: "巡检助手",
+            content: "「执行清理缓存」仍在等待确认，处理后将继续执行。",
+            reason: "decision_timeout"
+          }
+        });
+        cb?.({
+          seq: 3,
+          sessionId: dmSession.id,
+          runId: "run_dm_2",
+          timestamp: "2026-12-03T08:01:30.000Z",
+          event: {
+            type: "bot.notice",
+            noticeId: "ntc_live_fail",
+            botId: "bot_watch_ui",
+            botName: "巡检助手",
+            content: "巡检助手刚才处理未完成，稍后再试一次即可。",
+            reason: "run_failed"
+          }
+        });
+      });
+
+      const dmNotices = await screen.findAllByTestId("bot-short-notice");
+      expect(dmNotices).toHaveLength(2);
+      expect(dmNotices[0]!.textContent).toContain("仍在等待确认");
+      expect(dmNotices[1]!.textContent).toContain("刚才处理未完成");
+      expect(screen.queryByTestId("workbench-toast")).toBeNull();
+      expect(screen.queryByTestId("takeover-card-open-desktop-btn")).toBeNull();
+      expect(screen.queryByTestId("desktop-vnc-viewer")).toBeNull();
+
+      // 2) 切换到群聊触发 session.get 历史回放路径：回放的 delivery_failed 短提醒同样只显示 1 条，不弹 Toast
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(groupSession.id);
+      });
+
+      const grpNotices = await screen.findAllByTestId("bot-short-notice");
+      expect(grpNotices).toHaveLength(1);
+      expect(grpNotices[0]!.textContent).toBe("巡检结果未送达，请稍后再试。");
+      expect(screen.queryByTestId("workbench-toast")).toBeNull();
+    } finally {
+      useHarnessStore.setState({
+        activeSessionId: null,
+        messages: [],
+        toastMessage: null,
+        environment: origEnvironment,
+        bootstrapControlCenter: origBootstrap
       });
     }
   });
