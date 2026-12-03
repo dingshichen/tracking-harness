@@ -1,10 +1,20 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw, X } from "lucide-react";
 import type { AuditLogRecord } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import { formatAuditResultLabel } from "../utils/labels.js";
-import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import {
+  PanelCard,
+  StatusBadge,
+  TableEmptyState,
+  TablePagination,
+  formatDateTime,
+  formatPaginatedTitle,
+  normalizePaginatedResult
+} from "./AdminPrimitives.js";
+
+const AUDIT_PAGE_SIZE = 20;
 
 /**
  * 不可篡改审计日志检索视图（只读，禁止前端或接口删除与修改）。
@@ -12,30 +22,45 @@ import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
  */
 export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ client }) => {
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
   const [actionFilter, setActionFilter] = useState("");
   const [resultFilter, setResultFilter] = useState<"" | "success" | "denied" | "failed">("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const toggleExpanded = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const load = async (nextAction = actionFilter, nextResult = resultFilter) => {
+  const load = async (
+    nextPage = page,
+    nextAction = actionFilter,
+    nextResult = resultFilter
+  ) => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await client.listAuditLogs({
         action: nextAction.trim() || undefined,
         result: nextResult || undefined,
-        limit: 100
+        limit: AUDIT_PAGE_SIZE,
+        offset: (nextPage - 1) * AUDIT_PAGE_SIZE
       });
-      setLogs(Array.isArray(res) ? res : (res.items ?? []));
+      if (seq !== reqSeqRef.current) return;
+      const normalized = normalizePaginatedResult(res);
+      setLogs(normalized.items);
+      setTotal(normalized.total);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -46,27 +71,37 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
 
   return (
     <div className="space-y-4" data-testid="admin-audit-logs-view">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">审计日志</h1>
-          <p className="text-xs text-fg-secondary">
-            记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
-          </p>
+      <div>
+        <h1 className="font-editorial text-xl font-semibold">审计日志</h1>
+        <p className="text-xs text-fg-secondary">
+          记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
+        </p>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
+          {error}
         </div>
+      )}
+
+      <PanelCard title={formatPaginatedTitle("审计事件流", total)}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void load(actionFilter, resultFilter);
+            setPage(1);
+            setExpandedIds({});
+            void load(1, actionFilter, resultFilter);
           }}
-          className="flex flex-wrap items-center gap-2"
+          className="mb-3 flex flex-wrap items-center gap-2"
         >
           <div className="relative w-72 max-w-full sm:w-80">
             <Input
               type="text"
               aria-label="按动作过滤审计日志"
-              placeholder="按动作过滤（如 user / provider / auth）"
+              placeholder="按动作筛选"
               value={actionFilter}
               onChange={(e) => setActionFilter(e.target.value)}
+              surface="composer"
               controlSize="md"
               fullWidth
               className={`pl-3 ${actionFilter ? "pr-7" : "pr-3"}`}
@@ -79,7 +114,9 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                 title="清空"
                 onClick={() => {
                   setActionFilter("");
-                  void load("", resultFilter);
+                  setPage(1);
+                  setExpandedIds({});
+                  void load(1, "", resultFilter);
                 }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -89,11 +126,14 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
           </div>
           <Select
             aria-label="按结果过滤审计日志"
+            surface="composer"
             value={resultFilter}
             onChange={(e) => {
               const val = e.target.value as "" | "success" | "denied" | "failed";
               setResultFilter(val);
-              void load(actionFilter, val);
+              setPage(1);
+              setExpandedIds({});
+              void load(1, actionFilter, val);
             }}
             controlSize="md"
             className="px-2.5"
@@ -108,19 +148,9 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             <span>查询</span>
           </Button>
         </form>
-      </div>
 
-      {error && (
-        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
-
-      <PanelCard title={`审计事件流 (${logs.length})`}>
         {logs.length === 0 ? (
-          <div className="py-6 text-center text-xs text-fg-muted">
-            无匹配的审计记录
-          </div>
+          <TableEmptyState />
         ) : (
           <div className="slim-scroll overflow-x-auto" data-testid="audit-logs-table-container">
             <table className="w-full text-left text-xs">
@@ -246,6 +276,19 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             </table>
           </div>
         )}
+        <TablePagination
+          testId="audit-logs-pagination"
+          page={page}
+          pageSize={AUDIT_PAGE_SIZE}
+          total={total}
+          itemCount={logs.length}
+          loading={loading}
+          onPageChange={(nextPage) => {
+            setPage(nextPage);
+            setExpandedIds({});
+            void load(nextPage, actionFilter, resultFilter);
+          }}
+        />
       </PanelCard>
     </div>
   );
