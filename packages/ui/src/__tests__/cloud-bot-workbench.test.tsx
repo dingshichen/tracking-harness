@@ -7,6 +7,7 @@ import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
+import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
 import { BotDecisionShortCards, InlineBotDraftCard } from "../components/ChatThread.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -353,5 +354,153 @@ describe("cloud bot & group chat workbench UI", () => {
     await waitFor(() => {
       expect(callSpy.mock.calls.some(([m]) => m === "bot.update")).toBe(true);
     });
+  });
+
+  it("supports removing a member/bot and leaving a group from the member popover without badges or toasts", async () => {
+    const grpSession: SessionSummary = {
+      id: "sess_grp_members",
+      title: "联调协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "usr_zhangsan", name: "张三", canRemove: false },
+        { type: "user", id: "usr_lisi", name: "李四", canRemove: true },
+        { type: "bot", id: "bot_1", name: "周报助手", canRemove: true }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:00:00.000Z"
+    };
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.updateParticipants") {
+        const rem = params?.removeParticipant as { type: "user" | "bot"; id: string } | undefined;
+        return {
+          ...grpSession,
+          participants: (grpSession.participants ?? []).filter(
+            (p) => !(rem && p.type === rem.type && p.id === rem.id)
+          )
+        };
+      }
+      if (method === "bot.list") {
+        return [
+          {
+            id: "bot_1",
+            name: "周报助手",
+            dmSessionId: "sess_bot_1",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          }
+        ];
+      }
+      if (method === "session.create") {
+        return {
+          id: "sess_new_blank",
+          title: "新对话",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 0,
+          createdAt: "2026-12-02T10:10:00.000Z",
+          updatedAt: "2026-12-02T10:10:00.000Z"
+        };
+      }
+      if (method === "session.get") {
+        return {
+          session: {
+            id: String(params?.sessionId ?? "sess_new_blank"),
+            title: "新对话",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: "2026-12-02T10:10:00.000Z",
+            updatedAt: "2026-12-02T10:10:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      return {};
+    });
+
+    const showToastSpy = vi.fn();
+    const origShowToast = useHarnessStore.getState().showToast;
+    const origBootstrapControlCenter = useHarnessStore.getState().bootstrapControlCenter;
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      currentUser: {
+        id: "usr_zhangsan",
+        email: "zhangsan@bot.test",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [grpSession],
+      activeSessionId: grpSession.id,
+      bots: [
+        {
+          id: "bot_1",
+          name: "周报助手",
+          dmSessionId: "sess_bot_1",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      orgMembers: [
+        { userId: "usr_zhangsan", displayName: "张三" },
+        { userId: "usr_lisi", displayName: "李四" }
+      ],
+      showToast: showToastSpy,
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      // 按需打开成员名单：仅显示名字与头像，不展示创建者/运行状态徽章
+      fireEvent.click(screen.getByTestId("header-group-members-btn"));
+      const popover = await screen.findByTestId("group-members-popover");
+      expect(within(popover).getByTestId("group-member-row-user-usr_zhangsan")).toBeTruthy();
+      expect(within(popover).getByTestId("group-member-row-bot-bot_1")).toBeTruthy();
+      expect(within(popover).queryByText("群主")).toBeNull();
+      expect(within(popover).queryByText("运行中")).toBeNull();
+
+      // 请出 Bot 后名单同步移除，且不弹 Toast
+      fireEvent.click(within(popover).getByTestId("group-remove-member-bot-bot_1"));
+      await waitFor(() => {
+        expect(
+          useHarnessStore
+            .getState()
+            .sessions.find((s) => s.id === grpSession.id)
+            ?.participants?.some((p) => p.id === "bot_1")
+        ).toBe(false);
+      });
+      expect(showToastSpy).not.toHaveBeenCalled();
+
+      // 退出群聊后，该群从会话列表消失并切走，且不弹 Toast
+      fireEvent.click(within(popover).getByTestId("group-leave-btn"));
+      await waitFor(() => {
+        expect(useHarnessStore.getState().sessions.some((s) => s.id === grpSession.id)).toBe(false);
+      });
+      expect(showToastSpy).not.toHaveBeenCalled();
+    } finally {
+      useHarnessStore.setState({
+        showToast: origShowToast,
+        bootstrapControlCenter: origBootstrapControlCenter
+      });
+    }
   });
 });

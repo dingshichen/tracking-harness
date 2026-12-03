@@ -528,4 +528,170 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     },
     30_000
   );
+
+  it(
+    "supports leaving group, removing members/bots by creator or inviter, and cutting off events/bot processing after removal",
+    async () => {
+      const { baseUrl, zhangsan, lisi, adminAuth } = await setupCloudBotTestCluster();
+
+      const bot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "协同机器人", instructions: "协助群内研发沟通" }
+      );
+
+      // 张三创建群聊并拉入李四和机器人
+      const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+        kind: "group",
+        title: "联调项目群",
+        participantUserIds: [lisi.user.id],
+        participantBotIds: [bot.bot.id]
+      });
+      const zhangsanLisiRow = grp.participants?.find((p) => p.id === lisi.user.id);
+      expect(zhangsanLisiRow?.canRemove).toBe(true);
+      const zhangsanSelfRow = grp.participants?.find((p) => p.id === zhangsan.user.id);
+      expect(zhangsanSelfRow?.canRemove).toBe(false);
+
+      // 李四邀请管理员入群：李四对管理员有 canRemove=true，但对创建者张三没有 canRemove
+      const lisiInvited = await rpcCall<SessionSummary>(
+        baseUrl,
+        lisi.accessToken,
+        "session.updateParticipants",
+        { sessionId: grp.id, addUserIds: [adminAuth.user.id] }
+      );
+      expect(lisiInvited.participants?.find((p) => p.id === adminAuth.user.id)?.canRemove).toBe(
+        true
+      );
+      expect(lisiInvited.participants?.find((p) => p.id === zhangsan.user.id)?.canRemove).toBe(
+        false
+      );
+
+      // 李四试图请出群创建者张三 -> 403/RPC 错误拒绝
+      await expect(
+        rpcCall(baseUrl, lisi.accessToken, "session.updateParticipants", {
+          sessionId: grp.id,
+          removeParticipant: { type: "user", id: zhangsan.user.id }
+        })
+      ).rejects.toThrow("仅群创建者或邀请人可请出该成员");
+
+      // 管理员订阅该群 SSE，随后被邀请人李四请出群聊 -> 管理员实时流立即断开，不再收到后续事件
+      const ticketRes = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ purpose: "sse", sessionId: grp.id })
+      });
+      expect(ticketRes.status).toBe(200);
+      const { ticket } = (await ticketRes.json()) as { ticket: string };
+      const sseRes = await fetch(
+        `${baseUrl}/events/${encodeURIComponent(grp.id)}?ticket=${encodeURIComponent(ticket)}&afterSeq=0`
+      );
+      expect(sseRes.status).toBe(200);
+      const sseReader = sseRes.body!.getReader();
+
+      // 李四请出自己邀请来的管理员
+      await rpcCall(baseUrl, lisi.accessToken, "session.updateParticipants", {
+        sessionId: grp.id,
+        removeParticipant: { type: "user", id: adminAuth.user.id }
+      });
+
+      // 验证 SSE 流在被请出后自然结束（不再持续接收新消息）
+      let streamClosed = false;
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const chunk = await sseReader.read();
+        if (chunk.done) {
+          streamClosed = true;
+          break;
+        }
+      }
+      expect(streamClosed).toBe(true);
+
+      // 管理员会话列表不再有该群，且不能在该群继续发言
+      const adminSessions = await rpcCall<SessionSummary[]>(
+        baseUrl,
+        adminAuth.accessToken,
+        "session.list"
+      );
+      expect(adminSessions.some((s) => s.id === grp.id)).toBe(false);
+      const adminBlockedSend = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`,
+          "X-Session-Id": grp.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "rpc_admin_removed_send",
+          method: "session.send",
+          params: { sessionId: grp.id, content: "被请出后还能发吗" }
+        })
+      });
+      expect(adminBlockedSend.status).toBe(403);
+
+      // 张三将 Bot 请出群，之后在群里 @该Bot，Bot 不再处理和发言
+      const afterBotRemoved = await rpcCall<SessionSummary>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.updateParticipants",
+        {
+          sessionId: grp.id,
+          removeParticipant: { type: "bot", id: bot.bot.id }
+        }
+      );
+      expect(afterBotRemoved.participants?.some((p) => p.id === bot.bot.id)).toBe(false);
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@协同机器人 请回复这条消息" },
+        grp.id
+      );
+      await new Promise((r) => setTimeout(r, 350));
+      const detailAfterBotRemoved = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: grp.id },
+        grp.id
+      );
+      expect(
+        detailAfterBotRemoved.events.filter((e) => e.event.type === "message.completed")
+      ).toHaveLength(0);
+
+      // 群创建者张三主动退出群聊 -> 会话列表不再显示该群，也不能继续发言
+      await rpcCall(baseUrl, zhangsan.accessToken, "session.updateParticipants", {
+        sessionId: grp.id,
+        removeParticipant: { type: "user", id: zhangsan.user.id }
+      });
+      const zhangsanSessions = await rpcCall<SessionSummary[]>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.list"
+      );
+      expect(zhangsanSessions.some((s) => s.id === grp.id)).toBe(false);
+
+      const zhangsanLeftSend = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${zhangsan.accessToken}`,
+          "X-Session-Id": grp.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "rpc_creator_left_send",
+          method: "session.send",
+          params: { sessionId: grp.id, content: "退群后尝试发送" }
+        })
+      });
+      expect(zhangsanLeftSend.status).toBe(403);
+    },
+    30_000
+  );
 });
