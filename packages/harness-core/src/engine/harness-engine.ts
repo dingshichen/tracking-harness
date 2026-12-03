@@ -176,6 +176,7 @@ import {
   type RunCloudBotInvocationDeps
 } from "./bot-invocation-runner.js";
 import { createId, nowIso } from "../utils/id.js";
+import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 import {
   extractReasoningAndTextFromMessage,
   ThinkTagStreamParser,
@@ -286,6 +287,15 @@ function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+export interface EngineActivitySnapshot {
+  activeRuns: number;
+  startingRuns: number;
+  activeBotInvocations: number;
+  pendingInterrupts: number;
+  busy: boolean;
+  busyReasons: string[];
+}
+
 export class HarnessEngine {
   private readonly driver: IHarnessDriver;
   private readonly modelFactoryOptions: ModelFactoryOptions;
@@ -299,6 +309,8 @@ export class HarnessEngine {
   private readonly resolvedControlLookups = new Set<string>();
   private readonly controlClaimingRuns = new Set<string>();
   private readonly startingRuns = new Set<string>();
+  private activeBotInvocations = 0;
+  private readonly idleWaiters = new Set<() => void>();
   private readonly fallbackCheckpointer = new MemorySaver();
   private readonly defaultSettings: HarnessSettings;
   private readonly storeAdapter: DriverLangGraphStore;
@@ -389,6 +401,83 @@ export class HarnessEngine {
 
   getManagedContext(): ManagedRuntimeContext | null {
     return this.managedContext;
+  }
+
+  /**
+   * 返回当前引擎的实时活跃工作快照，用于沙箱平滑升级的忙碌判定与排空监控。
+   * @author ding.shichen
+   */
+  getActivitySnapshot(): EngineActivitySnapshot {
+    const activeRuns = this.activeAbortControllers.size;
+    const startingRuns = this.startingRuns.size;
+    const activeBotInvocations = this.activeBotInvocations;
+    const pendingInterrupts = this.pendingInterrupts.size;
+    const busyReasons: string[] = [];
+    if (activeRuns > 0 || startingRuns > 0) busyReasons.push("agent_run");
+    if (activeBotInvocations > 0) busyReasons.push("bot_invoke");
+    if (pendingInterrupts > 0) busyReasons.push("pending_interrupt");
+    return {
+      activeRuns,
+      startingRuns,
+      activeBotInvocations,
+      pendingInterrupts,
+      busy: busyReasons.length > 0,
+      busyReasons
+    };
+  }
+
+  /**
+   * 检查当前是否存在正在执行的 Agent 轮次或云端 Bot 调用（不含已持久化可恢复的挂起中断）。
+   * @author ding.shichen
+   */
+  hasInFlightExecution(): boolean {
+    return (
+      this.activeAbortControllers.size > 0 ||
+      this.startingRuns.size > 0 ||
+      this.activeBotInvocations > 0
+    );
+  }
+
+  private notifyIdleWaitersIfIdle(): void {
+    if (this.hasInFlightExecution() || this.idleWaiters.size === 0) {
+      return;
+    }
+    const waiters = Array.from(this.idleWaiters);
+    this.idleWaiters.clear();
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+
+  /**
+   * 等待全部正在执行的 Agent 轮次与 Bot 调用完成（并刷完事件队列），用于优雅停机与平滑排空。
+   * 返回 true 表示在超时前完全空闲，返回 false 表示超时仍有残留任务。
+   * @author ding.shichen
+   */
+  async waitForIdle(timeoutMs = 300_000): Promise<boolean> {
+    if (!this.hasInFlightExecution()) {
+      await Promise.allSettled(Array.from(this.emitQueues.values()));
+      return true;
+    }
+    const drained = await new Promise<boolean>((resolve) => {
+      const onIdle = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        this.idleWaiters.delete(onIdle);
+        resolve(false);
+      }, Math.max(0, timeoutMs));
+      timer.unref?.();
+      this.idleWaiters.add(onIdle);
+      if (!this.hasInFlightExecution()) {
+        this.idleWaiters.delete(onIdle);
+        clearTimeout(timer);
+        resolve(true);
+      }
+    });
+    await Promise.allSettled(Array.from(this.emitQueues.values()));
+    return drained;
   }
 
   private assertPermissionModeAllowed(mode: PermissionMode): void {
@@ -2876,6 +2965,7 @@ export class HarnessEngine {
     } finally {
       this.controlClaimingRuns.delete(input.sessionId);
       this.startingRuns.delete(input.sessionId);
+      this.notifyIdleWaitersIfIdle();
     }
   }
 
@@ -2915,6 +3005,7 @@ export class HarnessEngine {
     if (!controller) return { aborted: false };
     controller.abort();
     this.activeAbortControllers.delete(sessionId);
+    this.notifyIdleWaitersIfIdle();
     const activeTracer = this.activeRunTracers.get(sessionId);
     if (activeTracer) {
       this.activeRunTracers.delete(sessionId);
@@ -3383,6 +3474,7 @@ export class HarnessEngine {
       return { runId, accepted: true, restoredFiles, detail };
     } finally {
       this.startingRuns.delete(input.sessionId);
+      this.notifyIdleWaitersIfIdle();
     }
   }
 
@@ -3486,6 +3578,7 @@ export class HarnessEngine {
       return { runId, accepted: true, restoredFiles, detail };
     } finally {
       this.startingRuns.delete(input.sessionId);
+      this.notifyIdleWaitersIfIdle();
     }
   }
 
@@ -3834,11 +3927,17 @@ export class HarnessEngine {
       activeSkillId?: string;
     }
   ): Promise<void> {
-    const session = await this.driver.persistence.sessions.get(sessionId);
-    if (!session) return;
-
     const controller = new AbortController();
     this.activeAbortControllers.set(sessionId, controller);
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      if (this.activeAbortControllers.get(sessionId) === controller) {
+        this.activeAbortControllers.delete(sessionId);
+      }
+      this.notifyIdleWaitersIfIdle();
+      return;
+    }
+
     let tracer: RunExecutionTracer | undefined;
     let sawInterrupt = false;
 
@@ -4354,6 +4453,7 @@ export class HarnessEngine {
         this.activeRunTracers.delete(sessionId);
         await this.deleteCheckpointerThread(sessionId).catch(() => {});
       }
+      this.notifyIdleWaitersIfIdle();
     }
   }
 
@@ -4456,6 +4556,7 @@ export class HarnessEngine {
     }
     return {
       ...this.modelFactoryOptions,
+      gatewayRetry: true,
       extraHeaders: {
         ...this.modelFactoryOptions.extraHeaders,
         "x-harness-session-id": sessionId,
@@ -4950,7 +5051,9 @@ export class HarnessEngine {
         llmToken: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
         sessionId: session.id,
         callSource,
-        fetchImpl: this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl
+        fetchImpl: createResilientGatewayFetch(
+          this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch
+        )
       }),
       dynamicAssetsRefreshMiddleware,
       todoListMiddleware(),
@@ -5190,7 +5293,9 @@ export class HarnessEngine {
     if (!baseUrl || !llmToken) {
       return null;
     }
-    const fetchImpl = this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch;
+    const fetchImpl = createResilientGatewayFetch(
+      this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch
+    );
     const res = await fetchImpl(`${baseUrl}/resolve`, {
       method: "POST",
       headers: {
@@ -6084,29 +6189,35 @@ export class HarnessEngine {
     req: InternalBotInvokeRequest,
     callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange">
   ): Promise<InternalBotInvokeResponse> {
-    const settings = await this.getSettings();
-    return runCloudBotInvocation(req, {
-      driver: this.driver,
-      onQuickReply: callbacks?.onQuickReply,
-      onActivityChange: callbacks?.onActivityChange,
-      resolveChatModel: async (input) => {
-        const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
-        const cfg =
-          input.reasoningEffort !== undefined
-            ? { ...target.config, reasoningEffort: input.reasoningEffort }
-            : target.config;
-        return createChatModel(
-          cfg,
-          this.createModelFactoryOptionsForTarget(
-            target,
-            input.sessionId,
-            input.callSource,
-            false,
-            input.runId
-          )
-        );
-      }
-    });
+    this.activeBotInvocations += 1;
+    try {
+      const settings = await this.getSettings();
+      return await runCloudBotInvocation(req, {
+        driver: this.driver,
+        onQuickReply: callbacks?.onQuickReply,
+        onActivityChange: callbacks?.onActivityChange,
+        resolveChatModel: async (input) => {
+          const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
+          const cfg =
+            input.reasoningEffort !== undefined
+              ? { ...target.config, reasoningEffort: input.reasoningEffort }
+              : target.config;
+          return createChatModel(
+            cfg,
+            this.createModelFactoryOptionsForTarget(
+              target,
+              input.sessionId,
+              input.callSource,
+              false,
+              input.runId
+            )
+          );
+        }
+      });
+    } finally {
+      this.activeBotInvocations = Math.max(0, this.activeBotInvocations - 1);
+      this.notifyIdleWaitersIfIdle();
+    }
   }
 }
 

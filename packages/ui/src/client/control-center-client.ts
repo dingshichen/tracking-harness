@@ -45,6 +45,42 @@ export interface ControlCenterClientHooks {
   onSessionExpired?: () => void | Promise<void>;
 }
 
+const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
+const IDEMPOTENT_POST_PATHS = new Set(["/api/auth/refresh", "/api/auth/ws-ticket"]);
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    (timer as { unref?: () => void }).unref?.();
+  });
+}
+
+/**
+ * 在中控蓝绿切流或瞬时重启窗口内，仅对幂等请求与 502/503/504/网络瞬断执行短暂退避重试，
+ * 避免发版瞬间报错或误登出。
+ * @author ding.shichen
+ */
+async function fetchWithTransientRetry(
+  url: string,
+  init: RequestInit,
+  allowRetry: boolean,
+  maxRetries = 3
+): Promise<Response> {
+  const delays = [250, 600, 1200];
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch(url, init);
+    if (
+      !allowRetry ||
+      !TRANSIENT_GATEWAY_STATUSES.has(res.status) ||
+      attempt >= maxRetries
+    ) {
+      return res;
+    }
+    await res.body?.cancel?.().catch(() => {});
+    await sleepMs(delays[Math.min(attempt, delays.length - 1)]!);
+  }
+}
+
 /**
  * 中控 REST API 客户端，负责账号登录、Token 自动刷新、工作区与个人 BYOK 供应商管理。
  * @author ding.shichen
@@ -56,6 +92,7 @@ export class ControlCenterClient {
   private inflightRefresh: Promise<boolean> | null = null;
   private inflightRefreshWithToken = new Map<string, Promise<AuthTokensResponse>>();
   private hooks: ControlCenterClientHooks = {};
+  private lastRefreshAuthRejected = false;
 
   constructor(baseUrl = "http://127.0.0.1:17721") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -97,6 +134,9 @@ export class ControlCenterClient {
   ): Promise<T> {
     const authRequired = options.auth !== false;
     const retryOn401 = options.retryOn401 !== false;
+    const method = (options.method ?? "GET").toUpperCase();
+    const allowTransientRetry =
+      method === "GET" || method === "HEAD" || IDEMPOTENT_POST_PATHS.has(path.split("?")[0] ?? "");
     const headers = new Headers(options.headers);
     if (options.body && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
@@ -105,17 +145,24 @@ export class ControlCenterClient {
       headers.set("Authorization", `Bearer ${this.accessToken}`);
     }
 
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...options,
-      headers
-    });
+    const res = await fetchWithTransientRetry(
+      `${this.baseUrl}${path}`,
+      {
+        ...options,
+        headers
+      },
+      allowTransientRetry
+    );
 
     if (res.status === 401 && authRequired && retryOn401 && this.refreshToken) {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
         return this.request<T>(path, { ...options, retryOn401: false });
       }
-      await this.hooks.onSessionExpired?.();
+      // 仅当刷新接口明确返回 401/403 拒绝会话时触发登出；中控短暂 502/503/断网期间保留登录态
+      if (this.lastRefreshAuthRejected) {
+        await this.hooks.onSessionExpired?.();
+      }
     }
 
     if (!res.ok) {
@@ -138,27 +185,41 @@ export class ControlCenterClient {
   }
 
   async tryRefresh(orgId?: string): Promise<boolean> {
-    if (!this.refreshToken) return false;
+    if (!this.refreshToken) {
+      this.lastRefreshAuthRejected = true;
+      return false;
+    }
     if (this.inflightRefresh) {
       return this.inflightRefresh;
     }
     const tokenToUse = this.refreshToken;
     this.inflightRefresh = (async () => {
       try {
-        const res = await fetch(`${this.baseUrl}/api/auth/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken: tokenToUse, ...(orgId ? { orgId } : {}) })
-        });
+        const res = await fetchWithTransientRetry(
+          `${this.baseUrl}/api/auth/refresh`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: tokenToUse, ...(orgId ? { orgId } : {}) })
+          },
+          true
+        );
         if (!res.ok) {
-          this.clearTokens();
+          if (res.status === 401 || res.status === 403) {
+            this.lastRefreshAuthRejected = true;
+            this.clearTokens();
+          } else {
+            this.lastRefreshAuthRejected = false;
+          }
           return false;
         }
         const tokens = (await res.json()) as AuthTokensResponse;
+        this.lastRefreshAuthRejected = false;
         this.setTokens(tokens.accessToken, tokens.refreshToken);
         await this.hooks.onTokensUpdated?.(tokens);
         return true;
       } catch {
+        this.lastRefreshAuthRejected = false;
         return false;
       } finally {
         this.inflightRefresh = null;

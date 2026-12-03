@@ -29,6 +29,47 @@ export interface HarnessClientAuthOptions {
   onUnauthorized?: () => Promise<boolean>;
 }
 
+const TRANSIENT_RPC_HTTP_STATUSES = new Set([502, 503, 504]);
+const READONLY_RETRYABLE_RPC_PREFIXES = [
+  "session.list",
+  "session.get",
+  "session.search",
+  "sessionGroup.list",
+  "bot.list",
+  "bot.get",
+  "settings.get",
+  "environment.info",
+  "workspace.env",
+  "workspace.tree",
+  "workspace.readFile",
+  "workspace.contextPreview",
+  "workspace.storageStats",
+  "skills.list",
+  "memories.list",
+  "memory.list",
+  "preset.list",
+  "mcp.list",
+  "mcp.listTools",
+  "mcp.listCapabilities",
+  "plugin.list",
+  "plugins.list",
+  "terminal.list",
+  "routine.list",
+  "trace.listRuns",
+  "trace.stats"
+];
+
+function isReadonlyRetryableRpcMethod(method: string): boolean {
+  return READONLY_RETRYABLE_RPC_PREFIXES.includes(method);
+}
+
+function waitRetryMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    (timer as { unref?: () => void }).unref?.();
+  });
+}
+
 export class HarnessRpcClient {
   private baseUrl: string;
   private rpcId = 1;
@@ -98,16 +139,31 @@ export class HarnessRpcClient {
       params && typeof params === "object" && "sessionId" in params && typeof (params as { sessionId?: unknown }).sessionId === "string"
         ? (params as { sessionId: string }).sessionId
         : undefined;
-    const res = await fetch(`${this.baseUrl}/rpc`, {
-      method: "POST",
-      headers: this.buildHeaders({ "Content-Type": "application/json" }, paramSessionId),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: this.rpcId++,
-        method,
-        params: params ?? {}
-      })
+    const retryDelays = [300, 700, 1400];
+    const canRetryNetwork = isReadonlyRetryableRpcMethod(method);
+    const bodyPayload = JSON.stringify({
+      jsonrpc: "2.0",
+      id: this.rpcId++,
+      method,
+      params: params ?? {}
     });
+
+    let res!: Response;
+    for (let attempt = 0; ; attempt += 1) {
+      res = await fetch(`${this.baseUrl}/rpc`, {
+        method: "POST",
+        headers: this.buildHeaders({ "Content-Type": "application/json" }, paramSessionId),
+        body: bodyPayload
+      });
+      const retryableStatus =
+        res.status === 503 || (canRetryNetwork && TRANSIENT_RPC_HTTP_STATUSES.has(res.status));
+      if (!retryableStatus || attempt >= retryDelays.length) {
+        break;
+      }
+      await res.body?.cancel?.().catch(() => {});
+      await waitRetryMs(retryDelays[attempt]!);
+    }
+
     if (res.status === 401 && allowRefreshRetry && this.authOptions.onUnauthorized) {
       const refreshed = await this.authOptions.onUnauthorized();
       if (refreshed) {
@@ -401,11 +457,16 @@ export class HarnessRpcClient {
           disposed = true;
           return;
         }
-        if (!socketActivated) {
+        // 1012 (Service Restart) 表示服务端正在平滑切换槽位，不计入失败次数并带微抖动快速续连
+        const isServiceRestart = ev.code === 1012;
+        if (!socketActivated && !isServiceRestart) {
           consecutiveWsFailures += 1;
         }
         if (!disposed && this.subscribedSessionId === sessionId && this.ws === socket) {
-          if (consecutiveWsFailures >= 2) {
+          if (isServiceRestart) {
+            const jitterMs = 300 + Math.floor(Math.random() * 600);
+            this.reconnectTimer = setTimeout(() => void connect(), jitterMs);
+          } else if (consecutiveWsFailures >= 2) {
             this.ws = null;
             void connectSseFallback();
           } else {

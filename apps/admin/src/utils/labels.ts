@@ -325,3 +325,35 @@ export function formatWebToolLogStatusLabel(status: string): string {
       return status;
   }
 }
+
+export function formatUpgradeStateLabel(state: string | undefined): string {
+  switch (state) {
+    case "current":
+      return "最新";
+    case "pending":
+      return "待升级";
+    case "upgrading":
+      return "升级中";
+    case "failed":
+      return "升级失败";
+    default:
+      return "最新";
+  }
+}
+
+export function formatBusyReasonLabel(reason: string): string {
+  switch (reason) {
+    case "agent_run":
+      return "对话运行中";
+    case "bot_invoke":
+      return "Bot 执行中";
+    case "pending_interrupt":
+      return "等待人工处理";
+    case "pty":
+      return "终端活跃";
+    case "idle_grace_wait":
+      return "空闲静默等待";
+    default:
+      return reason;
+  }
+}

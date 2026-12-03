@@ -5,11 +5,13 @@ import {
 } from "@tracking-harness/protocol";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
+import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
 
 export interface WebToolsProxyDeps {
   authService: AuthService;
   webToolsService: WebToolsService;
+  lifecycle?: ControlPlaneLifecycleController;
 }
 
 function extractExecutionToken(req: FastifyRequest): string | null {
@@ -49,7 +51,12 @@ export function registerWebToolsProxyRoutes(
     const sessionId =
       typeof sessionHeader === "string" && sessionHeader.trim() ? sessionHeader.trim() : null;
 
-    return deps.webToolsService.executeSearch(claims, parsed.data, { sessionId, callSource });
+    const release = deps.lifecycle?.trackWebTool();
+    try {
+      return await deps.webToolsService.executeSearch(claims, parsed.data, { sessionId, callSource });
+    } finally {
+      release?.();
+    }
   });
 
   app.post("/web-tools/fetch", async (req) => {
@@ -69,6 +76,11 @@ export function registerWebToolsProxyRoutes(
     const sessionId =
       typeof sessionHeader === "string" && sessionHeader.trim() ? sessionHeader.trim() : null;
 
-    return deps.webToolsService.executeFetch(claims, parsed.data, { sessionId, callSource });
+    const release = deps.lifecycle?.trackWebTool();
+    try {
+      return await deps.webToolsService.executeFetch(claims, parsed.data, { sessionId, callSource });
+    } finally {
+      release?.();
+    }
   });
 }

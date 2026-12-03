@@ -30,3 +30,4 @@ export * from "./trace/trace-logger.js";
 export * from "./utils/id.js";
 export * from "./utils/tokens.js";
 export * from "./utils/stream-extractors.js";
+export * from "./utils/resilient-gateway-fetch.js";

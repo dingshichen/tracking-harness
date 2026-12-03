@@ -13,6 +13,7 @@ import {
   type JsonRpcResponse,
   type PermissionMode,
   type ReasoningEffort,
+  type SandboxUpgradeState,
   type SearchableSessionDoc,
   type SessionGroup,
   type SessionGroupReference,
@@ -51,6 +52,10 @@ interface CloudSessionRow extends Record<string, unknown> {
   space_status: CloudSessionSpaceStatus;
   sandbox_id: string | null;
   sandbox_image: string | null;
+  sandbox_image_id?: string | null;
+  upgrade_state?: SandboxUpgradeState | null;
+  upgrade_requested_at?: unknown;
+  upgrade_error?: string | null;
   internal_token_encrypted: string | null;
   last_active_at: unknown;
   last_error: string | null;
@@ -113,6 +118,10 @@ function mapRowToSpaceSummary(row: CloudSessionRow): CloudSessionSpaceSummary {
     spaceStatus: row.space_status,
     sandboxId: row.sandbox_id,
     sandboxImage: row.sandbox_image,
+    sandboxImageId: row.sandbox_image_id ?? null,
+    upgradeState: row.upgrade_state ?? "current",
+    upgradeRequestedAt: toNullableIso(row.upgrade_requested_at),
+    upgradeError: row.upgrade_error ?? null,
     lastActiveAt: toNullableIso(row.last_active_at),
     lastError: row.last_error,
     createdAt: toIso(row.created_at),
@@ -169,12 +178,18 @@ function parseJsonObject(raw: unknown): Record<string, unknown> {
  * @author ding.shichen
  */
 export class CloudSessionSpaceService {
+  private spaceUpgradeWaiter?: (spaceId: string) => Promise<void>;
+
   constructor(
     private readonly db: ControlPlaneDatabase,
     private readonly sandboxManager: ISandboxLifecycleManager,
     private readonly audit: AuditService,
     private readonly encryptionKey?: string
   ) {}
+
+  setSpaceUpgradeWaiter(waiter: (spaceId: string) => Promise<void>): void {
+    this.spaceUpgradeWaiter = waiter;
+  }
 
   private buildSpaceId(sessionId: string): string {
     const safe = sessionId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96);
@@ -619,6 +634,7 @@ export class CloudSessionSpaceService {
     if (!row.space_id || !row.internal_token_encrypted) {
       throw new HttpError(400, "CHAT_SESSION_NO_DEDICATED_SPACE", "该会话不绑定独立沙箱空间。");
     }
+    await this.spaceUpgradeWaiter?.(row.space_id);
     const existing = await this.sandboxManager.getSandbox(row.space_id);
     const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
 
@@ -656,11 +672,14 @@ export class CloudSessionSpaceService {
          SET sandbox_id = $1,
              space_status = 'running',
              sandbox_image = COALESCE($2, sandbox_image),
+             sandbox_image_id = COALESCE($3, sandbox_image_id),
+             upgrade_state = CASE WHEN $3::text IS NOT NULL THEN 'current' ELSE upgrade_state END,
+             upgrade_error = NULL,
              last_active_at = NOW(),
              last_error = NULL,
              updated_at = NOW()
-         WHERE id = $3`,
-        [endpoint.sandboxId, endpoint.image ?? null, sessionId]
+         WHERE id = $4`,
+        [endpoint.sandboxId, endpoint.image ?? null, endpoint.imageId ?? null, sessionId]
       );
       return {
         ...endpoint,
@@ -718,8 +737,34 @@ export class CloudSessionSpaceService {
     sessionId: string,
     actor: { userId: string; email: string; orgId: string; sourceIp?: string }
   ): Promise<SandboxEndpointInfo> {
-    await this.stopSessionSpace(sessionId);
-    const endpoint = await this.ensureSessionSpaceRunning(sessionId);
+    const row = await this.getSessionRowOrThrow(sessionId);
+    let endpoint: SandboxEndpointInfo;
+    if (row.space_id && row.internal_token_encrypted && this.sandboxManager.recreateSandbox) {
+      await this.spaceUpgradeWaiter?.(row.space_id);
+      const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
+      endpoint = await this.sandboxManager.recreateSandbox(row.owner_user_id, row.space_id, {
+        image: row.sandbox_image || undefined,
+        internalToken
+      });
+      await this.db.query(
+        `UPDATE cc_cloud_sessions
+         SET sandbox_id = $1,
+             space_status = 'running',
+             sandbox_image = COALESCE($2, sandbox_image),
+             sandbox_image_id = COALESCE($3, sandbox_image_id),
+             upgrade_state = 'current',
+             upgrade_requested_at = NULL,
+             upgrade_error = NULL,
+             last_active_at = NOW(),
+             last_error = NULL,
+             updated_at = NOW()
+         WHERE id = $4`,
+        [endpoint.sandboxId, endpoint.image ?? null, endpoint.imageId ?? null, sessionId]
+      );
+    } else {
+      await this.stopSessionSpace(sessionId);
+      endpoint = await this.ensureSessionSpaceRunning(sessionId);
+    }
     await this.audit.record({
       orgId: actor.orgId,
       actorUserId: actor.userId,

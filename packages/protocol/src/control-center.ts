@@ -509,6 +509,13 @@ export const CloudSessionSpaceStatusSchema = z.enum([
 export type CloudSessionSpaceStatus = z.infer<typeof CloudSessionSpaceStatusSchema>;
 
 /**
+ * 云端会话隔离空间平滑升级状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const SandboxUpgradeStateSchema = z.enum(["current", "pending", "upgrading", "failed"]);
+export type SandboxUpgradeState = z.infer<typeof SandboxUpgradeStateSchema>;
+
+/**
  * 云端会话与独立隔离空间台账摘要数据结构 Schema。
  * @author ding.shichen
  */
@@ -524,6 +531,13 @@ export const CloudSessionSpaceSummarySchema = z.object({
   spaceStatus: CloudSessionSpaceStatusSchema,
   sandboxId: z.string().nullable().optional(),
   sandboxImage: z.string().nullable().optional(),
+  sandboxImageId: z.string().nullable().optional(),
+  targetSandboxImageId: z.string().nullable().optional(),
+  upgradeState: SandboxUpgradeStateSchema.optional(),
+  upgradeRequestedAt: z.string().nullable().optional(),
+  upgradeError: z.string().nullable().optional(),
+  activeWorkCount: z.number().int().nonnegative().optional(),
+  busyReasons: z.array(z.string()).optional(),
   lastActiveAt: z.string().nullable().optional(),
   lastError: z.string().nullable().optional(),
   createdAt: z.string(),
@@ -1417,3 +1431,96 @@ export const InternalBotInvokeResponseSchema = z.object({
   updatedMemoryContent: z.string().optional()
 });
 export type InternalBotInvokeResponse = z.infer<typeof InternalBotInvokeResponseSchema>;
+
+/**
+ * 沙箱守护进程运行态与忙碌原因探测响应 Schema（GET /internal/status）。
+ * @author ding.shichen
+ */
+export const SandboxRuntimeStatusSchema = z.object({
+  ok: z.boolean(),
+  mode: z.enum(["local", "sandbox"]).optional(),
+  draining: z.boolean(),
+  busy: z.boolean(),
+  busyReasons: z.array(z.string()).default([]),
+  activeRuns: z.number().int().nonnegative(),
+  startingRuns: z.number().int().nonnegative(),
+  activeBotInvocations: z.number().int().nonnegative(),
+  pendingInterrupts: z.number().int().nonnegative(),
+  activePtys: z.number().int().nonnegative(),
+  activeSseStreams: z.number().int().nonnegative(),
+  activeWsConnections: z.number().int().nonnegative(),
+  buildVersion: z.string().optional(),
+  startedAt: z.string(),
+  uptimeSec: z.number().nonnegative()
+});
+export type SandboxRuntimeStatus = z.infer<typeof SandboxRuntimeStatusSchema>;
+
+/**
+ * 中控实例运行生命周期状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const ControlPlaneLifecycleStateSchema = z.enum([
+  "starting",
+  "ready",
+  "draining",
+  "stopping"
+]);
+export type ControlPlaneLifecycleState = z.infer<typeof ControlPlaneLifecycleStateSchema>;
+
+/**
+ * 中控单实例生命周期、蓝绿槽位与在途任务实时遥测 Schema（GET /internal/ops/status）。
+ * @author ding.shichen
+ */
+export const ControlPlaneLifecycleStatusSchema = z.object({
+  instanceId: z.string(),
+  slot: z.string(),
+  state: ControlPlaneLifecycleStateSchema,
+  schedulerLeader: z.boolean(),
+  sandboxUpgraderLeader: z.boolean().optional(),
+  inFlightHttp: z.number().int().nonnegative(),
+  inFlightLlmStreams: z.number().int().nonnegative(),
+  inFlightWebTools: z.number().int().nonnegative(),
+  inFlightBotRuns: z.number().int().nonnegative(),
+  inFlightRoutineTriggers: z.number().int().nonnegative(),
+  activeWsConnections: z.number().int().nonnegative(),
+  activeSseConnections: z.number().int().nonnegative(),
+  activeTerminalConnections: z.number().int().nonnegative(),
+  activeVncConnections: z.number().int().nonnegative(),
+  canStopSafely: z.boolean(),
+  startedAt: z.string(),
+  drainingSince: z.string().nullable().optional()
+});
+export type ControlPlaneLifecycleStatus = z.infer<typeof ControlPlaneLifecycleStatusSchema>;
+
+/**
+ * 组织级云端沙箱零打断滚动升级进度汇总 Schema。
+ * @author ding.shichen
+ */
+export const SandboxRolloutSummarySchema = z.object({
+  targetImage: z.string(),
+  targetImageId: z.string().nullable(),
+  totalSpaces: z.number().int().nonnegative(),
+  currentCount: z.number().int().nonnegative(),
+  upgradedCount: z.number().int().nonnegative(),
+  pendingBusyCount: z.number().int().nonnegative(),
+  upgradingCount: z.number().int().nonnegative(),
+  stoppedOutdatedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  botSpacesOutdatedCount: z.number().int().nonnegative(),
+  lastScanAt: z.string().nullable().optional()
+});
+export type SandboxRolloutSummary = z.infer<typeof SandboxRolloutSummarySchema>;
+
+/**
+ * 单个云端会话空间触发平滑升级的结果 Schema。
+ * @author ding.shichen
+ */
+export const SingleSpaceUpgradeResultSchema = z.object({
+  sessionId: z.string(),
+  spaceId: z.string(),
+  outcome: z.enum(["upgraded", "queued_pending", "already_current", "failed"]),
+  busyReasons: z.array(z.string()).default([]),
+  targetImageId: z.string().nullable().optional(),
+  error: z.string().optional()
+});
+export type SingleSpaceUpgradeResult = z.infer<typeof SingleSpaceUpgradeResultSchema>;

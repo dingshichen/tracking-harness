@@ -13,6 +13,7 @@ import type {
   CloudSessionSpaceSummary,
   ControlModelSummary,
   ControlModelUpsertInput,
+  ControlPlaneLifecycleStatus,
   ControlProviderSummary,
   ControlProviderUpsertInput,
   CreateOrgUserInput,
@@ -35,7 +36,9 @@ import type {
   ProviderCheckResult,
   QuotaRule,
   QuotaRuleUpsertInput,
+  SandboxRolloutSummary,
   SessionDetail,
+  SingleSpaceUpgradeResult,
   SsoAuthorizeRequest,
   SsoAuthorizeResponse,
   UpdateMyProfileInput,
@@ -121,8 +124,33 @@ export function savePersistedAdminSession(session: PersistedAdminSession | null)
   }
 }
 
+const ADMIN_TRANSIENT_STATUSES = new Set([502, 503, 504]);
+
+function sleepAdminRetry(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    (timer as { unref?: () => void }).unref?.();
+  });
+}
+
+async function fetchAdminWithTransientRetry(
+  url: string,
+  init: RequestInit,
+  allowRetry: boolean
+): Promise<Response> {
+  const delays = [250, 600, 1200];
+  for (let attempt = 0; ; attempt += 1) {
+    const res = await fetch(url, init);
+    if (!allowRetry || !ADMIN_TRANSIENT_STATUSES.has(res.status) || attempt >= delays.length) {
+      return res;
+    }
+    await res.body?.cancel?.().catch(() => {});
+    await sleepAdminRetry(delays[attempt]!);
+  }
+}
+
 /**
- * 中控管理控制台 HTTP 客户端，支持 Access Token 自动注入与 401 并发刷新锁。
+ * 中控管理控制台 HTTP 客户端，支持 Access Token 自动注入、401 并发刷新锁与发版切流瞬断防误登出。
  * @author ding.shichen
  */
 export class AdminControlCenterClient {
@@ -156,6 +184,8 @@ export class AdminControlCenterClient {
   }
 
   private async rawRequest<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
+    const method = (init.method ?? "GET").toUpperCase();
+    const allowTransientRetry = method === "GET" || method === "HEAD";
     const headers = new Headers(init.headers ?? {});
     if (init.body !== undefined && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
@@ -164,10 +194,14 @@ export class AdminControlCenterClient {
       headers.set("Authorization", `Bearer ${this.accessToken}`);
     }
 
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      headers
-    });
+    const res = await fetchAdminWithTransientRetry(
+      `${this.baseUrl}${path}`,
+      {
+        ...init,
+        headers
+      },
+      allowTransientRetry
+    );
 
     if (res.status === 401 && auth && this.refreshToken) {
       const refreshed = await this.performRefresh();
@@ -176,10 +210,14 @@ export class AdminControlCenterClient {
         retryHeaders.set("Content-Type", "application/json");
       }
       retryHeaders.set("Authorization", `Bearer ${refreshed.accessToken}`);
-      const retryRes = await fetch(`${this.baseUrl}${path}`, {
-        ...init,
-        headers: retryHeaders
-      });
+      const retryRes = await fetchAdminWithTransientRetry(
+        `${this.baseUrl}${path}`,
+        {
+          ...init,
+          headers: retryHeaders
+        },
+        allowTransientRetry
+      );
       return this.parseResponse<T>(retryRes);
     }
 
@@ -196,20 +234,28 @@ export class AdminControlCenterClient {
 
     this.refreshPromise = (async () => {
       try {
-        const res = await fetch(`${this.baseUrl}/api/auth/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken: rt })
-        });
+        const res = await fetchAdminWithTransientRetry(
+          `${this.baseUrl}/api/auth/refresh`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: rt })
+          },
+          true
+        );
         const tokens = await this.parseResponse<AuthTokensResponse>(res);
         this.accessToken = tokens.accessToken;
         this.refreshToken = tokens.refreshToken;
         this.onTokensUpdated?.(tokens);
         return tokens;
       } catch (err) {
-        this.accessToken = null;
-        this.refreshToken = null;
-        this.onAuthExpired?.();
+        // 仅当服务端明确返回 401/403 拒绝令牌时登出；发版切换 502/503/断网期间保留会话凭据
+        const status = err instanceof AdminApiError ? err.status : 0;
+        if (status === 401 || status === 403) {
+          this.accessToken = null;
+          this.refreshToken = null;
+          this.onAuthExpired?.();
+        }
         throw err;
       } finally {
         this.refreshPromise = null;
@@ -472,6 +518,26 @@ export class AdminControlCenterClient {
     return this.rawRequest<CloudSessionSpaceSummary[]>("/api/admin/session-spaces", {
       method: "GET"
     });
+  }
+
+  getSandboxRolloutStatus(): Promise<{
+    rollout: SandboxRolloutSummary | null;
+    controlPlane: ControlPlaneLifecycleStatus | null;
+  }> {
+    return this.rawRequest("/api/admin/session-spaces/rollout-status", { method: "GET" });
+  }
+
+  triggerSandboxRollout(): Promise<SandboxRolloutSummary> {
+    return this.rawRequest<SandboxRolloutSummary>("/api/admin/session-spaces/rollout", {
+      method: "POST"
+    });
+  }
+
+  upgradeSessionSpace(sessionId: string): Promise<SingleSpaceUpgradeResult> {
+    return this.rawRequest<SingleSpaceUpgradeResult>(
+      `/api/admin/session-spaces/${encodeURIComponent(sessionId)}/upgrade`,
+      { method: "POST" }
+    );
   }
 
   stopSessionSpace(sessionId: string): Promise<{ stopped: boolean }> {

@@ -1,7 +1,12 @@
+import crypto from "node:crypto";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
-import Fastify, { type FastifyInstance } from "fastify";
-import type { ManagedRuntimeContext } from "@tracking-harness/protocol";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import type {
+  ControlPlaneLifecycleStatus,
+  ManagedRuntimeContext
+} from "@tracking-harness/protocol";
+import { assertOrgRole, requireAuth } from "./auth/auth-middleware.js";
 import { AuthService } from "./auth/auth-service.js";
 import {
   createConfiguredControlPlaneDatabase,
@@ -9,6 +14,7 @@ import {
   type ControlPlaneDatabase
 } from "./db/client.js";
 import { HttpError } from "./errors.js";
+import { ControlPlaneLifecycleController } from "./lifecycle-controller.js";
 import { registerLlmProxyRoutes } from "./llm-gateway/llm-proxy.js";
 import { registerAdminRoutes } from "./routes/admin-routes.js";
 import { registerAuthRoutes } from "./routes/auth-routes.js";
@@ -36,6 +42,7 @@ import { OrgUserService } from "./services/org-user-service.js";
 import { ProviderModelService } from "./services/provider-model-service.js";
 import { QuotaUsageService } from "./services/quota-usage-service.js";
 import { RuntimeDataService } from "./services/runtime-data-service.js";
+import { SandboxUpgradeService } from "./services/sandbox-upgrade-service.js";
 import { WebToolsService } from "./services/web-tools-service.js";
 import { WorkspaceService } from "./services/workspace-service.js";
 
@@ -52,12 +59,36 @@ export interface ControlPlaneOptions {
   envLookup?: (key: string) => string | undefined;
   fetchImpl?: typeof fetch;
   autoSyncModelCatalog?: boolean;
+  /** 实例唯一标识（蓝绿双槽或集群区分）。 */
+  instanceId?: string;
+  /** 蓝绿槽位名称（blue / green / single）。 */
+  slot?: string;
+  /** 内部运维接口鉴权密钥（用于 deploy.sh 调用 /internal/ops/*）。 */
+  opsToken?: string;
+  /** 分布式租约 TTL 毫秒数。 */
+  leaseTtlMs?: number;
+  /** 分布式租约心跳毫秒数。 */
+  leaseHeartbeatMs?: number;
+  /** 是否开启后台沙箱自动巡检升级循环。 */
+  autoSandboxUpgradeLoop?: boolean;
+  /** 忙碌沙箱空闲后自动升级前的静默观察期毫秒数。 */
+  sandboxUpgradeIdleGraceMs?: number;
+  /** 沙箱滚动升级最大并发数。 */
+  sandboxUpgradeConcurrency?: number;
+  /** Bot 收件箱租约时长毫秒数。 */
+  botLeaseDurationMs?: number;
+  /** Bot 收件箱续租心跳间隔毫秒数。 */
+  botLeaseRenewIntervalMs?: number;
+  /** Bot 收件箱 pending 扫描间隔毫秒数。 */
+  botPendingScanIntervalMs?: number;
 }
 
 export interface ControlPlaneInstance {
   app: FastifyInstance;
   db: ControlPlaneDatabase;
+  lifecycle: ControlPlaneLifecycleController;
   sandboxManager: ISandboxLifecycleManager;
+  sandboxUpgradeService: SandboxUpgradeService;
   scheduler: RoutineScheduler;
   authService: AuthService;
   orgUserService: OrgUserService;
@@ -74,11 +105,23 @@ export interface ControlPlaneInstance {
   orgShareService: OrgShareService;
   mcpOAuthService: McpOAuthService;
   listen: (port?: number, host?: string) => Promise<string>;
+  drain: (options?: { timeoutMs?: number }) => Promise<{
+    drained: boolean;
+    status: ControlPlaneLifecycleStatus;
+  }>;
+  gracefulShutdown: (options?: { drainTimeoutMs?: number }) => Promise<void>;
   close: () => Promise<void>;
 }
 
+function timingSafeTokenEquals(provided: string, expected: string): boolean {
+  const a = crypto.createHash("sha256").update(provided).digest();
+  const b = crypto.createHash("sha256").update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 /**
- * 构建并启动统一中控 + 多协议模型网关 + 沙箱编排执行网关服务。
+ * 构建并启动统一中控 + 多协议模型网关 + 沙箱编排执行网关服务，
+ * 支持蓝绿双槽无缝切流、分布式租约交接、优雅排空与云端沙箱零打断滚动升级。
  * @author ding.shichen
  */
 export async function createControlPlaneServer(
@@ -95,6 +138,11 @@ export async function createControlPlaneServer(
     await runControlPlaneMigrations(db);
   }
 
+  const lifecycle = new ControlPlaneLifecycleController({
+    instanceId: options.instanceId,
+    slot: options.slot
+  });
+
   const sandboxManager =
     options.sandboxManager ??
     (process.env.SANDBOX_RUNTIME === "docker"
@@ -103,6 +151,7 @@ export async function createControlPlaneServer(
 
   const auditService = new AuditService(db);
   const connections = createConnectionRegistry();
+  lifecycle.setConnectionsProvider(connections);
 
   const authService = new AuthService(db, auditService, {
     jwtSecret: options.jwtSecret,
@@ -123,6 +172,19 @@ export async function createControlPlaneServer(
     auditService,
     options.encryptionKey
   );
+  const sandboxUpgradeService = new SandboxUpgradeService(db, sandboxManager, auditService, {
+    instanceId: lifecycle.instanceId,
+    encryptionKey: options.encryptionKey,
+    lifecycle,
+    concurrency: options.sandboxUpgradeConcurrency,
+    idleGraceMs: options.sandboxUpgradeIdleGraceMs,
+    leaseTtlMs: options.leaseTtlMs,
+    leaseHeartbeatMs: options.leaseHeartbeatMs
+  });
+  cloudSessionSpaceService.setSpaceUpgradeWaiter((spaceId) =>
+    sandboxUpgradeService.waitForSpaceUpgrade(spaceId)
+  );
+
   const modelCatalogService = new ModelCatalogService(db, auditService, {
     fetchImpl: options.fetchImpl
   });
@@ -234,6 +296,10 @@ export async function createControlPlaneServer(
 
   const scheduler = new RoutineScheduler(sandboxManager, {
     db,
+    instanceId: lifecycle.instanceId,
+    lifecycle,
+    leaseTtlMs: options.leaseTtlMs,
+    leaseHeartbeatMs: options.leaseHeartbeatMs,
     ensureSandbox: (workspaceId, userId) =>
       workspaceId.startsWith("rtn_") || workspaceId.startsWith("csp_")
         ? sandboxManager.ensureSandbox(userId || "system", workspaceId)
@@ -254,6 +320,12 @@ export async function createControlPlaneServer(
     cloudSessionSpaceService,
     auditService,
     {
+      instanceId: lifecycle.instanceId,
+      lifecycle,
+      leaseDurationMs: options.botLeaseDurationMs,
+      leaseRenewIntervalMs: options.botLeaseRenewIntervalMs,
+      pendingScanIntervalMs: options.botPendingScanIntervalMs,
+      waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
       buildRuntimeContextHeader,
       resolveBotModelId: (orgId) => providerModelService.resolveOrgBotModelId(orgId),
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
@@ -288,6 +360,19 @@ export async function createControlPlaneServer(
     await workspaceService.stopAllUserSandboxes(userId);
   });
 
+  // 订阅跨实例吊销广播，确保蓝绿双槽并存期间吊销会话立即在所有槽位生效
+  const unsubGlobalEvents =
+    db.subscribeChannel?.("th_cp_events", (raw) => {
+      try {
+        const parsed = JSON.parse(raw) as { type?: string; userId?: string };
+        if (parsed.type === "session_revoked" && typeof parsed.userId === "string" && parsed.userId) {
+          connections.disconnectUser(parsed.userId);
+        }
+      } catch {
+        // 忽略无关消息
+      }
+    }) ?? (() => {});
+
   await authService.ensureBootstrapFromEnv();
   await modelCatalogService.ensureSeeded();
   await scheduler.bootstrapFromDb();
@@ -302,12 +387,57 @@ export async function createControlPlaneServer(
     modelCatalogService.startPeriodicSync();
   }
 
+  const shouldAutoUpgradeLoop =
+    options.autoSandboxUpgradeLoop === true ||
+    (options.autoSandboxUpgradeLoop !== false &&
+      !process.env.VITEST &&
+      process.env.SANDBOX_RUNTIME === "docker");
+  if (shouldAutoUpgradeLoop) {
+    await sandboxUpgradeService.startAutoUpgradeLoop();
+  }
+
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
   await app.register(cors, {
     origin: true,
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
   });
   await app.register(websocket);
+
+  // 追踪普通在途 HTTP 请求并在 draining 期间附加 Connection: close 加速反代切流
+  const releaseByReq = new WeakMap<FastifyRequest, () => void>();
+  app.addHook("onRequest", async (req) => {
+    const urlPath = req.url.split("?")[0] ?? "";
+    const skipHttpCount =
+      urlPath.startsWith("/health") ||
+      urlPath.startsWith("/internal/ops/") ||
+      urlPath.startsWith("/events/") ||
+      urlPath === "/ws" ||
+      urlPath.startsWith("/ws/") ||
+      urlPath.startsWith("/vnc/");
+    if (!skipHttpCount) {
+      releaseByReq.set(req, lifecycle.trackHttpRequest());
+    }
+  });
+  app.addHook("onSend", async (_req, reply, payload) => {
+    if (lifecycle.isDrainingOrStopping()) {
+      reply.header("Connection", "close");
+    }
+    return payload;
+  });
+  app.addHook("onResponse", async (req) => {
+    const release = releaseByReq.get(req);
+    if (release) {
+      releaseByReq.delete(req);
+      release();
+    }
+  });
+  app.addHook("onRequestAbort", async (req) => {
+    const release = releaseByReq.get(req);
+    if (release) {
+      releaseByReq.delete(req);
+      release();
+    }
+  });
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) {
@@ -328,10 +458,131 @@ export async function createControlPlaneServer(
     });
   });
 
+  // 标准健康与就绪探针（同时兼容单机蓝绿脚本与 Kubernetes）
   app.get("/health", async () => ({
     ok: true,
-    service: "tracking-harness-control-plane"
+    service: "tracking-harness-control-plane",
+    state: lifecycle.getState(),
+    instanceId: lifecycle.instanceId,
+    slot: lifecycle.slot
   }));
+
+  app.get("/health/live", async () => ({
+    ok: true,
+    service: "tracking-harness-control-plane",
+    instanceId: lifecycle.instanceId,
+    slot: lifecycle.slot
+  }));
+
+  app.get("/health/ready", async (_req, reply) => {
+    if (!lifecycle.isReady()) {
+      return reply.status(503).send({
+        ok: false,
+        service: "tracking-harness-control-plane",
+        state: lifecycle.getState(),
+        instanceId: lifecycle.instanceId,
+        slot: lifecycle.slot
+      });
+    }
+    try {
+      await db.query("SELECT 1");
+      return {
+        ok: true,
+        service: "tracking-harness-control-plane",
+        state: lifecycle.getState(),
+        instanceId: lifecycle.instanceId,
+        slot: lifecycle.slot
+      };
+    } catch {
+      return reply.status(503).send({
+        ok: false,
+        service: "tracking-harness-control-plane",
+        state: "db_unavailable",
+        instanceId: lifecycle.instanceId,
+        slot: lifecycle.slot
+      });
+    }
+  });
+
+  const configuredOpsToken =
+    options.opsToken?.trim() || process.env.CONTROL_PLANE_OPS_TOKEN?.trim() || "";
+
+  const assertOpsAuthorized = async (req: FastifyRequest): Promise<void> => {
+    const opsHeader = req.headers["x-control-plane-ops-token"];
+    if (
+      configuredOpsToken &&
+      typeof opsHeader === "string" &&
+      opsHeader.trim() &&
+      timingSafeTokenEquals(opsHeader.trim(), configuredOpsToken)
+    ) {
+      return;
+    }
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === "string" && authHeader.trim()) {
+      const ctx = await requireAuth(req, authService);
+      assertOrgRole(ctx, ["org_admin"]);
+      return;
+    }
+    throw new HttpError(401, "OPS_UNAUTHORIZED", "Unauthorized: valid ops token or admin credential required.");
+  };
+
+  let drainPromise: Promise<{ drained: boolean; status: ControlPlaneLifecycleStatus }> | null = null;
+  const drain = async (
+    drainOpts: { timeoutMs?: number } = {}
+  ): Promise<{ drained: boolean; status: ControlPlaneLifecycleStatus }> => {
+    if (drainPromise) {
+      return drainPromise;
+    }
+    const timeoutMs = Math.max(0, drainOpts.timeoutMs ?? 600_000);
+    drainPromise = (async () => {
+      lifecycle.markDraining();
+      modelCatalogService.stopPeriodicSync();
+      const [botDrained] = await Promise.all([
+        cloudBotService.drain(timeoutMs),
+        scheduler.beginDrain(),
+        sandboxUpgradeService.stopAutoUpgradeLoop()
+      ]);
+      const criticalDrained = await lifecycle.waitForCriticalWorkToDrain(timeoutMs);
+      return {
+        drained: botDrained && criticalDrained,
+        status: lifecycle.getStatus()
+      };
+    })();
+    return drainPromise;
+  };
+
+  // 受保护的内部运维端点（供 deploy.sh 蓝绿切流、在途观测与沙箱滚动升级使用）
+  app.get("/internal/ops/status", async (req) => {
+    await assertOpsAuthorized(req);
+    const rollout = await sandboxUpgradeService.getRolloutSummary().catch(() => null);
+    return {
+      ...lifecycle.getStatus(),
+      sandboxRollout: rollout
+    };
+  });
+
+  app.post("/internal/ops/drain", async (req) => {
+    await assertOpsAuthorized(req);
+    const body = (req.body ?? {}) as { wait?: boolean; timeoutMs?: number };
+    const timeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : 600_000;
+    if (body.wait === true) {
+      return drain({ timeoutMs });
+    }
+    // 立即进入排空并后台等待收尾，避免阻塞调用方 HTTP 请求
+    void drain({ timeoutMs }).catch(() => {});
+    return {
+      drained: lifecycle.getStatus().canStopSafely,
+      status: lifecycle.getStatus()
+    };
+  });
+
+  app.post("/internal/ops/sandbox-rollout", async (req) => {
+    await assertOpsAuthorized(req);
+    const body = (req.body ?? {}) as { orgId?: string };
+    return sandboxUpgradeService.triggerRollout({
+      orgId: typeof body.orgId === "string" && body.orgId.trim() ? body.orgId.trim() : undefined
+    });
+  });
 
   registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });
   registerMeRoutes(app, {
@@ -359,6 +610,8 @@ export async function createControlPlaneServer(
     orgUserService,
     workspaceService,
     cloudSessionSpaceService,
+    sandboxUpgradeService,
+    lifecycle,
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
@@ -372,11 +625,13 @@ export async function createControlPlaneServer(
     providerModelService,
     quotaUsageService,
     auditService,
+    lifecycle,
     fetchImpl: options.fetchImpl
   });
   registerWebToolsProxyRoutes(app, {
     authService,
-    webToolsService
+    webToolsService,
+    lifecycle
   });
   registerGatewayProxyRoutes(app, {
     authService,
@@ -391,15 +646,42 @@ export async function createControlPlaneServer(
     auditService,
     scheduler,
     connections,
+    waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
     resolveLlmGatewayUrl: resolveInternalLlmGatewayUrl,
     resolveWebToolsGatewayUrl: resolveInternalWebToolsGatewayUrl,
     resolveMcpOAuthGatewayUrl: resolveInternalMcpOAuthGatewayUrl
   });
 
+  lifecycle.markReady();
+
+  let shutdownPromise: Promise<void> | null = null;
+
+  const gracefulShutdown = async (shutdownOpts: { drainTimeoutMs?: number } = {}): Promise<void> => {
+    if (shutdownPromise) {
+      return shutdownPromise;
+    }
+    shutdownPromise = (async () => {
+      await drain({ timeoutMs: shutdownOpts.drainTimeoutMs ?? 600_000 });
+      lifecycle.markStopping();
+      unsubGlobalEvents();
+      cloudBotService.stop();
+      // 发送 1012 Service Restart，通知前端工作台/终端/noVNC 静默快连新槽位
+      connections.closeAllForRestart();
+      await app.close();
+      await sandboxManager.close();
+      if (ownsDb) {
+        await db.close();
+      }
+    })();
+    return shutdownPromise;
+  };
+
   return {
     app,
     db,
+    lifecycle,
     sandboxManager,
+    sandboxUpgradeService,
     scheduler,
     authService,
     orgUserService,
@@ -420,16 +702,29 @@ export async function createControlPlaneServer(
       listeningAddress = addr.replace("0.0.0.0", "127.0.0.1");
       return addr;
     },
+    drain,
+    gracefulShutdown,
     close: async () => {
-      modelCatalogService.stopPeriodicSync();
-      cloudBotService.stop();
-      scheduler.stopAll();
-      connections.closeAll();
-      await app.close();
-      await sandboxManager.close();
-      if (ownsDb) {
-        await db.close();
+      if (shutdownPromise) {
+        return shutdownPromise;
       }
+      shutdownPromise = (async () => {
+        lifecycle.markStopping();
+        unsubGlobalEvents();
+        modelCatalogService.stopPeriodicSync();
+        await sandboxUpgradeService.stopAutoUpgradeLoop().catch(() => {});
+        cloudBotService.stop();
+        await scheduler.beginDrain().catch(() => {
+          scheduler.stopAll();
+        });
+        connections.closeAll();
+        await app.close();
+        await sandboxManager.close();
+        if (ownsDb) {
+          await db.close();
+        }
+      })();
+      return shutdownPromise;
     }
   };
 }

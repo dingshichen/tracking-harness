@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { LlmProviderIdSchema, type LlmProviderId } from "@tracking-harness/protocol";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError, newId } from "../errors.js";
+import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
@@ -12,6 +13,7 @@ export interface LlmProxyDeps {
   providerModelService: ProviderModelService;
   quotaUsageService: QuotaUsageService;
   auditService?: AuditService;
+  lifecycle?: ControlPlaneLifecycleController;
   fetchImpl?: typeof fetch;
 }
 
@@ -129,6 +131,15 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
   const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
 
   const handler = async (req: FastifyRequest, reply: FastifyReply) => {
+    const releaseLlm = deps.lifecycle?.trackLlmStream();
+    try {
+      return await executeLlmProxy(req, reply);
+    } finally {
+      releaseLlm?.();
+    }
+  };
+
+  const executeLlmProxy = async (req: FastifyRequest, reply: FastifyReply) => {
     const params = req.params as { protocol: string; modelId: string; "*"?: string };
     const parsedProtocol = LlmProviderIdSchema.safeParse(params.protocol);
     if (!parsedProtocol.success || parsedProtocol.data === "mock") {

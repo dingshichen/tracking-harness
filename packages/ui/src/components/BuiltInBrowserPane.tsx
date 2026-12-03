@@ -176,10 +176,53 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   );
   const safeExternalTakeoverUrl = takeoverUrl ? normalizeSafeBrowserUrl(takeoverUrl) : null;
 
+  const vncAutoReconnectCountRef = useRef(0);
+
   useEffect(() => {
     setSubmittingAction(null);
     setLocalSubmitError(null);
+    vncAutoReconnectCountRef.current = 0;
   }, [takeoverInterrupt?.interruptId, isTakeoverActive]);
+
+  useEffect(() => {
+    if (!takeoverVncDisconnected) {
+      if (canRenderVnc) {
+        vncAutoReconnectCountRef.current = 0;
+      }
+      return;
+    }
+    if (
+      !isTakeoverActive ||
+      !canReconnectTakeoverVnc ||
+      takeoverVncConnecting ||
+      desktopVncConnecting ||
+      vncAutoReconnectCountRef.current >= 3
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      vncAutoReconnectCountRef.current += 1;
+      if (takeoverSurface === "desktop" && desktopVncUrl) {
+        void connectSandboxDesktopVnc();
+      } else {
+        void refreshTakeoverVncTicket();
+      }
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    isTakeoverActive,
+    takeoverVncDisconnected,
+    canReconnectTakeoverVnc,
+    takeoverVncConnecting,
+    desktopVncConnecting,
+    canRenderVnc,
+    takeoverSurface,
+    desktopVncUrl,
+    connectSandboxDesktopVnc,
+    refreshTakeoverVncTicket
+  ]);
 
   useEffect(() => {
     return () => {

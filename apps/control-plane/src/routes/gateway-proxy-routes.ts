@@ -38,27 +38,51 @@ import type { RuntimeDataService } from "../services/runtime-data-service.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
+export type ConnectionKind = "ws" | "sse" | "terminal" | "vnc";
+
+export interface TrackConnectionOptions {
+  kind?: ConnectionKind;
+  /** 服务端平滑重启/切换槽位时优先调用（例如向 WS 发送 1012 Service Restart 通知客户端静默快连）。 */
+  onRestart?: () => void;
+}
+
 export interface ActiveConnectionRegistry {
-  track(userId: string, cleanup: () => void): () => void;
+  track(userId: string, cleanup: () => void, options?: TrackConnectionOptions): () => void;
   trackSession?(sessionId: string, cleanup: () => void): () => void;
   disconnectUser(userId: string): void;
   disconnectSession?(sessionId: string): void;
+  getCounts(): { ws: number; sse: number; terminal: number; vnc: number };
+  closeAllForRestart(): void;
   closeAll(): void;
 }
 
+interface TrackedConnectionEntry {
+  cleanup: () => void;
+  onRestart?: () => void;
+  kind?: ConnectionKind;
+}
+
 export function createConnectionRegistry(): ActiveConnectionRegistry {
-  const byUser = new Map<string, Set<() => void>>();
+  const byUser = new Map<string, Set<TrackedConnectionEntry>>();
   const bySession = new Map<string, Set<() => void>>();
+  const allEntries = new Set<TrackedConnectionEntry>();
   return {
-    track(userId, cleanup) {
+    track(userId, cleanup, options) {
       let set = byUser.get(userId);
       if (!set) {
         set = new Set();
         byUser.set(userId, set);
       }
-      set.add(cleanup);
+      const entry: TrackedConnectionEntry = {
+        cleanup,
+        onRestart: options?.onRestart,
+        kind: options?.kind
+      };
+      set.add(entry);
+      allEntries.add(entry);
       return () => {
-        set?.delete(cleanup);
+        set?.delete(entry);
+        allEntries.delete(entry);
         if (set && set.size === 0) {
           byUser.delete(userId);
         }
@@ -81,9 +105,10 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
     disconnectUser(userId) {
       const set = byUser.get(userId);
       if (!set) return;
-      for (const fn of Array.from(set)) {
+      for (const entry of Array.from(set)) {
+        allEntries.delete(entry);
         try {
-          fn();
+          entry.cleanup();
         } catch {
           // ignore
         }
@@ -102,14 +127,42 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
       }
       bySession.delete(sessionId);
     },
-    closeAll() {
-      for (const set of byUser.values()) {
-        for (const fn of Array.from(set)) {
-          try {
-            fn();
-          } catch {
-            // ignore
+    getCounts() {
+      let ws = 0;
+      let sse = 0;
+      let terminal = 0;
+      let vnc = 0;
+      for (const entry of allEntries) {
+        if (entry.kind === "ws") ws += 1;
+        else if (entry.kind === "sse") sse += 1;
+        else if (entry.kind === "terminal") terminal += 1;
+        else if (entry.kind === "vnc") vnc += 1;
+      }
+      return { ws, sse, terminal, vnc };
+    },
+    closeAllForRestart() {
+      for (const entry of Array.from(allEntries)) {
+        allEntries.delete(entry);
+        try {
+          if (entry.onRestart) {
+            entry.onRestart();
+          } else {
+            entry.cleanup();
           }
+        } catch {
+          // ignore
+        }
+      }
+      byUser.clear();
+      bySession.clear();
+    },
+    closeAll() {
+      for (const entry of Array.from(allEntries)) {
+        allEntries.delete(entry);
+        try {
+          entry.cleanup();
+        } catch {
+          // ignore
         }
       }
       byUser.clear();
@@ -131,6 +184,7 @@ export interface GatewayProxyDeps {
   auditService: AuditService;
   scheduler: RoutineScheduler;
   connections: ActiveConnectionRegistry;
+  waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
   resolveLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolveWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolveMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
@@ -1326,14 +1380,44 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       req.headers.host,
       proto
     );
-    const headers = buildForwardHeaders(req, runtimeCtxB64, endpoint.internalToken);
 
-    const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(req.body)
-    });
-    let text = await upstream.text();
+    const forwardRpcOnce = async (ep: SandboxEndpointInfo) => {
+      const forwardHeaders = buildForwardHeaders(req, runtimeCtxB64, ep.internalToken);
+      const res = await fetch(`${ep.serverUrl}/rpc`, {
+        method: "POST",
+        headers: forwardHeaders,
+        body: JSON.stringify(req.body)
+      });
+      const bodyText = await res.text();
+      return { res, bodyText };
+    };
+
+    let upstream: Response;
+    let text: string;
+    try {
+      const first = await forwardRpcOnce(endpoint);
+      upstream = first.res;
+      text = first.bodyText;
+      if (upstream.status === 503 && text.includes("SANDBOX_DRAINING")) {
+        await deps.waitForSpaceUpgrade?.(endpoint.workspaceId);
+        await new Promise((r) => setTimeout(r, 300));
+        endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
+        const retry = await forwardRpcOnce(endpoint);
+        upstream = retry.res;
+        text = retry.bodyText;
+      }
+    } catch (firstErr) {
+      // 若恰好撞上空闲沙箱平滑换镜重建（2~4s 窗口），等待升级完成后透明重试一次
+      await deps.waitForSpaceUpgrade?.(endpoint.workspaceId);
+      try {
+        endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
+        const retry = await forwardRpcOnce(endpoint);
+        upstream = retry.res;
+        text = retry.bodyText;
+      } catch {
+        throw firstErr;
+      }
+    }
 
     if (upstream.ok) {
       try {
@@ -1611,7 +1695,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       };
       revokeSse = cleanupChatSse;
 
-      const untrack = deps.connections.track(userId, cleanupChatSse);
+      const untrack = deps.connections.track(userId, cleanupChatSse, { kind: "sse" });
       const untrackSession =
         deps.connections.trackSession?.(sessionId, cleanupChatSse) ?? (() => {});
       req.raw.on("close", cleanupChatSse);
@@ -1637,7 +1721,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const afterSeq = query.afterSeq ?? String(req.headers["last-event-id"] ?? "0");
     const controller = new AbortController();
-    const untrack = deps.connections.track(userId, () => controller.abort());
+    const untrack = deps.connections.track(userId, () => controller.abort(), { kind: "sse" });
     const untrackSession =
       deps.connections.trackSession?.(sessionId, () => controller.abort()) ?? (() => {});
     const releaseSse = () => {
@@ -1762,7 +1846,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           }
         }
       };
-      untrack = deps.connections.track(consumed.userId, () => cleanup());
+      untrack = deps.connections.track(consumed.userId, () => cleanup(), {
+        kind: "ws",
+        onRestart: () => cleanup(1012, "Service restarting")
+      });
       untrackSession =
         deps.connections.trackSession?.(targetSessionId, () => {
           clientClosed = true;
@@ -2023,7 +2110,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             }
           }
         };
-        untrack = deps.connections.track(consumed.userId, () => cleanup());
+        untrack = deps.connections.track(consumed.userId, () => cleanup(), {
+          kind: "terminal",
+          onRestart: () => cleanup(1012, "Service restarting")
+        });
         untrackSession =
           deps.connections.trackSession?.(sessionId, () => {
             clientClosed = true;
@@ -2141,7 +2231,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       let cleanedUp = false;
       let untrack: () => void = () => {};
 
-      const cleanup = () => {
+      const cleanup = (closeCode?: number, closeReason?: string) => {
         if (cleanedUp) return;
         cleanedUp = true;
         untrack();
@@ -2152,9 +2242,18 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             upstreamVnc.terminate();
           }
         }
-        if (clientSocket.readyState === 1) clientSocket.close();
+        if (clientSocket.readyState === 1) {
+          if (closeCode) {
+            clientSocket.close(closeCode, closeReason);
+          } else {
+            clientSocket.close();
+          }
+        }
       };
-      untrack = deps.connections.track(consumed.userId, cleanup);
+      untrack = deps.connections.track(consumed.userId, () => cleanup(), {
+        kind: "vnc",
+        onRestart: () => cleanup(1012, "Service restarting")
+      });
 
       clientSocket.on("message", (data, isBinary) => {
         if (upstreamVnc && upstreamVnc.readyState === WebSocket.OPEN) {

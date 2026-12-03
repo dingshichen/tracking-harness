@@ -16,6 +16,7 @@ import { z } from "zod";
 import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
+import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
@@ -24,6 +25,7 @@ import type { OrgUserService } from "../services/org-user-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
+import type { SandboxUpgradeService } from "../services/sandbox-upgrade-service.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
@@ -32,6 +34,8 @@ export interface AdminRoutesDeps {
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
+  sandboxUpgradeService?: SandboxUpgradeService;
+  lifecycle?: ControlPlaneLifecycleController;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -164,7 +168,59 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.get("/api/admin/session-spaces", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
-    return deps.cloudSessionSpaceService.listOrgSessionSpaces(ctx.activeOrg.id);
+    const spaces = await deps.cloudSessionSpaceService.listOrgSessionSpaces(ctx.activeOrg.id);
+    if (deps.sandboxUpgradeService) {
+      return deps.sandboxUpgradeService.enrichSpaceSummaries(ctx.activeOrg.id, spaces);
+    }
+    return spaces;
+  });
+
+  app.get("/api/admin/session-spaces/rollout-status", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const rollout = deps.sandboxUpgradeService
+      ? await deps.sandboxUpgradeService.getRolloutSummary(ctx.activeOrg.id)
+      : null;
+    const controlPlane = deps.lifecycle ? deps.lifecycle.getStatus() : null;
+    return { rollout, controlPlane };
+  });
+
+  app.post("/api/admin/session-spaces/rollout", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.sandboxUpgradeService) {
+      throw new HttpError(501, "SANDBOX_UPGRADE_UNAVAILABLE", "当前模式未启用沙箱平滑滚动升级。");
+    }
+    return deps.sandboxUpgradeService.triggerRollout({
+      orgId: ctx.activeOrg.id,
+      actor: {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      }
+    });
+  });
+
+  app.post("/api/admin/session-spaces/:sessionId/upgrade", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.sandboxUpgradeService) {
+      throw new HttpError(501, "SANDBOX_UPGRADE_UNAVAILABLE", "当前模式未启用沙箱平滑升级。");
+    }
+    const { sessionId } = req.params as { sessionId: string };
+    await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    return deps.sandboxUpgradeService.upgradeSingleSessionSpace(ctx.activeOrg.id, sessionId, {
+      actor: {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      }
+    });
   });
 
   app.post("/api/admin/session-spaces/:sessionId/stop", async (req) => {

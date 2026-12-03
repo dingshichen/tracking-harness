@@ -1589,6 +1589,13 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
 
   async close(): Promise<void> {
     if (this.db.open) {
+      if (this.dbPath !== ":memory:") {
+        try {
+          this.db.pragma("wal_checkpoint(TRUNCATE)");
+        } catch {
+          // 忽略只读或已锁定情况下的 checkpoint 异常
+        }
+      }
       this.db.close();
     }
   }

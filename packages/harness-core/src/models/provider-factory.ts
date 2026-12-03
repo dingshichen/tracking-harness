@@ -13,11 +13,19 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
+import {
+  createResilientGatewayFetch,
+  isRetryableGatewayError,
+  runWithGatewayRetry,
+  sleepWithAbort
+} from "../utils/resilient-gateway-fetch.js";
 
 export interface ModelFactoryOptions {
   envLookup?: (key: string) => string | undefined;
   mockModelFactory?: (config: ModelConfig) => BaseChatModel;
   fetchImpl?: typeof fetch;
+  /** 经中控网关调用时启用首包前瞬时网络/502/503/504 退避重试。 */
+  gatewayRetry?: boolean;
   /** 透传给上游模型 SDK（例如中控 LLM 网关需要的会话/调用来源上下文头）。 */
   extraHeaders?: Record<string, string>;
 }
@@ -123,29 +131,72 @@ function formatMissingApiKeyMessage(
 
 /**
  * 修补 `@langchain/google-genai` `_streamResponseChunks` 未向 `handleLLMNewToken` 传递第 6 参数 `{ chunk }` 的问题，
- * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用。
+ * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用；
+ * 当启用 `gatewayRetry` 时，在首包建立前自动对中控网关切换引发的瞬时网络/502/503/504 故障进行退避重试。
  *
  * @author ding.shichen
  */
-function patchGoogleGenAiStreamChunks(model: ChatGoogleGenerativeAI): ChatGoogleGenerativeAI {
+function patchGoogleGenAiStreamChunks(
+  model: ChatGoogleGenerativeAI,
+  enableGatewayRetry = false
+): ChatGoogleGenerativeAI {
   const origStream = model._streamResponseChunks.bind(model);
   model._streamResponseChunks = async function* (
     messages: BaseMessage[],
     options: ChatGoogleGenerativeAI["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): AsyncGenerator<ChatGenerationChunk> {
-    for await (const chunk of origStream(messages, options, undefined)) {
-      await runManager?.handleLLMNewToken(
-        chunk.text ?? "",
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { chunk }
-      );
-      yield chunk;
+    const maxRetries = enableGatewayRetry ? 6 : 0;
+    let totalWaitedMs = 0;
+    for (let attempt = 0; ; attempt += 1) {
+      let emittedAnyChunk = false;
+      try {
+        for await (const chunk of origStream(messages, options, undefined)) {
+          emittedAnyChunk = true;
+          await runManager?.handleLLMNewToken(
+            chunk.text ?? "",
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { chunk }
+          );
+          yield chunk;
+        }
+        return;
+      } catch (err) {
+        if (
+          emittedAnyChunk ||
+          !enableGatewayRetry ||
+          options?.signal?.aborted ||
+          attempt >= maxRetries ||
+          !isRetryableGatewayError(err)
+        ) {
+          throw err;
+        }
+        const delayMs = Math.min(4_000, 350 * Math.pow(2, attempt));
+        if (totalWaitedMs + delayMs > 20_000) {
+          throw err;
+        }
+        totalWaitedMs += delayMs;
+        await sleepWithAbort(delayMs, options?.signal);
+      }
     }
   };
+
+  if (enableGatewayRetry) {
+    const origGenerate = model._generate.bind(model);
+    model._generate = async function (
+      messages: BaseMessage[],
+      options: ChatGoogleGenerativeAI["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ) {
+      return runWithGatewayRetry(
+        () => origGenerate(messages, options, runManager),
+        { signal: options?.signal }
+      );
+    };
+  }
   return model;
 }
 
@@ -159,6 +210,9 @@ export function createChatModel(
   const extraHeaders = options.extraHeaders;
   const effectiveEffort = resolveEffectiveReasoningEffort(config);
   const explicitThinkingOff = Boolean(config.supportsReasoning && config.reasoningEffort === "off");
+  const effectiveFetch = options.gatewayRetry
+    ? createResilientGatewayFetch(options.fetchImpl ?? globalThis.fetch)
+    : options.fetchImpl;
 
   switch (config.provider) {
     case "mock":
@@ -174,10 +228,11 @@ export function createChatModel(
         throw new Error(formatMissingApiKeyMessage(`Anthropic model ${config.model}`, envName));
       }
       const clientOptions =
-        baseUrl || extraHeaders
+        baseUrl || extraHeaders || effectiveFetch
           ? {
               ...(baseUrl ? { baseURL: baseUrl } : {}),
-              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
+              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
+              ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
       const thinkingEnabled = effectiveEffort !== null && config.maxOutputTokens > 1024;
@@ -220,10 +275,11 @@ export function createChatModel(
         : undefined;
       const isGpt5Family = /^gpt-5/i.test(config.model);
       const configuration =
-        baseUrl || extraHeaders
+        baseUrl || extraHeaders || effectiveFetch
           ? {
               ...(baseUrl ? { baseURL: baseUrl } : {}),
-              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
+              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
+              ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
       return new ChatOpenAI({
@@ -273,7 +329,10 @@ export function createChatModel(
             : {}),
         ...(extraHeaders ? { customHeaders: extraHeaders } : {})
       });
-      return patchGoogleGenAiStreamChunks(geminiModel) as unknown as BaseChatModel;
+      return patchGoogleGenAiStreamChunks(
+        geminiModel,
+        Boolean(options.gatewayRetry)
+      ) as unknown as BaseChatModel;
     }
 
     case "deepseek": {
@@ -281,10 +340,11 @@ export function createChatModel(
         throw new Error(formatMissingApiKeyMessage(`DeepSeek model ${config.model}`, envName));
       }
       const configuration =
-        baseUrl || extraHeaders
+        baseUrl || extraHeaders || effectiveFetch
           ? {
               ...(baseUrl ? { baseURL: baseUrl } : {}),
-              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {})
+              ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
+              ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
       return new ChatDeepSeek({

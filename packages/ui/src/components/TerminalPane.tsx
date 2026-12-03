@@ -153,6 +153,7 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
       ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
 
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     void (async () => {
       try {
         const [{ Terminal }, { FitAddon }] = await Promise.all([
@@ -196,37 +197,90 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
           term.focus();
         }
 
-        const wsUrl = client.resolveTerminalWsUrl
-          ? await client.resolveTerminalWsUrl(sessionId, tab.id)
-          : client.getTerminalWsUrl(sessionId, tab.id);
-        if (disposed) return;
+        let reconnectAttempt = 0;
+        const maxAutoReconnects = 5;
 
-        ws = new WebSocket(wsUrl);
-        wsRef.current = ws;
-        publishHandle();
-
-        ws.onopen = () => {
+        const connectTerminalWs = async (isRetry = false) => {
           if (disposed) return;
-          lastSentSize = "";
-          onStatusChange(sessionId, tab.id, "connected");
-          fitAndSync();
+          try {
+            const wsUrl = client.resolveTerminalWsUrl
+              ? await client.resolveTerminalWsUrl(sessionId, tab.id)
+              : client.getTerminalWsUrl(sessionId, tab.id);
+            if (disposed) return;
+
+            const nextWs = new WebSocket(wsUrl);
+            ws = nextWs;
+            wsRef.current = nextWs;
+            publishHandle();
+
+            let opened = false;
+            nextWs.onopen = () => {
+              if (disposed || ws !== nextWs) return;
+              opened = true;
+              reconnectAttempt = 0;
+              lastSentSize = "";
+              onStatusChange(sessionId, tab.id, "connected");
+              fitAndSync();
+            };
+            nextWs.onclose = (ev) => {
+              if (disposed || ws !== nextWs) return;
+              onStatusChange(sessionId, tab.id, "disconnected");
+              const code = ev?.code;
+              // 服务端平滑重启(1012)或短暂网络中断(1006)时自动静默重连复用沙箱内持久 PTY
+              const shouldAutoReconnect =
+                code === 1012 ||
+                (opened &&
+                  typeof code === "number" &&
+                  code !== 1000 &&
+                  code !== 4404 &&
+                  code !== 4000);
+              if (shouldAutoReconnect && reconnectAttempt < maxAutoReconnects) {
+                const delayMs =
+                  code === 1012
+                    ? 400 + Math.floor(Math.random() * 500)
+                    : Math.min(4_000, 600 * Math.pow(2, reconnectAttempt));
+                reconnectAttempt += 1;
+                reconnectTimer = setTimeout(() => {
+                  reconnectTimer = null;
+                  void connectTerminalWs(true);
+                }, delayMs);
+              }
+            };
+            nextWs.onmessage = (ev) => {
+              if (ws === nextWs) {
+                term?.write(String(ev.data));
+              }
+            };
+            nextWs.onerror = () => {
+              if (disposed || ws !== nextWs) return;
+              onStatusChange(sessionId, tab.id, "disconnected");
+              if (!isRetry && reconnectAttempt === 0) {
+                term?.writeln("\r\n[终端 WebSocket 连接不可用]");
+              }
+            };
+          } catch {
+            if (disposed) return;
+            onStatusChange(sessionId, tab.id, "disconnected");
+            if (reconnectAttempt < maxAutoReconnects && isRetry) {
+              const delayMs = Math.min(4_000, 600 * Math.pow(2, reconnectAttempt));
+              reconnectAttempt += 1;
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                void connectTerminalWs(true);
+              }, delayMs);
+            } else if (!isRetry) {
+              term?.writeln("\r\n[终端不可用]");
+            }
+          }
         };
-        ws.onclose = () => {
-          if (!disposed) onStatusChange(sessionId, tab.id, "disconnected");
-        };
-        ws.onmessage = (ev) => {
-          term?.write(String(ev.data));
-        };
-        ws.onerror = () => {
-          if (!disposed) onStatusChange(sessionId, tab.id, "disconnected");
-          term?.writeln("\r\n[终端 WebSocket 连接不可用]");
-        };
+
         term.onData((data) => {
           if (ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "input", data }));
           }
         });
         term.onResize(sendResize);
+        await connectTerminalWs(false);
       } catch {
         if (!disposed) {
           onStatusChange(sessionId, tab.id, "disconnected");
@@ -237,6 +291,10 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
 
     return () => {
       disposed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       observer?.disconnect();
       if (frame !== null) cancelAnimationFrame(frame);
       fitRef.current = null;

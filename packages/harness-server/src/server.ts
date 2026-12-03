@@ -9,7 +9,8 @@ import {
   resolveAttachmentMimeAndKind,
   type AttachmentRef,
   type HarnessEventEnvelope,
-  type IHarnessDriver
+  type IHarnessDriver,
+  type SandboxRuntimeStatus
 } from "@tracking-harness/protocol";
 import { createId, HarnessEngine } from "@tracking-harness/harness-core";
 import { parseSafeTerminalId, PtyManager, type TerminalSocketLike } from "./pty-manager.js";
@@ -58,12 +59,28 @@ function verifyInternalToken(provided: unknown, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+const DRAIN_BLOCKED_RPC_METHODS = new Set([
+  "session.send",
+  "session.editAndResend",
+  "session.regenerate",
+  "session.resumeApproval",
+  "session.resumeClarification",
+  "session.resumeTakeover",
+  "routine.trigger",
+  "terminal.create"
+]);
+
 export interface HarnessServerInstance {
   app: FastifyInstance;
   engine: HarnessEngine;
   driver: IHarnessDriver;
+  getRuntimeStatus: () => SandboxRuntimeStatus;
+  drain: (options?: { waitMs?: number; revertIfBusy?: boolean }) => Promise<{
+    drained: boolean;
+    status: SandboxRuntimeStatus;
+  }>;
   listen: (port?: number, host?: string) => Promise<string>;
-  close: () => Promise<void>;
+  close: (options?: { drainTimeoutMs?: number }) => Promise<void>;
 }
 
 export async function createHarnessServer(
@@ -81,6 +98,66 @@ export async function createHarnessServer(
     });
 
   const ptyManager = new PtyManager({ driver });
+  const startedAtMs = Date.now();
+  const startedAtIso = new Date(startedAtMs).toISOString();
+  const buildVersion = process.env.SANDBOX_BUILD_VERSION?.trim() || undefined;
+  let draining = false;
+  let activeSseStreams = 0;
+  let activeWsConnections = 0;
+  let activeBotHttpRequests = 0;
+
+  const getRuntimeStatus = (): SandboxRuntimeStatus => {
+    const activity = engine.getActivitySnapshot();
+    const activePtys = ptyManager.getActiveCount();
+    const effectiveBotInvocations = Math.max(activity.activeBotInvocations, activeBotHttpRequests);
+    const busyReasons = [...activity.busyReasons];
+    if (effectiveBotInvocations > 0 && !busyReasons.includes("bot_invoke")) {
+      busyReasons.push("bot_invoke");
+    }
+    if (activePtys > 0 && !busyReasons.includes("pty")) {
+      busyReasons.push("pty");
+    }
+    return {
+      ok: true,
+      mode: driver.mode,
+      draining,
+      busy: busyReasons.length > 0,
+      busyReasons,
+      activeRuns: activity.activeRuns,
+      startingRuns: activity.startingRuns,
+      activeBotInvocations: effectiveBotInvocations,
+      pendingInterrupts: activity.pendingInterrupts,
+      activePtys,
+      activeSseStreams,
+      activeWsConnections,
+      ...(buildVersion ? { buildVersion } : {}),
+      startedAt: startedAtIso,
+      uptimeSec: Math.max(0, Math.round((Date.now() - startedAtMs) / 1000))
+    };
+  };
+
+  const drainServer = async (
+    drainOpts: { waitMs?: number; revertIfBusy?: boolean } = {}
+  ): Promise<{ drained: boolean; status: SandboxRuntimeStatus }> => {
+    draining = true;
+    let status = getRuntimeStatus();
+    if (!status.busy) {
+      return { drained: true, status };
+    }
+    const waitMs = Math.max(0, Math.min(drainOpts.waitMs ?? 0, 600_000));
+    if (waitMs > 0 && status.pendingInterrupts === 0 && status.activePtys === 0) {
+      await engine.waitForIdle(waitMs);
+      status = getRuntimeStatus();
+      if (!status.busy) {
+        return { drained: true, status };
+      }
+    }
+    if (drainOpts.revertIfBusy) {
+      draining = false;
+      status = getRuntimeStatus();
+    }
+    return { drained: false, status };
+  };
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
   await app.register(cors, { origin: true });
@@ -96,7 +173,7 @@ export async function createHarnessServer(
   if (expectedInternalToken) {
     app.addHook("onRequest", async (request, reply) => {
       const urlPath = request.url.split("?")[0];
-      if (urlPath === "/health") return;
+      if (urlPath === "/health" || urlPath === "/health/live" || urlPath === "/health/ready") return;
       const provided = request.headers["x-harness-internal-token"];
       if (!verifyInternalToken(provided, expectedInternalToken)) {
         return reply.status(401).send({ error: "Unauthorized: invalid internal token" });
@@ -104,14 +181,51 @@ export async function createHarnessServer(
     });
   }
 
-  app.get("/health", async () => ({
+  app.get("/health", async () => {
+    const runtime = getRuntimeStatus();
+    return {
+      ok: true,
+      mode: driver.mode,
+      workspaceRoot: driver.fs.getRootPath(),
+      takeoverCapable: Boolean(driver.browser?.isGuiCapable),
+      vncEndpoint: driver.browser?.getVncEndpoint(),
+      managed: Boolean(engine.getManagedContext()?.managed),
+      draining: runtime.draining,
+      busy: runtime.busy,
+      ...(buildVersion ? { buildVersion } : {})
+    };
+  });
+
+  app.get("/health/live", async () => ({
     ok: true,
-    mode: driver.mode,
-    workspaceRoot: driver.fs.getRootPath(),
-    takeoverCapable: Boolean(driver.browser?.isGuiCapable),
-    vncEndpoint: driver.browser?.getVncEndpoint(),
-    managed: Boolean(engine.getManagedContext()?.managed)
+    mode: driver.mode
   }));
+
+  app.get("/health/ready", async (_request, reply) => {
+    if (draining) {
+      return reply.status(503).send({
+        ok: false,
+        draining: true,
+        code: "SANDBOX_DRAINING"
+      });
+    }
+    return { ok: true, mode: driver.mode, draining: false };
+  });
+
+  app.get("/internal/status", async () => getRuntimeStatus());
+
+  app.post("/internal/drain", async (request) => {
+    const body = (request.body ?? {}) as { waitMs?: number; revertIfBusy?: boolean };
+    return drainServer({
+      waitMs: typeof body.waitMs === "number" ? body.waitMs : 0,
+      revertIfBusy: Boolean(body.revertIfBusy)
+    });
+  });
+
+  app.post("/internal/drain/cancel", async () => {
+    draining = false;
+    return { ok: true, status: getRuntimeStatus() };
+  });
 
   app.post("/internal/runtime-context", async (request, reply) => {
     const parsed = ManagedRuntimeContextSchema.safeParse(request.body);
@@ -138,6 +252,12 @@ export async function createHarnessServer(
   }
 
   app.post("/internal/bot-invoke", async (request, reply) => {
+    if (draining) {
+      return reply.status(503).send({
+        error: "沙箱正在平滑升级，请稍候。",
+        code: "SANDBOX_DRAINING"
+      });
+    }
     applyRuntimeContextHeader(request);
     const parsed = InternalBotInvokeRequestSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -146,12 +266,15 @@ export async function createHarnessServer(
     const acceptHeader = typeof request.headers.accept === "string" ? request.headers.accept : "";
     const wantsStream = acceptHeader.includes("application/x-ndjson");
 
+    activeBotHttpRequests += 1;
     if (!wantsStream) {
       try {
         return await engine.invokeCloudBot(parsed.data);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return reply.status(500).send({ error: msg });
+      } finally {
+        activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
       }
     }
 
@@ -181,6 +304,7 @@ export async function createHarnessServer(
       const msg = err instanceof Error ? err.message : String(err);
       writeLine({ type: "error", error: msg });
     } finally {
+      activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
       if (!reply.raw.writableEnded) {
         reply.raw.end();
       }
@@ -188,7 +312,19 @@ export async function createHarnessServer(
     return reply;
   });
 
-  app.post("/rpc", async (request) => {
+  app.post("/rpc", async (request, reply) => {
+    const rawBody = request.body as { id?: unknown; method?: string } | undefined;
+    if (draining && typeof rawBody?.method === "string" && DRAIN_BLOCKED_RPC_METHODS.has(rawBody.method)) {
+      return reply.status(503).send({
+        jsonrpc: "2.0",
+        id: rawBody.id ?? null,
+        error: {
+          code: -32053,
+          message: "沙箱正在平滑升级，请稍候。",
+          data: { code: "SANDBOX_DRAINING" }
+        }
+      });
+    }
     applyRuntimeContextHeader(request);
     const clientContext = parseClientContext(request.headers as Record<string, unknown>);
     return dispatchJsonRpc(request.body, { engine, driver, ptyManager, clientContext });
@@ -278,6 +414,15 @@ export async function createHarnessServer(
     let replayDone = false;
     let disposed = false;
     const buffered: HarnessEventEnvelope[] = [];
+    activeSseStreams += 1;
+
+    const cleanupSse = () => {
+      if (disposed) return;
+      disposed = true;
+      activeSseStreams = Math.max(0, activeSseStreams - 1);
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
 
     const unsubscribe = engine.subscribeSessionEvents(sessionId, (env) => {
       if (disposed) return;
@@ -291,19 +436,16 @@ export async function createHarnessServer(
     });
 
     const heartbeat = setInterval(() => {
-      reply.raw.write(`: heartbeat\n\n`);
+      if (!disposed) {
+        reply.raw.write(`: heartbeat\n\n`);
+      }
     }, 15_000);
+    heartbeat.unref?.();
 
-    request.raw.on("close", () => {
-      disposed = true;
-      clearInterval(heartbeat);
-      unsubscribe();
-    });
+    request.raw.on("close", cleanupSse);
 
     const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
     if (disposed) {
-      clearInterval(heartbeat);
-      unsubscribe();
       return reply;
     }
     for (const env of missed) {
@@ -326,6 +468,7 @@ export async function createHarnessServer(
     const subscriptions = new Map<string, () => void>();
     const wsClientContext = parseClientContext(req.headers as Record<string, unknown>);
     let socketClosed = false;
+    activeWsConnections += 1;
 
     socket.on("message", async (raw) => {
       try {
@@ -394,6 +537,24 @@ export async function createHarnessServer(
         }
 
         // 否则将其视为 JSON-RPC 2.0 帧
+        if (
+          draining &&
+          typeof msg.method === "string" &&
+          DRAIN_BLOCKED_RPC_METHODS.has(msg.method)
+        ) {
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id ?? null,
+              error: {
+                code: -32053,
+                message: "沙箱正在平滑升级，请稍候。",
+                data: { code: "SANDBOX_DRAINING" }
+              }
+            })
+          );
+          return;
+        }
         const rpcRes = await dispatchJsonRpc(msg, {
           engine,
           driver,
@@ -412,7 +573,10 @@ export async function createHarnessServer(
     });
 
     socket.on("close", () => {
-      socketClosed = true;
+      if (!socketClosed) {
+        socketClosed = true;
+        activeWsConnections = Math.max(0, activeWsConnections - 1);
+      }
       for (const unsub of subscriptions.values()) {
         unsub();
       }
@@ -455,18 +619,33 @@ export async function createHarnessServer(
   // 服务启动时清理上次异常退出遗留的企业合规临时会话
   await engine.purgeEphemeralSessions().catch(() => 0);
 
+  let closePromise: Promise<void> | null = null;
+
   return {
     app,
     engine,
     driver,
+    getRuntimeStatus,
+    drain: drainServer,
     listen: async (port = 14310, host = "127.0.0.1") => {
       return app.listen({ port, host });
     },
-    close: async () => {
-      ptyManager.closeAll();
-      await engine.purgeEphemeralSessions().catch(() => 0);
-      await app.close();
-      await driver.close();
+    close: async (closeOpts?: { drainTimeoutMs?: number }) => {
+      if (closePromise) {
+        return closePromise;
+      }
+      closePromise = (async () => {
+        draining = true;
+        const drainTimeoutMs = Math.max(0, closeOpts?.drainTimeoutMs ?? 0);
+        if (drainTimeoutMs > 0) {
+          await engine.waitForIdle(drainTimeoutMs);
+        }
+        ptyManager.closeAll();
+        await engine.purgeEphemeralSessions().catch(() => 0);
+        await app.close();
+        await driver.close();
+      })();
+      return closePromise;
     }
   };
 }

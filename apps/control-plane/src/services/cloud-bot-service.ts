@@ -22,6 +22,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { HttpError, newId, toIso } from "../errors.js";
+import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { AuditService } from "./audit-service.js";
 import type { CloudSessionSpaceService } from "./cloud-session-space-service.js";
@@ -116,9 +117,15 @@ interface DecisionRow extends Record<string, unknown> {
 }
 
 export interface CloudBotServiceOptions {
+  instanceId?: string;
+  lifecycle?: ControlPlaneLifecycleController;
   coalesceWindowMs?: number;
   idleSleepMs?: number;
   decisionReminderAfterMs?: number;
+  leaseDurationMs?: number;
+  leaseRenewIntervalMs?: number;
+  pendingScanIntervalMs?: number;
+  waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
   buildRuntimeContextHeader: (
     orgId: string,
     userId: string,
@@ -212,14 +219,22 @@ export class CloudBotService {
   private readonly sessionSubscribers = new Map<string, Set<() => void>>();
   private readonly coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly activeDrains = new Set<string>();
+  private readonly activeDrainPromises = new Set<Promise<void>>();
   private readonly activeBotRuns = new Map<string, number>();
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private reminderInterval: ReturnType<typeof setInterval> | null = null;
+  private pendingScanInterval: ReturnType<typeof setInterval> | null = null;
+  private unsubCrossInstance: (() => void) | null = null;
+  private draining = false;
   private closed = false;
 
+  private readonly instanceId: string;
   private readonly coalesceWindowMs: number;
   private readonly idleSleepMs: number;
   private readonly decisionReminderAfterMs: number;
+  private readonly leaseDurationMs: number;
+  private readonly leaseRenewIntervalMs: number;
+  private readonly pendingScanIntervalMs: number;
 
   constructor(
     private readonly db: ControlPlaneDatabase,
@@ -229,47 +244,180 @@ export class CloudBotService {
     private readonly options: CloudBotServiceOptions
   ) {
     this.bus.setMaxListeners(0);
+    this.instanceId = options.instanceId?.trim() || newId("cpbot");
     this.coalesceWindowMs = options.coalesceWindowMs ?? 120;
     this.idleSleepMs = options.idleSleepMs ?? 45_000;
     this.decisionReminderAfterMs = options.decisionReminderAfterMs ?? 30 * 60_000;
+    this.leaseDurationMs = Math.max(5_000, options.leaseDurationMs ?? 120_000);
+    this.leaseRenewIntervalMs = Math.max(
+      1_000,
+      options.leaseRenewIntervalMs ?? Math.floor(this.leaseDurationMs / 4)
+    );
+    this.pendingScanIntervalMs = Math.max(500, options.pendingScanIntervalMs ?? 5_000);
   }
 
   /**
-   * 启动时恢复中断遗留的收件箱任务并开启拍板超时巡检。
+   * 启动时仅恢复租约已过期的中断遗留任务（不干扰蓝绿双槽中另一健康实例正在执行的 Bot 任务），
+   * 同时建立跨实例事件订阅与待消费收件箱定时补捞。
    * @author ding.shichen
    */
   async bootstrapRecovery(): Promise<void> {
-    await this.db.query(
-      `UPDATE cc_bot_inbox
-       SET status = 'pending',
-           lease_expires_at = NULL,
-           updated_at = NOW()
-       WHERE status = 'processing'`
-    );
+    if (this.db.subscribeChannel && !this.unsubCrossInstance) {
+      this.unsubCrossInstance = this.db.subscribeChannel("th_cp_events", (raw) => {
+        void this.handleCrossInstanceEvent(raw).catch(() => {});
+      });
+    }
 
-    const pendingPairs = await this.db.query<{ bot_id: string; session_id: string }>(
-      `SELECT DISTINCT bot_id, session_id
-       FROM cc_bot_inbox
-       WHERE status = 'pending'`
-    );
-    for (const row of pendingPairs.rows) {
-      this.scheduleDrain(row.bot_id, row.session_id, 20);
+    await this.recoverExpiredAndSchedulePending();
+
+    if (!this.pendingScanInterval) {
+      this.pendingScanInterval = setInterval(() => {
+        if (this.closed || this.draining) return;
+        void this.recoverExpiredAndSchedulePending().catch(() => {});
+      }, this.pendingScanIntervalMs);
+      this.pendingScanInterval.unref?.();
     }
 
     if (!this.reminderInterval) {
       const checkEvery = Math.min(60_000, Math.max(1_000, Math.floor(this.decisionReminderAfterMs / 2)));
       this.reminderInterval = setInterval(() => {
+        if (this.closed || this.draining) return;
         void this.checkOverdueDecisions().catch(() => {});
       }, checkEvery);
       this.reminderInterval.unref?.();
     }
   }
 
+  private async recoverExpiredAndSchedulePending(): Promise<void> {
+    if (this.closed || this.draining) return;
+    await this.db.query(
+      `UPDATE cc_bot_inbox
+       SET status = 'pending',
+           lease_expires_at = NULL,
+           worker_instance_id = NULL,
+           updated_at = NOW()
+       WHERE status = 'processing'
+         AND (lease_expires_at IS NULL OR lease_expires_at <= NOW())`
+    );
+
+    const pendingPairs = await this.db.query<{ bot_id: string; session_id: string }>(
+      `SELECT DISTINCT bot_id, session_id
+       FROM cc_bot_inbox
+       WHERE status = 'pending'
+         AND available_at <= NOW()`
+    );
+    for (const row of pendingPairs.rows) {
+      this.scheduleDrain(row.bot_id, row.session_id, 20);
+    }
+  }
+
+  private async handleCrossInstanceEvent(raw: string): Promise<void> {
+    if (this.closed) return;
+    let parsed: { type?: string; sourceInstanceId?: string; sessionId?: string; seq?: number };
+    try {
+      parsed = JSON.parse(raw) as typeof parsed;
+    } catch {
+      return;
+    }
+    if (parsed.type !== "chat_event") return;
+    if (parsed.sourceInstanceId === this.instanceId) return;
+    if (!parsed.sessionId || typeof parsed.seq !== "number") return;
+    const channel = `session:${parsed.sessionId}`;
+    if (this.bus.listenerCount(channel) === 0) {
+      return;
+    }
+    const res = await this.db.query<ChatEventRow>(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM cc_chat_events
+       WHERE session_id = $1 AND seq = $2
+       LIMIT 1`,
+      [parsed.sessionId, parsed.seq]
+    );
+    const row = res.rows[0];
+    if (!row) return;
+    const event = parseJsonValue<HarnessEvent | null>(row.event_json, null);
+    if (!event) return;
+    this.bus.emit(channel, {
+      seq: Number(row.seq),
+      sessionId: row.session_id,
+      runId: row.run_id,
+      timestamp: toIso(row.timestamp),
+      event
+    } satisfies HarnessEventEnvelope);
+  }
+
+  /**
+   * 进入优雅排空：停止认领新收件箱任务与定时巡检，等待已认领的活跃 Bot 任务全部自然执行并落库完成。
+   * 返回 true 表示所有在途 Bot 任务已安全收尾；false 表示超时并已释放残余租约供新槽位接手。
+   * @author ding.shichen
+   */
+  async drain(timeoutMs = 300_000): Promise<boolean> {
+    this.draining = true;
+    if (this.reminderInterval) {
+      clearInterval(this.reminderInterval);
+      this.reminderInterval = null;
+    }
+    if (this.pendingScanInterval) {
+      clearInterval(this.pendingScanInterval);
+      this.pendingScanInterval = null;
+    }
+    for (const timer of this.coalesceTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.coalesceTimers.clear();
+    for (const timer of this.idleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.idleTimers.clear();
+
+    if (this.activeDrainPromises.size === 0) {
+      return true;
+    }
+
+    const waitAll = Promise.allSettled(Array.from(this.activeDrainPromises)).then(() => true);
+    if (timeoutMs <= 0) {
+      return false;
+    }
+    const drained = await Promise.race([
+      waitAll,
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+
+    if (!drained) {
+      // 超时释放本实例仍持有的收件箱租约，让接管的新槽位立刻重新拾取
+      await this.db
+        .query(
+          `UPDATE cc_bot_inbox
+           SET lease_expires_at = NOW(), updated_at = NOW()
+           WHERE status = 'processing' AND worker_instance_id = $1`,
+          [this.instanceId]
+        )
+        .catch(() => {});
+    }
+    return drained;
+  }
+
+  getActiveDrainCount(): number {
+    return this.activeDrains.size;
+  }
+
   stop(): void {
+    this.draining = true;
     this.closed = true;
     if (this.reminderInterval) {
       clearInterval(this.reminderInterval);
       this.reminderInterval = null;
+    }
+    if (this.pendingScanInterval) {
+      clearInterval(this.pendingScanInterval);
+      this.pendingScanInterval = null;
+    }
+    if (this.unsubCrossInstance) {
+      this.unsubCrossInstance();
+      this.unsubCrossInstance = null;
     }
     for (const timer of this.coalesceTimers.values()) {
       clearTimeout(timer);
@@ -1459,6 +1607,17 @@ export class CloudBotService {
       event
     };
     this.bus.emit(`session:${sessionId}`, envelope);
+    await this.db
+      .publishChannel?.(
+        "th_cp_events",
+        JSON.stringify({
+          type: "chat_event",
+          sourceInstanceId: this.instanceId,
+          sessionId,
+          seq
+        })
+      )
+      .catch(() => {});
     return envelope;
   }
 
@@ -1701,7 +1860,7 @@ export class CloudBotService {
   }
 
   private scheduleDrain(botId: string, sessionId: string, delayMs: number): void {
-    if (this.closed) return;
+    if (this.closed || this.draining) return;
     const key = `${botId}::${sessionId}`;
     if (this.coalesceTimers.has(key)) {
       return;
@@ -1732,7 +1891,7 @@ export class CloudBotService {
       return;
     }
     this.activeBotRuns.delete(runtimeSpaceId);
-    if (this.closed) return;
+    if (this.closed || this.draining) return;
 
     const timer = setTimeout(() => {
       this.idleTimers.delete(runtimeSpaceId);
@@ -1745,35 +1904,46 @@ export class CloudBotService {
   }
 
   private async drainBotSessionInbox(botId: string, sessionId: string): Promise<void> {
-    if (this.closed) return;
+    if (this.closed || this.draining) return;
     const key = `${botId}::${sessionId}`;
     if (this.activeDrains.has(key)) {
       return;
     }
     this.activeDrains.add(key);
 
-    try {
-      while (!this.closed) {
-        const claimed = await this.claimNextBatch(botId, sessionId);
-        if (claimed.length === 0) {
-          break;
+    const runPromise = (async () => {
+      try {
+        while (!this.closed && !this.draining) {
+          const claimed = await this.claimNextBatch(botId, sessionId);
+          if (claimed.length === 0) {
+            break;
+          }
+          await this.processClaimedBatch(botId, sessionId, claimed);
         }
-        await this.processClaimedBatch(botId, sessionId, claimed);
+      } finally {
+        this.activeDrains.delete(key);
+        // 检查期间是否又有新入队条目
+        if (!this.closed && !this.draining) {
+          const remain = await this.db
+            .query<{ id: string }>(
+              `SELECT id FROM cc_bot_inbox
+               WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'
+               LIMIT 1`,
+              [botId, sessionId]
+            )
+            .catch(() => ({ rows: [] }));
+          if (remain.rows.length > 0 && !this.closed && !this.draining) {
+            this.scheduleDrain(botId, sessionId, 20);
+          }
+        }
       }
+    })();
+
+    this.activeDrainPromises.add(runPromise);
+    try {
+      await runPromise;
     } finally {
-      this.activeDrains.delete(key);
-      // 检查期间是否又有新入队条目
-      const remain = await this.db
-        .query<{ id: string }>(
-          `SELECT id FROM cc_bot_inbox
-           WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'
-           LIMIT 1`,
-          [botId, sessionId]
-        )
-        .catch(() => ({ rows: [] }));
-      if (remain.rows.length > 0 && !this.closed) {
-        this.scheduleDrain(botId, sessionId, 20);
-      }
+      this.activeDrainPromises.delete(runPromise);
     }
   }
 
@@ -1782,6 +1952,7 @@ export class CloudBotService {
    * - `decision_resume` 单条独立恢复原 `invocation_id`；
    * - `routine_due` 单条独立唤醒；
    * - 短时间内连续多条 `message` 自动合并为一次唤醒。
+   * 使用 `FOR UPDATE SKIP LOCKED` 与实例归属标记保证蓝绿双实例并发下绝不重复认领同一批任务。
    * @author ding.shichen
    */
   private async claimNextBatch(botId: string, sessionId: string): Promise<InboxRow[]> {
@@ -1790,10 +1961,11 @@ export class CloudBotService {
         `SELECT * FROM cc_bot_inbox
          WHERE bot_id = $1
            AND session_id = $2
-           AND (status = 'pending' OR (status = 'processing' AND lease_expires_at < NOW()))
+           AND (status = 'pending' OR (status = 'processing' AND (lease_expires_at IS NULL OR lease_expires_at < NOW())))
            AND available_at <= NOW()
          ORDER BY created_at ASC
-         LIMIT 10`,
+         LIMIT 10
+         FOR UPDATE SKIP LOCKED`,
         [botId, sessionId]
       );
       const first = pendingRes.rows[0];
@@ -1811,15 +1983,16 @@ export class CloudBotService {
       }
 
       const ids = batch.map((b) => b.id);
-      const leaseIso = new Date(Date.now() + 120_000).toISOString();
+      const leaseIso = new Date(Date.now() + this.leaseDurationMs).toISOString();
       await tx.query(
         `UPDATE cc_bot_inbox
          SET status = 'processing',
              attempt_count = attempt_count + 1,
              lease_expires_at = $1::timestamptz,
+             worker_instance_id = $2,
              updated_at = NOW()
-         WHERE id = ANY($2::text[])`,
-        [leaseIso, ids]
+         WHERE id = ANY($3::text[])`,
+        [leaseIso, this.instanceId, ids]
       );
 
       return batch;
@@ -1955,6 +2128,20 @@ export class CloudBotService {
 
     let quickReplyDelivered = false;
     let emittedSideEffect = false;
+
+    const releaseBotRun = this.options.lifecycle?.trackBotRun();
+    const leaseHeartbeat = setInterval(() => {
+      const nextLeaseIso = new Date(Date.now() + this.leaseDurationMs).toISOString();
+      void this.db
+        .query(
+          `UPDATE cc_bot_inbox
+           SET lease_expires_at = $1::timestamptz, updated_at = NOW()
+           WHERE id = ANY($2::text[]) AND status = 'processing' AND worker_instance_id = $3`,
+          [nextLeaseIso, ids, this.instanceId]
+        )
+        .catch(() => {});
+    }, this.leaseRenewIntervalMs);
+    leaseHeartbeat.unref?.();
 
     this.markBotActive(bot.runtime_space_id);
     try {
@@ -2116,6 +2303,8 @@ export class CloudBotService {
         reason: "run_failed"
       }).catch(() => {});
     } finally {
+      clearInterval(leaseHeartbeat);
+      releaseBotRun?.();
       if (showActivity) {
         await this.appendChatEvent(sess.id, invocationId, {
           type: "bot.activity",
@@ -2147,6 +2336,7 @@ export class CloudBotService {
       if (forceRecreate) {
         await this.sandboxManager.stopSandbox(bot.runtime_space_id).catch(() => {});
       }
+      await this.options.waitForSpaceUpgrade?.(bot.runtime_space_id);
       const endpoint: SandboxEndpointInfo = await this.sandboxManager.ensureSandbox(
         bot.owner_user_id,
         bot.runtime_space_id,
@@ -2172,6 +2362,17 @@ export class CloudBotService {
         headers,
         body: JSON.stringify(payload)
       });
+      if (res.status === 503) {
+        const errBody = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+        if (errBody.code === "SANDBOX_DRAINING") {
+          const drainErr = new Error(errBody.error || "沙箱正在平滑升级，请稍候。") as Error & {
+            code?: string;
+          };
+          drainErr.code = "SANDBOX_DRAINING";
+          throw drainErr;
+        }
+        throw new Error(errBody.error || `Bot runtime error (${res.status})`);
+      }
       if (!res.ok) {
         const errBody = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(errBody.error || `Bot runtime error (${res.status})`);
@@ -2240,6 +2441,12 @@ export class CloudBotService {
     try {
       return await callOnce(false);
     } catch (firstErr) {
+      const code = (firstErr as { code?: string } | null)?.code;
+      if (code === "SANDBOX_DRAINING" && !callbacks?.hasEmittedSideEffect?.()) {
+        await this.options.waitForSpaceUpgrade?.(bot.runtime_space_id);
+        await new Promise((r) => setTimeout(r, 400));
+        return callOnce(false);
+      }
       const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
       // 已发送过先行快回或属于模型/配额业务错误时，不再重启沙箱重跑以免重复回话
       if (

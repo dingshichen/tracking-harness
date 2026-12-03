@@ -6,7 +6,9 @@ import {
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "./db/client.js";
 import { sha256Hex } from "./db/crypto.js";
+import type { ControlPlaneLifecycleController } from "./lifecycle-controller.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "./sandbox-manager.js";
+import { DistributedLeaseController } from "./services/lease-service.js";
 
 export interface StoredRoutineRecord {
   id: string;
@@ -27,6 +29,10 @@ export interface StoredRoutineRecord {
 
 export interface RoutineSchedulerDeps {
   db?: ControlPlaneDatabase;
+  instanceId?: string;
+  lifecycle?: ControlPlaneLifecycleController;
+  leaseTtlMs?: number;
+  leaseHeartbeatMs?: number;
   ensureSandbox?: (workspaceId: string, userId?: string) => Promise<SandboxEndpointInfo>;
   buildRuntimeContextHeader?: (
     orgId: string,
@@ -61,15 +67,40 @@ export class RoutineScheduler {
   private readonly metaById = new Map<string, { orgId: string; ownerUserId: string; webhookSecretHash: string | null }>();
   private readonly registrationErrors = new Map<string, string>();
   private readonly deps: RoutineSchedulerDeps;
+  private readonly lease: DistributedLeaseController | null;
+  private draining = false;
+  private readonly inFlightTriggers = new Set<Promise<unknown>>();
 
   constructor(
     private readonly sandboxManager: ISandboxLifecycleManager,
     deps: RoutineSchedulerDeps = {}
   ) {
     this.deps = deps;
+    this.lease =
+      deps.db && deps.instanceId
+        ? new DistributedLeaseController(deps.db, {
+            leaseKey: "routine_scheduler",
+            instanceId: deps.instanceId,
+            ttlMs: deps.leaseTtlMs ?? 30_000,
+            heartbeatMs: deps.leaseHeartbeatMs ?? 5_000,
+            onLeadershipChange: (isLeader) => {
+              deps.lifecycle?.setSchedulerLeader(isLeader);
+            }
+          })
+        : null;
+  }
+
+  isLeader(): boolean {
+    if (this.draining) return false;
+    return this.lease ? this.lease.isLeader() : true;
   }
 
   async bootstrapFromDb(): Promise<void> {
+    if (this.lease) {
+      await this.lease.start();
+    } else {
+      this.deps.lifecycle?.setSchedulerLeader(true);
+    }
     if (!this.deps.db) return;
     const res = await this.deps.db.query<{
       id: string;
@@ -303,6 +334,9 @@ export class RoutineScheduler {
             }
           },
           () => {
+            if (!this.isLeader()) {
+              return;
+            }
             void this.triggerRoutine(routine.id, "cron", userId).catch((err) => {
               console.error(
                 `[RoutineScheduler] Failed to trigger routine "${routine.id}":`,
@@ -328,6 +362,9 @@ export class RoutineScheduler {
         const delayMs = Math.max(10, Math.min(2_147_483_647, targetMs - Date.now()));
         const timer = setTimeout(() => {
           this.oneShotTimers.delete(routine.id);
+          if (!this.isLeader()) {
+            return;
+          }
           void this.triggerRoutine(routine.id, "cron", userId).catch((err) => {
             console.error(
               `[RoutineScheduler] Failed to trigger one-shot routine "${routine.id}":`,
@@ -380,6 +417,22 @@ export class RoutineScheduler {
   }
 
   async triggerRoutine(
+    routineId: string,
+    trigger: "cron" | "webhook" | "manual",
+    userIdOverride?: string
+  ): Promise<{ sessionId: string; runId: string }> {
+    const releaseTracker = this.deps.lifecycle?.trackRoutineTrigger();
+    const runPromise = this.executeTriggerRoutine(routineId, trigger, userIdOverride);
+    this.inFlightTriggers.add(runPromise);
+    try {
+      return await runPromise;
+    } finally {
+      this.inFlightTriggers.delete(runPromise);
+      releaseTracker?.();
+    }
+  }
+
+  private async executeTriggerRoutine(
     routineId: string,
     trigger: "cron" | "webhook" | "manual",
     userIdOverride?: string
@@ -491,6 +544,33 @@ export class RoutineScheduler {
     }
 
     return result;
+  }
+
+  /**
+   * 主动尝试抢占调度租约（用于旧槽位排空后新槽位加速接管）。
+   * @author ding.shichen
+   */
+  async tryAcquireLeadership(): Promise<boolean> {
+    if (this.draining) return false;
+    if (!this.lease) return true;
+    return this.lease.tryAcquireOrRenew();
+  }
+
+  /**
+   * 进入优雅排空：立即停止后续新定时触发、释放分布式租约让新槽位接管，并等待在途触发调用收尾。
+   * @author ding.shichen
+   */
+  async beginDrain(): Promise<void> {
+    this.draining = true;
+    this.stopAll();
+    if (this.lease) {
+      await this.lease.release();
+    } else {
+      this.deps.lifecycle?.setSchedulerLeader(false);
+    }
+    if (this.inFlightTriggers.size > 0) {
+      await Promise.allSettled(Array.from(this.inFlightTriggers));
+    }
   }
 
   stopAll(): void {

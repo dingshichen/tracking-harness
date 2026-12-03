@@ -55,12 +55,27 @@ async function main() {
     `[harness-server] Listening at ${address} (driver=${mode}, workspace=${workspaceRoot})`
   );
 
-  const shutdown = async () => {
-    await server.close();
-    process.exit(0);
+  const drainTimeoutMs = Math.max(
+    0,
+    Number(process.env.HARNESS_SHUTDOWN_DRAIN_TIMEOUT_MS ?? 300_000) || 300_000
+  );
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(
+      `[harness-server] Received ${signal}, draining active agent work (timeout=${drainTimeoutMs}ms)...`
+    );
+    try {
+      await server.close({ drainTimeoutMs });
+      process.exit(0);
+    } catch (err) {
+      console.error("[harness-server] Error during graceful shutdown:", err);
+      process.exit(1);
+    }
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
 main().catch((err) => {

@@ -174,6 +174,22 @@ export class PtyManager {
       .map(toSummary);
   }
 
+  /**
+   * 统计当前守护进程中全部存活的受管及临时 PTY 终端数量，供平滑升级忙碌判定使用。
+   * @author ding.shichen
+   */
+  getActiveCount(): number {
+    let count = this.ephemeralPtys.size;
+    for (const map of this.sessions.values()) {
+      for (const entry of map.values()) {
+        if (entry.alive) {
+          count += 1;
+        }
+      }
+    }
+    return count;
+  }
+
   async createOrReuse(options: EnsurePtyOptions): Promise<TerminalSessionSummary> {
     const entry = await this.ensureEntry(options);
     return toSummary(entry);

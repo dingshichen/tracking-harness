@@ -17,6 +17,18 @@ export interface EnsureSandboxOptions {
   internalToken?: string;
   limits?: SandboxResourceLimits;
   enableDesktop?: boolean;
+  /** 当容器已停止且镜像版本落后时，自动保留持久化卷并用最新目标镜像重建（默认 true）。 */
+  autoUpgradeWhenStopped?: boolean;
+}
+
+export interface RecreateSandboxOptions extends EnsureSandboxOptions {
+  /** 停止旧容器时给守护进程排空与 SQLite WAL 落盘的宽限秒数（默认 30s）。 */
+  stopTimeoutSec?: number;
+}
+
+export interface TargetSandboxImageInfo {
+  image: string;
+  imageId: string;
 }
 
 export interface SandboxEndpointInfo {
@@ -25,6 +37,8 @@ export interface SandboxEndpointInfo {
   userId: string;
   status: "running" | "stopped" | "error";
   image?: string;
+  /** 创建该容器时使用的底层镜像摘要（Docker Image ID / sha256），用于精准判断是否需要平滑升级。 */
+  imageId?: string;
   serverUrl: string;
   vncWsUrl: string;
   /** 内部鉴权令牌（仅限 control-plane 与对应沙箱内网通信，不返回给前端）。 */
@@ -44,6 +58,14 @@ export interface ISandboxLifecycleManager {
     workspaceId: string,
     options?: EnsureSandboxOptions
   ): Promise<SandboxEndpointInfo>;
+  /** 仅删除容器本体、100% 保留 /workspace 与 /data 持久化卷，并用目标最新镜像重新创建启动。 */
+  recreateSandbox?(
+    userId: string,
+    workspaceId: string,
+    options?: RecreateSandboxOptions
+  ): Promise<SandboxEndpointInfo>;
+  /** 查询当前宿主机目标沙箱镜像的真实 Image ID（用于比对 :latest 是否已更新）。 */
+  getTargetImageInfo?(image?: string): Promise<TargetSandboxImageInfo | null>;
   removeSandbox?(workspaceId: string, purgeVolumes?: boolean): Promise<boolean>;
   listSandboxes(): Promise<SandboxEndpointInfo[]>;
   getSandbox(workspaceId: string): Promise<SandboxEndpointInfo | null>;
@@ -61,6 +83,7 @@ export interface DockerSandboxOptions {
  * 通过 Docker Engine API 管理每个工作区的持久化容器沙箱，
  * 仅挂载独立持久化卷（/workspace 与 /data/harness.db），
  * 不暴露宿主机端口、不注入任何中心 PG/Redis/模型密钥凭据，并强制内网 Token 鉴权。
+ * 支持镜像摘要识别与保留数据卷的零打断平滑重建升级。
  * @author ding.shichen
  */
 export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
@@ -115,6 +138,87 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     };
   }
 
+  private extractEnvValue(envList: string[] | undefined, key: string): string | undefined {
+    const prefix = `${key}=`;
+    return envList?.find((e) => e.startsWith(prefix))?.slice(prefix.length);
+  }
+
+  async getTargetImageInfo(image?: string): Promise<TargetSandboxImageInfo | null> {
+    const targetImage = image?.trim() || this.image;
+    try {
+      const info = await this.docker.getImage(targetImage).inspect();
+      if (!info?.Id) return null;
+      return {
+        image: targetImage,
+        imageId: info.Id
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async createAndStartContainer(
+    userId: string,
+    workspaceId: string,
+    params: {
+      targetImage: string;
+      targetImageId?: string;
+      internalToken: string;
+      enableDesktop: boolean;
+      limits?: SandboxResourceLimits;
+    }
+  ): Promise<Docker.Container> {
+    const name = this.containerName(workspaceId);
+    const safe = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const limits = {
+      memoryBytes: params.limits?.memoryBytes ?? this.defaultLimits.memoryBytes,
+      nanoCpus: params.limits?.nanoCpus ?? this.defaultLimits.nanoCpus,
+      pidsLimit: params.limits?.pidsLimit ?? this.defaultLimits.pidsLimit
+    };
+    const containerEnv = [
+      `SANDBOX_ID=${name}`,
+      `HARNESS_DRIVER_MODE=sandbox`,
+      `HARNESS_SERVER_HOST=0.0.0.0`,
+      `HARNESS_SERVER_PORT=14310`,
+      `SANDBOX_WORKSPACE_DIR=/workspace`,
+      `SANDBOX_DATA_DIR=/data`,
+      `SANDBOX_DB_PATH=/data/harness.db`,
+      `HARNESS_INTERNAL_TOKEN=${params.internalToken}`,
+      `SANDBOX_ENABLE_DESKTOP=${params.enableDesktop ? "true" : "false"}`,
+      ...(params.enableDesktop ? ["DISPLAY=:99"] : [])
+    ];
+    const container = await this.docker.createContainer({
+      name,
+      Image: params.targetImage,
+      Env: containerEnv,
+      Labels: {
+        "th.managed": "true",
+        "th.userId": userId,
+        "th.workspaceId": workspaceId,
+        "th.imageTag": params.targetImage,
+        ...(params.targetImageId ? { "th.imageId": params.targetImageId } : {})
+      },
+      ExposedPorts: params.enableDesktop
+        ? {
+            "14310/tcp": {},
+            "6080/tcp": {}
+          }
+        : {
+            "14310/tcp": {}
+          },
+      HostConfig: {
+        NetworkMode: this.networkName,
+        Binds: [`th_ws_${safe}:/workspace`, `th_data_${safe}:/data`],
+        Memory: limits.memoryBytes,
+        NanoCpus: limits.nanoCpus,
+        PidsLimit: limits.pidsLimit,
+        RestartPolicy: { Name: "unless-stopped" }
+      }
+    });
+    await container.start();
+    return container;
+  }
+
   async ensureSandbox(
     userId: string,
     workspaceId: string,
@@ -128,6 +232,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     const match = existingList.find((c) => c.Names.includes(`/${name}`));
 
     const targetImage = options.image?.trim() || this.image;
+    const targetImgInfo = await this.getTargetImageInfo(targetImage);
     let internalToken =
       options.internalToken?.trim() ||
       this.tokenByWorkspace.get(workspaceId) ||
@@ -135,65 +240,46 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     this.tokenByWorkspace.set(workspaceId, internalToken);
 
     let container: Docker.Container;
-    const enableDesktop = options.enableDesktop !== false;
+    let enableDesktop = options.enableDesktop !== false;
+
     if (!match) {
-      const safe = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const limits = {
-        memoryBytes: options.limits?.memoryBytes ?? this.defaultLimits.memoryBytes,
-        nanoCpus: options.limits?.nanoCpus ?? this.defaultLimits.nanoCpus,
-        pidsLimit: options.limits?.pidsLimit ?? this.defaultLimits.pidsLimit
-      };
-      const containerEnv = [
-        `SANDBOX_ID=${name}`,
-        `HARNESS_DRIVER_MODE=sandbox`,
-        `HARNESS_SERVER_HOST=0.0.0.0`,
-        `HARNESS_SERVER_PORT=14310`,
-        `SANDBOX_WORKSPACE_DIR=/workspace`,
-        `SANDBOX_DATA_DIR=/data`,
-        `SANDBOX_DB_PATH=/data/harness.db`,
-        `HARNESS_INTERNAL_TOKEN=${internalToken}`,
-        `SANDBOX_ENABLE_DESKTOP=${enableDesktop ? "true" : "false"}`,
-        ...(enableDesktop ? ["DISPLAY=:99"] : [])
-      ];
-      container = await this.docker.createContainer({
-        name,
-        Image: targetImage,
-        Env: containerEnv,
-        Labels: {
-          "th.managed": "true",
-          "th.userId": userId,
-          "th.workspaceId": workspaceId
-        },
-        ExposedPorts: enableDesktop
-          ? {
-              "14310/tcp": {},
-              "6080/tcp": {}
-            }
-          : {
-              "14310/tcp": {}
-            },
-        HostConfig: {
-          NetworkMode: this.networkName,
-          Binds: [`th_ws_${safe}:/workspace`, `th_data_${safe}:/data`],
-          Memory: limits.memoryBytes,
-          NanoCpus: limits.nanoCpus,
-          PidsLimit: limits.pidsLimit,
-          RestartPolicy: { Name: "unless-stopped" }
-        }
+      container = await this.createAndStartContainer(userId, workspaceId, {
+        targetImage,
+        targetImageId: targetImgInfo?.imageId,
+        internalToken,
+        enableDesktop,
+        limits: options.limits
       });
-      await container.start();
     } else {
       container = this.docker.getContainer(match.Id);
-      if (match.State !== "running") {
-        await container.start();
-      }
       const preInspect = await container.inspect();
-      const envToken = preInspect.Config?.Env?.find((e) =>
-        e.startsWith("HARNESS_INTERNAL_TOKEN=")
-      )?.slice("HARNESS_INTERNAL_TOKEN=".length);
+      const envToken = this.extractEnvValue(preInspect.Config?.Env, "HARNESS_INTERNAL_TOKEN");
       if (envToken) {
         internalToken = envToken;
         this.tokenByWorkspace.set(workspaceId, envToken);
+      }
+      const envDesktop = this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_ENABLE_DESKTOP");
+      if (options.enableDesktop === undefined && envDesktop !== undefined) {
+        enableDesktop = envDesktop !== "false";
+      }
+
+      const autoUpgradeStopped = options.autoUpgradeWhenStopped !== false;
+      const imageOutdated = Boolean(
+        targetImgInfo?.imageId && preInspect.Image && preInspect.Image !== targetImgInfo.imageId
+      );
+
+      if (match.State !== "running" && autoUpgradeStopped && imageOutdated) {
+        // 已停止容器镜像版本落后时，保留数据卷无缝删壳并用最新镜像重建
+        await container.remove({ force: true });
+        container = await this.createAndStartContainer(userId, workspaceId, {
+          targetImage,
+          targetImageId: targetImgInfo?.imageId,
+          internalToken,
+          enableDesktop,
+          limits: options.limits
+        });
+      } else if (match.State !== "running") {
+        await container.start();
       }
     }
 
@@ -207,11 +293,59 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       userId,
       status: "running",
       image: inspect.Config?.Image || targetImage,
+      imageId: inspect.Image || targetImgInfo?.imageId,
       serverUrl,
       vncWsUrl: enableDesktop ? vncWsUrl : "",
       internalToken,
       createdAt: inspect.Created
     };
+  }
+
+  /**
+   * 仅替换容器本体、100% 保留 /workspace 与 /data 持久化卷，并用最新目标镜像重新启动。
+   * @author ding.shichen
+   */
+  async recreateSandbox(
+    userId: string,
+    workspaceId: string,
+    options: RecreateSandboxOptions = {}
+  ): Promise<SandboxEndpointInfo> {
+    const name = this.containerName(workspaceId);
+    const existingList = await this.docker.listContainers({
+      all: true,
+      filters: { name: [name] }
+    });
+    const match = existingList.find((c) => c.Names.includes(`/${name}`));
+
+    let preservedToken = options.internalToken?.trim() || this.tokenByWorkspace.get(workspaceId);
+    let preservedDesktop = options.enableDesktop;
+    const stopTimeoutSec = Math.max(5, options.stopTimeoutSec ?? 30);
+
+    if (match) {
+      const oldContainer = this.docker.getContainer(match.Id);
+      const oldInspect = await oldContainer.inspect().catch(() => null);
+      if (oldInspect) {
+        const envToken = this.extractEnvValue(oldInspect.Config?.Env, "HARNESS_INTERNAL_TOKEN");
+        if (envToken) {
+          preservedToken = envToken;
+          this.tokenByWorkspace.set(workspaceId, envToken);
+        }
+        const envDesktop = this.extractEnvValue(oldInspect.Config?.Env, "SANDBOX_ENABLE_DESKTOP");
+        if (preservedDesktop === undefined && envDesktop !== undefined) {
+          preservedDesktop = envDesktop !== "false";
+        }
+      }
+      if (match.State === "running") {
+        await oldContainer.stop({ t: stopTimeoutSec }).catch(() => {});
+      }
+      await oldContainer.remove({ force: true });
+    }
+
+    return this.ensureSandbox(userId, workspaceId, {
+      ...options,
+      internalToken: preservedToken,
+      enableDesktop: preservedDesktop
+    });
   }
 
   async stopSandbox(workspaceId: string): Promise<boolean> {
@@ -221,7 +355,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     if (!match) return false;
     const container = this.docker.getContainer(match.Id);
     if (match.State === "running") {
-      await container.stop();
+      await container.stop({ t: 30 });
     }
     return true;
   }
@@ -231,8 +365,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     workspaceId: string,
     options: EnsureSandboxOptions = {}
   ): Promise<SandboxEndpointInfo> {
-    await this.stopSandbox(workspaceId);
-    return this.ensureSandbox(userId, workspaceId, options);
+    return this.recreateSandbox(userId, workspaceId, options);
   }
 
   async removeSandbox(workspaceId: string, purgeVolumes = false): Promise<boolean> {
@@ -242,7 +375,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     if (match) {
       const container = this.docker.getContainer(match.Id);
       if (match.State === "running") {
-        await container.stop().catch(() => {});
+        await container.stop({ t: 30 }).catch(() => {});
       }
       await container.remove({ force: true });
     }
@@ -274,6 +407,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
         userId,
         status: c.State === "running" ? "running" : "stopped",
         image: c.Image,
+        imageId: c.ImageID || c.Labels["th.imageId"] || undefined,
         serverUrl: `http://${host}:14310`,
         vncWsUrl: `ws://${host}:6080`,
         internalToken: this.tokenByWorkspace.get(workspaceId),
@@ -293,14 +427,30 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
 /**
  * 当 SANDBOX_RUNTIME=local-process 时使用的轻量级本地进程沙箱管理器
  * （例如集成测试或没有 Docker daemon 的本地开发环境）。
+ * 支持模拟目标镜像版本变更与保留本地数据目录的平滑重建，便于端到端回归测试。
  */
 export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleManager {
   private readonly instances = new Map<
     string,
     { info: SandboxEndpointInfo; server: HarnessServerInstance; dir: string }
   >();
+  private targetImageName = "local-process:latest";
+  private targetImageId = "local-img-v1";
 
   constructor(private readonly baseDataDir = path.join(os.tmpdir(), "th-cp-sandboxes")) {}
+
+  /** 供集成测试动态切换目标镜像版本以验证零打断滚动升级流程。 */
+  setTargetImageVersion(imageId: string, imageName = this.targetImageName): void {
+    this.targetImageId = imageId;
+    this.targetImageName = imageName;
+  }
+
+  async getTargetImageInfo(image?: string): Promise<TargetSandboxImageInfo | null> {
+    return {
+      image: image?.trim() || this.targetImageName,
+      imageId: this.targetImageId
+    };
+  }
 
   async ensureSandbox(
     userId: string,
@@ -345,7 +495,8 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
       workspaceId,
       userId,
       status: "running",
-      image: "local-process",
+      image: options.image?.trim() || this.targetImageName,
+      imageId: this.targetImageId,
       serverUrl,
       vncWsUrl: options.enableDesktop === false ? "" : "ws://127.0.0.1:6080",
       internalToken,
@@ -364,13 +515,26 @@ export class LocalProcessSandboxLifecycleManager implements ISandboxLifecycleMan
     return true;
   }
 
+  async recreateSandbox(
+    userId: string,
+    workspaceId: string,
+    options: RecreateSandboxOptions = {}
+  ): Promise<SandboxEndpointInfo> {
+    const prev = this.instances.get(workspaceId);
+    const preservedToken = options.internalToken?.trim() || prev?.info.internalToken;
+    await this.stopSandbox(workspaceId);
+    return this.ensureSandbox(userId, workspaceId, {
+      ...options,
+      internalToken: preservedToken
+    });
+  }
+
   async restartSandbox(
     userId: string,
     workspaceId: string,
     options: EnsureSandboxOptions = {}
   ): Promise<SandboxEndpointInfo> {
-    await this.stopSandbox(workspaceId);
-    return this.ensureSandbox(userId, workspaceId, options);
+    return this.recreateSandbox(userId, workspaceId, options);
   }
 
   async removeSandbox(workspaceId: string, purgeVolumes = false): Promise<boolean> {

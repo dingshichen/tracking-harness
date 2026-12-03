@@ -34,6 +34,9 @@ RUN pnpm --filter @tracking-harness/protocol build \
 
 FROM node:22-bookworm-slim AS runtime
 
+ARG SANDBOX_BUILD_VERSION=dev
+LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
+
 ENV DEBIAN_FRONTEND=noninteractive
 ENV DISPLAY=:99
 ENV HARNESS_DRIVER_MODE=sandbox
@@ -43,6 +46,7 @@ ENV SANDBOX_WORKSPACE_DIR=/workspace
 ENV SANDBOX_DATA_DIR=/data
 ENV SANDBOX_DB_PATH=/data/harness.db
 ENV SANDBOX_VNC_WS_URL=ws://127.0.0.1:6080
+ENV SANDBOX_BUILD_VERSION=$SANDBOX_BUILD_VERSION
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb \

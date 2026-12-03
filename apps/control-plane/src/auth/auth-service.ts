@@ -78,15 +78,16 @@ interface SsoAuthCodeRow extends Record<string, unknown> {
   created_at: unknown;
 }
 
-interface WsTicketEntry {
-  ticket: string;
-  userId: string;
-  orgId: string;
-  workspaceId?: string;
-  sessionId?: string;
-  terminalId?: string;
+interface WsTicketRow extends Record<string, unknown> {
+  ticket_hash: string;
+  user_id: string;
+  org_id: string;
+  workspace_id: string | null;
+  session_id: string | null;
+  terminal_id: string | null;
   purpose: WsTicketPurpose;
-  expiresAtMs: number;
+  expires_at: unknown;
+  consumed_at: unknown;
 }
 
 interface OrgRow extends Record<string, unknown> {
@@ -216,7 +217,6 @@ export class AuthService {
   private readonly configuredPortalUrl?: string;
   private readonly allowedRedirectOrigins: string[];
   private readonly oidcProvider: IOidcAuthProvider;
-  private readonly wsTickets = new Map<string, WsTicketEntry>();
   private onSessionRevoked?: (userId: string, sessionId?: string) => void | Promise<void>;
 
   constructor(
@@ -1096,6 +1096,12 @@ export class AuthService {
       detail: { targetUserId }
     });
     await this.onSessionRevoked?.(targetUserId, sessionId);
+    await this.db
+      .publishChannel?.(
+        "th_cp_events",
+        JSON.stringify({ type: "session_revoked", userId: targetUserId, sessionId })
+      )
+      .catch(() => {});
     return true;
   }
 
@@ -1108,7 +1114,7 @@ export class AuthService {
       "UPDATE cc_auth_sessions SET revoked_at = COALESCE(revoked_at, NOW()) WHERE user_id = $1 AND revoked_at IS NULL",
       [targetUserId]
     );
-    this.invalidateTicketsForUser(targetUserId);
+    await this.invalidateTicketsForUser(targetUserId, runner);
     await this.audit.record(
       {
         orgId: actor.orgId ?? null,
@@ -1123,29 +1129,49 @@ export class AuthService {
       runner
     );
     await this.onSessionRevoked?.(targetUserId);
+    await this.db
+      .publishChannel?.(
+        "th_cp_events",
+        JSON.stringify({ type: "session_revoked", userId: targetUserId })
+      )
+      .catch(() => {});
     return res.rowCount ?? 0;
   }
 
-  issueWsTicket(ctx: AuthenticatedContext, req: WsTicketRequest): WsTicketResponse {
-    this.purgeExpiredTickets();
+  /**
+   * 签发跨蓝绿实例共享的一次性 WS/SSE/PTY/VNC 票据（数据库仅落盘 SHA-256 哈希）。
+   * @author ding.shichen
+   */
+  async issueWsTicket(ctx: AuthenticatedContext, req: WsTicketRequest): Promise<WsTicketResponse> {
+    await this.purgeExpiredTickets().catch(() => {});
     const ticket = `wst_${randomTokenHex(24)}`;
-    const expiresAtMs = Date.now() + this.wsTicketTtlSec * 1000;
-    this.wsTickets.set(ticket, {
-      ticket,
-      userId: ctx.user.id,
-      orgId: ctx.activeOrg.id,
-      workspaceId: req.workspaceId,
-      sessionId: req.sessionId,
-      terminalId: req.terminalId,
-      purpose: req.purpose,
-      expiresAtMs
-    });
+    const ticketHash = sha256Hex(ticket);
+    const expiresAtIso = new Date(Date.now() + this.wsTicketTtlSec * 1000).toISOString();
+    await this.db.query(
+      `INSERT INTO cc_ws_tickets (
+         ticket_hash, user_id, org_id, workspace_id, session_id, terminal_id, purpose, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+      [
+        ticketHash,
+        ctx.user.id,
+        ctx.activeOrg.id,
+        req.workspaceId ?? null,
+        req.sessionId ?? null,
+        req.terminalId ?? null,
+        req.purpose,
+        expiresAtIso
+      ]
+    );
     return {
       ticket,
-      expiresAt: new Date(expiresAtMs).toISOString()
+      expiresAt: expiresAtIso
     };
   }
 
+  /**
+   * 原子消费跨实例共享的一次性连接票据，防止蓝绿切流 401 与重复使用。
+   * @author ding.shichen
+   */
   async consumeWsTicket(
     ticket: string,
     purpose: WsTicketPurpose,
@@ -1158,43 +1184,54 @@ export class AuthService {
     sessionId?: string;
     terminalId?: string;
   }> {
-    this.purgeExpiredTickets();
-    const entry = this.wsTickets.get(ticket);
-    if (!entry) {
+    const ticketHash = sha256Hex(ticket);
+    const consumedRes = await this.db.query<WsTicketRow>(
+      `UPDATE cc_ws_tickets
+       SET consumed_at = NOW()
+       WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > NOW()
+       RETURNING *`,
+      [ticketHash]
+    );
+    const row = consumedRes.rows[0];
+    if (!row) {
+      const lookup = await this.db.query<{ consumed_at: unknown; expires_at: unknown }>(
+        "SELECT consumed_at, expires_at FROM cc_ws_tickets WHERE ticket_hash = $1",
+        [ticketHash]
+      );
+      const existing = lookup.rows[0];
+      if (existing && existing.consumed_at == null && Date.parse(toIso(existing.expires_at)) <= Date.now()) {
+        await this.db.query("DELETE FROM cc_ws_tickets WHERE ticket_hash = $1", [ticketHash]).catch(() => {});
+        throw new HttpError(401, "EXPIRED_WS_TICKET", "WebSocket/stream ticket has expired.");
+      }
       throw new HttpError(401, "INVALID_WS_TICKET", "WebSocket/stream ticket is invalid or already used.");
     }
-    // 一次性原子删除，防止重复使用
-    this.wsTickets.delete(ticket);
 
-    if (entry.expiresAtMs <= Date.now()) {
-      throw new HttpError(401, "EXPIRED_WS_TICKET", "WebSocket/stream ticket has expired.");
-    }
-    if (entry.purpose !== purpose) {
+    if (row.purpose !== purpose) {
       throw new HttpError(403, "TICKET_PURPOSE_MISMATCH", "Ticket purpose does not match endpoint.");
     }
-    if (workspaceId && entry.workspaceId !== workspaceId) {
+    if (workspaceId && row.workspace_id !== workspaceId) {
       throw new HttpError(403, "TICKET_WORKSPACE_MISMATCH", "Ticket is not valid for this workspace.");
     }
-    if (entry.sessionId && binding && binding.sessionId !== entry.sessionId) {
+    if (row.session_id && binding && binding.sessionId !== row.session_id) {
       throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session.");
     }
-    if (entry.terminalId && binding && binding.terminalId !== entry.terminalId) {
+    if (row.terminal_id && binding && binding.terminalId !== row.terminal_id) {
       throw new HttpError(403, "TICKET_TERMINAL_MISMATCH", "Ticket is not valid for this terminal.");
     }
 
     const userRes = await this.db.query<{ status: UserStatus }>("SELECT status FROM cc_users WHERE id = $1", [
-      entry.userId
+      row.user_id
     ]);
     if (userRes.rows[0]?.status !== "active") {
       throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
     }
 
     return {
-      userId: entry.userId,
-      orgId: entry.orgId,
-      workspaceId: entry.workspaceId,
-      sessionId: entry.sessionId,
-      terminalId: entry.terminalId
+      userId: row.user_id,
+      orgId: row.org_id,
+      workspaceId: row.workspace_id ?? undefined,
+      sessionId: row.session_id ?? undefined,
+      terminalId: row.terminal_id ?? undefined
     };
   }
 
@@ -1305,20 +1342,20 @@ export class AuthService {
     }));
   }
 
-  private invalidateTicketsForUser(userId: string): void {
-    for (const [k, v] of this.wsTickets.entries()) {
-      if (v.userId === userId) {
-        this.wsTickets.delete(k);
-      }
-    }
+  private async invalidateTicketsForUser(
+    userId: string,
+    runner: PgQueryable = this.db
+  ): Promise<void> {
+    await runner
+      .query("DELETE FROM cc_ws_tickets WHERE user_id = $1 AND consumed_at IS NULL", [userId])
+      .catch(() => {});
   }
 
-  private purgeExpiredTickets(): void {
-    const now = Date.now();
-    for (const [k, v] of this.wsTickets.entries()) {
-      if (v.expiresAtMs <= now) {
-        this.wsTickets.delete(k);
-      }
-    }
+  private async purgeExpiredTickets(): Promise<void> {
+    await this.db
+      .query(
+        "DELETE FROM cc_ws_tickets WHERE expires_at < NOW() - INTERVAL '5 minutes' OR consumed_at < NOW() - INTERVAL '5 minutes'"
+      )
+      .catch(() => {});
   }
 }

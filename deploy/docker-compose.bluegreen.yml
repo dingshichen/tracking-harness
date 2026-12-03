@@ -1,0 +1,148 @@
+# Tracking Harness 单机蓝绿零中断部署编排文件
+# 对外入口由常驻 th-edge 承载（17721/17722/17723），并注册内网别名 control-plane 供沙箱回调；
+# control-plane / web / admin 采用 blue/green 双槽无缝切换，postgres 与沙箱数据卷绝不随发版删除。
+# 作者: ding.shichen
+
+x-control-plane-common: &control-plane-common
+  restart: unless-stopped
+  stop_grace_period: 630s
+  environment: &control-plane-env
+    NODE_ENV: production
+    CONTROL_PLANE_HOST: "0.0.0.0"
+    CONTROL_PLANE_PORT: "17721"
+    CONTROL_PLANE_DB_MODE: "postgres"
+    POSTGRES_URL: "postgres://${POSTGRES_USER:-harness}:${POSTGRES_PASSWORD}@th-postgres:5432/${POSTGRES_DB:-tracking_harness_cc}"
+    CONTROL_PLANE_JWT_SECRET: "${CONTROL_PLANE_JWT_SECRET}"
+    CONTROL_PLANE_ENCRYPTION_KEY: "${CONTROL_PLANE_ENCRYPTION_KEY}"
+    CONTROL_PLANE_OPS_TOKEN: "${CONTROL_PLANE_OPS_TOKEN}"
+    CONTROL_PLANE_PUBLIC_URL: "${CONTROL_CENTER_URL}"
+    CONTROL_PLANE_INTERNAL_URL: "http://control-plane:17721"
+    CONTROL_PLANE_PORTAL_URL: "${CONTROL_PLANE_PORTAL_URL:-}"
+    CONTROL_PLANE_ALLOWED_REDIRECT_ORIGINS: "${CONTROL_PLANE_ALLOWED_REDIRECT_ORIGINS:-}"
+    CONTROL_PLANE_DRAIN_TIMEOUT_MS: "${CONTROL_PLANE_DRAIN_TIMEOUT_MS:-600000}"
+    SANDBOX_RUNTIME: "docker"
+    SANDBOX_IMAGE: "${SANDBOX_IMAGE:-tracking-harness/sandbox:latest}"
+    SANDBOX_DOCKER_NETWORK: "${SANDBOX_DOCKER_NETWORK:-th_sandbox_internal}"
+    SANDBOX_DOCKER_ADDRESS_MODE: "${SANDBOX_DOCKER_ADDRESS_MODE:-ip}"
+    SANDBOX_UPGRADE_CONCURRENCY: "${SANDBOX_UPGRADE_CONCURRENCY:-2}"
+    SANDBOX_UPGRADE_IDLE_GRACE_MS: "${SANDBOX_UPGRADE_IDLE_GRACE_MS:-60000}"
+    SANDBOX_UPGRADE_SCAN_INTERVAL_MS: "${SANDBOX_UPGRADE_SCAN_INTERVAL_MS:-15000}"
+    SANDBOX_STOP_TIMEOUT_SEC: "${SANDBOX_STOP_TIMEOUT_SEC:-30}"
+    MODEL_CATALOG_AUTO_SYNC: "${MODEL_CATALOG_AUTO_SYNC:-false}"
+  volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  networks:
+    - th_sandbox_internal
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: th-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-harness}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+      POSTGRES_DB: "${POSTGRES_DB:-tracking_harness_cc}"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-17720}:5432"
+    volumes:
+      - "${POSTGRES_DATA_DIR:-./data/postgres}:/var/lib/postgresql/data"
+    networks:
+      - th_sandbox_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-harness} -d ${POSTGRES_DB:-tracking_harness_cc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  edge:
+    image: nginx:1.27-alpine
+    container_name: th-edge
+    restart: unless-stopped
+    stop_grace_period: 630s
+    ports:
+      - "${CONTROL_PLANE_PORT:-17721}:17721"
+      - "${ADMIN_PORT:-17722}:17722"
+      - "${WEB_PORT:-17723}:17723"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - "${UPSTREAMS_DIR:-./state/upstreams}:/etc/nginx/upstreams:ro"
+    networks:
+      th_sandbox_internal:
+        aliases:
+          - control-plane
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  control-plane-blue:
+    <<: *control-plane-common
+    profiles: ["blue"]
+    image: "tracking-harness/control-plane:${CONTROL_PLANE_BLUE_TAG:-latest}"
+    container_name: th-control-plane-blue
+    environment:
+      <<: *control-plane-env
+      CONTROL_PLANE_SLOT: "blue"
+
+  control-plane-green:
+    <<: *control-plane-common
+    profiles: ["green"]
+    image: "tracking-harness/control-plane:${CONTROL_PLANE_GREEN_TAG:-latest}"
+    container_name: th-control-plane-green
+    environment:
+      <<: *control-plane-env
+      CONTROL_PLANE_SLOT: "green"
+
+  admin-blue:
+    profiles: ["blue"]
+    image: "tracking-harness/admin:${ADMIN_BLUE_TAG:-latest}"
+    container_name: th-admin-blue
+    restart: unless-stopped
+    volumes:
+      - th_admin_assets_history:/var/cache/th-assets
+    networks:
+      - th_sandbox_internal
+
+  admin-green:
+    profiles: ["green"]
+    image: "tracking-harness/admin:${ADMIN_GREEN_TAG:-latest}"
+    container_name: th-admin-green
+    restart: unless-stopped
+    volumes:
+      - th_admin_assets_history:/var/cache/th-assets
+    networks:
+      - th_sandbox_internal
+
+  web-blue:
+    profiles: ["blue"]
+    image: "tracking-harness/web:${WEB_BLUE_TAG:-latest}"
+    container_name: th-web-blue
+    restart: unless-stopped
+    volumes:
+      - th_web_assets_history:/var/cache/th-assets
+    networks:
+      - th_sandbox_internal
+
+  web-green:
+    profiles: ["green"]
+    image: "tracking-harness/web:${WEB_GREEN_TAG:-latest}"
+    container_name: th-web-green
+    restart: unless-stopped
+    volumes:
+      - th_web_assets_history:/var/cache/th-assets
+    networks:
+      - th_sandbox_internal
+
+networks:
+  th_sandbox_internal:
+    name: "${SANDBOX_DOCKER_NETWORK:-th_sandbox_internal}"
+    driver: bridge
+
+volumes:
+  th_web_assets_history:
+  th_admin_assets_history:
