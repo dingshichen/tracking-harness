@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, Upload, X } from "lucide-react";
 import type {
   AssetScope,
+  BotShareScope,
   MemoryFileSummary,
   SkillImportFileEntry,
   SkillSummary
@@ -1288,11 +1289,14 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const {
     executionMode,
     bots,
+    orgMembers,
+    currentUser,
     sessions,
     activeSessionId,
     refreshCloudBotsAndMembers,
     getCloudBotDetail,
-    updateCloudBot
+    updateCloudBot,
+    deleteCloudBot
   } = useHarnessStore();
 
   const [expanded, setExpanded] = useState(false);
@@ -1300,8 +1304,13 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [nameDraft, setNameDraft] = useState("");
   const [instructionsDraft, setInstructionsDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
+  const [isOwner, setIsOwner] = useState(true);
+  const [shareScopeDraft, setShareScopeDraft] = useState<BotShareScope>("private");
+  const [sharedUserIdsDraft, setSharedUserIdsDraft] = useState<string[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [savingBot, setSavingBot] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deletingBot, setDeletingBot] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -1314,23 +1323,29 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     }
   }, [modalOpen, executionMode, activeSessionId, sessions, refreshCloudBotsAndMembers]);
 
+  const firstBotId = bots[0]?.id ?? "";
+  const effectiveBotId = bots.some((b) => b.id === selectedBotId) ? selectedBotId : firstBotId;
+
   useEffect(() => {
     if (!expanded || executionMode !== "cloud") return;
-    const targetId = selectedBotId || bots[0]?.id || "";
-    if (!targetId) return;
-    if (targetId !== selectedBotId) {
-      setSelectedBotId(targetId);
+    if (!effectiveBotId) return;
+    if (effectiveBotId !== selectedBotId) {
+      setSelectedBotId(effectiveBotId);
       return;
     }
     let cancelled = false;
     setLoadingDetail(true);
+    setConfirmingDelete(false);
     setFeedback(null);
-    void getCloudBotDetail(targetId)
+    void getCloudBotDetail(effectiveBotId)
       .then((detail) => {
         if (cancelled) return;
         setNameDraft(detail.name);
         setInstructionsDraft(detail.instructions);
         setMemoryDraft(detail.memoryContent);
+        setIsOwner(detail.isOwner !== false);
+        setShareScopeDraft(detail.shareScope ?? "private");
+        setSharedUserIdsDraft(detail.sharedUserIds ?? []);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -1345,21 +1360,35 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     return () => {
       cancelled = true;
     };
-  }, [expanded, executionMode, selectedBotId, bots, getCloudBotDetail]);
+  }, [expanded, executionMode, effectiveBotId, selectedBotId, getCloudBotDetail]);
 
   if (executionMode !== "cloud") return null;
 
+  const selectedBot = bots.find((b) => b.id === selectedBotId);
+  const shareCandidateUsers = orgMembers.filter((m) => m.userId !== currentUser?.id);
+
+  const toggleSharedUser = (userId: string) => {
+    setSharedUserIdsDraft((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+    setFeedback(null);
+  };
+
   const handleSaveBot = async () => {
-    if (!selectedBotId || savingBot) return;
+    if (!selectedBotId || savingBot || deletingBot || !isOwner) return;
     setSavingBot(true);
     setFeedback(null);
     try {
-      await updateCloudBot({
+      const updated = await updateCloudBot({
         botId: selectedBotId,
         name: nameDraft.trim() || undefined,
         instructions: instructionsDraft,
-        memoryContent: memoryDraft
+        memoryContent: memoryDraft,
+        shareScope: shareScopeDraft,
+        sharedUserIds: shareScopeDraft === "users" ? sharedUserIdsDraft : []
       });
+      setShareScopeDraft(updated.shareScope ?? shareScopeDraft);
+      setSharedUserIdsDraft(updated.sharedUserIds ?? []);
       setFeedback({ ok: true, text: "已保存" });
     } catch (err) {
       setFeedback({
@@ -1368,6 +1397,25 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
       });
     } finally {
       setSavingBot(false);
+    }
+  };
+
+  const handleDeleteBot = async () => {
+    if (!selectedBotId || deletingBot || !isOwner) return;
+    setDeletingBot(true);
+    setFeedback(null);
+    try {
+      await deleteCloudBot(selectedBotId);
+      setConfirmingDelete(false);
+      setSelectedBotId("");
+    } catch (err) {
+      setConfirmingDelete(false);
+      setFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : "删除失败，请稍后重试。"
+      });
+    } finally {
+      setDeletingBot(false);
     }
   };
 
@@ -1432,8 +1480,10 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                     <input
                       type="text"
                       data-testid="customize-bot-name-input"
+                      readOnly={!isOwner}
                       value={nameDraft}
                       onChange={(e) => {
+                        if (!isOwner) return;
                         setNameDraft(e.target.value);
                         setFeedback(null);
                       }}
@@ -1447,8 +1497,10 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                     <textarea
                       rows={3}
                       data-testid="customize-bot-instructions-input"
+                      readOnly={!isOwner}
                       value={instructionsDraft}
                       onChange={(e) => {
+                        if (!isOwner) return;
                         setInstructionsDraft(e.target.value);
                         setFeedback(null);
                       }}
@@ -1463,8 +1515,10 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                     <textarea
                       rows={4}
                       data-testid="customize-bot-memory-input"
+                      readOnly={!isOwner}
                       value={memoryDraft}
                       onChange={(e) => {
+                        if (!isOwner) return;
                         setMemoryDraft(e.target.value);
                         setFeedback(null);
                       }}
@@ -1472,25 +1526,151 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                       className="w-full rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
                     />
                   </div>
-                  <div className="flex items-center justify-end gap-2">
-                    {feedback && (
-                      <span
-                        role="status"
-                        className={`text-xs ${feedback.ok ? "text-fg-secondary" : "text-danger"}`}
-                      >
-                        {feedback.text}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="customize-bot-save-btn"
-                      disabled={savingBot || !nameDraft.trim()}
-                      onClick={() => void handleSaveBot()}
-                      className="rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-60 bg-accent"
-                    >
-                      {savingBot ? "保存中..." : "保存"}
-                    </button>
-                  </div>
+                  {isOwner && (
+                    <div data-testid="customize-bot-share-section" className="space-y-2">
+                      <span className="block text-xs font-medium text-fg-secondary">分享</span>
+                      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="分享范围">
+                        {(
+                          [
+                            { id: "private", label: "仅自己" },
+                            { id: "users", label: "指定的人" },
+                            { id: "org", label: "当前组织" }
+                          ] as const
+                        ).map((opt) => {
+                          const active = shareScopeDraft === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              data-testid={`customize-bot-share-${opt.id}`}
+                              onClick={() => {
+                                setShareScopeDraft(opt.id);
+                                setFeedback(null);
+                              }}
+                              className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                                active
+                                  ? "bg-active text-fg border border-strong"
+                                  : "bg-composer text-fg-secondary border border-subtle hover:bg-hover"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {shareScopeDraft === "users" && (
+                        <div className="max-h-32 space-y-1 overflow-y-auto rounded-xl p-2 bg-composer border border-subtle">
+                          {shareCandidateUsers.length === 0 ? (
+                            <div className="px-1 py-1 text-xs text-fg-muted">暂无其他组织成员</div>
+                          ) : (
+                            shareCandidateUsers.map((m) => {
+                              const checked = sharedUserIdsDraft.includes(m.userId);
+                              return (
+                                <button
+                                  key={m.userId}
+                                  type="button"
+                                  data-testid={`customize-bot-share-user-${m.userId}`}
+                                  onClick={() => toggleSharedUser(m.userId)}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs transition ${
+                                    checked
+                                      ? "bg-active text-fg"
+                                      : "text-fg-secondary hover:bg-hover"
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <span
+                                      aria-hidden="true"
+                                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary"
+                                    >
+                                      {m.displayName.trim()[0] ?? "U"}
+                                    </span>
+                                    <span className="truncate">{m.displayName}</span>
+                                  </span>
+                                  {checked && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(isOwner || feedback) && (
+                    <div className="space-y-2">
+                      {confirmingDelete && isOwner && (
+                        <div
+                          data-testid="customize-bot-delete-confirm"
+                          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-composer border border-subtle"
+                        >
+                          <span className="truncate text-fg">
+                            确认删除「{nameDraft.trim() || selectedBot?.name || "该 Bot"}」？
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              data-testid="customize-bot-delete-cancel-btn"
+                              disabled={deletingBot}
+                              onClick={() => setConfirmingDelete(false)}
+                              className="rounded-lg px-2.5 py-1 text-xs text-fg-secondary hover:bg-hover disabled:opacity-60"
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="customize-bot-delete-confirm-btn"
+                              disabled={deletingBot}
+                              onClick={() => void handleDeleteBot()}
+                              className="rounded-lg px-2.5 py-1 text-xs font-medium text-danger bg-danger/10 hover:opacity-85 disabled:opacity-60"
+                            >
+                              {deletingBot ? "删除中..." : "删除"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          {isOwner && !confirmingDelete && (
+                            <button
+                              type="button"
+                              data-testid="customize-bot-delete-btn"
+                              disabled={savingBot || deletingBot}
+                              onClick={() => {
+                                setFeedback(null);
+                                setConfirmingDelete(true);
+                              }}
+                              className="rounded-lg px-2 py-1 text-xs text-fg-muted hover:text-danger hover:bg-hover disabled:opacity-60"
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {feedback && (
+                            <span
+                              role={feedback.ok ? "status" : "alert"}
+                              data-testid="customize-bot-feedback"
+                              className={`text-xs ${feedback.ok ? "text-fg-secondary" : "text-danger"}`}
+                            >
+                              {feedback.text}
+                            </span>
+                          )}
+                          {isOwner && (
+                            <button
+                              type="button"
+                              data-testid="customize-bot-save-btn"
+                              disabled={savingBot || deletingBot || !nameDraft.trim()}
+                              onClick={() => void handleSaveBot()}
+                              className="rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-60 bg-accent"
+                            >
+                              {savingBot ? "保存中..." : "保存"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </>

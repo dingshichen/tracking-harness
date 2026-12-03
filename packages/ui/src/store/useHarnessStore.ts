@@ -16,6 +16,7 @@ import {
   type AuthUser,
   type BotDecisionCard,
   type BotDetail,
+  type BotShareScope,
   type BotSummary,
   type ClarifyingQuestion,
   type ContextSnapshot,
@@ -1177,6 +1178,8 @@ export interface HarnessUiState {
     name?: string;
     instructions?: string;
     memoryContent?: string;
+    shareScope?: BotShareScope;
+    sharedUserIds?: string[];
   }) => Promise<BotDetail>;
   deleteCloudBot: (botId: string) => Promise<void>;
   createCloudGroupSession: (input: {
@@ -1220,6 +1223,7 @@ let accountUsageReqSeq = 0;
 let serverEpoch = 0;
 let switchExecutionModeSeq = 0;
 let workspacePrefSeq = 0;
+let cloudBotRefreshSeq = 0;
 let activeInitTracking: {
   seq: number;
   epoch: number;
@@ -9463,12 +9467,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   refreshCloudBotsAndMembers: async () => {
     const { executionMode, client, controlCenterClient, authStatus } = get();
     if (executionMode !== "cloud") return;
+    const seq = ++cloudBotRefreshSeq;
     const [botsRes, membersRes] = await Promise.all([
       client.call("bot.list", {}).catch(() => null),
       authStatus === "authenticated"
         ? controlCenterClient.listOrgMembers().catch(() => null)
         : Promise.resolve(null)
     ]);
+    if (seq !== cloudBotRefreshSeq) return;
     set((s) => {
       if (s.executionMode !== "cloud") return {};
       return {
@@ -9531,6 +9537,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...b,
               name: updated.name,
               dmSessionId: updated.dmSessionId,
+              ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+              ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
+              ...(updated.sharedUserIds !== undefined
+                ? { sharedUserIds: updated.sharedUserIds }
+                : {}),
               updatedAt: updated.updatedAt
             }
           : b
@@ -9545,15 +9556,42 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   deleteCloudBot: async (botId) => {
-    const { client, bots, activeSessionId } = get();
+    const { client, bots, activeSessionId, sessions } = get();
     const targetBot = bots.find((b) => b.id === botId);
+    const removedDmIds = new Set(
+      sessions
+        .filter((sess) => sess.kind === "bot_dm" && sess.botId === botId)
+        .map((sess) => sess.id)
+    );
+    if (targetBot?.dmSessionId) {
+      removedDmIds.add(targetBot.dmSessionId);
+    }
     await client.call("bot.delete", { botId });
+    if (activeSessionId && removedDmIds.has(activeSessionId)) {
+      clearActiveSubscription();
+    }
     set((s) => ({
       bots: s.bots.filter((b) => b.id !== botId),
-      sessions: s.sessions.filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
+      sessions: s.sessions
+        .filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
+        .map((sess) =>
+          sess.kind === "group" && sess.participants
+            ? {
+                ...sess,
+                participants: sess.participants.filter(
+                  (p) => !(p.type === "bot" && p.id === botId)
+                )
+              }
+            : sess
+        )
     }));
-    if (targetBot && activeSessionId === targetBot.dmSessionId) {
-      await get().createNewSession();
+    if (activeSessionId && removedDmIds.has(activeSessionId)) {
+      const remaining = get().sessions.filter((sess) => !sess.isArchived);
+      if (remaining[0]) {
+        await get().selectSession(remaining[0].id, true);
+      } else {
+        await get().createNewSession();
+      }
     }
   },
 
@@ -9574,9 +9612,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   updateCloudGroupParticipants: async (input) => {
-    const { executionMode, client } = get();
+    const { executionMode, client, currentUser, activeSessionId } = get();
     if (executionMode !== "cloud") return null;
     const updated = await client.call("session.updateParticipants", input);
+    const selfLeft =
+      input.removeParticipant?.type === "user" &&
+      Boolean(currentUser?.id) &&
+      input.removeParticipant.id === currentUser?.id;
+    if (selfLeft) {
+      if (activeSessionId === input.sessionId) {
+        clearActiveSubscription();
+      }
+      set((s) => ({
+        sessions: s.sessions.filter((sess) => sess.id !== input.sessionId)
+      }));
+      if (activeSessionId === input.sessionId) {
+        const remaining = get().sessions.filter((sess) => !sess.isArchived);
+        if (remaining[0]) {
+          await get().selectSession(remaining[0].id, true);
+        } else {
+          await get().createNewSession();
+        }
+      }
+      return updated;
+    }
     set((s) => ({
       sessions: s.sessions.map((sess) => (sess.id === updated.id ? updated : sess))
     }));

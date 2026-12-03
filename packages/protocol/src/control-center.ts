@@ -1384,6 +1384,7 @@ export const InternalBotInvokeRequestSchema = z.object({
   botName: z.string().min(1),
   instructions: z.string().default(""),
   memoryContent: z.string().default(""),
+  memoryScopeKey: z.string().min(1).optional(),
   triggerKind: z.enum(["message", "routine_due", "decision_resume", "onboarding"]),
   modelId: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),

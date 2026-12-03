@@ -578,7 +578,16 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             name: typeof params.name === "string" ? params.name : undefined,
             instructions: typeof params.instructions === "string" ? params.instructions : undefined,
             memoryContent:
-              typeof params.memoryContent === "string" ? params.memoryContent : undefined
+              typeof params.memoryContent === "string" ? params.memoryContent : undefined,
+            shareScope:
+              params.shareScope === "private" ||
+              params.shareScope === "users" ||
+              params.shareScope === "org"
+                ? params.shareScope
+                : undefined,
+            sharedUserIds: Array.isArray(params.sharedUserIds)
+              ? params.sharedUserIds.map((id) => String(id))
+              : undefined
           }
         );
         return sendJsonRpcResult(reply, rpcId, updated);
@@ -592,7 +601,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       try {
         const res = await deps.cloudBotService.deleteBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, isAdmin },
+          { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp, isAdmin },
           String(params.botId ?? "")
         );
         return sendJsonRpcResult(reply, rpcId, res);
@@ -1564,16 +1573,22 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
       };
 
-      const unsub = deps.cloudBotService.subscribeSessionEvents(sessionId, userId, (env) => {
-        if (disposed) return;
-        if (!replayDone) {
-          buffered.push(env);
-          return;
-        }
-        if (env.seq <= lastSentSeq) return;
-        lastSentSeq = env.seq;
-        writeEnv(env, false);
-      });
+      let revokeSse = () => {};
+      const unsub = deps.cloudBotService.subscribeSessionEvents(
+        sessionId,
+        userId,
+        (env) => {
+          if (disposed) return;
+          if (!replayDone) {
+            buffered.push(env);
+            return;
+          }
+          if (env.seq <= lastSentSeq) return;
+          lastSentSeq = env.seq;
+          writeEnv(env, false);
+        },
+        () => revokeSse()
+      );
       const heartbeat = setInterval(() => {
         if (!disposed) {
           reply.raw.write(`: heartbeat\n\n`);
@@ -1594,6 +1609,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           // ignore
         }
       };
+      revokeSse = cleanupChatSse;
 
       const untrack = deps.connections.track(userId, cleanupChatSse);
       const untrackSession =
@@ -1813,6 +1829,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
                   if (clientSocket.readyState === 1) {
                     clientSocket.send(JSON.stringify({ type: "event", envelope: env }));
                   }
+                },
+                () => {
+                  subDisposed = true;
+                  subscriptions.delete(subSessionId);
                 }
               );
               subscriptions.set(subSessionId, () => {
