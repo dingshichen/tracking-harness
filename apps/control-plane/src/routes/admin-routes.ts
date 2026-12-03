@@ -9,6 +9,7 @@ import {
   OrgWebToolsSettingsPatchSchema,
   PermissionModeSchema,
   QuotaRuleUpsertInputSchema,
+  ReasoningEffortSchema,
   UpdateOrgMemberInputSchema,
   WebToolProviderUpsertInputSchema
 } from "@tracking-harness/protocol";
@@ -58,6 +59,7 @@ const UpdateOrgSchema = z.object({
   sandboxImage: z.string().trim().min(1).optional(),
   systemInstructionsPrefix: z.string().max(8000).optional(),
   botModelId: z.string().trim().min(1).nullable().optional(),
+  botReasoningEffort: ReasoningEffortSchema.nullable().optional(),
   mcpPolicy: McpSecurityPolicySchema.optional()
 });
 

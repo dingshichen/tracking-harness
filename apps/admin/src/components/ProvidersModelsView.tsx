@@ -1,5 +1,18 @@
 import React, { useEffect, useState } from "react";
-import { Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Database, KeyRound, Pencil, Plus, RefreshCw, Save, Trash2, X, Zap } from "lucide-react";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+  Zap
+} from "lucide-react";
 import type {
   ControlModelSummary,
   ControlModelUpsertInput,
@@ -11,7 +24,8 @@ import type {
   ModelVisibility,
   OrganizationSummary,
   OrgMemberSummary,
-  ProviderCheckResult
+  ProviderCheckResult,
+  ReasoningEffort
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, DropdownButton, Select } from "@tracking-harness/ui/primitives";
@@ -21,7 +35,8 @@ import {
   formatProviderTypeLabel,
   formatReasoningEffortLabel
 } from "../utils/labels.js";
-import { InlineConfirmAction, PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
+import { AdminModal, InlineConfirmAction, PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
@@ -32,6 +47,19 @@ const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: 
   { id: "mock", label: "Mock（离线测试）", placeholderUrl: "离线 Mock 无需地址" }
 ];
 
+const DEFAULT_FALLBACK_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+
+type ModelModalState =
+  | { mode: "create"; provider: ControlProviderSummary }
+  | { mode: "edit"; provider: ControlProviderSummary; model: ControlModelSummary };
+
+function getModelAllowedEfforts(model: ControlModelSummary | null): ReasoningEffort[] {
+  if (!model || !model.supportsReasoning) return [];
+  return model.supportedReasoningEfforts && model.supportedReasoningEfforts.length > 0
+    ? model.supportedReasoningEfforts
+    : DEFAULT_FALLBACK_EFFORTS;
+}
+
 /**
  * 组织级模型供应商与授权目录治理视图：加密托管密钥（列表仅返脱敏掩码）、连通性检测、拉取并发布模型及定价/可见范围。
  * @author ding.shichen
@@ -40,11 +68,14 @@ export const ProvidersModelsView: React.FC<{
   client: AdminControlCenterClient;
   canWrite: boolean;
 }> = ({ client, canWrite }) => {
+  const toast = useAdminToast();
+
   const [providers, setProviders] = useState<ControlProviderSummary[]>([]);
   const [models, setModels] = useState<ControlModelSummary[]>([]);
   const [members, setMembers] = useState<OrgMemberSummary[]>([]);
   const [org, setOrg] = useState<OrganizationSummary | null>(null);
   const [botModelDraft, setBotModelDraft] = useState("");
+  const [botReasoningEffortDraft, setBotReasoningEffortDraft] = useState("");
   const [savingBotModel, setSavingBotModel] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -64,9 +95,7 @@ export const ProvidersModelsView: React.FC<{
   const [catalogEntries, setCatalogEntries] = useState<ModelCatalogEntry[]>([]);
   const [catalogSyncStatus, setCatalogSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
-  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [modelModal, setModelModal] = useState<ModelModalState | null>(null);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
   const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
   const providerBusy = useBusyGuard();
@@ -91,6 +120,7 @@ export const ProvidersModelsView: React.FC<{
       if (orgRes) {
         setOrg(orgRes);
         setBotModelDraft(orgRes.botModelId ?? "");
+        setBotReasoningEffortDraft(orgRes.botReasoningEffort ?? "");
       }
       if (catalogRes) {
         setCatalogEntries(catalogRes.items);
@@ -126,7 +156,6 @@ export const ProvidersModelsView: React.FC<{
     if (!canWrite) return;
     setSavingProvider(true);
     setError(null);
-    setActionNotice(null);
     try {
       const created = await client.createProvider({
         name: pName.trim() || `组织 ${formatProviderTypeLabel(pType)}`,
@@ -143,37 +172,46 @@ export const ProvidersModelsView: React.FC<{
       setPEnv("");
       setExpanded((prev) => ({ ...prev, [created.id]: true }));
       await load();
-      setActionNotice(`已添加组织供应商「${created.name}」`);
+      toast.success(`已添加组织供应商「${created.name}」`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSavingProvider(false);
     }
   };
 
   const handleCheck = async (providerId: string) => {
+    const provName = providers.find((p) => p.id === providerId)?.name ?? providerId;
     await providerBusy.run(providerId, async () => {
       setError(null);
-      setActionNotice(null);
       try {
         const res = await client.checkProvider(providerId);
         setCheckResults((prev) => ({ ...prev, [providerId]: res }));
+        if (res.ok) {
+          toast.success(`供应商「${provName}」连通正常（${res.latencyMs}ms）`);
+        } else {
+          toast.error(res.error || `供应商「${provName}」连通性检测失败`);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
 
   const handleFetchModels = async (providerId: string) => {
+    const provName = providers.find((p) => p.id === providerId)?.name ?? providerId;
     await providerBusy.run(providerId, async () => {
       setError(null);
-      setActionNotice(null);
       try {
         const res = await client.fetchProviderModels({ providerId });
         setDiscoveredByProvider((prev) => ({ ...prev, [providerId]: res.models }));
         setExpanded((prev) => ({ ...prev, [providerId]: true }));
+        toast.success(`已从「${provName}」拉取 ${res.models.length} 个上游模型`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -183,14 +221,15 @@ export const ProvidersModelsView: React.FC<{
     const targetName = providers.find((p) => p.id === providerId)?.name ?? providerId;
     await providerBusy.run(providerId, async () => {
       setError(null);
-      setActionNotice(null);
       try {
         await client.deleteProvider(providerId);
         setConfirmDeleteProviderId((prev) => (prev === providerId ? null : prev));
+        if (modelModal?.provider.id === providerId) setModelModal(null);
         await load();
-        setActionNotice(`已删除组织供应商「${targetName}」`);
+        toast.success(`已删除组织供应商「${targetName}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -199,18 +238,17 @@ export const ProvidersModelsView: React.FC<{
     if (!canWrite) return;
     setSyncingCatalog(true);
     setError(null);
-    setCatalogNotice(null);
-    setActionNotice(null);
     try {
       const res = await client.syncModelCatalog();
       setCatalogSyncStatus(res.syncStatus);
       const catalogRes = await client.listModelCatalog({ limit: 500 });
       setCatalogEntries(catalogRes.items);
-      setCatalogNotice(
+      toast.success(
         `已同步 ${res.total} 个知名大模型元数据（状态：${formatCatalogSyncStatusLabel(res.syncStatus.status)}）`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSyncingCatalog(false);
     }
@@ -219,7 +257,6 @@ export const ProvidersModelsView: React.FC<{
   const handlePublishDiscoveredModel = async (providerId: string, dm: DiscoveredModel) => {
     if (!canWrite) return;
     setError(null);
-    setActionNotice(null);
     try {
       const supportsReasoning = dm.supportsReasoning ?? false;
       const supportedEfforts = supportsReasoning ? (dm.supportedReasoningEfforts ?? []) : [];
@@ -230,6 +267,10 @@ export const ProvidersModelsView: React.FC<{
         enabled: true,
         catalogModelId: dm.catalogModelId ?? null,
         supportsVision: dm.supportsVision ?? false,
+        supportsImageGeneration: dm.supportsImageGeneration ?? false,
+        imageGenerationConfig: dm.imageGenerationConfig ?? null,
+        supportsVideoGeneration: dm.supportsVideoGeneration ?? false,
+        videoGenerationConfig: dm.videoGenerationConfig ?? null,
         supportsReasoning,
         supportedReasoningEfforts: supportedEfforts,
         reasoningEffort: dm.defaultReasoningEffort ?? supportedEfforts[supportedEfforts.length - 1] ?? "high",
@@ -243,28 +284,29 @@ export const ProvidersModelsView: React.FC<{
         visibility: "org_all"
       });
       await load();
-      setActionNotice(`已发布模型「${dm.label || dm.model}」到组织目录`);
+      toast.success(`已发布模型「${dm.label || dm.model}」到组织目录`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     }
   };
 
   const handleSaveModelMetadata = async (input: ControlModelUpsertInput) => {
     if (!canWrite) return;
     setError(null);
-    setActionNotice(null);
     try {
       const isEdit = Boolean(input.id);
       await client.upsertModel(input);
-      setEditingModelId(null);
+      setModelModal(null);
       await load();
-      setActionNotice(
+      toast.success(
         isEdit
           ? `已更新模型「${input.label || input.modelKey}」参数`
           : `已发布模型「${input.label || input.modelKey}」到组织目录`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     }
   };
 
@@ -276,7 +318,6 @@ export const ProvidersModelsView: React.FC<{
     if (!canWrite) return;
     await modelBusy.run(m.id, async () => {
       setError(null);
-      setActionNotice(null);
       try {
         await client.upsertModel({
           id: m.id,
@@ -286,6 +327,10 @@ export const ProvidersModelsView: React.FC<{
           enabled: m.enabled,
           catalogModelId: m.catalogModelId ?? null,
           supportsVision: m.supportsVision,
+          supportsImageGeneration: m.supportsImageGeneration ?? false,
+          imageGenerationConfig: m.imageGenerationConfig ?? null,
+          supportsVideoGeneration: m.supportsVideoGeneration ?? false,
+          videoGenerationConfig: m.videoGenerationConfig ?? null,
           supportsReasoning: m.supportsReasoning,
           supportedReasoningEfforts: m.supportedReasoningEfforts,
           reasoningEffort: m.reasoningEffort,
@@ -300,9 +345,10 @@ export const ProvidersModelsView: React.FC<{
           grantedUserIds: grantedUserIds ?? m.grantedUserIds
         });
         await load();
-        setActionNotice(`已更新模型「${m.label}」可见范围`);
+        toast.success(`已更新模型「${m.label}」可见范围`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -311,7 +357,6 @@ export const ProvidersModelsView: React.FC<{
     if (!canWrite) return;
     await modelBusy.run(m.id, async () => {
       setError(null);
-      setActionNotice(null);
       try {
         const nextEnabled = !m.enabled;
         await client.upsertModel({
@@ -322,6 +367,10 @@ export const ProvidersModelsView: React.FC<{
           enabled: nextEnabled,
           catalogModelId: m.catalogModelId ?? null,
           supportsVision: m.supportsVision,
+          supportsImageGeneration: m.supportsImageGeneration ?? false,
+          imageGenerationConfig: m.imageGenerationConfig ?? null,
+          supportsVideoGeneration: m.supportsVideoGeneration ?? false,
+          videoGenerationConfig: m.videoGenerationConfig ?? null,
           supportsReasoning: m.supportsReasoning,
           supportedReasoningEfforts: m.supportedReasoningEfforts,
           reasoningEffort: m.reasoningEffort,
@@ -336,9 +385,10 @@ export const ProvidersModelsView: React.FC<{
           grantedUserIds: m.grantedUserIds
         });
         await load();
-        setActionNotice(`已${nextEnabled ? "启用" : "停用"}模型「${m.label}」`);
+        toast.success(`已${nextEnabled ? "启用" : "停用"}模型「${m.label}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -348,40 +398,19 @@ export const ProvidersModelsView: React.FC<{
     const targetName = models.find((m) => m.id === modelId)?.label ?? modelId;
     await modelBusy.run(modelId, async () => {
       setError(null);
-      setActionNotice(null);
       try {
         await client.deleteModel(modelId);
         setConfirmDeleteModelId((prev) => (prev === modelId ? null : prev));
-        if (editingModelId === modelId) setEditingModelId(null);
+        if (modelModal?.mode === "edit" && modelModal.model.id === modelId) {
+          setModelModal(null);
+        }
         await load();
-        setActionNotice(`已移除模型「${targetName}」`);
+        toast.success(`已移除模型「${targetName}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
-  };
-
-  const handleSaveBotModel = async () => {
-    if (!canWrite || savingBotModel) return;
-    setSavingBotModel(true);
-    setError(null);
-    setActionNotice(null);
-    try {
-      const nextBotModelId = botModelDraft.trim() || null;
-      const updatedOrg = await client.updateOrganization({ botModelId: nextBotModelId });
-      setOrg(updatedOrg);
-      setBotModelDraft(updatedOrg.botModelId ?? "");
-      const picked = models.find((m) => m.id === updatedOrg.botModelId);
-      setActionNotice(
-        updatedOrg.botModelId && picked
-          ? `已更新 Bot 运行模型为「${picked.label}」`
-          : "已更新 Bot 运行模型为自动回退首个已启用模型"
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingBotModel(false);
-    }
   };
 
   const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
@@ -392,16 +421,74 @@ export const ProvidersModelsView: React.FC<{
     ? enabledOrgModels.find((m) => m.id === org.botModelId) ?? null
     : null;
   const isConfiguredBotModelInvalid = Boolean(org?.botModelId && !configuredBotModel);
-  const botModelDirty = (org?.botModelId ?? "") !== botModelDraft;
+  const effectiveBotDraftModel = botModelDraft
+    ? enabledOrgModels.find((m) => m.id === botModelDraft) ?? null
+    : enabledOrgModels[0] ?? null;
+  const botAllowedEfforts = getModelAllowedEfforts(effectiveBotDraftModel);
+  const botSupportsReasoning = Boolean(effectiveBotDraftModel?.supportsReasoning);
+
+  const handleBotModelChange = (nextModelId: string) => {
+    setBotModelDraft(nextModelId);
+    const nextModel = nextModelId
+      ? enabledOrgModels.find((m) => m.id === nextModelId) ?? null
+      : enabledOrgModels[0] ?? null;
+    if (!nextModel?.supportsReasoning) {
+      setBotReasoningEffortDraft("");
+      return;
+    }
+    const nextEfforts = getModelAllowedEfforts(nextModel);
+    if (
+      botReasoningEffortDraft &&
+      botReasoningEffortDraft !== "off" &&
+      !nextEfforts.includes(botReasoningEffortDraft as ReasoningEffort)
+    ) {
+      setBotReasoningEffortDraft("");
+    }
+  };
+
+  const handleSaveBotModel = async () => {
+    if (!canWrite || savingBotModel) return;
+    setSavingBotModel(true);
+    setError(null);
+    try {
+      const nextBotModelId = botModelDraft.trim() || null;
+      const nextBotReasoningEffort: ReasoningEffort | null = botSupportsReasoning
+        ? (botReasoningEffortDraft.trim() as ReasoningEffort) || null
+        : null;
+      const updatedOrg = await client.updateOrganization({
+        botModelId: nextBotModelId,
+        botReasoningEffort: nextBotReasoningEffort
+      });
+      setOrg(updatedOrg);
+      setBotModelDraft(updatedOrg.botModelId ?? "");
+      setBotReasoningEffortDraft(updatedOrg.botReasoningEffort ?? "");
+      const picked = models.find((m) => m.id === updatedOrg.botModelId);
+      const effortNote = updatedOrg.botReasoningEffort
+        ? `（推理强度：${formatReasoningEffortLabel(updatedOrg.botReasoningEffort)}）`
+        : "";
+      toast.success(
+        updatedOrg.botModelId && picked
+          ? `已更新 Bot 运行模型为「${picked.label}」${effortNote}`
+          : `已更新 Bot 运行模型为自动回退首个已启用模型${effortNote}`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
+    } finally {
+      setSavingBotModel(false);
+    }
+  };
+
+  const botModelDirty =
+    (org?.botModelId ?? "") !== botModelDraft ||
+    (org?.botReasoningEffort ?? "") !== botReasoningEffortDraft;
 
   return (
     <div className="space-y-4" data-testid="admin-providers-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] bg-sidebar text-fg-secondary"
-          >
+          <div className="flex items-center gap-1.5 rounded-xl bg-sidebar px-2.5 py-1 text-[11px] text-fg-secondary">
             <Database className="h-3.5 w-3.5 text-accent" />
             <span>
               知名模型库: {catalogSyncStatus?.totalModels ?? catalogEntries.length} 个
@@ -448,35 +535,6 @@ export const ProvidersModelsView: React.FC<{
         </div>
       </div>
 
-      {catalogNotice && (
-        <div
-          className="rounded-xl px-3 py-2 text-xs bg-accent-soft text-fg"
-        >
-          {catalogNotice}
-        </div>
-      )}
-
-      {actionNotice && (
-        <div
-          role="status"
-          data-testid="admin-providers-action-notice"
-          className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-status-success-bg text-status-success-fg"
-        >
-          <span className="flex items-center gap-1.5">
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-            <span>{actionNotice}</span>
-          </span>
-          <button
-            type="button"
-            aria-label="关闭操作提示"
-            onClick={() => setActionNotice(null)}
-            className="rounded p-0.5 hover:bg-hover"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {error && (
         <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
@@ -487,7 +545,7 @@ export const ProvidersModelsView: React.FC<{
         title="Bot 运行模型"
         data-testid="admin-bot-model-card"
         actions={
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {isConfiguredBotModelInvalid ? (
               <StatusBadge tone="warn" label="当前指定的模型已停用，请重新选择" />
             ) : configuredBotModel ? (
@@ -498,6 +556,12 @@ export const ProvidersModelsView: React.FC<{
             ) : (
               <StatusBadge tone="neutral" label="未指定" />
             )}
+            {org?.botReasoningEffort && (
+              <StatusBadge
+                tone="neutral"
+                label={`推理：${formatReasoningEffortLabel(org.botReasoningEffort)}`}
+              />
+            )}
           </div>
         }
       >
@@ -506,7 +570,7 @@ export const ProvidersModelsView: React.FC<{
             <Bot className="h-4 w-4 text-accent" />
             <span>所有云端 Bot 私聊与群聊统一使用的模型：</span>
           </div>
-          <div className="min-w-64 flex-1">
+          <div className="min-w-60 flex-1">
             <Select
               aria-label="Bot 运行模型"
               data-testid="admin-bot-model-select"
@@ -515,7 +579,7 @@ export const ProvidersModelsView: React.FC<{
               fullWidth
               disabled={!canWrite || savingBotModel}
               value={botModelDraft}
-              onValueChange={(val) => setBotModelDraft(val)}
+              onValueChange={handleBotModelChange}
               options={[
                 {
                   value: "",
@@ -527,6 +591,40 @@ export const ProvidersModelsView: React.FC<{
                 }))
               ]}
             />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="shrink-0 text-fg-secondary">推理强度：</span>
+            <div className="w-48">
+              <Select
+                aria-label="Bot 推理强度"
+                data-testid="admin-bot-reasoning-effort-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingBotModel || !botSupportsReasoning}
+                value={botSupportsReasoning ? botReasoningEffortDraft : ""}
+                onValueChange={setBotReasoningEffortDraft}
+                options={
+                  botSupportsReasoning
+                    ? [
+                        {
+                          value: "",
+                          label: effectiveBotDraftModel
+                            ? `跟随模型默认（${formatReasoningEffortLabel(effectiveBotDraftModel.reasoningEffort)}）`
+                            : "跟随模型默认"
+                        },
+                        { value: "off", label: "关闭（快速）" },
+                        ...botAllowedEfforts
+                          .filter((eff) => eff !== "off")
+                          .map((eff) => ({
+                            value: eff,
+                            label: formatReasoningEffortLabel(eff)
+                          }))
+                      ]
+                    : [{ value: "", label: "当前模型不支持深度推理" }]
+                }
+              />
+            </div>
           </div>
           {canWrite && (
             <Button
@@ -548,94 +646,84 @@ export const ProvidersModelsView: React.FC<{
       {formOpen && canWrite && (
         <div id="admin-create-provider-form">
           <PanelCard title="添加组织级模型供应商">
-          <form onSubmit={(e) => void handleCreateProvider(e)} className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[11px] text-fg-secondary">
-                协议类型
-              </label>
-              <Select
-                aria-label="组织供应商协议类型"
-                surface="composer"
-                controlSize="md"
-                fullWidth
-                value={pType}
-                onValueChange={(val) => setPType(val as LlmProviderId)}
-                options={PROVIDER_TYPES.map((t) => ({ value: t.id, label: t.label }))}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-fg-secondary">
-                供应商显示名
-              </label>
-              <input
-                type="text"
-                aria-label="组织供应商名称"
-                placeholder="例如：公司 OpenAI 主线路"
-                value={pName}
-                onChange={(e) => setPName(e.target.value)}
-                required
-                className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-fg-secondary">
-                Base URL（可选）
-              </label>
-              <input
-                type="text"
-                aria-label="组织供应商 Base URL"
-                placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
-                value={pBaseUrl}
-                onChange={(e) => setPBaseUrl(e.target.value)}
-                className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+            <form onSubmit={(e) => void handleCreateProvider(e)} className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">
-                  API Key
-                </label>
-                <input
-                  type="password"
-                  aria-label="组织供应商 API Key"
-                  placeholder="sk-..."
-                  value={pApiKey}
-                  onChange={(e) => setPApiKey(e.target.value)}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
+                <label className="mb-1 block text-[11px] text-fg-secondary">协议类型</label>
+                <Select
+                  aria-label="组织供应商协议类型"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={pType}
+                  onValueChange={(val) => setPType(val as LlmProviderId)}
+                  options={PROVIDER_TYPES.map((t) => ({ value: t.id, label: t.label }))}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">
-                  或中控环境变量名
-                </label>
+                <label className="mb-1 block text-[11px] text-fg-secondary">供应商显示名</label>
                 <input
                   type="text"
-                  aria-label="组织供应商 API Key 环境变量"
-                  placeholder="OPENAI_API_KEY"
-                  value={pEnv}
-                  onChange={(e) => setPEnv(e.target.value)}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
+                  aria-label="组织供应商名称"
+                  placeholder="例如：公司 OpenAI 主线路"
+                  value={pName}
+                  onChange={(e) => setPName(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
                 />
               </div>
-            </div>
-            <div className="flex justify-end gap-2 md:col-span-2">
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                className="rounded-xl px-3 py-1.5 text-xs hover:bg-hover"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={savingProvider}
-                className="rounded-xl bg-accent px-4 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
-              >
-                {savingProvider ? "保存中..." : "保存供应商"}
-              </button>
-            </div>
-          </form>
-        </PanelCard>
+              <div>
+                <label className="mb-1 block text-[11px] text-fg-secondary">Base URL（可选）</label>
+                <input
+                  type="text"
+                  aria-label="组织供应商 Base URL"
+                  placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
+                  value={pBaseUrl}
+                  onChange={(e) => setPBaseUrl(e.target.value)}
+                  className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">API Key</label>
+                  <input
+                    type="password"
+                    aria-label="组织供应商 API Key"
+                    placeholder="sk-..."
+                    value={pApiKey}
+                    onChange={(e) => setPApiKey(e.target.value)}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">或中控环境变量名</label>
+                  <input
+                    type="text"
+                    aria-label="组织供应商 API Key 环境变量"
+                    placeholder="OPENAI_API_KEY"
+                    value={pEnv}
+                    onChange={(e) => setPEnv(e.target.value)}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 md:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => setFormOpen(false)}
+                  className="rounded-xl px-3 py-1.5 text-xs hover:bg-hover"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingProvider}
+                  className="rounded-xl bg-accent px-4 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
+                >
+                  {savingProvider ? "保存中..." : "保存供应商"}
+                </button>
+              </div>
+            </form>
+          </PanelCard>
         </div>
       )}
 
@@ -649,9 +737,7 @@ export const ProvidersModelsView: React.FC<{
       ) : providers.length === 0 && !formOpen ? (
         <PanelCard data-testid="admin-providers-empty">
           <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
-            <div
-              className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent"
-            >
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent">
               <KeyRound className="h-5 w-5" />
             </div>
             <div className="max-w-md space-y-1">
@@ -678,317 +764,373 @@ export const ProvidersModelsView: React.FC<{
       ) : (
         <div className="space-y-3">
           {providers.map((prov) => {
-          const isExp = expanded[prov.id] ?? true;
-          const provModels = models.filter((m) => m.providerId === prov.id);
-          const check = checkResults[prov.id];
-          const discovered = discoveredByProvider[prov.id] ?? [];
-          const provBusy = providerBusy.isBusy(prov.id);
+            const isExp = expanded[prov.id] ?? true;
+            const provModels = models.filter((m) => m.providerId === prov.id);
+            const check = checkResults[prov.id];
+            const discovered = discoveredByProvider[prov.id] ?? [];
+            const provBusy = providerBusy.isBusy(prov.id);
 
-          return (
-            <PanelCard
-              key={prov.id}
-              data-testid={`admin-provider-card-${prov.id}`}
-              actions={
-                canWrite ? (
-                  <div className="flex items-center gap-1.5">
+            return (
+              <PanelCard
+                key={prov.id}
+                data-testid={`admin-provider-card-${prov.id}`}
+                headerNoMargin={!isExp}
+                header={
+                  <div
+                    data-testid={`admin-provider-header-${prov.id}`}
+                    className="flex flex-wrap items-center gap-2 text-xs"
+                  >
                     <button
                       type="button"
-                      disabled={provBusy}
-                      onClick={() => void handleCheck(prov.id)}
-                      className="flex items-center gap-1 rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                      aria-label={`${isExp ? "折叠" : "展开"}供应商 ${prov.name}`}
+                      onClick={() => setExpanded((p) => ({ ...p, [prov.id]: !isExp }))}
+                      className="rounded p-0.5 hover:bg-hover"
                     >
-                      <Zap className="h-3 w-3" />
-                      <span>测速</span>
+                      {isExp ? (
+                        <ChevronDown className="h-4 w-4" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4" />
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      disabled={provBusy}
-                      onClick={() => void handleFetchModels(prov.id)}
-                      className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
-                    >
-                      拉取模型
-                    </button>
-                    <InlineConfirmAction
-                      confirming={confirmDeleteProviderId === prov.id}
-                      busy={provBusy}
-                      triggerAriaLabel={`删除供应商 ${prov.name}`}
-                      triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                      triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
-                      confirmLabel="确认删除"
-                      confirmAriaLabel={`确认删除供应商 ${prov.name}`}
-                      confirmIcon={<Trash2 className="h-3 w-3" />}
-                      testId={`provider-delete-confirm-${prov.id}`}
-                      onRequestConfirm={() => setConfirmDeleteProviderId(prov.id)}
-                      onConfirm={() => void handleDeleteProvider(prov.id)}
-                      onCancel={() => setConfirmDeleteProviderId(null)}
-                    />
+                    <KeyRound className="h-3.5 w-3.5 text-accent" />
+                    <span className="font-semibold">{prov.name}</span>
+                    <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
+                    {prov.apiKeyMasked && <StatusBadge tone="accent" label={prov.apiKeyMasked} />}
+                    {prov.apiKeyEnv && (
+                      <StatusBadge tone="neutral" label={`环境变量:${prov.apiKeyEnv}`} />
+                    )}
+                    {prov.baseUrl && (
+                      <span className="font-code text-[11px] text-fg-muted">{prov.baseUrl}</span>
+                    )}
+                    {check && (
+                      <StatusBadge
+                        tone={check.ok ? "success" : "danger"}
+                        label={check.ok ? `连通 ${check.latencyMs}ms` : check.error || "失败"}
+                      />
+                    )}
                   </div>
-                ) : undefined
-              }
-            >
-              <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  aria-label={`${isExp ? "折叠" : "展开"}供应商 ${prov.name}`}
-                  onClick={() => setExpanded((p) => ({ ...p, [prov.id]: !isExp }))}
-                  className="rounded p-0.5 hover:bg-hover"
-                >
-                  {isExp ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                </button>
-                <KeyRound className="h-3.5 w-3.5 text-accent" />
-                <span className="font-semibold">{prov.name}</span>
-                <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
-                {prov.apiKeyMasked && <StatusBadge tone="accent" label={prov.apiKeyMasked} />}
-                {prov.apiKeyEnv && <StatusBadge tone="neutral" label={`环境变量:${prov.apiKeyEnv}`} />}
-                {prov.baseUrl && (
-                  <span className="font-code text-[11px] text-fg-muted">
-                    {prov.baseUrl}
-                  </span>
-                )}
-                {check && (
-                  <StatusBadge
-                    tone={check.ok ? "success" : "danger"}
-                    label={check.ok ? `连通 ${check.latencyMs}ms` : check.error || "失败"}
-                  />
-                )}
-              </div>
-
-              {isExp && (
-                <div className="space-y-3 pt-2 border-t border-subtle">
-                  {discovered.length > 0 && canWrite && (
-                    <div className="rounded-xl p-2.5 text-xs bg-sidebar">
-                      <div className="mb-1.5 text-[11px] font-medium text-fg-secondary">
-                        从上游发现 {discovered.length} 个模型（点击发布到组织目录）：
+                }
+                actions={
+                  canWrite ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={provBusy}
+                        onClick={() => void handleCheck(prov.id)}
+                        className="flex items-center gap-1 rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                      >
+                        <Zap className="h-3 w-3" />
+                        <span>测速</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={provBusy}
+                        onClick={() => void handleFetchModels(prov.id)}
+                        className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                      >
+                        拉取模型
+                      </button>
+                      <InlineConfirmAction
+                        confirming={confirmDeleteProviderId === prov.id}
+                        busy={provBusy}
+                        triggerAriaLabel={`删除供应商 ${prov.name}`}
+                        triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                        triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
+                        confirmLabel="确认删除"
+                        confirmAriaLabel={`确认删除供应商 ${prov.name}`}
+                        confirmIcon={<Trash2 className="h-3 w-3" />}
+                        testId={`provider-delete-confirm-${prov.id}`}
+                        onRequestConfirm={() => setConfirmDeleteProviderId(prov.id)}
+                        onConfirm={() => void handleDeleteProvider(prov.id)}
+                        onCancel={() => setConfirmDeleteProviderId(null)}
+                      />
+                    </div>
+                  ) : undefined
+                }
+              >
+                {isExp && (
+                  <div className="space-y-3 border-t border-subtle pt-2.5">
+                    {discovered.length > 0 && canWrite && (
+                      <div className="rounded-xl bg-sidebar p-2.5 text-xs">
+                        <div className="mb-1.5 text-[11px] font-medium text-fg-secondary">
+                          从上游发现 {discovered.length} 个模型（点击发布到组织目录）：
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {discovered.map((dm) => {
+                            const exists = provModels.some((m) => m.modelKey === dm.model);
+                            return (
+                              <button
+                                key={dm.model}
+                                type="button"
+                                disabled={exists}
+                                onClick={() => void handlePublishDiscoveredModel(prov.id, dm)}
+                                className="flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                              >
+                                {exists ? (
+                                  <Check className="h-3 w-3 text-success" />
+                                ) : (
+                                  <Plus className="h-3 w-3" />
+                                )}
+                                <span>{dm.label || dm.model}</span>
+                                {dm.contextWindowTokens && (
+                                  <span className="font-code opacity-70">
+                                    {Math.round(dm.contextWindowTokens / 1000)}K
+                                  </span>
+                                )}
+                                {dm.supportsVision && <span className="opacity-70">· 读图</span>}
+                                {dm.supportsReasoning && <span className="opacity-70">· 推理</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {discovered.map((dm) => {
-                          const exists = provModels.some((m) => m.modelKey === dm.model);
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-fg-secondary">
+                        已发布模型 ({provModels.length})
+                      </span>
+                      {canWrite && (
+                        <Button
+                          variant="primary"
+                          size="xs"
+                          data-testid={`admin-provider-add-model-btn-${prov.id}`}
+                          onClick={() => setModelModal({ mode: "create", provider: prov })}
+                          className="gap-1 px-2.5 py-1"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>新增模型</span>
+                        </Button>
+                      )}
+                    </div>
+
+                    {provModels.length === 0 ? (
+                      <div className="rounded-xl bg-sidebar px-3 py-4 text-center text-[11px] text-fg-muted">
+                        {canWrite
+                          ? "该供应商暂未发布模型，可点击「新增模型」配置或先「拉取模型」"
+                          : "该供应商暂未发布模型"}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {provModels.map((m) => {
+                          const modBusy = modelBusy.isBusy(m.id);
                           return (
-                            <button
-                              key={dm.model}
-                              type="button"
-                              disabled={exists}
-                              onClick={() => void handlePublishDiscoveredModel(prov.id, dm)}
-                              className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50 border border-subtle"
+                            <div
+                              key={m.id}
+                              data-testid={`admin-model-row-${m.id}`}
+                              className="space-y-2 rounded-xl bg-sidebar px-3 py-2 text-xs"
                             >
-                              {exists ? <Check className="h-3 w-3 text-success" /> : <Plus className="h-3 w-3" />}
-                              <span>{dm.label || dm.model}</span>
-                              {dm.contextWindowTokens && (
-                                <span className="font-code opacity-70">
-                                  {Math.round(dm.contextWindowTokens / 1000)}K
-                                </span>
-                              )}
-                              {dm.supportsVision && <span className="opacity-70">· 读图</span>}
-                              {dm.supportsReasoning && <span className="opacity-70">· 推理</span>}
-                            </button>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2 font-medium">
+                                    <span>{m.label}</span>
+                                    <span className="font-code text-[11px] text-fg-muted">
+                                      {m.modelKey}
+                                    </span>
+                                    <StatusBadge
+                                      tone={m.enabled ? "success" : "neutral"}
+                                      label={m.enabled ? "已启用" : "已停用"}
+                                    />
+                                    {org?.botModelId === m.id && (
+                                      <StatusBadge tone="accent" label="Bot 运行模型" />
+                                    )}
+                                    <StatusBadge
+                                      tone={m.supportsVision ? "accent" : "neutral"}
+                                      label={m.supportsVision ? "支持读图" : "纯文本"}
+                                    />
+                                    {m.supportsImageGeneration && (
+                                      <StatusBadge tone="accent" label="支持生图" />
+                                    )}
+                                    {m.supportsVideoGeneration && (
+                                      <StatusBadge tone="accent" label="支持生视频" />
+                                    )}
+                                    <StatusBadge
+                                      tone="neutral"
+                                      label={`上下文 ${Math.round(m.contextWindowTokens / 1000)}K`}
+                                    />
+                                    {m.supportsReasoning && (
+                                      <StatusBadge
+                                        tone="accent"
+                                        label={`推理：${formatReasoningEffortLabel(m.reasoningEffort)} (${
+                                          (m.supportedReasoningEfforts ?? []).length > 0
+                                            ? (m.supportedReasoningEfforts ?? [])
+                                                .map((eff) => formatReasoningEffortLabel(eff))
+                                                .join("/")
+                                            : "默认"
+                                        })`}
+                                      />
+                                    )}
+                                  </div>
+                                  <div className="font-code text-[11px] text-fg-secondary">
+                                    定价 ${m.inputPricePerMtok}/Mtok（输入）· ${m.outputPricePerMtok}/Mtok（输出）· 输出上限{" "}
+                                    {Math.round(m.maxOutputTokens / 1000)}K · 可见性：{formatModelVisibilityLabel(m.visibility)}
+                                    {m.catalogModelId ? ` · 关联：${m.catalogModelId}` : ""}
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {canWrite && (
+                                    <>
+                                      <Button
+                                        variant="secondary"
+                                        size="xs"
+                                        disabled={modBusy}
+                                        onClick={() =>
+                                          setModelModal({ mode: "edit", provider: prov, model: m })
+                                        }
+                                        className="gap-1 border-0 font-normal"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                        <span>编辑参数</span>
+                                      </Button>
+                                      <Select
+                                        aria-label={`${m.modelKey} 可见范围`}
+                                        surface="elevated"
+                                        controlSize="xs"
+                                        alignWidth="content"
+                                        disabled={modBusy}
+                                        value={m.visibility}
+                                        onValueChange={(val) =>
+                                          void handleUpdateModelVisibility(m, val as ModelVisibility)
+                                        }
+                                        className="border-0"
+                                        options={[
+                                          { value: "org_all", label: "全员可见" },
+                                          { value: "selected_users", label: "指定成员可见" }
+                                        ]}
+                                      />
+
+                                      {m.visibility === "selected_users" && (
+                                        <DropdownButton
+                                          aria-label={`${m.modelKey} 授权成员`}
+                                          menuAriaLabel={`${m.modelKey} 授权成员列表`}
+                                          variant="secondary"
+                                          size="xs"
+                                          closeOnSelect={false}
+                                          label={
+                                            (m.grantedUserIds?.length ?? 0) > 0
+                                              ? `已授权 ${m.grantedUserIds!.length} 人`
+                                              : "选择授权成员"
+                                          }
+                                          triggerClassName="border-0 font-normal"
+                                          items={members.map((mem) => {
+                                            const granted = m.grantedUserIds ?? [];
+                                            const isGranted = granted.includes(mem.userId);
+                                            return {
+                                              id: mem.userId,
+                                              label: mem.email,
+                                              selected: isGranted,
+                                              disabled: modBusy,
+                                              onSelect: () => {
+                                                const next = isGranted
+                                                  ? granted.filter((id) => id !== mem.userId)
+                                                  : [...granted, mem.userId];
+                                                void handleUpdateModelVisibility(
+                                                  m,
+                                                  "selected_users",
+                                                  next
+                                                );
+                                              }
+                                            };
+                                          })}
+                                        />
+                                      )}
+
+                                      <Button
+                                        variant="secondary"
+                                        size="xs"
+                                        disabled={modBusy}
+                                        onClick={() => void handleToggleModelEnabled(m)}
+                                        className="border-0 px-2.5 font-normal"
+                                      >
+                                        {m.enabled ? "停用" : "启用"}
+                                      </Button>
+                                      <InlineConfirmAction
+                                        confirming={confirmDeleteModelId === m.id}
+                                        busy={modBusy}
+                                        triggerLabel="移除"
+                                        triggerAriaLabel={`移除模型 ${m.label}`}
+                                        triggerClassName="whitespace-nowrap rounded-lg bg-danger/10 px-2 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-50"
+                                        confirmLabel="确认删除"
+                                        confirmAriaLabel={`确认删除模型 ${m.label}`}
+                                        confirmIcon={<Trash2 className="h-3 w-3" />}
+                                        testId={`model-delete-confirm-${m.id}`}
+                                        onRequestConfirm={() => setConfirmDeleteModelId(m.id)}
+                                        onConfirm={() => void handleDeleteModel(m.id)}
+                                        onCancel={() => setConfirmDeleteModelId(null)}
+                                      />
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
-                    </div>
-                  )}
-
-                  {provModels.length > 0 && (
-                    <div className="space-y-2">
-                      {provModels.map((m) => {
-                        const isEditing = editingModelId === m.id;
-                        const modBusy = modelBusy.isBusy(m.id);
-                        return (
-                          <div
-                            key={m.id}
-                            data-testid={`admin-model-row-${m.id}`}
-                            className="space-y-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex flex-wrap items-center gap-2 font-medium">
-                                  <span>{m.label}</span>
-                                  <span className="font-code text-[11px] text-fg-muted">
-                                    {m.modelKey}
-                                  </span>
-                                  <StatusBadge
-                                    tone={m.enabled ? "success" : "neutral"}
-                                    label={m.enabled ? "已启用" : "已停用"}
-                                  />
-                                  {org?.botModelId === m.id && (
-                                    <StatusBadge
-                                      tone="accent"
-                                      label="Bot 运行模型"
-                                    />
-                                  )}
-                                  <StatusBadge
-                                    tone={m.supportsVision ? "accent" : "neutral"}
-                                    label={m.supportsVision ? "支持读图" : "纯文本"}
-                                  />
-                                  <StatusBadge
-                                    tone="neutral"
-                                    label={`上下文 ${Math.round(m.contextWindowTokens / 1000)}K`}
-                                  />
-                                  {m.supportsReasoning && (
-                                    <StatusBadge
-                                      tone="accent"
-                                      label={`推理：${formatReasoningEffortLabel(m.reasoningEffort)} (${
-                                        (m.supportedReasoningEfforts ?? []).length > 0
-                                          ? (m.supportedReasoningEfforts ?? [])
-                                              .map((eff) => formatReasoningEffortLabel(eff))
-                                              .join("/")
-                                          : "默认"
-                                      })`}
-                                    />
-                                  )}
-                                </div>
-                                <div className="font-code text-[11px] text-fg-secondary">
-                                  定价 ${m.inputPricePerMtok}/Mtok（输入）· ${m.outputPricePerMtok}/Mtok（输出）· 输出上限{" "}
-                                  {Math.round(m.maxOutputTokens / 1000)}K · 可见性：{formatModelVisibilityLabel(m.visibility)}
-                                  {m.catalogModelId ? ` · 关联：${m.catalogModelId}` : ""}
-                                </div>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-2">
-                                {canWrite && (
-                                  <>
-                                    <Button
-                                      variant="secondary"
-                                      size="xs"
-                                      disabled={modBusy}
-                                      onClick={() => setEditingModelId(isEditing ? null : m.id)}
-                                      className="gap-1 border-0 font-normal"
-                                    >
-                                      <Pencil className="h-3 w-3" />
-                                      <span>{isEditing ? "收起编辑" : "编辑参数"}</span>
-                                    </Button>
-                                    <Select
-                                      aria-label={`${m.modelKey} 可见范围`}
-                                      surface="elevated"
-                                      controlSize="xs"
-                                      alignWidth="content"
-                                      disabled={modBusy}
-                                      value={m.visibility}
-                                      onValueChange={(val) =>
-                                        void handleUpdateModelVisibility(m, val as ModelVisibility)
-                                      }
-                                      className="border-0"
-                                      options={[
-                                        { value: "org_all", label: "全员可见" },
-                                        { value: "selected_users", label: "指定成员可见" }
-                                      ]}
-                                    />
-
-                                    {m.visibility === "selected_users" && (
-                                      <DropdownButton
-                                        aria-label={`${m.modelKey} 授权成员`}
-                                        menuAriaLabel={`${m.modelKey} 授权成员列表`}
-                                        variant="secondary"
-                                        size="xs"
-                                        closeOnSelect={false}
-                                        label={
-                                          (m.grantedUserIds?.length ?? 0) > 0
-                                            ? `已授权 ${m.grantedUserIds!.length} 人`
-                                            : "选择授权成员"
-                                        }
-                                        triggerClassName="border-0 font-normal"
-                                        items={members.map((mem) => {
-                                          const granted = m.grantedUserIds ?? [];
-                                          const isGranted = granted.includes(mem.userId);
-                                          return {
-                                            id: mem.userId,
-                                            label: mem.email,
-                                            selected: isGranted,
-                                            disabled: modBusy,
-                                            onSelect: () => {
-                                              const next = isGranted
-                                                ? granted.filter((id) => id !== mem.userId)
-                                                : [...granted, mem.userId];
-                                              void handleUpdateModelVisibility(
-                                                m,
-                                                "selected_users",
-                                                next
-                                              );
-                                            }
-                                          };
-                                        })}
-                                      />
-                                    )}
-
-                                    <Button
-                                      variant="secondary"
-                                      size="xs"
-                                      disabled={modBusy}
-                                      onClick={() => void handleToggleModelEnabled(m)}
-                                      className="border-0 px-2.5 font-normal"
-                                    >
-                                      {m.enabled ? "停用" : "启用"}
-                                    </Button>
-                                    <InlineConfirmAction
-                                      confirming={confirmDeleteModelId === m.id}
-                                      busy={modBusy}
-                                      triggerLabel="移除"
-                                      triggerAriaLabel={`移除模型 ${m.label}`}
-                                      triggerClassName="whitespace-nowrap rounded-lg bg-danger/10 px-2 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-50"
-                                      confirmLabel="确认删除"
-                                      confirmAriaLabel={`确认删除模型 ${m.label}`}
-                                      confirmIcon={<Trash2 className="h-3 w-3" />}
-                                      testId={`model-delete-confirm-${m.id}`}
-                                      onRequestConfirm={() => setConfirmDeleteModelId(m.id)}
-                                      onConfirm={() => void handleDeleteModel(m.id)}
-                                      onCancel={() => setConfirmDeleteModelId(null)}
-                                    />
-                                  </>
-                                )}
-                              </div>
-                            </div>
-
-                            {isEditing && canWrite && (
-                              <ModelMetadataEditor
-                                mode="edit"
-                                providerId={prov.id}
-                                providerType={prov.type}
-                                catalog={catalogEntries}
-                                initialValue={{
-                                  id: m.id,
-                                  providerId: m.providerId,
-                                  modelKey: m.modelKey,
-                                  label: m.label,
-                                  enabled: m.enabled,
-                                  catalogModelId: m.catalogModelId ?? null,
-                                  supportsVision: m.supportsVision,
-                                  supportsReasoning: m.supportsReasoning,
-                                  supportedReasoningEfforts: m.supportedReasoningEfforts,
-                                  reasoningEffort: m.reasoningEffort,
-                                  contextWindowTokens: m.contextWindowTokens,
-                                  maxOutputTokens: m.maxOutputTokens,
-                                  temperature: m.temperature,
-                                  fallbackModelIds: m.fallbackModelIds,
-                                  inputPricePerMtok: m.inputPricePerMtok,
-                                  outputPricePerMtok: m.outputPricePerMtok,
-                                  currency: m.currency,
-                                  visibility: m.visibility,
-                                  grantedUserIds: m.grantedUserIds
-                                }}
-                                onSubmit={handleSaveModelMetadata}
-                                onCancel={() => setEditingModelId(null)}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {canWrite && (
-                    <ModelMetadataEditor
-                      mode="create"
-                      providerId={prov.id}
-                      providerType={prov.type}
-                      catalog={catalogEntries}
-                      onSubmit={handleSaveModelMetadata}
-                    />
-                  )}
-                </div>
-              )}
-            </PanelCard>
-          );
-        })}
+                    )}
+                  </div>
+                )}
+              </PanelCard>
+            );
+          })}
         </div>
+      )}
+
+      {canWrite && modelModal && (
+        <AdminModal
+          open
+          data-testid="admin-model-editor-modal"
+          title={
+            modelModal.mode === "create"
+              ? `新增模型 · ${modelModal.provider.name}`
+              : `编辑模型 · ${modelModal.model.label}`
+          }
+          subtitle={`${formatProviderTypeLabel(modelModal.provider.type)}`}
+          onClose={() => setModelModal(null)}
+        >
+          <ModelMetadataEditor
+            key={
+              modelModal.mode === "create"
+                ? `create-${modelModal.provider.id}`
+                : `edit-${modelModal.model.id}`
+            }
+            mode={modelModal.mode}
+            providerId={modelModal.provider.id}
+            providerType={modelModal.provider.type}
+            catalog={catalogEntries}
+            initialValue={
+              modelModal.mode === "edit"
+                ? {
+                    id: modelModal.model.id,
+                    providerId: modelModal.model.providerId,
+                    modelKey: modelModal.model.modelKey,
+                    label: modelModal.model.label,
+                    enabled: modelModal.model.enabled,
+                    catalogModelId: modelModal.model.catalogModelId ?? null,
+                    supportsVision: modelModal.model.supportsVision,
+                    supportsImageGeneration: modelModal.model.supportsImageGeneration ?? false,
+                    imageGenerationConfig: modelModal.model.imageGenerationConfig ?? null,
+                    supportsVideoGeneration: modelModal.model.supportsVideoGeneration ?? false,
+                    videoGenerationConfig: modelModal.model.videoGenerationConfig ?? null,
+                    supportsReasoning: modelModal.model.supportsReasoning,
+                    supportedReasoningEfforts: modelModal.model.supportedReasoningEfforts,
+                    reasoningEffort: modelModal.model.reasoningEffort,
+                    contextWindowTokens: modelModal.model.contextWindowTokens,
+                    maxOutputTokens: modelModal.model.maxOutputTokens,
+                    temperature: modelModal.model.temperature,
+                    fallbackModelIds: modelModal.model.fallbackModelIds,
+                    inputPricePerMtok: modelModal.model.inputPricePerMtok,
+                    outputPricePerMtok: modelModal.model.outputPricePerMtok,
+                    currency: modelModal.model.currency,
+                    visibility: modelModal.model.visibility,
+                    grantedUserIds: modelModal.model.grantedUserIds
+                  }
+                : undefined
+            }
+            onSubmit={handleSaveModelMetadata}
+            onCancel={() => setModelModal(null)}
+          />
+        </AdminModal>
       )}
     </div>
   );

@@ -20,7 +20,7 @@ import type {
 import { Button, Select } from "../primitives/index.js";
 import { formatReasoningEffortLabel } from "../utils/labels.js";
 
-const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
+const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 function findBestLocalCatalogMatch(
   catalog: ModelCatalogEntry[],

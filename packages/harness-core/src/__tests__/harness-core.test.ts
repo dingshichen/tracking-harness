@@ -1664,6 +1664,58 @@ describe("HarnessEngine (Deep Agents + Custom Middleware)", () => {
     // xhigh 被钳制并对齐到模型支持的最高合法档位 medium (4096)
     expect(reasoningAnthropic.thinking).toEqual({ type: "enabled", budget_tokens: 4096 });
 
+    // max（「最高」）档位正确映射到 Anthropic / Gemini / OpenAI 推理预算
+    const anthropicMax = createChatModel({
+      id: "m-max-ant",
+      provider: "anthropic",
+      model: "claude-opus-4-1",
+      label: "Claude Max",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      reasoningEffort: "max",
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 64_000,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "sk-ant"
+    }) as unknown as { thinking?: { type?: string; budget_tokens?: number } };
+    expect(anthropicMax.thinking).toEqual({ type: "enabled", budget_tokens: 32_000 });
+
+    const geminiMax = createChatModel({
+      id: "m-max-gem",
+      provider: "google-genai",
+      model: "gemini-2.5-pro",
+      label: "Gemini Max",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      reasoningEffort: "max",
+      contextWindowTokens: 1_000_000,
+      maxOutputTokens: 65_536,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "gem-key"
+    }) as unknown as { thinkingConfig?: { thinkingBudget?: number; includeThoughts?: boolean } };
+    expect(geminiMax.thinkingConfig).toEqual({ thinkingBudget: 32_768, includeThoughts: true });
+
+    const openAiMax = createChatModel({
+      id: "m-max-oai",
+      provider: "openai",
+      model: "gpt-5",
+      label: "GPT-5 Max",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      reasoningEffort: "max",
+      contextWindowTokens: 400_000,
+      maxOutputTokens: 128_000,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "sk-oai"
+    }) as unknown as { reasoning?: { effort?: string } };
+    expect(openAiMax.reasoning).toEqual({ effort: "high", summary: "auto" });
+
     // 验证 sendMessage 对 supportsVision 的拦截与多模态 image_url 构造
     const driver = createInMemoryDriver();
     const tinyPngB64 =

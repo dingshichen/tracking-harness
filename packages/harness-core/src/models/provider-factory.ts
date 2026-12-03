@@ -38,7 +38,7 @@ export interface FetchProviderModelsInput {
 }
 
 function mapReasoningToOpenAI(effort: Exclude<ReasoningEffort, "off">): "low" | "medium" | "high" {
-  if (effort === "xhigh") return "high";
+  if (effort === "xhigh" || effort === "max") return "high";
   return effort;
 }
 
@@ -52,6 +52,8 @@ function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): n
       return 10_000;
     case "xhigh":
       return 24_000;
+    case "max":
+      return 32_000;
   }
 }
 
@@ -65,6 +67,8 @@ function mapReasoningBudgetGemini(effort: Exclude<ReasoningEffort, "off">): numb
       return 16_384;
     case "xhigh":
       return 24_576;
+    case "max":
+      return 32_768;
   }
 }
 
@@ -73,7 +77,8 @@ const EFFORT_RANK: Record<ReasoningEffort, number> = {
   low: 0,
   medium: 1,
   high: 2,
-  xhigh: 3
+  xhigh: 3,
+  max: 4
 };
 
 /**

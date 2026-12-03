@@ -11,6 +11,7 @@ import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Select } from "@tracking-harness/ui/primitives";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 const ALL_MODES: PermissionMode[] = ["code", "ask", "plan", "auto"];
 const ALL_TRANSPORTS: Array<{ id: "stdio" | "streamable_http" | "sse"; label: string }> = [
@@ -133,8 +134,8 @@ export const PolicyView: React.FC<{
   const [allowedHostsInput, setAllowedHostsInput] = useState("");
 
   const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const applyOrgSnapshot = (data: OrganizationSummary) => {
     const snap = normalizeOrgSnapshot(data);
@@ -161,8 +162,7 @@ export const PolicyView: React.FC<{
       const data = await client.getOrganization();
       setOrg(data);
       applyOrgSnapshot(data);
-      setSavedNotice(false);
-    } catch (err) {
+      } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   };
@@ -198,7 +198,6 @@ export const PolicyView: React.FC<{
 
   const toggleAllowedMode = (mode: PermissionMode) => {
     if (!canWrite) return;
-    setSavedNotice(false);
     const isRemoving = allowedModes.includes(mode);
     if (isRemoving && allowedModes.length <= 1) return;
     const next = isRemoving
@@ -212,7 +211,6 @@ export const PolicyView: React.FC<{
 
   const toggleAllowedTransport = (transport: "stdio" | "sse" | "streamable_http") => {
     if (!canWrite) return;
-    setSavedNotice(false);
     setAllowedTransports((prev) => {
       if (prev.includes(transport)) {
         return prev.length > 1 ? prev.filter((t) => t !== transport) : prev;
@@ -228,21 +226,18 @@ export const PolicyView: React.FC<{
       .map((s) => s.trim())
       .filter(Boolean);
     if (parts.length === 0) return;
-    setSavedNotice(false);
     setDeniedTools((prev) => normalizeToolRulePatternList([...prev, ...parts]));
     setToolPatternDraft("");
   };
 
   const removeDeniedToolPattern = (pattern: string) => {
     if (!canWrite) return;
-    setSavedNotice(false);
     setDeniedTools((prev) => prev.filter((item) => item !== pattern));
   };
 
   const handleDiscard = () => {
     if (!org || saving) return;
     applyOrgSnapshot(org);
-    setSavedNotice(false);
     setError(null);
   };
 
@@ -250,7 +245,6 @@ export const PolicyView: React.FC<{
     e.preventDefault();
     if (!canWrite) return;
     setSaving(true);
-    setSavedNotice(false);
     setError(null);
     try {
       const nextAllowed = ALL_MODES.filter((m) => allowedModes.includes(m));
@@ -283,9 +277,10 @@ export const PolicyView: React.FC<{
       };
       setOrg(normalizedUpdated);
       applyOrgSnapshot(normalizedUpdated);
-      setSavedNotice(true);
+      toast.success("已保存组织安全策略并同步生效");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -329,13 +324,6 @@ export const PolicyView: React.FC<{
                       <StatusBadge tone="warn" label="存在未保存变更" />
                       <span data-testid="policy-unsaved-notice" className="text-fg-secondary">
                         策略草稿尚未保存，点击右侧「保存组织策略」后同步生效
-                      </span>
-                    </>
-                  ) : savedNotice ? (
-                    <>
-                      <StatusBadge tone="success" label="已同步" />
-                      <span data-testid="policy-saved-notice" className="text-status-success-fg">
-                        已保存策略并同步生效
                       </span>
                     </>
                   ) : (
@@ -390,8 +378,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={name}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setName(e.target.value);
+                                        setName(e.target.value);
                     }}
                     className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
@@ -412,8 +399,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={effectiveDefaultMode}
                     onValueChange={(val) => {
-                      setSavedNotice(false);
-                      setDefaultMode(val as PermissionMode);
+                                        setDefaultMode(val as PermissionMode);
                     }}
                     options={visibleAllowedModes.map((m) => ({
                       value: m,
@@ -502,8 +488,7 @@ export const PolicyView: React.FC<{
                         type="text"
                         value={toolPatternDraft}
                         onChange={(e) => {
-                          setSavedNotice(false);
-                          setToolPatternDraft(e.target.value);
+                                                setToolPatternDraft(e.target.value);
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
@@ -560,8 +545,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={maxRunning}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setMaxRunning(Number(e.target.value));
+                                        setMaxRunning(Number(e.target.value));
                     }}
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
@@ -580,8 +564,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={maxSandboxes}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setMaxSandboxes(Number(e.target.value));
+                                        setMaxSandboxes(Number(e.target.value));
                     }}
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
@@ -600,8 +583,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={retentionDays}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setRetentionDays(Number(e.target.value));
+                                        setRetentionDays(Number(e.target.value));
                     }}
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
@@ -619,8 +601,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={sandboxImage}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setSandboxImage(e.target.value);
+                                        setSandboxImage(e.target.value);
                     }}
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
@@ -640,8 +621,7 @@ export const PolicyView: React.FC<{
                   disabled={!canWrite}
                   value={prefix}
                   onChange={(e) => {
-                    setSavedNotice(false);
-                    setPrefix(e.target.value);
+                                    setPrefix(e.target.value);
                   }}
                   placeholder="例如：始终遵守公司安全红线，禁止外发未授权源码..."
                   className="w-full rounded-xl p-3 outline-none disabled:opacity-60 bg-composer border border-subtle"
@@ -669,8 +649,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     checked={allowCustomMcp}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setAllowCustomMcp(e.target.checked);
+                                        setAllowCustomMcp(e.target.checked);
                     }}
                   />
                   <span>{allowCustomMcp ? "允许自定义" : "仅限组织目录"}</span>
@@ -718,8 +697,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={allowedCommandsInput}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setAllowedCommandsInput(e.target.value);
+                                        setAllowedCommandsInput(e.target.value);
                     }}
                     placeholder="npx, uvx, node"
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
@@ -739,8 +717,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={blockedCommandsInput}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setBlockedCommandsInput(e.target.value);
+                                        setBlockedCommandsInput(e.target.value);
                     }}
                     placeholder="bash, sh, powershell, cmd"
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
@@ -760,8 +737,7 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={allowedHostsInput}
                     onChange={(e) => {
-                      setSavedNotice(false);
-                      setAllowedHostsInput(e.target.value);
+                                        setAllowedHostsInput(e.target.value);
                     }}
                     placeholder="mcp.example.com, *.internal.corp"
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"

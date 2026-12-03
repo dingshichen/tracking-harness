@@ -2443,6 +2443,64 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(modelRes.status).toBe(200);
     const createdModel = (await modelRes.json()) as { reasoningEffort: string };
     expect(createdModel.reasoningEffort).toBe("off");
+
+    // 6. CHECK 约束放行 reasoningEffort = "max"（最高）并持久化生图、生视频能力与参数
+    const mediaModelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-media-max",
+        label: "Mock Media Max",
+        enabled: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+        reasoningEffort: "max",
+        supportsImageGeneration: true,
+        imageGenerationConfig: {
+          defaultResolution: "1024x1024",
+          defaultAspectRatio: "1:1",
+          defaultQuality: "hd",
+          maxCount: 4
+        },
+        supportsVideoGeneration: true,
+        videoGenerationConfig: {
+          defaultResolution: "1080p",
+          defaultAspectRatio: "16:9",
+          defaultDurationSeconds: 10,
+          defaultFps: 30
+        },
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 16_384,
+        temperature: 0.2
+      })
+    });
+    expect(mediaModelRes.status).toBe(200);
+    const savedMediaModel = (await mediaModelRes.json()) as {
+      reasoningEffort: string;
+      supportedReasoningEfforts: string[];
+      supportsImageGeneration: boolean;
+      imageGenerationConfig: { defaultResolution?: string; defaultQuality?: string; maxCount?: number } | null;
+      supportsVideoGeneration: boolean;
+      videoGenerationConfig: { defaultResolution?: string; defaultDurationSeconds?: number; defaultFps?: number } | null;
+    };
+    expect(savedMediaModel.reasoningEffort).toBe("max");
+    expect(savedMediaModel.supportedReasoningEfforts).toContain("max");
+    expect(savedMediaModel.supportsImageGeneration).toBe(true);
+    expect(savedMediaModel.imageGenerationConfig).toMatchObject({
+      defaultResolution: "1024x1024",
+      defaultQuality: "hd",
+      maxCount: 4
+    });
+    expect(savedMediaModel.supportsVideoGeneration).toBe(true);
+    expect(savedMediaModel.videoGenerationConfig).toMatchObject({
+      defaultResolution: "1080p",
+      defaultDurationSeconds: 10,
+      defaultFps: 30
+    });
   }, 15_000);
 
   it("isolates /api/me/usage, /api/me/quotas, and /api/auth/sessions across switched organizations and rejects cross-user revocations (#96)", async () => {

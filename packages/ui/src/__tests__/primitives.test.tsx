@@ -122,6 +122,63 @@ describe("UI primitives", () => {
     expect(screen.queryByRole("listbox", { name: "选项选择列表" })).toBeNull();
   });
 
+  it("supports local search filtering, empty state, keyboard selection, and query reset in searchable Select", () => {
+    const onValueChange = vi.fn();
+    render(
+      <Select
+        aria-label="关联模型选择"
+        searchable
+        searchPlaceholder="搜索模型名或 ID..."
+        searchAriaLabel="过滤关联模型"
+        searchEmptyText="未找到匹配模型"
+        value=""
+        onValueChange={onValueChange}
+        options={[
+          { value: "", label: "不关联（自定义）" },
+          {
+            value: "anthropic/claude-sonnet-4-5",
+            label: "Anthropic / Claude Sonnet 4.5",
+            searchKeywords: "claude-sonnet-4-5 claude"
+          },
+          {
+            value: "openai/gpt-5",
+            label: "OpenAI / GPT-5",
+            searchKeywords: "gpt-5 reasoning"
+          }
+        ]}
+      />
+    );
+
+    const trigger = screen.getByRole("button", { name: "关联模型选择" });
+    fireEvent.click(trigger);
+
+    const listbox = screen.getByRole("listbox", { name: "关联模型选择列表" });
+    const searchInput = within(listbox).getByLabelText("过滤关联模型") as HTMLInputElement;
+    expect(searchInput.placeholder).toBe("搜索模型名或 ID...");
+
+    // 本地过滤仅展示匹配选项
+    fireEvent.change(searchInput, { target: { value: "sonnet" } });
+    expect(within(listbox).queryByRole("option", { name: "OpenAI / GPT-5" })).toBeNull();
+    expect(within(listbox).getByRole("option", { name: "Anthropic / Claude Sonnet 4.5" })).toBeTruthy();
+
+    // 匹配不到时显示空态提示
+    fireEvent.change(searchInput, { target: { value: "not-exist-xyz" } });
+    expect(within(listbox).getByText("未找到匹配模型")).toBeTruthy();
+
+    // 清空搜索恢复全部选项并通过键盘确认选中，再次打开时搜索框已清空
+    fireEvent.click(within(listbox).getByRole("button", { name: "清空搜索" }));
+    fireEvent.change(searchInput, { target: { value: "gpt-5" } });
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(onValueChange).toHaveBeenCalledWith("openai/gpt-5");
+    expect(screen.queryByRole("listbox", { name: "关联模型选择列表" })).toBeNull();
+
+    fireEvent.click(trigger);
+    const reopenedSearch = within(screen.getByRole("listbox", { name: "关联模型选择列表" })).getByLabelText(
+      "过滤关联模型"
+    ) as HTMLInputElement;
+    expect(reopenedSearch.value).toBe("");
+  });
+
   it("renders DropdownButton with menu items, multi-select mode, and Escape isolation inside ModalBackdrop", () => {
     const onExport = vi.fn();
     const onToggleMember = vi.fn();

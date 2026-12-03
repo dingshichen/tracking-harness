@@ -11,6 +11,7 @@ import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 /**
  * 面向所有登录用户的个人资料编辑、修改密码、组织切换与全端登录设备管理视图。
@@ -37,19 +38,18 @@ export const MyProfileView: React.FC<{
 }) => {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [savingProfile, setSavingProfile] = useState(false);
-  const [profileMsg, setProfileMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [revokeOtherSessions, setRevokeOtherSessions] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
-  const [passwordMsg, setPasswordMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const [sessions, setSessions] = useState<AuthSessionSummary[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [switchingOrg, setSwitchingOrg] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
   const switchingOrgRef = useRef(false);
   const sessionBusy = useBusyGuard();
 
@@ -78,17 +78,16 @@ export const MyProfileView: React.FC<{
     e.preventDefault();
     const clean = displayName.trim();
     if (!clean) {
-      setProfileMsg({ ok: false, text: "显示名称不能为空。" });
+      toast.warn("显示名称不能为空。");
       return;
     }
     setSavingProfile(true);
-    setProfileMsg(null);
     try {
       const updated = await client.updateMyProfile({ displayName: clean });
       onUserUpdated(updated);
-      setProfileMsg({ ok: true, text: "个人资料已更新。" });
+      toast.success("个人资料已更新");
     } catch (err) {
-      setProfileMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingProfile(false);
     }
@@ -96,17 +95,16 @@ export const MyProfileView: React.FC<{
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPasswordMsg(null);
     if (!currentPassword || !newPassword) {
-      setPasswordMsg({ ok: false, text: "请输入当前密码和新密码。" });
+      toast.warn("请输入当前密码和新密码。");
       return;
     }
     if (newPassword.length < 8) {
-      setPasswordMsg({ ok: false, text: "新密码长度不能少于 8 位。" });
+      toast.warn("新密码长度不能少于 8 位。");
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordMsg({ ok: false, text: "两次输入的新密码不一致。" });
+      toast.warn("两次输入的新密码不一致。");
       return;
     }
 
@@ -120,15 +118,14 @@ export const MyProfileView: React.FC<{
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      setPasswordMsg({
-        ok: true,
-        text: res.revokedSessions
-          ? `密码已修改，并已下线 ${res.revokedSessions} 个其他设备会话。`
-          : "密码已成功修改。"
-      });
+      toast.success(
+        res.revokedSessions
+          ? `密码已修改，并已下线 ${res.revokedSessions} 个其他设备会话`
+          : "密码已成功修改"
+      );
       await loadSessions();
     } catch (err) {
-      setPasswordMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingPassword(false);
     }
@@ -140,8 +137,10 @@ export const MyProfileView: React.FC<{
       try {
         await client.revokeMySession(sessionId);
         await loadSessions();
+        toast.success("已下线该登录设备");
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -153,8 +152,11 @@ export const MyProfileView: React.FC<{
     setError(null);
     try {
       await onSwitchOrganization(nextOrgId);
+      const nextOrgName = organizations.find((o) => o.orgId === nextOrgId)?.orgName ?? nextOrgId;
+      toast.success(`已切换当前组织至「${nextOrgName}」`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       switchingOrgRef.current = false;
       setSwitchingOrg(false);
@@ -281,17 +283,6 @@ export const MyProfileView: React.FC<{
               />
             </div>
 
-            {profileMsg && (
-              <div
-                role="status"
-                className={`rounded-xl px-3 py-2 text-xs ${
-                  profileMsg.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
-                }`}
-              >
-                {profileMsg.text}
-              </div>
-            )}
-
             <Button type="submit" variant="primary" size="md" disabled={savingProfile} className="px-4">
               {savingProfile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
               <span>保存资料</span>
@@ -368,17 +359,6 @@ export const MyProfileView: React.FC<{
               />
               <span>修改后强制下线其他所有登录设备</span>
             </label>
-
-            {passwordMsg && (
-              <div
-                role="status"
-                className={`rounded-xl px-3 py-2 text-xs ${
-                  passwordMsg.ok ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
-                }`}
-              >
-                {passwordMsg.text}
-              </div>
-            )}
 
             <Button type="submit" variant="primary" size="md" disabled={savingPassword} className="px-4">
               {savingPassword ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}

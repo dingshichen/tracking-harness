@@ -36,6 +36,7 @@ import type {
   ProviderCheckResult,
   QuotaRule,
   QuotaRuleUpsertInput,
+  ReasoningEffort,
   SandboxRolloutSummary,
   SessionDetail,
   SingleSpaceUpgradeResult,
@@ -453,6 +454,7 @@ export class AdminControlCenterClient {
     sandboxImage?: string;
     systemInstructionsPrefix?: string;
     botModelId?: string | null;
+    botReasoningEffort?: ReasoningEffort | null;
     mcpPolicy?: McpSecurityPolicy;
   }): Promise<OrganizationSummary> {
     return this.rawRequest<OrganizationSummary>("/api/admin/organization", {

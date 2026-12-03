@@ -10,6 +10,7 @@ import {
   type OrgRole,
   type PermissionMode,
   type PlatformRole,
+  type ReasoningEffort,
   type UpdateOrgMemberInput,
   type UserStatus
 } from "@tracking-harness/protocol";
@@ -63,6 +64,7 @@ export interface UpdateOrganizationInput {
   sandboxImage?: string;
   systemInstructionsPrefix?: string;
   botModelId?: string | null;
+  botReasoningEffort?: ReasoningEffort | null;
   mcpPolicy?: McpSecurityPolicy;
 }
 
@@ -168,6 +170,14 @@ export class OrgUserService {
       }
     }
 
+    let nextBotReasoningEffort: ReasoningEffort | null = current.botReasoningEffort ?? null;
+    if (patch.botReasoningEffort !== undefined) {
+      nextBotReasoningEffort = patch.botReasoningEffort ?? null;
+    } else if (patch.botModelId !== undefined && nextBotModelId !== (current.botModelId ?? null)) {
+      // 切换 Bot 模型但未显式传入推理强度时保留当前设置或由管理员同时指定
+      nextBotReasoningEffort = current.botReasoningEffort ?? null;
+    }
+
     const res = await this.db.query(
       `UPDATE cc_organizations
        SET name = $1,
@@ -183,8 +193,9 @@ export class OrgUserService {
            system_instructions_prefix = $11,
            mcp_policy_json = $12::jsonb,
            bot_model_id = $13,
+           bot_reasoning_effort = $14,
            updated_at = NOW()
-       WHERE id = $14
+       WHERE id = $15
        RETURNING *`,
       [
         nextName,
@@ -200,6 +211,7 @@ export class OrgUserService {
         nextPrefix,
         JSON.stringify(nextMcpPolicy),
         nextBotModelId,
+        nextBotReasoningEffort,
         orgId
       ]
     );

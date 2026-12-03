@@ -19,6 +19,7 @@ import {
   formatDateTime,
   useBusyGuard
 } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 /**
  * 用户与登录会话治理视图：新增用户、角色调整、立即启停用户（吊销会话及停止沙箱）、活跃登录终端管理。
@@ -31,6 +32,7 @@ export const UsersView: React.FC<{
   const [users, setUsers] = useState<OrgMemberSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const [createOpen, setCreateOpen] = useState(false);
   const [email, setEmail] = useState("");
@@ -84,9 +86,10 @@ export const UsersView: React.FC<{
     if (!canWrite) return;
     setSaving(true);
     setError(null);
+    const createdEmail = email.trim();
     try {
       await client.createUser({
-        email: email.trim(),
+        email: createdEmail,
         displayName: displayName.trim(),
         password,
         orgRole
@@ -97,8 +100,10 @@ export const UsersView: React.FC<{
       setPassword("");
       setOrgRole("member");
       await load();
+      toast.success(`已添加成员「${createdEmail}」`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -113,8 +118,10 @@ export const UsersView: React.FC<{
         await client.updateMember(member.userId, { status: nextStatus });
         setConfirmDisableUserId((prev) => (prev === member.userId ? null : prev));
         await load();
+        toast.success(`已${nextStatus === "disabled" ? "禁用" : "启用"}成员「${member.email}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -126,8 +133,10 @@ export const UsersView: React.FC<{
       try {
         await client.updateMember(member.userId, { orgRole: role });
         await load();
+        toast.success(`已更新成员「${member.email}」角色为${formatOrgRoleLabel(role)}`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -140,8 +149,10 @@ export const UsersView: React.FC<{
         await client.revokeSession(sessionId);
         setConfirmRevokeSessionId((prev) => (prev === sessionId ? null : prev));
         await openSessions(selectedUser);
+        toast.success("已强制下线该登录会话");
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };

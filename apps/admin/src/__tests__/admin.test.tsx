@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_MCP_SECURITY_POLICY,
@@ -11,6 +11,7 @@ import {
   type CloudSessionSpaceRuntimeDetail,
   type CloudSessionSpaceSummary,
   type ControlModelSummary,
+  type ControlModelUpsertInput,
   type ControlProviderSummary,
   type ModelCatalogEntry,
   type ModelCatalogResponse,
@@ -28,6 +29,7 @@ import {
   savePersistedAdminSession
 } from "../api/admin-client.js";
 import { App } from "../App.js";
+import { AdminToastProvider, useAdminToast } from "../components/AdminToast.js";
 import { AuditLogsView } from "../components/AuditLogsView.js";
 import { MyUsageView } from "../components/MyUsageView.js";
 import { QuotasUsageView } from "../components/QuotasUsageView.js";
@@ -1172,20 +1174,37 @@ describe("apps/admin Control Center Console", () => {
     await waitFor(() => {
       expect(syncSpy).toHaveBeenCalledTimes(1);
     });
+    expect((await screen.findByTestId("admin-toast-viewport")).textContent).toContain("已同步 52 个知名大模型元数据");
 
-    // 2. 输入自定义模型 ID 并选择关联知名模型，自动带出读图、上下文与推理参数
-    const addForm = screen.getByTestId("admin-add-model-form-prov-org-1");
+    // 2. 展开供应商详情默认不渲染内联空白表单；点击「新增模型」弹出浮动模态框并支持下拉搜索过滤
+    expect(screen.queryByTestId("admin-add-model-form-prov-org-1")).toBeNull();
+    fireEvent.click(screen.getByTestId("admin-provider-add-model-btn-prov-org-1"));
+    const modal = await screen.findByTestId("admin-model-editor-modal");
+    expect(modal.getAttribute("role")).toBe("dialog");
+
+    const addForm = within(modal).getByTestId("admin-add-model-form-prov-org-1");
+    expect(within(addForm).queryByLabelText("搜索知名模型")).toBeNull();
+    expect(within(addForm).queryByLabelText("筛选知名模型厂商")).toBeNull();
+
     fireEvent.change(within(addForm).getByLabelText("为 prov-org-1 添加模型 ID"), {
       target: { value: "my-proxy/claude-custom" }
     });
-    selectCustomSelectOption(
-      within(addForm).getByLabelText("选择关联知名模型"),
-      "anthropic/claude-sonnet-4-5"
+
+    // 通过下拉列表内建本地搜索框过滤并选择关联已知大模型
+    const catalogSelect = within(addForm).getByLabelText("选择关联知名模型");
+    fireEvent.click(catalogSelect);
+    const catalogListbox = getCustomSelectListbox(catalogSelect);
+    const searchInput = within(catalogListbox).getByLabelText("过滤关联已知大模型") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "sonnet" } });
+    fireEvent.click(
+      Array.from(catalogListbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+        (el) => el.dataset.value === "anthropic/claude-sonnet-4-5"
+      )!
     );
 
-    const visionCheckbox = within(addForm).getByLabelText("支持读图") as HTMLInputElement;
+    const visionSwitch = within(addForm).getByLabelText("支持读图");
     const ctxInput = within(addForm).getByLabelText("最大上下文长度") as HTMLInputElement;
-    expect(visionCheckbox.checked).toBe(true);
+    expect(visionSwitch.getAttribute("aria-checked")).toBe("true");
     expect(ctxInput.value).toBe("200000");
 
     // 3. 手动覆写最大上下文长度为 300000 后提交
@@ -1206,6 +1225,9 @@ describe("apps/admin Control Center Console", () => {
         contextWindowTokens: 300_000
       })
     );
+    await waitFor(() => {
+      expect(screen.queryByTestId("admin-model-editor-modal")).toBeNull();
+    });
   });
 
   it("persists dark theme preference, expands audit detail JSON, and renders quota labels with USD unit and target selectors (#92)", async () => {
@@ -1386,18 +1408,24 @@ describe("apps/admin Control Center Console", () => {
     const myDenied = await screen.findByTestId("my-resources-denied-tools");
     expect(within(myDenied).getByText("execute")).toBeTruthy();
 
-    // 供应商与模型编辑区支持将默认推理强度设为 off（快速模式）
+    // 供应商与模型编辑区弹出模态框后支持将默认推理强度设为 off（快速模式）与 max（「最高」）
     fireEvent.click(within(nav).getByText("供应商与模型"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
     });
-    const addForm = await screen.findByTestId("admin-add-model-form-prov-org-1");
-    const reasoningToggle = within(addForm).getByLabelText("支持深度推理") as HTMLInputElement;
-    if (!reasoningToggle.checked) {
+    fireEvent.click(await screen.findByTestId("admin-provider-add-model-btn-prov-org-1"));
+    const modal = await screen.findByTestId("admin-model-editor-modal");
+    const addForm = within(modal).getByTestId("admin-add-model-form-prov-org-1");
+    const reasoningToggle = within(addForm).getByLabelText("支持深度推理");
+    if (reasoningToggle.getAttribute("aria-checked") !== "true") {
       fireEvent.click(reasoningToggle);
     }
+    const maxEffortBtn = within(addForm).getByRole("button", { name: "最高" });
+    fireEvent.click(maxEffortBtn);
     const effortSelect = within(addForm).getByLabelText("默认推理强度") as HTMLButtonElement;
-    expect(readCustomSelectOptions(effortSelect).some((o) => o.value === "off")).toBe(true);
+    const effortOpts = readCustomSelectOptions(effortSelect);
+    expect(effortOpts.some((o) => o.value === "off")).toBe(true);
+    expect(effortOpts.some((o) => o.value === "max" && o.text === "最高")).toBe(true);
   });
 });
 
@@ -1796,6 +1824,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByRole("alert").textContent).toContain("Workspace volume busy");
       expect(wsConfirmBtn.disabled).toBe(false);
     });
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
     wsDef = null;
     fireEvent.click(wsConfirmBtn);
     await waitFor(() => {
@@ -1827,6 +1856,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByRole("alert").textContent).toContain("Model delete denied");
       expect(modConfirmBtn.disabled).toBe(false);
     });
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
     modDef = null;
     fireEvent.click(modConfirmBtn);
     await waitFor(() => {
@@ -1856,6 +1886,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByRole("alert").textContent).toContain("Provider still has active models");
       expect(provConfirmBtn.disabled).toBe(false);
     });
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
     provDef = null;
     fireEvent.click(provConfirmBtn);
     await waitFor(() => {
@@ -1886,6 +1917,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByRole("alert").textContent).toContain("Quota rule delete failed");
       expect(quotaConfirmBtn.disabled).toBe(false);
     });
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
     quotaDef = null;
     fireEvent.click(quotaConfirmBtn);
     await waitFor(() => {
@@ -1917,6 +1949,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByRole("alert").textContent).toContain("Cannot disable member right now");
       expect(disableConfirmBtn.disabled).toBe(false);
     });
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
     memberDef = null;
     fireEvent.click(disableConfirmBtn);
     await waitFor(() => {
@@ -2062,6 +2095,7 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       expect(screen.getByRole("alert").textContent).toContain("Switch organization forbidden");
       expect(orgSelect.disabled).toBe(false);
     });
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
 
     // 远程下线会话挂起锁定与报错显示 role="alert"
     const desktopRow = screen.getByTestId("my-session-row-sess-desktop");
@@ -2197,7 +2231,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["ask", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("ask");
 
-    // 4. 修改 MCP 策略并保存，验证成功提示出现且脏态归零
+    // 4. 修改 MCP 策略并保存，验证右上角通知弹出且脏态归零
     fireEvent.change(within(policyView).getByLabelText("Stdio 允许命令白名单"), {
       target: { value: "npx, uvx" }
     });
@@ -2212,14 +2246,13 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
           })
         })
       );
-      expect(within(saveBar).getByTestId("policy-saved-notice")).toBeTruthy();
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存组织安全策略");
     });
     expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
     expect(saveBtn.disabled).toBe(true);
 
-    // 5. 保存后发生任何二次修改，必须立即清除过期成功提示并重新展示未保存提示
+    // 5. 保存后发生任何二次修改，重新展示未保存提示
     fireEvent.click(within(policyView).getByRole("button", { name: "+ browser_*" }));
-    expect(within(saveBar).queryByTestId("policy-saved-notice")).toBeNull();
     expect(within(saveBar).getByTestId("policy-unsaved-notice")).toBeTruthy();
     expect(saveBtn.disabled).toBe(false);
   });
@@ -2520,7 +2553,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     await waitFor(() => {
       expect(createProviderSpy).toHaveBeenCalledTimes(1);
-      expect(screen.getByTestId("admin-providers-action-notice").textContent).toContain(
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
         "已添加组织供应商「企业 OpenAI 主线路」"
       );
       expect(screen.getByTestId("admin-provider-card-prov-new-146")).toBeTruthy();
@@ -3102,9 +3135,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.click(enableCheckbox);
     fireEvent.click(saveCfgBtn);
     await waitFor(() => {
-      const savedNotice = within(statusBar).getByTestId("web-tools-config-saved-notice");
-      expect(savedNotice.getAttribute("role")).toBe("status");
-      expect(savedNotice.textContent).toContain("已保存并同步");
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存并同步");
       expect(within(statusBar).getByText("已同步")).toBeTruthy();
     });
 
@@ -3140,16 +3171,17 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.click(within(form).getByRole("button", { name: "确认添加" }));
 
     await waitFor(() => {
-      const notice = within(view).getByTestId("web-tools-action-notice");
-      expect(notice.getAttribute("role")).toBe("status");
-      expect(notice.textContent).toContain("已添加联网供应商「DeepSeek 官方联网搜索」");
+      const viewport = screen.getByTestId("admin-toast-viewport");
+      expect(viewport.textContent).toContain("已添加联网供应商「DeepSeek 官方联网搜索」");
     });
 
     // 关闭操作成功提示条
-    fireEvent.click(within(view).getByRole("button", { name: "关闭操作提示" }));
-    expect(within(view).queryByTestId("web-tools-action-notice")).toBeNull();
+    for (const closeBtn of screen.getAllByRole("button", { name: "关闭通知" })) {
+      fireEvent.click(closeBtn);
+    }
+    expect(screen.queryByTestId("admin-toast-viewport")).toBeNull();
 
-    // 4. 编辑态下右上角切换为「收起表单」，防止误触覆盖；编辑/启停/删除均有成功提示条
+    // 4. 编辑态下右上角切换为「收起表单」，防止误触覆盖；编辑/启停/删除均从右上角弹出通知
     fireEvent.click(within(view).getByRole("button", { name: "编辑 DeepSeek 官方联网搜索" }));
     const editForm = within(view).getByTestId("web-tool-provider-form");
     expect(within(editForm).getByText("编辑联网供应商")).toBeTruthy();
@@ -3161,15 +3193,15 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     await waitFor(() => {
       expect(updateWebToolSpy).toHaveBeenCalled();
-      const notice = within(view).getByTestId("web-tools-action-notice");
-      expect(notice.getAttribute("role")).toBe("status");
-      expect(notice.textContent).toContain("已更新联网供应商「DeepSeek 主线路」");
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
+        "已更新联网供应商「DeepSeek 主线路」"
+      );
     });
 
     const row = await within(view).findByTestId("web-tool-provider-row-wtp-161");
     fireEvent.click(within(row).getByRole("button", { name: "停用" }));
     await waitFor(() => {
-      expect(within(view).getByTestId("web-tools-action-notice").textContent).toContain(
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
         "已停用联网供应商「DeepSeek 主线路」"
       );
     });
@@ -3178,7 +3210,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.click(within(row).getByRole("button", { name: "确认删除 DeepSeek 主线路" }));
     await waitFor(() => {
       expect(deleteWebToolSpy).toHaveBeenCalledWith("wtp-161");
-      expect(within(view).getByTestId("web-tools-action-notice").textContent).toContain(
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
         "已删除联网供应商「DeepSeek 主线路」"
       );
     });
@@ -3469,6 +3501,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       modelKey: "gpt-5.2",
       label: "GPT-5.2",
       enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
       reasoningEffort: "high",
       contextWindowTokens: 128_000,
       maxOutputTokens: 16_384,
@@ -3482,13 +3516,16 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       updatedAt: now
     };
     let currentOrg = makeOrg();
-    const updateOrgSpy = vi.fn(async (patch: { botModelId?: string | null }) => {
-      currentOrg = {
-        ...currentOrg,
-        botModelId: patch.botModelId ?? null
-      };
-      return currentOrg;
-    });
+    const updateOrgSpy = vi.fn(
+      async (patch: { botModelId?: string | null; botReasoningEffort?: string | null }) => {
+        currentOrg = {
+          ...currentOrg,
+          botModelId: patch.botModelId ?? null,
+          botReasoningEffort: (patch.botReasoningEffort ?? null) as OrganizationSummary["botReasoningEffort"]
+        };
+        return currentOrg;
+      }
+    );
 
     const adminClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
@@ -3509,18 +3546,27 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     const opts = readCustomSelectOptions(selectTrigger);
     expect(opts.some((o) => o.value === "mod-bot-a" && o.text.includes("GPT-5.2"))).toBe(true);
 
-    // 选择模型并保存
+    // 选择模型与推理强度（「最高」）并保存
     fireEvent.click(selectTrigger);
     const listbox = getCustomSelectListbox(selectTrigger);
     const targetOpt = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
       (el) => el.dataset.value === "mod-bot-a"
     )!;
     fireEvent.click(targetOpt);
+
+    const botEffortSelect = within(botModelCard).getByTestId("admin-bot-reasoning-effort-select");
+    expect(readCustomSelectOptions(botEffortSelect).some((o) => o.value === "max" && o.text === "最高")).toBe(true);
+    selectCustomSelectOption(botEffortSelect, "max");
+
     fireEvent.click(within(botModelCard).getByTestId("admin-bot-model-save-btn"));
 
     await waitFor(() => {
-      expect(updateOrgSpy).toHaveBeenCalledWith({ botModelId: "mod-bot-a" });
+      expect(updateOrgSpy).toHaveBeenCalledWith({
+        botModelId: "mod-bot-a",
+        botReasoningEffort: "max"
+      });
       expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 运行模型")).toBeTruthy();
+      expect(within(botModelCard).getByText("推理：最高")).toBeTruthy();
     });
 
     // 审计员仅只读查看，不可保存
@@ -3542,6 +3588,167 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
     const auditorCard = await screen.findByTestId("admin-bot-model-card");
     expect((within(auditorCard).getByTestId("admin-bot-model-select") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(auditorCard).getByTestId("admin-bot-reasoning-effort-select") as HTMLButtonElement).disabled).toBe(true);
     expect(within(auditorCard).queryByTestId("admin-bot-model-save-btn")).toBeNull();
+  });
+
+  it("validates top-right auto-dismissing AdminToast (manual close, timer dismiss, hover pause), single-row provider header, modal-based add/edit, and image/video gen params", async () => {
+    vi.useFakeTimers();
+    try {
+      const ToastProbe: React.FC = () => {
+        const toast = useAdminToast();
+        return (
+          <div>
+            <button type="button" onClick={() => toast.success("保存成功")}>
+              触发成功通知
+            </button>
+            <button type="button" onClick={() => toast.error("操作失败")}>
+              触发错误通知
+            </button>
+          </div>
+        );
+      };
+      render(
+        <AdminToastProvider>
+          <ToastProbe />
+        </AdminToastProvider>
+      );
+
+      // 1. 弹出右上角通知，验证固定右上角容器与手动关闭按钮
+      fireEvent.click(screen.getByRole("button", { name: "触发成功通知" }));
+      const viewport = screen.getByTestId("admin-toast-viewport");
+      expect(viewport.className).toContain("fixed");
+      expect(viewport.className).toContain("right-4");
+      expect(viewport.className).toContain("top-4");
+
+      const firstItem = screen.getByTestId("admin-toast-item");
+      expect(firstItem.textContent).toContain("保存成功");
+
+      // 悬停暂停自动消失，即使经过 5 秒也不消失
+      fireEvent.mouseEnter(firstItem);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(screen.getByTestId("admin-toast-item")).toBeTruthy();
+
+      // 移开鼠标后经过剩余时间自动消失
+      fireEvent.mouseLeave(firstItem);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(screen.queryByTestId("admin-toast-item")).toBeNull();
+
+      // 点击关闭按钮立即移除错误通知
+      fireEvent.click(screen.getByRole("button", { name: "触发错误通知" }));
+      const errItem = screen.getByTestId("admin-toast-item");
+      expect(errItem.getAttribute("role")).toBe("alert");
+      fireEvent.click(within(errItem).getByRole("button", { name: "关闭通知" }));
+      expect(screen.queryByTestId("admin-toast-item")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    cleanup();
+
+    // 2. 验证供应商列表头部与按钮处于同一行、展开不显示内联空白表单、点击新增模型弹窗配置生图与生视频参数
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-media-gen"
+    });
+    const upsertModelSpy = vi.fn(async (input: ControlModelUpsertInput) => ({
+      id: "mod-media-1",
+      providerId: input.providerId,
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org" as const,
+      providerType: "openai" as const,
+      providerName: "主供应商",
+      modelKey: input.modelKey,
+      label: input.label,
+      enabled: true,
+      catalogModelId: input.catalogModelId ?? null,
+      supportsVision: Boolean(input.supportsVision),
+      supportsImageGeneration: Boolean(input.supportsImageGeneration),
+      imageGenerationConfig: input.imageGenerationConfig ?? null,
+      supportsVideoGeneration: Boolean(input.supportsVideoGeneration),
+      videoGenerationConfig: input.videoGenerationConfig ?? null,
+      supportsReasoning: Boolean(input.supportsReasoning),
+      supportedReasoningEfforts: input.supportedReasoningEfforts ?? [],
+      reasoningEffort: input.reasoningEffort,
+      contextWindowTokens: input.contextWindowTokens ?? 128_000,
+      maxOutputTokens: input.maxOutputTokens ?? 16_384,
+      temperature: 0.2,
+      fallbackModelIds: [],
+      inputPricePerMtok: input.inputPricePerMtok ?? 0,
+      outputPricePerMtok: input.outputPricePerMtok ?? 0,
+      currency: "USD",
+      visibility: "org_all" as const,
+      createdAt: now,
+      updatedAt: now
+    }));
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      upsertModel: upsertModelSpy
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+
+    const provCard = await screen.findByTestId("admin-provider-card-prov-org-1");
+    const provHeader = within(provCard).getByTestId("admin-provider-header-prov-org-1");
+    const checkBtn = within(provCard).getByRole("button", { name: /测速/ });
+    // 供应商标题与操作按钮位于同一 header 行内
+    expect(provHeader.parentElement?.parentElement).toBe(checkBtn.parentElement?.parentElement?.parentElement);
+
+    // 展开态下没有空白的新增模型表单
+    expect(within(provCard).queryByTestId("admin-add-model-form-prov-org-1")).toBeNull();
+
+    // 点击「新增模型」弹出浮动模态框并开启生图、生视频与最高推理参数
+    fireEvent.click(within(provCard).getByTestId("admin-provider-add-model-btn-prov-org-1"));
+    const modal = await screen.findByTestId("admin-model-editor-modal");
+    const form = within(modal).getByTestId("admin-add-model-form-prov-org-1");
+
+    fireEvent.change(within(form).getByLabelText("为 prov-org-1 添加模型 ID"), {
+      target: { value: "omni-studio-v1" }
+    });
+    fireEvent.click(within(form).getByLabelText("支持生图"));
+    selectCustomSelectOption(within(form).getByLabelText("生图默认分辨率"), "1024x1024");
+    selectCustomSelectOption(within(form).getByLabelText("生图默认宽高比"), "1:1");
+    selectCustomSelectOption(within(form).getByLabelText("生图默认画质"), "hd");
+    fireEvent.change(within(form).getByLabelText("单次最大生图张数"), { target: { value: "4" } });
+
+    fireEvent.click(within(form).getByLabelText("支持生视频"));
+    selectCustomSelectOption(within(form).getByLabelText("生视频默认分辨率"), "1080p");
+    selectCustomSelectOption(within(form).getByLabelText("生视频默认宽高比"), "16:9");
+    fireEvent.change(within(form).getByLabelText("生视频默认时长"), { target: { value: "10" } });
+    fireEvent.change(within(form).getByLabelText("生视频默认帧率"), { target: { value: "30" } });
+
+    fireEvent.click(within(form).getByRole("button", { name: "添加模型" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modelKey: "omni-studio-v1",
+          supportsImageGeneration: true,
+          imageGenerationConfig: {
+            defaultResolution: "1024x1024",
+            defaultAspectRatio: "1:1",
+            defaultQuality: "hd",
+            maxCount: 4
+          },
+          supportsVideoGeneration: true,
+          videoGenerationConfig: {
+            defaultResolution: "1080p",
+            defaultAspectRatio: "16:9",
+            defaultDurationSeconds: 10,
+            defaultFps: 30
+          }
+        })
+      );
+    });
   });
 });

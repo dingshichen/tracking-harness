@@ -140,6 +140,9 @@ export interface CloudBotServiceOptions {
     opts?: { requiredModelId?: string }
   ) => Promise<string>;
   resolveBotModelId: (orgId: string) => Promise<string>;
+  resolveBotModelConfig?: (
+    orgId: string
+  ) => Promise<{ modelId: string; reasoningEffort?: ReasoningEffort }>;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
   onRoutinesDisabled?: (routineIds: string[]) => void;
   onRoutinesDeleted?: (routineIds: string[]) => void;
@@ -2681,7 +2684,9 @@ export class CloudBotService {
         first.kind === "onboarding"
           ? undefined
           : await this.listActiveSessionBotRoutines(bot.org_id, bot.id, sess.id);
-      const botModelId = await this.options.resolveBotModelId(bot.org_id);
+      const botModelConfig = this.options.resolveBotModelConfig
+        ? await this.options.resolveBotModelConfig(bot.org_id)
+        : { modelId: await this.options.resolveBotModelId(bot.org_id) };
       if (handle.aborted || abortController.signal.aborted) {
         await this.db
           .query(
@@ -2691,7 +2696,6 @@ export class CloudBotService {
           .catch(() => {});
         return;
       }
-
       const invokePayload: InternalBotInvokeRequest = {
         invocationId,
         sessionId,
@@ -2702,7 +2706,10 @@ export class CloudBotService {
         memoryContent: scopedMemory,
         memoryScopeKey,
         triggerKind: first.kind,
-        modelId: botModelId,
+        modelId: botModelConfig.modelId,
+        ...(botModelConfig.reasoningEffort
+          ? { reasoningEffort: botModelConfig.reasoningEffort }
+          : {}),
         history,
         incomingText,
         ...(activeRoutines && activeRoutines.length > 0 ? { activeRoutines } : {}),
