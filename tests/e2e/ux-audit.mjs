@@ -20475,6 +20475,27 @@ async function main() {
         // 4) 发起群聊 -> @ 点名名单 -> 非阻塞拍板短卡片（收起不等于答复 & 不锁输入栏）-> 口头例行任务
         await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
         await wPage27.locator('[data-testid="sidebar-create-group-item"]').click();
+        await wPage27.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
+        const groupDialogCheck27 = await wPage27.evaluate(() => {
+          const form = document.querySelector('[data-testid="create-group-dialog-form"]');
+          const titleEl = document.querySelector('[data-testid="create-group-title-input"]');
+          const formText = form?.textContent || "";
+          return {
+            hasSplitBotHeader: formText.includes("选择 Bot"),
+            hasSplitUserHeader: formText.includes("选择成员"),
+            hasEmptyBotCopy: formText.includes("还没有 Bot"),
+            placeholder: titleEl?.getAttribute("placeholder") || ""
+          };
+        });
+        if (
+          groupDialogCheck27.hasSplitBotHeader ||
+          groupDialogCheck27.hasSplitUserHeader ||
+          groupDialogCheck27.hasEmptyBotCopy ||
+          groupDialogCheck27.placeholder.includes("留空则按成员名称生成")
+        ) {
+          throw new Error(`27 发起群聊弹窗未与点名名单收口或包含冗余文案 (#271): ${JSON.stringify(groupDialogCheck27)}`);
+        }
+        const createGroupDialogShot = await snap(wPage27, "27d-cloud-create-group-dialog.png");
         await wPage27.locator('[data-testid="create-group-title-input"]').fill("版本发布协同群");
         await wPage27.locator('[data-testid="create-group-dialog-form"] input[type="checkbox"]').first().check();
         await wPage27.locator('[data-testid="create-group-submit-btn"]').click();
@@ -20602,8 +20623,15 @@ async function main() {
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
 
         return {
-          screenshots: [screenshotDm, stopBotScreenshot, screenshotGroup, screenshotCancel],
+          screenshots: [
+            screenshotDm,
+            stopBotScreenshot,
+            createGroupDialogShot,
+            screenshotGroup,
+            screenshotCancel
+          ],
           stopBotScreenshot,
+          createGroupDialogShot,
           telemetry,
           botId: createdBot.id,
           groupSessionId: grp27?.id,
