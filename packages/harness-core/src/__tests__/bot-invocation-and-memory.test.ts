@@ -396,4 +396,48 @@ describe("group-router & cloud bot invocation runner", () => {
     expect(draft.suggestedName).toBe("日报整理约定");
     expect(draft.draftInstructions).toContain("收集各端合入记录");
   });
+
+  it("isolates memory files inside the bot sandbox by memoryScopeKey", async () => {
+    const { driver, files } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const resA = await runCloudBotInvocation(
+      {
+        invocationId: "inv_scope_a",
+        sessionId: "sess_dm_a",
+        sessionKind: "bot_dm",
+        botId: "bot_shared",
+        botName: "协同助手",
+        instructions: "协助工作",
+        memoryContent: "",
+        memoryScopeKey: "user_a",
+        triggerKind: "message",
+        history: [],
+        incomingText: "记住用户 A 偏好简洁表格"
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(resA.updatedMemoryContent).toContain("简洁表格");
+    expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_a.md")).toContain("简洁表格");
+
+    const resB = await runCloudBotInvocation(
+      {
+        invocationId: "inv_scope_b",
+        sessionId: "sess_dm_b",
+        sessionKind: "bot_dm",
+        botId: "bot_shared",
+        botName: "协同助手",
+        instructions: "协助工作",
+        memoryContent: "",
+        memoryScopeKey: "user_b",
+        triggerKind: "message",
+        history: [],
+        incomingText: "记住用户 B 偏好长段总结"
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(resB.updatedMemoryContent).toContain("长段总结");
+    expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_b.md")).toContain("长段总结");
+    expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_a.md")).not.toContain("长段总结");
+  });
 });

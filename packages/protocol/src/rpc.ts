@@ -16,6 +16,7 @@ import {
   AttachmentRefSchema,
   BotDecisionCardSchema,
   BotDetailSchema,
+  BotShareScopeSchema,
   BotSummarySchema,
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
@@ -950,7 +951,9 @@ export const RpcMethodSchemas = {
       botId: z.string().trim().min(1),
       name: z.string().trim().min(1).max(80).optional(),
       instructions: z.string().optional(),
-      memoryContent: z.string().optional()
+      memoryContent: z.string().optional(),
+      shareScope: BotShareScopeSchema.optional(),
+      sharedUserIds: z.array(z.string().trim().min(1)).optional()
     }),
     result: BotDetailSchema
   },

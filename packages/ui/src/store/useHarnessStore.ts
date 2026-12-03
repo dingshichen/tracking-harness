@@ -16,6 +16,7 @@ import {
   type AuthUser,
   type BotDecisionCard,
   type BotDetail,
+  type BotShareScope,
   type BotSummary,
   type ClarifyingQuestion,
   type ContextSnapshot,
@@ -1183,6 +1184,8 @@ export interface HarnessUiState {
     name?: string;
     instructions?: string;
     memoryContent?: string;
+    shareScope?: BotShareScope;
+    sharedUserIds?: string[];
   }) => Promise<BotDetail>;
   deleteCloudBot: (botId: string) => Promise<void>;
   createCloudGroupSession: (input: {
@@ -9561,6 +9564,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...b,
               name: updated.name,
               dmSessionId: updated.dmSessionId,
+              ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+              ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
+              ...(updated.sharedUserIds !== undefined
+                ? { sharedUserIds: updated.sharedUserIds }
+                : {}),
               updatedAt: updated.updatedAt
             }
           : b
@@ -9631,9 +9639,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   updateCloudGroupParticipants: async (input) => {
-    const { executionMode, client } = get();
+    const { executionMode, client, currentUser, activeSessionId } = get();
     if (executionMode !== "cloud") return null;
     const updated = await client.call("session.updateParticipants", input);
+    const selfLeft =
+      input.removeParticipant?.type === "user" &&
+      Boolean(currentUser?.id) &&
+      input.removeParticipant.id === currentUser?.id;
+    if (selfLeft) {
+      if (activeSessionId === input.sessionId) {
+        clearActiveSubscription();
+      }
+      set((s) => ({
+        sessions: s.sessions.filter((sess) => sess.id !== input.sessionId)
+      }));
+      if (activeSessionId === input.sessionId) {
+        const remaining = get().sessions.filter((sess) => !sess.isArchived);
+        if (remaining[0]) {
+          await get().selectSession(remaining[0].id, true);
+        } else {
+          await get().createNewSession();
+        }
+      }
+      return updated;
+    }
     set((s) => ({
       sessions: s.sessions.map((sess) => (sess.id === updated.id ? updated : sess))
     }));

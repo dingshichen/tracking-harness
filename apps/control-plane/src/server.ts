@@ -252,6 +252,11 @@ export async function createControlPlaneServer(
         for (const id of sessionIds) {
           connections.disconnectSession?.(id);
         }
+      },
+      onBotAccessRevoked: (sessionIds) => {
+        for (const sid of sessionIds) {
+          connections.disconnectSession?.(sid);
+        }
       }
     }
   );
