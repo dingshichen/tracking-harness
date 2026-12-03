@@ -18,6 +18,7 @@ import {
   type OrgRole,
   type PermissionMode,
   type PlatformRole,
+  type ReasoningEffort,
   type SsoAuthorizeRequest,
   type SsoAuthorizeResponse,
   type SsoClientType,
@@ -106,6 +107,7 @@ interface OrgRow extends Record<string, unknown> {
   sandbox_image: string;
   system_instructions_prefix: string;
   bot_model_id?: string | null;
+  bot_reasoning_effort?: ReasoningEffort | null;
   mcp_policy_json?: unknown;
   web_tools_config_json?: unknown;
   created_at: unknown;
@@ -176,6 +178,7 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     sandboxImage: row.sandbox_image,
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
     botModelId: row.bot_model_id ?? null,
+    botReasoningEffort: row.bot_reasoning_effort ?? null,
     mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
     webToolsConfig: parseOrgWebToolsConfig(row.web_tools_config_json),
     createdAt: toIso(row.created_at),

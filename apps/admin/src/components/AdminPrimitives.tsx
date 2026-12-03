@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
 import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 
 /**
@@ -8,28 +10,128 @@ import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 export const PanelCard: React.FC<{
   title?: string;
   subtitle?: string;
+  header?: React.ReactNode;
+  headerNoMargin?: boolean;
   actions?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
   "data-testid"?: string;
-}> = ({ title, subtitle, actions, children, className = "", "data-testid": dataTestId }) => (
+}> = ({
+  title,
+  subtitle,
+  header,
+  headerNoMargin = false,
+  actions,
+  children,
+  className = "",
+  "data-testid": dataTestId
+}) => (
   <Card as="section" variant="elevated" padding="md" data-testid={dataTestId} className={className}>
-    {(title || actions) && (
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          {title && <h2 className="text-sm font-semibold">{title}</h2>}
-          {subtitle && (
-            <p className="mt-0.5 text-xs text-fg-secondary">
-              {subtitle}
-            </p>
+    {(title || header || actions) && (
+      <div
+        className={`${
+          headerNoMargin ? "" : "mb-3 "
+        }flex flex-wrap items-center justify-between gap-2`.trim()}
+      >
+        <div className="min-w-0 flex-1">
+          {header ?? (
+            <>
+              {title && <h2 className="text-sm font-semibold">{title}</h2>}
+              {subtitle && (
+                <p className="mt-0.5 text-xs text-fg-secondary">
+                  {subtitle}
+                </p>
+              )}
+            </>
           )}
         </div>
-        {actions && <div className="flex items-center gap-2">{actions}</div>}
+        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
     )}
     {children}
   </Card>
 );
+
+/**
+ * 中控台通用浮动模态框容器：支持 Esc（冒泡阶段，与下拉浮层隔离）、遮罩点击关闭与独立垂直滚动主体。
+ * @author ding.shichen
+ */
+export const AdminModal: React.FC<{
+  open: boolean;
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  children: React.ReactNode;
+  maxWidthClass?: string;
+  "data-testid"?: string;
+}> = ({
+  open,
+  title,
+  subtitle,
+  onClose,
+  children,
+  maxWidthClass = "max-w-xl",
+  "data-testid": dataTestId
+}) => {
+  const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
+
+  if (!open) return null;
+
+  const dialog = (
+    <div
+      data-modal-backdrop="true"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        data-testid={dataTestId}
+        className={`flex max-h-[85vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border border-strong bg-elevated text-fg shadow-popover`}
+      >
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-subtle px-5 py-3.5">
+          <div className="min-w-0 flex-1">
+            <h2 id={titleId} className="text-sm font-semibold">
+              {title}
+            </h2>
+            {subtitle && (
+              <p className="mt-0.5 text-[11px] text-fg-secondary">{subtitle}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="关闭弹窗"
+            onClick={onClose}
+            className="shrink-0 rounded-lg p-1 text-fg-muted transition hover:bg-hover hover:text-fg"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="slim-scroll flex-1 overflow-y-auto px-5 py-4">{children}</div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== "undefined" ? createPortal(dialog, document.body) : dialog;
+};
 
 export const StatCard: React.FC<{
   label: string;

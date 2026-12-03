@@ -19,6 +19,7 @@ import {
   formatBytes,
   formatDateTime
 } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 /**
  * 会话空间运行数据巡检视图：经由中控执行网关内部 Token 代理 RPC 查询独立容器 SQLite 存储、会话消息、例行任务及 Webhook 密钥轮换。
@@ -41,6 +42,7 @@ export const RuntimeView: React.FC<{
   const [rotatingRoutineId, setRotatingRoutineId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const inspectSpace = async (sessionId: string) => {
     if (!sessionId) return;
@@ -99,6 +101,7 @@ export const RuntimeView: React.FC<{
     if (!canWrite || !selectedSessionId) return;
     setBusySessionId(sessionId);
     setError(null);
+    const actionLabel = action === "abort" ? "中止" : action === "archive" ? "归档" : "删除";
     try {
       await client.cloudSessionAction(selectedSessionId, action);
       setConfirmDeleteSessionId(null);
@@ -107,8 +110,10 @@ export const RuntimeView: React.FC<{
       } else {
         await inspectSpace(selectedSessionId);
       }
+      toast.success(`已${actionLabel}云端会话`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setBusySessionId(null);
     }
@@ -120,7 +125,8 @@ export const RuntimeView: React.FC<{
       const res = await client.inspectCloudSessionDetail(sessionId);
       setSessionDetail(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     }
   };
 
@@ -133,8 +139,10 @@ export const RuntimeView: React.FC<{
     try {
       const res = await client.rotateCloudRoutineSecret(routineId);
       setRotatedSecret(res.webhookSecret);
+      toast.success("已轮换 Webhook 密钥，请及时复制保存");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setRotatingRoutineId(null);
     }
@@ -145,6 +153,7 @@ export const RuntimeView: React.FC<{
     try {
       await navigator.clipboard.writeText(rotatedSecret);
       setCopiedSecret(true);
+      toast.success("已复制 Webhook 密钥到剪贴板");
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
       }

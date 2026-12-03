@@ -8,6 +8,7 @@ import type {
   SandboxRolloutSummary
 } from "@tracking-harness/protocol";
 import { AdminControlCenterClient } from "../api/admin-client.js";
+import { AdminToastProvider } from "../components/AdminToast.js";
 import { WorkspacesView } from "../components/WorkspacesView.js";
 
 describe("Admin smooth upgrade UI & client resilience", () => {
@@ -150,7 +151,11 @@ describe("Admin smooth upgrade UI & client resilience", () => {
     } as unknown as AdminControlCenterClient;
 
     // 1. 管理员视角：可见滚动升级按钮与单空间平滑升级按钮
-    render(<WorkspacesView client={mockClient} canWrite={true} onInspectRuntime={() => {}} />);
+    render(
+      <AdminToastProvider>
+        <WorkspacesView client={mockClient} canWrite={true} onInspectRuntime={() => {}} />
+      </AdminToastProvider>
+    );
 
     expect(await screen.findByTestId("admin-rollout-summary")).toBeTruthy();
     expect(screen.getByText("对话运行中")).toBeTruthy();
@@ -160,17 +165,25 @@ describe("Admin smooth upgrade UI & client resilience", () => {
     await waitFor(() => {
       expect(triggerSandboxRollout).toHaveBeenCalledTimes(1);
     });
-    expect(await screen.findByTestId("admin-workspaces-notice")).toBeTruthy();
+    const toastViewport = await screen.findByTestId("admin-toast-viewport");
+    expect(toastViewport.textContent).toContain("已平滑升级 1 个空闲空间");
 
     fireEvent.click(screen.getByTestId("admin-workspace-upgrade-sess_busy"));
     await waitFor(() => {
       expect(upgradeSessionSpace).toHaveBeenCalledWith("sess_busy");
     });
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已排入空闲升级队列");
+    });
 
     cleanup();
 
     // 2. 只读审计员视角：可见版本进度，但所有升级操作按钮自动裁剪
-    render(<WorkspacesView client={mockClient} canWrite={false} onInspectRuntime={() => {}} />);
+    render(
+      <AdminToastProvider>
+        <WorkspacesView client={mockClient} canWrite={false} onInspectRuntime={() => {}} />
+      </AdminToastProvider>
+    );
     expect(await screen.findByTestId("admin-rollout-summary")).toBeTruthy();
     expect(screen.queryByTestId("admin-sandbox-rollout-btn")).toBeNull();
     expect(screen.queryByTestId("admin-workspace-upgrade-sess_busy")).toBeNull();

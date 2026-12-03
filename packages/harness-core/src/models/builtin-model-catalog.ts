@@ -16,6 +16,9 @@ interface BuiltinSeedInput {
   suggestedProviderTypes: LlmProviderId[];
   supportsVision: boolean;
   inputModalities?: string[];
+  outputModalities?: string[];
+  supportsImageGeneration?: boolean;
+  supportsVideoGeneration?: boolean;
   contextWindowTokens: number;
   maxOutputTokens: number;
   supportsReasoning: boolean;
@@ -36,6 +39,9 @@ function makeBuiltinEntry(input: BuiltinSeedInput): ModelCatalogEntry {
     suggestedProviderTypes: input.suggestedProviderTypes,
     supportsVision: input.supportsVision,
     inputModalities: input.inputModalities ?? (input.supportsVision ? ["text", "image"] : ["text"]),
+    outputModalities: input.outputModalities ?? ["text"],
+    supportsImageGeneration: input.supportsImageGeneration ?? false,
+    supportsVideoGeneration: input.supportsVideoGeneration ?? false,
     contextWindowTokens: input.contextWindowTokens,
     maxOutputTokens: input.maxOutputTokens,
     supportsReasoning: input.supportsReasoning,

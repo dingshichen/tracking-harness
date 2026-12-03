@@ -25,15 +25,58 @@ export const LlmProviderIdSchema = z.enum([
 export type LlmProviderId = z.infer<typeof LlmProviderIdSchema>;
 
 /**
- * 模型推理深度（Reasoning Effort）枚举 Schema；`off` 表示关闭深度思考（快速模式）。
+ * 模型推理深度（Reasoning Effort）枚举 Schema；`off` 表示关闭深度思考（快速模式），`max` 表示最高推理深度。
  * @author ding.shichen
  */
-export const ReasoningEffortSchema = z.enum(["off", "low", "medium", "high", "xhigh"]);
+export const ReasoningEffortSchema = z.enum(["off", "low", "medium", "high", "xhigh", "max"]);
 /**
  * 模型推理深度类型。
  * @author ding.shichen
  */
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+/**
+ * 生图能力画质枚举 Schema。
+ * @author ding.shichen
+ */
+export const ImageGenerationQualitySchema = z.enum(["low", "medium", "high", "standard", "hd"]);
+/**
+ * 生图能力画质类型。
+ * @author ding.shichen
+ */
+export type ImageGenerationQuality = z.infer<typeof ImageGenerationQualitySchema>;
+
+/**
+ * 模型生图配置参数 Schema（默认分辨率、宽高比、画质与单次最大张数）。
+ * @author ding.shichen
+ */
+export const ImageGenerationConfigSchema = z.object({
+  defaultResolution: z.string().trim().min(1).max(40).optional(),
+  defaultAspectRatio: z.string().trim().min(1).max(20).optional(),
+  defaultQuality: ImageGenerationQualitySchema.optional(),
+  maxCount: z.number().int().min(1).max(16).optional()
+});
+/**
+ * 模型生图配置参数类型。
+ * @author ding.shichen
+ */
+export type ImageGenerationConfig = z.infer<typeof ImageGenerationConfigSchema>;
+
+/**
+ * 模型生视频配置参数 Schema（默认分辨率、宽高比、默认时长秒数与默认帧率）。
+ * @author ding.shichen
+ */
+export const VideoGenerationConfigSchema = z.object({
+  defaultResolution: z.string().trim().min(1).max(40).optional(),
+  defaultAspectRatio: z.string().trim().min(1).max(20).optional(),
+  defaultDurationSeconds: z.number().int().min(1).max(600).optional(),
+  defaultFps: z.number().int().min(1).max(120).optional()
+});
+/**
+ * 模型生视频配置参数类型。
+ * @author ding.shichen
+ */
+export type VideoGenerationConfig = z.infer<typeof VideoGenerationConfigSchema>;
 
 /**
  * 工具级执行权限判定动作枚举 Schema。
@@ -118,6 +161,10 @@ export const DiscoveredModelSchema = z.object({
   ownedBy: z.string().optional(),
   catalogModelId: z.string().optional(),
   supportsVision: z.boolean().optional(),
+  supportsImageGeneration: z.boolean().optional(),
+  imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
+  supportsVideoGeneration: z.boolean().optional(),
+  videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   defaultReasoningEffort: ReasoningEffortSchema.optional(),
@@ -146,6 +193,10 @@ export const ModelConfigSchema = z.object({
   apiKeyEnv: z.string().optional(),
   catalogModelId: z.string().nullable().optional(),
   supportsVision: z.boolean().optional(),
+  supportsImageGeneration: z.boolean().optional(),
+  imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
+  supportsVideoGeneration: z.boolean().optional(),
+  videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   reasoningEffort: ReasoningEffortSchema.default("xhigh"),

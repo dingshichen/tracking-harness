@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import {
   BASE_CONTROL_CLASSES,
   CONTROL_SIZE_CLASSES,
@@ -20,6 +20,7 @@ export interface SelectOption {
   value: string;
   label: React.ReactNode;
   textLabel?: string;
+  searchKeywords?: string;
   disabled?: boolean;
 }
 
@@ -60,6 +61,11 @@ export interface SelectProps {
   alignWidth?: "trigger" | "content";
   hideChevron?: boolean;
   renderTriggerLabel?: (selectedOption: SelectOption | undefined) => React.ReactNode;
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  searchEmptyText?: string;
+  searchAriaLabel?: string;
+  filterOption?: (option: SelectOption, query: string) => boolean;
   menuAriaLabel?: string;
   menuTestId?: string;
   menuClassName?: string;
@@ -187,6 +193,11 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       alignWidth,
       hideChevron = false,
       renderTriggerLabel,
+      searchable = false,
+      searchPlaceholder = "搜索...",
+      searchEmptyText = "无匹配选项",
+      searchAriaLabel = "搜索选项",
+      filterOption,
       menuAriaLabel,
       menuTestId,
       menuClassName = "",
@@ -225,6 +236,32 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       [normalizedGroups]
     );
 
+    const [searchQuery, setSearchQuery] = useState("");
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+    const visibleGroups = useMemo<SelectOptionGroup[]>(() => {
+      if (!searchable) return normalizedGroups;
+      const trimmed = searchQuery.trim();
+      if (!trimmed) return normalizedGroups;
+      const kw = trimmed.toLowerCase();
+      return normalizedGroups
+        .map((group) => ({
+          ...group,
+          options: group.options.filter((opt) => {
+            if (filterOption) return filterOption(opt, trimmed);
+            const text = opt.textLabel ?? extractTextContent(opt.label);
+            const haystack = `${text} ${opt.value} ${opt.searchKeywords ?? ""}`.toLowerCase();
+            return haystack.includes(kw);
+          })
+        }))
+        .filter((group) => group.options.length > 0);
+    }, [searchable, normalizedGroups, searchQuery, filterOption]);
+
+    const visibleFlatOptions = useMemo(
+      () => visibleGroups.flatMap((g) => g.options),
+      [visibleGroups]
+    );
+
     const isControlled = controlledValue !== undefined;
     const [uncontrolledValue, setUncontrolledValue] = useState<string>(
       () => defaultValue ?? (placeholder ? "" : flatOptions[0]?.value ?? "")
@@ -254,6 +291,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     highlightedIndexRef.current = highlightedIndex;
     const wasOpenRef = useRef(false);
     const prevValueRef = useRef(currentValue);
+    const prevQueryRef = useRef(searchQuery);
     const listboxId = useId();
 
     useEffect(() => {
@@ -262,40 +300,58 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       }
     }, [disabled, open, setOpen]);
 
-    // 仅在菜单关闭时清理高亮，避免关闭态下因父组件重建选项数组引发无意义的被动状态调度
+    // 仅在菜单关闭时清理高亮与本地搜索词，避免关闭态下因父组件重建选项数组引发无意义的被动状态调度
     useEffect(() => {
-      if (!open && highlightedIndexRef.current !== -1) {
-        setHighlightedIndex(-1);
+      if (!open) {
+        if (highlightedIndexRef.current !== -1) {
+          setHighlightedIndex(-1);
+        }
+        if (searchQuery) {
+          setSearchQuery("");
+        }
       }
-    }, [open]);
+    }, [open, searchQuery]);
+
+    useEffect(() => {
+      if (!open || !searchable) return;
+      const rafId = requestAnimationFrame(() => {
+        searchInputRef.current?.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(rafId);
+    }, [open, searchable]);
 
     useEffect(() => {
       if (!open) {
         wasOpenRef.current = false;
         prevValueRef.current = currentValue;
+        prevQueryRef.current = searchQuery;
         return;
       }
       const justOpened = !wasOpenRef.current;
       const valueChanged = prevValueRef.current !== currentValue;
+      const queryChanged = prevQueryRef.current !== searchQuery;
       wasOpenRef.current = true;
       prevValueRef.current = currentValue;
+      prevQueryRef.current = searchQuery;
 
       const currentIdx = highlightedIndexRef.current;
       const isCurrentValid =
-        currentIdx >= 0 && currentIdx < flatOptions.length && !flatOptions[currentIdx]?.disabled;
-      if (!justOpened && !valueChanged && isCurrentValid) {
+        currentIdx >= 0 &&
+        currentIdx < visibleFlatOptions.length &&
+        !visibleFlatOptions[currentIdx]?.disabled;
+      if (!justOpened && !valueChanged && !queryChanged && isCurrentValid) {
         return;
       }
 
-      const selectedIdx = flatOptions.findIndex(
+      const selectedIdx = visibleFlatOptions.findIndex(
         (opt) => opt.value === currentValue && !opt.disabled
       );
       const nextIdx =
-        selectedIdx >= 0 ? selectedIdx : flatOptions.findIndex((opt) => !opt.disabled);
+        selectedIdx >= 0 ? selectedIdx : visibleFlatOptions.findIndex((opt) => !opt.disabled);
       if (currentIdx !== nextIdx) {
         setHighlightedIndex(nextIdx);
       }
-    }, [open, flatOptions, currentValue]);
+    }, [open, visibleFlatOptions, currentValue, searchQuery]);
 
     const closeMenu = useCallback(
       (restoreFocus = false) => {
@@ -338,25 +394,44 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
 
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setHighlightedIndex((cur) => findNextEnabledOptionIndex(flatOptions, cur, 1));
+        setHighlightedIndex((cur) => findNextEnabledOptionIndex(visibleFlatOptions, cur, 1));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setHighlightedIndex((cur) =>
-          findNextEnabledOptionIndex(flatOptions, cur < 0 ? 0 : cur, -1)
+          findNextEnabledOptionIndex(visibleFlatOptions, cur < 0 ? 0 : cur, -1)
         );
       } else if (e.key === "Home") {
         e.preventDefault();
-        setHighlightedIndex(flatOptions.findIndex((opt) => !opt.disabled));
+        setHighlightedIndex(visibleFlatOptions.findIndex((opt) => !opt.disabled));
       } else if (e.key === "End") {
         e.preventDefault();
-        for (let i = flatOptions.length - 1; i >= 0; i--) {
-          if (!flatOptions[i]?.disabled) {
+        for (let i = visibleFlatOptions.length - 1; i >= 0; i--) {
+          if (!visibleFlatOptions[i]?.disabled) {
             setHighlightedIndex(i);
             break;
           }
         }
       } else if (e.key === "Enter" || e.key === " ") {
-        const target = highlightedIndex >= 0 ? flatOptions[highlightedIndex] : undefined;
+        const target = highlightedIndex >= 0 ? visibleFlatOptions[highlightedIndex] : undefined;
+        if (target && !target.disabled) {
+          e.preventDefault();
+          commitSelection(target);
+        }
+      }
+    };
+
+    const handleSearchInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.nativeEvent.isComposing) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setHighlightedIndex((cur) => findNextEnabledOptionIndex(visibleFlatOptions, cur, 1));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setHighlightedIndex((cur) =>
+          findNextEnabledOptionIndex(visibleFlatOptions, cur < 0 ? 0 : cur, -1)
+        );
+      } else if (e.key === "Enter") {
+        const target = highlightedIndex >= 0 ? visibleFlatOptions[highlightedIndex] : undefined;
         if (target && !target.disabled) {
           e.preventDefault();
           commitSelection(target);
@@ -435,7 +510,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
           placement={placement}
           matchTriggerWidth={resolvedAlignWidth === "trigger"}
           minWidthFloor={144}
-          deps={[normalizedGroups, menuClassName]}
+          deps={[visibleGroups, searchQuery, menuClassName]}
         >
           {({ menuRef, style: menuStyle }) => (
             <div
@@ -450,11 +525,46 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
                 resolvedAlignWidth === "content" ? "w-max min-w-44 max-w-72" : ""
               } ${menuClassName}`.trim()}
             >
-              {flatOptions.length === 0 ? (
-                <div className="px-2.5 py-2 text-[11px] text-fg-muted">暂无可选项</div>
+              {searchable && (
+                <div className="sticky top-0 z-10 mb-1 border-b border-subtle bg-elevated px-1 pb-1.5 pt-0.5">
+                  <div className="flex items-center gap-1.5 rounded-xl border border-subtle bg-composer px-2.5 py-1.5">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      aria-label={searchAriaLabel}
+                      placeholder={searchPlaceholder}
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={handleSearchInputKeyDown}
+                      onClick={(e) => e.stopPropagation()}
+                      className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-muted"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        aria-label="清空搜索"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSearchQuery("");
+                          searchInputRef.current?.focus();
+                        }}
+                        className="rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {visibleFlatOptions.length === 0 ? (
+                <div className="px-2.5 py-2 text-[11px] text-fg-muted">
+                  {searchable && searchQuery.trim() ? searchEmptyText : "暂无可选项"}
+                </div>
               ) : (
-                normalizedGroups.map((group, gi) => {
-                  const groupOffset = normalizedGroups
+                visibleGroups.map((group, gi) => {
+                  const groupOffset = visibleGroups
                     .slice(0, gi)
                     .reduce((sum, g) => sum + g.options.length, 0);
                   return (

@@ -3,6 +3,9 @@ import {
   assertValidSessionTransition,
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
+  ControlModelUpsertInputSchema,
+  ImageGenerationConfigSchema,
+  VideoGenerationConfigSchema,
   BUILTIN_MCP_TEMPLATES,
   BUILTIN_SLASH_COMMAND_NAMES,
   BuiltinSubagentTypeSchema,
@@ -353,9 +356,43 @@ describe("protocol state machine & schemas", () => {
     }
   });
 
-  it("validates model catalog schemas, supports off fast mode, and preserves backward compatibility", () => {
-    expect(ReasoningEffortSchema.options).toEqual(["off", "low", "medium", "high", "xhigh"]);
+  it("validates model catalog schemas, supports off fast mode and max effort, media generation configs, and preserves backward compatibility", () => {
+    expect(ReasoningEffortSchema.options).toEqual(["off", "low", "medium", "high", "xhigh", "max"]);
     expect(ReasoningEffortSchema.safeParse("minimal").success).toBe(false);
+
+    const imgCfg = ImageGenerationConfigSchema.parse({
+      defaultResolution: "1024x1024",
+      defaultAspectRatio: "1:1",
+      defaultQuality: "hd",
+      maxCount: 4
+    });
+    expect(imgCfg.maxCount).toBe(4);
+    expect(ImageGenerationConfigSchema.safeParse({ maxCount: 32 }).success).toBe(false);
+
+    const vidCfg = VideoGenerationConfigSchema.parse({
+      defaultResolution: "1080p",
+      defaultAspectRatio: "16:9",
+      defaultDurationSeconds: 10,
+      defaultFps: 30
+    });
+    expect(vidCfg.defaultDurationSeconds).toBe(10);
+    expect(VideoGenerationConfigSchema.safeParse({ defaultDurationSeconds: 999 }).success).toBe(false);
+
+    const mediaModel = ControlModelUpsertInputSchema.parse({
+      providerId: "prov-1",
+      modelKey: "gpt-image-1",
+      label: "GPT Image 1",
+      reasoningEffort: "max",
+      supportsImageGeneration: true,
+      imageGenerationConfig: imgCfg,
+      supportsVideoGeneration: true,
+      videoGenerationConfig: vidCfg
+    });
+    expect(mediaModel.reasoningEffort).toBe("max");
+    expect(mediaModel.supportsImageGeneration).toBe(true);
+    expect(mediaModel.imageGenerationConfig?.defaultResolution).toBe("1024x1024");
+    expect(mediaModel.supportsVideoGeneration).toBe(true);
+    expect(mediaModel.videoGenerationConfig?.defaultFps).toBe(30);
 
     const legacyModel = ModelConfigSchema.parse({
       id: "prov-1::legacy",

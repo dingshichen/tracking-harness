@@ -12,6 +12,7 @@ import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Select } from "@tracking-harness/ui/primitives";
 import { formatMcpCategoryLabel, formatMcpTransportLabel } from "../utils/labels.js";
 import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 interface KvDraftRow {
   key: string;
@@ -104,6 +105,7 @@ export const McpCatalogView: React.FC<{
   const [items, setItems] = useState<OrgMcpCatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -206,12 +208,14 @@ export const McpCatalogView: React.FC<{
     if (!canWrite) return;
     setSaving(true);
     setError(null);
+    const savedName = name.trim();
+    const isEdit = Boolean(editingId);
     try {
       const envData = fromKvRows(envRows);
       const headerData = fromKvRows(headerRows);
       await client.upsertOrgMcpCatalogItem({
         id: editingId ?? undefined,
-        name: name.trim(),
+        name: savedName,
         description: description.trim(),
         category,
         transport,
@@ -226,8 +230,10 @@ export const McpCatalogView: React.FC<{
       });
       resetForm();
       await load();
+      toast.success(isEdit ? `已更新 MCP 模板「${savedName}」` : `已添加 MCP 模板「${savedName}」`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -238,6 +244,7 @@ export const McpCatalogView: React.FC<{
     await itemBusy.run(item.id, async () => {
       setError(null);
       try {
+        const nextEnabled = !item.enabled;
         await client.upsertOrgMcpCatalogItem({
           id: item.id,
           name: item.name,
@@ -251,11 +258,13 @@ export const McpCatalogView: React.FC<{
           url: item.url ?? undefined,
           headers: item.headers,
           secretHeaderKeys: item.secretHeaderKeys,
-          enabled: !item.enabled
+          enabled: nextEnabled
         });
         await load();
+        toast.success(`已${nextEnabled ? "启用" : "停用"} MCP 模板「${item.name}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -269,8 +278,10 @@ export const McpCatalogView: React.FC<{
         setConfirmDeleteId((prev) => (prev === item.id ? null : prev));
         if (editingId === item.id) resetForm();
         await load();
+        toast.success(`已删除 MCP 模板「${item.name}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };

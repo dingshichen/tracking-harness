@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  CheckCircle2,
   Globe,
   KeyRound,
   Link2,
@@ -44,6 +43,7 @@ import {
   StatusBadge,
   useBusyGuard
 } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 function parseLineOrCommaList(raw: string): string[] {
   return Array.from(
@@ -98,9 +98,8 @@ export const WebToolsView: React.FC<{
 
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [configNotice, setConfigNotice] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -234,7 +233,6 @@ export const WebToolsView: React.FC<{
 
   const openCreateForm = () => {
     const defaultLink = llmProviders.find((p) => p.type === "deepseek" && p.enabled && p.hasApiKey);
-    setActionNotice(null);
     setEditingId(null);
     setPName("DeepSeek 官方联网搜索");
     setPType("deepseek");
@@ -249,7 +247,6 @@ export const WebToolsView: React.FC<{
   };
 
   const openEditForm = (item: WebToolProviderSummary) => {
-    setActionNotice(null);
     setEditingId(item.id);
     setPName(item.name);
     setPType(item.type);
@@ -267,14 +264,14 @@ export const WebToolsView: React.FC<{
     e.preventDefault();
     if (!canWrite) return;
     setSavingConfig(true);
-    setConfigNotice(null);
     setError(null);
     try {
       const updated = await client.updateWebToolsConfig(draftConfig);
       applyConfigToForm(updated);
-      setConfigNotice("组织联网工具策略已保存并同步下发至工作区运行时。");
+      toast.success("组织联网工具策略已保存并同步下发至工作区运行时");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSavingConfig(false);
     }
@@ -284,7 +281,6 @@ export const WebToolsView: React.FC<{
     e.preventDefault();
     if (!canWrite) return;
     setSubmittingProvider(true);
-    setActionNotice(null);
     setError(null);
     try {
       const payload = {
@@ -321,9 +317,10 @@ export const WebToolsView: React.FC<{
       }
       resetProviderForm();
       await loadAll();
-      setActionNotice(noticeText);
+      toast.success(noticeText);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSubmittingProvider(false);
     }
@@ -336,23 +333,29 @@ export const WebToolsView: React.FC<{
         const res = await client.checkWebToolProvider(providerId);
         setCheckResults((prev) => ({ ...prev, [providerId]: res }));
         await loadAll();
+        if (res.ok) {
+          toast.success(`联网供应商连通正常（${res.latencyMs}ms）`);
+        } else {
+          toast.error(res.error || "联网供应商连通性检测失败");
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
 
   const handleToggleProvider = (item: WebToolProviderSummary) =>
     run(`toggle:${item.id}`, async () => {
       if (!canWrite) return;
-      setActionNotice(null);
       setError(null);
       try {
         const nextEnabled = !item.enabled;
         await client.updateWebToolProvider(item.id, { enabled: nextEnabled });
         await loadAll();
-        setActionNotice(`已${nextEnabled ? "启用" : "停用"}联网供应商「${item.name}」`);
+        toast.success(`已${nextEnabled ? "启用" : "停用"}联网供应商「${item.name}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
 
@@ -360,15 +363,15 @@ export const WebToolsView: React.FC<{
     run(`delete:${providerId}`, async () => {
       if (!canWrite) return;
       const targetName = providers.find((p) => p.id === providerId)?.name ?? providerId;
-      setActionNotice(null);
       setError(null);
       try {
         await client.deleteWebToolProvider(providerId);
         setConfirmDeleteId(null);
         await loadAll();
-        setActionNotice(`已删除联网供应商「${targetName}」`);
+        toast.success(`已删除联网供应商「${targetName}」`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
 
@@ -424,7 +427,6 @@ export const WebToolsView: React.FC<{
                 checked={config.enabled}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({ ...p, enabled: e.target.checked }));
                 }}
               />
@@ -461,8 +463,7 @@ export const WebToolsView: React.FC<{
                   checked={config.searchEnabled}
                   disabled={!canWrite || !config.enabled}
                   onChange={(e) => {
-                    setConfigNotice(null);
-                    setConfig((p) => ({ ...p, searchEnabled: e.target.checked }));
+                      setConfig((p) => ({ ...p, searchEnabled: e.target.checked }));
                   }}
                 />
               </label>
@@ -504,8 +505,7 @@ export const WebToolsView: React.FC<{
                   checked={config.fetchEnabled}
                   disabled={!canWrite || !config.enabled}
                   onChange={(e) => {
-                    setConfigNotice(null);
-                    setConfig((p) => ({ ...p, fetchEnabled: e.target.checked }));
+                      setConfig((p) => ({ ...p, fetchEnabled: e.target.checked }));
                   }}
                 />
               </label>
@@ -524,7 +524,6 @@ export const WebToolsView: React.FC<{
                 value={config.defaultSearchProviderId ?? ""}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({
                     ...p,
                     defaultSearchProviderId: e.target.value || null
@@ -549,7 +548,6 @@ export const WebToolsView: React.FC<{
                 value={config.defaultFetchProviderId ?? ""}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({
                     ...p,
                     defaultFetchProviderId: e.target.value || null
@@ -590,8 +588,7 @@ export const WebToolsView: React.FC<{
                             checked={checked}
                             disabled={!canWrite}
                             onChange={(e) => {
-                              setConfigNotice(null);
-                              setConfig((prev) => ({
+                                          setConfig((prev) => ({
                                 ...prev,
                                 fallbackSearchProviderIds: e.target.checked
                                   ? [...prev.fallbackSearchProviderIds, p.id]
@@ -625,8 +622,7 @@ export const WebToolsView: React.FC<{
                             checked={checked}
                             disabled={!canWrite}
                             onChange={(e) => {
-                              setConfigNotice(null);
-                              setConfig((prev) => ({
+                                          setConfig((prev) => ({
                                 ...prev,
                                 fallbackFetchProviderIds: e.target.checked
                                   ? [...prev.fallbackFetchProviderIds, p.id]
@@ -653,7 +649,6 @@ export const WebToolsView: React.FC<{
                 value={config.defaultSearchCount}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({
                     ...p,
                     defaultSearchCount: Math.min(50, Math.max(1, Number(e.target.value) || 10))
@@ -673,7 +668,6 @@ export const WebToolsView: React.FC<{
                 disabled={!canWrite}
                 placeholder="可选，留空按默认"
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({ ...p, defaultLocalization: e.target.value }));
                 }}
                 surface="composer"
@@ -692,7 +686,6 @@ export const WebToolsView: React.FC<{
                 value={config.maxFetchContentChars}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({
                     ...p,
                     maxFetchContentChars: Math.min(
@@ -717,7 +710,6 @@ export const WebToolsView: React.FC<{
                 value={config.timeoutMs}
                 disabled={!canWrite}
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setConfig((p) => ({
                     ...p,
                     timeoutMs: Math.min(120000, Math.max(2000, Number(e.target.value) || 20000))
@@ -739,7 +731,6 @@ export const WebToolsView: React.FC<{
                 disabled={!canWrite}
                 placeholder="例如：*.deepseek.com, docs.github.com（留空不限制）"
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setAllowDomainsInput(e.target.value);
                 }}
                 surface="composer"
@@ -757,7 +748,6 @@ export const WebToolsView: React.FC<{
                 disabled={!canWrite}
                 placeholder="例如：*.internal.corp, blocked-site.com"
                 onChange={(e) => {
-                  setConfigNotice(null);
                   setDenyDomainsInput(e.target.value);
                 }}
                 surface="composer"
@@ -782,17 +772,6 @@ export const WebToolsView: React.FC<{
                     策略草稿尚未保存，点击右侧「保存配置」后同步下发
                   </span>
                 </>
-              ) : configNotice ? (
-                <>
-                  <StatusBadge tone="success" label="已同步" />
-                  <span
-                    role="status"
-                    data-testid="web-tools-config-saved-notice"
-                    className="text-status-success-fg"
-                  >
-                    {configNotice}
-                  </span>
-                </>
               ) : (
                 <>
                   <StatusBadge tone="neutral" label="已同步" />
@@ -815,8 +794,7 @@ export const WebToolsView: React.FC<{
                     data-testid="discard-web-tools-config-btn"
                     onClick={() => {
                       applyConfigToForm(savedConfig);
-                      setConfigNotice(null);
-                    }}
+                        }}
                     className="bg-transparent px-3 py-1.5 font-normal"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
@@ -874,28 +852,6 @@ export const WebToolsView: React.FC<{
           ) : undefined
         }
       >
-        {actionNotice && (
-          <div
-            role="status"
-            data-testid="web-tools-action-notice"
-            className="mb-3 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-status-success-bg text-status-success-fg"
-          >
-            <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              <span>{actionNotice}</span>
-            </span>
-            <button
-              type="button"
-              aria-label="关闭操作提示"
-              title="关闭操作提示"
-              onClick={() => setActionNotice(null)}
-              className="rounded p-0.5 hover:bg-hover"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
         {formOpen && canWrite && (
           <form
             id="web-tool-provider-form"

@@ -3,6 +3,7 @@ import { ArtifactRecordSchema } from "./events.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   DiscoveredModelSchema,
+  ImageGenerationConfigSchema,
   LlmProviderIdSchema,
   MessageSenderSchema,
   PermissionModeSchema,
@@ -10,6 +11,7 @@ import {
   RoutineDefinitionSchema,
   ScheduledBotRoutineSpecSchema,
   TerminalIdSchema,
+  VideoGenerationConfigSchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
 import { SessionSummarySchema } from "./state-machine.js";
@@ -156,6 +158,7 @@ export const OrganizationSummarySchema = z.object({
   sandboxImage: z.string(),
   systemInstructionsPrefix: z.string(),
   botModelId: z.string().nullable().optional(),
+  botReasoningEffort: ReasoningEffortSchema.nullable().optional(),
   mcpPolicy: McpSecurityPolicySchema.optional(),
   webToolsConfig: OrgWebToolsSettingsSchema.optional(),
   createdAt: z.string(),
@@ -645,6 +648,10 @@ export const ControlModelSummarySchema = z.object({
   enabled: z.boolean(),
   catalogModelId: z.string().nullable().optional(),
   supportsVision: z.boolean().optional(),
+  supportsImageGeneration: z.boolean().optional(),
+  imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
+  supportsVideoGeneration: z.boolean().optional(),
+  videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   reasoningEffort: ReasoningEffortSchema,
@@ -678,6 +685,10 @@ export const ControlModelUpsertInputSchema = z.object({
   enabled: z.boolean().default(true),
   catalogModelId: z.string().nullable().optional(),
   supportsVision: z.boolean().optional(),
+  supportsImageGeneration: z.boolean().optional(),
+  imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
+  supportsVideoGeneration: z.boolean().optional(),
+  videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   reasoningEffort: ReasoningEffortSchema.default("xhigh"),
@@ -729,6 +740,10 @@ export const EffectiveModelCatalogItemSchema = z.object({
   enabled: z.boolean(),
   catalogModelId: z.string().nullable().optional(),
   supportsVision: z.boolean().optional(),
+  supportsImageGeneration: z.boolean().optional(),
+  imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
+  supportsVideoGeneration: z.boolean().optional(),
+  videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   reasoningEffort: ReasoningEffortSchema,

@@ -328,6 +328,7 @@ export async function createControlPlaneServer(
       waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
       buildRuntimeContextHeader,
       resolveBotModelId: (orgId) => providerModelService.resolveOrgBotModelId(orgId),
+      resolveBotModelConfig: (orgId) => providerModelService.resolveOrgBotModelConfig(orgId),
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
         scheduler.registerRoutine(ownerUserId, routine, orgId);
       },

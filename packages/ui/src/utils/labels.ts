@@ -51,6 +51,8 @@ export function formatReasoningEffortLabel(effort: ReasoningEffort | string): st
       return "高";
     case "xhigh":
       return "极高";
+    case "max":
+      return "最高";
     default:
       return effort;
   }

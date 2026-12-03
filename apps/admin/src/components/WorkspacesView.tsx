@@ -20,6 +20,7 @@ import {
   formatDateTime,
   useBusyGuard
 } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 function shortImageDigest(digest: string | null | undefined): string {
   if (!digest) return "—";
@@ -40,11 +41,11 @@ export const WorkspacesView: React.FC<{
   const [rollout, setRollout] = useState<SandboxRolloutSummary | null>(null);
   const [controlPlane, setControlPlane] = useState<ControlPlaneLifecycleStatus | null>(null);
   const [rollingOut, setRollingOut] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const spaceBusy = useBusyGuard();
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const load = async () => {
     setLoading(true);
@@ -74,19 +75,25 @@ export const WorkspacesView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const act = async (id: string, action: () => Promise<unknown>, clearConfirm = false) => {
+  const act = async (
+    id: string,
+    action: () => Promise<unknown>,
+    successMessage: string,
+    clearConfirm = false
+  ) => {
     if (!canWrite) return;
     await spaceBusy.run(id, async () => {
       setError(null);
-      setNotice(null);
       try {
         await action();
         if (clearConfirm) {
           setConfirmDeleteId((prev) => (prev === id ? null : prev));
         }
         await load();
+        toast.success(successMessage);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -95,20 +102,20 @@ export const WorkspacesView: React.FC<{
     if (!canWrite || typeof client.triggerSandboxRollout !== "function" || rollingOut) return;
     setRollingOut(true);
     setError(null);
-    setNotice(null);
     try {
       const summary = await client.triggerSandboxRollout();
       setRollout(summary);
       if (summary.pendingBusyCount > 0) {
-        setNotice(
+        toast.info(
           `已平滑升级 ${summary.upgradedCount} 个空闲空间；${summary.pendingBusyCount} 个忙碌空间已排入队列，空闲后自动升级。`
         );
       } else {
-        setNotice(`平滑滚动升级已完成，本次更新 ${summary.upgradedCount} 个空间。`);
+        toast.success(`平滑滚动升级已完成，本次更新 ${summary.upgradedCount} 个空间。`);
       }
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setRollingOut(false);
     }
@@ -118,21 +125,21 @@ export const WorkspacesView: React.FC<{
     if (!canWrite || typeof client.upgradeSessionSpace !== "function") return;
     await spaceBusy.run(sessionId, async () => {
       setError(null);
-      setNotice(null);
       try {
         const res = await client.upgradeSessionSpace(sessionId);
         if (res.outcome === "upgraded") {
-          setNotice("该会话空间已完成平滑升级。");
+          toast.success("该会话空间已完成平滑升级。");
         } else if (res.outcome === "queued_pending") {
-          setNotice("该会话空间正在工作中，已排入空闲升级队列，不会中断当前任务。");
+          toast.info("该会话空间正在工作中，已排入空闲升级队列，不会中断当前任务。");
         } else if (res.outcome === "already_current") {
-          setNotice("该会话空间已是最新镜像版本。");
+          toast.info("该会话空间已是最新镜像版本。");
         } else if (res.error) {
-          setError(res.error);
+          toast.error(res.error);
         }
         await load();
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };
@@ -205,16 +212,6 @@ export const WorkspacesView: React.FC<{
               </span>
             </div>
           )}
-        </div>
-      )}
-
-      {notice && (
-        <div
-          role="status"
-          data-testid="admin-workspaces-notice"
-          className="rounded-xl bg-accent-soft px-3 py-2 text-xs text-accent"
-        >
-          {notice}
         </div>
       )}
 
@@ -350,13 +347,17 @@ export const WorkspacesView: React.FC<{
                                   <span>平滑升级</span>
                                 </Button>
                               )}
-                              {sp.spaceStatus === "running" && (
+                                {sp.spaceStatus === "running" && (
                                 <Button
                                   variant="ghost"
                                   size="xs"
                                   disabled={busy}
                                   onClick={() =>
-                                    void act(sp.sessionId, () => client.stopSessionSpace(sp.sessionId))
+                                    void act(
+                                      sp.sessionId,
+                                      () => client.stopSessionSpace(sp.sessionId),
+                                      `已停止会话空间「${sp.title}」`
+                                    )
                                   }
                                   className="gap-1 bg-sidebar font-normal text-warn hover:bg-warn/10 hover:text-warn"
                                 >
@@ -369,7 +370,11 @@ export const WorkspacesView: React.FC<{
                                 size="xs"
                                 disabled={busy}
                                 onClick={() =>
-                                  void act(sp.sessionId, () => client.restartSessionSpace(sp.sessionId))
+                                  void act(
+                                    sp.sessionId,
+                                    () => client.restartSessionSpace(sp.sessionId),
+                                    `已重启会话空间「${sp.title}」`
+                                  )
                                 }
                                 className="gap-1 bg-sidebar font-normal text-fg"
                               >
@@ -388,7 +393,12 @@ export const WorkspacesView: React.FC<{
                                 testId={`workspace-delete-confirm-${sp.sessionId}`}
                                 onRequestConfirm={() => setConfirmDeleteId(sp.sessionId)}
                                 onConfirm={() =>
-                                  void act(sp.sessionId, () => client.deleteSessionSpace(sp.sessionId), true)
+                                  void act(
+                                    sp.sessionId,
+                                    () => client.deleteSessionSpace(sp.sessionId),
+                                    `已删除会话空间「${sp.title}」`,
+                                    true
+                                  )
                                 }
                                 onCancel={() => setConfirmDeleteId(null)}
                               />

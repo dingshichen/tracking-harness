@@ -2692,7 +2692,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               { value: "off", label: "关闭（快速）" },
               ...(activeModel.supportedReasoningEfforts?.length
                 ? activeModel.supportedReasoningEfforts
-                : (["low", "medium", "high", "xhigh"] as ReasoningEffort[])
+                : (["low", "medium", "high", "xhigh", "max"] as ReasoningEffort[])
               )
                 .filter((effort) => effort !== "off")
                 .map((effort) => ({

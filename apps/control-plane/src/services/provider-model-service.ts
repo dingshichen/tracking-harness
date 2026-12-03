@@ -1,18 +1,22 @@
 import { enrichDiscoveredModels, fetchProviderModels } from "@tracking-harness/harness-core";
-import type {
-  ControlModelSummary,
-  ControlModelUpsertInput,
-  ControlProviderSummary,
-  ControlProviderUpsertInput,
-  DiscoveredModel,
-  EffectiveCatalogResponse,
-  EffectiveModelCatalogItem,
-  LlmProviderId,
-  ModelVisibility,
-  OrgPolicyConfig,
-  ProviderCheckResult,
-  ProviderScope,
-  ReasoningEffort
+import {
+  ImageGenerationConfigSchema,
+  VideoGenerationConfigSchema,
+  type ControlModelSummary,
+  type ControlModelUpsertInput,
+  type ControlProviderSummary,
+  type ControlProviderUpsertInput,
+  type DiscoveredModel,
+  type EffectiveCatalogResponse,
+  type EffectiveModelCatalogItem,
+  type ImageGenerationConfig,
+  type LlmProviderId,
+  type ModelVisibility,
+  type OrgPolicyConfig,
+  type ProviderCheckResult,
+  type ProviderScope,
+  type ReasoningEffort,
+  type VideoGenerationConfig
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, maskApiKey } from "../db/crypto.js";
@@ -55,6 +59,10 @@ interface ModelRow extends Record<string, unknown> {
   enabled: boolean;
   catalog_model_id: string | null;
   supports_vision: boolean;
+  supports_image_generation: boolean;
+  image_generation_config: unknown;
+  supports_video_generation: boolean;
+  video_generation_config: unknown;
   supports_reasoning: boolean;
   supported_reasoning_efforts: unknown;
   reasoning_effort: ReasoningEffort;
@@ -112,7 +120,7 @@ function parseFallbackIds(val: unknown): string[] {
 }
 
 function parseSupportedEfforts(val: unknown): ReasoningEffort[] {
-  const valid = new Set<ReasoningEffort>(["off", "low", "medium", "high", "xhigh"]);
+  const valid = new Set<ReasoningEffort>(["off", "low", "medium", "high", "xhigh", "max"]);
   const raw = Array.isArray(val)
     ? val
     : typeof val === "string"
@@ -128,7 +136,27 @@ function parseSupportedEfforts(val: unknown): ReasoningEffort[] {
   return raw.filter((item): item is ReasoningEffort => typeof item === "string" && valid.has(item as ReasoningEffort));
 }
 
+function parseJsonConfig<T>(
+  raw: unknown,
+  schema: { safeParse: (val: unknown) => { success: boolean; data?: T } }
+): T | null {
+  if (raw == null) return null;
+  let obj: unknown = raw;
+  if (typeof raw === "string") {
+    if (!raw.trim()) return null;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  const parsed = schema.safeParse(obj);
+  return parsed.success && parsed.data ? parsed.data : null;
+}
+
 function mapModelRow(row: ModelRow, grantedUserIds?: string[]): ControlModelSummary {
+  const supportsImageGeneration = Boolean(row.supports_image_generation);
+  const supportsVideoGeneration = Boolean(row.supports_video_generation);
   return {
     id: row.id,
     providerId: row.provider_id,
@@ -142,6 +170,14 @@ function mapModelRow(row: ModelRow, grantedUserIds?: string[]): ControlModelSumm
     enabled: Boolean(row.enabled),
     catalogModelId: row.catalog_model_id ?? null,
     supportsVision: Boolean(row.supports_vision),
+    supportsImageGeneration,
+    imageGenerationConfig: supportsImageGeneration
+      ? parseJsonConfig<ImageGenerationConfig>(row.image_generation_config, ImageGenerationConfigSchema)
+      : null,
+    supportsVideoGeneration,
+    videoGenerationConfig: supportsVideoGeneration
+      ? parseJsonConfig<VideoGenerationConfig>(row.video_generation_config, VideoGenerationConfigSchema)
+      : null,
     supportsReasoning: Boolean(row.supports_reasoning),
     supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
     reasoningEffort: row.reasoning_effort,
@@ -530,18 +566,34 @@ export class ProviderModelService {
       );
       const targetId = input.id?.trim() || existingByKey.rows[0]?.id || id;
 
+      const supportsImageGeneration = Boolean(input.supportsImageGeneration);
+      const imageGenConfigJson =
+        supportsImageGeneration && input.imageGenerationConfig
+          ? JSON.stringify(input.imageGenerationConfig)
+          : null;
+      const supportsVideoGeneration = Boolean(input.supportsVideoGeneration);
+      const videoGenConfigJson =
+        supportsVideoGeneration && input.videoGenerationConfig
+          ? JSON.stringify(input.videoGenerationConfig)
+          : null;
+
       await tx.query(
         `INSERT INTO cc_models
          (id, provider_id, org_id, owner_user_id, scope, model_key, label, enabled,
-          catalog_model_id, supports_vision, supports_reasoning, supported_reasoning_efforts,
+          catalog_model_id, supports_vision, supports_image_generation, image_generation_config,
+          supports_video_generation, video_generation_config, supports_reasoning, supported_reasoning_efforts,
           reasoning_effort, context_window_tokens, max_output_tokens, temperature, fallback_model_ids,
           input_price_per_mtok, output_price_per_mtok, currency, visibility)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14::jsonb,$15,$16::jsonb,$17,$18,$19,$20,$21::jsonb,$22,$23,$24,$25)
          ON CONFLICT (provider_id, model_key) DO UPDATE SET
            label = EXCLUDED.label,
            enabled = EXCLUDED.enabled,
            catalog_model_id = EXCLUDED.catalog_model_id,
            supports_vision = EXCLUDED.supports_vision,
+           supports_image_generation = EXCLUDED.supports_image_generation,
+           image_generation_config = EXCLUDED.image_generation_config,
+           supports_video_generation = EXCLUDED.supports_video_generation,
+           video_generation_config = EXCLUDED.video_generation_config,
            supports_reasoning = EXCLUDED.supports_reasoning,
            supported_reasoning_efforts = EXCLUDED.supported_reasoning_efforts,
            reasoning_effort = EXCLUDED.reasoning_effort,
@@ -565,6 +617,10 @@ export class ProviderModelService {
           input.enabled ?? true,
           input.catalogModelId?.trim() || null,
           input.supportsVision ?? false,
+          supportsImageGeneration,
+          imageGenConfigJson,
+          supportsVideoGeneration,
+          videoGenConfigJson,
           input.supportsReasoning ?? false,
           JSON.stringify(input.supportedReasoningEfforts ?? []),
           input.reasoningEffort ?? "xhigh",
@@ -688,25 +744,37 @@ export class ProviderModelService {
       )
     ]);
 
-    const toEffectiveItem = (row: ModelRow): EffectiveModelCatalogItem => ({
-      id: row.id,
-      providerId: row.provider_id,
-      providerName: row.provider_name,
-      providerType: row.provider_type,
-      scope: row.scope,
-      modelKey: row.model_key,
-      label: row.label,
-      enabled: Boolean(row.enabled),
-      catalogModelId: row.catalog_model_id ?? null,
-      supportsVision: Boolean(row.supports_vision),
-      supportsReasoning: Boolean(row.supports_reasoning),
-      supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
-      reasoningEffort: row.reasoning_effort,
-      contextWindowTokens: Number(row.context_window_tokens),
-      maxOutputTokens: Number(row.max_output_tokens),
-      temperature: Number(row.temperature),
-      fallbackModelIds: parseFallbackIds(row.fallback_model_ids)
-    });
+    const toEffectiveItem = (row: ModelRow): EffectiveModelCatalogItem => {
+      const supportsImageGeneration = Boolean(row.supports_image_generation);
+      const supportsVideoGeneration = Boolean(row.supports_video_generation);
+      return {
+        id: row.id,
+        providerId: row.provider_id,
+        providerName: row.provider_name,
+        providerType: row.provider_type,
+        scope: row.scope,
+        modelKey: row.model_key,
+        label: row.label,
+        enabled: Boolean(row.enabled),
+        catalogModelId: row.catalog_model_id ?? null,
+        supportsVision: Boolean(row.supports_vision),
+        supportsImageGeneration,
+        imageGenerationConfig: supportsImageGeneration
+          ? parseJsonConfig<ImageGenerationConfig>(row.image_generation_config, ImageGenerationConfigSchema)
+          : null,
+        supportsVideoGeneration,
+        videoGenerationConfig: supportsVideoGeneration
+          ? parseJsonConfig<VideoGenerationConfig>(row.video_generation_config, VideoGenerationConfigSchema)
+          : null,
+        supportsReasoning: Boolean(row.supports_reasoning),
+        supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
+        reasoningEffort: row.reasoning_effort,
+        contextWindowTokens: Number(row.context_window_tokens),
+        maxOutputTokens: Number(row.max_output_tokens),
+        temperature: Number(row.temperature),
+        fallbackModelIds: parseFallbackIds(row.fallback_model_ids)
+      };
+    };
 
     const models = orgModelsRes.rows.map(toEffectiveItem);
 
@@ -739,6 +807,8 @@ export class ProviderModelService {
     );
     const row = res.rows[0];
     if (!row) return null;
+    const supportsImageGeneration = Boolean(row.supports_image_generation);
+    const supportsVideoGeneration = Boolean(row.supports_video_generation);
     return {
       id: row.id,
       providerId: row.provider_id,
@@ -750,6 +820,14 @@ export class ProviderModelService {
       enabled: Boolean(row.enabled),
       catalogModelId: row.catalog_model_id ?? null,
       supportsVision: Boolean(row.supports_vision),
+      supportsImageGeneration,
+      imageGenerationConfig: supportsImageGeneration
+        ? parseJsonConfig<ImageGenerationConfig>(row.image_generation_config, ImageGenerationConfigSchema)
+        : null,
+      supportsVideoGeneration,
+      videoGenerationConfig: supportsVideoGeneration
+        ? parseJsonConfig<VideoGenerationConfig>(row.video_generation_config, VideoGenerationConfigSchema)
+        : null,
       supportsReasoning: Boolean(row.supports_reasoning),
       supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
       reasoningEffort: row.reasoning_effort,
@@ -761,16 +839,19 @@ export class ProviderModelService {
   }
 
   /**
-   * 解析当前组织所有 Bot 统一使用的运行模型 ID：
+   * 解析当前组织所有 Bot 统一使用的运行模型 ID 与推理强度配置：
    * 若中控已指定 `bot_model_id`，严格校验其可用性；若未指定，则回退至组织下首个已启用模型。
    * @author ding.shichen
    */
-  async resolveOrgBotModelId(orgId: string): Promise<string> {
-    const orgRes = await this.db.query<{ bot_model_id: string | null }>(
-      "SELECT bot_model_id FROM cc_organizations WHERE id = $1",
-      [orgId]
-    );
+  async resolveOrgBotModelConfig(
+    orgId: string
+  ): Promise<{ modelId: string; reasoningEffort?: ReasoningEffort }> {
+    const orgRes = await this.db.query<{
+      bot_model_id: string | null;
+      bot_reasoning_effort: ReasoningEffort | null;
+    }>("SELECT bot_model_id, bot_reasoning_effort FROM cc_organizations WHERE id = $1", [orgId]);
     const configuredId = orgRes.rows[0]?.bot_model_id?.trim() || null;
+    const configuredEffort = orgRes.rows[0]?.bot_reasoning_effort ?? undefined;
     if (configuredId) {
       const checkRes = await this.db.query<{
         id: string;
@@ -791,7 +872,10 @@ export class ProviderModelService {
           "中控配置的 Bot 运行模型已停用，请在中控管理台重新指定。"
         );
       }
-      return found.id;
+      return {
+        modelId: found.id,
+        ...(configuredEffort ? { reasoningEffort: configuredEffort } : {})
+      };
     }
 
     const fallbackRes = await this.db.query<{ id: string }>(
@@ -814,7 +898,19 @@ export class ProviderModelService {
         "当前尚未配置可用的 Bot 运行模型，请在中控管理台配置供应商与 Bot 运行模型。"
       );
     }
-    return fallbackId;
+    return {
+      modelId: fallbackId,
+      ...(configuredEffort ? { reasoningEffort: configuredEffort } : {})
+    };
+  }
+
+  /**
+   * 解析当前组织所有 Bot 统一使用的运行模型 ID（向后兼容便捷方法）。
+   * @author ding.shichen
+   */
+  async resolveOrgBotModelId(orgId: string): Promise<string> {
+    const resolved = await this.resolveOrgBotModelConfig(orgId);
+    return resolved.modelId;
   }
 
   /**

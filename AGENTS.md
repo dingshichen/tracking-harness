@@ -40,6 +40,7 @@ pnpm test
 - **优先使用语义工具类与基础原语。** 通过 `@theme inline` 映射直接编写 Tailwind 语义类名，如 `bg-elevated`、`hover:bg-hover`、`text-fg-secondary`、`border-subtle`、`text-danger`、`bg-danger/10`、`text-on-solid`、`shadow-popover`。常用按钮、输入框、选择器、标签、卡片与开关统一优先复用 `@tracking-harness/ui/primitives`（`Button`、`Input`、`Textarea`、`Select`、`Badge`、`Card`、`Switch`）。
 - **禁止硬编码与静态主题内联样式。** 禁止在 `packages/ui/src` 与 `apps/admin/src` 使用 Tailwind 调色板颜色类（如灰阶或色系后缀）、十六进制色值工具类、已注册变量的方括号任意值写法，以及静态语义色/边框/阴影内联 `style={{ color / backgroundColor / border* / boxShadow }}`；上述约束由 `packages/ui/src/__tests__/theme-tokens.test.ts` 自动守卫（仅动态尺寸、坐标、`colorScheme` 与 `RightInspector` 斜线纹理等运行时样式保留内联 `style`）。
 - **扩展主题与基础组件。** 新增主题只需在 `tokens.css` 增加一组主题变量块即可生效；开关控件统一复用 `packages/ui/src/primitives/Switch.tsx`。
+- **中控操作反馈与右上角通知规范。** `apps/admin` 所有操作完成与失败后的瞬态通知统一通过 `AdminToastProvider` / `useAdminToast()` 从界面右上角（`fixed top-4 right-4`）弹出并垂直堆叠，提供显式关闭按钮；未手动关闭时，`success`/`info` 默认 4 秒、`warn`/`error` 默认 6 秒自动消失，悬停或聚焦暂停倒计时。严禁在页面内容流内堆叠瞬态操作成功横幅（仅一次性敏感凭证复制卡、初始加载失败告警及持久草稿状态条除外）；详细 UI/UX 规范见 `desktop-design.md`。
 
 ## 界面文案与中文化规范
 
@@ -53,13 +54,13 @@ pnpm test
 2. **禁止事项**
    - 禁止面向用户的纯英文普通界面文案（按钮、标题、标签、占位符、空态提示、表单校验、Toast、系统通知、`aria-label`、`title`）。
    - 禁止中英双语重复拼写（如 `"总览 Overview"`、`"审计日志 Audit Logs"`、`"前往浏览器登录 (Continue in Browser)"`、`"切换到并排视图 (Split)"`、`"auditor (只读)"`、`"org（组织）"`、`"不支持读图 (Vision)"`）。
-   - 禁止在界面直接裸露原始英文枚举值（如 `org_admin`、`auditor`、`member`、`platform_admin`、`active`、`disabled`、`running`、`stopped`、`success`、`denied`、`failed`、`ok`、`quota_rejected`、`summary`/`normal`/`verbose`、`low`/`medium`/`high`/`xhigh`、`auto`/`ask`/`plan`/`code`、`daily`/`monthly`、`personal_byok`）；协议/数据库内部枚举保持不变，展示层必须映射为中文。
+   - 禁止在界面直接裸露原始英文枚举值（如 `org_admin`、`auditor`、`member`、`platform_admin`、`active`、`disabled`、`running`、`stopped`、`success`、`denied`、`failed`、`ok`、`quota_rejected`、`summary`/`normal`/`verbose`、`low`/`medium`/`high`/`xhigh`/`max`、`auto`/`ask`/`plan`/`code`、`daily`/`monthly`、`personal_byok`）；协议/数据库内部枚举保持不变，展示层必须映射为中文。
    - HTML 根文档统一使用 `<html lang="zh-CN">`，前端日期/时间格式化统一使用 `"zh-CN"` locale（如 `toLocaleString("zh-CN")`、`toLocaleDateString("zh-CN", ...)`）。
 3. **跨端统一中文映射口径（`packages/ui` 与 `apps/admin` 必须严格一致）**
    - **角色**：`platform_admin` → `平台管理员`，`org_admin` → `组织管理员`，`auditor` → `审计员（只读）`，`member` → `普通成员`，`user` → `普通用户`。
    - **权限模式**：`auto` → `自动`，`ask` → `询问`，`plan` → `规划`，`code` → `编码`；策略锁定后缀 → `（策略已锁定）`。
    - **视图密度**：`summary` → `摘要`，`normal` → `标准`，`verbose` → `详细`。
-   - **推理强度**：`off` → `关闭`（下拉首项 `关闭（快速）`），`low` → `低`，`medium` → `中`，`high` → `高`，`xhigh` → `极高`。
+   - **推理强度**：`off` → `关闭`（下拉首项 `关闭（快速）`），`low` → `低`，`medium` → `中`，`high` → `高`，`xhigh` → `极高`，`max` → `最高`。
    - **上下文分类**：`messages` → `对话消息`，`mcp_tools` → `MCP 工具`，`system_tools` → `系统工具`，`system_prompt` → `系统提示词`，`skills` → `Skills`，`memory_files` → `记忆文件`，`autocompact_buffer` → `自动压缩预留`，`free_space` → `可用空间`。
    - **运行环境与常用模块**：`Local Daemon` → `本地守护进程`，`Cloud Sandbox` → `云端沙箱`，`This computer` → `本机`，`Default Workspace` → `默认工作区`，`Default Organization` → `默认组织`，`Control Center Portal` → `中控门户`，`New` → `新建对话`，`Search` → `搜索`，`Customize` → `自定义`，`Routines` → `例行任务`，`Settings` → `设置`，`Side Chat` → `侧边对话`，`Connectors` → `MCP 连接器`（紧凑位置用 `连接器`），`Plugins` → `插件`，`Diff Review` → `Diff 审查`。
    - **状态标签**：用户 `正常`/`已禁用`；沙箱 `运行中`/`已停止`/`启动中`/`创建中`/`异常`/`未知`；连接 `连接中`/`已连接`/`已断开`；健康 `健康`/`不可达`；审计结果 `成功`/`已拒绝`/`失败`；调用流水 `成功`/`配额超限`/`失败`；配额维度 `组织`/`成员`/`工作区`/`模型`，周期 `每日`/`每月`；计费来源 `组织模型`/`个人 BYOK`/`本地直连`/`Mock`。

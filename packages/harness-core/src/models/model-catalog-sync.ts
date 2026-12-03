@@ -15,7 +15,7 @@ import { BUILTIN_MODEL_CATALOG } from "./builtin-model-catalog.js";
 export const DEFAULT_MODELS_DEV_URL = "https://models.dev/api.json";
 export const DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/models";
 
-const EFFORT_ORDER: ReasoningEffort[] = ["low", "medium", "high", "xhigh"];
+const EFFORT_ORDER: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 const VENDOR_CANONICAL_NAMES: Record<string, { id: string; name: string }> = {
   openai: { id: "openai", name: "OpenAI" },
@@ -87,7 +87,7 @@ function toNonNegativeNum(val: unknown): number | undefined {
 }
 
 /**
- * 将外部数据源中的推理强度列表归一化到系统支持的 4 档（low | medium | high | xhigh）。
+ * 将外部数据源中的推理强度列表归一化到系统支持的 5 档（low | medium | high | xhigh | max）。
  * @author ding.shichen
  */
 export function normalizeSupportedEfforts(
@@ -105,7 +105,8 @@ export function normalizeSupportedEfforts(
       if (lower === "minimal" || lower === "low") collected.add("low");
       else if (lower === "medium") collected.add("medium");
       else if (lower === "high") collected.add("high");
-      else if (lower === "xhigh" || lower === "max") collected.add("xhigh");
+      else if (lower === "xhigh") collected.add("xhigh");
+      else if (lower === "max") collected.add("max");
     }
   }
 
@@ -139,9 +140,11 @@ function mapSingleEffort(raw: unknown, allowed: ReasoningEffort[]): ReasoningEff
           ? "medium"
           : lower === "high"
             ? "high"
-            : lower === "xhigh" || lower === "max"
+            : lower === "xhigh"
               ? "xhigh"
-              : undefined;
+              : lower === "max"
+                ? "max"
+                : undefined;
     if (mapped && allowed.includes(mapped)) return mapped;
   }
   if (allowed.includes("high")) return "high";
@@ -184,7 +187,12 @@ export function parseModelsDevCatalog(payload: unknown, nowIso: string): ModelCa
       const inputModalities = Array.isArray(modalitiesObj?.input)
         ? modalitiesObj.input.filter((x): x is string => typeof x === "string")
         : ["text"];
+      const outputModalities = Array.isArray(modalitiesObj?.output)
+        ? modalitiesObj.output.filter((x): x is string => typeof x === "string")
+        : ["text"];
       const supportsVision = inputModalities.some((mod) => mod.toLowerCase() === "image");
+      const supportsImageGeneration = outputModalities.some((mod) => mod.toLowerCase() === "image");
+      const supportsVideoGeneration = outputModalities.some((mod) => mod.toLowerCase() === "video");
 
       const limitObj =
         m.limit && typeof m.limit === "object" ? (m.limit as Record<string, unknown>) : undefined;
@@ -212,6 +220,9 @@ export function parseModelsDevCatalog(payload: unknown, nowIso: string): ModelCa
         suggestedProviderTypes: inferProviderTypesFromVendor(vendorInfo.id),
         supportsVision,
         inputModalities: inputModalities.length > 0 ? inputModalities : ["text"],
+        outputModalities: outputModalities.length > 0 ? outputModalities : ["text"],
+        supportsImageGeneration,
+        supportsVideoGeneration,
         contextWindowTokens,
         maxOutputTokens,
         supportsReasoning,
@@ -260,7 +271,12 @@ export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelC
     const inputModalities = Array.isArray(arch?.input_modalities)
       ? arch.input_modalities.filter((x): x is string => typeof x === "string")
       : ["text"];
+    const outputModalities = Array.isArray(arch?.output_modalities)
+      ? arch.output_modalities.filter((x): x is string => typeof x === "string")
+      : ["text"];
     const supportsVision = inputModalities.some((mod) => mod.toLowerCase() === "image");
+    const supportsImageGeneration = outputModalities.some((mod) => mod.toLowerCase() === "image");
+    const supportsVideoGeneration = outputModalities.some((mod) => mod.toLowerCase() === "video");
 
     const topProvider =
       obj.top_provider && typeof obj.top_provider === "object"
@@ -311,6 +327,9 @@ export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelC
       suggestedProviderTypes: inferProviderTypesFromVendor(vendorInfo.id),
       supportsVision,
       inputModalities: inputModalities.length > 0 ? inputModalities : ["text"],
+      outputModalities: outputModalities.length > 0 ? outputModalities : ["text"],
+      supportsImageGeneration,
+      supportsVideoGeneration,
       contextWindowTokens,
       maxOutputTokens,
       supportsReasoning,
@@ -339,7 +358,14 @@ function mergeTwoEntries(base: ModelCatalogEntry, incoming: ModelCatalogEntry): 
   ).filter((a) => a && a !== base.modelKey);
 
   const inputModalities = Array.from(new Set([...base.inputModalities, ...incoming.inputModalities]));
+  const outputModalities = Array.from(
+    new Set([...(base.outputModalities ?? ["text"]), ...(incoming.outputModalities ?? ["text"])])
+  );
   const supportsVision = base.supportsVision || incoming.supportsVision;
+  const supportsImageGeneration =
+    Boolean(base.supportsImageGeneration) || Boolean(incoming.supportsImageGeneration);
+  const supportsVideoGeneration =
+    Boolean(base.supportsVideoGeneration) || Boolean(incoming.supportsVideoGeneration);
   const supportsReasoning = base.supportsReasoning || incoming.supportsReasoning;
 
   // 若有一方来自 OpenRouter 且提供了具体 supportedReasoningEfforts，优先取其精细档位，否则取并集
@@ -363,6 +389,9 @@ function mergeTwoEntries(base: ModelCatalogEntry, incoming: ModelCatalogEntry): 
     ),
     supportsVision,
     inputModalities,
+    outputModalities,
+    supportsImageGeneration,
+    supportsVideoGeneration,
     contextWindowTokens: Math.max(base.contextWindowTokens, incoming.contextWindowTokens),
     maxOutputTokens: Math.max(base.maxOutputTokens, incoming.maxOutputTokens),
     supportsReasoning,

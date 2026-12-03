@@ -133,6 +133,9 @@ export interface CloudBotServiceOptions {
     opts?: { requiredModelId?: string }
   ) => Promise<string>;
   resolveBotModelId: (orgId: string) => Promise<string>;
+  resolveBotModelConfig?: (
+    orgId: string
+  ) => Promise<{ modelId: string; reasoningEffort?: ReasoningEffort }>;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
   onRoutinesDeleted?: (routineIds: string[]) => void;
   onSessionsDeleted?: (sessionIds: string[]) => void;
@@ -2145,7 +2148,9 @@ export class CloudBotService {
 
     this.markBotActive(bot.runtime_space_id);
     try {
-      const botModelId = await this.options.resolveBotModelId(bot.org_id);
+      const botModelConfig = this.options.resolveBotModelConfig
+        ? await this.options.resolveBotModelConfig(bot.org_id)
+        : { modelId: await this.options.resolveBotModelId(bot.org_id) };
       const invokePayload: InternalBotInvokeRequest = {
         invocationId,
         sessionId,
@@ -2156,7 +2161,10 @@ export class CloudBotService {
         memoryContent: scopedMemory,
         memoryScopeKey,
         triggerKind: first.kind,
-        modelId: botModelId,
+        modelId: botModelConfig.modelId,
+        ...(botModelConfig.reasoningEffort
+          ? { reasoningEffort: botModelConfig.reasoningEffort }
+          : {}),
         history,
         incomingText,
         ...(resumeDecision ? { resumeDecision } : {})

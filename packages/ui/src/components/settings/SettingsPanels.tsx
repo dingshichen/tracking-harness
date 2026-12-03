@@ -524,7 +524,7 @@ export const StandaloneProvidersPanel: React.FC<{
                         const effortOptions: ReasoningEffort[] =
                           m.supportedReasoningEfforts && m.supportedReasoningEfforts.length > 0
                             ? m.supportedReasoningEfforts
-                            : ["low", "medium", "high", "xhigh"];
+                            : ["low", "medium", "high", "xhigh", "max"];
                         return (
                           <div
                             key={m.id}

@@ -162,9 +162,11 @@ describe("cloud bot & group chat protocol contracts", () => {
       sandboxImage: "img:latest",
       systemInstructionsPrefix: "",
       botModelId: "model_bot_1",
+      botReasoningEffort: "max",
       createdAt: "2026-12-02T10:00:00.000Z",
       updatedAt: "2026-12-02T10:00:00.000Z"
     });
     expect(orgWithBotModel.botModelId).toBe("model_bot_1");
+    expect(orgWithBotModel.botReasoningEffort).toBe("max");
   });
 });

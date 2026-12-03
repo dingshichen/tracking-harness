@@ -28,6 +28,7 @@ import {
   formatUsd,
   useBusyGuard
 } from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
 
 /**
  * 额度规则与用量明细视图：配额规则治理（仅作用于组织模型，个人 BYOK 隔离豁免）、组织与个人 BYOK 用量拆分与流水筛选。
@@ -48,6 +49,7 @@ export const QuotasUsageView: React.FC<{
   const [logs, setLogs] = useState<UsageLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const toast = useAdminToast();
 
   const [targetType, setTargetType] = useState<"org" | "user" | "model">("org");
   const [targetId, setTargetId] = useState(orgId);
@@ -167,8 +169,10 @@ export const QuotasUsageView: React.FC<{
         enabled: true
       });
       await load();
+      toast.success(`已保存${formatQuotaTargetTypeLabel(targetType)}${formatQuotaPeriodLabel(period)}配额规则`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -182,8 +186,10 @@ export const QuotasUsageView: React.FC<{
         await client.deleteQuota(quotaId);
         setConfirmDeleteQuotaId((prev) => (prev === quotaId ? null : prev));
         await load();
+        toast.success("已删除配额规则");
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
       }
     });
   };

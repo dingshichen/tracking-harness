@@ -28,6 +28,8 @@ interface CatalogRow extends Record<string, unknown> {
   aliases: unknown;
   suggested_provider_types: unknown;
   supports_vision: boolean;
+  supports_image_generation?: boolean;
+  supports_video_generation?: boolean;
   input_modalities: unknown;
   context_window_tokens: number;
   max_output_tokens: number;
@@ -73,6 +75,9 @@ function mapCatalogRow(row: CatalogRow): ModelCatalogEntry {
     suggestedProviderTypes: parseJsonArray<LlmProviderId>(row.suggested_provider_types),
     supportsVision: Boolean(row.supports_vision),
     inputModalities: parseJsonArray<string>(row.input_modalities),
+    outputModalities: ["text"],
+    supportsImageGeneration: Boolean(row.supports_image_generation),
+    supportsVideoGeneration: Boolean(row.supports_video_generation),
     contextWindowTokens: Number(row.context_window_tokens),
     maxOutputTokens: Number(row.max_output_tokens),
     supportsReasoning: Boolean(row.supports_reasoning),
@@ -123,10 +128,10 @@ export class ModelCatalogService {
       await tx.query(
         `INSERT INTO cc_model_catalog
          (id, vendor, vendor_name, model_key, name, aliases, suggested_provider_types,
-          supports_vision, input_modalities, context_window_tokens, max_output_tokens,
+          supports_vision, supports_image_generation, supports_video_generation, input_modalities, context_window_tokens, max_output_tokens,
           supports_reasoning, supported_reasoning_efforts, default_reasoning_effort,
           input_price_per_mtok, output_price_per_mtok, source, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9::jsonb,$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10,$11::jsonb,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20)
          ON CONFLICT (id) DO UPDATE SET
            vendor = EXCLUDED.vendor,
            vendor_name = EXCLUDED.vendor_name,
@@ -135,6 +140,8 @@ export class ModelCatalogService {
            aliases = EXCLUDED.aliases,
            suggested_provider_types = EXCLUDED.suggested_provider_types,
            supports_vision = EXCLUDED.supports_vision,
+           supports_image_generation = EXCLUDED.supports_image_generation,
+           supports_video_generation = EXCLUDED.supports_video_generation,
            input_modalities = EXCLUDED.input_modalities,
            context_window_tokens = EXCLUDED.context_window_tokens,
            max_output_tokens = EXCLUDED.max_output_tokens,
@@ -154,6 +161,8 @@ export class ModelCatalogService {
           JSON.stringify(entry.aliases),
           JSON.stringify(entry.suggestedProviderTypes),
           entry.supportsVision,
+          Boolean(entry.supportsImageGeneration),
+          Boolean(entry.supportsVideoGeneration),
           JSON.stringify(entry.inputModalities),
           entry.contextWindowTokens,
           entry.maxOutputTokens,

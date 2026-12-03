@@ -45,6 +45,7 @@ import {
 import { Button } from "@tracking-harness/ui/primitives";
 import { AdminLoginView } from "./components/AdminLoginView.js";
 import { StatusBadge } from "./components/AdminPrimitives.js";
+import { AdminToastProvider } from "./components/AdminToast.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
 import { McpCatalogView } from "./components/McpCatalogView.js";
 import { MyProfileView } from "./components/MyProfileView.js";
@@ -141,6 +142,15 @@ function readInitialTabFromLocation(): AdminTabId | null {
  * @author ding.shichen
  */
 export const App: React.FC<{
+  initialClient?: AdminControlCenterClient;
+  onSsoRedirect?: (targetUrl: string) => void;
+}> = ({ initialClient, onSsoRedirect }) => (
+  <AdminToastProvider>
+    <AdminPortalRoot initialClient={initialClient} onSsoRedirect={onSsoRedirect} />
+  </AdminToastProvider>
+);
+
+const AdminPortalRoot: React.FC<{
   initialClient?: AdminControlCenterClient;
   onSsoRedirect?: (targetUrl: string) => void;
 }> = ({ initialClient, onSsoRedirect }) => {

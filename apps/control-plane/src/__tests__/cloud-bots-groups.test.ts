@@ -177,7 +177,8 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     for (const file of [
       "0011_bots_groups_and_inbox.sql",
       "0012_org_bot_model.sql",
-      "0013_bot_sharing_and_memory_isolation.sql"
+      "0013_bot_sharing_and_memory_isolation.sql",
+      "0015_model_media_gen_max_effort_and_bot_effort.sql"
     ]) {
       const migrationPath = fileURLToPath(new URL(`../../migrations/${file}`, import.meta.url));
       const sql = await fs.readFile(migrationPath, "utf8");
@@ -233,11 +234,15 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
           "Content-Type": "application/json",
           Authorization: `Bearer ${adminAuth.accessToken}`
         },
-        body: JSON.stringify({ botModelId: restrictedModel.id })
+        body: JSON.stringify({ botModelId: restrictedModel.id, botReasoningEffort: "max" })
       });
       expect(okPatch.status).toBe(200);
-      const updatedOrg = (await okPatch.json()) as { botModelId?: string | null };
+      const updatedOrg = (await okPatch.json()) as {
+        botModelId?: string | null;
+        botReasoningEffort?: string | null;
+      };
       expect(updatedOrg.botModelId).toBe(restrictedModel.id);
+      expect(updatedOrg.botReasoningEffort).toBe("max");
 
       // 2. 手动创建 Bot 后自动触发首次澄清对话并产出思考与收尾状态
       const created = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
