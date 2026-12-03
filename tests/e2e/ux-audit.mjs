@@ -20706,6 +20706,255 @@ async function main() {
       }
     });
 
+    // 32. Issue #277：长期记忆后续轮次复用、自定义查看修改后生效、静默与无右侧记忆清单暴露
+    await runScenario(scenarios, "32-cloud-bot-memory-reuse-and-customize", async () => {
+      const rpcCloud32 = async (method, params = {}, id = `32-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`32 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx32 = null;
+      let origCloudSettings32 = null;
+      let cloudSettingsPatched32 = false;
+      const createdBotIds32 = [];
+      const createdSessionIds32 = [];
+
+      try {
+        origCloudSettings32 = await rpcCloud32("settings.get", {}, "32-orig-cloud-settings");
+        const cloudMock32 = (origCloudSettings32?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (cloudMock32 && origCloudSettings32?.activeModelId !== cloudMock32.id) {
+          await rpcCloud32("settings.update", { activeModelId: cloudMock32.id }, "32-select-cloud-mock");
+          cloudSettingsPatched32 = true;
+        }
+
+        webCtx32 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page32 = await webCtx32.newPage();
+        attachListeners(page32, "web-32-bot-memory");
+        await page32.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page32.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup32] = await Promise.all([
+          webCtx32.waitForEvent("page", { timeout: 15_000 }),
+          page32.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup32.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup32.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup32.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup32.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup32.locator('button[type="submit"]').click();
+        await page32.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await page32.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await page32.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await page32.locator('[data-testid="create-bot-name-input"]').fill("周报记忆助手");
+        await page32.locator('[data-testid="create-bot-instructions-input"]').fill("负责整理团队周报。");
+        await page32.locator('[data-testid="create-bot-submit-btn"]').click();
+        await page32.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "周报记忆助手",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const bots32 = await rpcCloud32("bot.list", {}, "32-bot-list");
+        const memBot = bots32.find((b) => b.name === "周报记忆助手");
+        if (!memBot) throw new Error("32 未找到新创建的周报记忆助手");
+        createdBotIds32.push(memBot.id);
+        createdSessionIds32.push(memBot.dmSessionId);
+
+        const assertSilentMemoryAndNoRightList = async (stageLabel) => {
+          const audit = await page32.evaluate(() => {
+            const bodyText = document.body?.innerText || "";
+            const sidebarBotsText =
+              document.querySelector('[data-testid="sidebar-cloud-bots-section"]')?.textContent || "";
+            const rightInspectorCount = document.querySelectorAll('aside[aria-label="右侧检查器"]').length;
+            const otherAsides = Array.from(
+              document.querySelectorAll('aside:not([aria-label="左侧导航栏"])')
+            ).map((el) => (el.textContent || "").trim());
+            const toastText = Array.from(document.querySelectorAll('[data-testid="workbench-toast"]'))
+              .map((el) => (el.textContent || "").trim())
+              .join(" ");
+            return {
+              bodyText,
+              sidebarBotsText,
+              rightInspectorCount,
+              otherAsidesText: otherAsides.join("\n"),
+              toastText
+            };
+          });
+          if (
+            /又记下一条|正在整理记忆|记忆动态|记忆分类|已同步/.test(audit.bodyText) ||
+            /又记下一条|正在整理记忆/.test(audit.toastText)
+          ) {
+            throw new Error(`32 ${stageLabel} 不应出现记忆噪声文案或「已同步」(#277): ${audit.toastText}`);
+          }
+          if (/\d+\s*条记忆|条记忆/.test(audit.sidebarBotsText)) {
+            throw new Error(`32 ${stageLabel} 侧栏名单不应展示记忆条数 (#277): ${audit.sidebarBotsText}`);
+          }
+          if (audit.rightInspectorCount !== 0) {
+            throw new Error(`32 ${stageLabel} Bot 私聊不应出现工作台检查器 (#264/#277)`);
+          }
+          if (
+            audit.otherAsidesText &&
+            /记忆清单|长期记忆|核心进展、风险项、下周计划|结论先行、三条要点、负责人/.test(audit.otherAsidesText)
+          ) {
+            throw new Error(`32 ${stageLabel} 右侧详情/资料库不应暴露长期记忆条目 (#277/#287): ${audit.otherAsidesText}`);
+          }
+        };
+
+        // 1) AC 1 & AC 3：第 1 轮交代长期约定 -> 后台静默归纳，不弹通知/动态流
+        const countBeforeRule32 = await page32.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(
+          page32,
+          "记住以后帮我整理周报时，固定只保留「核心进展、风险项、下周计划」三段，不要客套话。"
+        );
+        await page32.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > minCount &&
+              msgs.some((el) => (el.textContent || "").includes("核心进展、风险项、下周计划")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeRule32,
+          { timeout: 15_000 }
+        );
+        await assertSilentMemoryAndNoRightList("第 1 轮交代约定后");
+
+        // 2) AC 1：在尚未打开「自定义」前，同一对话第 2 轮验证自动用上刚记住的约定
+        const countBeforeReuse32 = await page32.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(page32, "按之前约定整理一下这周的周报");
+        await page32.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            const lastText = msgs[msgs.length - 1]?.textContent || "";
+            return (
+              msgs.length > minCount &&
+              lastText.includes("已按之前记下的约定") &&
+              lastText.includes("核心进展") &&
+              lastText.includes("风险项") &&
+              lastText.includes("下周计划") &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeReuse32,
+          { timeout: 15_000 }
+        );
+        const reusedReplyText = (await page32.locator('[data-message-role="assistant"]').last().textContent()) || "";
+        if (!reusedReplyText.includes("核心进展") || !reusedReplyText.includes("下周计划")) {
+          throw new Error(`32 第 2 轮未复用长期约定: ${reusedReplyText}`);
+        }
+        await assertSilentMemoryAndNoRightList("第 2 轮复用约定后");
+        const memoryReusedScreenshot = await snap(page32, "32a-bot-dm-memory-reused.png");
+
+        // 3) AC 2：打开「自定义」按需查看归纳结果，并修改说明与记忆保存
+        await page32.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "自定义", exact: true }).click();
+        const botSelectorBtn = page32.locator(`[data-testid="customize-select-bot-${memBot.id}"]`);
+        if ((await botSelectorBtn.count()) > 0) {
+          await botSelectorBtn.click();
+        }
+        const memInput32 = page32.locator('[data-testid="customize-bot-memory-input"]');
+        await memInput32.waitFor({ state: "visible", timeout: 10_000 });
+        await page32.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-memory-input"]')?.value || "").includes("核心进展、风险项、下周计划"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        const customizeDialogText = (await page32.locator('[role="dialog"]').first().textContent()) || "";
+        if (/记忆分类|什么是长期记忆|已同步|健康/.test(customizeDialogText)) {
+          throw new Error(`32 自定义面板不应出现记忆分类讲解、教学文案或已同步徽章 (#277): ${customizeDialogText}`);
+        }
+
+        const instrInput32 = page32.locator('[data-testid="customize-bot-instructions-input"]');
+        await instrInput32.fill("专注生成高管周报摘要，必须精炼输出。");
+        await memInput32.fill("- 周报一律改为「结论先行、三条要点、负责人」格式");
+        await page32.locator('[data-testid="customize-bot-save-btn"]').click();
+        await page32.locator('[data-testid="customize-bot-feedback"]').waitFor({ state: "visible", timeout: 10_000 });
+        const customizeEditedScreenshot = await snap(page32, "32b-customize-bot-memory-edited.png");
+
+        const updatedBotDetail = await rpcCloud32("bot.get", { botId: memBot.id }, "32-bot-get-after-edit");
+        if (
+          !String(updatedBotDetail?.instructions || "").includes("高管周报摘要") ||
+          !String(updatedBotDetail?.memoryContent || "").includes("结论先行、三条要点、负责人")
+        ) {
+          throw new Error(`32 自定义保存后服务端说明或记忆未更新: ${JSON.stringify(updatedBotDetail)}`);
+        }
+
+        // 4) AC 2 & AC 3：回到原对话，第 3 轮验证使用更新后的记忆内容
+        await closeAnyModal(page32);
+        const countBeforeUpdated32 = await page32.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(page32, "按之前约定整理一下本迭代周报");
+        await page32.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            const lastText = msgs[msgs.length - 1]?.textContent || "";
+            return (
+              msgs.length > minCount &&
+              lastText.includes("已按之前记下的约定") &&
+              lastText.includes("结论先行") &&
+              lastText.includes("三条要点") &&
+              lastText.includes("负责人") &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeUpdated32,
+          { timeout: 15_000 }
+        );
+        const updatedReplyText = (await page32.locator('[data-message-role="assistant"]').last().textContent()) || "";
+        if (updatedReplyText.includes("核心进展、风险项、下周计划")) {
+          throw new Error(`32 修改记忆后第 3 轮仍命中了旧记忆: ${updatedReplyText}`);
+        }
+        await assertSilentMemoryAndNoRightList("第 3 轮生效新记忆后");
+        const updatedMemoryAppliedScreenshot = await snap(page32, "32c-bot-dm-updated-memory-applied.png");
+
+        const telemetry32 = await collectDomTelemetry(page32);
+        if (
+          telemetry32.horizontalOverflowPx > 0 ||
+          telemetry32.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry32.composerVisible ||
+          !telemetry32.composerUnobstructed
+        ) {
+          throw new Error(`32 页面遥测异常: ${JSON.stringify(telemetry32)}`);
+        }
+
+        return {
+          memoryReusedScreenshot,
+          customizeEditedScreenshot,
+          updatedMemoryAppliedScreenshot,
+          botId: memBot.id,
+          dmSessionId: memBot.dmSessionId
+        };
+      } finally {
+        if (webCtx32) await webCtx32.close().catch(() => {});
+        if (cloudSettingsPatched32 && origCloudSettings32?.activeModelId !== undefined) {
+          await rpcCloud32(
+            "settings.update",
+            { activeModelId: origCloudSettings32.activeModelId },
+            "32-restore-cloud-mock"
+          ).catch(() => {});
+        }
+        for (const sId of createdSessionIds32) {
+          await rpcCloud32("session.delete", { sessionId: sId }, "32-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds32) {
+          await rpcCloud32("bot.delete", { botId: bId }, "32-clean-bot").catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
