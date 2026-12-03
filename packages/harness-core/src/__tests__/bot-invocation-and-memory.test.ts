@@ -194,6 +194,44 @@ describe("group-router & cloud bot invocation runner", () => {
         humanNames: humans
       })
     ).toEqual(["bot_weekly"]);
+
+    // 口头取消路由：单 Bot 群可唤醒；多 Bot 群带 activeRoutineHints 或追问上下文时准确归属；@人类仍保持静默
+    expect(
+      routeGroupMessageToBots({
+        content: "这个到点的事先取消",
+        bots: [bots[0]!],
+        humanNames: humans
+      })
+    ).toEqual(["bot_weekly"]);
+
+    expect(
+      routeGroupMessageToBots({
+        content: "每天9点检查构建那个不用跟进了",
+        bots: [
+          { ...bots[0]! },
+          { ...bots[1]!, activeRoutineHints: ["每日 9:00 例行检查 每天早上 9 点检查构建"] }
+        ],
+        humanNames: humans
+      })
+    ).toEqual(["bot_deploy"]);
+
+    expect(
+      routeGroupMessageToBots({
+        content: "第一条",
+        bots,
+        humanNames: humans,
+        lastPromptingBotId: "bot_deploy"
+      })
+    ).toEqual(["bot_deploy"]);
+
+    expect(
+      routeGroupMessageToBots({
+        content: "@张三 取消吧",
+        bots,
+        humanNames: humans,
+        lastPromptingBotId: "bot_deploy"
+      })
+    ).toEqual([]);
   });
 
   it("loads bot instructions into cross-turn memory, silently extracts durable memory, and reuses it on later turns", async () => {
@@ -512,5 +550,158 @@ describe("group-router & cloud bot invocation runner", () => {
     expect(resB.updatedMemoryContent).toContain("长段总结");
     expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_b.md")).toContain("长段总结");
     expect(files.get("/.tracking-harness/bots/bot_shared/MEMORY_user_a.md")).not.toContain("长段总结");
+  });
+
+  it("cancels active verbal routines in conversation cleanly and asks a short clarifying question only when ambiguous", async () => {
+    const { driver } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const singleRoutine = {
+      id: "rtn_single_1",
+      name: "稍后跟进检查",
+      prompt: "30分钟后看一眼构建",
+      runAt: "2026-12-03T15:00:00.000Z",
+      oneShot: true
+    };
+    const singleQuickReplies: string[] = [];
+    const singleCancelRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_cancel_single",
+        sessionId: "sess_dm_cancel",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "- 始终简洁回复",
+        triggerKind: "message",
+        history: [],
+        incomingText: "不用跟进了",
+        activeRoutines: [singleRoutine]
+      },
+      {
+        driver,
+        resolveChatModel: async () => model,
+        onQuickReply: (c) => {
+          singleQuickReplies.push(c);
+        }
+      }
+    );
+    expect(singleQuickReplies).toHaveLength(0);
+    expect(singleCancelRes.status).toBe("completed");
+    expect(singleCancelRes.cancelledRoutineIds).toEqual(["rtn_single_1"]);
+    expect(singleCancelRes.scheduledRoutines).toEqual([]);
+    expect(singleCancelRes.updatedMemoryContent).toBeUndefined();
+    expect(singleCancelRes.replyContent).toContain("已取消");
+
+    const multiRoutines = [
+      {
+        id: "rtn_daily_9",
+        name: "每日 9:00 例行检查",
+        prompt: "每天早上 9 点看一眼错误日志",
+        scheduleCron: "0 9 * * *",
+        oneShot: false
+      },
+      {
+        id: "rtn_followup_30",
+        name: "稍后跟进检查",
+        prompt: "30分钟后看一眼构建",
+        runAt: "2026-12-03T15:00:00.000Z",
+        oneShot: true
+      }
+    ];
+
+    // 精准指代某一条（包含「每天早上 9 点」但表达为取消，绝不能误触发 schedule_bot_routine）
+    const targetedRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_cancel_targeted",
+        sessionId: "sess_dm_cancel",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "每天早上 9 点那个检查取消吧",
+        activeRoutines: multiRoutines
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(targetedRes.scheduledRoutines).toEqual([]);
+    expect(targetedRes.cancelledRoutineIds).toEqual(["rtn_daily_9"]);
+    expect(targetedRes.replyContent).toContain("已取消");
+
+    // 模糊取消时只短问一句确认哪一条，不猜、不列内部 ID 或 Cron
+    const ambiguousQuickReplies: string[] = [];
+    const ambiguousRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_cancel_ambiguous",
+        sessionId: "sess_dm_cancel",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "这个到点的事先取消",
+        activeRoutines: multiRoutines
+      },
+      {
+        driver,
+        resolveChatModel: async () => model,
+        onQuickReply: (c) => {
+          ambiguousQuickReplies.push(c);
+        }
+      }
+    );
+    expect(ambiguousQuickReplies).toHaveLength(0);
+    expect(ambiguousRes.cancelledRoutineIds).toBeUndefined();
+    expect(ambiguousRes.replyContent).toContain("你想取消哪一条");
+    expect(ambiguousRes.replyContent).not.toContain("rtn_daily_9");
+    expect(ambiguousRes.replyContent).not.toContain("0 9 * * *");
+
+    // 紧接着回复确认后，仅取消用户指定的这一条
+    const followUpConfirmRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_cancel_followup_confirm",
+        sessionId: "sess_dm_cancel",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [
+          { role: "user", content: "这个到点的事先取消" },
+          { role: "assistant", content: ambiguousRes.replyContent! }
+        ],
+        incomingText: "每天9点那个",
+        activeRoutines: multiRoutines
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(followUpConfirmRes.cancelledRoutineIds).toEqual(["rtn_daily_9"]);
+    expect(followUpConfirmRes.replyContent).toContain("已取消");
+
+    // 对话里没有任何待执行约定时，给一句简短中文提示
+    const emptyRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_cancel_empty",
+        sessionId: "sess_dm_cancel",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "不用跟进了",
+        activeRoutines: []
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(emptyRes.cancelledRoutineIds).toBeUndefined();
+    expect(emptyRes.replyContent).toContain("没有待执行的定时或跟进约定");
   });
 });

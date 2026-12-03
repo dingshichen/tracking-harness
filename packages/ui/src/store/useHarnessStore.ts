@@ -6371,6 +6371,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         break;
       case "routines":
         set({ routinesModalOpen: open, ...(open ? { toastMessage: null } : {}) });
+        if (open && get().connected) {
+          void get()
+            .client.call("routine.list")
+            .then((routines) => {
+              if (Array.isArray(routines)) {
+                set({ routines });
+              }
+            })
+            .catch(() => {});
+        }
         break;
       case "settings":
         set({ settingsModalOpen: open, settingsFocusSection: null, ...(open ? { toastMessage: null } : {}) });

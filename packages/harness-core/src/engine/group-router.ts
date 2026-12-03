@@ -5,23 +5,27 @@
  * @author ding.shichen
  */
 
+import { isCancelRoutineIntent } from "../middleware/bot-tools.js";
+
 export interface RoutableBotCandidate {
   id: string;
   name: string;
   instructions?: string;
+  activeRoutineHints?: string[];
 }
 
 export interface GroupMessageRouteInput {
   content: string;
   bots: RoutableBotCandidate[];
   humanNames?: string[];
+  lastPromptingBotId?: string;
 }
 
 const PURE_CHATTER_RE =
   /^(收到|好的?|好嘞|行|没问题|明白|了解|谢谢|多谢|感谢|辛苦了?|赞|哈哈+|嗯+|哦+|噢+|ok|okay|thanks|thx|got it|\+1|[👌👍🙏🎉❤️.,!！?？~～\s])+$/i;
 
 const ACTIONABLE_CUE_RE =
-  /(帮我|帮忙|请|麻烦|查一下|看看|汇总|整理|统计|跟进|检查|安排|定时|提醒|发一下|生成|总结|分析|为什么|怎么|多少|是否|能不能|可以吗|[?？])/i;
+  /(帮我|帮忙|请|麻烦|查一下|看看|汇总|整理|统计|跟进|检查|安排|定时|提醒|发一下|生成|总结|分析|取消|停掉|停下|停止|到点|约定|为什么|怎么|多少|是否|能不能|可以吗|[?？])/i;
 
 const ZH_STOP_BIGRAMS = new Set([
   "帮我",
@@ -137,8 +141,19 @@ export function routeGroupMessageToBots(input: GroupMessageRouteInput): string[]
     return [];
   }
 
-  // 4. 未点名时的克制意图匹配
-  if (!ACTIONABLE_CUE_RE.test(text)) {
+  // 4. 未点名时的克制意图匹配（支持口头取消定时/跟进或答复上一轮确认追问）
+  const hasAnyActiveRoutines = input.bots.some(
+    (bot) => (bot.activeRoutineHints?.length ?? 0) > 0
+  );
+  const cancelIntent = isCancelRoutineIntent(text, hasAnyActiveRoutines);
+
+  if (!ACTIONABLE_CUE_RE.test(text) && !cancelIntent) {
+    if (
+      input.lastPromptingBotId &&
+      input.bots.some((bot) => bot.id === input.lastPromptingBotId)
+    ) {
+      return [input.lastPromptingBotId];
+    }
     return [];
   }
 
@@ -146,10 +161,12 @@ export function routeGroupMessageToBots(input: GroupMessageRouteInput): string[]
     return [input.bots[0]!.id];
   }
 
-  // 多 Bot 群未点名时：仅当职责关键词明确唯一命中某一个 Bot 时唤醒，否则保持安静避免抢话
+  // 多 Bot 群未点名时：仅当职责关键词或活跃约定线索明确唯一命中某一个 Bot 时唤醒，否则保持安静避免抢话
   const msgTokens = extractCandidateTokens(text);
   const scored = input.bots.map((bot) => {
-    const profileTokens = extractCandidateTokens(`${bot.name} ${bot.instructions ?? ""}`);
+    const profileTokens = extractCandidateTokens(
+      `${bot.name} ${bot.instructions ?? ""} ${(bot.activeRoutineHints ?? []).join(" ")}`
+    );
     let score = 0;
     for (const token of msgTokens) {
       if (profileTokens.some((pt) => pt.includes(token) || token.includes(pt))) {
@@ -163,6 +180,22 @@ export function routeGroupMessageToBots(input: GroupMessageRouteInput): string[]
   const second = scored[1];
   if (best && best.score >= 1 && best.score > (second?.score ?? 0)) {
     return [best.id];
+  }
+
+  if (cancelIntent) {
+    const botsWithRoutines = input.bots.filter(
+      (bot) => (bot.activeRoutineHints?.length ?? 0) > 0
+    );
+    if (botsWithRoutines.length === 1) {
+      return [botsWithRoutines[0]!.id];
+    }
+  }
+
+  if (
+    input.lastPromptingBotId &&
+    input.bots.some((bot) => bot.id === input.lastPromptingBotId)
+  ) {
+    return [input.lastPromptingBotId];
   }
 
   return [];

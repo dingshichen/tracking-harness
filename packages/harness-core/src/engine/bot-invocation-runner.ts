@@ -6,6 +6,7 @@ import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import { createAgent } from "langchain";
 import { z } from "zod";
 import type {
+  ActiveBotRoutineSummary,
   IHarnessDriver,
   InternalBotInvokeRequest,
   InternalBotInvokeResponse,
@@ -51,9 +52,26 @@ export interface RunCloudBotInvocationDeps {
 type BotTriageDecision =
   | { mode: "silent" }
   | { mode: "direct_reply"; reply: string }
-  | { mode: "tool_task"; quickReply: string };
+  | { mode: "tool_task"; quickReply: string }
+  | { mode: "instant_tool" };
 
 const DEFAULT_TOOL_TASK_QUICK_REPLY = "好的，我马上去处理，稍等一下。";
+
+function formatActiveRoutinesSection(activeRoutines?: ActiveBotRoutineSummary[]): string {
+  if (!activeRoutines || activeRoutines.length === 0) return "";
+  const lines = activeRoutines.map((r) => {
+    const schedule = r.scheduleCron
+      ? `cron(${r.scheduleCron})`
+      : r.runAt
+        ? `one_shot(${r.runAt})`
+        : r.oneShot
+          ? "one_shot"
+          : "scheduled";
+    const promptPreview = r.prompt.replace(/\s+/g, " ").trim().slice(0, 120);
+    return `- id=${r.id} | name=${r.name} | schedule=${schedule} | prompt=${promptPreview}`;
+  });
+  return `[Active Conversation Routines]\n${lines.join("\n")}`;
+}
 
 function sanitizeBotSegment(botId: string): string {
   return botId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "default_bot";
@@ -179,22 +197,26 @@ function buildTriageSystemPrompt(params: {
   sessionKind: "bot_dm" | "group";
   loadedInstructions: string;
   loadedMemory: string;
+  activeRoutines?: ActiveBotRoutineSummary[];
 }): string {
+  const activeRoutinesSection = formatActiveRoutinesSection(params.activeRoutines);
   const parts = [
     "[Cloud Bot Triage]",
-    `你是「${params.botName}」。请先判断用户这条消息属于「无需插话」「简单直接对话」还是「需要调用工具处理任务」。`,
-    "你当前可用的工具有：read_file（读取工作空间文件）、write_file（写入工作空间文件）、execute（执行命令）、schedule_bot_routine（约定定时/周期/稍后跟进）、request_bot_decision（重要或不可逆操作需用户拍板）。",
+    `你是「${params.botName}」。请先判断用户这条消息属于「无需插话」「简单直接对话」「即时轻量工具确认」还是「需要调用工具处理任务」。`,
+    "你当前可用的工具有：read_file（读取工作空间文件）、write_file（写入工作空间文件）、execute（执行命令）、schedule_bot_routine（约定定时/周期/稍后跟进）、cancel_bot_routine（取消或停下当前对话里已约定的定时或跟进）、request_bot_decision（重要或不可逆操作需用户拍板）。",
     params.sessionKind === "group"
       ? `当前在多人与 Bot 协同的群聊中：只针对点名你或明确交给你的事项回应；若与你无关或无需插话，返回 {"mode":"silent"}。`
       : "",
     "判断规则：",
     "1. 如果只需自然聊天、回答常识或基于已有对话/记忆即可回答的问题、文本润色、或者继续和用户澄清具体工作内容，属于简单对话：返回 {\"mode\":\"direct_reply\",\"reply\":\"自然克制的简体中文直接回复\"}。",
-    "2. 如果必须调用上述工具（例如读写文件、执行命令、检查代码/日志、登记定时或稍后跟进、发起拍板确认）才能完成任务，属于工具任务：返回 {\"mode\":\"tool_task\",\"quickReply\":\"一句简短自然的中文先回话，表示已收到并马上去做，绝不编造还没查到的结果\"}。",
+    "2. 如果用户在取消或停下此前约定的定时/跟进（或正在回答上一轮「你想取消哪一条」的确认），属于即时轻量工具确认：返回 {\"mode\":\"instant_tool\"}（跳过「马上去处理」先行回话，直接执行后给一句短确认或短问）。",
+    "3. 如果必须调用其他工具（例如读写文件、执行命令、检查代码/日志、登记新的定时或稍后跟进、发起拍板确认）才能完成任务，属于工具任务：返回 {\"mode\":\"tool_task\",\"quickReply\":\"一句简短自然的中文先回话，表示已收到并马上去做，绝不编造还没查到的结果\"}。",
     "严格只输出一行合法 JSON，不要加代码块围栏或多余说明。",
     params.loadedInstructions
       ? `[Cross-Turn Bot User Instructions]\n${params.loadedInstructions}`
       : "",
-    params.loadedMemory ? `[Bot Long-Term Memory]\n${params.loadedMemory}` : ""
+    params.loadedMemory ? `[Bot Long-Term Memory]\n${params.loadedMemory}` : "",
+    activeRoutinesSection
   ];
   return parts.filter(Boolean).join("\n\n");
 }
@@ -229,6 +251,9 @@ function parseTriageDecision(rawText: string): BotTriageDecision {
       if (parsed.mode === "silent") {
         return { mode: "silent" };
       }
+      if (parsed.mode === "instant_tool") {
+        return { mode: "instant_tool" };
+      }
       if (parsed.mode === "tool_task") {
         const quickReply =
           typeof parsed.quickReply === "string" && parsed.quickReply.trim()
@@ -260,8 +285,10 @@ function buildBotSystemPrompt(params: {
   triggerKind: "message" | "routine_due" | "decision_resume";
   loadedInstructions: string;
   loadedMemory: string;
+  activeRoutines?: ActiveBotRoutineSummary[];
   quickReplySent?: string;
 }): string {
+  const activeRoutinesSection = formatActiveRoutinesSection(params.activeRoutines);
   const parts = [
     "[Cloud Bot Runtime]",
     `你是「${params.botName}」。像即时通讯里的可靠搭档一样直接办事与回话，语言使用自然克制的简体中文。`,
@@ -277,11 +304,13 @@ function buildBotSystemPrompt(params: {
       ? `当前为到点例行检查或跟进唤醒：仅当有对用户有用的结果、新进展或异常需要告知时才输出简洁结论；若一切正常无需打扰用户，严格只输出 ${BOT_SILENT_REPLY_TOKEN}。`
       : "",
     "当用户在对话里口头约定「到点做某事」或「过一阵再看一眼 / 稍后跟进」时，调用 `schedule_bot_routine` 登记，并用一句简短的话答应即可，不要罗列参数或操作步骤。",
+    "当用户在原对话里口头取消或停下某条已约定的定时或跟进（如「不用跟进了」「这个到点的事先取消」）时，调用 `cancel_bot_routine`；若能唯一对上目标则传入对应 `routineId` 或 `targetHint`，取消后只回一句简短自然的中文确认。若当前有多条未完成约定且对不上用户指代哪一条，不要猜测取消，只用一句简短的中文追问确认是哪一条，不要列长表或展示内部 ID / Cron / 机制说明。失败时只给一句简短中文原因。",
     "当遇到不可逆操作、对外发送或必须由人拍板决定时，调用 `request_bot_decision`，只写清要批准什么和关键后果。",
     params.loadedInstructions
       ? `[Cross-Turn Bot User Instructions]\n${params.loadedInstructions}`
       : "",
-    params.loadedMemory ? `[Bot Long-Term Memory]\n${params.loadedMemory}` : ""
+    params.loadedMemory ? `[Bot Long-Term Memory]\n${params.loadedMemory}` : "",
+    activeRoutinesSection
   ];
 
   return parts.filter(Boolean).join("\n\n");
@@ -386,7 +415,8 @@ export async function runCloudBotInvocation(
       botName: req.botName,
       sessionKind: req.sessionKind,
       loadedInstructions,
-      loadedMemory
+      loadedMemory,
+      activeRoutines: req.activeRoutines
     });
     const triageRes = await model.invoke([
       new SystemMessage(triageSystemPrompt),
@@ -426,13 +456,21 @@ export async function runCloudBotInvocation(
       };
     }
 
-    quickReplySent = triage.quickReply;
-    await deps.onQuickReply?.(quickReplySent);
-    await deps.onActivityChange?.("working");
+    if (triage.mode === "tool_task") {
+      quickReplySent = triage.quickReply;
+      await deps.onQuickReply?.(quickReplySent);
+      await deps.onActivityChange?.("working");
+    }
   }
 
-  const collector: { scheduledRoutines: ScheduledBotRoutineSpec[] } = {
-    scheduledRoutines: []
+  const collector: {
+    scheduledRoutines: ScheduledBotRoutineSpec[];
+    cancelledRoutineIds: string[];
+    activeRoutines: ActiveBotRoutineSummary[];
+  } = {
+    scheduledRoutines: [],
+    cancelledRoutineIds: [],
+    activeRoutines: req.activeRoutines ?? []
   };
 
   const botTools = createCloudBotTools(collector);
@@ -443,6 +481,7 @@ export async function runCloudBotInvocation(
     triggerKind: req.triggerKind === "decision_resume" ? "decision_resume" : req.triggerKind === "routine_due" ? "routine_due" : "message",
     loadedInstructions,
     loadedMemory,
+    activeRoutines: req.activeRoutines,
     quickReplySent
   });
 
@@ -487,14 +526,22 @@ export async function runCloudBotInvocation(
         actionSummary: decisionInterrupt.actionSummary,
         consequence: decisionInterrupt.consequence
       },
-      scheduledRoutines: collector.scheduledRoutines
+      scheduledRoutines: collector.scheduledRoutines,
+      ...(collector.cancelledRoutineIds.length > 0
+        ? { cancelledRoutineIds: collector.cancelledRoutineIds }
+        : {})
     };
   }
 
   const outMessages = (stateResult as { messages?: BaseMessage[] } | undefined)?.messages;
   const rawReply = extractLastAssistantReply(outMessages);
 
-  if (isSilentBotReply(rawReply) && collector.scheduledRoutines.length === 0 && !quickReplySent) {
+  if (
+    isSilentBotReply(rawReply) &&
+    collector.scheduledRoutines.length === 0 &&
+    collector.cancelledRoutineIds.length === 0 &&
+    !quickReplySent
+  ) {
     return {
       status: "silent",
       scheduledRoutines: []
@@ -504,11 +551,15 @@ export async function runCloudBotInvocation(
   const replyContent = isSilentBotReply(rawReply)
     ? collector.scheduledRoutines.length > 0
       ? "好，已记下安排。"
-      : "已处理完成。"
+      : collector.cancelledRoutineIds.length > 0
+        ? "好的，已取消这条约定。"
+        : "已处理完成。"
     : rawReply;
 
   let updatedMemoryContent: string | undefined;
-  if (req.triggerKind === "message" && req.incomingText.trim()) {
+  const skipMemoryForCancelOnly =
+    collector.cancelledRoutineIds.length > 0 && collector.scheduledRoutines.length === 0;
+  if (req.triggerKind === "message" && req.incomingText.trim() && !skipMemoryForCancelOnly) {
     const mergedMemory = await extractAndMergeBotMemory({
       model,
       botName: req.botName,
@@ -528,6 +579,9 @@ export async function runCloudBotInvocation(
     ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
     replyContent,
     scheduledRoutines: collector.scheduledRoutines,
+    ...(collector.cancelledRoutineIds.length > 0
+      ? { cancelledRoutineIds: collector.cancelledRoutineIds }
+      : {}),
     ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
   };
 }

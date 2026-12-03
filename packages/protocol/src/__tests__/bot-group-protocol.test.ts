@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  ActiveBotRoutineSummarySchema,
   BotDecisionCardSchema,
   BotDetailSchema,
   HarnessEventSchema,
   InternalBotInvokeRequestSchema,
+  InternalBotInvokeResponseSchema,
   OrgDirectoryMemberSchema,
   OrganizationSummarySchema,
   RoutineDefinitionSchema,
@@ -148,6 +150,41 @@ describe("cloud bot & group chat protocol contracts", () => {
       triggerKind: "onboarding"
     });
     expect(onboardingReq.triggerKind).toBe("onboarding");
+    expect(onboardingReq.activeRoutines).toBeUndefined();
+
+    const activeSummary = ActiveBotRoutineSummarySchema.parse({
+      id: "rtn_1",
+      name: "每日 9:00 例行检查",
+      prompt: "检查构建状态",
+      scheduleCron: "0 9 * * *",
+      oneShot: false
+    });
+    expect(activeSummary.id).toBe("rtn_1");
+
+    const cancelReq = InternalBotInvokeRequestSchema.parse({
+      invocationId: "inv_cancel_1",
+      sessionId: "sess_dm_1",
+      sessionKind: "bot_dm",
+      botId: "bot_1",
+      botName: "周报助手",
+      triggerKind: "message",
+      incomingText: "不用跟进了",
+      activeRoutines: [activeSummary]
+    });
+    expect(cancelReq.activeRoutines).toHaveLength(1);
+
+    const legacyResp = InternalBotInvokeResponseSchema.parse({
+      status: "completed",
+      replyContent: "收到"
+    });
+    expect(legacyResp.cancelledRoutineIds).toBeUndefined();
+
+    const cancelResp = InternalBotInvokeResponseSchema.parse({
+      status: "completed",
+      replyContent: "好的，已取消。",
+      cancelledRoutineIds: ["rtn_1"]
+    });
+    expect(cancelResp.cancelledRoutineIds).toEqual(["rtn_1"]);
 
     const orgWithBotModel = OrganizationSummarySchema.parse({
       id: "org_1",

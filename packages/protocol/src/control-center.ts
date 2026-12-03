@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ArtifactRecordSchema } from "./events.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
+  ActiveBotRoutineSummarySchema,
   DiscoveredModelSchema,
   LlmProviderIdSchema,
   MessageSenderSchema,
@@ -1404,6 +1405,7 @@ export const InternalBotInvokeRequestSchema = z.object({
   reasoningEffort: ReasoningEffortSchema.optional(),
   history: z.array(InternalBotHistoryMessageSchema).default([]),
   incomingText: z.string().default(""),
+  activeRoutines: z.array(ActiveBotRoutineSummarySchema).optional(),
   resumeDecision: z
     .object({
       decisionId: z.string().min(1),
@@ -1428,6 +1430,7 @@ export const InternalBotInvokeResponseSchema = z.object({
     })
     .optional(),
   scheduledRoutines: z.array(ScheduledBotRoutineSpecSchema).default([]),
+  cancelledRoutineIds: z.array(z.string().min(1)).optional(),
   updatedMemoryContent: z.string().optional()
 });
 export type InternalBotInvokeResponse = z.infer<typeof InternalBotInvokeResponseSchema>;

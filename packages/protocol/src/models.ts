@@ -482,6 +482,24 @@ export const ScheduledBotRoutineSpecSchema = z.object({
 export type ScheduledBotRoutineSpec = z.infer<typeof ScheduledBotRoutineSpecSchema>;
 
 /**
+ * 当前对话里仍处于激活状态的 Bot 口头约定定时/跟进摘要 Schema，用于对话内精准或澄清取消。
+ * @author ding.shichen
+ */
+export const ActiveBotRoutineSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  prompt: z.string().default(""),
+  scheduleCron: z.string().optional(),
+  runAt: z.string().optional(),
+  oneShot: z.boolean().default(false)
+});
+/**
+ * 当前对话里仍处于激活状态的 Bot 口头约定定时/跟进摘要类型。
+ * @author ding.shichen
+ */
+export type ActiveBotRoutineSummary = z.infer<typeof ActiveBotRoutineSummarySchema>;
+
+/**
  * 当前运行环境元数据信息数据结构 Schema。
  * @author ding.shichen
  */

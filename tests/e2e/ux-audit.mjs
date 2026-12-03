@@ -20274,10 +20274,13 @@ async function main() {
         createdBotIds27.push(createdBot.id);
         createdSessionIds27.push(createdBot.dmSessionId);
 
-        // 3) 私聊中交代偏好 -> 后台静默归纳长期记忆 -> 在「自定义」中按需打开查看
+        // 3) 私聊中交代偏好 -> 后台静默归纳长期记忆 -> 在「自定义」中按需打开查看（等待针对该条偏好的实际回复，避免匹配首次建联欢迎语）
         await sendPrompt(wPage27, "记住以后周报统一按核心进展和风险两栏整理");
         await wPage27.waitForFunction(
-          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 1,
+          () =>
+            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
+              (el.textContent || "").includes("核心进展和风险")
+            ),
           undefined,
           { timeout: 15_000 }
         );
@@ -20333,7 +20336,10 @@ async function main() {
 
         await sendPrompt(wPage27, "@周报助手 每天早上 9 点帮我检查发布状态");
         await wPage27.waitForFunction(
-          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 1,
+          () =>
+            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
+              (el.textContent || "").includes("记下")
+            ),
           undefined,
           { timeout: 15_000 }
         );
@@ -20349,10 +20355,43 @@ async function main() {
         await wPage27.locator('[data-testid="bot-decision-reopen-btn"]').click();
         await decisionRegion.locator('button:has-text("同意")').first().click();
         await wPage27.waitForFunction(
-          () => document.querySelectorAll('[data-message-role="assistant"]').length >= 2,
+          () =>
+            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
+              (el.textContent || "").includes("同意")
+            ),
           undefined,
           { timeout: 15_000 }
         );
+
+        // 5) 在原对话里口头取消刚约定的每日例行任务：只回一句短确认、不跳转设置页、不弹 Toast、Routine 停用
+        const msgCountBeforeCancel27 = await wPage27.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(wPage27, "@周报助手 每天早上 9 点那个检查取消吧");
+        await wPage27.waitForFunction(
+          (minCount) => {
+            const nodes = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              nodes.length > minCount &&
+              nodes.slice(minCount).some((el) => (el.textContent || "").includes("已取消"))
+            );
+          },
+          msgCountBeforeCancel27,
+          { timeout: 15_000 }
+        );
+        const routinesOpenAfterCancel27 = await wPage27.locator('[role="dialog"]').count();
+        const toastCountAfterCancel27 = await wPage27.locator('[data-testid="workbench-toast"]').count();
+        if (routinesOpenAfterCancel27 > 0 || toastCountAfterCancel27 > 0) {
+          throw new Error(
+            `27 口头取消不应跳转弹窗或弹 Toast (dialogs=${routinesOpenAfterCancel27}, toasts=${toastCountAfterCancel27})`
+          );
+        }
+        const routinesAfterCancel27 = await rpcCloud27("routine.list");
+        const cancelledRoutine27 = routinesAfterCancel27.find((r) => r.id === matchedRoutine27.id);
+        if (!cancelledRoutine27 || cancelledRoutine27.enabled !== false) {
+          throw new Error(
+            `27 口头取消后例行任务未停用: ${JSON.stringify(cancelledRoutine27)}`
+          );
+        }
+        const screenshotCancel = await snap(wPage27, "27c-cloud-verbal-routine-cancel.png");
 
         const telemetry = await collectDomTelemetry(wPage27);
         if (
@@ -20365,7 +20404,7 @@ async function main() {
         }
 
         return {
-          screenshots: [screenshotDm, screenshotGroup],
+          screenshots: [screenshotDm, screenshotGroup, screenshotCancel],
           telemetry,
           botId: createdBot.id,
           groupSessionId: grp27?.id,
