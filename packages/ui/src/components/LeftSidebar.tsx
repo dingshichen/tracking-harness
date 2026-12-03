@@ -49,6 +49,7 @@ import {
   useDelayedVisible
 } from "../primitives/index.js";
 import {
+  isBotOrGroupSession,
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
   useHarnessStore
@@ -433,38 +434,44 @@ export const LeftSidebar: React.FC = () => {
    * @author ding.shichen
    */
   const buildSessionContextMenu = (item: SessionSummary): ContextMenuItem[] => {
-    const groupChildren: ContextMenuItem[] = sessionGroups.map((grp) => ({
-      id: `move-grp-${grp.id}`,
-      label: grp.name,
-      checked: item.groupId === grp.id,
-      onSelect: () => {
-        void moveSessionToGroup(item.id, grp.id);
+    const isImSession = isBotOrGroupSession(item);
+    const groupChildren: ContextMenuItem[] = [];
+    if (!isImSession) {
+      for (const grp of sessionGroups) {
+        groupChildren.push({
+          id: `move-grp-${grp.id}`,
+          label: grp.name,
+          checked: item.groupId === grp.id,
+          onSelect: () => {
+            void moveSessionToGroup(item.id, grp.id);
+          }
+        });
       }
-    }));
 
-    if (item.groupId) {
+      if (item.groupId) {
+        if (groupChildren.length > 0) {
+          groupChildren.push({ id: "move-grp-div-1", type: "divider" });
+        }
+        groupChildren.push({
+          id: "move-grp-clear",
+          label: "移出分组",
+          onSelect: () => {
+            void moveSessionToGroup(item.id, null);
+          }
+        });
+      }
+
       if (groupChildren.length > 0) {
-        groupChildren.push({ id: "move-grp-div-1", type: "divider" });
+        groupChildren.push({ id: "move-grp-div-2", type: "divider" });
       }
       groupChildren.push({
-        id: "move-grp-clear",
-        label: "移出分组",
+        id: "move-grp-new",
+        label: "+ 新建分组...",
         onSelect: () => {
-          void moveSessionToGroup(item.id, null);
+          openGroupPrompt({ kind: "create", assignSessionId: item.id });
         }
       });
     }
-
-    if (groupChildren.length > 0) {
-      groupChildren.push({ id: "move-grp-div-2", type: "divider" });
-    }
-    groupChildren.push({
-      id: "move-grp-new",
-      label: "+ 新建分组...",
-      onSelect: () => {
-        openGroupPrompt({ kind: "create", assignSessionId: item.id });
-      }
-    });
 
     return [
       {
@@ -495,11 +502,25 @@ export const LeftSidebar: React.FC = () => {
           setRenamingSessionId(item.id);
         }
       },
-      {
-        id: "session-group",
-        label: "移动到分组",
-        children: groupChildren
-      },
+      ...(isImSession
+        ? item.groupId
+          ? [
+              {
+                id: "session-group-clear",
+                label: "移出分组",
+                onSelect: () => {
+                  void moveSessionToGroup(item.id, null);
+                }
+              }
+            ]
+          : []
+        : [
+            {
+              id: "session-group",
+              label: "移动到分组",
+              children: groupChildren
+            }
+          ]),
       {
         id: "session-export",
         label: "导出对话",

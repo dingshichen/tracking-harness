@@ -1661,4 +1661,116 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     40_000
   );
 
+  it("blocks moving bot_dm and group sessions into session groups while preserving direct grouping and allowing removal of legacy misgrouped IM sessions (#270)", async () => {
+    const { db, baseUrl, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+    const createdBot = await rpcCall<{ bot: BotSummary; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "研发助手", instructions: "协助跟进研发任务" }
+    );
+    const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+      kind: "group",
+      title: "研发沟通群",
+      participantUserIds: [lisi.user.id],
+      participantBotIds: [createdBot.bot.id]
+    });
+    const sessionGroup = await rpcCall<{ id: string; name: string }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "sessionGroup.create",
+      { name: "代码专项" }
+    );
+    const directSess = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.create",
+      { title: "个人编码任务", groupId: sessionGroup.id }
+    );
+    expect(directSess.groupId).toBe(sessionGroup.id);
+
+    // 1. Bot 私聊与群聊禁止加入会话分组
+    await expect(
+      rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.update",
+        { sessionId: createdBot.session.id, groupId: sessionGroup.id },
+        createdBot.session.id
+      )
+    ).rejects.toThrow("Bot 私聊与群聊不支持加入会话分组");
+
+    await expect(
+      rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.update",
+        { sessionId: grp.id, groupId: sessionGroup.id },
+        grp.id
+      )
+    ).rejects.toThrow("Bot 私聊与群聊不支持加入会话分组");
+
+    const dbCheck = await db.query<{ id: string; group_id: string | null }>(
+      "SELECT id, group_id FROM cc_cloud_sessions WHERE id = ANY($1::text[])",
+      [[createdBot.session.id, grp.id]]
+    );
+    for (const row of dbCheck.rows) {
+      expect(row.group_id).toBeNull();
+    }
+
+    // 2. 普通 direct 会话仍可正常移出会话分组
+    const ungroupedDirect = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: directSess.id, groupId: null },
+      directSess.id
+    );
+    expect(ungroupedDirect.groupId).toBeUndefined();
+
+    // 3. 模拟历史误分入会话分组的 IM 会话：仍按 bot_dm / group 呈现，且支持通过 groupId: null 移出
+    await db.query(
+      "UPDATE cc_cloud_sessions SET group_id = $1 WHERE id = ANY($2::text[])",
+      [sessionGroup.id, [createdBot.session.id, grp.id]]
+    );
+
+    const listAfterLegacy = await rpcCall<SessionSummary[]>(baseUrl, zhangsan.accessToken, "session.list");
+    const legacyDm = listAfterLegacy.find((s) => s.id === createdBot.session.id);
+    const legacyGrp = listAfterLegacy.find((s) => s.id === grp.id);
+    expect(legacyDm?.kind).toBe("bot_dm");
+    expect(legacyDm?.groupId).toBe(sessionGroup.id);
+    expect(legacyGrp?.kind).toBe("group");
+    expect(legacyGrp?.groupId).toBe(sessionGroup.id);
+
+    const dmDetail = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: createdBot.session.id },
+      createdBot.session.id
+    );
+    expect(dmDetail.session.kind).toBe("bot_dm");
+
+    const removedDm = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: createdBot.session.id, groupId: null },
+      createdBot.session.id
+    );
+    expect(removedDm.kind).toBe("bot_dm");
+    expect(removedDm.groupId).toBeUndefined();
+
+    const removedGrp = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: grp.id, groupId: null },
+      grp.id
+    );
+    expect(removedGrp.kind).toBe("group");
+    expect(removedGrp.groupId).toBeUndefined();
+  });
+
 });

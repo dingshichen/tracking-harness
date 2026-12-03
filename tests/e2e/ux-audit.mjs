@@ -20557,7 +20557,54 @@ async function main() {
           throw new Error(`27 Web 云端 Bot 与群聊遥测异常: ${JSON.stringify(telemetry)}`);
         }
 
-        // 6) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
+        // 6) 验证侧栏右键 Bot 私聊与群聊不出现「移动到分组」及服务端拒绝将 IM 会话移入会话分组 (#270)
+        const assertNoGroupMenuInImSidebar = async (sessionId, label) => {
+          const row = wPage27.locator(`[data-session-id="${sessionId}"]`);
+          await row.waitFor({ state: "visible", timeout: 5_000 });
+          await row.click({ button: "right" });
+          const ctxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await ctxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await ctxMenu.getByText("重命名", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          if ((await ctxMenu.getByText("移动到分组").count()) > 0 || (await ctxMenu.getByText("+ 新建分组...").count()) > 0) {
+            throw new Error(`27 ${label} 侧栏右键菜单不应包含「移动到分组」或「+ 新建分组...」(#270)`);
+          }
+          await wPage27.keyboard.press("Escape");
+          await ctxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+        };
+        await assertNoGroupMenuInImSidebar(createdBot.dmSessionId, "Bot 私聊");
+        if (grp27) {
+          await assertNoGroupMenuInImSidebar(grp27.id, "群聊");
+        }
+        const tempSessionGroup27 = await rpcCloud27(
+          "sessionGroup.create",
+          { name: "E2E分组隔离验证" },
+          "27-create-temp-group"
+        );
+        try {
+          for (const imSid of [createdBot.dmSessionId, ...(grp27 ? [grp27.id] : [])]) {
+            let rejected = false;
+            try {
+              await rpcCloud27(
+                "session.update",
+                { sessionId: imSid, groupId: tempSessionGroup27.id },
+                "27-reject-im-group"
+              );
+            } catch {
+              rejected = true;
+            }
+            if (!rejected) {
+              throw new Error(`27 服务端未拒绝将 IM 会话 ${imSid} 移入会话分组 (#270)`);
+            }
+          }
+        } finally {
+          await rpcCloud27(
+            "sessionGroup.delete",
+            { groupId: tempSessionGroup27.id },
+            "27-clean-temp-group"
+          ).catch(() => {});
+        }
+
+        // 7) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
         await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
 
