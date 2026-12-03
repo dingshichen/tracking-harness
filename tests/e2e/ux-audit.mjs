@@ -454,7 +454,7 @@ async function assertDiffHeaderSingleLine(page, contextLabel) {
 
 async function sendPrompt(page, text) {
   await closeAnyModal(page);
-  const input = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+  const input = page.locator('[data-testid="composer-input"]');
   await input.waitFor({ state: "visible", timeout: 10_000 });
   await input.click({ timeout: 8_000 });
   await input.fill(text);
@@ -20299,6 +20299,47 @@ async function main() {
 
         await assertNoWorkbenchChromeInIm("Bot 私聊");
 
+        const assertImComposerChrome = async (label) => {
+          const forbiddenCounts = await wPage27.evaluate(() => ({
+            model: document.querySelectorAll('button[aria-label="当前模型"]').length,
+            reasoning: document.querySelectorAll('[data-testid="session-reasoning-select"]').length,
+            permission: document.querySelectorAll('button[aria-label="执行权限模式"]').length,
+            contextRing: document.querySelectorAll('[data-testid="context-ring-gauge"]').length,
+            plusBtn: document.querySelectorAll('button[aria-label="添加上下文"]').length,
+            plusMenu: document.querySelectorAll('[data-testid="composer-plus-menu"]').length
+          }));
+          if (Object.values(forbiddenCounts).some((count) => count > 0)) {
+            throw new Error(`27 ${label} 输入栏仍包含工作台控件 (#263): ${JSON.stringify(forbiddenCounts)}`);
+          }
+          const attachBtn = wPage27.locator('[data-testid="composer-attach-btn"]');
+          await attachBtn.waitFor({ state: "visible", timeout: 5_000 });
+          const imInput = wPage27.locator('[data-testid="composer-input"]');
+          const placeholderText = await imInput.getAttribute("placeholder");
+          if (placeholderText !== "输入消息...") {
+            throw new Error(`27 ${label} 输入框占位符异常 (#263): ${placeholderText}`);
+          }
+          await imInput.click();
+          await imInput.fill("/");
+          await wPage27.waitForTimeout(120);
+          const slashCount = await wPage27.locator('[data-testid="composer-slash-palette"]').count();
+          if (slashCount !== 0) {
+            throw new Error(`27 ${label} 不应弹出斜杠命令面板 (#263, count=${slashCount})`);
+          }
+          await imInput.click({ button: "right" });
+          const ctxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await ctxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await ctxMenu.getByText("清空输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          const slashMenuItemCount = await ctxMenu.getByText("打开斜杠指令菜单").count();
+          if (slashMenuItemCount !== 0) {
+            throw new Error(`27 ${label} 右键菜单不应包含「打开斜杠指令菜单」(#263)`);
+          }
+          await wPage27.keyboard.press("Escape");
+          await ctxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+          await imInput.fill("");
+        };
+
+        await assertImComposerChrome("Bot 私聊");
+
         const botsAfterCreate = await rpcCloud27("bot.list");
         const createdBot = botsAfterCreate.find((b) => b.name === "周报助手");
         if (!createdBot) throw new Error("27 未找到新创建的周报助手");
@@ -20405,6 +20446,7 @@ async function main() {
           { timeout: 15_000 }
         );
         await assertNoWorkbenchChromeInIm("群聊");
+        await assertImComposerChrome("群聊");
         const sessionsList27 = await rpcCloud27("session.list");
         const grp27 = sessionsList27.find((s) => s.kind === "group" && s.title === "版本发布协同群");
         if (grp27) createdSessionIds27.push(grp27.id);
