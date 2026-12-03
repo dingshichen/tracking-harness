@@ -2486,4 +2486,203 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
+  it("drops side-chat follow-up entries from message context and selection menus in bot_dm and group while keeping them in direct sessions (#273)", async () => {
+    const nowIso = "2026-12-03T10:00:00.000Z";
+    const sendSideChatSpy = vi.fn(async () => {});
+    const setModalOpenSpy = vi.fn();
+    const origSendSideChat = useHarnessStore.getState().sendSideChat;
+    const origSetModalOpen = useHarnessStore.getState().setModalOpen;
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origEnvironment = useHarnessStore.getState().environment;
+
+    const dmSession: SessionSummary = {
+      id: "sess_dm_273",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_273",
+      title: "协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u_self", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const directSession: SessionSummary = {
+      id: "sess_direct_273",
+      title: "普通工作台会话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const makeMessages = (prefix: string) => [
+      {
+        id: `u_${prefix}`,
+        role: "user" as const,
+        text: "请帮我整理进度",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: nowIso,
+        isStreaming: false
+      },
+      {
+        id: `a_${prefix}`,
+        role: "assistant" as const,
+        text: "本周关键进度已经整理完毕。",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        createdAt: nowIso,
+        isStreaming: false
+      }
+    ];
+
+    const selectMessageText = (el: HTMLElement, text: string) => {
+      Object.defineProperty(window, "getSelection", {
+        configurable: true,
+        value: () => ({
+          toString: () => text,
+          removeAllRanges: () => {},
+          anchorNode: el
+        })
+      });
+    };
+
+    const clearSelectionMock = () => {
+      Object.defineProperty(window, "getSelection", {
+        configurable: true,
+        value: () => ({
+          toString: () => "",
+          removeAllRanges: () => {}
+        })
+      });
+    };
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        sessions: [dmSession, grpSession, directSession],
+        activeSessionId: dmSession.id,
+        messages: makeMessages("dm"),
+        settings: baseSettings,
+        init: vi.fn(async () => {}),
+        bootstrapControlCenter: vi.fn(async () => {}),
+        sendSideChat: sendSideChatSpy,
+        setModalOpen: setModalOpenSpy
+      });
+
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) bot_dm：整条消息右键与划选右键均不出现「在侧边对话中继续追问 / 追问」
+      clearSelectionMock();
+      const dmAst = document.querySelector('[data-message-id="a_dm"]') as HTMLElement;
+      fireEvent.contextMenu(dmAst);
+      let menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("复制回复内容")).toBeTruthy();
+      expect(within(menu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(menu).queryByText("在侧边对话中继续追问")).toBeNull();
+      expect(within(menu).queryByText("在侧边对话中追问")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      selectMessageText(dmAst, "关键进度");
+      fireEvent.contextMenu(dmAst);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("复制选中内容")).toBeTruthy();
+      expect(within(menu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(menu).queryByText("在侧边对话中追问")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // 2) group：整条消息右键与划选右键均不出现「在侧边对话中继续追问 / 追问」
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: grpSession.id,
+          messages: makeMessages("grp")
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+      clearSelectionMock();
+      const grpAst = document.querySelector('[data-message-id="a_grp"]') as HTMLElement;
+      fireEvent.contextMenu(grpAst);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("复制回复内容")).toBeTruthy();
+      expect(within(menu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(menu).queryByText("在侧边对话中继续追问")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      selectMessageText(grpAst, "关键进度");
+      fireEvent.contextMenu(grpAst);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("复制选中内容")).toBeTruthy();
+      expect(within(menu).queryByText("在侧边对话中追问")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(setModalOpenSpy).not.toHaveBeenCalledWith("sideChat", true);
+      expect(sendSideChatSpy).not.toHaveBeenCalled();
+
+      // 3) direct 普通会话：保留两个侧边对话入口且点击可送入侧边对话
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: directSession.id,
+          messages: makeMessages("dir")
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+      clearSelectionMock();
+      const dirAst = document.querySelector('[data-message-id="a_dir"]') as HTMLElement;
+      fireEvent.contextMenu(dirAst);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("在侧边对话中继续追问")).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      selectMessageText(dirAst, "关键进度");
+      fireEvent.contextMenu(dirAst);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      const sideFollowUpBtn = within(menu).getByText("在侧边对话中追问");
+      fireEvent.click(sideFollowUpBtn);
+      expect(setModalOpenSpy).toHaveBeenCalledWith("sideChat", true);
+      expect(sendSideChatSpy).toHaveBeenCalledWith("请结合上下文进一步解释：\n\n关键进度");
+    } finally {
+      clearSelectionMock();
+      useHarnessStore.setState({
+        sendSideChat: origSendSideChat,
+        setModalOpen: origSetModalOpen,
+        bootstrapControlCenter: origBootstrap,
+        environment: origEnvironment
+      });
+    }
+  });
+
 });
