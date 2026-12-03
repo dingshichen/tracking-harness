@@ -259,6 +259,11 @@ export async function createControlPlaneServer(
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
         scheduler.registerRoutine(ownerUserId, routine, orgId);
       },
+      onRoutinesDisabled: (routineIds) => {
+        for (const id of routineIds) {
+          scheduler.removeRoutine(id);
+        }
+      },
       onRoutinesDeleted: (routineIds) => {
         for (const id of routineIds) {
           scheduler.removeRoutine(id);

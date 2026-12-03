@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { routeGroupMessageToBots } from "@tracking-harness/harness-core";
 import {
+  type ActiveBotRoutineSummary,
   type AttachmentRef,
   type BotDecisionCard,
   type BotDetail,
@@ -127,6 +128,7 @@ export interface CloudBotServiceOptions {
   ) => Promise<string>;
   resolveBotModelId: (orgId: string) => Promise<string>;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
+  onRoutinesDisabled?: (routineIds: string[]) => void;
   onRoutinesDeleted?: (routineIds: string[]) => void;
   onSessionsDeleted?: (sessionIds: string[]) => void;
   onBotAccessRevoked?: (sessionIds: string[]) => void;
@@ -1515,30 +1517,70 @@ export class CloudBotService {
     if (row.kind === "bot_dm" && row.bot_id) {
       targetBotIds = [row.bot_id];
     } else if (row.kind === "group") {
-      const [botParticipants, humanParticipants] = await Promise.all([
-        this.db.query<BotRow>(
-          `SELECT b.*
-           FROM cc_session_participants p
-           JOIN cc_bots b ON b.id = p.participant_id
-           WHERE p.session_id = $1 AND p.participant_type = 'bot'`,
-          [row.id]
-        ),
-        this.db.query<{ display_name: string }>(
-          `SELECT u.display_name
-           FROM cc_session_participants p
-           JOIN cc_users u ON u.id = p.participant_id
-           WHERE p.session_id = $1 AND p.participant_type = 'user'`,
-          [row.id]
-        )
-      ]);
+      const [botParticipants, humanParticipants, activeRoutinesRes, recentCompletedRes] =
+        await Promise.all([
+          this.db.query<BotRow>(
+            `SELECT b.*
+             FROM cc_session_participants p
+             JOIN cc_bots b ON b.id = p.participant_id
+             WHERE p.session_id = $1 AND p.participant_type = 'bot'`,
+            [row.id]
+          ),
+          this.db.query<{ display_name: string }>(
+            `SELECT u.display_name
+             FROM cc_session_participants p
+             JOIN cc_users u ON u.id = p.participant_id
+             WHERE p.session_id = $1 AND p.participant_type = 'user'`,
+            [row.id]
+          ),
+          this.db.query<{ bot_id: string; name: string; prompt: string }>(
+            `SELECT bot_id, name, prompt
+             FROM cc_routines
+             WHERE org_id = $1 AND target_session_id = $2 AND enabled = TRUE AND bot_id IS NOT NULL`,
+            [orgId, row.id]
+          ),
+          this.db.query<ChatEventRow>(
+            `SELECT *
+             FROM cc_chat_events
+             WHERE session_id = $1
+             ORDER BY seq DESC
+             LIMIT 10`,
+            [row.id]
+          )
+        ]);
+
+      const hintsByBot = new Map<string, string[]>();
+      for (const r of activeRoutinesRes.rows) {
+        const list = hintsByBot.get(r.bot_id) ?? [];
+        list.push(`${r.name} ${r.prompt}`);
+        hintsByBot.set(r.bot_id, list);
+      }
+
+      let lastPromptingBotId: string | undefined;
+      for (const evRow of recentCompletedRes.rows) {
+        const ev = parseJsonValue<HarnessEvent | null>(evRow.event_json, null);
+        if (ev?.type === "message.completed") {
+          if (
+            ev.sender?.kind === "bot" &&
+            ev.sender.id &&
+            (ev.content.includes("你想取消哪一条") || ev.content.includes("要取消哪一条"))
+          ) {
+            lastPromptingBotId = ev.sender.id;
+          }
+          break;
+        }
+      }
+
       targetBotIds = routeGroupMessageToBots({
         content: text,
         bots: botParticipants.rows.map((b) => ({
           id: b.id,
           name: b.name,
-          instructions: b.instructions
+          instructions: b.instructions,
+          activeRoutineHints: hintsByBot.get(b.id)
         })),
-        humanNames: humanParticipants.rows.map((u) => u.display_name)
+        humanNames: humanParticipants.rows.map((u) => u.display_name),
+        lastPromptingBotId
       });
     }
 
@@ -1958,6 +2000,10 @@ export class CloudBotService {
 
     this.markBotActive(bot.runtime_space_id);
     try {
+      const activeRoutines =
+        first.kind === "onboarding"
+          ? undefined
+          : await this.listActiveSessionBotRoutines(bot.org_id, bot.id, sess.id);
       const botModelId = await this.options.resolveBotModelId(bot.org_id);
       const invokePayload: InternalBotInvokeRequest = {
         invocationId,
@@ -1972,6 +2018,7 @@ export class CloudBotService {
         modelId: botModelId,
         history,
         incomingText,
+        ...(activeRoutines && activeRoutines.length > 0 ? { activeRoutines } : {}),
         ...(resumeDecision ? { resumeDecision } : {})
       };
 
@@ -2012,7 +2059,27 @@ export class CloudBotService {
         return;
       }
 
-      // 1. 若有口头约定的例行任务或稍后跟进，直接落入现有 Routines
+      // 1. 若在对话中取消了此前口头约定的定时或跟进，先停用对应 Routine 并撤销未执行调度
+      let cancelFailureReply: string | undefined;
+      if (response.cancelledRoutineIds && response.cancelledRoutineIds.length > 0) {
+        try {
+          const cancelRes = await this.disableCancelledBotRoutines(
+            bot,
+            sess.id,
+            response.cancelledRoutineIds
+          );
+          if (cancelRes.disabledIds.length === 0) {
+            cancelFailureReply =
+              cancelRes.alreadyInactiveIds.length > 0
+                ? "这条约定已经结束了，不会再触发。"
+                : "没找到这条待执行的约定，暂时无法取消。";
+          }
+        } catch {
+          cancelFailureReply = "取消这条约定失败，请稍后再试。";
+        }
+      }
+
+      // 2. 若有口头约定的例行任务或稍后跟进，直接落入现有 Routines
       if (response.scheduledRoutines.length > 0) {
         await this.persistScheduledBotRoutines(
           bot,
@@ -2022,7 +2089,7 @@ export class CloudBotService {
         );
       }
 
-      // 2. 若静默提取出了新增长期记忆，按「Bot + 私聊人 / 群聊」作用域静默写回（不发任何通知事件）
+      // 3. 若静默提取出了新增长期记忆，按「Bot + 私聊人 / 群聊」作用域静默写回（不发任何通知事件）
       if (response.updatedMemoryContent !== undefined) {
         await this.upsertScopedBotMemory(
           bot.id,
@@ -2038,7 +2105,7 @@ export class CloudBotService {
         }
       }
 
-      // 3. 若需要人拍板，生成短卡片（绑定目标决策人）
+      // 4. 若需要人拍板，生成短卡片（绑定目标决策人）
       if (response.status === "decision_requested" && response.decision) {
         if (!quickReplyDelivered && response.quickReplyContent?.trim()) {
           quickReplyDelivered = true;
@@ -2069,12 +2136,16 @@ export class CloudBotService {
           decision: card
         });
       } else if (response.status === "completed") {
-        if (!quickReplyDelivered && response.quickReplyContent?.trim()) {
-          quickReplyDelivered = true;
-          await emitBotReply(response.quickReplyContent);
-        }
-        if (response.replyContent?.trim()) {
-          await emitBotReply(response.replyContent);
+        if (cancelFailureReply && response.scheduledRoutines.length === 0) {
+          await emitBotReply(cancelFailureReply);
+        } else {
+          if (!quickReplyDelivered && response.quickReplyContent?.trim()) {
+            quickReplyDelivered = true;
+            await emitBotReply(response.quickReplyContent);
+          }
+          if (response.replyContent?.trim()) {
+            await emitBotReply(response.replyContent);
+          }
         }
       }
 
@@ -2350,6 +2421,145 @@ export class CloudBotService {
 
       await this.options.onRoutineCreated?.(bot.org_id, ownerUserId, routineDef);
     }
+  }
+
+  /**
+   * 列出当前会话里该 Bot 仍处于启用状态的口头定时或跟进任务，用于对话内精确识别与澄清。
+   * @author ding.shichen
+   */
+  private async listActiveSessionBotRoutines(
+    orgId: string,
+    botId: string,
+    sessionId: string
+  ): Promise<ActiveBotRoutineSummary[]> {
+    const res = await this.db.query<{
+      id: string;
+      name: string;
+      prompt: string;
+      schedule_cron: string | null;
+      run_at: unknown;
+      one_shot: boolean;
+    }>(
+      `SELECT id, name, prompt, schedule_cron, run_at, one_shot
+       FROM cc_routines
+       WHERE org_id = $1
+         AND bot_id = $2
+         AND target_session_id = $3
+         AND enabled = TRUE
+       ORDER BY created_at ASC, id ASC`,
+      [orgId, botId, sessionId]
+    );
+    return res.rows.map((r) => {
+      const runAtIso =
+        r.run_at instanceof Date
+          ? r.run_at.toISOString()
+          : typeof r.run_at === "string" && r.run_at
+            ? r.run_at
+            : undefined;
+      return {
+        id: r.id,
+        name: r.name,
+        prompt: r.prompt ?? "",
+        ...(r.schedule_cron ? { scheduleCron: r.schedule_cron } : {}),
+        ...(runAtIso ? { runAt: runAtIso } : {}),
+        oneShot: Boolean(r.one_shot)
+      };
+    });
+  }
+
+  /**
+   * 停用对话中已口头取消的 Bot 例行任务，清理尚未消费的 `routine_due` 收件箱消息并卸载内存调度器定时器。
+   * @author ding.shichen
+   */
+  private async disableCancelledBotRoutines(
+    bot: BotRow,
+    sessionId: string,
+    routineIds: string[]
+  ): Promise<{ disabledIds: string[]; alreadyInactiveIds: string[]; missingIds: string[] }> {
+    const uniqueIds = Array.from(
+      new Set(routineIds.map((id) => id.trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      return { disabledIds: [], alreadyInactiveIds: [], missingIds: [] };
+    }
+
+    const existingRes = await this.db.query<{ id: string; enabled: boolean }>(
+      `SELECT id, enabled
+       FROM cc_routines
+       WHERE id = ANY($1::text[])
+         AND org_id = $2
+         AND bot_id = $3
+         AND target_session_id = $4`,
+      [uniqueIds, bot.org_id, bot.id, sessionId]
+    );
+    const existingById = new Map(existingRes.rows.map((r) => [r.id, Boolean(r.enabled)]));
+    const toDisable: string[] = [];
+    const alreadyInactiveIds: string[] = [];
+    const missingIds: string[] = [];
+
+    for (const id of uniqueIds) {
+      if (!existingById.has(id)) {
+        missingIds.push(id);
+      } else if (existingById.get(id)) {
+        toDisable.push(id);
+      } else {
+        alreadyInactiveIds.push(id);
+      }
+    }
+
+    const stopSet = new Set([...toDisable, ...alreadyInactiveIds]);
+    let disabledIds: string[] = [];
+
+    if (stopSet.size > 0) {
+      await this.db.transaction(async (tx) => {
+        if (toDisable.length > 0) {
+          const updRes = await tx.query<{ id: string }>(
+            `UPDATE cc_routines
+             SET enabled = FALSE, updated_at = NOW()
+             WHERE id = ANY($1::text[])
+               AND org_id = $2
+               AND bot_id = $3
+               AND target_session_id = $4
+               AND enabled = TRUE
+             RETURNING id`,
+            [toDisable, bot.org_id, bot.id, sessionId]
+          );
+          disabledIds = updRes.rows.map((r) => r.id);
+        }
+
+        const pendingInboxRes = await tx.query<{ id: string; payload_json: unknown }>(
+          `SELECT id, payload_json
+           FROM cc_bot_inbox
+           WHERE org_id = $1
+             AND bot_id = $2
+             AND session_id = $3
+             AND kind = 'routine_due'
+             AND status = 'pending'`,
+          [bot.org_id, bot.id, sessionId]
+        );
+        const inboxIdsToCancel = pendingInboxRes.rows
+          .filter((row) => {
+            const payload = parseJsonValue<{ routineId?: string }>(row.payload_json, {});
+            return Boolean(payload.routineId && stopSet.has(payload.routineId));
+          })
+          .map((row) => row.id);
+        if (inboxIdsToCancel.length > 0) {
+          await tx.query(
+            `UPDATE cc_bot_inbox
+             SET status = 'done', lease_expires_at = NULL, updated_at = NOW()
+             WHERE id = ANY($1::text[])`,
+            [inboxIdsToCancel]
+          );
+        }
+      });
+
+      const allStoppedIds = Array.from(new Set([...disabledIds, ...alreadyInactiveIds]));
+      if (allStoppedIds.length > 0) {
+        (this.options.onRoutinesDisabled ?? this.options.onRoutinesDeleted)?.(allStoppedIds);
+      }
+    }
+
+    return { disabledIds, alreadyInactiveIds, missingIds };
   }
 
   /**

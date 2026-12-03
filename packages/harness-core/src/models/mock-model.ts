@@ -15,6 +15,58 @@ import type { Runnable } from "@langchain/core/runnables";
 import { createId } from "../utils/id.js";
 import { estimateMessagesTokens, estimateTextTokens, extractTextContent } from "../utils/tokens.js";
 import type { StructuredToolInterface } from "@langchain/core/tools";
+import {
+  formatActiveRoutineCandidatesPrompt,
+  isCancelAllRoutineIntent,
+  isCancelRoutineIntent
+} from "../middleware/bot-tools.js";
+
+function parseActiveRoutinesFromSystemText(
+  systemTexts: string
+): Array<{ id: string; name: string; prompt: string }> {
+  const marker = "[Active Conversation Routines]\n";
+  const idx = systemTexts.indexOf(marker);
+  if (idx < 0) return [];
+  const block = systemTexts.slice(idx + marker.length).split("\n\n")[0] ?? "";
+  const items: Array<{ id: string; name: string; prompt: string }> = [];
+  for (const rawLine of block.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("- id=")) continue;
+    const idMatch = line.match(/^- id=([^\s|]+)/);
+    const nameMatch = line.match(/\|\s*name=([^|]+)/);
+    const promptMatch = line.match(/\|\s*prompt=(.+)$/);
+    if (idMatch?.[1] && nameMatch?.[1]) {
+      items.push({
+        id: idMatch[1].trim(),
+        name: nameMatch[1].trim(),
+        prompt: promptMatch?.[1]?.trim() ?? ""
+      });
+    }
+  }
+  return items;
+}
+
+function isPrevAssistantCancelClarification(messages: BaseMessage[]): boolean {
+  let lastHumanIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.getType() === "human") {
+      lastHumanIdx = i;
+      break;
+    }
+  }
+  if (lastHumanIdx <= 0) return false;
+  for (let i = lastHumanIdx - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m?.getType() === "ai") {
+      const txt = extractTextContent(m.content);
+      return txt.includes("你想取消哪一条") || txt.includes("要取消哪一条");
+    }
+    if (m?.getType() === "human") {
+      break;
+    }
+  }
+  return false;
+}
 
 export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
   modelName?: string;
@@ -389,6 +441,53 @@ export class DeterministicMockChatModel extends BaseChatModel {
         return {
           content: "好，已经记下这个安排，到点我会跟进处理。"
         };
+      }
+      if (toolName === "cancel_bot_routine") {
+        try {
+          const fullText = extractTextContent(targetToolMsg.content);
+          const parsed = JSON.parse(fullText) as {
+            ok?: boolean;
+            ambiguous?: boolean;
+            error?: string;
+            cancelled?: Array<{ id?: string; name?: string }>;
+            candidates?: Array<{ id?: string; name?: string; prompt?: string }>;
+          };
+          if (parsed.ok) {
+            const names = (parsed.cancelled ?? [])
+              .map((c) => c.name?.trim())
+              .filter(Boolean) as string[];
+            if (names.length > 1) {
+              return {
+                content: "好的，这几条定时和跟进都已取消，不再触发。"
+              };
+            }
+            if (names.length === 1) {
+              return {
+                content: `好的，已取消「${names[0]}」，到期不再提醒。`
+              };
+            }
+            return {
+              content: "好的，已取消这条约定，不再触发。"
+            };
+          }
+          if (parsed.ambiguous && Array.isArray(parsed.candidates) && parsed.candidates.length > 0) {
+            return {
+              content: formatActiveRoutineCandidatesPrompt(
+                parsed.candidates.map((c) => ({
+                  name: c.name ?? "约定",
+                  prompt: c.prompt ?? ""
+                }))
+              )
+            };
+          }
+          return {
+            content: parsed.error?.trim() || "暂时无法取消这条约定，请稍后再试。"
+          };
+        } catch {
+          return {
+            content: "好的，已取消这条约定，不再触发。"
+          };
+        }
       }
       if (toolName === "request_bot_decision") {
         const isApproved = toolOutput.includes('"approved"');
@@ -767,6 +866,16 @@ export class DeterministicMockChatModel extends BaseChatModel {
         };
       }
 
+      const activeRoutines = parseActiveRoutinesFromSystemText(systemTexts);
+      const isCancelFlow =
+        isCancelRoutineIntent(prompt, activeRoutines.length > 0) ||
+        (activeRoutines.length > 0 && isPrevAssistantCancelClarification(messages));
+      if (isCancelFlow) {
+        return {
+          content: JSON.stringify({ mode: "instant_tool" })
+        };
+      }
+
       const needsDecision =
         lower.includes("[need-decision]") ||
         prompt.includes("需拍板") ||
@@ -858,6 +967,33 @@ export class DeterministicMockChatModel extends BaseChatModel {
                 actionSummary: `执行「${prompt.replace(/\[[^\]]+\]/g, "").trim().slice(0, 36) || "关键变更"}」`,
                 consequence: "确认后将立即生效并同步结果至当前对话"
               }
+            }
+          ]
+        };
+      }
+
+      if (
+        this.boundToolNames.includes("cancel_bot_routine") &&
+        (isCancelRoutineIntent(prompt, parseActiveRoutinesFromSystemText(systemTexts).length > 0) ||
+          (parseActiveRoutinesFromSystemText(systemTexts).length > 0 &&
+            isPrevAssistantCancelClarification(messages)))
+      ) {
+        const activeRoutines = parseActiveRoutinesFromSystemText(systemTexts);
+        const cleanHint = prompt.replace(/^\[[^\]]+\]:\s*/, "").replace(/\[[^\]]+\]/g, "").trim();
+        const cancelArgs: Record<string, unknown> =
+          activeRoutines.length === 0
+            ? {}
+            : isCancelAllRoutineIntent(cleanHint)
+              ? { cancelAll: true }
+              : activeRoutines.length === 1
+                ? { routineId: activeRoutines[0]!.id }
+                : { targetHint: cleanHint };
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "cancel_bot_routine",
+              args: cancelArgs
             }
           ]
         };

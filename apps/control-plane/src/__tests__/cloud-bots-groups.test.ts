@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AuthTokensResponse,
   BotDetail,
@@ -654,7 +654,7 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
         })
       ).rejects.toThrow("无权");
 
-      // 2. 张三私聊交代个人偏好，写入张三个人记忆
+      // 2. 张三私聊交代个人偏好，写入张三个人记忆（bot.create 的 onboarding 欢迎消息会先入队，直接轮询 memoryContent）
       await rpcCall(
         baseUrl,
         zhangsan.accessToken,
@@ -662,20 +662,13 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
         { sessionId: created.session.id, content: "记住我的个人偏好是先给结论再列附件" },
         created.session.id
       );
-      await waitForCondition(
+      const zhangsanDetail = await waitForCondition(
         () =>
-          rpcCall<SessionDetail>(
-            baseUrl,
-            zhangsan.accessToken,
-            "session.get",
-            { sessionId: created.session.id },
-            created.session.id
-          ),
-        (d) => d.events.some((e) => e.event.type === "message.completed")
+          rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
+            botId: created.bot.id
+          }),
+        (b) => b.memoryContent.includes("先给结论再列附件")
       );
-      const zhangsanDetail = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
-        botId: created.bot.id
-      });
       expect(zhangsanDetail.memoryContent).toContain("先给结论再列附件");
 
       // 3. 张三将 Bot 分享给指定成员李四
@@ -1045,7 +1038,10 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
             { sessionId: grp.id },
             grp.id
           ),
-        (d) => d.events.some((e) => e.event.type === "message.completed")
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "message.completed" && e.event.content.includes("记下")
+          )
       );
 
       const routinesBefore = await rpcCall<RoutineDefinition[]>(
@@ -1132,4 +1128,230 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     30_000
   );
 
+  it(
+    "supports verbal cancellation of scheduled/follow-up routines in DM & group chat, clarifies when ambiguous, and stops pending inbox triggers",
+    async () => {
+      const { cp, db, baseUrl, zhangsan } = await setupCloudBotTestCluster();
+
+      const waitIdleAfter = async (sessionId: string, minCompletedCount: number) =>
+        waitForCondition(
+          () =>
+            rpcCall<SessionDetail>(
+              baseUrl,
+              zhangsan.accessToken,
+              "session.get",
+              { sessionId },
+              sessionId
+            ),
+          (d) => {
+            const completed = d.events.filter((e) => e.event.type === "message.completed").length;
+            const thinking = d.events.filter(
+              (e) => e.event.type === "bot.activity" && e.event.state === "thinking"
+            ).length;
+            const idle = d.events.filter(
+              (e) => e.event.type === "bot.activity" && e.event.state === "idle"
+            ).length;
+            return completed >= minCompletedCount && thinking > 0 && idle >= thinking;
+          }
+        );
+
+      const created = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "跟进助手", instructions: "负责口头定时检查与稍后跟进" }
+      );
+      // 等待首次 onboarding 建联完成并回到 idle（其欢迎语包含「记下」，必须以 routine.list 增量和 idle 作为同步点）
+      await waitIdleAfter(created.session.id, 1);
+
+      // 1. 串行在原私聊对话里约定两条不同定时：先等第一条落库且 idle，再发第二条，杜绝收件箱防抖合批
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: created.session.id, content: "每天早上 9 点帮我检查构建状态" },
+        created.session.id
+      );
+      await waitForCondition(
+        async () =>
+          (
+            await rpcCall<RoutineDefinition[]>(baseUrl, zhangsan.accessToken, "routine.list")
+          ).filter((r) => r.botId === created.bot.id),
+        (list) => list.length >= 1
+      );
+      const afterFirstRoutine = await waitIdleAfter(created.session.id, 2);
+      const msgCountAfterFirst = afterFirstRoutine.events.filter(
+        (e) => e.event.type === "message.completed"
+      ).length;
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: created.session.id, content: "30分钟后看一眼流水线" },
+        created.session.id
+      );
+      const initialRoutines = await waitForCondition(
+        async () =>
+          (
+            await rpcCall<RoutineDefinition[]>(baseUrl, zhangsan.accessToken, "routine.list")
+          ).filter((r) => r.botId === created.bot.id),
+        (list) => list.length >= 2
+      );
+      expect(initialRoutines).toHaveLength(2);
+      const afterTwoRoutines = await waitIdleAfter(created.session.id, msgCountAfterFirst + 1);
+
+      const dailyRoutine = initialRoutines.find((r) => r.scheduleCron === "0 9 * * *")!;
+      const oneShotRoutine = initialRoutines.find((r) => r.oneShot === true)!;
+      expect(dailyRoutine.enabled).toBe(true);
+      expect(oneShotRoutine.enabled).toBe(true);
+      expect(cp.scheduler.hasScheduledJob(dailyRoutine.id)).toBe(true);
+      expect(cp.scheduler.hasScheduledJob(oneShotRoutine.id)).toBe(true);
+
+      // 2. 多条未完成约定时说模糊取消 -> Bot 只短问一句确认是哪一条，两条仍保持启用
+      const msgCountBeforeClarify = afterTwoRoutines.events.filter(
+        (e) => e.event.type === "message.completed"
+      ).length;
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: created.session.id, content: "不用跟进了" },
+        created.session.id
+      );
+      const afterClarify = await waitIdleAfter(created.session.id, msgCountBeforeClarify + 1);
+      const clarifyReplies = afterClarify.events
+        .filter((e) => e.event.type === "message.completed")
+        .slice(msgCountBeforeClarify);
+      expect(clarifyReplies).toHaveLength(1);
+      const clarifyText =
+        clarifyReplies[0]!.event.type === "message.completed"
+          ? clarifyReplies[0]!.event.content
+          : "";
+      expect(clarifyText).toContain("你想取消哪一条");
+      expect(clarifyText).not.toContain(dailyRoutine.id);
+      expect(clarifyText).not.toContain("0 9 * * *");
+
+      // 3. 回复确认目标条 -> 仅停用每日 9 点条，卸载调度器，触发时报错且不再写消息
+      const msgCountBeforeConfirm = afterClarify.events.filter(
+        (e) => e.event.type === "message.completed"
+      ).length;
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: created.session.id, content: "每天9点那个" },
+        created.session.id
+      );
+      const afterConfirmCancel = await waitIdleAfter(created.session.id, msgCountBeforeConfirm + 1);
+      const confirmReplies = afterConfirmCancel.events
+        .filter((e) => e.event.type === "message.completed")
+        .slice(msgCountBeforeConfirm);
+      expect(confirmReplies).toHaveLength(1);
+      expect(
+        confirmReplies[0]!.event.type === "message.completed"
+          ? confirmReplies[0]!.event.content
+          : ""
+      ).toContain("已取消");
+
+      const afterFirstCancelList = (
+        await rpcCall<RoutineDefinition[]>(baseUrl, zhangsan.accessToken, "routine.list")
+      ).filter((r) => r.botId === created.bot.id);
+      expect(afterFirstCancelList.find((r) => r.id === dailyRoutine.id)?.enabled).toBe(false);
+      expect(afterFirstCancelList.find((r) => r.id === oneShotRoutine.id)?.enabled).toBe(true);
+      expect(cp.scheduler.hasScheduledJob(dailyRoutine.id)).toBe(false);
+      expect(cp.scheduler.hasScheduledJob(oneShotRoutine.id)).toBe(true);
+      await expect(
+        cp.scheduler.triggerRoutine(dailyRoutine.id, "cron", zhangsan.user.id)
+      ).rejects.toThrow("disabled");
+
+      // 4. 预先插入一条处于 pending 的 routine_due 收件箱事件模拟竞态，再口头取消仅剩的最后一条约定
+      const staleInboxId = "inb_stale_cancelled_routine";
+      await db.query(
+        `INSERT INTO cc_bot_inbox (
+           id, org_id, bot_id, session_id, trigger_user_id, kind, payload_json, status, available_at
+         ) VALUES (
+           $1, $2, $3, $4, $5, 'routine_due', $6::jsonb, 'pending', NOW() + INTERVAL '5 minutes'
+         )`,
+        [
+          staleInboxId,
+          zhangsan.activeOrg.id,
+          created.bot.id,
+          created.session.id,
+          zhangsan.user.id,
+          JSON.stringify({
+            routineId: oneShotRoutine.id,
+            routineName: oneShotRoutine.name,
+            prompt: oneShotRoutine.prompt
+          })
+        ]
+      );
+
+      const msgCountBeforeSecond = afterConfirmCancel.events.filter(
+        (e) => e.event.type === "message.completed"
+      ).length;
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: created.session.id, content: "这个到点的事先取消" },
+        created.session.id
+      );
+      const afterSecondCancel = await waitIdleAfter(created.session.id, msgCountBeforeSecond + 1);
+
+      const afterSecondCancelList = (
+        await rpcCall<RoutineDefinition[]>(baseUrl, zhangsan.accessToken, "routine.list")
+      ).filter((r) => r.botId === created.bot.id);
+      expect(afterSecondCancelList.find((r) => r.id === oneShotRoutine.id)?.enabled).toBe(false);
+      expect(cp.scheduler.hasScheduledJob(oneShotRoutine.id)).toBe(false);
+
+      const staleInboxRow = await db.query<{ status: string }>(
+        "SELECT status FROM cc_bot_inbox WHERE id = $1",
+        [staleInboxId]
+      );
+      expect(staleInboxRow.rows[0]?.status).toBe("done");
+
+      // 5. 若数据库停用阶段出错，不能向用户发出「已取消」误导回复，只给一句短中文失败提示
+      const originalQuery = db.query.bind(db);
+      const querySpy = vi
+        .spyOn(db, "query")
+        .mockImplementation(async (sql: string, params?: unknown[]) => {
+          if (sql.includes("FROM cc_routines") && sql.includes("id = ANY")) {
+            throw new Error("Simulated routine disable failure");
+          }
+          return originalQuery(sql, params);
+        });
+      try {
+        await db.query(
+          "UPDATE cc_routines SET enabled = TRUE, updated_at = NOW() WHERE id = $1",
+          [oneShotRoutine.id]
+        );
+        const msgCountBeforeFail = afterSecondCancel.events.filter(
+          (e) => e.event.type === "message.completed"
+        ).length;
+
+        await rpcCall(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.send",
+          { sessionId: created.session.id, content: "不用跟进了" },
+          created.session.id
+        );
+        const afterFailEvents = await waitIdleAfter(created.session.id, msgCountBeforeFail + 1);
+        const failReplies = afterFailEvents.events
+          .filter((e) => e.event.type === "message.completed")
+          .slice(msgCountBeforeFail);
+        expect(failReplies).toHaveLength(1);
+        const failContent =
+          failReplies[0]!.event.type === "message.completed"
+            ? failReplies[0]!.event.content
+            : "";
+        expect(failContent).toContain("失败");
+        expect(failContent).not.toContain("已取消");
+      } finally {
+        querySpy.mockRestore();
+      }
+    },
+    30_000
+  );
 });
