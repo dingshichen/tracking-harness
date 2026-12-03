@@ -2140,4 +2140,36 @@ describe("driver-local", () => {
     expect(byId.get("duplicate-display-b")?.name).toBe("相同显示名");
     expect(collected.filter((s) => s.name === "相同显示名")).toHaveLength(2);
   });
+
+  it("aborts running shell process tree immediately on AbortSignal without letting child write files", async () => {
+    const root = await makeTempWorkspace();
+    const driver = createTrackedDriver({
+      workspaceRoot: root,
+      dbPath: path.join(root, ".tracking-harness", "abort-shell.db"),
+      enableBrowser: false
+    });
+    try {
+      const markerPath = path.join(root, "late-local-marker.txt");
+      const ac = new AbortController();
+      const cmd = `node -e "setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(markerPath)},'late'),800)"`;
+      const promise = driver.shell.execute(cmd, { signal: ac.signal, timeoutMs: 10_000 });
+      setTimeout(() => ac.abort(), 80);
+      const res = await promise;
+      expect(res.exitCode).toBe(130);
+      expect(res.output).toContain("[Aborted]");
+
+      await new Promise((r) => setTimeout(r, 950));
+      await expect(fs.access(markerPath)).rejects.toThrow();
+
+      const preAborted = new AbortController();
+      preAborted.abort();
+      const preRes = await driver.shell.execute(cmd, { signal: preAborted.signal });
+      expect(preRes.exitCode).toBe(130);
+      expect(preRes.output).toContain("[Aborted]");
+      await new Promise((r) => setTimeout(r, 950));
+      await expect(fs.access(markerPath)).rejects.toThrow();
+    } finally {
+      await driver.close();
+    }
+  }, 15_000);
 });

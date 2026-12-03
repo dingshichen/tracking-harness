@@ -15,6 +15,7 @@ import { RightInspector } from "../components/RightInspector.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
 import { BotActivityStatusBar, BotDecisionShortCards } from "../components/ChatThread.js";
+import { ComposerDock } from "../components/ComposerDock.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 /**
@@ -71,6 +72,11 @@ describe("cloud bot & group chat workbench UI", () => {
       connected: true,
       leftSidebarOpen: true,
       rightInspectorOpen: true,
+      searchModalOpen: false,
+      customizeModalOpen: false,
+      routinesModalOpen: false,
+      settingsModalOpen: false,
+      shareModalOpen: false,
       sessions: [],
       sessionGroups: [],
       activeSessionId: null,
@@ -1149,6 +1155,126 @@ describe("cloud bot & group chat workbench UI", () => {
     await useHarnessStore.getState().deleteSession("sess_grp_keep");
     expect(callSpy.mock.calls.some(([m]) => m === "session.delete")).toBe(true);
     expect(useHarnessStore.getState().bots.some((b) => b.id === "bot_other")).toBe(true);
+  });
+
+  it("reuses composer stop action during active bot work, allows stopping individual bots in group chat, and shows short error toast on failure (#262)", async () => {
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.abort") {
+        if (params?.botId === "bot_fail") {
+          return { aborted: false, reason: "未能确认停止当前任务，已拦截本次结果送回。" };
+        }
+        return {
+          aborted: true,
+          abortedBotIds: params?.botId ? [String(params.botId)] : ["bot_a"]
+        };
+      }
+      return {};
+    });
+
+    const showToastSpy = vi.fn();
+    const origShowToast = useHarnessStore.getState().showToast;
+    const origBootstrapControlCenter = useHarnessStore.getState().bootstrapControlCenter;
+
+    const grpSession: SessionSummary = {
+      id: "sess_grp_stop",
+      title: "双 Bot 协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "usr_1", name: "张三" },
+        { type: "bot", id: "bot_a", name: "发布助手" },
+        { type: "bot", id: "bot_b", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T01:00:00.000Z",
+      updatedAt: "2026-12-03T01:00:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      settings: baseSettings,
+      sessions: [grpSession],
+      activeSessionId: grpSession.id,
+      activeSessionStatus: "idle",
+      activeBotActivities: [
+        {
+          botId: "bot_a",
+          botName: "发布助手",
+          invocationId: "inv_a",
+          state: "working",
+          updatedAt: "2026-12-03T01:01:00.000Z"
+        },
+        {
+          botId: "bot_b",
+          botName: "周报助手",
+          invocationId: "inv_b",
+          state: "working",
+          updatedAt: "2026-12-03T01:01:00.000Z"
+        }
+      ],
+      showToast: showToastSpy,
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      // 空输入且有忙碌 Bot 时，主发送按钮位切换为停止按钮
+      const composerStop = await screen.findByTestId("composer-stop-btn");
+      expect(composerStop).toBeTruthy();
+
+      // 一旦输入口头叫停文字（如「先停一下」），立即切换回可点击的发送按钮，不锁输入
+      const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: "先停一下" } });
+      expect(screen.queryByTestId("composer-stop-btn")).toBeNull();
+      expect(screen.getByRole("button", { name: "发送消息" })).toBeTruthy();
+
+      // 清空输入恢复停止按钮
+      fireEvent.change(input, { target: { value: "" } });
+      expect(screen.getByTestId("composer-stop-btn")).toBeTruthy();
+
+      // 点击群内单个 Bot 气泡的停止按钮 -> 仅传该 botId/invocationId 并乐观消掉该条，保留另一个 Bot
+      fireEvent.click(screen.getByTestId("bot-activity-stop-bot_a"));
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("session.abort", {
+          sessionId: grpSession.id,
+          botId: "bot_a",
+          invocationId: "inv_a"
+        });
+      });
+      await waitFor(() => {
+        expect(useHarnessStore.getState().activeBotActivities.map((a) => a.botId)).toEqual(["bot_b"]);
+      });
+
+      // 只剩 1 个忙碌 Bot 时直接点底部停止按钮，自动带上 bot_b
+      fireEvent.click(screen.getByTestId("composer-stop-btn"));
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("session.abort", {
+          sessionId: grpSession.id,
+          botId: "bot_b",
+          invocationId: "inv_b"
+        });
+      });
+
+      // 验证失败时只提示一句简短中文原因
+      await act(async () => {
+        await useHarnessStore.getState().abortRun({ botId: "bot_fail", invocationId: "inv_fail" });
+      });
+      expect(showToastSpy).toHaveBeenCalledWith("未能确认停止当前任务，已拦截本次结果送回。");
+    } finally {
+      useHarnessStore.setState({
+        showToast: origShowToast,
+        bootstrapControlCenter: origBootstrapControlCenter
+      });
+    }
   });
 
 });

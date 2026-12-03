@@ -11891,7 +11891,13 @@ async function main() {
           "---",
           "",
           "# E2E Toggle Skill",
-          "Inspect SKILL.md preview and toggle state cleanly."
+          "Inspect SKILL.md preview and toggle state cleanly.",
+          "",
+          ...Array.from(
+            { length: 12 },
+            (_, idx) =>
+              `- Verification guideline ${idx + 1}: ensure project-scoped skill toggling visibly updates context token allocation even under compact 0.1k formatting.`
+          )
         ].join("\n"),
         "utf8"
       );
@@ -20275,13 +20281,18 @@ async function main() {
         createdSessionIds27.push(createdBot.dmSessionId);
 
         // 3) 私聊中交代偏好 -> 后台静默归纳长期记忆 -> 在「自定义」中按需打开查看（等待针对该条偏好的实际回复，避免匹配首次建联欢迎语）
+        const countBeforeMem27 = await wPage27.locator('[data-message-role="assistant"]').count();
         await sendPrompt(wPage27, "记住以后周报统一按核心进展和风险两栏整理");
         await wPage27.waitForFunction(
-          () =>
-            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
-              (el.textContent || "").includes("核心进展和风险")
-            ),
-          undefined,
+          (prevCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > prevCount &&
+              msgs.some((el) => (el.textContent || "").includes("核心进展和风险")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeMem27,
           { timeout: 15_000 }
         );
 
@@ -20296,6 +20307,65 @@ async function main() {
           { timeout: 10_000 }
         );
         await closeAnyModal(wPage27);
+
+        // 3.5) 回到周报助手私聊验证在对话里叫停正在办理的事情（按钮停止 + 口头叫停）(#262)
+        await wPage27.locator('[data-testid="sidebar-cloud-bots-section"]').getByText("周报助手").first().click();
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "周报助手",
+          undefined,
+          { timeout: 10_000 }
+        );
+        const countBeforeStop1 = await wPage27.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(wPage27, "[bot-slow-task:3800][bot-write:/e2e-should-not-exist-1.txt]");
+        await wPage27.locator('[data-testid="composer-stop-btn"]').waitFor({ state: "visible", timeout: 10_000 });
+        await wPage27.locator('[data-testid="composer-stop-btn"]').click();
+        await wPage27.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > minCount &&
+              msgs.some((el) => (el.textContent || "").includes("好的，先停下了。"))
+            );
+          },
+          countBeforeStop1,
+          { timeout: 12_000 }
+        );
+        await wPage27.locator('[data-testid="bot-activity-status-bar"]').waitFor({ state: "detached", timeout: 5_000 }).catch(() => {});
+
+        // 再发起一轮慢任务后直接口头输入「先停一下」叫停
+        const stopAckCountBefore = await wPage27.evaluate(() =>
+          Array.from(document.querySelectorAll('[data-message-role="assistant"]')).filter((el) =>
+            (el.textContent || "").includes("好的，先停下了。")
+          ).length
+        );
+        await sendPrompt(wPage27, "[bot-slow-task:3800][bot-write:/e2e-should-not-exist-2.txt]");
+        await wPage27.locator('[data-testid="bot-activity-status-bar"]').waitFor({ state: "visible", timeout: 10_000 });
+        await sendPrompt(wPage27, "先停一下");
+        await wPage27.waitForFunction(
+          (prevAckCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            const ackCount = msgs.filter((el) => (el.textContent || "").includes("好的，先停下了。")).length;
+            const barGone = !document.querySelector('[data-testid="bot-activity-status-bar"]');
+            return ackCount > prevAckCount && barGone;
+          },
+          stopAckCountBefore,
+          { timeout: 12_000 }
+        );
+        await wPage27.waitForTimeout(2_000);
+        const stopAuditCheck = await wPage27.evaluate(() => {
+          const allText = Array.from(document.querySelectorAll('[data-message-role="assistant"]'))
+            .map((el) => el.textContent || "")
+            .join("\n");
+          return {
+            hasStopAck: allText.includes("好的，先停下了。"),
+            hasLateResult: allText.includes("已写入") || allText.includes("已完成任务处理"),
+            hasResidentStatus: allText.includes("已唤醒") || allText.includes("已停止")
+          };
+        });
+        if (!stopAuditCheck.hasStopAck || stopAuditCheck.hasLateResult || stopAuditCheck.hasResidentStatus) {
+          throw new Error(`27 Bot 对话叫停断言失败: ${JSON.stringify(stopAuditCheck)}`);
+        }
+        const stopBotScreenshot = await snap(wPage27, "27c-cloud-bot-stop-confirm.png");
 
         // 4) 发起群聊 -> @ 点名名单 -> 非阻塞拍板短卡片（收起不等于答复 & 不锁输入栏）-> 口头例行任务
         await wPage27.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
@@ -20334,32 +20404,48 @@ async function main() {
         await decisionRegion.locator('button[aria-label="关掉卡片"]').first().click();
         await wPage27.locator('[data-testid="bot-decision-dismissed-bar"]').waitFor({ state: "visible", timeout: 5_000 });
 
+        const countBeforeRoutine27 = await wPage27.locator('[data-message-role="assistant"]').count();
         await sendPrompt(wPage27, "@周报助手 每天早上 9 点帮我检查发布状态");
         await wPage27.waitForFunction(
-          () =>
-            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
-              (el.textContent || "").includes("记下")
-            ),
-          undefined,
+          (prevCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > prevCount &&
+              msgs.some((el) => (el.textContent || "").includes("记下")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeRoutine27,
           { timeout: 15_000 }
         );
 
-        const routines27 = await rpcCloud27("routine.list");
-        const matchedRoutine27 = routines27.find((r) => r.botId === createdBot.id);
+        let matchedRoutine27 = null;
+        const routineDeadline27 = Date.now() + 10_000;
+        while (Date.now() < routineDeadline27) {
+          const routines27 = await rpcCloud27("routine.list");
+          matchedRoutine27 = routines27.find((r) => r.botId === createdBot.id) || null;
+          if (matchedRoutine27) break;
+          await wPage27.waitForTimeout(200);
+        }
         if (!matchedRoutine27) {
           throw new Error("27 口头约定的定时任务未进入现有例行任务列表");
         }
         createdRoutineIds27.push(matchedRoutine27.id);
 
         // 重新展开短卡片并点击同意
+        const countBeforeApprove27 = await wPage27.locator('[data-message-role="assistant"]').count();
         await wPage27.locator('[data-testid="bot-decision-reopen-btn"]').click();
         await decisionRegion.locator('button:has-text("同意")').first().click();
         await wPage27.waitForFunction(
-          () =>
-            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
-              (el.textContent || "").includes("同意")
-            ),
-          undefined,
+          (prevCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > prevCount &&
+              msgs.some((el) => (el.textContent || "").includes("同意")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeApprove27,
           { timeout: 15_000 }
         );
 
@@ -20404,7 +20490,8 @@ async function main() {
         }
 
         return {
-          screenshots: [screenshotDm, screenshotGroup, screenshotCancel],
+          screenshots: [screenshotDm, stopBotScreenshot, screenshotGroup, screenshotCancel],
+          stopBotScreenshot,
           telemetry,
           botId: createdBot.id,
           groupSessionId: grp27?.id,

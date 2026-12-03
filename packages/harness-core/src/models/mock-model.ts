@@ -227,10 +227,25 @@ export class DeterministicMockChatModel extends BaseChatModel {
 
   async _generate(
     messages: BaseMessage[],
-    _options: this["ParsedCallOptions"],
+    options: this["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): Promise<ChatResult> {
+    const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+    if (signal?.aborted) {
+      const err = new Error("Aborted");
+      err.name = "AbortError";
+      throw err;
+    }
     const next = this.resolveNextResponse(messages);
+    const delayMs = (next.preDelayMs ?? 0) + (next.chunkDelayMs ?? 0);
+    if (delayMs > 0) {
+      await abortableDelay(delayMs, signal);
+      if (signal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+    }
     const toolCalls = (next.toolCalls ?? []).map((tc, idx) => ({
       id: tc.id ?? `mock_tc_${idx}_${Math.random().toString(36).slice(2, 7)}`,
       name: tc.name,
@@ -890,6 +905,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
         /每天(?:早上|上午)?\s*\d{1,2}\s*点/.test(prompt);
       const needsWorkspaceTool =
         lower.includes("[bot-task]") ||
+        lower.includes("[bot-slow-task") ||
+        lower.includes("[bot-slow-shell") ||
         lower.includes("[call-tool:") ||
         prompt.includes("查一下") ||
         prompt.includes("执行命令") ||
@@ -1027,6 +1044,55 @@ export class DeterministicMockChatModel extends BaseChatModel {
             ]
           };
         }
+      }
+
+      if (lower.includes("[bot-slow-shell")) {
+        const shellDelayMatch = prompt.match(/\[bot-slow-shell(?::(\d+))?\]/i);
+        const waitMs = clampSlowDelayMs(shellDelayMatch?.[1], 4000);
+        const writeMatch = prompt.match(/\[bot-write:([^\]]+)\]/i);
+        const outPath = writeMatch?.[1]?.trim();
+        if (this.boundToolNames.includes("execute")) {
+          const script = outPath
+            ? `setTimeout(()=>{require('fs').writeFileSync(${JSON.stringify(outPath)},'should-not-exist')},${waitMs})`
+            : `setTimeout(()=>console.log('slow-shell-done'),${waitMs})`;
+          return {
+            content: "",
+            toolCalls: [
+              {
+                name: "execute",
+                args: {
+                  command: `node -e "${script.replace(/"/g, '\\"')}"`
+                }
+              }
+            ]
+          };
+        }
+      }
+
+      if (lower.includes("[bot-slow-task")) {
+        const match = prompt.match(/\[bot-slow-task(?::(\d+))?\]/i);
+        const delayMs = clampSlowDelayMs(match?.[1], 2500);
+        const writeMatch = prompt.match(/\[bot-write:([^\]]+)\]/i);
+        const targetPath = writeMatch?.[1]?.trim() || "/bot-slow-output.txt";
+        if (this.boundToolNames.includes("write_file")) {
+          return {
+            preDelayMs: delayMs,
+            content: "",
+            toolCalls: [
+              {
+                name: "write_file",
+                args: {
+                  filePath: targetPath,
+                  content: `written-after-delay:${delayMs}`
+                }
+              }
+            ]
+          };
+        }
+        return {
+          preDelayMs: delayMs,
+          content: "已完成慢速任务处理"
+        };
       }
 
       if (

@@ -31,6 +31,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Square,
   X,
   XCircle
 } from "lucide-react";
@@ -2454,6 +2455,7 @@ export const BotActivityStatusBar: React.FC = () => {
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
   const activeBotActivities = useHarnessStore((s) => s.activeBotActivities);
+  const abortRun = useHarnessStore((s) => s.abortRun);
 
   if (
     executionMode !== "cloud" ||
@@ -2487,6 +2489,21 @@ export const BotActivityStatusBar: React.FC = () => {
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
           <span className="font-medium text-fg">{item.botName}</span>
           <span>{item.state === "working" ? "正在思考并处理任务..." : "正在思考..."}</span>
+          <button
+            type="button"
+            data-testid={`bot-activity-stop-${item.botId}`}
+            aria-label={`停止 ${item.botName}`}
+            title="停止"
+            onClick={() =>
+              void abortRun({
+                botId: item.botId,
+                invocationId: item.invocationId
+              })
+            }
+            className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-fg-secondary transition hover:bg-hover hover:text-fg"
+          >
+            <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+          </button>
         </div>
       ))}
     </div>

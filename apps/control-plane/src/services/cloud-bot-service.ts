@@ -1,5 +1,10 @@
 import { EventEmitter } from "node:events";
-import { routeGroupMessageToBots } from "@tracking-harness/harness-core";
+import {
+  extractExplicitlyAddressedBots,
+  isAbortError,
+  isBotStopDirective,
+  routeGroupMessageToBots
+} from "@tracking-harness/harness-core";
 import {
   type ActiveBotRoutineSummary,
   type AttachmentRef,
@@ -10,6 +15,7 @@ import {
   type EnvironmentInfo,
   type HarnessEvent,
   type HarnessEventEnvelope,
+  type InternalBotAbortResponse,
   type InternalBotHistoryMessage,
   type InternalBotInvokeRequest,
   type InternalBotInvokeResponse,
@@ -216,6 +222,23 @@ export function isEventVisibleToUser(envelope: HarnessEventEnvelope, userId: str
   return true;
 }
 
+interface ActiveBotInvocationHandle {
+  invocationId: string;
+  botId: string;
+  botName: string;
+  sessionId: string;
+  runtimeSpaceId: string;
+  triggerUserId: string;
+  triggerKind: InboxRow["kind"];
+  inboxIds: string[];
+  showActivity: boolean;
+  startedAt: number;
+  abortController: AbortController;
+  aborted: boolean;
+  idleEmitted: boolean;
+  endpoint?: SandboxEndpointInfo;
+}
+
 export class CloudBotService {
   private readonly bus = new EventEmitter();
   private readonly sessionSubscribers = new Map<string, Set<() => void>>();
@@ -223,6 +246,7 @@ export class CloudBotService {
   private readonly activeDrains = new Set<string>();
   private readonly activeDrainPromises = new Set<Promise<void>>();
   private readonly activeBotRuns = new Map<string, number>();
+  private readonly activeInvocations = new Map<string, ActiveBotInvocationHandle>();
   private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private reminderInterval: ReturnType<typeof setInterval> | null = null;
   private pendingScanInterval: ReturnType<typeof setInterval> | null = null;
@@ -409,6 +433,11 @@ export class CloudBotService {
   stop(): void {
     this.draining = true;
     this.closed = true;
+    for (const handle of this.activeInvocations.values()) {
+      handle.aborted = true;
+      handle.abortController.abort();
+    }
+    this.activeInvocations.clear();
     if (this.reminderInterval) {
       clearInterval(this.reminderInterval);
       this.reminderInterval = null;
@@ -934,7 +963,13 @@ export class CloudBotService {
       throw new HttpError(403, "FORBIDDEN", "仅创建者可删除该 Bot。");
     }
 
-    // 取消该 Bot 在收件箱里的防抖合并计时器与空闲休眠计时器
+    // 取消该 Bot 在收件箱里的防抖合并计时器、在途调用与空闲休眠计时器
+    for (const handle of Array.from(this.activeInvocations.values())) {
+      if (handle.botId === row.id) {
+        handle.aborted = true;
+        handle.abortController.abort();
+      }
+    }
     const botPrefix = `${row.id}::`;
     for (const [key, timer] of this.coalesceTimers.entries()) {
       if (key.startsWith(botPrefix)) {
@@ -1224,20 +1259,27 @@ export class CloudBotService {
           )
           .catch(() => {});
       } else if (targetType === "bot") {
-        const timerKey = `${targetId}::${row.id}`;
-        const pendingTimer = this.coalesceTimers.get(timerKey);
-        if (pendingTimer) {
-          clearTimeout(pendingTimer);
-          this.coalesceTimers.delete(timerKey);
+        const botRes = await this.db.query<BotRow>("SELECT * FROM cc_bots WHERE id = $1 LIMIT 1", [
+          targetId
+        ]);
+        if (botRes.rows[0]) {
+          await this.cancelBotWorkInSession(botRes.rows[0], row.id).catch(() => {});
+        } else {
+          const timerKey = `${targetId}::${row.id}`;
+          const pendingTimer = this.coalesceTimers.get(timerKey);
+          if (pendingTimer) {
+            clearTimeout(pendingTimer);
+            this.coalesceTimers.delete(timerKey);
+          }
+          await this.db
+            .query(
+              `UPDATE cc_bot_inbox
+               SET status = 'done', lease_expires_at = NULL, updated_at = NOW()
+               WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'`,
+              [targetId, row.id]
+            )
+            .catch(() => {});
         }
-        await this.db
-          .query(
-            `UPDATE cc_bot_inbox
-             SET status = 'done', lease_expires_at = NULL, updated_at = NOW()
-             WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'`,
-            [targetId, row.id]
-          )
-          .catch(() => {});
       }
     }
 
@@ -1673,7 +1715,16 @@ export class CloudBotService {
     );
 
     let targetBotIds: string[] = [];
+    let sessionBots: BotRow[] = [];
+    let humanNames: string[] = [];
+    const hintsByBot = new Map<string, string[]>();
+    let lastPromptingBotId: string | undefined;
+
     if (row.kind === "bot_dm" && row.bot_id) {
+      const botRes = await this.db.query<BotRow>("SELECT * FROM cc_bots WHERE id = $1 LIMIT 1", [
+        row.bot_id
+      ]);
+      sessionBots = botRes.rows;
       targetBotIds = [row.bot_id];
     } else if (row.kind === "group") {
       const [botParticipants, humanParticipants, activeRoutinesRes, recentCompletedRes] =
@@ -1708,14 +1759,12 @@ export class CloudBotService {
           )
         ]);
 
-      const hintsByBot = new Map<string, string[]>();
       for (const r of activeRoutinesRes.rows) {
         const list = hintsByBot.get(r.bot_id) ?? [];
         list.push(`${r.name} ${r.prompt}`);
         hintsByBot.set(r.bot_id, list);
       }
 
-      let lastPromptingBotId: string | undefined;
       for (const evRow of recentCompletedRes.rows) {
         const ev = parseJsonValue<HarnessEvent | null>(evRow.event_json, null);
         if (ev?.type === "message.completed") {
@@ -1730,15 +1779,124 @@ export class CloudBotService {
         }
       }
 
+      sessionBots = botParticipants.rows;
+      humanNames = humanParticipants.rows.map((u) => u.display_name);
+    }
+
+    // 带外口头叫停：直接取消对应 Bot 的在途调用或待处理收件箱，避免排队等待正在跑的任务结束
+    const botNames = sessionBots.map((b) => b.name);
+    if (isBotStopDirective(text, botNames)) {
+      if (row.kind === "bot_dm" && row.bot_id) {
+        const bot = sessionBots[0];
+        if (bot) {
+          const outcome = await this.cancelBotWorkInSession(bot, row.id);
+          if (outcome.failedReason) {
+            await this.emitBotNotice(row.id, runId, bot, outcome.failedReason, "abort_failed");
+          } else if (outcome.cancelledCount > 0) {
+            await this.emitBotShortReply(row.id, runId, bot, "好的，先停下了。", false);
+          } else {
+            await this.emitBotShortReply(row.id, runId, bot, "当前没有正在处理的事项。", false);
+          }
+        }
+        await this.cloudSessionSpaceService
+          .recordLastActiveSessionId(orgId, sender.userId, row.id)
+          .catch(() => {});
+        return { runId, accepted: true };
+      }
+
+      if (row.kind === "group") {
+        const addressed = extractExplicitlyAddressedBots({
+          content: text,
+          bots: sessionBots.map((b) => ({
+            id: b.id,
+            name: b.name,
+            instructions: b.instructions
+          })),
+          humanNames
+        });
+
+        // 仅 @ 了人类成员而未 @ Bot 时，所有 Bot 保持沉默
+        if (addressed.mentionedHumanCount > 0 && addressed.mentionedBotIds.length === 0) {
+          await this.cloudSessionSpaceService
+            .recordLastActiveSessionId(orgId, sender.userId, row.id)
+            .catch(() => {});
+          return { runId, accepted: true };
+        }
+
+        const explicitBotIds =
+          addressed.mentionedBotIds.length > 0
+            ? addressed.mentionedBotIds
+            : addressed.namedBotIds;
+
+        if (explicitBotIds.length > 0) {
+          for (const targetId of explicitBotIds) {
+            const bot = sessionBots.find((b) => b.id === targetId);
+            if (!bot) continue;
+            const outcome = await this.cancelBotWorkInSession(bot, row.id);
+            if (outcome.failedReason) {
+              await this.emitBotNotice(row.id, runId, bot, outcome.failedReason, "abort_failed");
+            } else if (outcome.cancelledCount > 0) {
+              await this.emitBotShortReply(row.id, runId, bot, "好的，先停下了。", true);
+            } else {
+              await this.emitBotShortReply(row.id, runId, bot, "当前没有正在处理的事项。", true);
+            }
+          }
+          await this.cloudSessionSpaceService
+            .recordLastActiveSessionId(orgId, sender.userId, row.id)
+            .catch(() => {});
+          return { runId, accepted: true };
+        }
+
+        // 未显式点名时：仅当群里唯一有 1 个忙碌 Bot（或唯一 1 个由本人触发的忙碌 Bot）才直接叫停
+        const busy = await this.findBusyBotsInSession(row.id, sessionBots);
+        if (busy.length === 0) {
+          await this.cloudSessionSpaceService
+            .recordLastActiveSessionId(orgId, sender.userId, row.id)
+            .catch(() => {});
+          return { runId, accepted: true };
+        }
+        let singleTarget: BotRow | undefined;
+        if (busy.length === 1) {
+          singleTarget = busy[0]!.bot;
+        } else {
+          const ownBusy = busy.filter((b) => b.triggerUserIds.has(sender.userId));
+          if (ownBusy.length === 1) {
+            singleTarget = ownBusy[0]!.bot;
+          }
+        }
+        if (singleTarget) {
+          const outcome = await this.cancelBotWorkInSession(singleTarget, row.id);
+          if (outcome.failedReason) {
+            await this.emitBotNotice(row.id, runId, singleTarget, outcome.failedReason, "abort_failed");
+          } else if (outcome.cancelledCount > 0) {
+            await this.emitBotShortReply(row.id, runId, singleTarget, "好的，先停下了。", true);
+          }
+        } else {
+          await this.emitBotNotice(
+            row.id,
+            runId,
+            undefined,
+            "当前有多个 Bot 正在处理，请 @ 具体名字后再叫停。",
+            "abort_failed"
+          );
+        }
+        await this.cloudSessionSpaceService
+          .recordLastActiveSessionId(orgId, sender.userId, row.id)
+          .catch(() => {});
+        return { runId, accepted: true };
+      }
+    }
+
+    if (row.kind === "group") {
       targetBotIds = routeGroupMessageToBots({
         content: text,
-        bots: botParticipants.rows.map((b) => ({
+        bots: sessionBots.map((b) => ({
           id: b.id,
           name: b.name,
           instructions: b.instructions,
           activeRoutineHints: hintsByBot.get(b.id)
         })),
-        humanNames: humanParticipants.rows.map((u) => u.display_name),
+        humanNames,
         lastPromptingBotId
       });
     }
@@ -1769,6 +1927,320 @@ export class CloudBotService {
       .catch(() => {});
 
     return { runId, accepted: true };
+  }
+
+  private async emitBotShortReply(
+    sessionId: string,
+    runId: string,
+    bot: Pick<BotRow, "id" | "name">,
+    content: string,
+    isGroup: boolean
+  ): Promise<void> {
+    const clean = content.trim();
+    if (!clean) return;
+    const preview = isGroup
+      ? formatMessagePreview(clean, bot.name)
+      : formatMessagePreview(clean);
+    await this.appendChatEvent(
+      sessionId,
+      runId,
+      {
+        type: "message.completed",
+        messageId: newId("msg"),
+        content: clean,
+        sender: {
+          kind: "bot",
+          id: bot.id,
+          name: bot.name
+        }
+      },
+      { previewText: preview }
+    );
+  }
+
+  private async emitBotNotice(
+    sessionId: string,
+    runId: string,
+    bot: Pick<BotRow, "id" | "name"> | undefined,
+    content: string,
+    reason: "delivery_failed" | "run_failed" | "decision_timeout" | "abort_failed"
+  ): Promise<void> {
+    await this.appendChatEvent(sessionId, runId, {
+      type: "bot.notice",
+      noticeId: newId("ntc"),
+      ...(bot ? { botId: bot.id, botName: bot.name } : {}),
+      content,
+      reason
+    }).catch(() => {});
+  }
+
+  private async findBusyBotsInSession(
+    sessionId: string,
+    sessionBots: BotRow[]
+  ): Promise<Array<{ bot: BotRow; triggerUserIds: Set<string> }>> {
+    const byBotId = new Map<string, Set<string>>();
+    for (const handle of this.activeInvocations.values()) {
+      if (handle.sessionId !== sessionId || handle.aborted) continue;
+      let users = byBotId.get(handle.botId);
+      if (!users) {
+        users = new Set();
+        byBotId.set(handle.botId, users);
+      }
+      if (handle.triggerUserId) users.add(handle.triggerUserId);
+    }
+
+    const pendingRes = await this.db
+      .query<{ bot_id: string; trigger_user_id: string | null }>(
+        `SELECT bot_id, trigger_user_id FROM cc_bot_inbox
+         WHERE session_id = $1 AND status IN ('pending', 'processing')`,
+        [sessionId]
+      )
+      .catch(() => ({ rows: [] as Array<{ bot_id: string; trigger_user_id: string | null }> }));
+    for (const r of pendingRes.rows) {
+      let users = byBotId.get(r.bot_id);
+      if (!users) {
+        users = new Set();
+        byBotId.set(r.bot_id, users);
+      }
+      if (r.trigger_user_id) users.add(r.trigger_user_id);
+    }
+
+    const out: Array<{ bot: BotRow; triggerUserIds: Set<string> }> = [];
+    for (const bot of sessionBots) {
+      const users = byBotId.get(bot.id);
+      if (users) {
+        out.push({ bot, triggerUserIds: users });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 取消指定会话内某个 Bot 的待处理收件箱与正在执行的沙箱调用，并广播 idle 收尾活动状态。
+   * 不会修改未决拍板卡片的批复状态。
+   * @author ding.shichen
+   */
+  async cancelBotWorkInSession(
+    bot: Pick<BotRow, "id" | "name" | "runtime_space_id">,
+    sessionId: string,
+    invocationIdFilter?: string
+  ): Promise<{ cancelledCount: number; abortedInvocationIds: string[]; failedReason?: string }> {
+    if (!invocationIdFilter) {
+      const timerKey = `${bot.id}::${sessionId}`;
+      const pendingTimer = this.coalesceTimers.get(timerKey);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this.coalesceTimers.delete(timerKey);
+      }
+    }
+
+    const pendingRes = invocationIdFilter
+      ? await this.db
+          .query<{ id: string }>(
+            `UPDATE cc_bot_inbox
+             SET status = 'done', lease_expires_at = NULL, updated_at = NOW()
+             WHERE bot_id = $1 AND session_id = $2 AND status = 'pending' AND invocation_id = $3
+             RETURNING id`,
+            [bot.id, sessionId, invocationIdFilter]
+          )
+          .catch(() => ({ rows: [] as Array<{ id: string }> }))
+      : await this.db
+          .query<{ id: string }>(
+            `UPDATE cc_bot_inbox
+             SET status = 'done', lease_expires_at = NULL, updated_at = NOW()
+             WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'
+             RETURNING id`,
+            [bot.id, sessionId]
+          )
+          .catch(() => ({ rows: [] as Array<{ id: string }> }));
+
+    let cancelledCount = pendingRes.rows.length;
+    const abortedInvocationIds: string[] = [];
+    let failedReason: string | undefined;
+
+    const matchedHandles = Array.from(this.activeInvocations.values()).filter((h) => {
+      if (h.aborted) return false;
+      if (h.botId !== bot.id || h.sessionId !== sessionId) return false;
+      if (invocationIdFilter && h.invocationId !== invocationIdFilter) return false;
+      return true;
+    });
+
+    for (const handle of matchedHandles) {
+      handle.aborted = true;
+      cancelledCount += 1;
+      abortedInvocationIds.push(handle.invocationId);
+
+      if (handle.inboxIds.length > 0) {
+        await this.db
+          .query(
+            "UPDATE cc_bot_inbox SET status = 'done', lease_expires_at = NULL, updated_at = NOW() WHERE id = ANY($1::text[])",
+            [handle.inboxIds]
+          )
+          .catch(() => {});
+      }
+
+      try {
+        const endpoint =
+          handle.endpoint ??
+          (await this.sandboxManager.getSandbox(handle.runtimeSpaceId).catch(() => null));
+        if (endpoint && endpoint.status !== "stopped" && endpoint.serverUrl) {
+          const headers: Record<string, string> = {
+            "Content-Type": "application/json"
+          };
+          if (endpoint.internalToken) {
+            headers["x-harness-internal-token"] = endpoint.internalToken;
+          }
+          const abortRes = await fetch(`${endpoint.serverUrl}/internal/bot-invoke/abort`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              invocationId: handle.invocationId,
+              sessionId,
+              botId: bot.id
+            }),
+            signal: AbortSignal.timeout(5_000)
+          });
+          if (!abortRes.ok) {
+            failedReason = "未能确认停止当前任务，已拦截本次结果送回。";
+          } else {
+            (await abortRes.json().catch(() => null)) as InternalBotAbortResponse | null;
+          }
+        }
+      } catch {
+        failedReason = "未能确认停止当前任务，已拦截本次结果送回。";
+      } finally {
+        handle.abortController.abort();
+      }
+
+      if (handle.showActivity && !handle.idleEmitted) {
+        handle.idleEmitted = true;
+        await this.appendChatEvent(sessionId, handle.invocationId, {
+          type: "bot.activity",
+          botId: bot.id,
+          botName: bot.name,
+          invocationId: handle.invocationId,
+          state: "idle"
+        }).catch(() => {});
+      }
+    }
+
+    return {
+      cancelledCount,
+      abortedInvocationIds,
+      ...(failedReason ? { failedReason } : {})
+    };
+  }
+
+  /**
+   * 响应工作台「停止」按钮（`session.abort`）：真取消正在办事的 Bot 调用并返回短确认结果。
+   * @author ding.shichen
+   */
+  async abortChatSession(
+    orgId: string,
+    actor: { userId: string; displayName: string },
+    input: { sessionId: string; botId?: string; invocationId?: string }
+  ): Promise<{ aborted: boolean; abortedBotIds?: string[]; reason?: string }> {
+    const row = await this.assertChatOrSpaceAccess(input.sessionId, {
+      userId: actor.userId,
+      orgId
+    });
+    const runId = newId("abort");
+    const reqBotId = input.botId?.trim();
+    const reqInvocationId = input.invocationId?.trim();
+
+    if (row.kind === "bot_dm" && row.bot_id) {
+      if (reqBotId && reqBotId !== row.bot_id) {
+        return { aborted: false, reason: "该 Bot 不在当前对话中。" };
+      }
+      const botRes = await this.db.query<BotRow>("SELECT * FROM cc_bots WHERE id = $1 LIMIT 1", [
+        row.bot_id
+      ]);
+      const bot = botRes.rows[0];
+      if (!bot) {
+        return { aborted: false, reason: "未找到对应的 Bot。" };
+      }
+      const outcome = await this.cancelBotWorkInSession(bot, row.id, reqInvocationId);
+      if (outcome.failedReason) {
+        await this.emitBotNotice(row.id, runId, bot, outcome.failedReason, "abort_failed");
+        return { aborted: false, reason: outcome.failedReason };
+      }
+      if (outcome.cancelledCount === 0) {
+        return { aborted: false, reason: "当前没有正在处理的事项。" };
+      }
+      await this.emitBotShortReply(row.id, runId, bot, "好的，先停下了。", false);
+      return { aborted: true, abortedBotIds: [bot.id] };
+    }
+
+    if (row.kind === "group") {
+      const botParticipantsRes = await this.db.query<BotRow>(
+        `SELECT b.*
+         FROM cc_session_participants p
+         JOIN cc_bots b ON b.id = p.participant_id
+         WHERE p.session_id = $1 AND p.participant_type = 'bot'`,
+        [row.id]
+      );
+      const groupBots = botParticipantsRes.rows;
+
+      let targetBots: BotRow[] = [];
+      if (reqBotId) {
+        const matched = groupBots.find((b) => b.id === reqBotId);
+        if (!matched) {
+          return { aborted: false, reason: "该 Bot 不在当前群聊中。" };
+        }
+        targetBots = [matched];
+      } else if (reqInvocationId) {
+        const handle = this.activeInvocations.get(reqInvocationId);
+        const matched = handle ? groupBots.find((b) => b.id === handle.botId) : undefined;
+        if (!matched) {
+          return { aborted: false, reason: "当前没有正在处理的事项。" };
+        }
+        targetBots = [matched];
+      } else {
+        const busy = await this.findBusyBotsInSession(row.id, groupBots);
+        if (busy.length === 0) {
+          return { aborted: false, reason: "当前没有正在处理的事项。" };
+        }
+        if (busy.length === 1) {
+          targetBots = [busy[0]!.bot];
+        } else {
+          const ownBusy = busy.filter((b) => b.triggerUserIds.has(actor.userId));
+          if (ownBusy.length === 1) {
+            targetBots = [ownBusy[0]!.bot];
+          } else {
+            return {
+              aborted: false,
+              reason: "当前有多个 Bot 正在处理，请指定要停止的 Bot。"
+            };
+          }
+        }
+      }
+
+      const abortedBotIds: string[] = [];
+      let totalCancelled = 0;
+      let firstFailure: string | undefined;
+
+      for (const bot of targetBots) {
+        const outcome = await this.cancelBotWorkInSession(bot, row.id, reqInvocationId);
+        totalCancelled += outcome.cancelledCount;
+        if (outcome.failedReason) {
+          firstFailure = firstFailure ?? outcome.failedReason;
+          await this.emitBotNotice(row.id, runId, bot, outcome.failedReason, "abort_failed");
+        } else if (outcome.cancelledCount > 0) {
+          abortedBotIds.push(bot.id);
+          await this.emitBotShortReply(row.id, runId, bot, "好的，先停下了。", true);
+        }
+      }
+
+      if (firstFailure && abortedBotIds.length === 0) {
+        return { aborted: false, reason: firstFailure };
+      }
+      if (totalCancelled === 0) {
+        return { aborted: false, reason: "当前没有正在处理的事项。" };
+      }
+      return { aborted: abortedBotIds.length > 0, abortedBotIds };
+    }
+
+    return { aborted: false, reason: "当前会话不支持停止 Bot。" };
   }
 
   /**
@@ -2185,6 +2657,24 @@ export class CloudBotService {
     }, this.leaseRenewIntervalMs);
     leaseHeartbeat.unref?.();
 
+    const abortController = new AbortController();
+    const handle: ActiveBotInvocationHandle = {
+      invocationId,
+      botId: bot.id,
+      botName: bot.name,
+      sessionId: sess.id,
+      runtimeSpaceId: bot.runtime_space_id,
+      triggerUserId,
+      triggerKind: first.kind,
+      inboxIds: ids,
+      showActivity,
+      startedAt: Date.now(),
+      abortController,
+      aborted: false,
+      idleEmitted: false
+    };
+    this.activeInvocations.set(invocationId, handle);
+
     this.markBotActive(bot.runtime_space_id);
     try {
       const activeRoutines =
@@ -2192,6 +2682,16 @@ export class CloudBotService {
           ? undefined
           : await this.listActiveSessionBotRoutines(bot.org_id, bot.id, sess.id);
       const botModelId = await this.options.resolveBotModelId(bot.org_id);
+      if (handle.aborted || abortController.signal.aborted) {
+        await this.db
+          .query(
+            "UPDATE cc_bot_inbox SET status = 'done', lease_expires_at = NULL, updated_at = NOW() WHERE id = ANY($1::text[])",
+            [ids]
+          )
+          .catch(() => {});
+        return;
+      }
+
       const invokePayload: InternalBotInvokeRequest = {
         invocationId,
         sessionId,
@@ -2210,15 +2710,21 @@ export class CloudBotService {
       };
 
       const response = await this.invokeSandboxWithRecovery(bot, triggerUserId, invokePayload, {
+        signal: abortController.signal,
+        isAborted: () => handle.aborted || abortController.signal.aborted,
+        onEndpointResolved: (ep) => {
+          handle.endpoint = ep;
+        },
         hasEmittedSideEffect: () => emittedSideEffect,
         onQuickReply: async (content) => {
+          if (handle.aborted || abortController.signal.aborted) return;
           if (quickReplyDelivered || !content.trim()) return;
           quickReplyDelivered = true;
           emittedSideEffect = true;
           await emitBotReply(content);
         },
         onActivityChange: async (state) => {
-          if (!showActivity) return;
+          if (!showActivity || handle.aborted || abortController.signal.aborted) return;
           await this.appendChatEvent(sess.id, invocationId, {
             type: "bot.activity",
             botId: bot.id,
@@ -2229,7 +2735,17 @@ export class CloudBotService {
         }
       });
 
-      // 调用期间 Bot/会话被删除，或 Bot 被请出群聊，都不再写回结果
+      // 调用期间被用户叫停、或 Bot/会话被删除、或 Bot 被请出群聊，都不再写回结果
+      if (handle.aborted || abortController.signal.aborted || response.status === "aborted") {
+        await this.db
+          .query(
+            "UPDATE cc_bot_inbox SET status = 'done', lease_expires_at = NULL, updated_at = NOW() WHERE id = ANY($1::text[])",
+            [ids]
+          )
+          .catch(() => {});
+        return;
+      }
+
       const [stillBot, stillSess] = await Promise.all([
         this.db.query<{ id: string }>("SELECT id FROM cc_bots WHERE id = $1 LIMIT 1", [bot.id]),
         this.db.query<{ id: string }>("SELECT id FROM cc_cloud_sessions WHERE id = $1 LIMIT 1", [
@@ -2341,6 +2857,15 @@ export class CloudBotService {
         [ids]
       );
     } catch (err) {
+      if (handle.aborted || abortController.signal.aborted || isAbortError(err)) {
+        await this.db
+          .query(
+            "UPDATE cc_bot_inbox SET status = 'done', lease_expires_at = NULL, updated_at = NOW() WHERE id = ANY($1::text[])",
+            [ids]
+          )
+          .catch(() => {});
+        return;
+      }
       const stillBot = await this.db
         .query<{ id: string }>("SELECT id FROM cc_bots WHERE id = $1 LIMIT 1", [bot.id])
         .catch(() => ({ rows: [] }));
@@ -2376,7 +2901,9 @@ export class CloudBotService {
     } finally {
       clearInterval(leaseHeartbeat);
       releaseBotRun?.();
-      if (showActivity) {
+      this.activeInvocations.delete(invocationId);
+      if (showActivity && !handle.idleEmitted) {
+        handle.idleEmitted = true;
         await this.appendChatEvent(sess.id, invocationId, {
           type: "bot.activity",
           botId: bot.id,
@@ -2391,6 +2918,7 @@ export class CloudBotService {
 
   /**
    * 按需拉起无虚拟桌面沙箱执行；流式接收先发快回与工作状态更新，若未发出结果前沙箱不可达则静默重建重试一次。
+   * 支持外部取消信号，在取消时立即中止请求且不触发重试。
    * @author ding.shichen
    */
   private async invokeSandboxWithRecovery(
@@ -2398,14 +2926,24 @@ export class CloudBotService {
     actorUserId: string,
     payload: InternalBotInvokeRequest,
     callbacks?: {
+      signal?: AbortSignal;
+      isAborted?: () => boolean;
+      onEndpointResolved?: (endpoint: SandboxEndpointInfo) => void;
       hasEmittedSideEffect?: () => boolean;
       onQuickReply?: (content: string) => Promise<void>;
       onActivityChange?: (state: "thinking" | "working") => Promise<void>;
     }
   ): Promise<InternalBotInvokeResponse> {
+    const checkAborted = () => Boolean(callbacks?.isAborted?.() || callbacks?.signal?.aborted);
     const callOnce = async (forceRecreate: boolean): Promise<InternalBotInvokeResponse> => {
+      if (checkAborted()) {
+        return { status: "aborted", scheduledRoutines: [] };
+      }
       if (forceRecreate) {
         await this.sandboxManager.stopSandbox(bot.runtime_space_id).catch(() => {});
+        if (checkAborted()) {
+          return { status: "aborted", scheduledRoutines: [] };
+        }
       }
       await this.options.waitForSpaceUpgrade?.(bot.runtime_space_id);
       const endpoint: SandboxEndpointInfo = await this.sandboxManager.ensureSandbox(
@@ -2413,12 +2951,19 @@ export class CloudBotService {
         bot.runtime_space_id,
         { enableDesktop: false }
       );
+      callbacks?.onEndpointResolved?.(endpoint);
+      if (checkAborted()) {
+        return { status: "aborted", scheduledRoutines: [] };
+      }
       const runtimeCtxB64 = await this.options.buildRuntimeContextHeader(
         bot.org_id,
         actorUserId,
         bot.runtime_space_id,
         { requiredModelId: payload.modelId }
       );
+      if (checkAborted()) {
+        return { status: "aborted", scheduledRoutines: [] };
+      }
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
         Accept: "application/x-ndjson, application/json",
@@ -2431,8 +2976,12 @@ export class CloudBotService {
       const res = await fetch(`${endpoint.serverUrl}/internal/bot-invoke`, {
         method: "POST",
         headers,
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: callbacks?.signal
       });
+      if (checkAborted()) {
+        return { status: "aborted", scheduledRoutines: [] };
+      }
       if (res.status === 503) {
         const errBody = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
         if (errBody.code === "SANDBOX_DRAINING") {
@@ -2458,6 +3007,7 @@ export class CloudBotService {
         let streamError: string | null = null;
 
         const handleLine = async (rawLine: string) => {
+          if (checkAborted()) return;
           const trimmed = rawLine.trim();
           if (!trimmed) return;
           const evt = JSON.parse(trimmed) as {
@@ -2482,6 +3032,10 @@ export class CloudBotService {
         };
 
         while (true) {
+          if (checkAborted()) {
+            await reader.cancel().catch(() => {});
+            return { status: "aborted", scheduledRoutines: [] };
+          }
           const { done, value } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -2490,12 +3044,22 @@ export class CloudBotService {
             const line = buffer.slice(0, nlIdx);
             buffer = buffer.slice(nlIdx + 1);
             await handleLine(line);
+            if (checkAborted()) {
+              await reader.cancel().catch(() => {});
+              return { status: "aborted", scheduledRoutines: [] };
+            }
             nlIdx = buffer.indexOf("\n");
           }
         }
         buffer += decoder.decode();
+        if (checkAborted()) {
+          return { status: "aborted", scheduledRoutines: [] };
+        }
         if (buffer.trim()) {
           await handleLine(buffer);
+        }
+        if (checkAborted()) {
+          return { status: "aborted", scheduledRoutines: [] };
         }
         if (streamError) {
           throw new Error(streamError);
@@ -2512,6 +3076,9 @@ export class CloudBotService {
     try {
       return await callOnce(false);
     } catch (firstErr) {
+      if (checkAborted() || isAbortError(firstErr)) {
+        return { status: "aborted", scheduledRoutines: [] };
+      }
       const code = (firstErr as { code?: string } | null)?.code;
       if (code === "SANDBOX_DRAINING" && !callbacks?.hasEmittedSideEffect?.()) {
         await this.options.waitForSpaceUpgrade?.(bot.runtime_space_id);

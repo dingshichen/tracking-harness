@@ -4,6 +4,7 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
+  InternalBotAbortRequestSchema,
   InternalBotInvokeRequestSchema,
   ManagedRuntimeContextSchema,
   resolveAttachmentMimeAndKind,
@@ -267,14 +268,35 @@ export async function createHarnessServer(
     const wantsStream = acceptHeader.includes("application/x-ndjson");
 
     activeBotHttpRequests += 1;
+    const reqAbortController = new AbortController();
+    let completed = false;
+    const onAborted = () => {
+      if (!completed) {
+        reqAbortController.abort();
+      }
+    };
+    const onReplyClose = () => {
+      if (!completed) {
+        reqAbortController.abort();
+      }
+    };
+    request.raw.on("aborted", onAborted);
+    reply.raw.on("close", onReplyClose);
+
     if (!wantsStream) {
       try {
-        return await engine.invokeCloudBot(parsed.data);
+        const result = await engine.invokeCloudBot(parsed.data, {
+          signal: reqAbortController.signal
+        });
+        completed = true;
+        return result;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return reply.status(500).send({ error: msg });
       } finally {
         activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
+        request.raw.off("aborted", onAborted);
+        reply.raw.off("close", onReplyClose);
       }
     }
 
@@ -286,12 +308,13 @@ export async function createHarnessServer(
     reply.raw.flushHeaders?.();
 
     const writeLine = (obj: unknown) => {
-      if (reply.raw.writableEnded) return;
+      if (reply.raw.writableEnded || reqAbortController.signal.aborted) return;
       reply.raw.write(`${JSON.stringify(obj)}\n`);
     };
 
     try {
       const response = await engine.invokeCloudBot(parsed.data, {
+        signal: reqAbortController.signal,
         onQuickReply: (content) => {
           writeLine({ type: "quick_reply", content });
         },
@@ -299,17 +322,32 @@ export async function createHarnessServer(
           writeLine({ type: "activity", state });
         }
       });
+      completed = true;
       writeLine({ type: "result", response });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      writeLine({ type: "error", error: msg });
+      if (!reqAbortController.signal.aborted) {
+        const msg = err instanceof Error ? err.message : String(err);
+        writeLine({ type: "error", error: msg });
+      }
     } finally {
       activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
+      request.raw.off("aborted", onAborted);
+      reply.raw.off("close", onReplyClose);
       if (!reply.raw.writableEnded) {
         reply.raw.end();
       }
     }
     return reply;
+  });
+
+  app.post("/internal/bot-invoke/abort", async (request, reply) => {
+    const parsed = InternalBotAbortRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply
+        .status(400)
+        .send({ error: "Invalid bot abort request", details: parsed.error.flatten() });
+    }
+    return engine.abortCloudBotInvocation(parsed.data);
   });
 
   app.post("/rpc", async (request, reply) => {
@@ -642,7 +680,16 @@ export async function createHarnessServer(
         }
         ptyManager.closeAll();
         await engine.purgeEphemeralSessions().catch(() => 0);
-        await app.close();
+        app.server.closeIdleConnections?.();
+        const forceCloseTimer = setTimeout(() => {
+          app.server.closeAllConnections?.();
+        }, 300);
+        forceCloseTimer.unref?.();
+        try {
+          await app.close();
+        } finally {
+          clearTimeout(forceCloseTimer);
+        }
         await driver.close();
       })();
       return closePromise;

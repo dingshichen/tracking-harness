@@ -566,4 +566,31 @@ describe("driver-sandbox", () => {
       })
     ).rejects.toThrow(/非法字符或路径穿越/);
   });
+
+  it("aborts sandbox shell process tree on AbortSignal before delayed file write executes", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-abort-"));
+    tmpDirs.push(base);
+
+    const shell = new SandboxShellDriver(base);
+    const markerPath = path.join(base, "late-sandbox-marker.txt");
+    const cmd = `node -e "setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(markerPath)},'late'),800)"`;
+
+    const ac = new AbortController();
+    const execPromise = shell.execute(cmd, { signal: ac.signal, timeoutMs: 10_000 });
+    setTimeout(() => ac.abort(), 80);
+    const res = await execPromise;
+    expect(res.exitCode).toBe(130);
+    expect(res.output).toContain("[Aborted]");
+
+    await new Promise((r) => setTimeout(r, 950));
+    await expect(fs.access(markerPath)).rejects.toThrow();
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preRes = await shell.execute(cmd, { signal: preAborted.signal });
+    expect(preRes.exitCode).toBe(130);
+    expect(preRes.output).toContain("[Aborted]");
+    await new Promise((r) => setTimeout(r, 950));
+    await expect(fs.access(markerPath)).rejects.toThrow();
+  }, 15_000);
 });

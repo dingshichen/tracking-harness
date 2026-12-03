@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import type {
   IShellDriver,
@@ -9,6 +9,41 @@ import type {
 
 const MAX_OUTPUT_CHARS = 64_000;
 
+/**
+ * 终止命令子进程及其衍生子进程树，避免取消或超时后孤儿进程继续写入文件或发起请求。
+ * @author ding.shichen
+ */
+function killProcessTree(pid: number | undefined, fallbackKill: () => void): void {
+  if (!pid) {
+    fallbackKill();
+    return;
+  }
+  try {
+    if (process.platform === "win32") {
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true
+      });
+      return;
+    }
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      fallbackKill();
+    }
+    const forceTimer = setTimeout(() => {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // 忽略已退出进程组
+      }
+    }, 250);
+    forceTimer.unref?.();
+  } catch {
+    fallbackKill();
+  }
+}
+
 export class SandboxShellDriver implements IShellDriver {
   readonly id = "sandbox-shell";
 
@@ -18,6 +53,9 @@ export class SandboxShellDriver implements IShellDriver {
     command: string,
     options: ShellExecuteOptions = {}
   ): Promise<ShellExecuteResult> {
+    if (options.signal?.aborted) {
+      return { output: "[Aborted]", exitCode: 130, truncated: false };
+    }
     const cwd = options.cwd ?? this.workspaceRoot;
     const timeoutMs = options.timeoutMs ?? 90_000;
 
@@ -25,7 +63,9 @@ export class SandboxShellDriver implements IShellDriver {
       const child = spawn(command, {
         cwd,
         shell: process.platform === "win32" ? true : "/bin/bash",
-        env: { ...process.env, ...options.env }
+        detached: process.platform !== "win32",
+        env: { ...process.env, ...options.env },
+        windowsHide: true
       });
 
       let output = "";
@@ -48,14 +88,37 @@ export class SandboxShellDriver implements IShellDriver {
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
-        child.kill("SIGTERM");
+        options.signal?.removeEventListener("abort", onAbort);
+        killProcessTree(child.pid, () => {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // 忽略已退出进程
+          }
+        });
         resolve({ output: `${output}\n[Timed out]`, exitCode: 124, truncated });
       }, timeoutMs);
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        killProcessTree(child.pid, () => {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // 忽略已退出进程
+          }
+        });
+        resolve({ output: `${output}\n[Aborted]`, exitCode: 130, truncated });
+      };
+      options.signal?.addEventListener("abort", onAbort, { once: true });
 
       child.on("close", (code) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
         resolve({ output, exitCode: code, truncated });
       });
 
@@ -63,6 +126,7 @@ export class SandboxShellDriver implements IShellDriver {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onAbort);
         resolve({ output: `${output}\n${err.message}`, exitCode: 1, truncated });
       });
     });
