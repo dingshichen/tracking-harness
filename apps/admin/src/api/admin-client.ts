@@ -406,6 +406,7 @@ export class AdminControlCenterClient {
     sessionSpaceRetentionDays?: number;
     sandboxImage?: string;
     systemInstructionsPrefix?: string;
+    botModelId?: string | null;
     mcpPolicy?: McpSecurityPolicy;
   }): Promise<OrganizationSummary> {
     return this.rawRequest<OrganizationSummary>("/api/admin/organization", {

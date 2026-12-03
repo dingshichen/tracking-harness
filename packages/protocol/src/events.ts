@@ -509,6 +509,13 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     reason: z.enum(["delivery_failed", "run_failed", "decision_timeout"])
   }),
   z.object({
+    type: z.literal("bot.activity"),
+    botId: z.string().min(1),
+    botName: z.string().min(1),
+    invocationId: z.string().min(1),
+    state: z.enum(["thinking", "working", "idle"])
+  }),
+  z.object({
     type: z.literal("error"),
     code: z.string(),
     message: z.string(),

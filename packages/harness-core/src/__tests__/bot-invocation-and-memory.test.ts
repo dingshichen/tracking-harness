@@ -6,7 +6,6 @@ import type {
 } from "@tracking-harness/protocol";
 import {
   DeterministicMockChatModel,
-  draftCloudBotFromHistory,
   extractAndMergeBotMemory,
   routeGroupMessageToBots,
   runCloudBotInvocation
@@ -307,7 +306,8 @@ describe("group-router & cloud bot invocation runner", () => {
       }
     );
     expect(parallelRes.status).toBe("completed");
-    expect(parallelRes.replyContent).toContain("运维助手已处理");
+    expect(parallelRes.quickReplyContent).toContain("马上去处理");
+    expect(parallelRes.replyContent).toContain("运维助手已完成任务处理");
 
     const resumedRes = await runCloudBotInvocation(
       {
@@ -335,7 +335,7 @@ describe("group-router & cloud bot invocation runner", () => {
     expect(resumedRes.replyContent).toContain("同意");
   });
 
-  it("supports silent NO_REPLY on no-op checks, verbal routine scheduling, and session bot drafting", async () => {
+  it("supports silent NO_REPLY on no-op checks, verbal routine scheduling, onboarding clarification, and two-stage tool tasks", async () => {
     const { driver } = createInMemorySandboxDriver();
     const model = new DeterministicMockChatModel({ disableReasoning: true });
 
@@ -360,6 +360,88 @@ describe("group-router & cloud bot invocation runner", () => {
     expect(silentRes.status).toBe("silent");
     expect(silentRes.replyContent).toBeUndefined();
 
+    const onboardingRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_onboard_1",
+        sessionId: "sess_dm_3",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "每天帮我汇总构建和接口告警",
+        memoryContent: "",
+        triggerKind: "onboarding",
+        history: [],
+        incomingText: ""
+      },
+      {
+        driver,
+        resolveChatModel: async () => model
+      }
+    );
+    expect(onboardingRes.status).toBe("completed");
+    expect(onboardingRes.replyContent).toContain("巡检助手");
+    expect(onboardingRes.replyContent).toContain("每天帮我汇总构建和接口告警");
+    expect(onboardingRes.replyContent).toContain("？");
+
+    const simpleQuickReplies: string[] = [];
+    const simpleRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_simple_1",
+        sessionId: "sess_dm_3",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "好的收到，帮我简述一下你的职责"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model,
+        onQuickReply: (c) => {
+          simpleQuickReplies.push(c);
+        }
+      }
+    );
+    expect(simpleQuickReplies).toHaveLength(0);
+    expect(simpleRes.status).toBe("completed");
+    expect(simpleRes.quickReplyContent).toBeUndefined();
+
+    const taskQuickReplies: string[] = [];
+    const taskActivities: string[] = [];
+    const taskRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_task_1",
+        sessionId: "sess_dm_3",
+        sessionKind: "bot_dm",
+        botId: "bot_watch",
+        botName: "巡检助手",
+        instructions: "定时巡检异常",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[bot-task] 查一下当前服务健康"
+      },
+      {
+        driver,
+        resolveChatModel: async () => model,
+        onQuickReply: (c) => {
+          taskQuickReplies.push(c);
+        },
+        onActivityChange: (s) => {
+          taskActivities.push(s);
+        }
+      }
+    );
+    expect(taskQuickReplies).toHaveLength(1);
+    expect(taskActivities).toContain("working");
+    expect(taskRes.status).toBe("completed");
+    expect(taskRes.quickReplyContent).toBe(taskQuickReplies[0]);
+    expect(taskRes.replyContent).toContain("已完成任务处理");
+
+    const schedQuickReplies: string[] = [];
     const schedRes = await runCloudBotInvocation(
       {
         invocationId: "inv_sched_1",
@@ -375,25 +457,16 @@ describe("group-router & cloud bot invocation runner", () => {
       },
       {
         driver,
-        resolveChatModel: async () => model
+        resolveChatModel: async () => model,
+        onQuickReply: (c) => {
+          schedQuickReplies.push(c);
+        }
       }
     );
+    expect(schedQuickReplies).toHaveLength(1);
     expect(schedRes.status).toBe("completed");
     expect(schedRes.scheduledRoutines).toHaveLength(1);
     expect(schedRes.scheduledRoutines[0]?.scheduleCron).toBe("0 9 * * *");
     expect(schedRes.replyContent).toContain("记下");
-
-    const draft = await draftCloudBotFromHistory(
-      {
-        sessionTitle: "日报整理约定",
-        history: [
-          { role: "user", content: "每天帮我收集各端合入记录并按模块归类" },
-          { role: "assistant", content: "没问题，我会按前端、中控、引擎三个模块精炼输出。" }
-        ]
-      },
-      { resolveChatModel: async () => model }
-    );
-    expect(draft.suggestedName).toBe("日报整理约定");
-    expect(draft.draftInstructions).toContain("收集各端合入记录");
   });
 });

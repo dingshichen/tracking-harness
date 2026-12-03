@@ -3,7 +3,9 @@ import {
   BotDecisionCardSchema,
   BotDetailSchema,
   HarnessEventSchema,
+  InternalBotInvokeRequestSchema,
   OrgDirectoryMemberSchema,
+  OrganizationSummarySchema,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionSummarySchema
@@ -124,5 +126,45 @@ describe("cloud bot & group chat protocol contracts", () => {
       }
     });
     expect(decisionEvent.type).toBe("bot.decision.requested");
+
+    expect("bot.draftFromSession" in RpcMethodSchemas).toBe(false);
+
+    const activityEvent = HarnessEventSchema.parse({
+      type: "bot.activity",
+      botId: "bot_1",
+      botName: "周报助手",
+      invocationId: "inv_2",
+      state: "working"
+    });
+    expect(activityEvent.type).toBe("bot.activity");
+
+    const onboardingReq = InternalBotInvokeRequestSchema.parse({
+      invocationId: "inv_onboard_1",
+      sessionId: "sess_dm_1",
+      sessionKind: "bot_dm",
+      botId: "bot_1",
+      botName: "周报助手",
+      instructions: "每天整理工作周报",
+      triggerKind: "onboarding"
+    });
+    expect(onboardingReq.triggerKind).toBe("onboarding");
+
+    const orgWithBotModel = OrganizationSummarySchema.parse({
+      id: "org_1",
+      slug: "acme",
+      name: "Acme",
+      status: "active",
+      defaultPermissionMode: "auto",
+      allowedPermissionModes: ["auto"],
+      maxRunningSessionSpaces: 5,
+      maxRetainedSessionSpaces: 10,
+      sessionSpaceRetentionDays: 30,
+      sandboxImage: "img:latest",
+      systemInstructionsPrefix: "",
+      botModelId: "model_bot_1",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:00:00.000Z"
+    });
+    expect(orgWithBotModel.botModelId).toBe("model_bot_1");
   });
 });

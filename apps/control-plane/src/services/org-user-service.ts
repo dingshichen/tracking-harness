@@ -62,6 +62,7 @@ export interface UpdateOrganizationInput {
   sessionSpaceRetentionDays?: number;
   sandboxImage?: string;
   systemInstructionsPrefix?: string;
+  botModelId?: string | null;
   mcpPolicy?: McpSecurityPolicy;
 }
 
@@ -142,6 +143,31 @@ export class OrgUserService {
       ? McpSecurityPolicySchema.parse(patch.mcpPolicy)
       : (current.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY);
 
+    let nextBotModelId: string | null = current.botModelId ?? null;
+    if (patch.botModelId !== undefined) {
+      const candidateId = typeof patch.botModelId === "string" ? patch.botModelId.trim() : "";
+      if (!candidateId) {
+        nextBotModelId = null;
+      } else {
+        const modelCheck = await this.db.query<{
+          id: string;
+          enabled: boolean;
+          provider_enabled: boolean;
+        }>(
+          `SELECT m.id, m.enabled, p.enabled AS provider_enabled
+           FROM cc_models m
+           JOIN cc_providers p ON p.id = m.provider_id
+           WHERE m.id = $1 AND m.org_id = $2 AND m.scope = 'org'`,
+          [candidateId, orgId]
+        );
+        const foundModel = modelCheck.rows[0];
+        if (!foundModel || !foundModel.enabled || !foundModel.provider_enabled) {
+          throw new HttpError(400, "INVALID_BOT_MODEL", "所选 Bot 运行模型不存在或未启用。");
+        }
+        nextBotModelId = foundModel.id;
+      }
+    }
+
     const res = await this.db.query(
       `UPDATE cc_organizations
        SET name = $1,
@@ -156,8 +182,9 @@ export class OrgUserService {
            sandbox_image = $10,
            system_instructions_prefix = $11,
            mcp_policy_json = $12::jsonb,
+           bot_model_id = $13,
            updated_at = NOW()
-       WHERE id = $13
+       WHERE id = $14
        RETURNING *`,
       [
         nextName,
@@ -172,6 +199,7 @@ export class OrgUserService {
         nextImage,
         nextPrefix,
         JSON.stringify(nextMcpPolicy),
+        nextBotModelId,
         orgId
       ]
     );

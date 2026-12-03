@@ -925,20 +925,10 @@ export const RpcMethodSchemas = {
     }),
     result: BotDetailSchema
   },
-  "bot.draftFromSession": {
-    params: z.object({
-      sessionId: z.string().trim().min(1)
-    }),
-    result: z.object({
-      suggestedName: z.string().trim().min(1).max(80),
-      draftInstructions: z.string()
-    })
-  },
   "bot.create": {
     params: z.object({
       name: z.string().trim().min(1).max(80),
-      instructions: z.string().default(""),
-      sourceSessionId: z.string().trim().min(1).optional()
+      instructions: z.string().default("")
     }),
     result: z.object({
       bot: BotDetailSchema,

@@ -936,7 +936,6 @@ async function executeRpcMethod(
     }
     case "bot.list":
     case "bot.get":
-    case "bot.draftFromSession":
     case "bot.create":
     case "bot.update":
     case "bot.delete":

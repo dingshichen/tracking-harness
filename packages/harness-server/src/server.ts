@@ -4,7 +4,6 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
-  InternalBotDraftRequestSchema,
   InternalBotInvokeRequestSchema,
   ManagedRuntimeContextSchema,
   resolveAttachmentMimeAndKind,
@@ -144,26 +143,49 @@ export async function createHarnessServer(
     if (!parsed.success) {
       return reply.status(400).send({ error: "Invalid bot invoke request", details: parsed.error.flatten() });
     }
-    try {
-      return await engine.invokeCloudBot(parsed.data);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return reply.status(500).send({ error: msg });
-    }
-  });
+    const acceptHeader = typeof request.headers.accept === "string" ? request.headers.accept : "";
+    const wantsStream = acceptHeader.includes("application/x-ndjson");
 
-  app.post("/internal/bot-draft", async (request, reply) => {
-    applyRuntimeContextHeader(request);
-    const parsed = InternalBotDraftRequestSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({ error: "Invalid bot draft request", details: parsed.error.flatten() });
+    if (!wantsStream) {
+      try {
+        return await engine.invokeCloudBot(parsed.data);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return reply.status(500).send({ error: msg });
+      }
     }
+
+    reply.raw.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no"
+    });
+    reply.raw.flushHeaders?.();
+
+    const writeLine = (obj: unknown) => {
+      if (reply.raw.writableEnded) return;
+      reply.raw.write(`${JSON.stringify(obj)}\n`);
+    };
+
     try {
-      return await engine.draftCloudBot(parsed.data);
+      const response = await engine.invokeCloudBot(parsed.data, {
+        onQuickReply: (content) => {
+          writeLine({ type: "quick_reply", content });
+        },
+        onActivityChange: (state) => {
+          writeLine({ type: "activity", state });
+        }
+      });
+      writeLine({ type: "result", response });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      return reply.status(500).send({ error: msg });
+      writeLine({ type: "error", error: msg });
+    } finally {
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
     }
+    return reply;
   });
 
   app.post("/rpc", async (request) => {

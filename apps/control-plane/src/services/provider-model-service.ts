@@ -718,6 +718,106 @@ export class ProviderModelService {
   }
 
   /**
+   * 按组织与模型 ID 查询已启用的组织托管模型条目（用于中控统一 Bot 模型等系统级上下文补充）。
+   * @author ding.shichen
+   */
+  async getEffectiveModelById(
+    orgId: string,
+    modelId: string
+  ): Promise<EffectiveModelCatalogItem | null> {
+    const res = await this.db.query<ModelRow>(
+      `SELECT m.*, p.type AS provider_type, p.name AS provider_name
+       FROM cc_models m
+       JOIN cc_providers p ON p.id = m.provider_id
+       WHERE m.org_id = $1
+         AND m.id = $2
+         AND m.scope = 'org'
+         AND m.enabled = TRUE
+         AND p.enabled = TRUE
+       LIMIT 1`,
+      [orgId, modelId]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      providerId: row.provider_id,
+      providerName: row.provider_name,
+      providerType: row.provider_type,
+      scope: row.scope,
+      modelKey: row.model_key,
+      label: row.label,
+      enabled: Boolean(row.enabled),
+      catalogModelId: row.catalog_model_id ?? null,
+      supportsVision: Boolean(row.supports_vision),
+      supportsReasoning: Boolean(row.supports_reasoning),
+      supportedReasoningEfforts: parseSupportedEfforts(row.supported_reasoning_efforts),
+      reasoningEffort: row.reasoning_effort,
+      contextWindowTokens: Number(row.context_window_tokens),
+      maxOutputTokens: Number(row.max_output_tokens),
+      temperature: Number(row.temperature),
+      fallbackModelIds: parseFallbackIds(row.fallback_model_ids)
+    };
+  }
+
+  /**
+   * 解析当前组织所有 Bot 统一使用的运行模型 ID：
+   * 若中控已指定 `bot_model_id`，严格校验其可用性；若未指定，则回退至组织下首个已启用模型。
+   * @author ding.shichen
+   */
+  async resolveOrgBotModelId(orgId: string): Promise<string> {
+    const orgRes = await this.db.query<{ bot_model_id: string | null }>(
+      "SELECT bot_model_id FROM cc_organizations WHERE id = $1",
+      [orgId]
+    );
+    const configuredId = orgRes.rows[0]?.bot_model_id?.trim() || null;
+    if (configuredId) {
+      const checkRes = await this.db.query<{
+        id: string;
+        enabled: boolean;
+        provider_enabled: boolean;
+      }>(
+        `SELECT m.id, m.enabled, p.enabled AS provider_enabled
+         FROM cc_models m
+         JOIN cc_providers p ON p.id = m.provider_id
+         WHERE m.id = $1 AND m.org_id = $2 AND m.scope = 'org'`,
+        [configuredId, orgId]
+      );
+      const found = checkRes.rows[0];
+      if (!found || !found.enabled || !found.provider_enabled) {
+        throw new HttpError(
+          400,
+          "BOT_MODEL_DISABLED",
+          "中控配置的 Bot 运行模型已停用，请在中控管理台重新指定。"
+        );
+      }
+      return found.id;
+    }
+
+    const fallbackRes = await this.db.query<{ id: string }>(
+      `SELECT m.id
+       FROM cc_models m
+       JOIN cc_providers p ON p.id = m.provider_id
+       WHERE m.org_id = $1
+         AND m.scope = 'org'
+         AND m.enabled = TRUE
+         AND p.enabled = TRUE
+       ORDER BY m.created_at ASC
+       LIMIT 1`,
+      [orgId]
+    );
+    const fallbackId = fallbackRes.rows[0]?.id;
+    if (!fallbackId) {
+      throw new HttpError(
+        400,
+        "BOT_MODEL_NOT_CONFIGURED",
+        "当前尚未配置可用的 Bot 运行模型，请在中控管理台配置供应商与 Bot 运行模型。"
+      );
+    }
+    return fallbackId;
+  }
+
+  /**
    * 仅供中控 LLM 网关内部使用：校验用户对指定组织模型的使用权限，并解密供应商上游 API Key。
    * @author ding.shichen
    */
@@ -758,7 +858,17 @@ export class ProviderModelService {
         [modelId, userId]
       );
       if (!grantRes.rows[0]) {
-        throw new HttpError(403, "MODEL_ACCESS_DENIED", `Model "${mRow.label}" is not granted to this user.`);
+        const orgBotModelRes = await this.db.query<{ bot_model_id: string | null }>(
+          "SELECT bot_model_id FROM cc_organizations WHERE id = $1",
+          [orgId]
+        );
+        if (orgBotModelRes.rows[0]?.bot_model_id !== modelId) {
+          throw new HttpError(
+            403,
+            "MODEL_ACCESS_DENIED",
+            `Model "${mRow.label}" is not granted to this user.`
+          );
+        }
       }
     }
 

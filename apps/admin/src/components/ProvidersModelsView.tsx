@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, CheckCircle2, ChevronDown, ChevronRight, Database, KeyRound, Pencil, Plus, RefreshCw, Trash2, X, Zap } from "lucide-react";
+import { Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Database, KeyRound, Pencil, Plus, RefreshCw, Save, Trash2, X, Zap } from "lucide-react";
 import type {
   ControlModelSummary,
   ControlModelUpsertInput,
@@ -9,6 +9,7 @@ import type {
   ModelCatalogEntry,
   ModelCatalogSyncStatus,
   ModelVisibility,
+  OrganizationSummary,
   OrgMemberSummary,
   ProviderCheckResult
 } from "@tracking-harness/protocol";
@@ -42,6 +43,9 @@ export const ProvidersModelsView: React.FC<{
   const [providers, setProviders] = useState<ControlProviderSummary[]>([]);
   const [models, setModels] = useState<ControlModelSummary[]>([]);
   const [members, setMembers] = useState<OrgMemberSummary[]>([]);
+  const [org, setOrg] = useState<OrganizationSummary | null>(null);
+  const [botModelDraft, setBotModelDraft] = useState("");
+  const [savingBotModel, setSavingBotModel] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,15 +76,22 @@ export const ProvidersModelsView: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [provs, mods, mems, catalogRes] = await Promise.all([
+      const [provs, mods, mems, catalogRes, orgRes] = await Promise.all([
         client.listProviders(),
         client.listModels(),
         client.listUsers(),
-        client.listModelCatalog({ limit: 500 }).catch(() => null)
+        client.listModelCatalog({ limit: 500 }).catch(() => null),
+        typeof client.getOrganization === "function"
+          ? client.getOrganization().catch(() => null)
+          : Promise.resolve(null)
       ]);
       setProviders(provs);
       setModels(mods);
       setMembers(mems);
+      if (orgRes) {
+        setOrg(orgRes);
+        setBotModelDraft(orgRes.botModelId ?? "");
+      }
       if (catalogRes) {
         setCatalogEntries(catalogRes.items);
         setCatalogSyncStatus(catalogRes.syncStatus);
@@ -350,6 +361,39 @@ export const ProvidersModelsView: React.FC<{
     });
   };
 
+  const handleSaveBotModel = async () => {
+    if (!canWrite || savingBotModel) return;
+    setSavingBotModel(true);
+    setError(null);
+    setActionNotice(null);
+    try {
+      const nextBotModelId = botModelDraft.trim() || null;
+      const updatedOrg = await client.updateOrganization({ botModelId: nextBotModelId });
+      setOrg(updatedOrg);
+      setBotModelDraft(updatedOrg.botModelId ?? "");
+      const picked = models.find((m) => m.id === updatedOrg.botModelId);
+      setActionNotice(
+        updatedOrg.botModelId && picked
+          ? `已更新 Bot 运行模型为「${picked.label}」`
+          : "已更新 Bot 运行模型为自动回退首个已启用模型"
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingBotModel(false);
+    }
+  };
+
+  const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
+  const enabledOrgModels = models.filter(
+    (m) => m.enabled && enabledProviderIds.has(m.providerId)
+  );
+  const configuredBotModel = org?.botModelId
+    ? enabledOrgModels.find((m) => m.id === org.botModelId) ?? null
+    : null;
+  const isConfiguredBotModelInvalid = Boolean(org?.botModelId && !configuredBotModel);
+  const botModelDirty = (org?.botModelId ?? "") !== botModelDraft;
+
   return (
     <div className="space-y-4" data-testid="admin-providers-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -438,6 +482,68 @@ export const ProvidersModelsView: React.FC<{
           {error}
         </div>
       )}
+
+      <PanelCard
+        title="Bot 运行模型"
+        data-testid="admin-bot-model-card"
+        actions={
+          <div className="flex items-center gap-1.5">
+            {isConfiguredBotModelInvalid ? (
+              <StatusBadge tone="warn" label="当前指定的模型已停用，请重新选择" />
+            ) : configuredBotModel ? (
+              <StatusBadge
+                tone="accent"
+                label={`${configuredBotModel.providerName} · ${configuredBotModel.label}`}
+              />
+            ) : (
+              <StatusBadge tone="neutral" label="未指定" />
+            )}
+          </div>
+        }
+      >
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="flex items-center gap-1.5 text-fg-secondary">
+            <Bot className="h-4 w-4 text-accent" />
+            <span>所有云端 Bot 私聊与群聊统一使用的模型：</span>
+          </div>
+          <div className="min-w-64 flex-1">
+            <Select
+              aria-label="Bot 运行模型"
+              data-testid="admin-bot-model-select"
+              surface="composer"
+              controlSize="md"
+              fullWidth
+              disabled={!canWrite || savingBotModel}
+              value={botModelDraft}
+              onValueChange={(val) => setBotModelDraft(val)}
+              options={[
+                {
+                  value: "",
+                  label: "未指定（默认使用首个已启用模型）"
+                },
+                ...enabledOrgModels.map((m) => ({
+                  value: m.id,
+                  label: `${m.providerName} · ${m.label} (${m.modelKey})`
+                }))
+              ]}
+            />
+          </div>
+          {canWrite && (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              data-testid="admin-bot-model-save-btn"
+              disabled={savingBotModel || !botModelDirty}
+              onClick={() => void handleSaveBotModel()}
+              className="px-3 py-1.5"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>{savingBotModel ? "保存中..." : "保存"}</span>
+            </Button>
+          )}
+        </div>
+      </PanelCard>
 
       {formOpen && canWrite && (
         <div id="admin-create-provider-form">
@@ -703,6 +809,12 @@ export const ProvidersModelsView: React.FC<{
                                     tone={m.enabled ? "success" : "neutral"}
                                     label={m.enabled ? "已启用" : "已停用"}
                                   />
+                                  {org?.botModelId === m.id && (
+                                    <StatusBadge
+                                      tone="accent"
+                                      label="Bot 运行模型"
+                                    />
+                                  )}
                                   <StatusBadge
                                     tone={m.supportsVision ? "accent" : "neutral"}
                                     label={m.supportsVision ? "支持读图" : "纯文本"}

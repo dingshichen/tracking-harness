@@ -636,6 +636,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const showModelWarning = modelWarning && enabledModels.length === 0;
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
+  const isCloudImSession =
+    isCloudMode && (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
   const isGroupChatSession =
     isCloudMode && activeSession?.kind === "group";
   const atMatch = inputValue.match(/@([^\s@]*)$/);
@@ -2292,7 +2294,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             当前模型 <strong>{activeModel.label}</strong> 不支持读图，请切换支持读图的模型或在设置中开启读图能力。
           </span>
           <div className="flex items-center gap-1.5">
-            {visionModels[0] && (
+            {visionModels[0] && !isCloudImSession && (
               <button
                 type="button"
                 onClick={() => void setActiveModel(visionModels[0]!.id)}
@@ -2549,6 +2551,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       </div>
 
       {/* Bottom Micro Status Bar */}
+      {!isCloudImSession && (
       <div
         className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-2 text-[11px] text-fg-muted"
       >
@@ -2730,6 +2733,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           onClick={toggleRightInspector}
         />
       </div>
+      )}
     </div>
   );
 };

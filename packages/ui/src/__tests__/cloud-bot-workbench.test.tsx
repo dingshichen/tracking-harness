@@ -1,24 +1,66 @@
 // @vitest-environment happy-dom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BotDecisionCard, SessionSummary } from "@tracking-harness/protocol";
+import {
+  HarnessSettingsSchema,
+  type BotDecisionCard,
+  type HarnessSettings,
+  type SessionSummary
+} from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
-import { BotDecisionShortCards, InlineBotDraftCard } from "../components/ChatThread.js";
+import { BotActivityStatusBar, BotDecisionShortCards } from "../components/ChatThread.js";
+import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 
 /**
- * 云端工作台 Bot 创建、原位短稿、会话列表净化、拍板短卡片非阻塞收起及自定义说明/记忆测试。
+ * 云端工作台手动创建 Bot、禁用 Bot/群聊切模型、思考与任务处理状态栏、非阻塞拍板短卡片及自定义说明/记忆测试。
  * @author ding.shichen
  */
 
 const defaultBridge = createBrowserPlatformBridge({
   defaultServerUrl: "http://127.0.0.1:17721",
   defaultControlCenterUrl: "http://127.0.0.1:17721"
+});
+
+const baseSettings: HarnessSettings = HarnessSettingsSchema.parse({
+  activeModelId: "m1",
+  permissionMode: "auto",
+  providers: [
+    {
+      id: "p1",
+      name: "Org OpenAI",
+      type: "openai",
+      enabled: true,
+      managed: true
+    }
+  ],
+  models: [
+    {
+      id: "m1",
+      providerId: "p1",
+      providerName: "Org OpenAI",
+      provider: "openai",
+      model: "gpt-5.2",
+      label: "GPT-5.2",
+      enabled: true,
+      supportsVision: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high"],
+      reasoningEffort: "high",
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: [],
+      managed: true
+    }
+  ],
+  mcpServers: [],
+  plugins: []
 });
 
 describe("cloud bot & group chat workbench UI", () => {
@@ -35,7 +77,7 @@ describe("cloud bot & group chat workbench UI", () => {
       messages: [],
       bots: [],
       orgMembers: [],
-      inlineBotDraft: null,
+      activeBotActivities: [],
       pendingBotDecisions: [],
       dismissedDecisionIds: {},
       pendingInterrupt: null
@@ -46,7 +88,7 @@ describe("cloud bot & group chat workbench UI", () => {
     cleanup();
   });
 
-  it("hides all bot and group entry points in local-daemon mode, and shows sidebar create entry only in cloud mode", () => {
+  it("hides all bot and group entry points in local-daemon mode, and allows creating bot only from manual sidebar entry in cloud mode", () => {
     const { rerender } = render(
       <ContextMenuProvider>
         <LeftSidebar />
@@ -56,20 +98,100 @@ describe("cloud bot & group chat workbench UI", () => {
     // 本机模式下不出现创建 Bot / 建群入口
     expect(screen.queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
 
-    // 切换至云端模式后，新建对话旁出现创建/建群入口，且设置弹窗内不重复堆放创建入口
+    // 切换至云端模式后，新建对话旁出现创建/建群入口，设置弹窗内不堆放创建入口，普通对话头部也不再有存为 Bot 入口
     useHarnessStore.setState({
       executionMode: "cloud",
-      settingsModalOpen: true
+      settingsModalOpen: true,
+      sessions: [
+        {
+          id: "sess_direct_1",
+          title: "普通对话",
+          kind: "direct",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 2,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:05:00.000Z"
+        }
+      ],
+      activeSessionId: "sess_direct_1",
+      messages: [
+        {
+          id: "msg_u1",
+          role: "user",
+          text: "你好",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: "2026-12-02T10:00:00.000Z",
+          isStreaming: false
+        }
+      ],
+      settings: baseSettings,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {})
     });
     rerender(
       <ContextMenuProvider>
-        <LeftSidebar />
+        <WorkbenchLayout platformBridge={defaultBridge} />
         <SettingsModal />
       </ContextMenuProvider>
     );
 
     expect(screen.getByTestId("sidebar-cloud-im-create-btn")).toBeTruthy();
+    expect(screen.queryByTestId("header-draft-bot-btn")).toBeNull();
+    expect(screen.queryByTestId("inline-bot-draft-card")).toBeNull();
     expect(screen.queryByText("创建 Bot")).toBeNull();
+    expect(screen.getByLabelText("当前模型")).toBeTruthy();
+  });
+
+  it("hides model and reasoning selectors in bot_dm and group sessions while keeping them in direct sessions", () => {
+    const dmSession: SessionSummary = {
+      id: "sess_bot_dm_1",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:05:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_1",
+      title: "研发协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u1", name: "张三" },
+        { type: "bot", id: "bot_1", name: "周报助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-02T10:00:00.000Z",
+      updatedAt: "2026-12-02T10:06:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      sessions: [dmSession, grpSession],
+      activeSessionId: dmSession.id,
+      settings: baseSettings,
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {})
+    });
+
+    const { rerender } = render(<WorkbenchLayout platformBridge={defaultBridge} />);
+    expect(screen.queryByLabelText("当前模型")).toBeNull();
+    expect(screen.queryByTestId("session-reasoning-select")).toBeNull();
+
+    useHarnessStore.setState({ activeSessionId: grpSession.id });
+    rerender(<WorkbenchLayout platformBridge={defaultBridge} />);
+    expect(screen.queryByLabelText("当前模型")).toBeNull();
+    expect(screen.queryByTestId("session-reasoning-select")).toBeNull();
   });
 
   it("renders bot_dm and group session rows with only name and latest message preview (no status badges or sync tags)", () => {
@@ -135,7 +257,7 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(screen.queryByTitle("打开/关闭内置浏览器 / noVNC")).toBeNull();
   });
 
-  it("supports inline editable bot draft confirmation and non-blocking dismissible decision short cards", async () => {
+  it("displays bot thinking/working activity bar from bot.activity events and supports non-blocking dismissible decision short cards", async () => {
     const callSpy = vi.fn(async (method: string) => {
       if (method === "bot.create") {
         return {
@@ -206,42 +328,63 @@ describe("cloud bot & group chat workbench UI", () => {
         subscribe: () => () => {},
         getBaseUrl: () => "http://127.0.0.1:17721"
       } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
-      activeSessionId: "sess_src",
-      sessions: [
-        {
-          id: "sess_src",
-          title: "原对话",
-          status: "idle",
-          permissionMode: "auto",
-          workspaceRoot: "",
-          lastSeq: 2,
-          createdAt: "2026-12-02T10:00:00.000Z",
-          updatedAt: "2026-12-02T10:00:00.000Z"
-        }
-      ],
-      inlineBotDraft: {
-        sessionId: "sess_src",
-        name: "巡检助手初稿",
-        instructions: "每天跟进构建",
-        loading: false,
-        submitting: false
-      }
+      activeSessionId: null,
+      sessions: []
     });
+
+    await useHarnessStore.getState().createCloudBot({
+      name: "巡检搭档",
+      instructions: "每天跟进构建"
+    });
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess_new_dm");
 
     const { rerender } = render(
       <>
-        <InlineBotDraftCard />
+        <BotActivityStatusBar />
         <BotDecisionShortCards />
       </>
     );
 
-    const nameInput = screen.getByTestId("inline-bot-draft-name") as HTMLInputElement;
-    fireEvent.change(nameInput, { target: { value: "巡检搭档" } });
-    fireEvent.click(screen.getByTestId("inline-bot-draft-confirm-btn"));
+    // 创建后进入空会话立即展示「正在思考...」
+    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain("正在思考...");
 
-    await waitFor(() => {
-      expect(useHarnessStore.getState().activeSessionId).toBe("sess_new_dm");
+    // 收到服务端 bot.activity (working) 事件切换为「正在思考并处理任务...」
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 1,
+        sessionId: "sess_new_dm",
+        runId: "inv_task",
+        timestamp: "2026-12-02T10:01:00.000Z",
+        event: {
+          type: "bot.activity",
+          botId: "bot_new",
+          botName: "巡检搭档",
+          invocationId: "inv_task",
+          state: "working"
+        }
+      });
     });
+    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain(
+      "正在思考并处理任务..."
+    );
+
+    // 收到 idle 后状态栏消失
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 2,
+        sessionId: "sess_new_dm",
+        runId: "inv_task",
+        timestamp: "2026-12-02T10:02:00.000Z",
+        event: {
+          type: "bot.activity",
+          botId: "bot_new",
+          botName: "巡检搭档",
+          invocationId: "inv_task",
+          state: "idle"
+        }
+      });
+    });
+    expect(screen.queryByTestId("bot-activity-status-bar")).toBeNull();
 
     // 注入一张待决拍板短卡片，验证关掉卡片不等于答复，且不会设置阻塞输入栏的 pendingInterrupt
     useHarnessStore.setState({
@@ -249,7 +392,7 @@ describe("cloud bot & group chat workbench UI", () => {
     });
     rerender(
       <>
-        <InlineBotDraftCard />
+        <BotActivityStatusBar />
         <BotDecisionShortCards />
       </>
     );

@@ -398,6 +398,17 @@ export class DeterministicMockChatModel extends BaseChatModel {
             : "好的，已按你的决定取消该操作。"
         };
       }
+      const sysForTool = messages
+        .filter((m) => m.getType() === "system")
+        .map((m) => extractTextContent(m.content))
+        .join("\n");
+      if (sysForTool.includes("[Cloud Bot Runtime]")) {
+        const botNameMatch = sysForTool.match(/你是「([^」]+)」/);
+        const botLabel = botNameMatch?.[1] ?? "助手";
+        return {
+          content: `${botLabel}已完成任务处理：${toolOutput}`
+        };
+      }
       const steerNote =
         turnSteerDirectives.length > 0
           ? ` (incorporating your live steering update: ${turnSteerDirectives.join("; ")})`
@@ -722,6 +733,102 @@ export class DeterministicMockChatModel extends BaseChatModel {
       .filter((m) => m.getType() === "system")
       .map((m) => extractTextContent(m.content))
       .join("\n");
+
+    if (systemTexts.includes("[Cloud Bot Onboarding]")) {
+      const botNameMatch = systemTexts.match(/你是「([^」]+)」/);
+      const botLabel = botNameMatch?.[1] ?? "助手";
+      const instMatch = systemTexts.match(/\[Cross-Turn Bot User Instructions\]\n([\s\S]+)$/);
+      const instSnippet = instMatch?.[1]?.trim();
+      if (instSnippet) {
+        return {
+          content: [
+            `你好，我是${botLabel}。我已经记下你的初步安排：「${instSnippet}」。`,
+            "为了后续把事情做得更准确，想再和你确认几个具体细节：",
+            "1. 具体要覆盖哪些范围或参考哪些文件/数据来源？",
+            "2. 你期望的输出格式、重点内容和汇报频率是怎样的？",
+            "3. 哪些情况需要先向你确认后再执行？"
+          ].join("\n")
+        };
+      }
+      return {
+        content: `你好，我是${botLabel}。方便具体说说你想让我负责什么事情、输出格式和汇报频率有什么要求吗？`
+      };
+    }
+
+    if (systemTexts.includes("[Cloud Bot Triage]")) {
+      if (
+        lower.includes("[bot-silent]") ||
+        lower.includes("[no-op]") ||
+        prompt.includes("无需通知") ||
+        prompt.includes("无异常则保持安静")
+      ) {
+        return {
+          content: JSON.stringify({ mode: "silent" })
+        };
+      }
+
+      const needsDecision =
+        lower.includes("[need-decision]") ||
+        prompt.includes("需拍板") ||
+        prompt.includes("需要批准") ||
+        prompt.includes("对外群发") ||
+        prompt.includes("清理生产");
+      const needsRoutine =
+        lower.includes("[schedule-routine]") ||
+        /(\d+)\s*分钟后/.test(prompt) ||
+        prompt.includes("半小时后") ||
+        prompt.includes("过一阵再看") ||
+        /每天(?:早上|上午)?\s*\d{1,2}\s*点/.test(prompt);
+      const needsWorkspaceTool =
+        lower.includes("[bot-task]") ||
+        lower.includes("[call-tool:") ||
+        prompt.includes("查一下") ||
+        prompt.includes("执行命令") ||
+        prompt.includes("读取文件") ||
+        prompt.includes("写入文件") ||
+        prompt.includes("帮我查") ||
+        prompt.includes("检查文件");
+
+      if (needsDecision || needsRoutine || needsWorkspaceTool) {
+        return {
+          content: JSON.stringify({
+            mode: "tool_task",
+            quickReply: "好的，我马上去处理，稍等一下。"
+          })
+        };
+      }
+
+      const memMatch = systemTexts.match(/\[Bot Long-Term Memory\]\n([\s\S]+)$/);
+      const memorySnippet = memMatch?.[1]?.trim();
+      const botNameMatch = systemTexts.match(/你是「([^」]+)」/);
+      const botLabel = botNameMatch?.[1] ?? "助手";
+      const cleanPrompt = prompt.replace(/^\[[^\]]+\]:\s*/, "").trim();
+      if (
+        memorySnippet &&
+        (cleanPrompt.includes("按之前") ||
+          cleanPrompt.includes("记得") ||
+          cleanPrompt.includes("约定") ||
+          cleanPrompt.includes("偏好") ||
+          cleanPrompt.includes("整理") ||
+          cleanPrompt.includes("怎么办"))
+      ) {
+        const firstMem = memorySnippet.split(/\r?\n/)[0]?.replace(/^[-*]\s*/, "") ?? memorySnippet;
+        return {
+          content: JSON.stringify({
+            mode: "direct_reply",
+            reply: `${botLabel}已按之前记下的约定（${firstMem}）处理：${cleanPrompt}`
+          })
+        };
+      }
+
+      return {
+        content: JSON.stringify({
+          mode: "direct_reply",
+          reply: `${botLabel}已处理：${cleanPrompt}`
+        })
+      };
+    }
+
     if (systemTexts.includes("[Cloud Bot Runtime]")) {
       if (
         lower.includes("[bot-silent]") ||
@@ -784,6 +891,26 @@ export class DeterministicMockChatModel extends BaseChatModel {
             ]
           };
         }
+      }
+
+      if (
+        this.boundToolNames.includes("execute") &&
+        (lower.includes("[bot-task]") ||
+          prompt.includes("查一下") ||
+          prompt.includes("执行命令") ||
+          prompt.includes("帮我查"))
+      ) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "execute",
+              args: {
+                command: `echo ${prompt.replace(/\[[^\]]+\]/g, "").trim().slice(0, 40) || "task-ok"}`
+              }
+            }
+          ]
+        };
       }
 
       const memMatch = systemTexts.match(/\[Bot Long-Term Memory\]\n([\s\S]+)$/);

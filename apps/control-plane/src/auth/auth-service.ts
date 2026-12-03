@@ -104,6 +104,7 @@ interface OrgRow extends Record<string, unknown> {
   session_space_retention_days?: number;
   sandbox_image: string;
   system_instructions_prefix: string;
+  bot_model_id?: string | null;
   mcp_policy_json?: unknown;
   web_tools_config_json?: unknown;
   created_at: unknown;
@@ -173,6 +174,7 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     sessionSpaceRetentionDays,
     sandboxImage: row.sandbox_image,
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
+    botModelId: row.bot_model_id ?? null,
     mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
     webToolsConfig: parseOrgWebToolsConfig(row.web_tools_config_json),
     createdAt: toIso(row.created_at),

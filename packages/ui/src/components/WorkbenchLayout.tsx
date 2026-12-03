@@ -228,7 +228,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     bots,
     orgMembers,
     refreshCloudBotsAndMembers,
-    openInlineBotDraft,
     updateCloudGroupParticipants
   } = useHarnessStore();
 
@@ -927,25 +926,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
 
           <div className="relative flex shrink-0 items-center gap-1.5">
-            {executionMode === "cloud" &&
-              activeSession &&
-              (!activeSession.kind || activeSession.kind === "direct") &&
-              !isEphemeralActive &&
-              messages.length > 0 && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  pill
-                  data-testid="header-draft-bot-btn"
-                  title="存为 Bot"
-                  onClick={() => void openInlineBotDraft()}
-                  className="px-2.5 py-1 font-normal"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>存为 Bot</span>
-                </Button>
-              )}
-
             {executionMode === "cloud" && activeSession?.kind === "group" && (
               <div className="relative">
                 <Button

@@ -192,7 +192,8 @@ export async function createControlPlaneServer(
   const buildRuntimeContextHeader = async (
     orgId: string,
     userId: string,
-    workspaceId: string
+    workspaceId: string,
+    ctxOptions?: { requiredModelId?: string }
   ): Promise<string> => {
     const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
       providerModelService.getEffectiveCatalog(orgId, userId),
@@ -200,14 +201,28 @@ export async function createControlPlaneServer(
       webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
       authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
     ]);
+    let models = catalog.models;
+    let defaultModelId = catalog.defaultModelId;
+    if (ctxOptions?.requiredModelId) {
+      if (!models.some((m) => m.id === ctxOptions.requiredModelId)) {
+        const requiredModel = await providerModelService.getEffectiveModelById(
+          orgId,
+          ctxOptions.requiredModelId
+        );
+        if (requiredModel) {
+          models = [...models, requiredModel];
+        }
+      }
+      defaultModelId = ctxOptions.requiredModelId;
+    }
     const ctx: ManagedRuntimeContext = {
       managed: true,
       allowLocalCustomProviders: false,
       llmGatewayBaseUrl: resolveInternalLlmGatewayUrl(),
       mcpOAuthGatewayBaseUrl: resolveInternalMcpOAuthGatewayUrl(),
       llmToken,
-      models: catalog.models,
-      defaultModelId: catalog.defaultModelId,
+      models,
+      defaultModelId,
       policy: catalog.policy,
       mcpCatalog,
       webTools
@@ -240,6 +255,7 @@ export async function createControlPlaneServer(
     auditService,
     {
       buildRuntimeContextHeader,
+      resolveBotModelId: (orgId) => providerModelService.resolveOrgBotModelId(orgId),
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
         scheduler.registerRoutine(ownerUserId, routine, orgId);
       }

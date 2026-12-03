@@ -3402,4 +3402,111 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(myRes.textContent).not.toContain("新建工作区");
     expect(within(myRes).queryByPlaceholderText(/工作区/)).toBeNull();
   });
+
+  it("configures organization-wide Bot running model in ProvidersModelsView and enforces auditor read-only isolation", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-bot-model"
+    });
+
+    const prov: ControlProviderSummary = {
+      id: "prov-bot-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      name: "OpenAI 主线路",
+      type: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKeyMasked: "sk-****8888",
+      hasApiKey: true,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    };
+    const modelA: ControlModelSummary = {
+      id: "mod-bot-a",
+      providerId: prov.id,
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      providerType: "openai",
+      providerName: prov.name,
+      modelKey: "gpt-5.2",
+      label: "GPT-5.2",
+      enabled: true,
+      reasoningEffort: "high",
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModelIds: [],
+      inputPricePerMtok: 0,
+      outputPricePerMtok: 0,
+      currency: "USD",
+      visibility: "org_all",
+      createdAt: now,
+      updatedAt: now
+    };
+    let currentOrg = makeOrg();
+    const updateOrgSpy = vi.fn(async (patch: { botModelId?: string | null }) => {
+      currentOrg = {
+        ...currentOrg,
+        botModelId: patch.botModelId ?? null
+      };
+      return currentOrg;
+    });
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => [prov]),
+      listModels: vi.fn(async () => [modelA]),
+      getOrganization: vi.fn(async () => currentOrg),
+      updateOrganization: updateOrgSpy as AdminControlCenterClient["updateOrganization"]
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const botModelCard = await screen.findByTestId("admin-bot-model-card");
+    const selectTrigger = within(botModelCard).getByTestId("admin-bot-model-select");
+    const opts = readCustomSelectOptions(selectTrigger);
+    expect(opts.some((o) => o.value === "mod-bot-a" && o.text.includes("GPT-5.2"))).toBe(true);
+
+    // 选择模型并保存
+    fireEvent.click(selectTrigger);
+    const listbox = getCustomSelectListbox(selectTrigger);
+    const targetOpt = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+      (el) => el.dataset.value === "mod-bot-a"
+    )!;
+    fireEvent.click(targetOpt);
+    fireEvent.click(within(botModelCard).getByTestId("admin-bot-model-save-btn"));
+
+    await waitFor(() => {
+      expect(updateOrgSpy).toHaveBeenCalledWith({ botModelId: "mod-bot-a" });
+      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 运行模型")).toBeTruthy();
+    });
+
+    // 审计员仅只读查看，不可保存
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-bot-model"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listProviders: vi.fn(async () => [prov]),
+      listModels: vi.fn(async () => [modelA]),
+      getOrganization: vi.fn(async () => currentOrg)
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const auditorCard = await screen.findByTestId("admin-bot-model-card");
+    expect((within(auditorCard).getByTestId("admin-bot-model-select") as HTMLButtonElement).disabled).toBe(true);
+    expect(within(auditorCard).queryByTestId("admin-bot-model-save-btn")).toBeNull();
+  });
 });

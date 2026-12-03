@@ -1,4 +1,4 @@
-import { AIMessage, HumanMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { tool } from "@langchain/core/tools";
 import { Command, MemorySaver } from "@langchain/langgraph";
@@ -7,8 +7,6 @@ import { createAgent } from "langchain";
 import { z } from "zod";
 import type {
   IHarnessDriver,
-  InternalBotDraftRequest,
-  InternalBotDraftResponse,
   InternalBotInvokeRequest,
   InternalBotInvokeResponse,
   ReasoningEffort,
@@ -27,6 +25,8 @@ import { extractTextContent } from "../utils/tokens.js";
  * 云端 Bot 轻量沙箱单次调用与恢复执行器。
  * - 将 Bot 定义写入跨轮记忆中的用户说明文件，每轮加载；
  * - 将长期记忆独立持久化于记忆文件并在每轮注入；
+ * - 创建 Bot 后首次建联（`onboarding`）根据定义主动向用户澄清具体工作细节；
+ * - 对话消息（`message`）先分流简单对话与需要工具的任务：简单对话直接回复，工具任务先快速回话再执行至完成；
  * - 按 `invocationId` 隔离 LangGraph `thread_id`，保证拍板短卡片挂起时不卡住该 Bot 处理其它事；
  * - 不挂载虚拟电脑或桌面浏览器工具，屏蔽中间工具步骤，支持 `NO_REPLY` 安静收尾。
  *
@@ -44,7 +44,16 @@ export interface BotModelResolverInput {
 export interface RunCloudBotInvocationDeps {
   driver: IHarnessDriver;
   resolveChatModel: (input: BotModelResolverInput) => Promise<BaseChatModel>;
+  onQuickReply?: (content: string) => Promise<void> | void;
+  onActivityChange?: (state: "thinking" | "working") => Promise<void> | void;
 }
+
+type BotTriageDecision =
+  | { mode: "silent" }
+  | { mode: "direct_reply"; reply: string }
+  | { mode: "tool_task"; quickReply: string };
+
+const DEFAULT_TOOL_TASK_QUICK_REPLY = "好的，我马上去处理，稍等一下。";
 
 function sanitizeBotSegment(botId: string): string {
   return botId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80) || "default_bot";
@@ -126,17 +135,130 @@ function createLightweightWorkspaceTools(driver: IHarnessDriver) {
   return [readFileTool, writeFileTool, executeCommandTool];
 }
 
+function buildOnboardingPrompts(params: {
+  botName: string;
+  loadedInstructions: string;
+}): { systemPrompt: string; userPrompt: string } {
+  const hasInstructions = Boolean(params.loadedInstructions.trim());
+  const systemPrompt = [
+    "[Cloud Bot Onboarding]",
+    `你是「${params.botName}」。用户刚刚手动创建了你并打开了对话框，这是你们的第一次沟通。`,
+    "请像即时通讯里靠谱的同事或搭档一样，用自然、简洁、真诚的简体中文开场。",
+    hasInstructions
+      ? "先用一句话简短确认你已经了解用户创建时填写的职责方向，然后围绕其中还不够具体的关键细节提出 2 到 4 个聚焦、好回答的澄清问题（例如具体负责的对象/范围、信息或文件来源、期望输出格式与标准、执行或汇报频率、需要提前拍板确认的边界），帮用户把工作内容聊具体。"
+      : "用户创建时尚未填写具体职责。先简短打个招呼，请用户具体说说希望你帮他做什么事情、参考哪些资料、输出形式和频率有什么要求。",
+    "不要解释内部机制、不要提及工具名或文件名，只用中文自然提问。"
+  ]
+    .concat(
+      params.loadedInstructions
+        ? [`[Cross-Turn Bot User Instructions]\n${params.loadedInstructions}`]
+        : []
+    )
+    .join("\n\n");
+
+  const userPrompt = hasInstructions
+    ? `我刚创建了你（名字：${params.botName}），初始职责定义如下：\n${params.loadedInstructions}\n\n请向我进一步澄清我要你具体做什么。`
+    : `我刚创建了你（名字：${params.botName}），还没有写具体职责，请和我聊聊具体要做什么。`;
+
+  return { systemPrompt, userPrompt };
+}
+
+function buildTriageSystemPrompt(params: {
+  botName: string;
+  sessionKind: "bot_dm" | "group";
+  loadedInstructions: string;
+  loadedMemory: string;
+}): string {
+  const parts = [
+    "[Cloud Bot Triage]",
+    `你是「${params.botName}」。请先判断用户这条消息属于「无需插话」「简单直接对话」还是「需要调用工具处理任务」。`,
+    "你当前可用的工具有：read_file（读取工作空间文件）、write_file（写入工作空间文件）、execute（执行命令）、schedule_bot_routine（约定定时/周期/稍后跟进）、request_bot_decision（重要或不可逆操作需用户拍板）。",
+    params.sessionKind === "group"
+      ? `当前在多人与 Bot 协同的群聊中：只针对点名你或明确交给你的事项回应；若与你无关或无需插话，返回 {"mode":"silent"}。`
+      : "",
+    "判断规则：",
+    "1. 如果只需自然聊天、回答常识或基于已有对话/记忆即可回答的问题、文本润色、或者继续和用户澄清具体工作内容，属于简单对话：返回 {\"mode\":\"direct_reply\",\"reply\":\"自然克制的简体中文直接回复\"}。",
+    "2. 如果必须调用上述工具（例如读写文件、执行命令、检查代码/日志、登记定时或稍后跟进、发起拍板确认）才能完成任务，属于工具任务：返回 {\"mode\":\"tool_task\",\"quickReply\":\"一句简短自然的中文先回话，表示已收到并马上去做，绝不编造还没查到的结果\"}。",
+    "严格只输出一行合法 JSON，不要加代码块围栏或多余说明。",
+    params.loadedInstructions
+      ? `[Cross-Turn Bot User Instructions]\n${params.loadedInstructions}`
+      : "",
+    params.loadedMemory ? `[Bot Long-Term Memory]\n${params.loadedMemory}` : ""
+  ];
+  return parts.filter(Boolean).join("\n\n");
+}
+
+function parseTriageDecision(rawText: string): BotTriageDecision {
+  const cleaned = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  if (isSilentBotReply(cleaned)) {
+    return { mode: "silent" };
+  }
+
+  const candidateJson = (() => {
+    if (cleaned.startsWith("{") && cleaned.endsWith("}")) return cleaned;
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      return cleaned.slice(start, end + 1);
+    }
+    return "";
+  })();
+
+  if (candidateJson) {
+    try {
+      const parsed = JSON.parse(candidateJson) as {
+        mode?: unknown;
+        reply?: unknown;
+        quickReply?: unknown;
+      };
+      if (parsed.mode === "silent") {
+        return { mode: "silent" };
+      }
+      if (parsed.mode === "tool_task") {
+        const quickReply =
+          typeof parsed.quickReply === "string" && parsed.quickReply.trim()
+            ? parsed.quickReply.trim()
+            : DEFAULT_TOOL_TASK_QUICK_REPLY;
+        return { mode: "tool_task", quickReply };
+      }
+      if (parsed.mode === "direct_reply") {
+        const reply = typeof parsed.reply === "string" ? parsed.reply.trim() : "";
+        if (!reply || isSilentBotReply(reply)) {
+          return { mode: "silent" };
+        }
+        return { mode: "direct_reply", reply };
+      }
+    } catch {
+      // 非 JSON 按纯文本直接回复兜底
+    }
+  }
+
+  return {
+    mode: "direct_reply",
+    reply: cleaned
+  };
+}
+
 function buildBotSystemPrompt(params: {
   botName: string;
   sessionKind: "bot_dm" | "group";
   triggerKind: "message" | "routine_due" | "decision_resume";
   loadedInstructions: string;
   loadedMemory: string;
+  quickReplySent?: string;
 }): string {
   const parts = [
     "[Cloud Bot Runtime]",
     `你是「${params.botName}」。像即时通讯里的可靠搭档一样直接办事与回话，语言使用自然克制的简体中文。`,
     "不要解释自己的运行机制、不要输出「已唤醒」「正在整理记忆」或工具执行流水。",
+    "如果用户刚刚创建你或正在澄清工作需求且仍有关键细节未明确，主动简洁地追问把事项聊具体；一旦需求已清晰则直接动手办理。",
+    params.quickReplySent
+      ? `你刚才已经先简短回复了用户：「${params.quickReplySent}」。现在请直接调用需要的工具完成任务，完成后只输出最终结果，不要重复刚才那句开场白。`
+      : "",
     params.sessionKind === "group"
       ? `当前在多人与 Bot 协同的群聊中：只针对点名你或向你交代的事项简洁回复；若消息与你无关或无需补充有效结果，严格只输出 ${BOT_SILENT_REPLY_TOKEN}。`
       : "",
@@ -148,9 +270,7 @@ function buildBotSystemPrompt(params: {
     params.loadedInstructions
       ? `[Cross-Turn Bot User Instructions]\n${params.loadedInstructions}`
       : "",
-    params.loadedMemory
-      ? `[Bot Long-Term Memory]\n${params.loadedMemory}`
-      : ""
+    params.loadedMemory ? `[Bot Long-Term Memory]\n${params.loadedMemory}` : ""
   ];
 
   return parts.filter(Boolean).join("\n\n");
@@ -188,6 +308,17 @@ function extractLastAssistantReply(messages: BaseMessage[] | undefined): string 
   return "";
 }
 
+function toHistoryMessages(req: InternalBotInvokeRequest): BaseMessage[] {
+  return req.history.slice(-24).map((item) => {
+    const prefix =
+      req.sessionKind === "group" && item.sender?.name ? `[${item.sender.name}]: ` : "";
+    if (item.role === "user") {
+      return new HumanMessage(`${prefix}${item.content}`);
+    }
+    return new AIMessage(`${prefix}${item.content}`);
+  });
+}
+
 /**
  * 执行单次云端 Bot 调用或恢复已拍板的挂起调用。
  * @author ding.shichen
@@ -211,6 +342,84 @@ export async function runCloudBotInvocation(
     callSource: req.triggerKind === "routine_due" ? "routine" : "interactive"
   });
 
+  // 创建 Bot 后首次建联澄清：根据创建时的名称与职责定义主动发问，把工作内容聊具体
+  if (req.triggerKind === "onboarding") {
+    const { systemPrompt, userPrompt } = buildOnboardingPrompts({
+      botName: req.botName,
+      loadedInstructions
+    });
+    const res = await model.invoke([
+      new SystemMessage(systemPrompt),
+      new HumanMessage(userPrompt)
+    ]);
+    const rawText = extractTextContent(res.content).trim();
+    const replyContent =
+      rawText && !isSilentBotReply(rawText)
+        ? rawText
+        : `你好，我是${req.botName}。方便先具体聊聊你希望我负责哪些事项、输出有什么要求吗？`;
+    return {
+      status: "completed",
+      replyContent,
+      scheduledRoutines: []
+    };
+  }
+
+  const historyMessages = toHistoryMessages(req);
+  const promptText = req.incomingText.trim() || "请继续处理。";
+  let quickReplySent: string | undefined;
+
+  // 对话消息两阶段分流：先识别简单对话 vs 需要工具的任务；工具任务先快回一句，再进入工作态执行
+  if (req.triggerKind === "message") {
+    const triageSystemPrompt = buildTriageSystemPrompt({
+      botName: req.botName,
+      sessionKind: req.sessionKind,
+      loadedInstructions,
+      loadedMemory
+    });
+    const triageRes = await model.invoke([
+      new SystemMessage(triageSystemPrompt),
+      ...historyMessages,
+      new HumanMessage(promptText)
+    ]);
+    const triage = parseTriageDecision(extractTextContent(triageRes.content));
+
+    if (triage.mode === "silent") {
+      return {
+        status: "silent",
+        scheduledRoutines: []
+      };
+    }
+
+    if (triage.mode === "direct_reply") {
+      let updatedMemoryContent: string | undefined;
+      if (req.incomingText.trim()) {
+        const mergedMemory = await extractAndMergeBotMemory({
+          model,
+          botName: req.botName,
+          instructions: loadedInstructions,
+          existingMemory: loadedMemory,
+          userText: req.incomingText,
+          assistantReply: triage.reply
+        });
+        if (mergedMemory !== null && mergedMemory !== loadedMemory) {
+          updatedMemoryContent = mergedMemory;
+          const safeId = sanitizeBotSegment(req.botId);
+          await deps.driver.fs.write(`/.tracking-harness/bots/${safeId}/MEMORY.md`, mergedMemory);
+        }
+      }
+      return {
+        status: "completed",
+        replyContent: triage.reply,
+        scheduledRoutines: [],
+        ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
+      };
+    }
+
+    quickReplySent = triage.quickReply;
+    await deps.onQuickReply?.(quickReplySent);
+    await deps.onActivityChange?.("working");
+  }
+
   const collector: { scheduledRoutines: ScheduledBotRoutineSpec[] } = {
     scheduledRoutines: []
   };
@@ -220,9 +429,10 @@ export async function runCloudBotInvocation(
   const systemPrompt = buildBotSystemPrompt({
     botName: req.botName,
     sessionKind: req.sessionKind,
-    triggerKind: req.triggerKind,
+    triggerKind: req.triggerKind === "decision_resume" ? "decision_resume" : req.triggerKind === "routine_due" ? "routine_due" : "message",
     loadedInstructions,
-    loadedMemory
+    loadedMemory,
+    quickReplySent
   });
 
   const checkpointer =
@@ -249,25 +459,9 @@ export async function runCloudBotInvocation(
       threadConfig
     );
   } else {
-    const historyMessages: BaseMessage[] = req.history.slice(-24).map((item) => {
-      if (item.role === "user") {
-        const prefix =
-          req.sessionKind === "group" && item.sender?.name
-            ? `[${item.sender.name}]: `
-            : "";
-        return new HumanMessage(`${prefix}${item.content}`);
-      }
-      const prefix =
-        req.sessionKind === "group" && item.sender?.name
-          ? `[${item.sender.name}]: `
-          : "";
-      return new AIMessage(`${prefix}${item.content}`);
-    });
-
-    const promptText = req.incomingText.trim();
     stateResult = await agent.invoke(
       {
-        messages: [...historyMessages, new HumanMessage(promptText || "请继续处理。")]
+        messages: [...historyMessages, new HumanMessage(promptText)]
       },
       threadConfig
     );
@@ -277,6 +471,7 @@ export async function runCloudBotInvocation(
   if (decisionInterrupt) {
     return {
       status: "decision_requested",
+      ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
       decision: {
         actionSummary: decisionInterrupt.actionSummary,
         consequence: decisionInterrupt.consequence
@@ -288,7 +483,7 @@ export async function runCloudBotInvocation(
   const outMessages = (stateResult as { messages?: BaseMessage[] } | undefined)?.messages;
   const rawReply = extractLastAssistantReply(outMessages);
 
-  if (isSilentBotReply(rawReply) && collector.scheduledRoutines.length === 0) {
+  if (isSilentBotReply(rawReply) && collector.scheduledRoutines.length === 0 && !quickReplySent) {
     return {
       status: "silent",
       scheduledRoutines: []
@@ -296,7 +491,9 @@ export async function runCloudBotInvocation(
   }
 
   const replyContent = isSilentBotReply(rawReply)
-    ? "好，已记下安排。"
+    ? collector.scheduledRoutines.length > 0
+      ? "好，已记下安排。"
+      : "已处理完成。"
     : rawReply;
 
   let updatedMemoryContent: string | undefined;
@@ -318,103 +515,9 @@ export async function runCloudBotInvocation(
 
   return {
     status: "completed",
+    ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
     replyContent,
     scheduledRoutines: collector.scheduledRoutines,
     ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
   };
-}
-
-function buildHeuristicBotDraft(req: InternalBotDraftRequest): InternalBotDraftResponse {
-  const userLines = req.history
-    .filter((m) => m.role === "user")
-    .map((m) => m.content.trim())
-    .filter(Boolean);
-
-  const rawTitle = (req.sessionTitle ?? "").trim();
-  let suggestedName =
-    rawTitle && rawTitle !== "新对话" && rawTitle.length <= 20
-      ? rawTitle.replace(/^(关于|讨论|处理)/, "").trim()
-      : "";
-  if (!suggestedName) {
-    const firstLine = userLines[0] ?? "";
-    const matchedName = firstLine.match(/(?:叫|名为|创建|做个)「?([^」\s，,。！!？?]{2,12})」?/);
-    suggestedName = matchedName?.[1]?.trim() || "协作助手";
-  }
-  if (!suggestedName.endsWith("助手") && suggestedName.length <= 6 && suggestedName === "协作") {
-    suggestedName = "协作助手";
-  }
-
-  const keyRules = userLines.slice(-4).map((line) => line.replace(/\s+/g, " ").slice(0, 120));
-  const draftInstructions =
-    keyRules.length > 0
-      ? keyRules.join("\n")
-      : "按对话中约定的职责处理日常事项，有明确进展或结果时直接同步。";
-
-  return {
-    suggestedName: suggestedName.slice(0, 32),
-    draftInstructions
-  };
-}
-
-/**
- * 从当前普通云端会话消息中提炼可改的 Bot 名字与职责约定短稿。
- * @author ding.shichen
- */
-export async function draftCloudBotFromHistory(
-  req: InternalBotDraftRequest,
-  deps: {
-    resolveChatModel: (modelId?: string) => Promise<BaseChatModel | null>;
-  }
-): Promise<InternalBotDraftResponse> {
-  if (req.history.length === 0) {
-    return buildHeuristicBotDraft(req);
-  }
-
-  try {
-    const model = await deps.resolveChatModel(req.modelId);
-    if (!model || model._llmType() === "deterministic-mock") {
-      return buildHeuristicBotDraft(req);
-    }
-
-    const transcript = req.history
-      .slice(-16)
-      .map((m) => `${m.role === "user" ? "用户" : "助手"}：${m.content.trim()}`)
-      .join("\n");
-
-    const res = await model.invoke([
-      new HumanMessage(
-        [
-          "[Bot Draft Extractor]",
-          "请把下面这场对话里已经说清的职责与约定收成一段可直接给用户确认修改的 Bot 定义短稿。",
-          "严格按 JSON 输出：{\"suggestedName\": \"简短中文名字（2-10字）\", \"draftInstructions\": \"2到4句精炼中文职责与做事约定\"}，不要加代码块围栏或多余解释。",
-          "",
-          transcript
-        ].join("\n")
-      )
-    ]);
-
-    const raw = extractTextContent(res.content)
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, "")
-      .trim();
-    const parsed = JSON.parse(raw) as {
-      suggestedName?: unknown;
-      draftInstructions?: unknown;
-    };
-    if (
-      typeof parsed.suggestedName === "string" &&
-      parsed.suggestedName.trim() &&
-      typeof parsed.draftInstructions === "string" &&
-      parsed.draftInstructions.trim()
-    ) {
-      return {
-        suggestedName: parsed.suggestedName.trim().slice(0, 80),
-        draftInstructions: parsed.draftInstructions.trim()
-      };
-    }
-  } catch {
-    // 降级使用启发式提炼
-  }
-
-  return buildHeuristicBotDraft(req);
 }

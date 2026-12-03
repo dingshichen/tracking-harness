@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { draftCloudBotFromHistory, routeGroupMessageToBots } from "@tracking-harness/harness-core";
+import { routeGroupMessageToBots } from "@tracking-harness/harness-core";
 import {
   type AttachmentRef,
   type BotDecisionCard,
@@ -88,7 +88,7 @@ interface InboxRow extends Record<string, unknown> {
   session_id: string;
   trigger_user_id: string | null;
   invocation_id: string | null;
-  kind: "message" | "routine_due" | "decision_resume";
+  kind: "message" | "routine_due" | "decision_resume" | "onboarding";
   payload_json: unknown;
   status: "pending" | "processing" | "done" | "failed";
   attempt_count: number;
@@ -117,7 +117,13 @@ export interface CloudBotServiceOptions {
   coalesceWindowMs?: number;
   idleSleepMs?: number;
   decisionReminderAfterMs?: number;
-  buildRuntimeContextHeader: (orgId: string, userId: string, workspaceId: string) => Promise<string>;
+  buildRuntimeContextHeader: (
+    orgId: string,
+    userId: string,
+    workspaceId: string,
+    opts?: { requiredModelId?: string }
+  ) => Promise<string>;
+  resolveBotModelId: (orgId: string) => Promise<string>;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
 }
 
@@ -362,7 +368,7 @@ export class CloudBotService {
   async createBot(
     orgId: string,
     owner: { userId: string; email: string; sourceIp?: string },
-    input: { name: string; instructions?: string; sourceSessionId?: string }
+    input: { name: string; instructions?: string }
   ): Promise<{ bot: BotDetail; session: SessionSummary }> {
     const name = input.name.trim();
     if (!name) {
@@ -402,7 +408,23 @@ export class CloudBotService {
          VALUES ($1, 'user', $2, $2), ($1, 'bot', $3, $2)`,
         [dmSessionId, owner.userId, botId]
       );
+
+      await tx.query(
+        `INSERT INTO cc_bot_inbox (
+           id, org_id, bot_id, session_id, trigger_user_id, kind, payload_json, status
+         ) VALUES ($1, $2, $3, $4, $5, 'onboarding', $6::jsonb, 'pending')`,
+        [
+          newId("inb"),
+          orgId,
+          botId,
+          dmSessionId,
+          owner.userId,
+          JSON.stringify({ name, instructions })
+        ]
+      );
     });
+
+    this.scheduleDrain(botId, dmSessionId, 0);
 
     await this.cloudSessionSpaceService
       .recordLastActiveSessionId(orgId, owner.userId, dmSessionId)
@@ -418,7 +440,7 @@ export class CloudBotService {
         targetId: botId,
         sourceIp: owner.sourceIp,
         result: "success",
-        detail: { name, dmSessionId, sourceSessionId: input.sourceSessionId ?? null }
+        detail: { name, dmSessionId }
       })
       .catch(() => {});
 
@@ -516,105 +538,6 @@ export class CloudBotService {
   }
 
   /**
-   * 从当前云端会话消息中提炼可修改的 Bot 名称与职责约定短稿。
-   * @author ding.shichen
-   */
-  async draftBotFromSession(
-    orgId: string,
-    userId: string,
-    sessionId: string
-  ): Promise<{ suggestedName: string; draftInstructions: string }> {
-    const row = await this.cloudSessionSpaceService.getSessionRowOrThrow(sessionId);
-    await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
-
-    const history: InternalBotHistoryMessage[] = [];
-    if (row.kind === "bot_dm" || row.kind === "group") {
-      const evRes = await this.db.query<ChatEventRow>(
-        "SELECT * FROM cc_chat_events WHERE session_id = $1 ORDER BY seq ASC",
-        [sessionId]
-      );
-      for (const r of evRes.rows) {
-        const ev = parseJsonValue<HarnessEvent | null>(r.event_json, null);
-        if (ev?.type === "message.user") {
-          history.push({ role: "user", content: ev.content, sender: ev.sender });
-        } else if (ev?.type === "message.completed") {
-          history.push({ role: "assistant", content: ev.content, sender: ev.sender });
-        }
-      }
-    } else {
-      const runningEndpoint = await this.cloudSessionSpaceService
-        .ensureSessionSpaceRunning(sessionId)
-        .catch(() => null);
-      if (runningEndpoint) {
-        try {
-          const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (runningEndpoint.internalToken) {
-            headers["x-harness-internal-token"] = runningEndpoint.internalToken;
-          }
-          headers["x-harness-runtime-context"] = await this.options.buildRuntimeContextHeader(
-            orgId,
-            userId,
-            sessionId
-          );
-          const getRes = await fetch(`${runningEndpoint.serverUrl}/rpc`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: `draft_hist_${Date.now()}`,
-              method: "session.get",
-              params: { sessionId }
-            })
-          });
-          if (getRes.ok) {
-            const rpc = (await getRes.json()) as { result?: SessionDetail };
-            for (const env of rpc.result?.events ?? []) {
-              if (env.event.type === "message.user") {
-                history.push({ role: "user", content: env.event.content });
-              } else if (env.event.type === "message.completed") {
-                history.push({ role: "assistant", content: env.event.content });
-              }
-            }
-
-            const draftRes = await fetch(`${runningEndpoint.serverUrl}/internal/bot-draft`, {
-              method: "POST",
-              headers,
-              body: JSON.stringify({
-                sessionTitle: row.title,
-                modelId: row.model_id ?? undefined,
-                history
-              })
-            });
-            if (draftRes.ok) {
-              const drafted = (await draftRes.json()) as {
-                suggestedName?: string;
-                draftInstructions?: string;
-              };
-              if (drafted.suggestedName && drafted.draftInstructions) {
-                return {
-                  suggestedName: drafted.suggestedName,
-                  draftInstructions: drafted.draftInstructions
-                };
-              }
-            }
-          }
-        } catch {
-          // 降级本地启发式提炼
-        }
-      }
-    }
-
-    return draftCloudBotFromHistory(
-      {
-        sessionTitle: row.title,
-        modelId: row.model_id ?? undefined,
-        history
-      },
-      { resolveChatModel: async () => null }
-    );
-  }
-
-  /**
    * 创建多人与多 Bot 加入的同一云端群聊会话。
    * @author ding.shichen
    */
@@ -625,8 +548,6 @@ export class CloudBotService {
       title?: string;
       participantUserIds?: string[];
       participantBotIds?: string[];
-      modelId?: string;
-      reasoningEffort?: ReasoningEffort;
     }
   ): Promise<SessionSummary> {
     const userIdSet = new Set<string>([
@@ -680,16 +601,9 @@ export class CloudBotService {
            id, org_id, owner_user_id, title, kind, bot_id,
            session_status, permission_mode, model_id, reasoning_effort,
            space_id, space_status, internal_token_encrypted
-         ) VALUES ($1, $2, $3, $4, 'group', NULL, 'idle', 'auto', $5, $6, NULL, 'stopped', NULL)
+         ) VALUES ($1, $2, $3, $4, 'group', NULL, 'idle', 'auto', NULL, NULL, NULL, 'stopped', NULL)
          RETURNING *`,
-        [
-          sessionId,
-          orgId,
-          creator.userId,
-          resolvedTitle,
-          input.modelId ?? null,
-          input.reasoningEffort ?? null
-        ]
+        [sessionId, orgId, creator.userId, resolvedTitle]
       );
       createdRow = sessRes.rows[0]!;
 
@@ -887,8 +801,12 @@ export class CloudBotService {
       status: "idle",
       permissionMode: row.permission_mode || "auto",
       workspaceRoot: "",
-      ...(row.model_id ? { modelId: row.model_id } : {}),
-      ...(row.reasoning_effort ? { reasoningEffort: row.reasoning_effort } : {}),
+      ...(row.kind !== "bot_dm" && row.kind !== "group" && row.model_id
+        ? { modelId: row.model_id }
+        : {}),
+      ...(row.kind !== "bot_dm" && row.kind !== "group" && row.reasoning_effort
+        ? { reasoningEffort: row.reasoning_effort }
+        : {}),
       lastSeq: Number(seqRes.rows[0]?.max_seq ?? 0),
       isUnread,
       isPinned: Boolean(row.is_pinned),
@@ -1092,7 +1010,6 @@ export class CloudBotService {
       sessionId: string;
       content: string;
       attachments?: AttachmentRef[];
-      modelId?: string;
     }
   ): Promise<{ runId: string; accepted: boolean }> {
     const row = await this.assertChatOrSpaceAccess(input.sessionId, {
@@ -1102,13 +1019,6 @@ export class CloudBotService {
     const text = input.content.trim();
     if (!text && (!input.attachments || input.attachments.length === 0)) {
       throw new HttpError(400, "EMPTY_MESSAGE", "消息内容不能为空。");
-    }
-
-    if (input.modelId && input.modelId !== row.model_id) {
-      await this.db.query("UPDATE cc_cloud_sessions SET model_id = $1 WHERE id = $2", [
-        input.modelId,
-        row.id
-      ]);
     }
 
     const runId = newId("run");
@@ -1493,31 +1403,88 @@ export class CloudBotService {
       };
     }
 
-    const history = await this.loadRecentSessionHistory(sessionId, first.kind === "message" ? batch.length : 0);
+    const history =
+      first.kind === "onboarding"
+        ? []
+        : await this.loadRecentSessionHistory(sessionId, first.kind === "message" ? batch.length : 0);
 
-    const invokePayload: InternalBotInvokeRequest = {
-      invocationId,
-      sessionId,
-      sessionKind: sess.kind === "group" ? "group" : "bot_dm",
-      botId: bot.id,
-      botName: bot.name,
-      instructions: bot.instructions ?? "",
-      memoryContent: bot.memory_content ?? "",
-      triggerKind: first.kind,
-      ...(sess.model_id ? { modelId: sess.model_id } : {}),
-      ...(sess.reasoning_effort ? { reasoningEffort: sess.reasoning_effort } : {}),
-      history,
-      incomingText,
-      ...(resumeDecision ? { resumeDecision } : {})
+    const showActivity = first.kind !== "routine_due";
+    if (showActivity) {
+      await this.appendChatEvent(sess.id, invocationId, {
+        type: "bot.activity",
+        botId: bot.id,
+        botName: bot.name,
+        invocationId,
+        state: first.kind === "decision_resume" ? "working" : "thinking"
+      }).catch(() => {});
+    }
+
+    const emitBotReply = async (replyText: string) => {
+      const clean = replyText.trim();
+      if (!clean) return;
+      const preview =
+        sess.kind === "group"
+          ? formatMessagePreview(clean, bot.name)
+          : formatMessagePreview(clean);
+      await this.appendChatEvent(
+        sess.id,
+        invocationId,
+        {
+          type: "message.completed",
+          messageId: newId("msg"),
+          content: clean,
+          sender: {
+            kind: "bot",
+            id: bot.id,
+            name: bot.name
+          }
+        },
+        {
+          previewText: preview
+        }
+      );
     };
+
+    let quickReplyDelivered = false;
+    let emittedSideEffect = false;
 
     this.markBotActive(bot.runtime_space_id);
     try {
-      const response = await this.invokeSandboxWithRecovery(
-        bot,
-        triggerUserId,
-        invokePayload
-      );
+      const botModelId = await this.options.resolveBotModelId(bot.org_id);
+      const invokePayload: InternalBotInvokeRequest = {
+        invocationId,
+        sessionId,
+        sessionKind: sess.kind === "group" ? "group" : "bot_dm",
+        botId: bot.id,
+        botName: bot.name,
+        instructions: bot.instructions ?? "",
+        memoryContent: bot.memory_content ?? "",
+        triggerKind: first.kind,
+        modelId: botModelId,
+        history,
+        incomingText,
+        ...(resumeDecision ? { resumeDecision } : {})
+      };
+
+      const response = await this.invokeSandboxWithRecovery(bot, triggerUserId, invokePayload, {
+        hasEmittedSideEffect: () => emittedSideEffect,
+        onQuickReply: async (content) => {
+          if (quickReplyDelivered || !content.trim()) return;
+          quickReplyDelivered = true;
+          emittedSideEffect = true;
+          await emitBotReply(content);
+        },
+        onActivityChange: async (state) => {
+          if (!showActivity) return;
+          await this.appendChatEvent(sess.id, invocationId, {
+            type: "bot.activity",
+            botId: bot.id,
+            botName: bot.name,
+            invocationId,
+            state
+          }).catch(() => {});
+        }
+      });
 
       // 1. 若有口头约定的例行任务或稍后跟进，直接落入现有 Routines
       if (response.scheduledRoutines.length > 0) {
@@ -1539,6 +1506,10 @@ export class CloudBotService {
 
       // 3. 若需要人拍板，生成短卡片（绑定目标决策人）
       if (response.status === "decision_requested" && response.decision) {
+        if (!quickReplyDelivered && response.quickReplyContent?.trim()) {
+          quickReplyDelivered = true;
+          await emitBotReply(response.quickReplyContent);
+        }
         const decisionId = newId("dec");
         const decInsert = await this.db.query<DecisionRow>(
           `INSERT INTO cc_bot_decisions (
@@ -1563,31 +1534,14 @@ export class CloudBotService {
           type: "bot.decision.requested",
           decision: card
         });
-      } else if (response.status === "completed" && response.replyContent?.trim()) {
-        const msgId = newId("msg");
-        const replyText = response.replyContent.trim();
-        const preview =
-          sess.kind === "group"
-            ? formatMessagePreview(replyText, bot.name)
-            : formatMessagePreview(replyText);
-
-        await this.appendChatEvent(
-          sess.id,
-          invocationId,
-          {
-            type: "message.completed",
-            messageId: msgId,
-            content: replyText,
-            sender: {
-              kind: "bot",
-              id: bot.id,
-              name: bot.name
-            }
-          },
-          {
-            previewText: preview
-          }
-        );
+      } else if (response.status === "completed") {
+        if (!quickReplyDelivered && response.quickReplyContent?.trim()) {
+          quickReplyDelivered = true;
+          await emitBotReply(response.quickReplyContent);
+        }
+        if (response.replyContent?.trim()) {
+          await emitBotReply(response.replyContent);
+        }
       }
 
       await this.db.query(
@@ -1607,9 +1561,12 @@ export class CloudBotService {
       );
 
       // 仅在真正失败时向原对话补一句简短克制的中文提醒
-      const shortNotice = errMsg.includes("未配置已启用的模型")
-        ? "当前尚未配置可用模型，配置后可继续处理。"
-        : `${bot.name}刚才处理未完成，稍后再试一次即可。`;
+      const shortNotice =
+        errMsg.includes("未配置可用的 Bot 运行模型") || errMsg.includes("未配置已启用的模型")
+          ? "当前尚未配置可用的 Bot 运行模型，请在中控管理台配置供应商与 Bot 运行模型。"
+          : errMsg.includes("Bot 运行模型已停用")
+            ? "中控配置的 Bot 运行模型已停用，请在中控管理台重新指定。"
+            : `${bot.name}刚才处理未完成，稍后再试一次即可。`;
       await this.appendChatEvent(sess.id, invocationId, {
         type: "bot.notice",
         noticeId: newId("ntc"),
@@ -1619,18 +1576,32 @@ export class CloudBotService {
         reason: "run_failed"
       }).catch(() => {});
     } finally {
+      if (showActivity) {
+        await this.appendChatEvent(sess.id, invocationId, {
+          type: "bot.activity",
+          botId: bot.id,
+          botName: bot.name,
+          invocationId,
+          state: "idle"
+        }).catch(() => {});
+      }
       this.markBotIdle(bot.runtime_space_id);
     }
   }
 
   /**
-   * 按需拉起无虚拟桌面沙箱执行；若沙箱崩溃不可达则静默重建另起一次，仅在仍失败时抛出异常。
+   * 按需拉起无虚拟桌面沙箱执行；流式接收先发快回与工作状态更新，若未发出结果前沙箱不可达则静默重建重试一次。
    * @author ding.shichen
    */
   private async invokeSandboxWithRecovery(
     bot: BotRow,
     actorUserId: string,
-    payload: InternalBotInvokeRequest
+    payload: InternalBotInvokeRequest,
+    callbacks?: {
+      hasEmittedSideEffect?: () => boolean;
+      onQuickReply?: (content: string) => Promise<void>;
+      onActivityChange?: (state: "thinking" | "working") => Promise<void>;
+    }
   ): Promise<InternalBotInvokeResponse> {
     const callOnce = async (forceRecreate: boolean): Promise<InternalBotInvokeResponse> => {
       if (forceRecreate) {
@@ -1644,10 +1615,12 @@ export class CloudBotService {
       const runtimeCtxB64 = await this.options.buildRuntimeContextHeader(
         bot.org_id,
         actorUserId,
-        bot.runtime_space_id
+        bot.runtime_space_id,
+        { requiredModelId: payload.modelId }
       );
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        Accept: "application/x-ndjson, application/json",
         "x-harness-runtime-context": runtimeCtxB64
       };
       if (endpoint.internalToken) {
@@ -1663,6 +1636,64 @@ export class CloudBotService {
         const errBody = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(errBody.error || `Bot runtime error (${res.status})`);
       }
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.includes("application/x-ndjson") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalResponse: InternalBotInvokeResponse | null = null;
+        let streamError: string | null = null;
+
+        const handleLine = async (rawLine: string) => {
+          const trimmed = rawLine.trim();
+          if (!trimmed) return;
+          const evt = JSON.parse(trimmed) as {
+            type?: string;
+            content?: string;
+            state?: "thinking" | "working";
+            response?: InternalBotInvokeResponse;
+            error?: string;
+          };
+          if (evt.type === "quick_reply" && typeof evt.content === "string") {
+            await callbacks?.onQuickReply?.(evt.content);
+          } else if (
+            evt.type === "activity" &&
+            (evt.state === "thinking" || evt.state === "working")
+          ) {
+            await callbacks?.onActivityChange?.(evt.state);
+          } else if (evt.type === "result" && evt.response) {
+            finalResponse = evt.response;
+          } else if (evt.type === "error") {
+            streamError = evt.error || "Bot runtime stream error";
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nlIdx = buffer.indexOf("\n");
+          while (nlIdx >= 0) {
+            const line = buffer.slice(0, nlIdx);
+            buffer = buffer.slice(nlIdx + 1);
+            await handleLine(line);
+            nlIdx = buffer.indexOf("\n");
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          await handleLine(buffer);
+        }
+        if (streamError) {
+          throw new Error(streamError);
+        }
+        if (!finalResponse) {
+          throw new Error("Bot runtime stream ended without result");
+        }
+        return finalResponse;
+      }
+
       return (await res.json()) as InternalBotInvokeResponse;
     };
 
@@ -1670,8 +1701,14 @@ export class CloudBotService {
       return await callOnce(false);
     } catch (firstErr) {
       const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-      // 业务级缺模型错误无需重启沙箱
-      if (msg.includes("未配置已启用的模型") || msg.includes("Quota") || msg.includes("配额")) {
+      // 已发送过先行快回或属于模型/配额业务错误时，不再重启沙箱重跑以免重复回话
+      if (
+        callbacks?.hasEmittedSideEffect?.() ||
+        msg.includes("Bot 运行模型") ||
+        msg.includes("未配置已启用的模型") ||
+        msg.includes("Quota") ||
+        msg.includes("配额")
+      ) {
         throw firstErr;
       }
       return callOnce(true);

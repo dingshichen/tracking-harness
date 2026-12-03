@@ -2445,97 +2445,50 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
 };
 
 /**
- * 云端普通对话原位确认收成 Bot 的可修改短稿卡片（不跳页，确认后直入与该 Bot 的对话）。
+ * 云端 Bot 对话与群聊中的实时思考/处理状态栏。
  * @author ding.shichen
  */
-export const InlineBotDraftCard: React.FC = () => {
+export const BotActivityStatusBar: React.FC = () => {
   const executionMode = useHarnessStore((s) => s.executionMode);
-  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
-  const inlineBotDraft = useHarnessStore((s) => s.inlineBotDraft);
-  const updateInlineBotDraft = useHarnessStore((s) => s.updateInlineBotDraft);
-  const cancelInlineBotDraft = useHarnessStore((s) => s.cancelInlineBotDraft);
-  const confirmInlineBotDraft = useHarnessStore((s) => s.confirmInlineBotDraft);
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const activeBotActivities = useHarnessStore((s) => s.activeBotActivities);
 
   if (
     executionMode !== "cloud" ||
-    !inlineBotDraft ||
-    inlineBotDraft.sessionId !== activeSessionId
+    !activeSession ||
+    (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
+    activeBotActivities.length === 0
   ) {
     return null;
   }
 
   return (
     <div
-      data-testid="inline-bot-draft-card"
-      className="my-3 rounded-2xl p-4 text-xs bg-elevated border border-strong"
+      role="status"
+      aria-live="polite"
+      data-testid="bot-activity-status-bar"
+      className="my-2 flex flex-wrap items-center gap-2"
     >
-      <div className="mb-2.5 flex items-center justify-between">
-        <span className="text-sm font-medium text-fg">创建 Bot</span>
-        <button
-          type="button"
-          aria-label="取消创建"
-          disabled={inlineBotDraft.submitting}
-          onClick={cancelInlineBotDraft}
-          className="rounded p-1 hover:bg-hover text-fg-muted"
+      {activeBotActivities.map((item) => (
+        <div
+          key={`${item.botId}:${item.invocationId}`}
+          data-testid={`bot-activity-item-${item.botId}`}
+          data-bot-state={item.state}
+          className="inline-flex items-center gap-2 rounded-full border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
         >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      </div>
-
-      {inlineBotDraft.loading ? (
-        <div className="py-3 text-fg-muted">正在整理约定短稿...</div>
-      ) : (
-        <div className="space-y-2.5">
-          <div>
-            <label className="mb-1 block font-medium text-fg-secondary">名字</label>
-            <input
-              type="text"
-              data-testid="inline-bot-draft-name"
-              value={inlineBotDraft.name}
-              onChange={(e) => updateInlineBotDraft({ name: e.target.value })}
-              placeholder="输入名字"
-              className="w-full rounded-xl px-3 py-1.5 outline-none bg-composer border border-subtle text-fg"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block font-medium text-fg-secondary">职责约定</label>
-            <textarea
-              rows={3}
-              data-testid="inline-bot-draft-instructions"
-              value={inlineBotDraft.instructions}
-              onChange={(e) => updateInlineBotDraft({ instructions: e.target.value })}
-              placeholder="几句职责说明"
-              className="w-full rounded-xl p-2.5 outline-none bg-composer border border-subtle text-fg"
-            />
-          </div>
-          {inlineBotDraft.error && (
-            <p role="alert" className="text-xs text-danger">
-              {inlineBotDraft.error}
-            </p>
-          )}
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={inlineBotDraft.submitting}
-              onClick={cancelInlineBotDraft}
-            >
-              取消
-            </Button>
-            <Button
-              type="button"
-              variant="primary"
-              size="xs"
-              data-testid="inline-bot-draft-confirm-btn"
-              disabled={inlineBotDraft.submitting || !inlineBotDraft.name.trim()}
-              onClick={() => void confirmInlineBotDraft()}
-            >
-              {inlineBotDraft.submitting ? "创建中..." : "确认创建"}
-            </Button>
-          </div>
+          <span
+            aria-hidden="true"
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[10px] font-medium text-accent"
+          >
+            {item.botName.trim()[0] ?? "B"}
+          </span>
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+          <span className="font-medium text-fg">{item.botName}</span>
+          <span>{item.state === "working" ? "正在思考并处理任务..." : "正在思考..."}</span>
         </div>
-      )}
+      ))}
     </div>
   );
 };
@@ -3433,8 +3386,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <div data-testid="empty-session-welcome-wrapper" className="my-auto w-full">
               <EmptySessionWelcome />
             </div>
+            <BotActivityStatusBar />
             <BotDecisionShortCards />
-            <InlineBotDraftCard />
             <SessionErrorCard />
           </div>
         ) : (
@@ -3445,6 +3398,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 AssistantMessage: AssistantMessageRow
               }}
             />
+            <BotActivityStatusBar />
             {compactions.length > 0 && (
               <div
                 data-testid="chat-compaction-banner"
@@ -3467,7 +3421,6 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             <McpRuntimeWarningCard />
             <PendingInterruptCard platformBridge={platformBridge} />
             <BotDecisionShortCards />
-            <InlineBotDraftCard />
             <SessionErrorCard />
           </div>
         )}

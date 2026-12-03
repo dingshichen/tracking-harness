@@ -550,20 +550,6 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
     }
 
-    if (method === "bot.draftFromSession") {
-      if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
-      try {
-        const draft = await deps.cloudBotService.draftBotFromSession(
-          ctx.activeOrg.id,
-          ctx.user.id,
-          String(params.sessionId ?? targetSessionId ?? "")
-        );
-        return sendJsonRpcResult(reply, rpcId, draft);
-      } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
-      }
-    }
-
     if (method === "bot.create") {
       if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
       try {
@@ -572,9 +558,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp },
           {
             name: String(params.name ?? ""),
-            instructions: typeof params.instructions === "string" ? params.instructions : "",
-            sourceSessionId:
-              typeof params.sourceSessionId === "string" ? params.sourceSessionId : undefined
+            instructions: typeof params.instructions === "string" ? params.instructions : ""
           }
         );
         return sendJsonRpcResult(reply, rpcId, created);
@@ -669,9 +653,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
                 : undefined,
               participantBotIds: Array.isArray(params.participantBotIds)
                 ? (params.participantBotIds as string[])
-                : undefined,
-              modelId: typeof params.modelId === "string" ? params.modelId : undefined,
-              reasoningEffort: params.reasoningEffort as ReasoningEffort | undefined
+                : undefined
             }
           );
           return sendJsonRpcResult(reply, rpcId, groupSession);
@@ -1222,11 +1204,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               content: String(params.content ?? ""),
               attachments: Array.isArray(params.attachments)
                 ? (params.attachments as AttachmentRef[])
-                : [],
-              modelId: typeof params.modelId === "string" ? params.modelId : undefined
+                : []
             }
           );
           return sendJsonRpcResult(reply, rpcId, sendRes);
+        }
+
+        if (method === "session.updateMode") {
+          return sendJsonRpcError(
+            reply,
+            rpcId,
+            -32602,
+            "Bot 对话与群聊不支持切换模型，请在中控管理台统一配置 Bot 运行模型。"
+          );
         }
 
         if (method === "session.update") {

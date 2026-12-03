@@ -126,7 +126,7 @@ async function setupCloudBotTestCluster() {
   });
   const prov = (await provRes.json()) as ControlProviderSummary;
 
-  await fetch(`${baseUrl}/api/admin/models`, {
+  const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -139,6 +139,7 @@ async function setupCloudBotTestCluster() {
       enabled: true
     })
   });
+  const model = (await modelRes.json()) as { id: string };
 
   // 创建两位同组织普通成员：张三、李四
   const createMember = async (email: string, displayName: string) => {
@@ -168,152 +169,238 @@ async function setupCloudBotTestCluster() {
   const zhangsan = await createMember("zhangsan@bot.test", "张三");
   const lisi = await createMember("lisi@bot.test", "李四");
 
-  return { cp, db, baseUrl, adminAuth, zhangsan, lisi };
+  return { cp, db, baseUrl, adminAuth, prov, model, zhangsan, lisi };
 }
 
 describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
-  it("keeps 0011_bots_groups_and_inbox.sql strictly static DDL without dynamic SQL", async () => {
-    const migrationPath = fileURLToPath(
-      new URL("../../migrations/0011_bots_groups_and_inbox.sql", import.meta.url)
-    );
-    const sql = await fs.readFile(migrationPath, "utf8");
-    expect(sql).toContain("ding.shichen");
-    expect(sql).not.toMatch(/\bPREPARE\b/i);
-    expect(sql).not.toMatch(/\bEXECUTE\b/i);
-    expect(sql).not.toMatch(/\bDO\s+\$\$/i);
+  it("keeps 0011 and 0012 bot migrations strictly static DDL without dynamic SQL", async () => {
+    for (const file of ["0011_bots_groups_and_inbox.sql", "0012_org_bot_model.sql"]) {
+      const migrationPath = fileURLToPath(
+        new URL(`../../migrations/${file}`, import.meta.url)
+      );
+      const sql = await fs.readFile(migrationPath, "utf8");
+      expect(sql).toContain("ding.shichen");
+      expect(sql).not.toMatch(/\bPREPARE\b/i);
+      expect(sql).not.toMatch(/\bEXECUTE\b/i);
+      expect(sql).not.toMatch(/\bDO\s+\$\$/i);
+    }
   });
 
   it(
-    "supports creating bot, drafting from session, silent memory extraction, and editing in customize",
+    "supports manual bot creation with onboarding clarification, blocks drafting/session model switching, configures org botModelId, runs two-stage tool tasks with activity states, and extracts silent memory",
     async () => {
-      const { baseUrl, zhangsan } = await setupCloudBotTestCluster();
+      const { baseUrl, adminAuth, prov, model, zhangsan } = await setupCloudBotTestCluster();
 
-    // 1. 普通云端对话后原位提炼可修改短稿并创建 Bot
-    const directSess = await rpcCall<SessionSummary>(
-      baseUrl,
-      zhangsan.accessToken,
-      "session.create",
-      { title: "值班汇总约定" }
-    );
-    await rpcCall(
-      baseUrl,
-      zhangsan.accessToken,
-      "session.send",
-      { sessionId: directSess.id, content: "帮我每天汇总核心接口超时情况并按严重度排序" },
-      directSess.id
-    );
-    await waitForCondition(
-      () =>
-        rpcCall<SessionDetail>(
+      // 0. 已移除从普通对话提炼创建 Bot 的 RPC
+      await expect(
+        rpcCall(baseUrl, zhangsan.accessToken, "bot.draftFromSession", { sessionId: "sess_any" })
+      ).rejects.toThrow();
+
+      // 1. 中控配置 Bot 运行模型（支持校验无效模型，并支持 selected_users 模型对所有成员 Bot 生效）
+      const restrictedModelRes = await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: prov.id,
+          modelKey: "mock-echo-agent",
+          label: "Bot Dedicated Model",
+          enabled: true,
+          visibility: "selected_users",
+          grantedUserIds: []
+        })
+      });
+      expect(restrictedModelRes.status).toBe(200);
+      const restrictedModel = (await restrictedModelRes.json()) as { id: string };
+
+      const badPatch = await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ botModelId: "nonexistent_model" })
+      });
+      expect(badPatch.status).toBe(400);
+
+      const okPatch = await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ botModelId: restrictedModel.id })
+      });
+      expect(okPatch.status).toBe(200);
+      const updatedOrg = (await okPatch.json()) as { botModelId?: string | null };
+      expect(updatedOrg.botModelId).toBe(restrictedModel.id);
+
+      // 2. 手动创建 Bot 后自动触发首次澄清对话并产出思考与收尾状态
+      const created = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        {
+          name: "值班助手",
+          instructions: "每天汇总核心接口超时情况并按严重度排序"
+        }
+      );
+      expect(created.bot.name).toBe("值班助手");
+      expect(created.session.kind).toBe("bot_dm");
+      expect(created.session.modelId).toBeUndefined();
+
+      // Bot 私聊不允许设置或切换模型
+      await expect(
+        rpcCall(
           baseUrl,
           zhangsan.accessToken,
-          "session.get",
-          { sessionId: directSess.id },
-          directSess.id
-        ),
-      (d) => d.session.status === "idle" && d.events.some((e) => e.event.type === "message.completed")
-    );
-
-    const draft = await rpcCall<{ suggestedName: string; draftInstructions: string }>(
-      baseUrl,
-      zhangsan.accessToken,
-      "bot.draftFromSession",
-      { sessionId: directSess.id },
-      directSess.id
-    );
-    expect(draft.suggestedName).toBeTruthy();
-    expect(draft.draftInstructions).toContain("核心接口超时");
-
-    const created = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
-      baseUrl,
-      zhangsan.accessToken,
-      "bot.create",
-      {
-        name: "值班助手",
-        instructions: draft.draftInstructions,
-        sourceSessionId: directSess.id
-      }
-    );
-    expect(created.bot.name).toBe("值班助手");
-    expect(created.session.kind).toBe("bot_dm");
-
-    // 2. 验证默认无虚拟桌面画面（vncAvailable === false）
-    const dmDetailBefore = await rpcCall<SessionDetail>(
-      baseUrl,
-      zhangsan.accessToken,
-      "session.get",
-      { sessionId: created.session.id },
-      created.session.id
-    );
-    expect(dmDetailBefore.environment?.vncAvailable).toBe(false);
-
-    // 3. 在一对一对话里交代偏好，后台静默提取长期记忆且后续轮次生效
-    await rpcCall(
-      baseUrl,
-      zhangsan.accessToken,
-      "session.send",
-      {
-        sessionId: created.session.id,
-        content: "记住以后输出一律不超过三条要点"
-      },
-      created.session.id
-    );
-
-    const dmAfterTurn1 = await waitForCondition(
-      () =>
-        rpcCall<SessionDetail>(
-          baseUrl,
-          zhangsan.accessToken,
-          "session.get",
-          { sessionId: created.session.id },
+          "session.updateMode",
+          { sessionId: created.session.id, modelId: model.id },
           created.session.id
-        ),
-      (d) => d.events.some((e) => e.event.type === "message.completed")
-    );
-    // 事件流不产生任何工具步骤或记忆整理动态流
-    expect(dmAfterTurn1.events.every((e) => !e.event.type.startsWith("tool."))).toBe(true);
+        )
+      ).rejects.toThrow(/不支持切换模型/);
 
-    const botDetail = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
-      botId: created.bot.id
-    });
-    expect(botDetail.memoryContent).toContain("不超过三条要点");
+      const dmOnboarding = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: created.session.id },
+            created.session.id
+          ),
+        (d) =>
+          d.events.some((e) => e.event.type === "message.completed") &&
+          d.events.some((e) => e.event.type === "bot.activity" && e.event.state === "idle")
+      );
+      expect(dmOnboarding.environment?.vncAvailable).toBe(false);
+      const onboardStates = dmOnboarding.events
+        .filter((e) => e.event.type === "bot.activity")
+        .map((e) => (e.event.type === "bot.activity" ? e.event.state : ""));
+      expect(onboardStates).toEqual(["thinking", "idle"]);
+      const onboardMsg = dmOnboarding.events.find((e) => e.event.type === "message.completed");
+      expect(
+        onboardMsg?.event.type === "message.completed" ? onboardMsg.event.content : ""
+      ).toContain("核心接口超时");
 
-    // 4. 在自定义里修改说明与记忆，下一轮立即使用更新后的记忆
-    const updatedBot = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
-      botId: created.bot.id,
-      instructions: "专注接口稳定性值班。",
-      memoryContent: "- 约定所有报告均附带负责人姓名"
-    });
-    expect(updatedBot.memoryContent).toContain("附带负责人姓名");
+      // 3. 简单对话只直接回复（不产生多余快回），并后台静默提取长期记忆
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        {
+          sessionId: created.session.id,
+          content: "记住以后输出一律不超过三条要点",
+          modelId: "ignored_client_model"
+        },
+        created.session.id
+      );
 
-    await rpcCall(
-      baseUrl,
-      zhangsan.accessToken,
-      "session.send",
-      {
-        sessionId: created.session.id,
-        content: "按之前的约定整理今日报告"
-      },
-      created.session.id
-    );
+      const dmAfterTurn1 = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: created.session.id },
+            created.session.id
+          ),
+        (d) => d.events.filter((e) => e.event.type === "message.completed").length >= 2
+      );
+      expect(dmAfterTurn1.events.every((e) => !e.event.type.startsWith("tool."))).toBe(true);
+      expect(dmAfterTurn1.events.filter((e) => e.event.type === "message.completed")).toHaveLength(2);
 
-    const dmAfterTurn2 = await waitForCondition(
-      () =>
-        rpcCall<SessionDetail>(
-          baseUrl,
-          zhangsan.accessToken,
-          "session.get",
-          { sessionId: created.session.id },
-          created.session.id
-        ),
-      (d) => d.events.filter((e) => e.event.type === "message.completed").length >= 2
-    );
-    const lastCompleted = [...dmAfterTurn2.events]
-      .reverse()
-      .find((e) => e.event.type === "message.completed");
-    expect(
-      lastCompleted?.event.type === "message.completed" ? lastCompleted.event.content : ""
-    ).toContain("附带负责人姓名");
+      const botDetail = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.get", {
+        botId: created.bot.id
+      });
+      expect(botDetail.memoryContent).toContain("不超过三条要点");
+
+      // 4. 在自定义里修改说明与记忆，下一轮立即使用更新后的记忆
+      const updatedBot = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+        botId: created.bot.id,
+        instructions: "专注接口稳定性值班。",
+        memoryContent: "- 约定所有报告均附带负责人姓名"
+      });
+      expect(updatedBot.memoryContent).toContain("附带负责人姓名");
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        {
+          sessionId: created.session.id,
+          content: "按之前的约定整理今日报告"
+        },
+        created.session.id
+      );
+
+      const dmAfterTurn2 = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: created.session.id },
+            created.session.id
+          ),
+        (d) => d.events.filter((e) => e.event.type === "message.completed").length >= 3
+      );
+      const lastCompleted = [...dmAfterTurn2.events]
+        .reverse()
+        .find((e) => e.event.type === "message.completed");
+      expect(
+        lastCompleted?.event.type === "message.completed" ? lastCompleted.event.content : ""
+      ).toContain("附带负责人姓名");
+
+      // 5. 需要调用工具的任务：thinking -> 先发快速回复 -> working -> 工具完成后发最终结果 -> idle
+      const prevCountBeforeTask = dmAfterTurn2.events.filter(
+        (e) => e.event.type === "message.completed"
+      ).length;
+      const prevSeqBeforeTask = dmAfterTurn2.events[dmAfterTurn2.events.length - 1]?.seq ?? 0;
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        {
+          sessionId: created.session.id,
+          content: "[bot-task] 查一下当前集群状态"
+        },
+        created.session.id
+      );
+
+      const dmAfterTask = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: created.session.id },
+            created.session.id
+          ),
+        (d) =>
+          d.events.filter((e) => e.event.type === "message.completed").length >=
+            prevCountBeforeTask + 2 &&
+          d.events.some(
+            (e) =>
+              e.seq > prevSeqBeforeTask &&
+              e.event.type === "bot.activity" &&
+              e.event.state === "idle"
+          )
+      );
+      const taskEvents = dmAfterTask.events.filter((e) => e.seq > prevSeqBeforeTask);
+      const taskActivityStates = taskEvents
+        .filter((e) => e.event.type === "bot.activity")
+        .map((e) => (e.event.type === "bot.activity" ? e.event.state : ""));
+      expect(taskActivityStates).toEqual(["thinking", "working", "idle"]);
+      const taskMessages = taskEvents
+        .filter((e) => e.event.type === "message.completed")
+        .map((e) => (e.event.type === "message.completed" ? e.event.content : ""));
+      expect(taskMessages).toHaveLength(2);
+      expect(taskMessages[0]).toContain("马上去处理");
+      expect(taskMessages[1]).toContain("已完成任务处理");
     },
     30_000
   );
@@ -455,15 +542,21 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
           { sessionId: groupSess.id },
           groupSess.id
         ),
-      (d) => d.events.some((e) => e.event.type === "message.completed")
+      (d) =>
+        d.events.some(
+          (e) => e.event.type === "message.completed" && e.event.content.includes("记下")
+        )
     );
     const botReplies = afterRoutineChat.events.filter((e) => e.event.type === "message.completed");
-    expect(botReplies.length).toBeGreaterThanOrEqual(1);
-    const routineReply = botReplies[0]!;
-    if (routineReply.event.type === "message.completed") {
-      expect(routineReply.event.sender?.name).toBe("发布助手");
-      expect(routineReply.event.content).toContain("记下");
-    }
+    expect(botReplies.length).toBeGreaterThanOrEqual(2);
+    expect(
+      botReplies.some(
+        (r) =>
+          r.event.type === "message.completed" &&
+          r.event.sender?.name === "发布助手" &&
+          r.event.content.includes("记下")
+      )
+    ).toBe(true);
 
     // 验证口头约定已进入现有的例行任务列表
     const routines = await rpcCall<RoutineDefinition[]>(

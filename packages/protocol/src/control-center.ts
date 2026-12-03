@@ -155,6 +155,7 @@ export const OrganizationSummarySchema = z.object({
   maxRunningSandboxes: z.number().int().positive().optional(),
   sandboxImage: z.string(),
   systemInstructionsPrefix: z.string(),
+  botModelId: z.string().nullable().optional(),
   mcpPolicy: McpSecurityPolicySchema.optional(),
   webToolsConfig: OrgWebToolsSettingsSchema.optional(),
   createdAt: z.string(),
@@ -1383,7 +1384,7 @@ export const InternalBotInvokeRequestSchema = z.object({
   botName: z.string().min(1),
   instructions: z.string().default(""),
   memoryContent: z.string().default(""),
-  triggerKind: z.enum(["message", "routine_due", "decision_resume"]),
+  triggerKind: z.enum(["message", "routine_due", "decision_resume", "onboarding"]),
   modelId: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   history: z.array(InternalBotHistoryMessageSchema).default([]),
@@ -1403,6 +1404,7 @@ export type InternalBotInvokeRequest = z.infer<typeof InternalBotInvokeRequestSc
  */
 export const InternalBotInvokeResponseSchema = z.object({
   status: z.enum(["completed", "silent", "decision_requested"]),
+  quickReplyContent: z.string().optional(),
   replyContent: z.string().optional(),
   decision: z
     .object({
@@ -1414,24 +1416,3 @@ export const InternalBotInvokeResponseSchema = z.object({
   updatedMemoryContent: z.string().optional()
 });
 export type InternalBotInvokeResponse = z.infer<typeof InternalBotInvokeResponseSchema>;
-
-/**
- * 中控请求轻量沙箱从已有对话历史提炼 Bot 定义短稿的内部请求 Schema。
- * @author ding.shichen
- */
-export const InternalBotDraftRequestSchema = z.object({
-  sessionTitle: z.string().optional(),
-  modelId: z.string().optional(),
-  history: z.array(InternalBotHistoryMessageSchema).default([])
-});
-export type InternalBotDraftRequest = z.infer<typeof InternalBotDraftRequestSchema>;
-
-/**
- * 从已有对话提炼出的可改 Bot 定义短稿结果 Schema。
- * @author ding.shichen
- */
-export const InternalBotDraftResponseSchema = z.object({
-  suggestedName: z.string().trim().min(1).max(80),
-  draftInstructions: z.string().trim().min(1)
-});
-export type InternalBotDraftResponse = z.infer<typeof InternalBotDraftResponseSchema>;

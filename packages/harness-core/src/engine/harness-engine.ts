@@ -66,8 +66,6 @@ import {
   type IFileSystemDriver,
   type IHarnessDriver,
   type InlineDiffComment,
-  type InternalBotDraftRequest,
-  type InternalBotDraftResponse,
   type InternalBotInvokeRequest,
   type InternalBotInvokeResponse,
   type LlmProviderId,
@@ -174,8 +172,8 @@ import {
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
 import {
-  draftCloudBotFromHistory,
-  runCloudBotInvocation
+  runCloudBotInvocation,
+  type RunCloudBotInvocationDeps
 } from "./bot-invocation-runner.js";
 import { createId, nowIso } from "../utils/id.js";
 import {
@@ -6082,10 +6080,15 @@ export class HarnessEngine {
    * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片。
    * @author ding.shichen
    */
-  async invokeCloudBot(req: InternalBotInvokeRequest): Promise<InternalBotInvokeResponse> {
+  async invokeCloudBot(
+    req: InternalBotInvokeRequest,
+    callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange">
+  ): Promise<InternalBotInvokeResponse> {
     const settings = await this.getSettings();
     return runCloudBotInvocation(req, {
       driver: this.driver,
+      onQuickReply: callbacks?.onQuickReply,
+      onActivityChange: callbacks?.onActivityChange,
       resolveChatModel: async (input) => {
         const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
         const cfg =
@@ -6102,27 +6105,6 @@ export class HarnessEngine {
             input.runId
           )
         );
-      }
-    });
-  }
-
-  /**
-   * 供云端中控从当前对话历史提炼可修改的 Bot 名称与职责约定短稿。
-   * @author ding.shichen
-   */
-  async draftCloudBot(req: InternalBotDraftRequest): Promise<InternalBotDraftResponse> {
-    const settings = await this.getSettings();
-    return draftCloudBotFromHistory(req, {
-      resolveChatModel: async (modelId) => {
-        try {
-          const target = this.resolveModelExecutionTarget(settings, modelId, false);
-          return createChatModel(
-            target.config,
-            this.createModelFactoryOptionsForTarget(target, "bot-draft", "interactive", true)
-          );
-        } catch {
-          return null;
-        }
       }
     });
   }

@@ -53,6 +53,7 @@ const UpdateOrgSchema = z.object({
   sessionSpaceRetentionDays: z.number().int().positive().optional(),
   sandboxImage: z.string().trim().min(1).optional(),
   systemInstructionsPrefix: z.string().max(8000).optional(),
+  botModelId: z.string().trim().min(1).nullable().optional(),
   mcpPolicy: McpSecurityPolicySchema.optional()
 });
 
