@@ -9604,9 +9604,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   updateCloudGroupParticipants: async (input) => {
-    const { executionMode, client } = get();
+    const { executionMode, client, currentUser, activeSessionId } = get();
     if (executionMode !== "cloud") return null;
     const updated = await client.call("session.updateParticipants", input);
+    const selfLeft =
+      input.removeParticipant?.type === "user" &&
+      Boolean(currentUser?.id) &&
+      input.removeParticipant.id === currentUser?.id;
+    if (selfLeft) {
+      if (activeSessionId === input.sessionId) {
+        clearActiveSubscription();
+      }
+      set((s) => ({
+        sessions: s.sessions.filter((sess) => sess.id !== input.sessionId)
+      }));
+      if (activeSessionId === input.sessionId) {
+        const remaining = get().sessions.filter((sess) => !sess.isArchived);
+        if (remaining[0]) {
+          await get().selectSession(remaining[0].id, true);
+        } else {
+          await get().createNewSession();
+        }
+      }
+      return updated;
+    }
     set((s) => ({
       sessions: s.sessions.map((sess) => (sess.id === updated.id ? updated : sess))
     }));

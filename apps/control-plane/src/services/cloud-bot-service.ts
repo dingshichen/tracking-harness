@@ -183,6 +183,7 @@ export function isEventVisibleToUser(envelope: HarnessEventEnvelope, userId: str
 
 export class CloudBotService {
   private readonly bus = new EventEmitter();
+  private readonly sessionSubscribers = new Map<string, Set<() => void>>();
   private readonly coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly activeDrains = new Set<string>();
   private readonly activeBotRuns = new Map<string, number>();
@@ -252,27 +253,67 @@ export class CloudBotService {
       clearTimeout(timer);
     }
     this.idleTimers.clear();
+    this.sessionSubscribers.clear();
   }
 
   /**
-   * 订阅指定云端 Bot 私聊或群聊会话的实时事件（已按订阅用户自动过滤目标决策人短卡片）。
+   * 订阅指定云端 Bot 私聊或群聊会话的实时事件（已按订阅用户自动过滤目标决策人短卡片），
+   * 并支持在成员退出或被请出群时立即注销推送流。
    * @author ding.shichen
    */
   subscribeSessionEvents(
     sessionId: string,
     subscriberUserId: string,
-    listener: (envelope: HarnessEventEnvelope) => void
+    listener: (envelope: HarnessEventEnvelope) => void,
+    onRevoked?: () => void
   ): () => void {
     const channel = `session:${sessionId}`;
+    const subKey = `${sessionId}::${subscriberUserId}`;
+    let active = true;
     const handler = (envelope: HarnessEventEnvelope) => {
+      if (!active) return;
       if (isEventVisibleToUser(envelope, subscriberUserId)) {
         listener(envelope);
       }
     };
+    const revokeCleanup = () => {
+      if (!active) return;
+      active = false;
+      this.bus.off(channel, handler);
+      onRevoked?.();
+    };
+    let set = this.sessionSubscribers.get(subKey);
+    if (!set) {
+      set = new Set();
+      this.sessionSubscribers.set(subKey, set);
+    }
+    set.add(revokeCleanup);
     this.bus.on(channel, handler);
     return () => {
+      active = false;
       this.bus.off(channel, handler);
+      const bucket = this.sessionSubscribers.get(subKey);
+      if (bucket) {
+        bucket.delete(revokeCleanup);
+        if (bucket.size === 0) {
+          this.sessionSubscribers.delete(subKey);
+        }
+      }
     };
+  }
+
+  private revokeSessionSubscriber(sessionId: string, userId: string): void {
+    const subKey = `${sessionId}::${userId}`;
+    const bucket = this.sessionSubscribers.get(subKey);
+    if (!bucket) return;
+    this.sessionSubscribers.delete(subKey);
+    for (const fn of Array.from(bucket)) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   async isManagedChatSession(sessionId: string): Promise<boolean> {
@@ -779,11 +820,59 @@ export class CloudBotService {
     }
 
     if (input.removeParticipant) {
+      const targetType = input.removeParticipant.type;
+      const targetId = input.removeParticipant.id.trim();
+      const isSelfLeave = targetType === "user" && targetId === actorUserId;
+
+      if (!isSelfLeave) {
+        const targetRes = await this.db.query<{ added_by_user_id: string | null }>(
+          `SELECT added_by_user_id FROM cc_session_participants
+           WHERE session_id = $1 AND participant_type = $2 AND participant_id = $3
+           LIMIT 1`,
+          [row.id, targetType, targetId]
+        );
+        const targetRow = targetRes.rows[0];
+        if (
+          targetRow &&
+          row.owner_user_id !== actorUserId &&
+          targetRow.added_by_user_id !== actorUserId
+        ) {
+          throw new HttpError(403, "FORBIDDEN", "仅群创建者或邀请人可请出该成员。");
+        }
+      }
+
       await this.db.query(
         `DELETE FROM cc_session_participants
          WHERE session_id = $1 AND participant_type = $2 AND participant_id = $3`,
-        [row.id, input.removeParticipant.type, input.removeParticipant.id]
+        [row.id, targetType, targetId]
       );
+
+      if (targetType === "user") {
+        this.revokeSessionSubscriber(row.id, targetId);
+        await this.db
+          .query(
+            `UPDATE cc_user_cloud_preferences
+             SET last_active_session_id = NULL, updated_at = NOW()
+             WHERE org_id = $1 AND user_id = $2 AND last_active_session_id = $3`,
+            [orgId, targetId, row.id]
+          )
+          .catch(() => {});
+      } else if (targetType === "bot") {
+        const timerKey = `${targetId}::${row.id}`;
+        const pendingTimer = this.coalesceTimers.get(timerKey);
+        if (pendingTimer) {
+          clearTimeout(pendingTimer);
+          this.coalesceTimers.delete(timerKey);
+        }
+        await this.db
+          .query(
+            `UPDATE cc_bot_inbox
+             SET status = 'done', lease_expires_at = NULL, updated_at = NOW()
+             WHERE bot_id = $1 AND session_id = $2 AND status = 'pending'`,
+            [targetId, row.id]
+          )
+          .catch(() => {});
+      }
     }
 
     await this.db.query("UPDATE cc_cloud_sessions SET updated_at = NOW() WHERE id = $1", [row.id]);
@@ -799,10 +888,21 @@ export class CloudBotService {
     if (row.org_id !== actor.orgId) {
       throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
     }
+    if (row.kind === "group") {
+      const memberRes = await this.db.query<{ participant_id: string }>(
+        `SELECT participant_id FROM cc_session_participants
+         WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+        [row.id, actor.userId]
+      );
+      if (memberRes.rows[0]) {
+        return row;
+      }
+      throw new HttpError(403, "SESSION_ACCESS_DENIED", "会话不存在或当前账号无权访问。");
+    }
     if (row.owner_user_id === actor.userId || (actor.allowAdminInOrg && actor.isAdmin)) {
       return row;
     }
-    if (row.kind === "group" || row.kind === "bot_dm") {
+    if (row.kind === "bot_dm") {
       const memberRes = await this.db.query<{ participant_id: string }>(
         `SELECT participant_id FROM cc_session_participants
          WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
@@ -828,14 +928,22 @@ export class CloudBotService {
     return row;
   }
 
-  async listParticipants(sessionId: string): Promise<SessionParticipant[]> {
+  async listParticipants(
+    sessionId: string,
+    opts?: {
+      viewerUserId?: string;
+      ownerUserId?: string;
+      sessionKind?: ChatSessionRow["kind"];
+    }
+  ): Promise<SessionParticipant[]> {
     const res = await this.db.query<{
       participant_type: "user" | "bot";
       participant_id: string;
+      added_by_user_id: string | null;
       user_name: string | null;
       bot_name: string | null;
     }>(
-      `SELECT p.participant_type, p.participant_id,
+      `SELECT p.participant_type, p.participant_id, p.added_by_user_id,
               u.display_name AS user_name,
               b.name AS bot_name
        FROM cc_session_participants p
@@ -847,11 +955,24 @@ export class CloudBotService {
     );
     return res.rows
       .filter((r) => Boolean(r.user_name || r.bot_name))
-      .map((r) => ({
-        type: r.participant_type,
-        id: r.participant_id,
-        name: (r.participant_type === "user" ? r.user_name : r.bot_name) || r.participant_id
-      }));
+      .map((r) => {
+        const isSelfUser =
+          r.participant_type === "user" &&
+          Boolean(opts?.viewerUserId) &&
+          r.participant_id === opts?.viewerUserId;
+        const canRemove =
+          opts?.sessionKind === "group" &&
+          Boolean(opts?.viewerUserId) &&
+          !isSelfUser &&
+          (opts?.ownerUserId === opts?.viewerUserId ||
+            r.added_by_user_id === opts?.viewerUserId);
+        return {
+          type: r.participant_type,
+          id: r.participant_id,
+          name: (r.participant_type === "user" ? r.user_name : r.bot_name) || r.participant_id,
+          ...(opts?.sessionKind === "group" ? { canRemove } : {})
+        };
+      });
   }
 
   async buildChatSessionSummary(
@@ -860,7 +981,11 @@ export class CloudBotService {
   ): Promise<SessionSummary> {
     const [participants, seqRes, unreadRes] = await Promise.all([
       row.kind === "group" || row.kind === "bot_dm"
-        ? this.listParticipants(row.id)
+        ? this.listParticipants(row.id, {
+            viewerUserId,
+            ownerUserId: row.owner_user_id,
+            sessionKind: row.kind
+          })
         : Promise.resolve([]),
       this.db.query<{ max_seq: number | null }>(
         "SELECT MAX(seq)::int AS max_seq FROM cc_chat_events WHERE session_id = $1",
@@ -910,8 +1035,11 @@ export class CloudBotService {
        LEFT JOIN cc_session_participants p
          ON p.session_id = s.id AND p.participant_type = 'user' AND p.participant_id = $2
        WHERE s.org_id = $1
-         AND s.kind IN ('bot_dm', 'group')
-         AND (s.owner_user_id = $2 OR p.participant_id IS NOT NULL)
+         AND (
+           (s.kind = 'bot_dm' AND (s.owner_user_id = $2 OR p.participant_id IS NOT NULL))
+           OR
+           (s.kind = 'group' AND p.participant_id IS NOT NULL)
+         )
        ORDER BY s.updated_at DESC`,
       [orgId, userId]
     );
@@ -1461,6 +1589,24 @@ export class CloudBotService {
       return;
     }
 
+    const isBotStillInGroup = async (): Promise<boolean> => {
+      if (sess.kind !== "group") return true;
+      const memberCheck = await this.db.query<{ participant_id: string }>(
+        `SELECT participant_id FROM cc_session_participants
+         WHERE session_id = $1 AND participant_type = 'bot' AND participant_id = $2
+         LIMIT 1`,
+        [sess.id, bot.id]
+      );
+      return Boolean(memberCheck.rows[0]);
+    };
+
+    if (!(await isBotStillInGroup())) {
+      await this.db.query("UPDATE cc_bot_inbox SET status = 'done', updated_at = NOW() WHERE id = ANY($1::text[])", [
+        ids
+      ]);
+      return;
+    }
+
     const triggerUserId = first.trigger_user_id || sess.owner_user_id || bot.owner_user_id;
     const invocationId =
       first.kind === "decision_resume" && first.invocation_id
@@ -1518,6 +1664,15 @@ export class CloudBotService {
         triggerUserId,
         invokePayload
       );
+
+      // 若调用期间该 Bot 已被请出群聊，丢弃本次结果不再发言或落库
+      if (!(await isBotStillInGroup())) {
+        await this.db.query(
+          "UPDATE cc_bot_inbox SET status = 'done', lease_expires_at = NULL, updated_at = NOW() WHERE id = ANY($1::text[])",
+          [ids]
+        );
+        return;
+      }
 
       // 1. 若有口头约定的例行任务或稍后跟进，直接落入现有 Routines
       if (response.scheduledRoutines.length > 0) {
