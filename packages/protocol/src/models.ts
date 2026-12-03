@@ -402,6 +402,7 @@ export const BotSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(80),
   dmSessionId: z.string().min(1),
+  isOwner: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });

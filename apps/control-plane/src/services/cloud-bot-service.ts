@@ -119,6 +119,8 @@ export interface CloudBotServiceOptions {
   decisionReminderAfterMs?: number;
   buildRuntimeContextHeader: (orgId: string, userId: string, workspaceId: string) => Promise<string>;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void>;
+  onRoutinesDeleted?: (routineIds: string[]) => void;
+  onSessionsDeleted?: (sessionIds: string[]) => void;
 }
 
 function parseJsonValue<T>(raw: unknown, fallback: T): T {
@@ -140,19 +142,20 @@ function formatMessagePreview(text: string, senderName?: string): string {
   return full.length > 72 ? `${full.slice(0, 72)}…` : full;
 }
 
-function mapBotSummary(row: BotRow): BotSummary {
+function mapBotSummary(row: BotRow, viewerUserId?: string): BotSummary {
   return {
     id: row.id,
     name: row.name,
     dmSessionId: row.dm_session_id,
+    ...(viewerUserId ? { isOwner: row.owner_user_id === viewerUserId } : {}),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
   };
 }
 
-function mapBotDetail(row: BotRow): BotDetail {
+function mapBotDetail(row: BotRow, viewerUserId?: string): BotDetail {
   return {
-    ...mapBotSummary(row),
+    ...mapBotSummary(row, viewerUserId),
     instructions: row.instructions ?? "",
     memoryContent: row.memory_content ?? ""
   };
@@ -295,11 +298,11 @@ export class CloudBotService {
     const out: BotSummary[] = [];
     for (const row of res.rows) {
       if (row.owner_user_id === userId) {
-        out.push(mapBotSummary(row));
+        out.push(mapBotSummary(row, userId));
       } else {
         const dmId = await this.ensureUserBotDmSession(orgId, userId, row);
         out.push({
-          ...mapBotSummary(row),
+          ...mapBotSummary(row, userId),
           dmSessionId: dmId
         });
       }
@@ -354,7 +357,7 @@ export class CloudBotService {
     }
     const dmSessionId = await this.ensureUserBotDmSession(orgId, userId, row);
     return {
-      ...mapBotDetail(row),
+      ...mapBotDetail(row, userId),
       dmSessionId
     };
   }
@@ -424,7 +427,7 @@ export class CloudBotService {
 
     const sessionSummary = await this.buildChatSessionSummary(sessionRow, owner.userId);
     return {
-      bot: mapBotDetail(botRow),
+      bot: mapBotDetail(botRow, owner.userId),
       session: sessionSummary
     };
   }
@@ -478,14 +481,14 @@ export class CloudBotService {
 
     const dmSessionId = await this.ensureUserBotDmSession(orgId, actor.userId, updated);
     return {
-      ...mapBotDetail(updated),
+      ...mapBotDetail(updated, actor.userId),
       dmSessionId
     };
   }
 
   async deleteBot(
     orgId: string,
-    actor: { userId: string; isAdmin?: boolean },
+    actor: { userId: string; email?: string; sourceIp?: string; isAdmin?: boolean },
     botId: string
   ): Promise<{ deleted: boolean }> {
     const res = await this.db.query<BotRow>(
@@ -496,8 +499,48 @@ export class CloudBotService {
     if (!row) {
       return { deleted: false };
     }
-    if (row.owner_user_id !== actor.userId && !actor.isAdmin) {
-      throw new HttpError(403, "FORBIDDEN", "仅创建者或管理员可删除该 Bot。");
+    if (row.owner_user_id !== actor.userId) {
+      throw new HttpError(403, "FORBIDDEN", "仅创建者可删除该 Bot。");
+    }
+
+    // 取消该 Bot 在收件箱里的防抖合并计时器与空闲休眠计时器
+    const botPrefix = `${row.id}::`;
+    for (const [key, timer] of this.coalesceTimers.entries()) {
+      if (key.startsWith(botPrefix)) {
+        clearTimeout(timer);
+        this.coalesceTimers.delete(key);
+      }
+    }
+    const idleTimer = this.idleTimers.get(row.runtime_space_id);
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      this.idleTimers.delete(row.runtime_space_id);
+    }
+
+    const dmRes = await this.db.query<{ id: string }>(
+      "SELECT id FROM cc_cloud_sessions WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2",
+      [orgId, row.id]
+    );
+    const dmSessionIds = dmRes.rows.map((r) => r.id);
+
+    const routineRes =
+      dmSessionIds.length > 0
+        ? await this.db.query<{ id: string }>(
+            `SELECT id FROM cc_routines
+             WHERE org_id = $1 AND (bot_id = $2 OR target_session_id = ANY($3::text[]))`,
+            [orgId, row.id, dmSessionIds]
+          )
+        : await this.db.query<{ id: string }>(
+            "SELECT id FROM cc_routines WHERE org_id = $1 AND bot_id = $2",
+            [orgId, row.id]
+          );
+    const routineIds = routineRes.rows.map((r) => r.id);
+
+    if (routineIds.length > 0) {
+      this.options.onRoutinesDeleted?.(routineIds);
+    }
+    if (dmSessionIds.length > 0) {
+      this.options.onSessionsDeleted?.(dmSessionIds);
     }
 
     await this.sandboxManager.removeSandbox?.(row.runtime_space_id, true).catch(() => {});
@@ -505,13 +548,44 @@ export class CloudBotService {
       await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
     }
 
-    await this.db.query("DELETE FROM cc_cloud_sessions WHERE kind = 'bot_dm' AND bot_id = $1", [
-      row.id
-    ]);
-    await this.db.query("DELETE FROM cc_session_participants WHERE participant_type = 'bot' AND participant_id = $1", [
-      row.id
-    ]);
-    await this.db.query("DELETE FROM cc_bots WHERE id = $1", [row.id]);
+    await this.db.transaction(async (tx) => {
+      if (routineIds.length > 0) {
+        await tx.query("DELETE FROM cc_routines WHERE id = ANY($1::text[])", [routineIds]);
+      }
+      await tx.query("DELETE FROM cc_bot_inbox WHERE bot_id = $1", [row.id]);
+      await tx.query("DELETE FROM cc_bot_decisions WHERE bot_id = $1", [row.id]);
+      await tx.query(
+        "DELETE FROM cc_session_participants WHERE participant_type = 'bot' AND participant_id = $1",
+        [row.id]
+      );
+      if (dmSessionIds.length > 0) {
+        await tx.query(
+          `UPDATE cc_user_cloud_preferences
+           SET last_active_session_id = NULL, updated_at = NOW()
+           WHERE org_id = $1 AND last_active_session_id = ANY($2::text[])`,
+          [orgId, dmSessionIds]
+        );
+      }
+      await tx.query("DELETE FROM cc_cloud_sessions WHERE kind = 'bot_dm' AND bot_id = $1", [
+        row.id
+      ]);
+      await tx.query("DELETE FROM cc_bots WHERE id = $1", [row.id]);
+    });
+
+    await this.audit
+      .record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email || actor.userId,
+        action: "bot.delete",
+        targetType: "bot",
+        targetId: row.id,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { name: row.name, deletedDmSessions: dmSessionIds.length, deletedRoutines: routineIds.length }
+      })
+      .catch(() => {});
+
     return { deleted: true };
   }
 
@@ -1212,6 +1286,19 @@ export class CloudBotService {
     oneShot?: boolean;
   }): Promise<{ sessionId: string; runId: string }> {
     const runId = newId("rtnrun");
+    const [botExists, sessExists] = await Promise.all([
+      this.db.query<{ id: string }>(
+        "SELECT id FROM cc_bots WHERE id = $1 AND org_id = $2 LIMIT 1",
+        [input.botId, input.orgId]
+      ),
+      this.db.query<{ id: string }>(
+        "SELECT id FROM cc_cloud_sessions WHERE id = $1 AND org_id = $2 LIMIT 1",
+        [input.targetSessionId, input.orgId]
+      )
+    ]);
+    if (!botExists.rows[0] || !sessExists.rows[0]) {
+      return { sessionId: input.targetSessionId, runId };
+    }
     await this.db.query(
       `INSERT INTO cc_bot_inbox (
          id, org_id, bot_id, session_id, trigger_user_id, kind, payload_json, status
@@ -1519,6 +1606,22 @@ export class CloudBotService {
         invokePayload
       );
 
+      // 若调用期间该 Bot 或目标会话已被删除，停止写入残留事件或定时任务
+      const [stillBot, stillSess] = await Promise.all([
+        this.db.query<{ id: string }>("SELECT id FROM cc_bots WHERE id = $1 LIMIT 1", [bot.id]),
+        this.db.query<{ id: string }>("SELECT id FROM cc_cloud_sessions WHERE id = $1 LIMIT 1", [
+          sess.id
+        ])
+      ]);
+      if (!stillBot.rows[0] || !stillSess.rows[0]) {
+        await this.db
+          .query("UPDATE cc_bot_inbox SET status = 'done', updated_at = NOW() WHERE id = ANY($1::text[])", [
+            ids
+          ])
+          .catch(() => {});
+        return;
+      }
+
       // 1. 若有口头约定的例行任务或稍后跟进，直接落入现有 Routines
       if (response.scheduledRoutines.length > 0) {
         await this.persistScheduledBotRoutines(
@@ -1595,6 +1698,12 @@ export class CloudBotService {
         [ids]
       );
     } catch (err) {
+      const stillBot = await this.db
+        .query<{ id: string }>("SELECT id FROM cc_bots WHERE id = $1 LIMIT 1", [bot.id])
+        .catch(() => ({ rows: [] }));
+      if (!stillBot.rows[0]) {
+        return;
+      }
       const errMsg = err instanceof Error ? err.message : String(err);
       await this.db.query(
         `UPDATE cc_bot_inbox

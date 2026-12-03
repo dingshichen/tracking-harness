@@ -528,4 +528,126 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     },
     30_000
   );
+
+  it(
+    "deletes bot with full cascade cleanup (DM sessions, group participants, routines & scheduler) and rejects non-owners",
+    async () => {
+      const { cp, db, baseUrl, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+      const created = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "待删助手", instructions: "负责每日定时汇总告警" }
+      );
+
+      // 拉入群聊，并口头约定一条例行任务
+      const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+        kind: "group",
+        title: "运维测试群",
+        participantUserIds: [lisi.user.id],
+        participantBotIds: [created.bot.id]
+      });
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: grp.id, content: "@待删助手 每天早上 9 点帮我检查构建状态" },
+        grp.id
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: grp.id },
+            grp.id
+          ),
+        (d) => d.events.some((e) => e.event.type === "message.completed")
+      );
+
+      const routinesBefore = await rpcCall<RoutineDefinition[]>(
+        baseUrl,
+        zhangsan.accessToken,
+        "routine.list"
+      );
+      const botRoutine = routinesBefore.find((r) => r.botId === created.bot.id);
+      expect(botRoutine).toBeDefined();
+      expect(cp.scheduler.hasScheduledJob(botRoutine!.id)).toBe(true);
+
+      // 非创建者（李四）不能删除别人的 Bot
+      await expect(
+        rpcCall(baseUrl, lisi.accessToken, "bot.delete", { botId: created.bot.id })
+      ).rejects.toThrow("仅创建者");
+
+      // 只删普通私聊会话（session.delete）不应误删 Bot 本身
+      const extraBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        { name: "保留助手", instructions: "保留测试" }
+      );
+      const delSessRes = await rpcCall<{ deleted: boolean }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.delete",
+        { sessionId: extraBot.session.id },
+        extraBot.session.id
+      );
+      expect(delSessRes.deleted).toBe(true);
+      const botsStillHaveExtra = await rpcCall<BotSummary[]>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.list"
+      );
+      expect(botsStillHaveExtra.some((b) => b.id === extraBot.bot.id)).toBe(true);
+
+      // 创建者删除「待删助手」
+      const delBotRes = await rpcCall<{ deleted: boolean }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.delete",
+        { botId: created.bot.id }
+      );
+      expect(delBotRes.deleted).toBe(true);
+
+      // 1. bot.list 与 session.list 对任何成员都不再包含该 Bot 与其私聊
+      for (const tok of [zhangsan.accessToken, lisi.accessToken]) {
+        const botsAfter = await rpcCall<BotSummary[]>(baseUrl, tok, "bot.list");
+        expect(botsAfter.some((b) => b.id === created.bot.id)).toBe(false);
+        const sessAfter = await rpcCall<SessionSummary[]>(baseUrl, tok, "session.list");
+        expect(sessAfter.some((s) => s.id === created.session.id)).toBe(false);
+      }
+
+      // 2. 群成员名单不再包含被删 Bot
+      const grpDetailAfter = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: grp.id },
+        grp.id
+      );
+      expect(
+        (grpDetailAfter.session.participants ?? []).some(
+          (p) => p.type === "bot" && p.id === created.bot.id
+        )
+      ).toBe(false);
+
+      // 3. 名下例行任务从数据库和调度器清理，不会再触发
+      expect(cp.scheduler.hasScheduledJob(botRoutine!.id)).toBe(false);
+      const routinesAfter = await rpcCall<RoutineDefinition[]>(
+        baseUrl,
+        zhangsan.accessToken,
+        "routine.list"
+      );
+      expect(routinesAfter.some((r) => r.id === botRoutine!.id)).toBe(false);
+      const dbRoutineCheck = await db.query<{ id: string }>(
+        "SELECT id FROM cc_routines WHERE id = $1",
+        [botRoutine!.id]
+      );
+      expect(dbRoutineCheck.rows).toHaveLength(0);
+    },
+    30_000
+  );
 });

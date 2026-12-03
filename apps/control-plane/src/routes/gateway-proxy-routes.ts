@@ -608,7 +608,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       try {
         const res = await deps.cloudBotService.deleteBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, isAdmin },
+          { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp, isAdmin },
           String(params.botId ?? "")
         );
         return sendJsonRpcResult(reply, rpcId, res);
