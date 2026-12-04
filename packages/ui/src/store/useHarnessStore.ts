@@ -14,6 +14,8 @@ import {
   type AuthStatusResponse,
   type AuthTokensResponse,
   type AuthUser,
+  type BotAvatar,
+  type BotAvatarInput,
   type BotDecisionCard,
   type BotDetail,
   type BotShareScope,
@@ -142,6 +144,8 @@ import {
   type TaskNotificationKind,
   type ThemePreference
 } from "../utils/preferences.js";
+import { clearBotAvatarCache, seedBotAvatarCache } from "../utils/bot-avatar-cache.js";
+import { arrayBufferToBase64 } from "../utils/file-encoding.js";
 import {
   clearAllSessionBuckets,
   clearCloudSessionBuckets,
@@ -720,6 +724,7 @@ export interface HarnessUiState {
   sideChatModelWarning: boolean;
   searchModalOpen: boolean;
   customizeModalOpen: boolean;
+  customizeTargetBotId: string | null;
   routinesModalOpen: boolean;
   settingsModalOpen: boolean;
   settingsFocusSection: SettingsSection | null;
@@ -1190,9 +1195,12 @@ export interface HarnessUiState {
   deleteModel: (modelId: string) => Promise<void>;
   refreshWorkspaceTree: () => Promise<void>;
   refreshCloudBotsAndMembers: () => Promise<void>;
+  openCustomizeForBot: (botId: string) => void;
+  uploadBotAvatar: (file: File) => Promise<BotAvatar>;
   createCloudBot: (input: {
     name: string;
     instructions: string;
+    avatar?: BotAvatarInput;
   }) => Promise<SessionSummary | null>;
   getCloudBotDetail: (botId: string) => Promise<BotDetail>;
   updateCloudBot: (patch: {
@@ -1200,6 +1208,7 @@ export interface HarnessUiState {
     name?: string;
     instructions?: string;
     memoryContent?: string;
+    avatar?: BotAvatarInput;
     shareScope?: BotShareScope;
     sharedUserIds?: string[];
   }) => Promise<BotDetail>;
@@ -3436,6 +3445,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sideChatModelWarning: false,
   searchModalOpen: false,
   customizeModalOpen: false,
+  customizeTargetBotId: null,
   routinesModalOpen: false,
   settingsModalOpen: false,
   settingsFocusSection: null,
@@ -3758,6 +3768,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   setControlCenterUrl: (url: string) => {
     const clean = url.trim().replace(/\/+$/, "");
+    if (clean !== get().controlCenterClient.getBaseUrl()) clearBotAvatarCache();
     get().controlCenterClient.setBaseUrl(clean);
     set({ controlCenterUrl: clean });
   },
@@ -4055,6 +4066,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   logoutFromControlCenter: async () => {
     clearAllSessionBuckets();
+    clearBotAvatarCache();
     clearActiveSubscription();
     const ephemeralToDispose = get().activeEphemeralSession;
     if (ephemeralToDispose) {
@@ -4443,6 +4455,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
 
     const tokens = await controlCenterClient.refreshWithToken(refreshToken, orgId);
+    clearBotAvatarCache();
     await platformBridge?.saveAuthSession?.({
       controlCenterUrl,
       refreshToken: tokens.refreshToken
@@ -6407,7 +6420,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         set({ searchModalOpen: open, ...(open ? { toastMessage: null } : {}) });
         break;
       case "customize":
-        set({ customizeModalOpen: open, ...(open ? { toastMessage: null } : {}) });
+        set({
+          customizeModalOpen: open,
+          customizeTargetBotId: null,
+          ...(open ? { toastMessage: null } : {})
+        });
         break;
       case "routines":
         set({ routinesModalOpen: open, ...(open ? { toastMessage: null } : {}) });
@@ -9589,12 +9606,44 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     });
   },
 
+  openCustomizeForBot: (botId) => {
+    set({
+      customizeModalOpen: true,
+      customizeTargetBotId: botId,
+      toastMessage: null
+    });
+  },
+
+  uploadBotAvatar: async (file) => {
+    const { controlCenterClient, activeOrg, currentUser } = get();
+    const baseUrl = controlCenterClient.getBaseUrl();
+    const buffer =
+      typeof file.arrayBuffer === "function"
+        ? await file.arrayBuffer()
+        : await new Response(file).arrayBuffer();
+    const contentBase64 = arrayBufferToBase64(buffer);
+    const uploaded = await controlCenterClient.uploadBotAvatar({
+      contentBase64,
+      mimeType: file.type || undefined
+    });
+    const dataUrl = `data:${uploaded.mimeType};base64,${contentBase64}`;
+    if (get().currentUser?.id === currentUser?.id && get().activeOrg?.id === activeOrg?.id && controlCenterClient.getBaseUrl() === baseUrl) {
+      seedBotAvatarCache(baseUrl, uploaded.url, dataUrl);
+    }
+    return {
+      kind: "upload",
+      avatarId: uploaded.avatarId,
+      url: uploaded.url
+    };
+  },
+
   createCloudBot: async (input) => {
     const { executionMode, client } = get();
     if (executionMode !== "cloud") return null;
     const created = await client.call("bot.create", {
       name: input.name.trim(),
-      instructions: input.instructions
+      instructions: input.instructions,
+      ...(input.avatar ? { avatar: input.avatar } : {})
     });
     set((s) => ({
       bots: [...s.bots.filter((b) => b.id !== created.bot.id), created.bot],
@@ -9641,6 +9690,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ? {
               ...b,
               name: updated.name,
+              ...(updated.avatar ? { avatar: updated.avatar } : {}),
               dmSessionId: updated.dmSessionId,
               ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
               ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
@@ -9651,12 +9701,42 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             }
           : b
       ),
-      sessions: s.sessions.map((sess) =>
-        sess.kind === "bot_dm" && sess.botId === updated.id
-          ? { ...sess, title: updated.name }
-          : sess
+      sessions: s.sessions.map((sess) => {
+        const nextParticipants = sess.participants?.map((part) =>
+          part.type === "bot" && part.id === updated.id
+            ? {
+                ...part,
+                name: updated.name,
+                ...(updated.avatar ? { avatar: updated.avatar } : {})
+              }
+            : part
+        );
+        if (sess.kind === "bot_dm" && sess.botId === updated.id) {
+          return {
+            ...sess,
+            title: updated.name,
+            ...(nextParticipants ? { participants: nextParticipants } : {})
+          };
+        }
+        return nextParticipants ? { ...sess, participants: nextParticipants } : sess;
+      }),
+      messages: s.messages.map((msg) =>
+        msg.sender?.kind === "bot" && msg.sender.id === updated.id
+          ? {
+              ...msg,
+              sender: {
+                ...msg.sender,
+                name: updated.name,
+                ...(updated.avatar ? { avatar: updated.avatar } : {})
+              }
+            }
+          : msg
+      ),
+      activeBotActivities: s.activeBotActivities.map((act) =>
+        act.botId === updated.id ? { ...act, botName: updated.name } : act
       )
     }));
+    clearCloudSessionBuckets();
     return updated;
   },
 

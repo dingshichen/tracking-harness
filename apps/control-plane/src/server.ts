@@ -81,6 +81,8 @@ export interface ControlPlaneOptions {
   botLeaseRenewIntervalMs?: number;
   /** Bot 收件箱 pending 扫描间隔毫秒数。 */
   botPendingScanIntervalMs?: number;
+  /** Bot 拍板短卡片超时提醒等待毫秒数。 */
+  botDecisionReminderAfterMs?: number;
 }
 
 export interface ControlPlaneInstance {
@@ -314,6 +316,14 @@ export async function createControlPlaneServer(
     buildRuntimeContextHeader
   });
 
+  const envDecisionReminderMs = Number(process.env.CONTROL_PLANE_BOT_DECISION_REMINDER_MS);
+  const botDecisionReminderAfterMs =
+    options.botDecisionReminderAfterMs !== undefined
+      ? options.botDecisionReminderAfterMs
+      : Number.isFinite(envDecisionReminderMs) && envDecisionReminderMs > 0
+        ? envDecisionReminderMs
+        : undefined;
+
   const cloudBotService = new CloudBotService(
     db,
     sandboxManager,
@@ -322,6 +332,7 @@ export async function createControlPlaneServer(
     {
       instanceId: lifecycle.instanceId,
       lifecycle,
+      decisionReminderAfterMs: botDecisionReminderAfterMs,
       leaseDurationMs: options.botLeaseDurationMs,
       leaseRenewIntervalMs: options.botLeaseRenewIntervalMs,
       pendingScanIntervalMs: options.botPendingScanIntervalMs,

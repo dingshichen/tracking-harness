@@ -20340,7 +20340,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       const offlineAfterRetry = await screen.findByTestId("session-sync-banner");
       expect(offlineAfterRetry.getAttribute("data-sync-kind")).toBe("offline");
 
-      // #196：恢复在线并校验无云端会话时仅展示简洁「暂无对话记录」
+      // #282：恢复在线且无云端会话时，常驻「Bot」「群聊」「聊天」三段标题且不渲染空态文案
       act(() => {
         useHarnessStore.setState({
           sessions: [],
@@ -20351,7 +20351,11 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
           dismissedSyncBannerSessionId: null
         });
       });
-      expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
+      expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
+      expect(within(sidebar).queryByText("暂无对话")).toBeNull();
+      expect(within(sidebar).getByTestId("sidebar-cloud-bots-section")).toBeTruthy();
+      expect(within(sidebar).getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
+      expect(within(sidebar).getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
       expect(within(sidebar).queryByTestId("sidebar-cloud-empty-hint")).toBeNull();
       expect(screen.queryByTestId("cloud-resume-empty-card")).toBeNull();
     } finally {
@@ -25105,6 +25109,9 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       expect(screen.getByTestId("sidebar-sessions-loading-pending").getAttribute("aria-busy")).toBe(
         "true"
       );
+      expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
       expect(screen.queryByText("暂无对话记录")).toBeNull();
       expect(screen.queryByText(/同步中/)).toBeNull();
 
@@ -25114,7 +25121,15 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       });
       expect(useHarnessStore.getState().sessionsLoading).toBe(false);
       expect(screen.queryByTestId("sidebar-sessions-skeleton")).toBeNull();
-      expect(screen.getByText("暂无对话记录")).toBeTruthy();
+      if (mode === "cloud") {
+        expect(screen.queryByText("暂无对话记录")).toBeNull();
+        expect(screen.queryByText("暂无对话")).toBeNull();
+        expect(screen.getByTestId("sidebar-cloud-bots-section")).toBeTruthy();
+        expect(screen.getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
+        expect(screen.getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
+      } else {
+        expect(screen.getByText("暂无对话记录")).toBeTruthy();
+      }
 
       // 2. 慢查询（>=150ms）：切入重新查询，超过 150ms 后展示列表骨架且无 data-session-id / 同步中
       await act(async () => {
@@ -25129,6 +25144,9 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       const skeleton = screen.getByTestId("sidebar-sessions-skeleton");
       expect(skeleton.getAttribute("aria-busy")).toBe("true");
       expect(skeleton.querySelectorAll("[data-session-id]").length).toBe(0);
+      expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
       expect(screen.queryByText("暂无对话记录")).toBeNull();
       expect(screen.queryByText(/正在加载会话/)).toBeNull();
 

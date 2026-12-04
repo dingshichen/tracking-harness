@@ -35,13 +35,14 @@ import {
   X,
   XCircle
 } from "lucide-react";
-import {
-  getEnabledModels,
-  type AttachmentRef,
-  type ClarifyingQuestion,
-  type FileDiffRecord,
-  type WorkspaceFilePreviewResult
+import type {
+  AttachmentRef,
+  BotAvatar,
+  ClarifyingQuestion,
+  FileDiffRecord,
+  WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
+import { getEnabledModels } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   formatDurationCompact,
@@ -62,6 +63,7 @@ import {
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
 import { AgentActivityBar } from "./AgentActivityBar.js";
+import { BotAvatarView } from "./BotAvatar.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -1366,6 +1368,8 @@ const AssistantMessageRow: React.FC = () => {
   );
   const executionMode = useHarnessStore((s) => s.executionMode);
   const currentUser = useHarnessStore((s) => s.currentUser);
+  const bots = useHarnessStore((s) => s.bots);
+  const openCustomizeForBot = useHarnessStore((s) => s.openCustomizeForBot);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
   const pendingInterrupt = useHarnessStore((s) => s.pendingInterrupt);
   const diffs = storeMsg?.diffs ?? [];
@@ -1503,9 +1507,27 @@ const AssistantMessageRow: React.FC = () => {
   const isCloudImSession = executionMode === "cloud" && isImSession;
   const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
   const visibleDiffs = isImSession ? [] : diffs;
+  const botSenderId =
+    storeMsg?.sender?.kind === "bot"
+      ? storeMsg.sender.id
+      : activeSession?.kind === "bot_dm"
+        ? activeSession.botId
+        : undefined;
+  const liveBot = botSenderId ? bots.find((b) => b.id === botSenderId) : undefined;
+  const participantBot =
+    botSenderId && !liveBot
+      ? activeSession?.participants?.find((p) => p.type === "bot" && p.id === botSenderId)
+      : undefined;
   const botSenderName =
+    liveBot?.name ||
+    participantBot?.name ||
     storeMsg?.sender?.name ||
     (activeSession?.kind === "bot_dm" ? activeSession.title : "");
+  const botSenderAvatar: BotAvatar | undefined =
+    liveBot?.avatar ?? participantBot?.avatar ?? storeMsg?.sender?.avatar;
+  const canOpenBotCustomize = Boolean(
+    isCloudImSession && botSenderId && liveBot && liveBot.isOwner === true
+  );
 
   if (isCloudImSession && storeMsg?.isNotice) {
     return (
@@ -1668,17 +1690,30 @@ const AssistantMessageRow: React.FC = () => {
         ctxMenu.openContextMenu(e, menuItems);
       }}
     >
-      {isGroupChat && botSenderName && (
+      {isCloudImSession && botSenderName && (
         <div
-          data-testid={`group-msg-sender-${message.id}`}
+          data-testid={
+            isGroupChat
+              ? `group-msg-sender-${message.id}`
+              : `bot-msg-sender-${message.id}`
+          }
+          data-bot-sender-id={botSenderId}
           className="mb-1.5 flex items-center gap-1.5 text-xs text-fg-secondary"
         >
-          <span
-            aria-hidden="true"
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent"
-          >
-            {botSenderName.trim()[0] ?? "B"}
-          </span>
+          {canOpenBotCustomize ? (
+            <button
+              type="button"
+              data-testid={`msg-bot-avatar-btn-${message.id}`}
+              aria-label={`自定义 ${botSenderName}`}
+              title="自定义"
+              onClick={() => openCustomizeForBot(botSenderId!)}
+              className="inline-flex shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            >
+              <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
+            </button>
+          ) : (
+            <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
+          )}
           <span className="truncate font-medium text-fg">{botSenderName}</span>
         </div>
       )}
@@ -2110,6 +2145,7 @@ const ClarificationCard: React.FC<{
 
   return (
     <div
+      data-testid="chat-clarification-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-strong shadow-popover"
     >
       <div className="flex items-start justify-between gap-2">
@@ -2264,6 +2300,7 @@ const ApprovalCard: React.FC<{
 
   return (
     <div
+      data-testid="chat-approval-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
       <div className="flex items-center gap-2 text-sm font-semibold">
@@ -2507,6 +2544,7 @@ export const BotActivityStatusBar: React.FC = () => {
   const activeSession = useHarnessStore(
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
+  const bots = useHarnessStore((s) => s.bots);
   const activeBotActivities = useHarnessStore((s) => s.activeBotActivities);
   const abortRun = useHarnessStore((s) => s.abortRun);
 
@@ -2526,39 +2564,38 @@ export const BotActivityStatusBar: React.FC = () => {
       data-testid="bot-activity-status-bar"
       className="my-2 flex flex-wrap items-center gap-2"
     >
-      {activeBotActivities.map((item) => (
-        <div
-          key={`${item.botId}:${item.invocationId}`}
-          data-testid={`bot-activity-item-${item.botId}`}
-          data-bot-state={item.state}
-          className="inline-flex items-center gap-2 rounded-full border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
-        >
-          <span
-            aria-hidden="true"
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[10px] font-medium text-accent"
+      {activeBotActivities.map((item) => {
+        const liveBot = bots.find((b) => b.id === item.botId);
+        const displayBotName = liveBot?.name || item.botName;
+        return (
+          <div
+            key={`${item.botId}:${item.invocationId}`}
+            data-testid={`bot-activity-item-${item.botId}`}
+            data-bot-state={item.state}
+            className="inline-flex items-center gap-2 rounded-full border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
           >
-            {item.botName.trim()[0] ?? "B"}
-          </span>
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
-          <span className="font-medium text-fg">{item.botName}</span>
-          <span>{item.state === "working" ? "正在思考并处理任务..." : "正在思考..."}</span>
-          <button
-            type="button"
-            data-testid={`bot-activity-stop-${item.botId}`}
-            aria-label={`停止 ${item.botName}`}
-            title="停止"
-            onClick={() =>
-              void abortRun({
-                botId: item.botId,
-                invocationId: item.invocationId
-              })
-            }
-            className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-fg-secondary transition hover:bg-hover hover:text-fg"
-          >
-            <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-          </button>
-        </div>
-      ))}
+            <BotAvatarView avatar={liveBot?.avatar} name={displayBotName} size="xs" />
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+            <span className="font-medium text-fg">{displayBotName}</span>
+            <span>{item.state === "working" ? "正在思考并处理任务..." : "正在思考..."}</span>
+            <button
+              type="button"
+              data-testid={`bot-activity-stop-${item.botId}`}
+              aria-label={`停止 ${displayBotName}`}
+              title="停止"
+              onClick={() =>
+                void abortRun({
+                  botId: item.botId,
+                  invocationId: item.invocationId
+                })
+              }
+              className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -3473,7 +3510,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             </div>
             <BotActivityStatusBar />
             <BotDecisionShortCards />
-            <SessionErrorCard />
+            {!isImSession && <SessionErrorCard />}
           </div>
         ) : (
           <div className="mx-auto max-w-[740px]">
@@ -3503,10 +3540,14 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 </span>
               </div>
             )}
-            <McpRuntimeWarningCard />
-            <PendingInterruptCard platformBridge={platformBridge} />
+            {!isImSession && (
+              <>
+                <McpRuntimeWarningCard />
+                <PendingInterruptCard platformBridge={platformBridge} />
+              </>
+            )}
             <BotDecisionShortCards />
-            <SessionErrorCard />
+            {!isImSession && <SessionErrorCard />}
           </div>
         )}
       </ThreadPrimitive.Viewport>

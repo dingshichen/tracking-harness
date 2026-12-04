@@ -7,6 +7,7 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   AuthUser,
+  BotAvatarUploadResponse,
   CloudPreferences,
   CloudSessionResolveResponse,
   CompleteMcpOAuthCallbackInput,
@@ -525,5 +526,48 @@ export class ControlCenterClient {
 
   async listOrgMembers(): Promise<OrgDirectoryMember[]> {
     return this.request<OrgDirectoryMember[]>("/api/me/org-members");
+  }
+
+  /**
+   * 上传云端 Bot 自定义头像图片。
+   * @author ding.shichen
+   */
+  async uploadBotAvatar(input: {
+    contentBase64: string;
+    mimeType?: string;
+  }): Promise<BotAvatarUploadResponse> {
+    return this.request<BotAvatarUploadResponse>("/api/bot-avatars", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  /**
+   * 携带认证凭据拉取已持久化于中控的 Bot 上传头像二进制内容（仅允许同源相对路径，不向外部域暴露 Token）。
+   * @author ding.shichen
+   */
+  async fetchBotAvatarBlob(avatarPath: string, retryOn401 = true): Promise<Blob | null> {
+    if (!avatarPath.startsWith("/api/bot-avatars/")) {
+      return null;
+    }
+    const headers = new Headers();
+    if (this.accessToken) {
+      headers.set("Authorization", `Bearer ${this.accessToken}`);
+    }
+    const res = await fetchWithTransientRetry(
+      `${this.baseUrl}${avatarPath}`,
+      { method: "GET", headers },
+      true
+    );
+    if (res.status === 401 && retryOn401 && this.refreshToken) {
+      const refreshed = await this.tryRefresh();
+      if (refreshed) {
+        return this.fetchBotAvatarBlob(avatarPath, false);
+      }
+    }
+    if (!res.ok) {
+      return null;
+    }
+    return res.blob();
   }
 }
