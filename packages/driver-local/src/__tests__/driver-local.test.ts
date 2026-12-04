@@ -2151,7 +2151,7 @@ describe("driver-local", () => {
     try {
       const markerPath = path.join(root, "late-local-marker.txt");
       const ac = new AbortController();
-      const cmd = `node -e "setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(markerPath)},'late'),800)"`;
+      const cmd = `node -e "setTimeout(()=>require('fs').writeFileSync('late-local-marker.txt','late'),800)"`;
       const promise = driver.shell.execute(cmd, { signal: ac.signal, timeoutMs: 10_000 });
       setTimeout(() => ac.abort(), 80);
       const res = await promise;
