@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -27,7 +28,6 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  Users,
   WifiOff
 } from "lucide-react";
 import {
@@ -71,7 +71,9 @@ import {
 import {
   BotAvatarPicker,
   BotAvatarView,
+  GroupAvatarView,
   normalizeBotAvatarError,
+  ParticipantAvatarView,
   toBotAvatarInput
 } from "./BotAvatar.js";
 import {
@@ -363,6 +365,14 @@ export const LeftSidebar: React.FC = () => {
     () => (isCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
     [isCloudGroupedMode, ungroupedSessions]
   );
+  const botsById = useMemo(() => {
+    const map = new Map<string, (typeof bots)[number]>();
+    for (const bot of bots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [bots]);
+
   const groupChatCandidates = useMemo<
     Array<{ key: string; kind: "bot" | "user"; id: string; name: string; avatar?: BotAvatar }>
   >(() => {
@@ -379,7 +389,8 @@ export const LeftSidebar: React.FC = () => {
         key: `user:${m.userId}`,
         kind: "user" as const,
         id: m.userId,
-        name: m.displayName
+        name: m.displayName,
+        avatar: m.avatar
       }));
     return [...botItems, ...userItems];
   }, [bots, orgMembers, currentUser?.id]);
@@ -537,15 +548,19 @@ export const LeftSidebar: React.FC = () => {
           void toggleSessionPin(item.id);
         }
       },
-      {
-        id: "session-rename",
-        label: "重命名",
-        shortcut: "R",
-        shortcutKey: "r",
-        onSelect: () => {
-          setRenamingSessionId(item.id);
-        }
-      },
+      ...(item.kind === "bot_dm"
+        ? []
+        : [
+            {
+              id: "session-rename",
+              label: "重命名",
+              shortcut: "R",
+              shortcutKey: "r",
+              onSelect: () => {
+                setRenamingSessionId(item.id);
+              }
+            }
+          ]),
       ...(isImSession
         ? item.groupId
           ? [
@@ -623,7 +638,7 @@ export const LeftSidebar: React.FC = () => {
 
   const renderSessionRow = (item: SessionSummary) => {
     const active = item.id === effectiveSelectedSessionId;
-    const isRenaming = renamingSessionId === item.id;
+    const isRenaming = renamingSessionId === item.id && item.kind !== "bot_dm";
     const isImSession = item.kind === "bot_dm" || item.kind === "group";
     const liveBotForRow =
       item.kind === "bot_dm" && item.botId
@@ -702,7 +717,7 @@ export const LeftSidebar: React.FC = () => {
                 } else if (k === "p") {
                   e.preventDefault();
                   void toggleSessionPin(item.id);
-                } else if (k === "r") {
+                } else if (k === "r" && item.kind !== "bot_dm") {
                   e.preventDefault();
                   setRenamingSessionId(item.id);
                 } else if (k === "a") {
@@ -725,12 +740,13 @@ export const LeftSidebar: React.FC = () => {
                 />
               )}
               {item.kind === "group" ? (
-                <span
-                  aria-hidden="true"
-                  className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
-                >
-                  <Users className="h-3 w-3" />
-                </span>
+                <GroupAvatarView
+                  participants={item.participants ?? []}
+                  botsById={botsById}
+                  size="sm"
+                  className="mt-0.5"
+                  testId={`sidebar-group-avatar-${item.id}`}
+                />
               ) : (
                 item.kind === "bot_dm" && (
                   <BotAvatarView
@@ -2190,6 +2206,9 @@ export const LeftSidebar: React.FC = () => {
             </div>
 
             <div
+              role="listbox"
+              aria-multiselectable="true"
+              aria-label="选择群聊成员"
               data-testid="create-group-candidates-list"
               className="slim-scroll max-h-56 min-h-12 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle"
             >
@@ -2199,40 +2218,41 @@ export const LeftSidebar: React.FC = () => {
                     ? selectedGroupBotIds.includes(cand.id)
                     : selectedGroupUserIds.includes(cand.id);
                 return (
-                  <label
+                  <button
                     key={cand.key}
+                    type="button"
+                    role="option"
+                    aria-selected={checked}
                     data-testid={`create-group-candidate-${cand.kind}-${cand.id}`}
-                    className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
+                    onClick={() => {
+                      setGroupChatError(null);
+                      if (cand.kind === "bot") {
+                        setSelectedGroupBotIds((prev) =>
+                          checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
+                        );
+                      } else {
+                        setSelectedGroupUserIds((prev) =>
+                          checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
+                        );
+                      }
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition ${
+                      checked
+                        ? "bg-active font-medium text-fg"
+                        : "text-fg hover:bg-hover"
+                    }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
-                        setGroupChatError(null);
-                        if (cand.kind === "bot") {
-                          setSelectedGroupBotIds((prev) =>
-                            checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
-                          );
-                        } else {
-                          setSelectedGroupUserIds((prev) =>
-                            checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
-                          );
-                        }
-                      }}
-                      className="accent-accent"
+                    <ParticipantAvatarView
+                      type={cand.kind}
+                      avatar={cand.avatar}
+                      name={cand.name}
+                      size="sm"
                     />
-                    {cand.kind === "bot" ? (
-                      <BotAvatarView avatar={cand.avatar} name={cand.name} size="sm" />
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
-                      >
-                        {cand.name.trim()[0] ?? "?"}
-                      </span>
+                    <span className="min-w-0 flex-1 truncate">{cand.name}</span>
+                    {checked && (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                     )}
-                    <span className="truncate">{cand.name}</span>
-                  </label>
+                  </button>
                 );
               })}
             </div>

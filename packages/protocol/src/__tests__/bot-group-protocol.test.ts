@@ -97,6 +97,13 @@ describe("cloud bot & group chat protocol contracts", () => {
       displayName: "李四"
     });
     expect(member.displayName).toBe("李四");
+
+    const memberWithAvatar = OrgDirectoryMemberSchema.parse({
+      userId: "usr_3",
+      displayName: "王五",
+      avatar: { kind: "preset", presetId: "compass", color: "ocean" }
+    });
+    expect(memberWithAvatar.avatar?.kind).toBe("preset");
   });
 
   it("supports one-shot follow-up fields on RoutineDefinitionSchema and bot RPC schemas", () => {

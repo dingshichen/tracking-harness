@@ -42,7 +42,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button, Select } from "../primitives/index.js";
-import { BotAvatarView } from "./BotAvatar.js";
+import { ParticipantAvatarView } from "./BotAvatar.js";
 import {
   isAwaitingInterruptStatus,
   isBotOrGroupSession,
@@ -414,6 +414,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     abortRun,
     activeBotActivities,
     bots,
+    orgMembers,
     clientId,
     activeSessionControl,
     sessionControlTakenOverBy,
@@ -659,7 +660,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       insertName: string;
       label: string;
       avatarKind?: "user" | "bot";
-      botAvatar?: BotAvatar;
+      avatar?: BotAvatar;
     }>
   >(() => {
     if (!atMatch) return [];
@@ -670,13 +671,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         .filter((p) => !(p.type === "user" && currentUserId && p.id === currentUserId))
         .map((p) => {
           const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
+          const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
           const displayName = liveBot?.name || p.name;
           return {
             key: `${p.type}:${p.id}`,
             insertName: displayName,
             label: displayName,
             avatarKind: p.type,
-            botAvatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : undefined
+            avatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : (p.avatar ?? liveUser?.avatar)
           };
         })
         .filter((cand) => cand.label.toLowerCase().includes(q))
@@ -691,7 +693,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         insertName: p,
         label: p
       }));
-  }, [atMatch, allPaths, isCloudImSession, isGroupChatSession, activeSession?.participants, bots]);
+  }, [atMatch, allPaths, isCloudImSession, isGroupChatSession, activeSession?.participants, bots, orgMembers]);
 
   type SlashPaletteItem =
     | { kind: "command"; key: string; cmd: string; desc: string }
@@ -2407,16 +2409,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               >
                 {cand.avatarKind ? (
                   <>
-                    {cand.avatarKind === "bot" ? (
-                      <BotAvatarView avatar={cand.botAvatar} name={cand.label} size="sm" />
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary"
-                      >
-                        {cand.label.trim()[0] ?? "?"}
-                      </span>
-                    )}
+                    <ParticipantAvatarView
+                      type={cand.avatarKind}
+                      avatar={cand.avatar}
+                      name={cand.label}
+                      size="sm"
+                    />
                     <span className="truncate text-fg">{cand.label}</span>
                   </>
                 ) : (

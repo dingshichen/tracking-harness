@@ -710,6 +710,7 @@ export interface HarnessUiState {
   rightInspectorOpen: boolean;
   imRightPanelTab: ImRightPanelTab;
   imLibraryPreviewArtifactId: string | null;
+  imLibraryPreviewFile: FilePreviewTarget | null;
   viewDensity: ViewDensity;
   openPanels: AuxPanelKind[];
   activeArtifactId: string | null;
@@ -904,6 +905,7 @@ export interface HarnessUiState {
   setImRightPanelTab: (tab: ImRightPanelTab) => void;
   openImRightPanelTab: (tab: ImRightPanelTab) => void;
   openImLibraryArtifact: (artifactId: string | null) => void;
+  openImLibraryFile: (target: FilePreviewTarget | null) => void;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
   setSessionReasoningEffort: (effort: ReasoningEffort | null) => Promise<void>;
@@ -1430,6 +1432,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   highlightedMessageId: null as string | null,
   imRightPanelTab: "details" as ImRightPanelTab,
   imLibraryPreviewArtifactId: null as string | null,
+  imLibraryPreviewFile: null as FilePreviewTarget | null,
   activeSessionBotProfile: null as (SessionBotProfile & { sessionId: string }) | null,
   sessionLibraryFiles: [] as SessionLibraryFileRecord[],
   sessionLibrarySessionId: null as string | null,
@@ -1740,11 +1743,16 @@ function buildHydrationPatchFromBucket(
             activeSessionControl: activeSnap.activeSessionControl,
             lastSeenSeq: activeSnap.lastSeenSeq,
             activeArtifactId: activeSnap.activeArtifactId,
-            imLibraryPreviewArtifactId: null
+            imLibraryPreviewArtifactId: null,
+            imLibraryPreviewFile: null
           }
         : expectedTargetSessionId
-          ? { loadingSessionId: expectedTargetSessionId, imLibraryPreviewArtifactId: null }
-          : { imLibraryPreviewArtifactId: null })
+          ? {
+              loadingSessionId: expectedTargetSessionId,
+              imLibraryPreviewArtifactId: null,
+              imLibraryPreviewFile: null
+            }
+          : { imLibraryPreviewArtifactId: null, imLibraryPreviewFile: null })
     }
   };
 }
@@ -3449,6 +3457,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   openPanels: [],
   activeArtifactId: null,
   imLibraryPreviewArtifactId: null,
+  imLibraryPreviewFile: null,
   activeDiffId: null,
   browserPaneMode: "preview",
   takeoverSurface: "browser",
@@ -5719,6 +5728,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       imRightPanelTab: tab,
       ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
         ? { imLibraryPreviewArtifactId: null }
+        : {}),
+      ...(tab !== "library" && s.imLibraryPreviewFile !== null
+        ? { imLibraryPreviewFile: null }
         : {})
     })),
   openImRightPanelTab: (tab: ImRightPanelTab) =>
@@ -5728,6 +5740,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sideChatOpen: false,
       ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
         ? { imLibraryPreviewArtifactId: null }
+        : {}),
+      ...(tab !== "library" && s.imLibraryPreviewFile !== null
+        ? { imLibraryPreviewFile: null }
         : {})
     })),
   openImLibraryArtifact: (artifactId: string | null) =>
@@ -5735,12 +5750,27 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       artifactId !== null
         ? {
             imLibraryPreviewArtifactId: artifactId,
+            imLibraryPreviewFile: null,
             imRightPanelTab: "library",
             rightInspectorOpen: true,
             sideChatOpen: false
           }
         : s.imLibraryPreviewArtifactId !== null
           ? { imLibraryPreviewArtifactId: null }
+          : {}
+    ),
+  openImLibraryFile: (target: FilePreviewTarget | null) =>
+    set((s) =>
+      target !== null
+        ? {
+            imLibraryPreviewFile: target,
+            imLibraryPreviewArtifactId: null,
+            imRightPanelTab: "library",
+            rightInspectorOpen: true,
+            sideChatOpen: false
+          }
+        : s.imLibraryPreviewFile !== null
+          ? { imLibraryPreviewFile: null }
           : {}
     ),
 
@@ -6535,7 +6565,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   closeWorktreeCleanupModal: () => set({ worktreeCleanupModal: null }),
 
-  openFilePreview: (target) => set({ filePreviewTarget: target }),
+  openFilePreview: (target) => {
+    const state = get();
+    if (
+      state.executionMode === "cloud" &&
+      isBotOrGroupSession(resolveActiveSession(state))
+    ) {
+      set({
+        imLibraryPreviewFile: target,
+        imLibraryPreviewArtifactId: null,
+        imRightPanelTab: "library",
+        rightInspectorOpen: true,
+        sideChatOpen: false
+      });
+      return;
+    }
+    set({ filePreviewTarget: target });
+  },
 
   closeFilePreview: () => set({ filePreviewTarget: null }),
 
@@ -6939,6 +6985,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             ? s.imLibraryPreviewArtifactId
             : null)
         : null;
+      const nextImLibraryPreviewFile =
+        isImTarget && !locatedArtifactId && isSameSession ? s.imLibraryPreviewFile : null;
       const nextOpenPanels = isImTarget
         ? []
         : isTakeoverSession
@@ -7031,11 +7079,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         lastSeenSeq: built.lastSeq,
         activeArtifactId: resolvedNextArtifactId,
         imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
+        imLibraryPreviewFile: nextImLibraryPreviewFile,
         activeDiffId: nextActiveDiffId,
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
         highlightedMessageId: null,
-        filePreviewTarget: isSameSession ? s.filePreviewTarget : null,
+        filePreviewTarget: !isImTarget && isSameSession ? s.filePreviewTarget : null,
         activeSessionBotProfile: detail.botProfile
           ? { sessionId, ...detail.botProfile }
           : null,
@@ -7217,6 +7266,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!trimmed) return;
     const { client, sessions, showToast } = get();
     const target = sessions.find((s) => s.id === sessionId);
+    if (target?.kind === "bot_dm") return;
     if (target && target.title === trimmed) return;
     const updated = await client.call("session.update", {
       sessionId,
@@ -9927,6 +9977,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => ({
       sessions: s.sessions.map((sess) => (sess.id === updated.id ? updated : sess))
     }));
+    syncCurrentBucketMetaToCache(get());
     return updated;
   },
 

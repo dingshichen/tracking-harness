@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   Code,
@@ -9,16 +10,20 @@ import {
   FileText,
   Globe,
   LayoutGrid,
+  Loader2,
   MoreHorizontal,
   PanelRightClose,
   Plus,
+  RotateCcw,
   X
 } from "lucide-react";
 import {
   classifyLibraryCategoryFromArtifactKind,
   isExcludedLibraryFilePath,
+  isMarkdownFilename,
   normalizeLibraryFilePath,
-  type SessionLibraryCategory
+  type SessionLibraryCategory,
+  type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
@@ -27,15 +32,16 @@ import {
   type ImRightPanelTab
 } from "../store/useHarnessStore.js";
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
-import { BotAvatarView, GroupAvatarView } from "./BotAvatar.js";
+import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
+import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
-function formatLibraryCategoryLabel(category: SessionLibraryCategory): string {
-  if (category === "page") return "页面";
-  if (category === "app") return "应用";
-  return "文件";
+function extractLibraryFileName(filePath: string): string {
+  const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? filePath;
 }
 
 function LibraryCategoryIcon({ category }: { category: SessionLibraryCategory }) {
@@ -84,8 +90,10 @@ export const BotGroupRightPanel: React.FC<{
     sessionLibraryFiles,
     sessionLibrarySessionId,
     imLibraryPreviewArtifactId,
+    imLibraryPreviewFile,
     openImLibraryArtifact,
-    openFilePreview,
+    openImLibraryFile,
+    client,
     refreshCloudBotsAndMembers,
     updateCloudGroupParticipants,
     theme,
@@ -97,6 +105,12 @@ export const BotGroupRightPanel: React.FC<{
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [previewTab, setPreviewTab] = useState<"preview" | "code">("preview");
   const [previewCopied, setPreviewCopied] = useState(false);
+  const [filePreview, setFilePreview] = useState<WorkspaceFilePreviewResult | null>(null);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileImgFailed, setFileImgFailed] = useState(false);
+  const [fileViewMode, setFileViewMode] = useState<"preview" | "code">("preview");
+  const [fileReloadNonce, setFileReloadNonce] = useState(0);
   const copiedTimerRef = useRef<number | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
 
@@ -130,7 +144,74 @@ export const BotGroupRightPanel: React.FC<{
   useEffect(() => {
     setPreviewTab("preview");
     setPreviewCopied(false);
-  }, [imLibraryPreviewArtifactId, activeSession?.id]);
+  }, [imLibraryPreviewArtifactId, imLibraryPreviewFile, activeSession?.id]);
+
+  useEffect(() => {
+    if (activeTab !== "library" || !imLibraryPreviewFile) {
+      setFilePreview(null);
+      setFileLoading(false);
+      setFileError(null);
+      setFileImgFailed(false);
+      return;
+    }
+    let cancelled = false;
+    const initial = imLibraryPreviewFile.initialData ?? null;
+    setFileImgFailed(false);
+    setFileViewMode("preview");
+    setFileError(null);
+    setPreviewCopied(false);
+
+    if (initial) {
+      setFilePreview(initial);
+      setFileLoading(false);
+      if (initial.kind !== "text" || !initial.truncated) {
+        return;
+      }
+    } else {
+      setFilePreview(null);
+      setFileLoading(true);
+    }
+
+    const effectiveSessionId = imLibraryPreviewFile.sessionId ?? activeSession?.id ?? undefined;
+    void loadWorkspaceFilePreview(client, {
+      path: imLibraryPreviewFile.path,
+      sessionId: effectiveSessionId,
+      maxLines: 1000,
+      bypassCache: fileReloadNonce > 0
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res) {
+          setFilePreview(res);
+          return;
+        }
+        if (!initial) {
+          const fallbackName =
+            imLibraryPreviewFile.name ?? extractLibraryFileName(imLibraryPreviewFile.path);
+          setFilePreview({
+            path: imLibraryPreviewFile.path,
+            name: fallbackName,
+            kind: "unsupported",
+            mimeType: imLibraryPreviewFile.mimeType ?? "application/octet-stream",
+            sizeBytes: imLibraryPreviewFile.sizeBytes ?? 0,
+            reason: "暂不支持预览此文件类型。"
+          });
+        }
+      })
+      .catch((err) => {
+        if (cancelled || initial) return;
+        setFileError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFileLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.id, activeTab, client, fileReloadNonce, imLibraryPreviewFile]);
 
   // 切换到群聊「成员」页时刷新可用成员名单
   useEffect(() => {
@@ -164,9 +245,14 @@ export const BotGroupRightPanel: React.FC<{
         setAddMemberOpen(false);
         return;
       }
-      if (activeTab === "library" && imLibraryPreviewArtifactId) {
+      if (activeTab === "library" && (imLibraryPreviewArtifactId || imLibraryPreviewFile)) {
         e.preventDefault();
-        openImLibraryArtifact(null);
+        if (imLibraryPreviewArtifactId) {
+          openImLibraryArtifact(null);
+        }
+        if (imLibraryPreviewFile) {
+          openImLibraryFile(null);
+        }
         return;
       }
       if (compact) {
@@ -180,10 +266,12 @@ export const BotGroupRightPanel: React.FC<{
     addMemberOpen,
     compact,
     imLibraryPreviewArtifactId,
+    imLibraryPreviewFile,
     isImSession,
     memberActionKey,
     moreMenuOpen,
     openImLibraryArtifact,
+    openImLibraryFile,
     rightInspectorOpen,
     setRightInspectorOpen
   ]);
@@ -195,6 +283,14 @@ export const BotGroupRightPanel: React.FC<{
     }
     return map;
   }, [bots]);
+
+  const orgMembersById = useMemo(() => {
+    const map = new Map<string, (typeof orgMembers)[number]>();
+    for (const member of orgMembers) {
+      map.set(member.userId, member);
+    }
+    return map;
+  }, [orgMembers]);
 
   const libraryItems = useMemo<LibraryEntryItem[]>(() => {
     if (!activeSession) return [];
@@ -241,7 +337,7 @@ export const BotGroupRightPanel: React.FC<{
         category: file.category,
         createdAtMs: Date.parse(file.createdAt) || 0,
         onOpen: () => {
-          openFilePreview({
+          openImLibraryFile({
             path: normPath,
             name: file.name,
             sessionId: activeSession.id,
@@ -257,8 +353,8 @@ export const BotGroupRightPanel: React.FC<{
   }, [
     activeSession,
     artifacts,
-    openFilePreview,
     openImLibraryArtifact,
+    openImLibraryFile,
     sessionLibraryFiles,
     sessionLibrarySessionId
   ]);
@@ -271,20 +367,37 @@ export const BotGroupRightPanel: React.FC<{
     activeTab === "library" && imLibraryPreviewArtifactId
       ? artifacts.find((a) => a.artifactId === imLibraryPreviewArtifactId) ?? null
       : null;
+  const previewFileTarget =
+    activeTab === "library" && !previewArtifact ? imLibraryPreviewFile : null;
 
   const canTogglePreviewCode =
     previewArtifact !== null &&
     previewArtifact.kind !== "code" &&
     previewArtifact.kind !== "json";
 
-  const handleCopyPreviewArtifact = async () => {
-    if (!previewArtifact) return;
-    await copyTextToClipboard(previewArtifact.content, showToast);
+  const previewFileDisplayName = previewFileTarget
+    ? filePreview?.name ||
+      previewFileTarget.name ||
+      extractLibraryFileName(previewFileTarget.path)
+    : "";
+  const previewFileMime = filePreview?.mimeType || previewFileTarget?.mimeType;
+  const isPreviewFileMarkdown =
+    filePreview?.kind === "text" &&
+    isMarkdownFilename(previewFileDisplayName, previewFileMime);
+  const previewFileImageDataUrl = buildImagePreviewDataUrl(filePreview);
+
+  const handleCopyPreviewText = async (text: string) => {
+    await copyTextToClipboard(text, showToast);
     setPreviewCopied(true);
     if (copiedTimerRef.current !== null) {
       window.clearTimeout(copiedTimerRef.current);
     }
     copiedTimerRef.current = window.setTimeout(() => setPreviewCopied(false), 1500);
+  };
+
+  const handleCopyPreviewArtifact = async () => {
+    if (!previewArtifact) return;
+    await handleCopyPreviewText(previewArtifact.content);
   };
 
   const handleDownloadPreviewArtifact = () => {
@@ -453,7 +566,11 @@ export const BotGroupRightPanel: React.FC<{
         {activeTab === "library" && (
           <div
             data-testid="im-right-panel-library"
-            className={previewArtifact ? "flex h-full min-h-0 flex-col" : undefined}
+            className={
+              previewArtifact || previewFileTarget
+                ? "flex h-full min-h-0 flex-col"
+                : undefined
+            }
           >
             {previewArtifact ? (
               <div
@@ -557,8 +674,142 @@ export const BotGroupRightPanel: React.FC<{
                   )}
                 </div>
               </div>
+            ) : previewFileTarget ? (
+              <div
+                data-testid="im-library-file-preview"
+                data-preview-kind={
+                  fileLoading
+                    ? "loading"
+                    : fileError
+                      ? "error"
+                      : (filePreview?.kind ?? "unknown")
+                }
+                className="flex min-h-0 flex-1 flex-col gap-2"
+              >
+                <div className="flex shrink-0 items-center gap-1 border-b border-subtle pb-2">
+                  <button
+                    type="button"
+                    data-testid="im-library-preview-back-btn"
+                    aria-label="返回资料库"
+                    onClick={() => openImLibraryFile(null)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <span
+                    data-testid="im-library-preview-title"
+                    title={previewFileDisplayName}
+                    className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
+                  >
+                    {previewFileDisplayName}
+                  </span>
+                  {isPreviewFileMarkdown && (
+                    <div className="flex shrink-0 items-center rounded-lg bg-hover p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        aria-label="预览"
+                        aria-pressed={fileViewMode === "preview"}
+                        onClick={() => setFileViewMode("preview")}
+                        className={`rounded-md px-1.5 py-0.5 transition ${
+                          fileViewMode === "preview"
+                            ? "bg-elevated text-fg"
+                            : "text-fg-secondary hover:text-fg"
+                        }`}
+                      >
+                        <Eye className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="源码"
+                        aria-pressed={fileViewMode === "code"}
+                        onClick={() => setFileViewMode("code")}
+                        className={`rounded-md px-1.5 py-0.5 transition ${
+                          fileViewMode === "code"
+                            ? "bg-elevated text-fg"
+                            : "text-fg-secondary hover:text-fg"
+                        }`}
+                      >
+                        <Code className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                  {filePreview?.kind === "text" && typeof filePreview.textContent === "string" && (
+                    <button
+                      type="button"
+                      aria-label="复制内容"
+                      onClick={() => void handleCopyPreviewText(filePreview.textContent ?? "")}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                    >
+                      {previewCopied ? (
+                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  data-testid="im-library-file-preview-body"
+                  className="slim-scroll flex min-h-0 flex-1 flex-col overflow-auto"
+                >
+                  {fileLoading ? (
+                    <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 text-fg-secondary">
+                      <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
+                      <span>加载中...</span>
+                    </div>
+                  ) : fileError ? (
+                    <div className="flex min-h-[160px] flex-col items-center justify-center gap-2.5 px-3 py-6 text-center">
+                      <AlertCircle className="h-5 w-5 text-danger" aria-hidden="true" />
+                      <span className="break-words text-xs text-fg-secondary">{fileError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setFileReloadNonce((n) => n + 1)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-xs text-fg hover:bg-hover"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>重试</span>
+                      </button>
+                    </div>
+                  ) : filePreview?.kind === "image" ? (
+                    previewFileImageDataUrl && !fileImgFailed ? (
+                      <div className="flex min-h-[160px] items-center justify-center overflow-auto rounded-lg border border-subtle bg-canvas p-2">
+                        <img
+                          src={previewFileImageDataUrl}
+                          alt={previewFileDisplayName}
+                          onError={() => setFileImgFailed(true)}
+                          className="max-h-[420px] max-w-full rounded object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex min-h-[160px] flex-col items-center justify-center gap-1.5 px-3 py-6 text-center text-fg-secondary">
+                        <AlertCircle className="h-5 w-5 text-fg-muted" aria-hidden="true" />
+                        <span>暂不支持预览</span>
+                      </div>
+                    )
+                  ) : filePreview?.kind === "text" ? (
+                    isPreviewFileMarkdown && fileViewMode === "preview" ? (
+                      <article className="font-editorial min-w-0 break-words leading-6 text-fg text-artifact-prose">
+                        <MarkdownContent content={filePreview.textContent ?? ""} />
+                      </article>
+                    ) : (
+                      <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed text-fg">
+                        {filePreview.textContent ?? ""}
+                      </pre>
+                    )
+                  ) : (
+                    <div className="flex min-h-[160px] flex-col items-center justify-center gap-1.5 px-3 py-6 text-center text-fg-secondary">
+                      <FileText className="h-6 w-6 text-fg-muted" aria-hidden="true" />
+                      <span className="font-medium text-fg">暂不支持预览</span>
+                      {filePreview?.reason && (
+                        <span className="text-[11px] text-fg-muted">{filePreview.reason}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             ) : (
-              <div data-testid="im-library-list" className="space-y-1.5">
+              <div data-testid="im-library-list" className="space-y-0.5">
                 {libraryItems.map((item) => (
                   <button
                     key={item.key}
@@ -566,7 +817,7 @@ export const BotGroupRightPanel: React.FC<{
                     data-testid="im-library-item"
                     data-library-category={item.category}
                     onClick={item.onOpen}
-                    className="flex w-full items-center gap-2.5 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition hover:bg-hover"
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover"
                   >
                     <LibraryCategoryIcon category={item.category} />
                     <span className="min-w-0 flex-1">
@@ -578,9 +829,6 @@ export const BotGroupRightPanel: React.FC<{
                           {item.subtitle}
                         </span>
                       )}
-                    </span>
-                    <span className="shrink-0 rounded-md bg-hover px-1.5 py-0.5 text-[10.5px] text-fg-secondary">
-                      {formatLibraryCategoryLabel(item.category)}
                     </span>
                   </button>
                 ))}
@@ -597,8 +845,12 @@ export const BotGroupRightPanel: React.FC<{
             <div className="space-y-1">
               {participants.map((part) => {
                 const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
+                const liveUser = part.type === "user" ? orgMembersById.get(part.id) : undefined;
                 const partName = liveBot?.name || part.name;
-                const partAvatar = liveBot?.avatar ?? part.avatar;
+                const partAvatar =
+                  part.type === "bot"
+                    ? (liveBot?.avatar ?? part.avatar)
+                    : (part.avatar ?? liveUser?.avatar);
                 const rowKey = `${part.type}:${part.id}`;
                 const menuOpen = memberActionKey === rowKey;
                 return (
@@ -607,16 +859,12 @@ export const BotGroupRightPanel: React.FC<{
                     data-testid={`group-member-row-${part.type}-${part.id}`}
                     className="group relative flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg hover:bg-hover"
                   >
-                    {part.type === "bot" ? (
-                      <BotAvatarView avatar={partAvatar} name={partName} size="sm" />
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated text-[11px] font-medium text-fg-secondary"
-                      >
-                        {partName.trim()[0] ?? "?"}
-                      </span>
-                    )}
+                    <ParticipantAvatarView
+                      type={part.type}
+                      avatar={partAvatar}
+                      name={partName}
+                      size="sm"
+                    />
                     <span className="min-w-0 flex-1 truncate">{partName}</span>
                     {part.canRemove && (
                       <div className="relative shrink-0" data-im-member-menu-root>
@@ -717,12 +965,12 @@ export const BotGroupRightPanel: React.FC<{
                         }}
                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-fg hover:bg-hover"
                       >
-                        <span
-                          aria-hidden="true"
-                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar text-[11px] font-medium text-fg-secondary"
-                        >
-                          {m.displayName.trim()[0] ?? "U"}
-                        </span>
+                        <ParticipantAvatarView
+                          type="user"
+                          avatar={m.avatar}
+                          name={m.displayName}
+                          size="sm"
+                        />
                         <span className="truncate">{m.displayName}</span>
                       </button>
                     ))}

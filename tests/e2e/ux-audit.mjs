@@ -20584,8 +20584,19 @@ async function main() {
         await wPage27.locator('[data-testid="im-library-preview-back-btn"]').click();
         await wPage27.locator('[data-testid="im-library-list"]').waitFor({ state: "visible", timeout: 5_000 });
         await wPage27.locator('[data-testid="im-right-library-item-weekly"], [data-testid="im-library-item"]').filter({ hasText: "weekly-brief.md" }).first().click();
-        await wPage27.locator('[data-testid="file-preview-modal"]').waitFor({ state: "visible", timeout: 10_000 });
-        await closeAnyModal(wPage27);
+        await wPage27.locator('[data-testid="im-library-file-preview"]').waitFor({ state: "visible", timeout: 10_000 });
+        const filePreviewModalCount27 = await wPage27.locator('[data-testid="file-preview-modal"]').count();
+        const chatColWidthAfterFileOpen = await wPage27.evaluate(
+          () => document.querySelector('[data-testid="main-conversation-column"]')?.getBoundingClientRect().width ?? 0
+        );
+        if (
+          filePreviewModalCount27 !== 0 ||
+          Math.abs(chatColWidthAfterFileOpen - chatColWidthBeforeLibOpen) > 2
+        ) {
+          throw new Error(`27 点开资料库文件应留在侧栏预览，不得弹出 FilePreviewModal (#316): modal=${filePreviewModalCount27}`);
+        }
+        await wPage27.locator('[data-testid="im-library-preview-back-btn"]').click();
+        await wPage27.locator('[data-testid="im-library-list"]').waitFor({ state: "visible", timeout: 5_000 });
         await wPage27.locator('[data-testid="im-right-tab-details"]').click();
 
         const assertImComposerChrome = async (label) => {
@@ -20707,7 +20718,8 @@ async function main() {
 
           // 划选助手回复文本后右键也不应出现「在侧边对话中追问」(#273)
           const selectedOk = await astBubble.evaluate((el) => {
-            const prose = el.querySelector('[data-testid="editorial-prose-block"]') || el;
+            const prose =
+              el.querySelector('[data-testid="im-message-prose"], [data-testid="editorial-prose-block"]') || el;
             const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
             let node = walker.nextNode();
             while (node && !(node.textContent || "").trim()) {
@@ -20856,7 +20868,16 @@ async function main() {
         }
         const createGroupDialogShot = await snap(wPage27, "27d-cloud-create-group-dialog.png");
         await wPage27.locator('[data-testid="create-group-title-input"]').fill("版本发布协同群");
-        await wPage27.locator('[data-testid="create-group-dialog-form"] input[type="checkbox"]').first().check();
+        const nativeCheckboxCount27 = await wPage27
+          .locator('[data-testid="create-group-dialog-form"] input[type="checkbox"]')
+          .count();
+        if (nativeCheckboxCount27 !== 0) {
+          throw new Error(`27 发起群聊名单不应使用原生复选框 (#324): count=${nativeCheckboxCount27}`);
+        }
+        await wPage27
+          .locator('[data-testid="create-group-candidates-list"] [data-testid^="create-group-candidate-"]')
+          .first()
+          .click();
         await wPage27.locator('[data-testid="create-group-submit-btn"]').click();
 
         await wPage27.waitForFunction(
@@ -21034,23 +21055,28 @@ async function main() {
           throw new Error(`27 Web 云端 Bot 与群聊遥测异常: ${JSON.stringify(telemetry)}`);
         }
 
-        // 6) 验证侧栏右键 Bot 私聊与群聊不出现「移动到分组」及服务端拒绝将 IM 会话移入会话分组 (#270)
-        const assertNoGroupMenuInImSidebar = async (sessionId, label) => {
+        // 6) 验证侧栏右键 Bot 私聊与群聊不出现「移动到分组」、Bot 私聊不出现「重命名」(#270/#317)及服务端拒绝将 IM 会话移入会话分组
+        const assertNoGroupMenuInImSidebar = async (sessionId, label, expectRename) => {
           const row = wPage27.locator(`[data-session-id="${sessionId}"]`);
           await row.waitFor({ state: "visible", timeout: 5_000 });
           await row.click({ button: "right" });
           const ctxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
           await ctxMenu.waitFor({ state: "visible", timeout: 5_000 });
-          await ctxMenu.getByText("重命名", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          await ctxMenu.getByText("置顶", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          const renameCount = await ctxMenu.getByText("重命名", { exact: true }).count();
+          if (expectRename ? renameCount === 0 : renameCount > 0) {
+            throw new Error(`27 ${label} 侧栏右键「重命名」存在性异常 (#317): count=${renameCount}`);
+          }
           if ((await ctxMenu.getByText("移动到分组").count()) > 0 || (await ctxMenu.getByText("+ 新建分组...").count()) > 0) {
             throw new Error(`27 ${label} 侧栏右键菜单不应包含「移动到分组」或「+ 新建分组...」(#270)`);
           }
           await wPage27.keyboard.press("Escape");
           await ctxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
         };
-        await assertNoGroupMenuInImSidebar(createdBot.dmSessionId, "Bot 私聊");
+        await assertNoGroupMenuInImSidebar(createdBot.dmSessionId, "Bot 私聊", false);
         if (grp27) {
-          await assertNoGroupMenuInImSidebar(grp27.id, "群聊");
+          await wPage27.locator(`[data-testid="sidebar-group-avatar-${grp27.id}"]`).waitFor({ state: "visible", timeout: 5_000 });
+          await assertNoGroupMenuInImSidebar(grp27.id, "群聊", true);
         }
         const tempSessionGroup27 = await rpcCloud27(
           "sessionGroup.create",
@@ -21443,9 +21469,10 @@ async function main() {
         await wPage29.getByTestId("sidebar-group-chats-section-add-btn").click();
         await wPage29.locator('[data-testid="create-group-title-input"]').fill("巡检协同群");
         await wPage29
-          .locator('[data-testid="create-group-dialog-form"] label', { hasText: "巡检助手" })
-          .locator('input[type="checkbox"]')
-          .check();
+          .locator('[data-testid="create-group-candidates-list"] [data-testid^="create-group-candidate-"]', {
+            hasText: "巡检助手"
+          })
+          .click();
         await wPage29.locator('[data-testid="create-group-submit-btn"]').click();
 
         await wPage29.waitForFunction(
@@ -21966,8 +21993,8 @@ async function main() {
         await page30A.getByTestId("sidebar-group-chats-section-add-btn").click();
         await page30A.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
         await page30A.locator('[data-testid="create-group-title-input"]').fill("审批协同群275");
-        await page30A.locator(`[data-testid="create-group-candidate-bot-${approvalBot.id}"] input[type="checkbox"]`).check();
-        await page30A.locator(`[data-testid="create-group-candidate-user-${memberBUserId}"] input[type="checkbox"]`).check();
+        await page30A.locator(`[data-testid="create-group-candidate-bot-${approvalBot.id}"]`).click();
+        await page30A.locator(`[data-testid="create-group-candidate-user-${memberBUserId}"]`).click();
         await page30A.locator('[data-testid="create-group-submit-btn"]').click();
         await page30A.waitForFunction(
           () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "审批协同群275",
@@ -22196,9 +22223,9 @@ async function main() {
         await page31.getByTestId("sidebar-group-chats-section-add-btn").click();
         await page31.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
         await page31.locator('[data-testid="create-group-title-input"]').fill("多Bot协同群276");
-        await page31.locator(`[data-testid="create-group-candidate-bot-${devBot.id}"] input[type="checkbox"]`).check();
-        await page31.locator(`[data-testid="create-group-candidate-bot-${legalBot.id}"] input[type="checkbox"]`).check();
-        await page31.locator(`[data-testid="create-group-candidate-user-${colleagueUserId}"] input[type="checkbox"]`).check();
+        await page31.locator(`[data-testid="create-group-candidate-bot-${devBot.id}"]`).click();
+        await page31.locator(`[data-testid="create-group-candidate-bot-${legalBot.id}"]`).click();
+        await page31.locator(`[data-testid="create-group-candidate-user-${colleagueUserId}"]`).click();
         await page31.locator('[data-testid="create-group-submit-btn"]').click();
         await page31.waitForFunction(
           () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "多Bot协同群276",

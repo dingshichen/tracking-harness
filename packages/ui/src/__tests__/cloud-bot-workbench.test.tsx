@@ -380,10 +380,13 @@ describe("cloud bot & group chat workbench UI", () => {
       </>
     );
 
-    // 创建后进入空会话立即展示「正在思考...」
-    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain("正在思考...");
+    // 创建后进入空会话立即展示克制单行「输入中…」（无边框胶囊、无停止按钮）
+    const statusBar = screen.getByTestId("bot-activity-status-bar");
+    expect(statusBar.textContent).toContain("巡检搭档 输入中…");
+    expect(statusBar.textContent).not.toContain("正在思考");
+    expect(screen.queryByTestId("bot-activity-stop-bot_new")).toBeNull();
 
-    // 收到服务端 bot.activity (working) 事件切换为「正在思考并处理任务...」
+    // 收到服务端 bot.activity (working) 事件仍保持克制短提示，不出现说明腔文案
     act(() => {
       useHarnessStore.getState().applyEventEnvelope({
         seq: 1,
@@ -399,9 +402,8 @@ describe("cloud bot & group chat workbench UI", () => {
         }
       });
     });
-    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain(
-      "正在思考并处理任务..."
-    );
+    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain("巡检搭档 输入中…");
+    expect(screen.getByTestId("bot-activity-status-bar").textContent).not.toContain("正在思考并处理任务");
 
     // 收到 idle 后状态栏消失
     act(() => {
@@ -1280,20 +1282,35 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.change(input, { target: { value: "" } });
       expect(screen.getByTestId("composer-stop-btn")).toBeTruthy();
 
-      // 点击群内单个 Bot 气泡的停止按钮 -> 仅传该 botId/invocationId 并乐观消掉该条，保留另一个 Bot
-      fireEvent.click(screen.getByTestId("bot-activity-stop-bot_a"));
+      // 时间线只保留单行「输入中…」提示，不再渲染重复停止按钮，停止入口统一在输入栏主按钮 (#314)
+      expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain(
+        "发布助手、周报助手 输入中…"
+      );
+      expect(screen.queryByTestId("bot-activity-stop-bot_a")).toBeNull();
+      expect(screen.queryByTestId("bot-activity-stop-bot_b")).toBeNull();
+
+      // 多 Bot 同时活跃时点击输入栏停止按钮 -> 调用 session.abort 全停
+      fireEvent.click(screen.getByTestId("composer-stop-btn"));
       await waitFor(() => {
         expect(callSpy).toHaveBeenCalledWith("session.abort", {
-          sessionId: grpSession.id,
-          botId: "bot_a",
-          invocationId: "inv_a"
+          sessionId: grpSession.id
         });
       });
-      await waitFor(() => {
-        expect(useHarnessStore.getState().activeBotActivities.map((a) => a.botId)).toEqual(["bot_b"]);
-      });
 
-      // 只剩 1 个忙碌 Bot 时直接点底部停止按钮，自动带上 bot_b
+      // 只剩 1 个忙碌 Bot 时再点底部停止按钮，自动带上 bot_b
+      act(() => {
+        useHarnessStore.setState({
+          activeBotActivities: [
+            {
+              botId: "bot_b",
+              botName: "周报助手",
+              invocationId: "inv_b",
+              state: "working",
+              updatedAt: "2026-12-03T01:01:00.000Z"
+            }
+          ]
+        });
+      });
       fireEvent.click(screen.getByTestId("composer-stop-btn"));
       await waitFor(() => {
         expect(callSpy).toHaveBeenCalledWith("session.abort", {
@@ -1606,11 +1623,11 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(screen.queryByText(/上下文已自动压缩/)).toBeNull();
       expect(container.querySelector('[data-pill-kind="diff"]')).toBeNull();
 
-      // bot_dm 空白区右键菜单正常打开，但不出现「切换内置终端」
+      // bot_dm 空白区右键菜单正常打开，不再包含「切换视图密度」与「切换内置终端」(#264/#319)
       const dmViewport = container.querySelector('[data-testid="main-conversation-column"] .slim-scroll');
       expect(dmViewport).toBeTruthy();
       fireEvent.contextMenu(dmViewport!);
-      expect(screen.getByText("切换视图密度")).toBeTruthy();
+      expect(screen.queryByText("切换视图密度")).toBeNull();
       expect(screen.queryByText("切换内置终端")).toBeNull();
       fireEvent.keyDown(window, { key: "Escape" });
 
@@ -2357,14 +2374,21 @@ describe("cloud bot & group chat workbench UI", () => {
       // 1) 已误入会话分组的 IM 会话打开后仍为即时通讯对话（不展示右侧检查器）
       expect(screen.queryByRole("complementary", { name: "右侧检查器" })).toBeNull();
 
-      // 2) 普通 bot_dm 与 group 侧栏右键菜单不出现「移动到分组」「+ 新建分组...」
-      for (const sid of [dmNormal.id, grpNormal.id]) {
+      // 2) 普通 bot_dm 右键菜单不含「重命名」，group 仍保留「重命名」，两者均不出现「移动到分组」「+ 新建分组...」(#270/#317)
+      for (const [sid, expectRename] of [
+        [dmNormal.id, false],
+        [grpNormal.id, true]
+      ] as const) {
         const row = document.querySelector(`[data-session-id="${sid}"]`) as HTMLElement;
         expect(row).toBeTruthy();
         fireEvent.contextMenu(row);
         const menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
         expect(menu).toBeTruthy();
-        expect(within(menu).getByText("重命名")).toBeTruthy();
+        if (expectRename) {
+          expect(within(menu).getByText("重命名")).toBeTruthy();
+        } else {
+          expect(within(menu).queryByText("重命名")).toBeNull();
+        }
         expect(within(menu).queryByText("移动到分组")).toBeNull();
         expect(within(menu).queryByText("+ 新建分组...")).toBeNull();
         expect(within(menu).queryByText("移出分组")).toBeNull();
@@ -2515,13 +2539,14 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(list).getByTestId("create-group-candidate-user-u_other")).toBeTruthy();
       expect(within(list).queryByTestId("create-group-candidate-user-u_self")).toBeNull();
 
-      // 勾选 Bot 与成员、群名留空提交 -> title 为 undefined，成员与 Bot 均传入
-      fireEvent.click(
-        within(within(list).getByTestId("create-group-candidate-bot-bot_1")).getByRole("checkbox")
-      );
-      fireEvent.click(
-        within(within(list).getByTestId("create-group-candidate-user-u_other")).getByRole("checkbox")
-      );
+      // 列表不使用原生复选框，整行点击 Bot 与成员并留空群名提交 (#271/#324)
+      expect(list.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+      const botCand = within(list).getByTestId("create-group-candidate-bot-bot_1");
+      const userCand = within(list).getByTestId("create-group-candidate-user-u_other");
+      fireEvent.click(botCand);
+      fireEvent.click(userCand);
+      expect(botCand.getAttribute("aria-selected")).toBe("true");
+      expect(userCand.getAttribute("aria-selected")).toBe("true");
       fireEvent.click(within(dialogForm).getByTestId("create-group-submit-btn"));
 
       await waitFor(() => {
@@ -3877,7 +3902,11 @@ describe("cloud bot & group chat workbench UI", () => {
 
       const libAAfterBack = within(panelA).getByTestId("im-library-list");
       fireEvent.click(within(libAAfterBack).getByText("dm-weekly.md"));
-      expect(await screen.findByTestId("file-preview-modal")).toBeTruthy();
+      expect(await within(panelA).findByTestId("im-library-file-preview")).toBeTruthy();
+      expect(screen.queryByTestId("file-preview-modal")).toBeNull();
+      expect(within(panelA).getByTestId("im-library-preview-title").textContent).toBe("dm-weekly.md");
+      fireEvent.click(within(panelA).getByTestId("im-library-preview-back-btn"));
+      expect(within(panelA).queryByTestId("im-library-file-preview")).toBeNull();
 
       // 3) 切换到 Bot B 私聊：详情与资料库立即切换且重置回「详情」，不串用 Bot A，且空资料库不出现说明文案
       await act(async () => {
@@ -4219,7 +4248,458 @@ describe("cloud bot & group chat workbench UI", () => {
         bootstrapControlCenter: origBootstrap,
         refreshCloudBotsAndMembers: origRefresh,
         filePreviewTarget: null,
-        imLibraryPreviewArtifactId: null
+        imLibraryPreviewArtifactId: null,
+        imLibraryPreviewFile: null
+      });
+    }
+  });
+
+  it("covers all IM polish issues (#312, #313, #314, #316, #317, #319, #321, #322, #323, #324, #325)", async () => {
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origRefresh = useHarnessStore.getState().refreshCloudBotsAndMembers;
+    const origClient = useHarnessStore.getState().client;
+    const origInnerWidth = window.innerWidth;
+
+    const humanAvatar = { kind: "preset", presetId: "compass", color: "sage" } as const;
+    const botAvatar = { kind: "preset", presetId: "feather", color: "ocean" } as const;
+
+    const directSession: SessionSummary = {
+      id: "sess_direct_batch",
+      title: "普通工作台对话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: "2026-12-04T01:00:00.000Z",
+      updatedAt: "2026-12-04T01:00:00.000Z"
+    };
+    const dmSession: SessionSummary = {
+      id: "sess_dm_batch",
+      title: "旧会话标题",
+      kind: "bot_dm",
+      botId: "bot_batch",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: "2026-12-04T01:01:00.000Z",
+      updatedAt: "2026-12-04T01:01:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_batch",
+      title: "研发同步群",
+      kind: "group",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      participants: [
+        { type: "bot", id: "bot_batch", name: "值班助手", avatar: botAvatar, canRemove: true },
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "user", id: "usr_lisi", name: "李四", avatar: humanAvatar, canRemove: true }
+      ],
+      createdAt: "2026-12-04T01:02:00.000Z",
+      updatedAt: "2026-12-04T01:02:00.000Z"
+    };
+    const emptyGrpSession: SessionSummary = {
+      id: "sess_grp_empty_batch",
+      title: "空成员群",
+      kind: "group",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      participants: [],
+      createdAt: "2026-12-04T01:03:00.000Z",
+      updatedAt: "2026-12-04T01:03:00.000Z"
+    };
+
+    const botDetail: BotDetail = {
+      id: "bot_batch",
+      name: "值班助手",
+      dmSessionId: dmSession.id,
+      instructions: "负责巡检与汇报。",
+      memoryContent: "",
+      avatar: botAvatar,
+      isOwner: true,
+      shareScope: "private",
+      sharedUserIds: [],
+      createdAt: "2026-12-04T01:00:00.000Z",
+      updatedAt: "2026-12-04T01:00:00.000Z"
+    };
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        if (sid === grpSession.id) {
+          return {
+            session: grpSession,
+            events: [
+              {
+                seq: 1,
+                sessionId: grpSession.id,
+                runId: "run_u_other",
+                timestamp: "2026-12-04T01:05:00.000Z",
+                event: {
+                  type: "message.user",
+                  messageId: "msg_u_lisi",
+                  content: "请看发布清单",
+                  attachments: [],
+                  sender: { kind: "user", id: "usr_lisi", name: "李四", avatar: humanAvatar }
+                }
+              },
+              {
+                seq: 2,
+                sessionId: grpSession.id,
+                runId: "run_bot_1",
+                timestamp: "2026-12-04T01:05:05.000Z",
+                event: {
+                  type: "token.delta",
+                  messageId: "msg_ast_batch",
+                  delta: "收到，已经整理好发布说明。"
+                }
+              },
+              {
+                seq: 3,
+                sessionId: grpSession.id,
+                runId: "run_bot_1",
+                timestamp: "2026-12-04T01:05:06.000Z",
+                event: {
+                  type: "message.completed",
+                  messageId: "msg_ast_batch",
+                  content: "收到，已经整理好发布说明。",
+                  sender: { kind: "bot", id: "bot_batch", name: "值班助手", avatar: botAvatar }
+                }
+              }
+            ],
+            todos: [],
+            diffs: [],
+            artifacts: [
+              {
+                artifactId: "art_batch_1",
+                title: "发布看板",
+                kind: "markdown",
+                version: 1,
+                content: "# 发布看板",
+                createdAt: "2026-12-04T01:05:10.000Z"
+              }
+            ],
+            libraryFiles: [
+              {
+                fileId: "file_batch_1",
+                path: "/notes.md",
+                name: "notes.md",
+                category: "file",
+                mimeType: "text/markdown",
+                sizeBytes: 32,
+                createdAt: "2026-12-04T01:05:20.000Z"
+              }
+            ]
+          } satisfies SessionDetail;
+        }
+        if (sid === dmSession.id) {
+          return {
+            session: dmSession,
+            events: [
+              {
+                seq: 1,
+                sessionId: dmSession.id,
+                runId: "run_dm_1",
+                timestamp: "2026-12-04T01:04:00.000Z",
+                event: {
+                  type: "token.delta",
+                  messageId: "msg_dm_ast_1",
+                  delta: "私聊回复内容"
+                }
+              },
+              {
+                seq: 2,
+                sessionId: dmSession.id,
+                runId: "run_dm_1",
+                timestamp: "2026-12-04T01:04:01.000Z",
+                event: {
+                  type: "message.completed",
+                  messageId: "msg_dm_ast_1",
+                  content: "私聊回复内容",
+                  sender: { kind: "bot", id: "bot_batch", name: "值班助手", avatar: botAvatar }
+                }
+              }
+            ],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            botProfile: {
+              id: botDetail.id,
+              name: botDetail.name,
+              instructions: botDetail.instructions,
+              avatar: botDetail.avatar
+            },
+            libraryFiles: []
+          } satisfies SessionDetail;
+        }
+        return {
+          session: directSession,
+          events: [
+            {
+              seq: 1,
+              sessionId: directSession.id,
+              runId: "run_dir_1",
+              timestamp: "2026-12-04T01:00:10.000Z",
+              event: {
+                type: "token.delta",
+                messageId: "msg_dir_ast_1",
+                delta: "工作台回复内容"
+              }
+            },
+            {
+              seq: 2,
+              sessionId: directSession.id,
+              runId: "run_dir_1",
+              timestamp: "2026-12-04T01:00:11.000Z",
+              event: {
+                type: "message.completed",
+                messageId: "msg_dir_ast_1",
+                content: "工作台回复内容"
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: []
+        } satisfies SessionDetail;
+      }
+      if (method === "workspace.previewFile") {
+        return {
+          path: String(params?.path ?? "/notes.md"),
+          name: "notes.md",
+          kind: "text",
+          mimeType: "text/markdown",
+          sizeBytes: 32,
+          textContent: "# 发布笔记\n\n内联预览正文"
+        };
+      }
+      if (method === "session.update") {
+        const sid = String(params?.sessionId ?? "");
+        const nextTitle = String(params?.title ?? grpSession.title);
+        return { ...grpSession, id: sid, title: nextTitle };
+      }
+      if (method === "session.updateParticipants") {
+        return {
+          ...grpSession,
+          participants: [
+            ...(grpSession.participants ?? []),
+            { type: "user" as const, id: "usr_wangwu", name: "王五" }
+          ]
+        };
+      }
+      if (method === "bot.get") {
+        return botDetail;
+      }
+      if (method === "session.list") {
+        return [directSession, dmSession, grpSession, emptyGrpSession];
+      }
+      return {};
+    });
+
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1440
+    });
+
+    const showToastSpy = vi.fn();
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      refreshCloudBotsAndMembers: vi.fn(async () => {}),
+      showToast: showToastSpy,
+      rightInspectorOpen: true,
+      imRightPanelTab: "details",
+      currentUser: {
+        id: "usr_me",
+        email: "zhangsan@test.dev",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      bots: [
+        {
+          id: botDetail.id,
+          name: botDetail.name,
+          instructions: botDetail.instructions,
+          avatar: botDetail.avatar,
+          dmSessionId: dmSession.id,
+          isOwner: true,
+          shareScope: "private",
+          sharedUserIds: [],
+          createdAt: botDetail.createdAt,
+          updatedAt: botDetail.updatedAt
+        }
+      ],
+      orgMembers: [
+        { userId: "usr_lisi", displayName: "李四", avatar: humanAvatar },
+        { userId: "usr_wangwu", displayName: "王五" }
+      ],
+      sessions: [directSession, dmSession, grpSession, emptyGrpSession],
+      activeSessionId: null,
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(grpSession.id, true);
+      });
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // #312 侧栏群聊行使用 GroupAvatarView，空群退回通用圆标，添加成员后立即更新
+      const grpSidebarAvatar = screen.getByTestId(`sidebar-group-avatar-${grpSession.id}`);
+      expect(grpSidebarAvatar.getAttribute("data-group-avatar-shape")).toBe("circle");
+      expect(grpSidebarAvatar.querySelectorAll("[data-bot-avatar-preset]")).toHaveLength(2);
+      const emptySidebarAvatar = screen.getByTestId(`sidebar-group-avatar-${emptyGrpSession.id}`);
+      expect(emptySidebarAvatar.querySelector("svg")).toBeTruthy();
+
+      // #323 携带 avatar 的人类成员在群顶栏成员堆、成员页、添加候选、发言人与 @ 菜单都走 BotAvatarView
+      const headerMembersBtn = screen.getByTestId("header-group-members-btn");
+      expect(headerMembersBtn.querySelectorAll('[data-bot-avatar-preset="compass"]')).toHaveLength(1);
+      const lisiSender = screen.getByTestId("group-msg-sender-msg_u_lisi");
+      expect(lisiSender.querySelector('[data-bot-avatar-preset="compass"]')).toBeTruthy();
+
+      // #313 IM 群聊 Bot 回复采用气泡层次，而非工作台通栏 EditorialTextPart
+      const botBubble = screen.getByTestId("im-bot-message-bubble");
+      expect(within(botBubble).getByTestId("im-message-prose")).toBeTruthy();
+      expect(within(botBubble).queryByTestId("editorial-prose-block")).toBeNull();
+
+      // #322 点击群顶栏成员按钮切到成员页，再点顶栏标题/头像打开并切回「详情」
+      fireEvent.click(headerMembersBtn);
+      const membersPane = await screen.findByTestId("im-right-panel-members");
+      const lisiRow = within(membersPane).getByTestId("group-member-row-user-usr_lisi");
+      expect(lisiRow.querySelector('[data-bot-avatar-preset="compass"]')).toBeTruthy();
+      const meRow = within(membersPane).getByTestId("group-member-row-user-usr_me");
+      const meInitial = meRow.querySelector('[data-participant-avatar-kind="initial"]') as HTMLElement;
+      expect(meInitial.className).toContain("h-5 w-5");
+
+      // #322 点顶栏触发器切回「详情」，且时间线点 Bot 头像仍打开自定义
+      fireEvent.click(screen.getByTestId("header-im-details-trigger"));
+      expect(screen.getByTestId("im-right-panel-details")).toBeTruthy();
+      expect(useHarnessStore.getState().customizeModalOpen).toBe(false);
+
+      // #325 资料库条目轻量单行，不重复输出「页面 / 文件 / 应用」徽章；#316 点文件留在右侧栏内联预览不弹 Modal
+      fireEvent.click(screen.getByTestId("im-right-tab-library"));
+      const libList = screen.getByTestId("im-library-list");
+      expect(libList.textContent).not.toMatch(/页面|文件|应用/);
+      const libItems = within(libList).getAllByTestId("im-library-item");
+      expect(libItems[0]!.className).not.toContain("border-subtle");
+
+      fireEvent.click(within(libList).getByText("notes.md"));
+      const inlineFilePreview = await screen.findByTestId("im-library-file-preview");
+      expect(inlineFilePreview.textContent).toContain("内联预览正文");
+      expect(screen.queryByTestId("file-preview-modal")).toBeNull();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByTestId("im-library-file-preview")).toBeNull();
+
+      // #319 IM 会话中 Ctrl+O 不切密度不弹 Toast，消息右键与兜底右键都不含「切换视图密度」和「新建临时会话」
+      const prevDensity = useHarnessStore.getState().viewDensity;
+      fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+      expect(useHarnessStore.getState().viewDensity).toBe(prevDensity);
+      expect(showToastSpy).not.toHaveBeenCalled();
+
+      fireEvent.contextMenu(botBubble.closest('[data-message-role="assistant"]')!);
+      const astMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(astMenu).queryByText(/切换视图密度/)).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      fireEvent.contextMenu(screen.getByTestId("main-conversation-column"));
+      const fbMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(fbMenu).queryByText("新建临时会话")).toBeNull();
+      expect(within(fbMenu).queryByText("切换视图密度")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // #323 @ 菜单同样展示人类成员头像
+      const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      fireEvent.change(composerInput, { target: { value: "@" } });
+      const mentionMenu = await screen.findByTestId("group-mention-menu");
+      expect(
+        within(mentionMenu)
+          .getByTestId("group-mention-option-李四")
+          .querySelector('[data-bot-avatar-preset="compass"]')
+      ).toBeTruthy();
+
+      // #317 Bot 私聊按 R 键与 store.renameSession 均不触发重命名；群聊重命名同步更新侧栏/顶栏/详情
+      const dmRowBtn = within(
+        document.querySelector(`[data-session-id="${dmSession.id}"]`) as HTMLElement
+      ).getByRole("button", { name: "值班助手" });
+      fireEvent.keyDown(dmRowBtn, { key: "r" });
+      expect(screen.queryByLabelText("重命名对话")).toBeNull();
+      await act(async () => {
+        await useHarnessStore.getState().renameSession(dmSession.id, "不应生效");
+      });
+      expect(callSpy).not.toHaveBeenCalledWith("session.update", expect.objectContaining({ sessionId: dmSession.id }));
+
+      await act(async () => {
+        await useHarnessStore.getState().renameSession(grpSession.id, "新群名称");
+      });
+      expect(screen.getByTestId("workbench-header-title").textContent).toBe("新群名称");
+      fireEvent.click(screen.getByTestId("header-im-details-trigger"));
+      expect(screen.getByTestId("im-detail-name").textContent).toBe("新群名称");
+
+      // #312 群成员新增后侧栏群头像立即同步更新
+      await act(async () => {
+        await useHarnessStore.getState().updateCloudGroupParticipants({
+          sessionId: grpSession.id,
+          addUserIds: ["usr_wangwu"]
+        });
+      });
+      const updatedGrpSidebarAvatar = screen.getByTestId(`sidebar-group-avatar-${grpSession.id}`);
+      expect(updatedGrpSidebarAvatar.querySelectorAll('[data-participant-avatar-kind="initial"]')).toHaveLength(2);
+
+      // #321 自定义改 Bot 表单：items-start 顶对齐、无 title="更换头像"、无「暂无说明 / 暂无记录」占位
+      fireEvent.click(screen.getByTestId("msg-bot-avatar-btn-msg_ast_batch"));
+      const triggerBtn = await screen.findByTestId("customize-bot-avatar-trigger");
+      expect(triggerBtn.getAttribute("aria-label")).toBe("头像");
+      expect(triggerBtn.getAttribute("title")).toBeNull();
+      expect(triggerBtn.parentElement?.className).toContain("items-start");
+      const instEl = screen.getByTestId("customize-bot-instructions-input");
+      const memEl = screen.getByTestId("customize-bot-memory-input");
+      expect(instEl.getAttribute("placeholder")).toBeNull();
+      expect(memEl.getAttribute("placeholder")).toBeNull();
+      expect(instEl.className).toContain("w-full");
+      expect(memEl.className).toContain("w-full");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // #313 & #319 切回普通工作台会话：EditorialTextPart、Ctrl+O 与右键切换密度均正常恢复
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(directSession.id, true);
+      });
+      expect(screen.getByTestId("editorial-prose-block")).toBeTruthy();
+      expect(screen.queryByTestId("im-bot-message-bubble")).toBeNull();
+      fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+      expect(useHarnessStore.getState().viewDensity).not.toBe(prevDensity);
+      expect(showToastSpy).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth
+      });
+      useHarnessStore.setState({
+        client: origClient,
+        bootstrapControlCenter: origBootstrap,
+        refreshCloudBotsAndMembers: origRefresh,
+        filePreviewTarget: null,
+        imLibraryPreviewArtifactId: null,
+        imLibraryPreviewFile: null
       });
     }
   });

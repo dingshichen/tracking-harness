@@ -33,7 +33,7 @@ import {
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
-import { BotAvatarView, GroupAvatarView } from "./BotAvatar.js";
+import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { BotGroupRightPanel } from "./BotGroupRightPanel.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
@@ -228,6 +228,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     messages,
     currentUser,
     bots,
+    orgMembers,
     activeSessionBotProfile,
     refreshCloudBotsAndMembers,
     openImRightPanelTab
@@ -285,6 +286,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();
+        if (isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))) return;
         cycleViewDensity();
         showToast(
           `对话视图密度已切换为「${formatViewDensityLabel(useHarnessStore.getState().viewDensity)}」`
@@ -376,6 +378,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       return;
     }
 
+    const isImActive = isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()));
+
     openContextMenu(e, [
       {
         id: "ws-new-chat",
@@ -384,29 +388,29 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           void createNewSession();
         }
       },
-      {
-        id: "ws-new-ephemeral-chat",
-        label: "新建临时会话",
-        onSelect: () => {
-          void createNewSession({ isEphemeral: true });
-        }
-      },
-      ...(isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))
+      ...(isImActive
         ? []
         : [
+            {
+              id: "ws-new-ephemeral-chat",
+              label: "新建临时会话",
+              onSelect: () => {
+                void createNewSession({ isEphemeral: true });
+              }
+            },
             {
               id: "ws-sidechat",
               label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
               shortcut: "Ctrl+;",
               onSelect: () => setModalOpen("sideChat", !sideChatOpen)
+            },
+            {
+              id: "ws-density",
+              label: "切换视图密度",
+              shortcut: "Ctrl+O",
+              onSelect: cycleViewDensity
             }
           ]),
-      {
-        id: "ws-density",
-        label: "切换视图密度",
-        shortcut: "Ctrl+O",
-        onSelect: cycleViewDensity
-      },
       { id: "ws-div-1", type: "divider" },
       {
         id: "ws-theme",
@@ -484,6 +488,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
     return map;
   }, [bots]);
+  const orgMembersById = useMemo(() => {
+    const map = new Map<string, (typeof orgMembers)[number]>();
+    for (const member of orgMembers) {
+      map.set(member.userId, member);
+    }
+    return map;
+  }, [orgMembers]);
   const matchedHeaderBot =
     activeSession?.kind === "bot_dm" && activeSession.botId
       ? botsById.get(activeSession.botId)
@@ -914,31 +925,47 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <PanelLeftOpen className="h-4 w-4" />
               </Button>
             )}
-            {activeSession?.kind === "bot_dm" && (
-              <BotAvatarView
-                avatar={headerBotAvatar}
-                name={headerTitle}
-                size="md"
-                testId="header-im-bot-avatar"
-              />
+            {isImSession ? (
+              <button
+                type="button"
+                data-testid="header-im-details-trigger"
+                aria-label="详情"
+                onClick={() => openImRightPanelTab("details")}
+                className="-ml-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                {activeSession?.kind === "bot_dm" && (
+                  <BotAvatarView
+                    avatar={headerBotAvatar}
+                    name={headerTitle}
+                    size="md"
+                    testId="header-im-bot-avatar"
+                  />
+                )}
+                {activeSession?.kind === "group" && (
+                  <GroupAvatarView
+                    participants={activeSession.participants ?? []}
+                    botsById={botsById}
+                    size="md"
+                    testId="header-im-group-avatar"
+                  />
+                )}
+                <span
+                  data-testid="workbench-header-title"
+                  className="max-w-[280px] truncate text-[13px] font-medium text-fg sm:max-w-[420px]"
+                  title={headerTitle}
+                >
+                  {headerTitle}
+                </span>
+              </button>
+            ) : (
+              <span
+                data-testid="workbench-header-title"
+                className="max-w-[280px] truncate font-medium text-fg-secondary sm:max-w-[420px]"
+                title={headerTitle}
+              >
+                {headerTitle}
+              </span>
             )}
-            {activeSession?.kind === "group" && (
-              <GroupAvatarView
-                participants={activeSession.participants ?? []}
-                botsById={botsById}
-                size="md"
-                testId="header-im-group-avatar"
-              />
-            )}
-            <span
-              data-testid="workbench-header-title"
-              className={`max-w-[280px] truncate font-medium sm:max-w-[420px] ${
-                isImSession ? "text-[13px] text-fg" : "text-fg-secondary"
-              }`}
-              title={headerTitle}
-            >
-              {headerTitle}
-            </span>
             {isEphemeralActive && (
               <span
                 data-testid="ephemeral-session-badge"
@@ -1007,23 +1034,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     {activeSession.participants.slice(0, 4).map((part) => {
                       const liveBot =
                         part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
+                      const liveUser =
+                        part.type === "user" ? orgMembersById.get(part.id) : undefined;
                       const partName = liveBot?.name || part.name;
-                      const partAvatar = liveBot?.avatar ?? part.avatar;
-                      return part.type === "bot" ? (
-                        <BotAvatarView
+                      const partAvatar =
+                        part.type === "bot"
+                          ? (liveBot?.avatar ?? part.avatar)
+                          : (part.avatar ?? liveUser?.avatar);
+                      return (
+                        <ParticipantAvatarView
                           key={`${part.type}:${part.id}`}
+                          type={part.type}
                           avatar={partAvatar}
                           name={partName}
                           size="xs"
                           className="ring-1 ring-canvas"
                         />
-                      ) : (
-                        <span
-                          key={`${part.type}:${part.id}`}
-                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar text-[9px] font-medium text-fg-secondary ring-1 ring-canvas"
-                        >
-                          {partName.trim()[0] ?? "U"}
-                        </span>
                       );
                     })}
                   </span>

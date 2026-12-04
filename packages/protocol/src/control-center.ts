@@ -4,6 +4,7 @@ import { SessionLibraryFileRecordSchema } from "./library.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   ActiveBotRoutineSummarySchema,
+  BotAvatarSchema,
   DiscoveredModelSchema,
   ImageGenerationConfigSchema,
   LlmProviderIdSchema,
@@ -415,7 +416,8 @@ export type UpdateOrgMemberInput = z.infer<typeof UpdateOrgMemberInputSchema>;
  */
 export const OrgDirectoryMemberSchema = z.object({
   userId: z.string().min(1),
-  displayName: z.string().min(1)
+  displayName: z.string().min(1),
+  avatar: BotAvatarSchema.optional()
 });
 /**
  * 同组织轻量成员目录项类型。
