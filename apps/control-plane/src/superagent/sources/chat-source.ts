@@ -124,7 +124,10 @@ export function createChatChannelDeliverer(deps: {
   db: ControlPlaneDatabase;
   eventStore: ChatEventStore;
   botDirectory: BotDirectoryService;
-  getTicketTitle: (botId: string, ticketId: string) => Promise<string | undefined>;
+  getTicketAttentionMeta: (
+    botId: string,
+    ticketId: string
+  ) => Promise<{ title?: string; recipientUserId?: string }>;
 }): OutboxChannelDeliverer {
   return async (input) => {
     const sessionId = input.channel.address.sessionId;
@@ -174,7 +177,8 @@ export function createChatChannelDeliverer(deps: {
         : formatMessagePreview(input.text);
 
     if (input.kind === "attention" && input.ticketId && input.attentionId && input.question) {
-      const ticketTitle = (await deps.getTicketTitle(bot.id, input.ticketId)) ?? "任务确认";
+      const meta = await deps.getTicketAttentionMeta(bot.id, input.ticketId);
+      const ticketTitle = meta.title ?? "任务确认";
       const attention: BotTicketAttention = {
         id: input.attentionId,
         ticketId: input.ticketId,
@@ -182,6 +186,7 @@ export function createChatChannelDeliverer(deps: {
         botId: bot.id,
         botName: bot.name,
         sessionId: session.id,
+        ...(meta.recipientUserId ? { recipientUserId: meta.recipientUserId } : {}),
         ...(threadRootId ? { threadRootId } : {}),
         question: input.question,
         createdAt: new Date().toISOString()

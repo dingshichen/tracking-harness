@@ -100,7 +100,7 @@ async function waitForCondition<T>(
   return last;
 }
 
-async function setupSuperagentCluster() {
+async function setupSuperagentCluster(options?: { botDecisionReminderAfterMs?: number }) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sa-"));
   const db = await createPgliteDatabase();
   await runControlPlaneMigrations(db);
@@ -113,7 +113,10 @@ async function setupSuperagentCluster() {
     encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     autoSyncModelCatalog: false,
     superagentPassIntervalMs: 120,
-    superagentEffectPollIntervalMs: 80
+    superagentEffectPollIntervalMs: 80,
+    ...(options?.botDecisionReminderAfterMs !== undefined
+      ? { botDecisionReminderAfterMs: options.botDecisionReminderAfterMs }
+      : {})
   });
   const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -213,6 +216,7 @@ async function setupSuperagentCluster() {
     baseUrl,
     adminAuth,
     org,
+    prov,
     workerModel,
     routerModel,
     alice,
@@ -824,5 +828,218 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
       (list) => list.length >= 2 && list.some((t) => t.state === "completed")
     );
     expect(ticketsAfterRoutine.some((t) => t.state === "completed")).toBe(true);
+  }, 35_000);
+
+  it("isolates group attention cards and overdue reminders by recipientUserId (#327)", async () => {
+    const { baseUrl, alice, bob } = await setupSuperagentCluster({
+      botDecisionReminderAfterMs: 350
+    });
+    const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "群聊协调助手", instructions: "处理群聊任务" }
+    );
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "灰度审批群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "@群聊协调助手 [sa-attention] 请确认生产灰度放量"
+    });
+
+    const aliceDet = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: group.id }),
+      (det) =>
+        (det.pendingAttentions?.length ?? 0) === 1 &&
+        det.events.some((e) => e.event.type === "bot.attention.requested")
+    );
+    expect(aliceDet.pendingAttentions?.[0]?.recipientUserId).toBe(alice.user.id);
+    expect(
+      aliceDet.events.some(
+        (e) =>
+          e.event.type === "bot.attention.requested" &&
+          e.event.attention.recipientUserId === alice.user.id
+      )
+    ).toBe(true);
+
+    // 成员 B 看不到属于成员 A 的待回答卡片与历史/实时提醒事件
+    const bobDetBefore = await rpcCall<SessionDetail>(
+      baseUrl,
+      bob.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(bobDetBefore.pendingAttentions ?? []).toHaveLength(0);
+    expect(bobDetBefore.events.some((e) => e.event.type === "bot.attention.requested")).toBe(false);
+
+    // 超过提醒阈值后，仅成员 A 收到「仍在等待确认」短提醒，成员 B 仍不可见
+    const aliceReminded = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: group.id }),
+      (det) =>
+        det.events.some(
+          (e) =>
+            e.event.type === "bot.notice" && e.event.content.includes("仍在等待确认")
+        )
+    );
+    expect(
+      aliceReminded.events.filter(
+        (e) => e.event.type === "bot.notice" && e.event.content.includes("仍在等待确认")
+      )
+    ).toHaveLength(1);
+
+    const bobDetAfter = await rpcCall<SessionDetail>(
+      baseUrl,
+      bob.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(bobDetAfter.pendingAttentions ?? []).toHaveLength(0);
+    expect(
+      bobDetAfter.events.some(
+        (e) => e.event.type === "bot.notice" && e.event.content.includes("仍在等待确认")
+      )
+    ).toBe(false);
+  }, 30_000);
+
+  it("retries failed [sa-fail] ticket to completion without stop/launch race and surfaces BOT_MODEL_DISABLED permanently (#327/#328)", async () => {
+    const { baseUrl, adminAuth, prov, workerModel, routerModel, alice } =
+      await setupSuperagentCluster();
+    const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "发布执行助手", instructions: "处理发布脚本与异常重试" }
+    );
+
+    // 1. 首次执行 [sa-fail] 进入 person/failed，手动重试后顺利完成（#328）
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: bot.dmSessionId,
+      content: "[sa-fail] 执行生产发布校验脚本"
+    });
+    const failedTicket = await waitForCondition(
+      async () => {
+        const list = await rpcCall<BotTicketCard[]>(baseUrl, alice.accessToken, "bot.ticket.list", {
+          sessionId: bot.dmSessionId
+        });
+        return list.find((t) => t.state === "person/failed") ?? null;
+      },
+      (t) => t !== null
+    );
+    expect(failedTicket?.canRetry).toBe(true);
+
+    await rpcCall<BotTicketCard>(baseUrl, alice.accessToken, "bot.ticket.retry", {
+      botId: bot.id,
+      ticketId: failedTicket!.ticketId
+    });
+    const completedCard = await waitForCondition(
+      async () => {
+        const list = await rpcCall<BotTicketCard[]>(baseUrl, alice.accessToken, "bot.ticket.list", {
+          sessionId: bot.dmSessionId
+        });
+        return list.find((t) => t.ticketId === failedTicket!.ticketId && t.state === "completed") ?? null;
+      },
+      (t) => t !== null
+    );
+    expect(completedCard?.state).toBe("completed");
+    const retriedDetail = await rpcCall<BotTicketDetail>(
+      baseUrl,
+      alice.accessToken,
+      "bot.ticket.get",
+      { botId: bot.id, ticketId: failedTicket!.ticketId }
+    );
+    expect(retriedDetail.assignments.length).toBeGreaterThanOrEqual(2);
+
+    // 2. Bot 模型停用时快速中止评估重试、发出一条 run_failed notice，且恢复模型后可继续对话（#327）
+    const tempModelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-router-disabled",
+        label: "Disabled Mock Model",
+        enabled: true
+      })
+    });
+    expect(tempModelRes.status).toBe(200);
+    const disabledModel = (await tempModelRes.json()) as { id: string };
+
+    const setTempRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ botModelId: disabledModel.id, botRouterModelId: null })
+    });
+    expect(setTempRes.status).toBe(200);
+
+    const disableModelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        id: disabledModel.id,
+        providerId: prov.id,
+        modelKey: "mock-router-disabled",
+        label: "Disabled Mock Model",
+        enabled: false
+      })
+    });
+    expect(disableModelRes.status).toBe(200);
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: bot.dmSessionId,
+      content: "整理本周故障总结"
+    });
+    const failedNoticeDet = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: bot.dmSessionId }),
+      (det) =>
+        det.events.some(
+          (e) =>
+            e.event.type === "bot.notice" &&
+            e.event.reason === "run_failed" &&
+            e.event.content.includes("Bot 运行模型已停用")
+        )
+    );
+    expect(
+      failedNoticeDet.events.filter(
+        (e) => e.event.type === "bot.notice" && e.event.reason === "run_failed"
+      )
+    ).toHaveLength(1);
+
+    // 恢复组织模型后应能立即响应下一条消息（评估状态未卡死）
+    await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ botModelId: workerModel.id, botRouterModelId: routerModel.id })
+    });
+    const astBeforeRecover = failedNoticeDet.events.filter(
+      (e) => e.event.type === "message.completed"
+    ).length;
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: bot.dmSessionId,
+      content: "你好，请确认当前恢复正常了吗"
+    });
+    const recoveredDet = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: bot.dmSessionId }),
+      (det) =>
+        det.events.filter((e) => e.event.type === "message.completed").length > astBeforeRecover
+    );
+    expect(
+      recoveredDet.events.filter((e) => e.event.type === "message.completed").length
+    ).toBeGreaterThan(astBeforeRecover);
   }, 35_000);
 });

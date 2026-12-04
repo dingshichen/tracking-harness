@@ -112,6 +112,8 @@ export interface SuperagentOrchestratorOptions {
   passIntervalMs?: number;
   effectPollIntervalMs?: number;
   idleSleepMs?: number;
+  /** 待你回答超期未回复提醒阈值毫秒数；未配置或 <= 0 时不自动提醒。 */
+  attentionReminderAfterMs?: number;
 }
 
 export class SuperagentOrchestrator {
@@ -126,6 +128,9 @@ export class SuperagentOrchestrator {
   private readonly reposByBot = new Map<string, Repositories>();
   private readonly enginesByBot = new Map<string, Engine>();
   private passTimer: ReturnType<typeof setInterval> | null = null;
+  private attentionReminderTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly attentionObservedAt = new Map<string, number>();
+  private readonly remindedAttentionIds = new Set<string>();
   private passInFlight = false;
   private passRequestedAgain = false;
   private closed = false;
@@ -168,9 +173,14 @@ export class SuperagentOrchestrator {
         db,
         eventStore: this.eventStore,
         botDirectory: this.botDirectory,
-        getTicketTitle: async (botId, ticketId) => {
+        getTicketAttentionMeta: async (botId, ticketId) => {
           const t = await this.getRepo(botId).tickets.get(ticketId);
-          return t?.title;
+          if (!t) return {};
+          const recipientUserId = await this.resolveAttentionRecipientUserId(botId, t);
+          return {
+            title: t.title,
+            ...(recipientUserId ? { recipientUserId } : {})
+          };
         }
       })
     );
@@ -194,7 +204,8 @@ export class SuperagentOrchestrator {
       this.botDirectory,
       {
         waitForSpaceUpgrade: options.waitForSpaceUpgrade,
-        listSessionTickets: (sessionId) => this.listSessionTicketsAndAttentions(sessionId),
+        listSessionTickets: (sessionId, viewerUserId) =>
+          this.listSessionTicketsAndAttentions(sessionId, viewerUserId),
         listThreadTickets: (sessionId, rootMessageId) =>
           this.listThreadTickets(sessionId, rootMessageId),
         onChatMessageAppended: (input) => this.ingestChatMessage(input),
@@ -241,6 +252,14 @@ export class SuperagentOrchestrator {
       }, this.options.passIntervalMs ?? 2_000);
       this.passTimer.unref?.();
     }
+    const remMs = this.options.attentionReminderAfterMs;
+    if (typeof remMs === "number" && remMs > 0 && !this.attentionReminderTimer) {
+      const interval = Math.min(1_000, Math.max(250, Math.floor(remMs / 3)));
+      this.attentionReminderTimer = setInterval(() => {
+        void this.checkOverdueAttentions().catch(() => {});
+      }, interval);
+      this.attentionReminderTimer.unref?.();
+    }
     this.requestPass();
   }
 
@@ -254,6 +273,10 @@ export class SuperagentOrchestrator {
       clearInterval(this.passTimer);
       this.passTimer = null;
     }
+    if (this.attentionReminderTimer) {
+      clearInterval(this.attentionReminderTimer);
+      this.attentionReminderTimer = null;
+    }
     this.sandboxClient.stopAllTimers();
     return this.effects.drain(timeoutMs);
   }
@@ -264,6 +287,10 @@ export class SuperagentOrchestrator {
     if (this.passTimer) {
       clearInterval(this.passTimer);
       this.passTimer = null;
+    }
+    if (this.attentionReminderTimer) {
+      clearInterval(this.attentionReminderTimer);
+      this.attentionReminderTimer = null;
     }
     this.effects.stop();
     this.sandboxClient.stopAllTimers();
@@ -378,6 +405,34 @@ export class SuperagentOrchestrator {
           text: JSON.stringify(card)
         });
         await engine.candidateDelivered(candidate.evalId);
+      },
+      onExhausted: async (botId, _key, payload, error) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        const repo = this.getRepo(botId);
+        const engine = this.getEngine(botId);
+        await engine.failAssessment(payload.evalId, error).catch(() => null);
+        const trigger = await repo.triggers.get(payload.triggerId);
+        const sid = trigger?.channel?.address?.sessionId;
+        const recipientUserId =
+          trigger?.actor.source === "chat" && trigger.actor.id ? trigger.actor.id : undefined;
+        if (bot && sid) {
+          await this.eventStore
+            .append(
+              sid,
+              newId("run"),
+              {
+                type: "bot.notice",
+                noticeId: `ntc_eval_fail_${payload.evalId}`,
+                botId: bot.id,
+                botName: bot.name,
+                reason: "run_failed",
+                content: error.slice(0, 120),
+                ...(recipientUserId ? { recipientUserId } : {})
+              },
+              { markUnreadForUsers: false }
+            )
+            .catch(() => {});
+        }
       }
     });
 
@@ -575,6 +630,7 @@ export class SuperagentOrchestrator {
         if (!bot) return;
         await this.sandboxClient.stopWorker(bot, {
           ticketId: payload.ticketId,
+          ...(payload.assignmentId ? { assignmentId: payload.assignmentId } : {}),
           sessionId: `sa-worker-${payload.ticketId}`,
           reason: payload.reason
         });
@@ -1412,7 +1468,89 @@ export class SuperagentOrchestrator {
     };
   }
 
-  private async listSessionTicketsAndAttentions(sessionId: string): Promise<{
+  private async resolveAttentionRecipientUserId(
+    botId: string,
+    ticket: Ticket
+  ): Promise<string | undefined> {
+    const repo = this.getRepo(botId);
+    const triggerId = ticket.attention?.triggerId ?? ticket.origin.triggerId;
+    if (triggerId) {
+      const trig = await repo.triggers.get(triggerId);
+      if (trig?.actor.source === "chat" && trig.actor.id) {
+        return trig.actor.id;
+      }
+    }
+    if (ticket.origin.triggerId && ticket.origin.triggerId !== triggerId) {
+      const orig = await repo.triggers.get(ticket.origin.triggerId);
+      if (orig?.actor.source === "chat" && orig.actor.id) {
+        return orig.actor.id;
+      }
+    }
+    if (ticket.mandate.actor.source === "chat" && ticket.mandate.actor.id) {
+      return ticket.mandate.actor.id;
+    }
+    return undefined;
+  }
+
+  /**
+   * 巡检超时未回复的「待你回答」工单并按 recipientUserId 幂等发送一次短中文提醒。
+   * @author ding.shichen
+   */
+  async checkOverdueAttentions(): Promise<void> {
+    const afterMs = this.options.attentionReminderAfterMs;
+    if (!afterMs || afterMs <= 0 || this.closed || this.draining) return;
+    const res = await this.db.query<{ id: string; bot_id: string }>(
+      `SELECT id, bot_id
+       FROM sa_tickets
+       WHERE ended IS NULL AND attention IS NOT NULL`
+    );
+    const nowMs = Date.now();
+    for (const row of res.rows) {
+      const ticket = await this.getRepo(row.bot_id).tickets.get(row.id);
+      if (!ticket || ticket.ended || !ticket.attention) continue;
+      const attKey = `${ticket.id}:${ticket.attention.id}`;
+      if (this.remindedAttentionIds.has(attKey)) continue;
+      const updatedMs = Date.parse(ticket.updatedAt);
+      let observed = this.attentionObservedAt.get(attKey);
+      if (observed === undefined) {
+        observed = Number.isFinite(updatedMs) ? updatedMs : nowMs;
+        this.attentionObservedAt.set(attKey, observed);
+      }
+      if (nowMs - observed < afterMs) continue;
+      this.remindedAttentionIds.add(attKey);
+
+      const bot = await this.botDirectory.getBotRow(row.bot_id);
+      if (!bot) continue;
+      const recipientUserId = await this.resolveAttentionRecipientUserId(row.bot_id, ticket);
+      const sessionIds = new Set<string>();
+      for (const ch of ticket.channels) {
+        if (ch.address.sessionId) sessionIds.add(ch.address.sessionId);
+      }
+      for (const sid of sessionIds) {
+        await this.eventStore
+          .append(
+            sid,
+            newId("run"),
+            {
+              type: "bot.notice",
+              noticeId: `ntc_att_rem_${ticket.id}_${ticket.attention.id}`,
+              botId: bot.id,
+              botName: bot.name,
+              reason: "system",
+              content: `「${ticket.title}」仍在等待确认，处理后将继续执行。`,
+              ...(recipientUserId ? { recipientUserId } : {})
+            },
+            { markUnreadForUsers: false }
+          )
+          .catch(() => {});
+      }
+    }
+  }
+
+  private async listSessionTicketsAndAttentions(
+    sessionId: string,
+    viewerUserId?: string
+  ): Promise<{
     tickets: BotTicketCard[];
     pendingAttentions: BotTicketAttention[];
   }> {
@@ -1432,18 +1570,22 @@ export class SuperagentOrchestrator {
       const card = this.toProtocolTicketCard(r.bot_id, r.bot_name, t);
       tickets.push(card);
       if (!t.ended && t.attention) {
-        pendingAttentions.push({
-          id: t.attention.id,
-          ticketId: t.id,
-          ticketTitle: t.title,
-          botId: r.bot_id,
-          botName: r.bot_name,
-          sessionId,
-          ...(card.threadRootId ? { threadRootId: card.threadRootId } : {}),
-          ...(t.attention.triggerId ? { triggerId: t.attention.triggerId } : {}),
-          question: t.attention.question,
-          createdAt: t.updatedAt
-        });
+        const recipientUserId = await this.resolveAttentionRecipientUserId(r.bot_id, t);
+        if (!viewerUserId || !recipientUserId || recipientUserId === viewerUserId) {
+          pendingAttentions.push({
+            id: t.attention.id,
+            ticketId: t.id,
+            ticketTitle: t.title,
+            botId: r.bot_id,
+            botName: r.bot_name,
+            sessionId,
+            ...(recipientUserId ? { recipientUserId } : {}),
+            ...(card.threadRootId ? { threadRootId: card.threadRootId } : {}),
+            ...(t.attention.triggerId ? { triggerId: t.attention.triggerId } : {}),
+            question: t.attention.question,
+            createdAt: t.updatedAt
+          });
+        }
       }
     }
     tickets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

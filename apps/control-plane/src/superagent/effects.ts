@@ -279,7 +279,18 @@ export class SuperagentEffectsQueue {
           return;
         }
         const errMsg = (err instanceof Error ? err.message : String(err)).slice(0, 600);
-        const nextAttempts = Number(row.attempts ?? 0) + 1;
+        const errStatus =
+          err && typeof err === "object"
+            ? Number(
+                (err as { statusCode?: unknown; status?: unknown }).statusCode ??
+                  (err as { status?: unknown }).status ??
+                  NaN
+              )
+            : NaN;
+        const isPermanent =
+          (err && typeof err === "object" && (err as { permanent?: unknown }).permanent === true) ||
+          (Number.isFinite(errStatus) && errStatus >= 400 && errStatus < 500 && errStatus !== 408 && errStatus !== 429);
+        const nextAttempts = isPermanent ? cfg.maxAttempts : Number(row.attempts ?? 0) + 1;
         const delayMs = Math.min(
           cfg.maxBackoffMs,
           cfg.initialBackoffMs * Math.pow(2, Math.max(0, nextAttempts - 1))

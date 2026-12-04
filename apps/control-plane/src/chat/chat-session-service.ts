@@ -38,7 +38,7 @@ import {
  * @author ding.shichen
  */
 export interface ChatSessionHooks {
-  listSessionTickets?: (sessionId: string) => Promise<{
+  listSessionTickets?: (sessionId: string, viewerUserId?: string) => Promise<{
     tickets: BotTicketCard[];
     pendingAttentions: BotTicketAttention[];
   }>;
@@ -640,7 +640,7 @@ export class ChatSessionService {
             .then((events) => ({ events, hasMore: false }))
         : this.eventStore.readRecent(sessionId, limit, userId),
       this.hooks.listSessionTickets
-        ? this.hooks.listSessionTickets(sessionId)
+        ? this.hooks.listSessionTickets(sessionId, userId)
         : Promise.resolve({ tickets: [] as BotTicketCard[], pendingAttentions: [] as BotTicketAttention[] }),
       row.kind === "bot_dm" && row.bot_id
         ? this.botDirectory.getBotRow(row.bot_id).then((b): SessionBotProfile | undefined =>

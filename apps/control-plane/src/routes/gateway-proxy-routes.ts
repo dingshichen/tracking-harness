@@ -2498,17 +2498,25 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         cleanedUp = true;
         untrack();
         if (upstreamVnc) {
-          if (upstreamVnc.readyState === WebSocket.OPEN) {
-            upstreamVnc.close();
-          } else if (upstreamVnc.readyState === WebSocket.CONNECTING) {
-            upstreamVnc.terminate();
+          try {
+            if (upstreamVnc.readyState === WebSocket.OPEN) {
+              upstreamVnc.close();
+            } else if (upstreamVnc.readyState === WebSocket.CONNECTING) {
+              upstreamVnc.terminate();
+            }
+          } catch {
+            // 忽略上游 VNC 连接关闭过程中的状态竞争异常
           }
         }
         if (clientSocket.readyState === 1) {
-          if (closeCode) {
-            clientSocket.close(closeCode, closeReason);
-          } else {
-            clientSocket.close();
+          try {
+            if (typeof closeCode === "number") {
+              clientSocket.close(closeCode, closeReason);
+            } else {
+              clientSocket.close();
+            }
+          } catch {
+            // 忽略客户端 WebSocket 关闭过程中的异常
           }
         }
       };
@@ -2583,8 +2591,8 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           clientSocket.send(data, { binary: isBinary });
         }
       });
-      upstreamVnc.on("close", cleanup);
-      upstreamVnc.on("error", cleanup);
+      upstreamVnc.on("close", () => cleanup());
+      upstreamVnc.on("error", () => cleanup());
 
       if (clientClosed) {
         cleanup();

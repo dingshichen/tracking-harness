@@ -5,6 +5,7 @@ import type {
   SandboxWorkerLaunchRequest,
   SandboxWorkerStopRequest
 } from "@tracking-harness/superagent-core";
+import { HttpError } from "../errors.js";
 import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
 import type { BotRow } from "../chat/types.js";
 import { LaterError, signSuperagentCallbackToken } from "./types.js";
@@ -182,19 +183,33 @@ export class SuperagentSandboxClient {
   }
 
   async stopWorker(bot: BotRow, input: Omit<SandboxWorkerStopRequest, "botId">): Promise<void> {
-    this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
     const endpoint = await this.deps.sandboxManager.getSandbox?.(bot.runtime_space_id).catch(() => null);
-    if (!endpoint) return;
+    if (!endpoint) {
+      if (!input.assignmentId) {
+        this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
+      }
+      return;
+    }
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
     }
-    await fetch(`${endpoint.serverUrl}/internal/superagent/worker/stop`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ...input, botId: bot.id }),
-      signal: AbortSignal.timeout(10_000)
-    }).catch(() => {});
+    try {
+      const res = await fetch(`${endpoint.serverUrl}/internal/superagent/worker/stop`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...input, botId: bot.id }),
+        signal: AbortSignal.timeout(10_000)
+      });
+      const json = (await res.json().catch(() => null)) as { stopped?: boolean } | null;
+      if (!input.assignmentId || json?.stopped === true) {
+        this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
+      }
+    } catch {
+      if (!input.assignmentId) {
+        this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
+      }
+    }
   }
 
   private async postToSandbox<T>(
@@ -254,6 +269,13 @@ export class SuperagentSandboxClient {
         parsed && typeof parsed === "object" && "error" in parsed
           ? String((parsed as { error?: unknown }).error)
           : `Sandbox HTTP ${res.status}: ${text.slice(0, 200)}`;
+      if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+        const code =
+          parsed && typeof parsed === "object" && "code" in parsed
+            ? String((parsed as { code?: unknown }).code)
+            : "SANDBOX_CLIENT_ERROR";
+        throw new HttpError(res.status, code, msg);
+      }
       throw new Error(msg);
     }
     return parsed as T;

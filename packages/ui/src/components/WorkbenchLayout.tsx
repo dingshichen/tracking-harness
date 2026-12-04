@@ -70,6 +70,7 @@ const handledPasteEvents = new WeakSet<Event>();
 export const WORKBENCH_LAYOUT_WIDTHS = {
   leftSidebar: 264,
   rightInspector: 308,
+  threadWide: 340,
   sideChatWide: 360,
   sideChatCompact: 280,
   fileTree: 288,
@@ -83,6 +84,7 @@ export interface WorkspacePaneLayoutInput {
   leftSidebarOpen: boolean;
   rightInspectorOpen: boolean;
   sideChatOpen: boolean;
+  threadOpen?: boolean;
   showFiles: boolean;
   hasRightSplit: boolean;
 }
@@ -124,10 +126,16 @@ export function resolveWorkspacePaneLayout(
       : WORKBENCH_LAYOUT_WIDTHS.sideChatWide
     : 0;
 
+  const threadWidth =
+    !compactWorkspace && !sideChatOpen && input.threadOpen
+      ? WORKBENCH_LAYOUT_WIDTHS.threadWide
+      : 0;
+
   const computeMainWidth = (leftInline: boolean) =>
     viewportWidth -
     (leftInline ? WORKBENCH_LAYOUT_WIDTHS.leftSidebar : 0) -
     (renderRightInspectorInline ? WORKBENCH_LAYOUT_WIDTHS.rightInspector : 0) -
+    threadWidth -
     sideChatWidth;
 
   let availableMainWidthPx = computeMainWidth(renderLeftSidebarInline);
@@ -514,6 +522,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const effectiveSideChatOpen = !isImSession && sideChatOpen;
   const useImRightPanel = executionMode === "cloud" && isImSession;
   const effectiveRightInspectorOpen = (!isImSession || useImRightPanel) && rightInspectorOpen;
+  const effectiveThreadOpen = isImSession && Boolean(activeThreadRootId) && !effectiveSideChatOpen;
   const rightInspectorVisible = effectiveRightInspectorOpen && !effectiveSideChatOpen;
   const hasRightSplit =
     !isImSession &&
@@ -524,9 +533,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     leftSidebarOpen,
     rightInspectorOpen: effectiveRightInspectorOpen,
     sideChatOpen: effectiveSideChatOpen,
+    threadOpen: effectiveThreadOpen,
     showFiles,
     hasRightSplit
   });
+
+  const [topCompactDrawer, setTopCompactDrawer] = useState<"thread" | "inspector">("inspector");
+  useEffect(() => {
+    if (activeThreadRootId) {
+      setTopCompactDrawer("thread");
+    }
+  }, [activeThreadRootId]);
+  useEffect(() => {
+    if (effectiveRightInspectorOpen && !activeThreadRootId) {
+      setTopCompactDrawer("inspector");
+    }
+  }, [effectiveRightInspectorOpen, activeThreadRootId]);
   const leftSidebarDeferredByWidth =
     !compactWorkspace && leftSidebarOpen && !renderLeftSidebarInline;
   const [deferredLeftOverlayOpen, setDeferredLeftOverlayOpen] = useState(false);
@@ -622,9 +644,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           leftBound = Math.max(leftBound, leftRect.right + 8);
         }
       }
-      if (compactWorkspace && (effectiveSideChatOpen || effectiveRightInspectorOpen)) {
+      if (compactWorkspace && (effectiveSideChatOpen || effectiveRightInspectorOpen || effectiveThreadOpen)) {
         const rightDrawer = document.querySelector(
-          'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"], aside[aria-label="对话右侧栏"]'
+          'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"], aside[aria-label="对话右侧栏"], aside[aria-label="话题回复"]'
         );
         const rightRect = rightDrawer?.getBoundingClientRect();
         if (rightRect && rightRect.width > 0) {
@@ -666,6 +688,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     rightInspectorVisible,
     effectiveRightInspectorOpen,
     effectiveSideChatOpen,
+    effectiveThreadOpen,
     renderFilesPane,
     viewportWidth
   ]);
@@ -1147,7 +1170,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </Button>
             )}
 
-            {!effectiveSideChatOpen && !effectiveRightInspectorOpen && platformBridge.isDesktop && (
+            {!effectiveSideChatOpen &&
+              !effectiveRightInspectorOpen &&
+              !effectiveThreadOpen &&
+              platformBridge.isDesktop && (
               <>
                 <span
                   aria-hidden="true"
@@ -1372,41 +1398,76 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {effectiveSideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
-      ) : isImSession && activeThreadRootId ? (
+      ) : isImSession ? (
         compactWorkspace ? (
           <>
-            <button
-              type="button"
-              aria-label="关闭话题"
-              className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
-              onClick={closeThread}
-            />
-            <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
-              <ThreadPanel compact />
-            </div>
-          </>
-        ) : (
-          <ThreadPanel />
-        )
-      ) : useImRightPanel ? (
-        compactWorkspace ? (
-          effectiveRightInspectorOpen && (
-            <>
+            {(effectiveThreadOpen || effectiveRightInspectorOpen) && (
               <button
                 type="button"
-                aria-label="关闭右侧栏"
+                aria-label={
+                  effectiveThreadOpen && (!effectiveRightInspectorOpen || topCompactDrawer === "thread")
+                    ? "关闭话题"
+                    : "关闭右侧栏"
+                }
                 className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
-                onClick={() => setRightInspectorOpen(false)}
+                onClick={() => {
+                  if (
+                    effectiveThreadOpen &&
+                    (!effectiveRightInspectorOpen || topCompactDrawer === "thread")
+                  ) {
+                    closeThread();
+                  } else {
+                    setRightInspectorOpen(false);
+                  }
+                }}
               />
-              <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
-                <BotGroupRightPanel platformBridge={platformBridge} compact />
+            )}
+            {effectiveThreadOpen && (
+              <div
+                className={`fixed inset-y-0 right-0 shadow-2xl ${
+                  !effectiveRightInspectorOpen || topCompactDrawer === "thread" ? "z-50" : "z-[45]"
+                }`}
+              >
+                <ThreadPanel
+                  compact
+                  platformBridge={platformBridge}
+                  showWindowControls={
+                    !effectiveRightInspectorOpen || topCompactDrawer === "thread"
+                  }
+                  deferEscape={effectiveRightInspectorOpen && topCompactDrawer === "inspector"}
+                  onOpenTicketFromThread={() => setTopCompactDrawer("inspector")}
+                />
               </div>
-            </>
-          )
+            )}
+            {useImRightPanel && effectiveRightInspectorOpen && (
+              <div
+                className={`fixed inset-y-0 right-0 shadow-2xl ${
+                  !effectiveThreadOpen || topCompactDrawer === "inspector" ? "z-50" : "z-[45]"
+                }`}
+              >
+                <BotGroupRightPanel
+                  platformBridge={platformBridge}
+                  compact
+                  showWindowControls={!effectiveThreadOpen || topCompactDrawer === "inspector"}
+                  deferEscape={effectiveThreadOpen && topCompactDrawer === "thread"}
+                />
+              </div>
+            )}
+          </>
         ) : (
-          <BotGroupRightPanel platformBridge={platformBridge} />
+          <>
+            {effectiveThreadOpen && (
+              <ThreadPanel
+                platformBridge={platformBridge}
+                showWindowControls={!effectiveRightInspectorOpen}
+              />
+            )}
+            {useImRightPanel && (
+              <BotGroupRightPanel platformBridge={platformBridge} showWindowControls />
+            )}
+          </>
         )
-      ) : isImSession ? null : compactWorkspace ? (
+      ) : compactWorkspace ? (
         effectiveRightInspectorOpen && (
           <>
             <button

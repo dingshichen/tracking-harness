@@ -21,6 +21,7 @@ import { RightInspector } from "../components/RightInspector.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
 import { BotAttentionCards } from "../components/AttentionCard.js";
+import { BotGroupRightPanel } from "../components/BotGroupRightPanel.js";
 import { BotTasksPanel } from "../components/BotTasksPanel.js";
 import { ThreadPanel } from "../components/ThreadPanel.js";
 import { BotActivityStatusBar, LiveTodoStrip } from "../components/ChatThread.js";
@@ -500,6 +501,13 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(within(cardEl).getByText("待你回答")).toBeTruthy();
     expect(within(cardEl).getByText("是否执行全组告警静音 1 小时？")).toBeTruthy();
 
+    // #332 输入框设置 fullWidth 独占首行，无模板占位符，操作按钮位于独立第二行
+    const attInput = screen.getByTestId("bot-attention-input-att_1") as HTMLInputElement;
+    const approveBtn = screen.getByTestId("bot-attention-approve-att_1");
+    expect(attInput.className).toContain("w-full");
+    expect(attInput.getAttribute("placeholder")).toBeNull();
+    expect(attInput.parentElement).not.toBe(approveBtn.parentElement?.parentElement);
+
     // 点击暂时收起按钮：仅本地收起，绝不调用 session.send
     fireEvent.click(screen.getByTestId("bot-attention-dismiss-att_1"));
     expect(callSpy.mock.calls.some(([m]) => m === "session.send")).toBe(false);
@@ -518,6 +526,50 @@ describe("cloud bot & group chat workbench UI", () => {
         replyToMessageId: "msg_root_1"
       });
     });
+
+    // #327 群聊场景下按 recipientUserId 过滤，非指定成员不可见他人的待回答卡片
+    act(() => {
+      useHarnessStore.setState({
+        currentUser: {
+          id: "usr_viewer_b",
+          email: "b@example.com",
+          displayName: "成员B",
+          platformRole: "user",
+          status: "active",
+          createdAt: "2026-12-02T10:00:00.000Z"
+        },
+        sessions: [
+          {
+            id: "sess_grp_att",
+            title: "运维值班群",
+            kind: "group",
+            status: "idle",
+            workspaceRoot: "/workspace",
+            permissionMode: "auto",
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:02:00.000Z",
+            lastSeq: 1
+          }
+        ],
+        activeSessionId: "sess_grp_att",
+        pendingBotAttentions: [
+          {
+            id: "att_only_a",
+            ticketId: "tkt_a",
+            ticketTitle: "审批工单A",
+            botId: "bot_sa",
+            botName: "运维助手",
+            sessionId: "sess_grp_att",
+            recipientUserId: "usr_member_a",
+            threadRootId: "msg_a",
+            question: "仅限成员A拍板的问题",
+            createdAt: "2026-12-02T10:02:00.000Z"
+          }
+        ],
+        dismissedAttentionIds: {}
+      });
+    });
+    expect(screen.queryByTestId("bot-attention-card-att_only_a")).toBeNull();
   });
 
   it("allows viewing and editing bot instructions and long-term memory on demand inside CustomizeModal", async () => {
@@ -4932,5 +4984,255 @@ describe("cloud bot & group chat workbench UI", () => {
         replyToMessageId: "msg_root_sa"
       });
     });
+  });
+
+  it("keeps BotGroupRightPanel 4 tabs single-line with clamped count in both Web and Desktop (#331)", () => {
+    const now = "2026-12-03T10:00:00.000Z";
+    const groupSession = {
+      id: "sess_grp_331",
+      title: "发布指挥群",
+      kind: "group" as const,
+      status: "idle" as const,
+      workspaceRoot: "/workspace",
+      permissionMode: "auto" as const,
+      createdAt: now,
+      updatedAt: now,
+      lastSeq: 2,
+      participants: [
+        { type: "bot" as const, id: "bot_1", name: "发布管家" },
+        { type: "user" as const, id: "usr_1", name: "张三" }
+      ]
+    };
+
+    const manyTickets = Array.from({ length: 120 }, (_, i) => ({
+      ticketId: `tkt_${i}`,
+      botId: "bot_1",
+      botName: "发布管家",
+      title: `工单 ${i}`,
+      shortName: `t-${i}`,
+      state: "working" as const,
+      createdAt: now,
+      updatedAt: now,
+      strength: "explicit" as const,
+      preview: "处理中",
+      canRetry: false
+    }));
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      rightInspectorOpen: true,
+      activeSessionId: groupSession.id,
+      sessions: [groupSession],
+      sessionTickets: manyTickets,
+      imRightPanelTab: "details"
+    });
+
+    const webBridge = createBrowserPlatformBridge({ isDesktop: false });
+    const { rerender } = render(
+      <ContextMenuProvider>
+        <BotGroupRightPanel platformBridge={webBridge} />
+      </ContextMenuProvider>
+    );
+
+    const webHeader = screen.getByTestId("im-right-panel-header");
+    const webTablist = within(webHeader).getByRole("tablist");
+    expect(webTablist.className).not.toContain("auto-cols-fr");
+    expect(within(webTablist).getByTestId("im-right-tab-tasks-count").textContent).toBe("99+");
+    for (const tabId of ["details", "tasks", "library", "members"]) {
+      const btn = within(webTablist).getByTestId(`im-right-tab-${tabId}`);
+      expect(btn.className).toContain("whitespace-nowrap");
+      expect(btn.className).toContain("flex-auto");
+    }
+
+    const desktopBridge = createBrowserPlatformBridge({ isDesktop: true });
+    rerender(
+      <ContextMenuProvider>
+        <BotGroupRightPanel platformBridge={desktopBridge} />
+      </ContextMenuProvider>
+    );
+    const desktopHeader = screen.getByTestId("im-right-panel-header");
+    // Desktop 端窗口控制区与页签栏分层排布，页签栏独占满宽不被挤压
+    expect(desktopHeader.firstElementChild?.querySelector('[data-testid="desktop-window-controls"]')).toBeTruthy();
+    expect(within(desktopHeader).getByRole("tablist").className).toContain("w-full");
+  });
+
+  it("keeps BotGroupRightPanel mounted alongside ThreadPanel, preserves thread on ticket pill click, and uses IM bubble hierarchy (#330)", async () => {
+    const now = "2026-12-03T10:00:00.000Z";
+    const groupSession = {
+      id: "sess_grp_330",
+      title: "值班调度群",
+      kind: "group" as const,
+      status: "idle" as const,
+      workspaceRoot: "/workspace",
+      permissionMode: "auto" as const,
+      createdAt: now,
+      updatedAt: now,
+      lastSeq: 5,
+      participants: [
+        { type: "bot" as const, id: "bot_sa", name: "发布管家" },
+        { type: "user" as const, id: "usr_self", name: "张三" }
+      ]
+    };
+
+    const ticket = {
+      ticketId: "tkt_330",
+      botId: "bot_sa",
+      botName: "发布管家",
+      title: "检查线上日志",
+      shortName: "check-logs",
+      state: "working" as const,
+      createdAt: now,
+      updatedAt: now,
+      threadRootId: "msg_root_330",
+      strength: "explicit" as const,
+      preview: "排查中",
+      canRetry: false
+    };
+
+    const rootEnv = {
+      seq: 1,
+      sessionId: groupSession.id,
+      runId: "run_root_330",
+      timestamp: now,
+      event: {
+        type: "message.user" as const,
+        messageId: "msg_root_330",
+        content: "请查一下发布节点状态",
+        attachments: [],
+        sender: { kind: "user" as const, id: "usr_self", name: "张三" }
+      }
+    };
+    const botReplyEnv = {
+      seq: 2,
+      sessionId: groupSession.id,
+      runId: "run_bot_330",
+      timestamp: now,
+      event: {
+        type: "message.completed" as const,
+        messageId: "msg_bot_330",
+        content: "已进入排查队列",
+        sender: { kind: "bot" as const, id: "bot_sa", name: "发布管家" },
+        threadRootId: "msg_root_330"
+      }
+    };
+
+    const userFollowUpEnv = {
+      seq: 3,
+      sessionId: groupSession.id,
+      runId: "run_user_330",
+      timestamp: now,
+      event: {
+        type: "message.user" as const,
+        messageId: "msg_user_330",
+        content: "重点看 502 错误率",
+        attachments: [],
+        sender: { kind: "user" as const, id: "usr_self", name: "张三" },
+        threadRootId: "msg_root_330"
+      }
+    };
+
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.ticket.get") {
+        return {
+          ...ticket,
+          scope: "排查线上日志",
+          requestedBy: "张三",
+          originTriggerId: "trg_330",
+          threads: [{ thread: `chat:${groupSession.id}:msg_root_330`, bound: true }],
+          assignments: [
+            {
+              id: "asg_330",
+              state: "running" as const,
+              createdAt: now,
+              startedAt: now
+            }
+          ]
+        };
+      }
+      if (method === "workspace.tree" || method === "session.library") {
+        return { files: [], artifacts: [] };
+      }
+      return {};
+    });
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    useHarnessStore.setState({
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
+      init: vi.fn(async () => {}),
+      connected: true,
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "usr_self",
+        email: "self@example.com",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      bots: [
+        {
+          id: "bot_sa",
+          name: "发布管家",
+          dmSessionId: "sess_bot_sa_dm",
+          avatar: { kind: "preset", presetId: "bot", color: "ocean" },
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      orgMembers: [],
+      sessions: [groupSession],
+      activeSessionId: groupSession.id,
+      messages: [],
+      sessionTickets: [ticket],
+      rightInspectorOpen: true,
+      leftSidebarOpen: true,
+      activeThreadRootId: "msg_root_330",
+      activeThreadRootEvent: rootEnv,
+      activeThreadEvents: [rootEnv, botReplyEnv, userFollowUpEnv],
+      activeThreadTickets: [ticket],
+      activeThreadLoading: false
+    });
+
+    const webBridge = createBrowserPlatformBridge({ isDesktop: false });
+    render(<WorkbenchLayout platformBridge={webBridge} />);
+
+    // 1. 打开话题抽屉时，右侧栏保持挂载且同时可见
+    const threadPanel = screen.getByTestId("im-thread-panel");
+    const rightPanel = screen.getByTestId("im-right-panel");
+    expect(threadPanel).toBeTruthy();
+    expect(rightPanel).toBeTruthy();
+
+    // 2. 消息展示真实 Bot 头像、真实名称（严禁「助手」兜底）、左右气泡层级及运行中状态
+    const repliesEl = within(threadPanel).getByTestId("im-thread-replies");
+    expect(repliesEl.textContent).toContain("发布管家");
+    expect(repliesEl.textContent).not.toContain("助手");
+    expect(repliesEl.querySelector('[data-bot-avatar-preset="bot"]')).toBeTruthy();
+    const botBubbleWrapper = repliesEl.querySelector('[data-sender-kind="bot"]');
+    const userBubbleWrapper = repliesEl.querySelector('[data-sender-kind="user"]');
+    expect(botBubbleWrapper?.className).toContain("items-start");
+    expect(userBubbleWrapper?.className).toContain("items-end");
+    expect(within(threadPanel).getByTestId("im-thread-running-status").textContent).toContain("发布管家");
+
+    // 3. 输入框设置 fullWidth，不渲染占位引导语
+    const threadInput = within(threadPanel).getByTestId("im-thread-reply-input") as HTMLTextAreaElement;
+    expect(threadInput.className).toContain("w-full");
+    expect(threadInput.getAttribute("placeholder")).toBeNull();
+
+    // 4. 点击任务状态胶囊：右侧栏切到「任务」并请求工单详情，话题抽屉保持打开
+    fireEvent.click(within(threadPanel).getByTestId("thread-ticket-pill-tkt_330"));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("bot.ticket.get", {
+        botId: "bot_sa",
+        ticketId: "tkt_330"
+      });
+    });
+    expect(screen.getByTestId("im-thread-panel")).toBeTruthy();
+    expect(useHarnessStore.getState().activeThreadRootId).toBe("msg_root_330");
+    expect(useHarnessStore.getState().imRightPanelTab).toBe("tasks");
   });
 });

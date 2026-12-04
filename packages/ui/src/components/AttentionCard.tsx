@@ -12,6 +12,7 @@ import { useHarnessStore } from "../store/useHarnessStore.js";
  * @author ding.shichen
  */
 export const BotAttentionCards: React.FC = () => {
+  const currentUser = useHarnessStore((s) => s.currentUser);
   const executionMode = useHarnessStore((s) => s.executionMode);
   const activeSession = useHarnessStore(
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
@@ -26,17 +27,21 @@ export const BotAttentionCards: React.FC = () => {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [draftById, setDraftById] = useState<Record<string, string>>({});
 
+  const ownAttentions = pendingBotAttentions.filter(
+    (a) => !a.recipientUserId || !currentUser?.id || a.recipientUserId === currentUser.id
+  );
+
   if (
     executionMode !== "cloud" ||
     !activeSession ||
     (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
-    pendingBotAttentions.length === 0
+    ownAttentions.length === 0
   ) {
     return null;
   }
 
-  const visibleCards = pendingBotAttentions.filter((a) => !dismissedAttentionIds[a.id]);
-  const hiddenCount = pendingBotAttentions.filter((a) => Boolean(dismissedAttentionIds[a.id])).length;
+  const visibleCards = ownAttentions.filter((a) => !dismissedAttentionIds[a.id]);
+  const hiddenCount = ownAttentions.filter((a) => Boolean(dismissedAttentionIds[a.id])).length;
 
   const handleReply = async (attention: BotTicketAttention, text: string) => {
     const trimmed = text.trim();
@@ -78,6 +83,9 @@ export const BotAttentionCards: React.FC = () => {
                   </span>
                 </div>
                 <div className="text-sm font-medium leading-snug text-fg">{card.question}</div>
+                <p className="text-[11px] text-fg-muted">
+                  输入回复或点击操作后将继续执行；收起卡片不会拒绝任务
+                </p>
               </div>
               <button
                 type="button"
@@ -91,38 +99,28 @@ export const BotAttentionCards: React.FC = () => {
               </button>
             </div>
 
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <div className="flex min-w-44 flex-1 items-center gap-1.5">
-                <Input
-                  type="text"
-                  aria-label="输入回复内容"
-                  data-testid={`bot-attention-input-${card.id}`}
-                  placeholder="输入你的回复…"
-                  disabled={isBusy}
-                  value={draft}
-                  onChange={(e) =>
-                    setDraftById((prev) => ({ ...prev, [card.id]: e.target.value }))
+            <div className="mt-3">
+              <Input
+                fullWidth
+                surface="composer"
+                type="text"
+                aria-label="输入回复内容"
+                data-testid={`bot-attention-input-${card.id}`}
+                disabled={isBusy}
+                value={draft}
+                onChange={(e) =>
+                  setDraftById((prev) => ({ ...prev, [card.id]: e.target.value }))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleReply(card, draft);
                   }
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void handleReply(card, draft);
-                    }
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  aria-label="发送回复"
-                  data-testid={`bot-attention-send-${card.id}`}
-                  disabled={isBusy || !draft.trim()}
-                  onClick={() => void handleReply(card, draft)}
-                >
-                  <Send className="h-3 w-3" aria-hidden="true" />
-                </Button>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
+                }}
+              />
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
                 {card.threadRootId && (
                   <Button
                     type="button"
@@ -136,6 +134,8 @@ export const BotAttentionCards: React.FC = () => {
                     <span>话题</span>
                   </Button>
                 )}
+              </div>
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
                 <Button
                   type="button"
                   variant="secondary"
@@ -155,6 +155,18 @@ export const BotAttentionCards: React.FC = () => {
                   onClick={() => void handleReply(card, "同意继续")}
                 >
                   同意继续
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  aria-label="发送回复"
+                  data-testid={`bot-attention-send-${card.id}`}
+                  disabled={isBusy || !draft.trim()}
+                  onClick={() => void handleReply(card, draft)}
+                >
+                  <Send className="h-3 w-3" aria-hidden="true" />
+                  <span>发送</span>
                 </Button>
               </div>
             </div>

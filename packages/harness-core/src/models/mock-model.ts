@@ -396,7 +396,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
     // 如果上一条消息已是工具结果，或当前回合已执行过工具且收到了 steering 指令，则汇总完成状态
     if (lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" || (tailToolMessage && turnSteerDirectives.length > 0)) {
       const targetToolMsg = lastMsg instanceof ToolMessage || lastMsg?.getType() === "tool" ? lastMsg : tailToolMessage!;
-      let toolOutput = extractTextContent(targetToolMsg.content).slice(0, 280);
+      const fullToolOutput = extractTextContent(targetToolMsg.content);
+      let toolOutput = fullToolOutput.slice(0, 280);
       if (!toolOutput && Array.isArray(targetToolMsg.content)) {
         const binarySummaries = targetToolMsg.content
           .map((part) => {
@@ -418,6 +419,100 @@ export class DeterministicMockChatModel extends BaseChatModel {
         .map((m) => extractTextContent(m.content))
         .join("\n");
       if (sysForTool.includes("[Super-agent Router]")) {
+        if (toolName === "sa_read") {
+          const lastCandidate = [...messages]
+            .reverse()
+            .filter((m) => m.getType() === "human")
+            .map((m) => tryParseJsonRecord(extractTextContent(m.content)))
+            .find((rec) => rec?.kind === "candidate" && typeof rec.trigger_id === "string");
+          const candidateText = String(lastCandidate?.text ?? "");
+          const candidateTriggerId =
+            typeof lastCandidate?.trigger_id === "string" ? lastCandidate.trigger_id : "";
+          const parsedRead = tryParseJsonRecord(fullToolOutput || toolOutput);
+          const readResource = typeof parsedRead?.resource === "string" ? parsedRead.resource : "";
+          const items = Array.isArray(parsedRead?.items)
+            ? (parsedRead.items as Array<Record<string, unknown>>)
+            : [];
+
+          if (readResource === "routines") {
+            const targetRoutineId =
+              typeof items[0]?.routine_id === "string" ? items[0].routine_id : "";
+            const routerCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+            if (targetRoutineId && this.boundToolNames.includes("sa_routine_cancel")) {
+              routerCalls.push({
+                name: "sa_routine_cancel",
+                args: { routine_id: targetRoutineId }
+              });
+            }
+            if (candidateTriggerId && this.boundToolNames.includes("sa_route")) {
+              routerCalls.push({
+                name: "sa_route",
+                args: {
+                  decisions: [
+                    {
+                      kind: "answer",
+                      trigger_id: candidateTriggerId,
+                      text: targetRoutineId
+                        ? candidateText.includes("取消")
+                          ? "好的，已取消该定期检查任务。"
+                          : "好的，已处理该例行任务。"
+                        : "当前没有找到可取消的例行检查任务。"
+                    }
+                  ]
+                }
+              });
+            }
+            if (routerCalls.length > 0) {
+              return { content: "", toolCalls: routerCalls };
+            }
+          }
+
+          if (readResource === "tickets" && candidateTriggerId && this.boundToolNames.includes("sa_route")) {
+            const activeTicket = items.find(
+              (it) =>
+                !it.ended &&
+                (it.state === "working" || it.state === "working/queued" || it.state === "idle") &&
+                typeof it.ticket_id === "string"
+            );
+            if (activeTicket) {
+              return {
+                content: "",
+                toolCalls: [
+                  {
+                    name: "sa_route",
+                    args: {
+                      decisions: [
+                        {
+                          kind: "stop",
+                          trigger_id: candidateTriggerId,
+                          ticket_id: String(activeTicket.ticket_id),
+                          reason: "用户口头要求停止"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              };
+            }
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  name: "sa_route",
+                  args: {
+                    decisions: [
+                      {
+                        kind: "answer",
+                        trigger_id: candidateTriggerId,
+                        text: "当前没有进行中的任务。"
+                      }
+                    ]
+                  }
+                }
+              ]
+            };
+          }
+        }
         return { content: "已完成路由与对外交付。" };
       }
       if (sysForTool.includes("[Super-agent Worker]")) {
@@ -796,6 +891,15 @@ export class DeterministicMockChatModel extends BaseChatModel {
         .map((m) => tryParseJsonRecord(extractTextContent(m.content)))
         .filter((c): c is Record<string, unknown> => Boolean(c));
 
+      const memHeader = "[Bot 长期记忆]\n";
+      const memStartIdx = systemTexts.indexOf(memHeader);
+      let botMemoryBlock = "";
+      if (memStartIdx >= 0) {
+        const tail = systemTexts.slice(memStartIdx + memHeader.length);
+        const nextHeader = tail.search(/\n\n\[/);
+        botMemoryBlock = (nextHeader >= 0 ? tail.slice(0, nextHeader) : tail).trim();
+      }
+
       const routeDecisions: Array<Record<string, unknown>> = [];
       const extraToolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
 
@@ -814,13 +918,21 @@ export class DeterministicMockChatModel extends BaseChatModel {
             routeDecisions.push({ kind: "ignore", trigger_id: triggerId, reason: "无需介入" });
             continue;
           }
+          const wantsStop = /(?:停下|停一下|先停|停止)/.test(txt);
           const stopMatch = txt.match(/\[sa-stop:([^\]]+)\]/i);
-          if (stopMatch?.[1] || ((txt.includes("停下") || txt.includes("停止")) && related[0]?.ticket_id)) {
+          if (stopMatch?.[1] || (wantsStop && related[0]?.ticket_id)) {
             routeDecisions.push({
               kind: "stop",
               trigger_id: triggerId,
               ticket_id: stopMatch?.[1]?.trim() || related[0]!.ticket_id!,
               reason: "用户要求停止"
+            });
+            continue;
+          }
+          if (wantsStop && this.boundToolNames.includes("sa_read")) {
+            extraToolCalls.push({
+              name: "sa_read",
+              args: { resource: "tickets" }
             });
             continue;
           }
@@ -833,39 +945,114 @@ export class DeterministicMockChatModel extends BaseChatModel {
             });
             continue;
           }
-          if (lowerTxt.includes("[sa-routine]") && this.boundToolNames.includes("sa_routine_schedule")) {
+          if (
+            card.source === "routine" &&
+            txt.includes("无异常") &&
+            (txt.includes("保持安静") || txt.includes("静默") || lowerTxt.includes("[sa-quiet]"))
+          ) {
+            routeDecisions.push({
+              kind: "ignore",
+              trigger_id: triggerId,
+              reason: "巡检无异常，保持静默"
+            });
+            continue;
+          }
+          if (
+            txt.includes("取消") &&
+            (txt.includes("检查") || txt.includes("例行")) &&
+            this.boundToolNames.includes("sa_read")
+          ) {
+            extraToolCalls.push({
+              name: "sa_read",
+              args: { resource: "routines" }
+            });
+            continue;
+          }
+          const delayMatch = txt.match(/(\d+)\s*分钟后/);
+          if (
+            card.source !== "routine" &&
+            (lowerTxt.includes("[sa-routine]") || txt.includes("每天") || Boolean(delayMatch)) &&
+            this.boundToolNames.includes("sa_routine_schedule")
+          ) {
+            const isDaily = txt.includes("每天");
+            const delayMinutes = delayMatch ? Math.max(1, Number(delayMatch[1])) : 30;
             extraToolCalls.push({
               name: "sa_routine_schedule",
               args: {
                 trigger_id: triggerId,
-                name: "稍后跟进提醒",
+                name: txt.includes("发布状态")
+                  ? "每日发布状态检查"
+                  : txt.includes("生产指标")
+                    ? "每日生产指标检查"
+                    : txt.includes("服务状态")
+                      ? "服务状态巡检"
+                      : "稍后跟进提醒",
                 prompt: cleanTxt,
-                delay_minutes: 30
+                ...(isDaily ? { schedule_cron: "0 9 * * *" } : { delay_minutes: delayMinutes })
               }
             });
             routeDecisions.push({
               kind: "answer",
               trigger_id: triggerId,
-              text: "好的，已记下 30 分钟后跟进。"
+              text: isDaily
+                ? "好的，已记下每天定时检查任务，如有异常我会第一时间告知你。"
+                : `好的，已记下 ${delayMinutes} 分钟后跟进处理。`
+            });
+            continue;
+          }
+          if (
+            (cleanTxt.startsWith("记住") || txt.includes("记住以后") || lowerTxt.includes("[sa-memory]")) &&
+            this.boundToolNames.includes("sa_memory_update")
+          ) {
+            const fact =
+              cleanTxt
+                .replace(/^(请)?记住(以后)?[：:，,\s]*/, "")
+                .replace(/[。！!]+$/, "")
+                .trim() || cleanTxt;
+            const updatedMem = botMemoryBlock ? `${botMemoryBlock}\n- ${fact}` : `- ${fact}`;
+            extraToolCalls.push({
+              name: "sa_memory_update",
+              args: { content: updatedMem }
+            });
+            routeDecisions.push({
+              kind: "answer",
+              trigger_id: triggerId,
+              text: `好的，已记住约定「${fact.slice(0, 60)}」，后续会严格按此处理。`
+            });
+            continue;
+          }
+          if (txt.includes("按之前约定") || txt.includes("之前的约定")) {
+            const applied = botMemoryBlock
+              ? `已按之前记下的约定整理：\n${botMemoryBlock}`
+              : "已按之前记下的约定完成整理。";
+            routeDecisions.push({
+              kind: "answer",
+              trigger_id: triggerId,
+              text: applied
             });
             continue;
           }
           const wantsWorker =
             card.source === "routine" ||
             lowerTxt.includes("[sa-task]") ||
+            lowerTxt.includes("[sa-fail]") ||
             lowerTxt.includes("[sa-attention]") ||
             lowerTxt.includes("[sa-bg]") ||
             lowerTxt.includes("[sa-slow") ||
+            lowerTxt.includes("[bot-slow-task") ||
             lowerTxt.includes("[sa-handback]") ||
             lowerTxt.includes("[sa-write:") ||
+            lowerTxt.includes("[bot-write:") ||
             lowerTxt.includes("[sa-artifact") ||
+            lowerTxt.includes("[bot-artifact") ||
             txt.includes("帮我") ||
             txt.includes("执行") ||
             txt.includes("排查") ||
             txt.includes("修复") ||
             txt.includes("检查") ||
             txt.includes("写入") ||
-            txt.includes("整理");
+            txt.includes("整理") ||
+            txt.includes("审核");
           if (lowerTxt.includes("[sa-answer]") || !wantsWorker) {
             routeDecisions.push({
               kind: "answer",
@@ -930,7 +1117,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
           const deliveredTo = Array.isArray(card.delivered_to)
             ? (card.delivered_to as Array<{ ticket_id?: string }>)
             : [];
-          if ((txt.includes("停下") || txt.includes("停止")) && deliveredTo[0]?.ticket_id) {
+          if (/(?:停下|停一下|先停|停止)/.test(txt) && deliveredTo[0]?.ticket_id) {
             routeDecisions.push({
               kind: "stop",
               trigger_id: triggerId,
@@ -980,6 +1167,58 @@ export class DeterministicMockChatModel extends BaseChatModel {
       const trigText = typeof triggerObj?.text === "string" ? triggerObj.text : prompt;
       const lowerTrig = trigText.toLowerCase();
       const isLaunch = Boolean(parsed && "ticket_id" in parsed && "trigger" in parsed);
+      const isRetryLaunch = Boolean(
+        parsed && "ticket_id" in parsed && typeof parsed.assignment === "number" && parsed.assignment > 1
+      );
+
+      if (isRetryLaunch && this.boundToolNames.includes("sa_report")) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "sa_report",
+              args: {
+                state: "ready",
+                summary: "重试后已完成任务处理与验证。"
+              }
+            }
+          ]
+        };
+      }
+
+      if (
+        trigText.includes("无异常") &&
+        (trigText.includes("保持安静") || trigText.includes("静默") || lowerTrig.includes("[sa-quiet]")) &&
+        this.boundToolNames.includes("sa_report")
+      ) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "sa_report",
+              args: {
+                state: "dropped",
+                summary: "巡检无异常，保持静默不打扰。"
+              }
+            }
+          ]
+        };
+      }
+
+      if (lowerTrig.includes("[sa-fail]") && isLaunch && this.boundToolNames.includes("sa_report")) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "sa_report",
+              args: {
+                state: "failed",
+                summary: "模拟执行失败，请重试。"
+              }
+            }
+          ]
+        };
+      }
 
       if (lowerTrig.includes("[sa-handback]") && triggerId && this.boundToolNames.includes("sa_handback")) {
         return {
@@ -1025,7 +1264,25 @@ export class DeterministicMockChatModel extends BaseChatModel {
         };
       }
 
-      const writeMatch = trigText.match(/\[sa-write:([^\]]+)\]/i);
+      const slowMatch = trigText.match(/\[(?:sa-slow|bot-slow-task)(?::(\d+))?\]/i);
+      if (slowMatch && this.boundToolNames.includes("sa_report")) {
+        const delayMs = clampSlowDelayMs(slowMatch[1], 1500);
+        return {
+          preDelayMs: delayMs,
+          content: "",
+          toolCalls: [
+            {
+              name: "sa_report",
+              args: {
+                state: "ready",
+                summary: `慢速任务完成（耗时 ${delayMs}ms）。`
+              }
+            }
+          ]
+        };
+      }
+
+      const writeMatch = trigText.match(/\[(?:sa|bot)-write:([^\]]+)\]/i);
       if (writeMatch?.[1] && this.boundToolNames.includes("write_file")) {
         return {
           content: "",
@@ -1042,7 +1299,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
       }
 
       const artifactMatch = trigText.match(
-        /\[sa-artifact(?::(markdown|html|react|svg|chart|code|json))?(?::([^\]]+))?\]/i
+        /\[(?:sa|bot)-artifact(?::(markdown|html|react|svg|chart|code|json))?(?::([^\]]+))?\]/i
       );
       if (artifactMatch && this.boundToolNames.includes("emit_artifact")) {
         const artKind = (artifactMatch[1]?.toLowerCase() ?? "markdown") as
@@ -1063,24 +1320,6 @@ export class DeterministicMockChatModel extends BaseChatModel {
                 title: artTitle,
                 kind: artKind,
                 content: `# ${artTitle}\n\n执行结果已整理。`
-              }
-            }
-          ]
-        };
-      }
-
-      const slowMatch = trigText.match(/\[sa-slow(?::(\d+))?\]/i);
-      if (slowMatch && this.boundToolNames.includes("sa_report")) {
-        const delayMs = clampSlowDelayMs(slowMatch[1], 1500);
-        return {
-          preDelayMs: delayMs,
-          content: "",
-          toolCalls: [
-            {
-              name: "sa_report",
-              args: {
-                state: "ready",
-                summary: `慢速任务完成（耗时 ${delayMs}ms）。`
               }
             }
           ]

@@ -191,6 +191,16 @@ export class ChatEventStore {
              WHERE session_id = $1 AND participant_type = 'user' AND participant_id <> $2`,
             [sessionId, options.senderUserId]
           );
+        } else if (
+          event.type === "bot.attention.requested" &&
+          event.attention.recipientUserId
+        ) {
+          await tx.query(
+            `UPDATE cc_session_participants
+             SET is_unread = TRUE
+             WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+            [sessionId, event.attention.recipientUserId]
+          );
         } else if (event.type === "message.completed" || event.type === "bot.attention.requested") {
           await tx.query(
             `UPDATE cc_session_participants

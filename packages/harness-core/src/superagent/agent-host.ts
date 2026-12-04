@@ -386,6 +386,10 @@ export class SuperagentAgentHost {
   async stopWorker(req: SandboxWorkerStopRequest): Promise<{ stopped: boolean }> {
     const state = this.workers.get(req.sessionId);
     if (!state) return { stopped: false };
+    // 重试场景下若新 Assignment 已启动，禁止迟到的旧 Assignment 停止指令误杀新 Worker (#328)
+    if (req.assignmentId && state.assignmentId !== req.assignmentId) {
+      return { stopped: false };
+    }
     this.clearSettleTimer(state);
     state.settling = false;
     this.bgJobs.stopAllJobs(req.sessionId);

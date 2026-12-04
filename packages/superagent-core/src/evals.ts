@@ -286,6 +286,20 @@ export class Evals extends EnginePart {
     return decision;
   }
 
+  /**
+   * 评估投递遇到不可恢复错误（例如 Bot 运行模型停用）时，记录不可用裁决并解除阻塞评估状态。
+   * @author ding.shichen
+   */
+  async fail(tx: TxRepositories, evalId: string, reason: string): Promise<Decision | null> {
+    const active = await tx.threads.active();
+    const thread = active.find((t) => t.evaluating?.id === evalId);
+    if (!thread?.evaluating) return null;
+    return this.finish(tx, thread, thread.evaluating, {
+      kind: "unavailable",
+      reason: [{ code: "said", values: { text: reason } }]
+    });
+  }
+
   async withdraw(tx: TxRepositories, trigger: Trigger): Promise<void> {
     const thread = await tx.threads.get(threadKey(trigger.threads[0]!));
     if (!thread?.pending.includes(trigger.id)) return;

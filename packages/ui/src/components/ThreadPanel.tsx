@@ -1,9 +1,25 @@
 import React, { useEffect, useState } from "react";
 import { Loader2, MessageSquare, Send, X } from "lucide-react";
-import type { HarnessEventEnvelope } from "@tracking-harness/protocol";
+import type {
+  AuthUser,
+  BotAvatar,
+  BotSummary,
+  BotTicketCard,
+  HarnessEventEnvelope,
+  OrgDirectoryMember,
+  SessionSummary
+} from "@tracking-harness/protocol";
+import { useShallow } from "zustand/react/shallow";
+import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button, Textarea } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { getTicketStateDisplay, ticketToneBadgeClass } from "../utils/superagent-labels.js";
+import {
+  getTicketStateDisplay,
+  isTicketActivelyRunning,
+  ticketToneBadgeClass
+} from "../utils/superagent-labels.js";
+import { BotAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
+import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
 function formatThreadTime(iso: string): string {
@@ -14,28 +30,84 @@ function formatThreadTime(iso: string): string {
 
 interface ThreadMessageView {
   key: string;
+  senderKind: "user" | "bot";
   senderName: string;
-  isBot: boolean;
+  senderAvatar?: BotAvatar;
+  isSelf: boolean;
   content: string;
   timestamp: string;
 }
 
-function mapEnvelopeToThreadMessage(env: HarnessEventEnvelope): ThreadMessageView | null {
+function mapEnvelopeToThreadMessage(
+  env: HarnessEventEnvelope,
+  ctx: {
+    activeSession?: SessionSummary;
+    currentUser: AuthUser | null;
+    bots: BotSummary[];
+    orgMembers: OrgDirectoryMember[];
+    activeThreadTickets: BotTicketCard[];
+  }
+): ThreadMessageView | null {
   const ev = env.event;
   if (ev.type === "message.user") {
+    const senderId = ev.sender?.id ?? ctx.currentUser?.id;
+    const isSelf =
+      !ev.sender?.id || !ctx.currentUser?.id || ev.sender.id === ctx.currentUser.id;
+    const participantUser = senderId
+      ? ctx.activeSession?.participants?.find((p) => p.type === "user" && p.id === senderId)
+      : undefined;
+    const orgMember = senderId
+      ? ctx.orgMembers.find((m) => m.userId === senderId)
+      : undefined;
+    const senderName =
+      ev.sender?.name ||
+      participantUser?.name ||
+      orgMember?.displayName ||
+      (isSelf ? ctx.currentUser?.displayName : undefined) ||
+      "我";
+    const senderAvatar =
+      ev.sender?.avatar ??
+      participantUser?.avatar ??
+      orgMember?.avatar;
     return {
       key: `u_${env.seq}_${ev.messageId}`,
-      senderName: ev.sender?.name || "我",
-      isBot: false,
+      senderKind: "user",
+      senderName,
+      senderAvatar,
+      isSelf,
       content: ev.content,
       timestamp: env.timestamp
     };
   }
   if (ev.type === "message.completed") {
+    const dmBotParticipant =
+      ctx.activeSession?.kind === "bot_dm"
+        ? ctx.activeSession.participants?.find((p) => p.type === "bot")
+        : undefined;
+    const senderId =
+      ev.sender?.id ?? dmBotParticipant?.id ?? ctx.activeThreadTickets[0]?.botId;
+    const liveBot = senderId ? ctx.bots.find((b) => b.id === senderId) : undefined;
+    const participantBot = senderId
+      ? ctx.activeSession?.participants?.find((p) => p.type === "bot" && p.id === senderId)
+      : dmBotParticipant;
+    const ticketBot = ctx.activeThreadTickets.find(
+      (t) => !senderId || t.botId === senderId
+    );
+    const senderName =
+      liveBot?.name ||
+      participantBot?.name ||
+      ev.sender?.name ||
+      ticketBot?.botName ||
+      (ctx.activeSession?.kind === "bot_dm" ? ctx.activeSession.title : "") ||
+      "Bot";
+    const senderAvatar =
+      liveBot?.avatar ?? participantBot?.avatar ?? ev.sender?.avatar;
     return {
       key: `a_${env.seq}_${ev.messageId}`,
-      senderName: ev.sender?.name || "助手",
-      isBot: true,
+      senderKind: "bot",
+      senderName,
+      senderAvatar,
+      isSelf: false,
       content: ev.content,
       timestamp: env.timestamp
     };
@@ -43,17 +115,37 @@ function mapEnvelopeToThreadMessage(env: HarnessEventEnvelope): ThreadMessageVie
   return null;
 }
 
+export interface ThreadPanelProps {
+  compact?: boolean;
+  platformBridge?: IPlatformBridge;
+  showWindowControls?: boolean;
+  deferEscape?: boolean;
+  onOpenTicketFromThread?: () => void;
+}
+
 /**
  * Super-agent 话题侧边抽屉：展示话题根消息、关联任务工单、全部话题回复与独立回复输入框。
- * 在话题内发送回复会自动携带 replyToMessageId 直达对应 Worker 快路径。
+ * 打开话题时与右侧栏并发共存；在话题内发送回复自动携带 replyToMessageId 直达对应 Worker 快路径。
  * @author ding.shichen
  */
-export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+export const ThreadPanel: React.FC<ThreadPanelProps> = ({
+  compact = false,
+  platformBridge,
+  showWindowControls = false,
+  deferEscape = false,
+  onOpenTicketFromThread
+}) => {
   const activeThreadRootId = useHarnessStore((s) => s.activeThreadRootId);
   const activeThreadRootEvent = useHarnessStore((s) => s.activeThreadRootEvent);
   const activeThreadEvents = useHarnessStore((s) => s.activeThreadEvents);
   const activeThreadTickets = useHarnessStore((s) => s.activeThreadTickets);
   const activeThreadLoading = useHarnessStore((s) => s.activeThreadLoading);
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const currentUser = useHarnessStore((s) => s.currentUser);
+  const bots = useHarnessStore((s) => s.bots);
+  const orgMembers = useHarnessStore((s) => s.orgMembers);
   const closeThread = useHarnessStore((s) => s.closeThread);
   const sendThreadReply = useHarnessStore((s) => s.sendThreadReply);
   const openTicketDetail = useHarnessStore((s) => s.openTicketDetail);
@@ -68,7 +160,7 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
   }, [activeThreadRootId]);
 
   useEffect(() => {
-    if (!activeThreadRootId) return;
+    if (!activeThreadRootId || deferEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('[data-modal-backdrop="true"]')) return;
       if (e.key === "Escape") {
@@ -78,11 +170,20 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeThreadRootId, closeThread]);
+  }, [activeThreadRootId, closeThread, deferEscape]);
 
   if (!activeThreadRootId) return null;
 
-  const rootMsg = activeThreadRootEvent ? mapEnvelopeToThreadMessage(activeThreadRootEvent) : null;
+  const senderCtx = {
+    activeSession,
+    currentUser,
+    bots,
+    orgMembers,
+    activeThreadTickets
+  };
+  const rootMsg = activeThreadRootEvent
+    ? mapEnvelopeToThreadMessage(activeThreadRootEvent, senderCtx)
+    : null;
   const replyMsgs = activeThreadEvents
     .filter((env) => {
       if (env.event.type === "message.user" || env.event.type === "message.completed") {
@@ -90,8 +191,11 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
       }
       return false;
     })
-    .map(mapEnvelopeToThreadMessage)
+    .map((env) => mapEnvelopeToThreadMessage(env, senderCtx))
     .filter((m): m is ThreadMessageView => m !== null);
+  const activeRunningTickets = activeThreadTickets.filter((t) =>
+    isTicketActivelyRunning(t)
+  );
 
   const handleSend = async () => {
     const trimmed = draft.trim();
@@ -112,10 +216,13 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
       aria-label="话题回复"
       data-testid="im-thread-panel"
       className={`flex h-full shrink-0 flex-col border-l border-subtle bg-sidebar ${
-        compact ? "w-[320px] max-w-[92vw]" : "w-[360px]"
+        compact ? "w-[320px] max-w-[92vw]" : "w-[340px]"
       }`}
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-subtle px-3">
+      <div
+        data-tauri-drag-region={showWindowControls ? true : undefined}
+        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-subtle px-3"
+      >
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-fg">
           <MessageSquare className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
           <span className="truncate">话题</span>
@@ -123,15 +230,23 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
             <span className="text-fg-muted">（{replyMsgs.length} 条回复）</span>
           )}
         </div>
-        <button
-          type="button"
-          data-testid="im-thread-close-btn"
-          aria-label="关闭话题"
-          onClick={closeThread}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="im-thread-close-btn"
+            aria-label="关闭话题"
+            onClick={closeThread}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          {platformBridge?.isDesktop && showWindowControls && (
+            <>
+              <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
+              <DesktopWindowControls platformBridge={platformBridge} />
+            </>
+          )}
+        </div>
       </div>
 
       {activeThreadTickets.length > 0 && (
@@ -144,10 +259,10 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
                 type="button"
                 data-testid={`thread-ticket-pill-${t.ticketId}`}
                 onClick={() => {
-                  closeThread();
                   setImRightPanelTab("tasks");
                   setRightInspectorOpen(true);
                   void openTicketDetail(t.botId, t.ticketId);
+                  onOpenTicketFromThread?.();
                 }}
                 className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-subtle bg-elevated px-2.5 py-0.5 text-[11px] hover:border-strong"
               >
@@ -174,13 +289,31 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
             {rootMsg && (
               <div
                 data-testid="im-thread-root-message"
-                className="rounded-xl border border-strong bg-elevated p-3"
+                className="border-b border-subtle pb-3"
               >
-                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-fg-muted">
-                  <span className="font-medium text-fg">{rootMsg.senderName}</span>
-                  <span>{formatThreadTime(rootMsg.timestamp)}</span>
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-fg-secondary">
+                  {rootMsg.senderKind === "bot" ? (
+                    <BotAvatarView
+                      avatar={rootMsg.senderAvatar}
+                      name={rootMsg.senderName}
+                      size="sm"
+                    />
+                  ) : (
+                    <ParticipantAvatarView
+                      type="user"
+                      avatar={rootMsg.senderAvatar}
+                      name={rootMsg.senderName}
+                      size="sm"
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                    {rootMsg.senderName}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-fg-muted">
+                    {formatThreadTime(rootMsg.timestamp)}
+                  </span>
                 </div>
-                <div className="text-xs leading-relaxed text-fg">
+                <div className="rounded-2xl border border-strong bg-elevated px-3 py-2 text-xs leading-relaxed text-fg">
                   <MarkdownContent content={rootMsg.content} />
                 </div>
               </div>
@@ -189,25 +322,81 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
             {replyMsgs.length === 0 ? (
               <div className="py-4 text-center text-[11px] text-fg-muted">暂无话题回复</div>
             ) : (
-              <div className="space-y-2" data-testid="im-thread-replies">
+              <div className="space-y-2.5" data-testid="im-thread-replies">
                 {replyMsgs.map((msg) => (
                   <div
                     key={msg.key}
-                    className={`rounded-xl border p-2.5 ${
-                      msg.isBot
-                        ? "border-subtle bg-elevated"
-                        : "border-subtle bg-composer"
-                    }`}
+                    data-sender-kind={msg.senderKind}
+                    className={`flex flex-col ${msg.isSelf ? "items-end" : "items-start"}`}
                   >
-                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-fg-muted">
-                      <span className="font-medium text-fg">{msg.senderName}</span>
-                      <span>{formatThreadTime(msg.timestamp)}</span>
+                    <div
+                      className={`mb-1 flex max-w-[92%] items-center gap-1.5 px-1 text-[11px] text-fg-secondary ${
+                        msg.isSelf ? "justify-end" : ""
+                      }`}
+                    >
+                      {msg.isSelf ? (
+                        <>
+                          <span className="shrink-0 text-[10px] text-fg-muted">
+                            {formatThreadTime(msg.timestamp)}
+                          </span>
+                          <span className="truncate font-medium text-fg">
+                            {msg.senderName}
+                          </span>
+                          <ParticipantAvatarView
+                            type="user"
+                            avatar={msg.senderAvatar}
+                            name={msg.senderName}
+                            size="sm"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          {msg.senderKind === "bot" ? (
+                            <BotAvatarView
+                              avatar={msg.senderAvatar}
+                              name={msg.senderName}
+                              size="sm"
+                            />
+                          ) : (
+                            <ParticipantAvatarView
+                              type="user"
+                              avatar={msg.senderAvatar}
+                              name={msg.senderName}
+                              size="sm"
+                            />
+                          )}
+                          <span className="truncate font-medium text-fg">
+                            {msg.senderName}
+                          </span>
+                          <span className="shrink-0 text-[10px] text-fg-muted">
+                            {formatThreadTime(msg.timestamp)}
+                          </span>
+                        </>
+                      )}
                     </div>
-                    <div className="text-xs leading-relaxed text-fg">
+                    <div
+                      className={`max-w-[92%] rounded-2xl px-3 py-2 text-xs leading-relaxed text-fg ${
+                        msg.isSelf
+                          ? "rounded-tr-md bg-composer"
+                          : "rounded-tl-md border border-subtle bg-elevated"
+                      }`}
+                    >
                       <MarkdownContent content={msg.content} />
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {activeRunningTickets.length > 0 && (
+              <div
+                data-testid="im-thread-running-status"
+                className="flex items-center gap-1.5 rounded-xl bg-status-accent-bg px-2.5 py-1.5 text-[11px] text-status-accent-fg"
+              >
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                <span className="truncate">
+                  {activeRunningTickets.map((t) => `${t.botName}（${t.title}）`).join("、")} 处理中
+                </span>
               </div>
             )}
           </>
@@ -215,23 +404,24 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
       </div>
 
       <div className="shrink-0 border-t border-subtle p-2.5">
-        <div className="flex items-end gap-1.5">
-          <Textarea
-            rows={2}
-            aria-label="回复当前话题"
-            data-testid="im-thread-reply-input"
-            placeholder="在话题中回复…"
-            disabled={sending}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void handleSend();
-              }
-            }}
-            className="min-h-0 flex-1 resize-none text-xs"
-          />
+        <Textarea
+          fullWidth
+          surface="composer"
+          rows={2}
+          aria-label="回复当前话题"
+          data-testid="im-thread-reply-input"
+          disabled={sending}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          className="min-h-0 resize-none text-xs"
+        />
+        <div className="mt-2 flex items-center justify-end">
           <Button
             type="button"
             variant="primary"
@@ -240,9 +430,13 @@ export const ThreadPanel: React.FC<{ compact?: boolean }> = ({ compact = false }
             data-testid="im-thread-reply-send-btn"
             disabled={sending || !draft.trim()}
             onClick={() => void handleSend()}
-            className="h-8 w-8 shrink-0 p-0"
           >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
+            {sending ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Send className="h-3 w-3" aria-hidden="true" />
+            )}
+            <span>发送</span>
           </Button>
         </div>
       </div>
