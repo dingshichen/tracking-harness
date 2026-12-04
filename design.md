@@ -21,7 +21,7 @@
 │   ├── driver-sandbox/         # 云端沙箱内部驱动（Playwright GUI 浏览器、共享卷 FS、Postgres/Redis）
 │   └── harness-server/         # 统一暴露 JSON-RPC / WebSocket / SSE 的守护进程服务
 ├── apps/
-│   ├── desktop/                # 桌面端壳应用（连接本地 Daemon 或远程 Control Plane），windows 和 macOS 使用 Tauri 构建，Linux 使用 Electron 构建
+│   ├── desktop/                # 桌面端壳应用（连接本地 Daemon 或远程 Control Plane），仅提供 Windows 和 macOS Tauri 构建
 │   ├── web/                    # Web 前端（含对话流、Artifacts 预览、noVNC 远程接管视窗），使用 React + assistant-ui + vite 构建
 │   └── control-plane/          # 云端网关：用户路由、沙箱生命周期管理、Cron/Webhook 调度器
 └── infra/

@@ -3,11 +3,7 @@ import { Download, Globe, Laptop, Loader2, Lock, ShieldCheck } from "lucide-reac
 import type { AuthTokensResponse, SsoClientType } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Card, Input } from "@tracking-harness/ui/primitives";
-import {
-  resolveDesktopDownloadLabel,
-  resolveDesktopDownloadPlatform,
-  resolveDesktopDownloadUrl
-} from "../utils/desktop-downloads.js";
+import { resolveDesktopDownload } from "../utils/desktop-downloads.js";
 
 export interface AdminLoginSsoContext {
   clientType: SsoClientType;
@@ -100,25 +96,24 @@ export const AdminLoginView: React.FC<{
   };
 
   const displayError = error || statusError;
-  const downloadPlatform = resolveDesktopDownloadPlatform();
-  const downloadLabel = resolveDesktopDownloadLabel(downloadPlatform);
-  const downloadUrl = resolveDesktopDownloadUrl(downloadPlatform);
+  const desktopDownload = resolveDesktopDownload();
 
   return (
     <div
       data-testid="admin-login-view"
       className="relative flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
     >
-      <a
-        data-testid="desktop-download-link"
-        href={downloadUrl}
-        download
-        aria-label={`下载 ${downloadLabel}`}
-        className="absolute right-4 top-4 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-fg-secondary hover:bg-hover hover:text-fg border border-subtle"
-      >
-        <Download className="h-3.5 w-3.5" />
-        <span>下载 {downloadLabel}</span>
-      </a>
+      {desktopDownload && (
+        <a
+          data-testid="desktop-download-link"
+          href={desktopDownload.url}
+          download
+          className="absolute right-4 top-4 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-fg-secondary hover:bg-hover hover:text-fg border border-subtle"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span>下载 {desktopDownload.label}</span>
+        </a>
+      )}
       <Card
         variant="elevated"
         padding="none"

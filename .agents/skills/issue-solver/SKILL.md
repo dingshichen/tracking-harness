@@ -20,7 +20,7 @@ description: >-
 
 ## 中控系统开发与安全红线
 1. **数据库迁移规范**：修改 `apps/control-plane` 表结构或字段时，必须在 `apps/control-plane/migrations/` 新增递增编号的静态 PostgreSQL DDL 脚本（**禁止使用 `PREPARE` / `EXECUTE` 动态 SQL**），同步包含回填 SQL，并确保同时兼容外部 PostgreSQL 与本地/E2E 使用的 PGlite。
-2. **跨端协议契约**：修改 `packages/protocol/src/control-center.ts` 后，必须重新 `pnpm build` 并核对 `apps/control-plane`、`apps/admin`、`packages/ui`、`apps/web`、`apps/desktop`（含 Tauri `src-tauri/src/lib.rs` 与 Electron `electron/main.ts` / `preload.cts`）五端类型与运行行为一致。
+2. **跨端协议契约**：修改 `packages/protocol/src/control-center.ts` 后，必须重新 `pnpm build` 并核对 `apps/control-plane`、`apps/admin`、`packages/ui`、`apps/web`、`apps/desktop`（含 Tauri `src-tauri/src/lib.rs`）五端类型与运行行为一致。
 3. **RBAC、审计与密钥底线**：涉及 `/api/admin/*` 或 `apps/admin` 的写操作必须保留 `org_admin`/`platform_admin` 权限校验与 `AuditService` 审计留痕，保障 `auditor` 只读裁剪与 `member` 拦截；严禁在响应、日志、快照或测试输出中泄露明文 API Key、`CONTROL_PLANE_JWT_SECRET`、`CONTROL_PLANE_ENCRYPTION_KEY`、`HARNESS_INTERNAL_TOKEN` 或 Refresh Token。
 4. **LLM 网关配额隔离**：改动 `apps/control-plane/src/llm-gateway/llm-proxy.ts` 或 `quota-usage-service.ts` 时，必须维持“组织托管模型受组织配额拦截（HTTP 402）、个人 BYOK 走独立通道豁免组织配额”的边界。
 
@@ -80,7 +80,7 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
   - `pnpm build`
   - `pnpm typecheck`
   - `pnpm test`（覆盖 9 个 Vitest 项目，含 `apps/admin` 与 `apps/control-plane`）
-  - `desktop build:tauri (cargo check)` & Electron 产物检查
+  - `desktop build:tauri (cargo check)`
   - `playwright ux-audit`（含 5 服务联调：local server / PGlite control-plane / web / desktop / admin，零 console/page 错误，零回归警告）
 - **多模态 After 视觉自审**：使用 `read_file` 查看 `verify-report.json` 中 `screenshots` 列表里本次新生成的对应场景截图（若修复涉及工作台或中控台/登录/BYOK/RBAC，必须审查对应的 `00-*` / `03-*` / `16*` 等 After 截图；在 Claude worktree 内执行时位于当前 worktree `.autopilot-artifacts/run-.../` 下，无需跨目录读取），确认问题肉眼可见地已修复且未引入新的视觉回归。
 - 若前 2 轮失败：分析报错并修复，最多重跑至第 3 轮验证。
@@ -96,7 +96,7 @@ node scripts/autopilot/run-fullstack-verify.mjs --mode full --cwd "<worktreePath
 
 ### 5. 提交、推送分支、上传证据并创建 PR
 全部验证通过后，在 `<worktreePath>` 内执行：
-1. 检查 `git status` 和 `git diff --stat`，还原构建过程附带改动的生成产物行尾（如 `apps/desktop/dist-electron`、`apps/desktop/src-tauri/gen`），仅精准暂存本次真实修改的源码与测试文件；
+1. 检查 `git status` 和 `git diff --stat`，还原构建过程附带改动的生成产物行尾（如 `apps/desktop/src-tauri/gen`），仅精准暂存本次真实修改的源码与测试文件；
 2. 提交符合规范的 commit（中文清晰描述；若当前为 detached HEAD，推送命令使用 `git push -u origin "HEAD:<branchName>"`）：
    ```powershell
    git add <具体修改的源码与测试文件列表>

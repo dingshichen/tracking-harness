@@ -10,7 +10,7 @@
   - `apps/control-plane/src/auth/auth-middleware.ts`
   - `apps/control-plane/src/routes/auth-routes.ts`
   - `packages/ui/src/components/LoginView.tsx`、`apps/admin/src/components/AdminLoginView.tsx`
-  - `apps/desktop/src-tauri/src/lib.rs`、`apps/desktop/electron/main.ts`、`apps/desktop/electron/preload.cts`
+  - `apps/desktop/src-tauri/src/lib.rs`
 - **检查重点**：
   - `bootstrap` 初始化接口是否在首个组织/管理员创建后严格锁定（不可二次越权注册管理员）；
   - Refresh Token 是否支持轮换与吊销，用户被禁用（`disabled`）或会话被强制吊销后 Access/Refresh 校验及活跃连接是否失效；

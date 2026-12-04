@@ -4,7 +4,7 @@ Tracking Harness 桌面端多分辨率图标生成脚本。
 
 以 `apps/desktop/src-tauri/icons/icon.svg` 作为标准高清矢量源文件，
 并结合专门优化的小尺寸紧凑版矢量图形，通过本地无头浏览器离线高精度栅格化，
-导出 Tauri v2、Electron 与 Windows/macOS/Linux 所需全套图标资产。
+导出 Tauri v2 与 Windows/macOS 所需全套图标资产。
 
 @author ding.shichen
 """
@@ -324,7 +324,7 @@ def main() -> None:
 
     ICONS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # 1. PNG 系列（Tauri + Electron + Linux）
+    # 1. PNG 系列（Tauri）
     png_targets = [
         ("icon.png", 1024, standard_master),
         ("128x128@2x.png", 256, standard_master),

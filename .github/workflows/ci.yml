@@ -55,31 +55,6 @@ jobs:
       - name: Run Autopilot Python unit tests
         run: python -m unittest discover -s scripts/autopilot/__tests__ -p "test_*.py" -v
 
-  desktop-linux-package:
-    name: Desktop Linux Package
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "pnpm"
-      - name: Install dependencies
-        run: pnpm install --filter @tracking-harness/desktop... --frozen-lockfile
-      - name: Build Linux package
-        run: pnpm --filter @tracking-harness/protocol... build && pnpm --filter @tracking-harness/desktop pack:linux
-      - name: Upload Linux package
-        uses: actions/upload-artifact@v4
-        with:
-          name: desktop-linux-${{ github.sha }}
-          path: apps/desktop/release/*
-          if-no-files-found: error
-
   desktop-windows-package:
     name: Desktop Windows Package
     runs-on: windows-latest
@@ -97,8 +72,6 @@ jobs:
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Install desktop dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: pnpm install --filter @tracking-harness/desktop... --frozen-lockfile
       - name: Build Windows package
         run: pnpm --filter @tracking-harness/protocol... build && pnpm --filter @tracking-harness/desktop pack:windows
@@ -126,8 +99,6 @@ jobs:
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Install desktop dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: pnpm install --filter @tracking-harness/desktop... --frozen-lockfile
       - name: Build macOS package
         run: pnpm --filter @tracking-harness/protocol... build && pnpm --filter @tracking-harness/desktop pack:macos

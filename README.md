@@ -12,7 +12,7 @@
 - `packages/harness-server`: 统一守护进程服务，提供 HTTP JSON-RPC `/rpc`、WebSocket `/ws`、SSE `/events/:sessionId`（支持基于 `Last-Event-ID`/`afterSeq` 的事件回放）以及终端 PTY `/ws/terminal/:sessionId` 接口。
 - `packages/ui`: 基于 React + `@assistant-ui/react` + Tailwind 构建的共享工作台 UI，实现 `desktop-design.md` 中的界面与交互规范。
 - `apps/web`: 基于 Vite + React 构建的 Web 客户端，集成 `@novnc/novnc` 远程人工接管（Human Takeover）视窗。
-- `apps/desktop`: 桌面端壳应用（Windows 与 macOS 使用 `src-tauri` Tauri v2；Linux 使用 `electron`）。
+- `apps/desktop`: 桌面端壳应用（仅提供 Windows 与 macOS 原生桌面端，使用 `src-tauri` Tauri v2；Linux 使用 Web 工作台）。
 - `apps/control-plane`: 云端网关服务，负责将用户路由至持久化 Docker 沙箱，并提供 Cron/Webhook 自动化任务（Routines）调度与 noVNC 代理转发。
 - `infra/sandbox-image`: 云端沙箱 Docker 镜像，打包集成 Xvfb + Openbox + x11vnc + websockify/noVNC + Playwright 与 `harness-server`。
 
@@ -79,7 +79,7 @@ flowchart LR
 flowchart TB
   subgraph Clients["客户端入口"]
     webClient["apps/web"]
-    desktopClient["apps/desktop (Tauri / Electron)"]
+    desktopClient["apps/desktop (Tauri)"]
   end
 
   subgraph LocalRuntime["本地运行模式"]
@@ -150,7 +150,7 @@ pnpm dev:web
 - **独立沙箱持久化 (`packages/driver-sandbox` / `packages/harness-server`)**：
   - 云端沙箱与本地守护进程均使用各自 `/data/harness.db` SQLite 持久化对话、消息事件流、Artifacts 与 Routines；支持通过中控执行网关代理内部 JSON-RPC 查看运行数据。
 - **Web 与桌面客户端 (`apps/web`, `apps/desktop`)**：
-  - 强制要求接入中控登录（支持首次部署管理员初始化、JWT Access/Refresh 自动续期、桌面端 `Tauri`/`Electron` 原生持久化 Refresh Token）。
+  - 强制要求接入中控登录（支持首次部署管理员初始化、JWT Access/Refresh 自动续期、桌面端 `Tauri` 原生持久化 Refresh Token）。
   - **Web 端（纯云端沙箱模式）**：永远经中控接入云端持久化沙箱，禁止添加自定义供应商，只能选用中控下发的组织托管模型并经中控 `/llm` 网关调用。
   - **Desktop 端（纯 Local Daemon 模式）**：与 Cloud Sandbox 彻底解耦，永远运行在本地 `harness-server`；登录中控后可同步使用组织托管模型（经中控网关代理），同时支持在本地添加自定义供应商并由本地守护进程直连上游端点，完全不经过中控。
 

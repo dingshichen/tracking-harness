@@ -29,8 +29,7 @@
   "pnpm": {
     "onlyBuiltDependencies": [
       "esbuild",
-      "better-sqlite3",
-      "electron"
+      "better-sqlite3"
     ]
   }
 }

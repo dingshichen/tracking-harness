@@ -2,7 +2,7 @@
  * Tracking Harness 单命令全栈自动验证 Runner。
  * 在同一命令生命周期内依次完成：
  * 1. 全仓构建、类型检查、Vitest 9 项目单测（含 apps/admin 与 apps/control-plane）
- * 2. Desktop Tauri Rust cargo check 与 Electron 主进程产物检查
+ * 2. Desktop Tauri Rust cargo check
  * 3. 隔离端口拉起 harness-server / control-plane (PGlite) / apps/web / apps/desktop renderer / apps/admin
  * 4. Control Plane 网关与 Docker 沙箱可用性探针
  * 5. Playwright UX 端到端测试与全状态高清截图采集（含中控管理台与 RBAC）
@@ -321,9 +321,10 @@ async function main() {
     steps.push(runStep("pnpm typecheck", "pnpm", ["typecheck"], { cwd: targetRoot, env }));
     steps.push(runStep("pnpm test", "pnpm", ["test"], { cwd: targetRoot, env }));
 
-    // 2. Desktop 原生壳门禁（Tauri cargo check + Electron 编译产物校验）
+    // 2. Desktop 原生壳门禁（Tauri cargo check）
     if (opts.mode !== "quick") {
-      const cargoBin = resolveCommand("cargo", env);
+      const supportedPlatform = process.platform === "win32" || process.platform === "darwin";
+      const cargoBin = supportedPlatform && resolveCommand("cargo", env);
       if (cargoBin) {
         steps.push(
           runStep(
@@ -338,16 +339,9 @@ async function main() {
           name: "desktop build:tauri (cargo check)",
           ok: true,
           skipped: true,
-          reason: "cargo 未在环境中找到"
+          reason: supportedPlatform ? "cargo 未在环境中找到" : "原生桌面端仅支持 Windows 和 macOS"
         });
       }
-
-      const electronEntry = path.join(targetRoot, "apps", "desktop", "dist-electron", "main.js");
-      steps.push({
-        name: "desktop electron dist check",
-        ok: fs.existsSync(electronEntry),
-        artifact: electronEntry
-      });
     }
 
     const coreBuildOk = steps.every((s) => s.ok);

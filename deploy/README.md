@@ -62,15 +62,15 @@ chmod 600 .env
 
 ## Desktop 安装包
 
-桌面安装包由 CI 构建（Linux AppImage、Windows NSIS、macOS DMG）。在有 GitHub CLI 登录凭据、且 SSH 账号可写测试机下载目录的本机，从仓库根目录手动执行：
+桌面安装包由 CI 构建（Windows NSIS、macOS DMG）。在有 GitHub CLI 登录凭据、且 SSH 账号可写测试机下载目录的本机，从仓库根目录手动执行：
 
 ```powershell
 bash deploy/publish-desktop.sh user@172.31.128.29
 ```
 
-默认下载 `main` 最近一次成功的推送 CI 的三个产物；可在 SSH 目标后追加 CI 运行 ID 选择历史版本。默认写入测试机 `/data/tracking-harness/desktop-releases`；如 Admin 挂载了其他目录，请在本机设置同样的 `DESKTOP_RELEASE_DIR`。在 Windows 上请使用 Git Bash 提供的 `bash`。
+默认下载 `main` 最近一次成功的推送 CI 的两个产物；可在 SSH 目标后追加 CI 运行 ID 选择历史版本。默认写入测试机 `/data/tracking-harness/desktop-releases`；如 Admin 挂载了其他目录，请在本机设置同样的 `DESKTOP_RELEASE_DIR`。在 Windows 上请使用 Git Bash 提供的 `bash`。
 
-脚本校验三个包的传输完整性后一次切换 `latest`，失败则保持当前下载版本。首次请在测试机 `deploy/.env` 中设置 `DESKTOP_RELEASE_DIR=/data/tracking-harness/desktop-releases`，并部署含下载入口和只读挂载的 Admin；之后更新安装包不触发服务部署，也不重启容器。
+脚本校验两个包的传输完整性后一次切换 `latest`，失败则保持当前下载版本。首次请在测试机 `deploy/.env` 中设置 `DESKTOP_RELEASE_DIR=/data/tracking-harness/desktop-releases`，并部署含下载入口和只读挂载的 Admin；之后更新安装包不触发服务部署，也不重启容器。
 
 ## 数据库迁移兼容性红线（Expand-Contract）
 

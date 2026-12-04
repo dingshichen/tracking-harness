@@ -12,7 +12,6 @@ import {
 function detectPlatformKind(): PlatformKind {
   const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
   if (ua.includes("mac")) return "macos";
-  if (ua.includes("linux")) return "linux";
   return "windows";
 }
 
@@ -149,16 +148,16 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
     };
   }
 
-  // 2. Electron 运行时（Linux）— 永远使用 Local Daemon
-  if (typeof window !== "undefined" && window.electronAPI) {
-    const api = window.electronAPI;
+  // 2. 仅开发环境：供浏览器 E2E 注入桌面外壳模拟。
+  if (import.meta.env.DEV && typeof window !== "undefined" && window.__DESKTOP_TEST_BRIDGE__) {
+    const api = window.__DESKTOP_TEST_BRIDGE__;
     const [daemonUrl, configuredCcUrl, configuredPortalUrl] = await Promise.all([
       api.getDaemonUrl().catch(() => "http://127.0.0.1:14310"),
       api.getControlCenterUrl?.().catch(() => null) ?? Promise.resolve(null),
       api.getControlCenterPortalUrl?.().catch(() => null) ?? Promise.resolve(null)
     ]);
     return {
-      platform: api.platform === "linux" ? "linux" : api.platform === "darwin" ? "macos" : "windows",
+      platform: api.platform === "darwin" ? "macos" : "windows",
       isDesktop: true,
       runtimeMode: "local-daemon",
       supportsCloudWorkspaces: true,

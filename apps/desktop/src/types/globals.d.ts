@@ -1,8 +1,8 @@
 declare const __STARTUP_CONTROL_CENTER_URL__: string | undefined;
 declare const __STARTUP_CONTROL_CENTER_PORTAL_URL__: string | undefined;
 
-interface ElectronBridgeApi {
-  platform: "linux" | "win32" | "darwin";
+interface DesktopTestBridge {
+  platform: "win32" | "darwin";
   minimizeWindow: () => Promise<void>;
   toggleMaximizeWindow: () => Promise<void>;
   closeWindow: () => Promise<void>;
@@ -31,5 +31,5 @@ interface Window {
   __TAURI_INTERNALS__?: unknown;
   __CONTROL_CENTER_URL__?: string;
   __CONTROL_CENTER_PORTAL_URL__?: string;
-  electronAPI?: ElectronBridgeApi;
+  __DESKTOP_TEST_BRIDGE__?: DesktopTestBridge;
 }

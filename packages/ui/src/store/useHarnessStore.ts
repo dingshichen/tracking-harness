@@ -3979,7 +3979,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const state = generateRandomBase64Url(24);
     const deviceLabel = bridge?.isDesktop ? `桌面端 (${bridge.platform})` : "Web 工作台";
 
-    // 分支 A：Desktop 原生壳（Tauri / Electron）使用本机回环服务 + 系统浏览器
+    // 分支 A：Desktop 原生壳（Tauri）使用本机回环服务 + 系统浏览器
     if (bridge?.startSsoLoopback && bridge?.awaitSsoLoopback && bridge?.openExternalUrl) {
       const { redirectUri } = await bridge.startSsoLoopback();
       if (flowSeq !== activeSsoFlowSeq) {

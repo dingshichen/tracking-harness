@@ -611,7 +611,7 @@ export const RightInspector: React.FC<{
           </button>
         </div>
 
-        {/* Native frameless window controls for Tauri / Electron */}
+        {/* Native frameless window controls for Tauri */}
         {platformBridge.isDesktop ? (
           <DesktopWindowControls platformBridge={platformBridge} />
         ) : (

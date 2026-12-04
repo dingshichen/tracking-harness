@@ -9684,7 +9684,7 @@ async function main() {
       window.__desktopControlCalls = { minimize: 0, maximize: 0, close: 0 };
       window.__desktopNotifications = [];
       window.__desktopPreventSleepCalls = [];
-      window.electronAPI = {
+      window.__DESKTOP_TEST_BRIDGE__ = {
         platform: "win32",
         minimizeWindow: async () => {
           window.__desktopControlCalls.minimize += 1;
@@ -15924,7 +15924,7 @@ async function main() {
         await desktopIsoCtx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopIsoCtx.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-172";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -16182,13 +16182,13 @@ async function main() {
         await desktop18Ctx.addInitScript(
           ({ daemonUrl, pngB64 }) => {
             const storageKey = "desktop-e2e-cc-auth-176";
-            window.electronAPI = {
+            window.__DESKTOP_TEST_BRIDGE__ = {
               platform: "win32",
               minimizeWindow: async () => {},
               toggleMaximizeWindow: async () => {},
               closeWindow: async () => {},
               pickFolder: async () => null,
-              // 故意不返回 mimeType，验证 desktop-bridge Electron 包装层与服务端联动补齐
+              // 故意不返回 mimeType，验证 桌面测试桥接层与服务端联动补齐
               pickFiles: async () => [
                 {
                   name: "desktop-vision-sample.png",
@@ -16422,7 +16422,7 @@ async function main() {
         await desktop19Ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktop19Ctx.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-180";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -17037,7 +17037,7 @@ async function main() {
         await ctxDesktop.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await ctxDesktop.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-174";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -17422,7 +17422,7 @@ async function main() {
         await desktopCtx20.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopCtx20.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-175";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -18362,7 +18362,7 @@ async function main() {
         await desktopCtx21.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopCtx21.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-179";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -18603,7 +18603,7 @@ async function main() {
         await desktopCtx21.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopCtx21.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-207";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -18989,7 +18989,7 @@ async function main() {
         await desktopCtx22.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopCtx22.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-208";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -19594,7 +19594,7 @@ async function main() {
         await desktopCtx25.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopCtx25.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-209";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -20120,7 +20120,7 @@ async function main() {
         await desktopCtx26.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
         await desktopCtx26.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-241";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
@@ -20252,7 +20252,7 @@ async function main() {
         desktopCtx27 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         await desktopCtx27.addInitScript((daemonUrl) => {
           const storageKey = "desktop-e2e-cc-auth-27";
-          window.electronAPI = {
+          window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},

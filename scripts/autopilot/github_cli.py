@@ -58,7 +58,7 @@ STANDARD_LABELS: list[dict[str, str]] = [
     {"name": "priority::P2", "color": "2563EB", "description": "对标 Claude/Codex 的精细 UX 质感打磨"},
     {"name": "area::web", "color": "0891B2", "description": "Web 工作台 (apps/web)"},
     {"name": "area::ui-ux", "color": "DB2777", "description": "共享工作台视觉与交互体验 (packages/ui)"},
-    {"name": "area::desktop", "color": "4F46E5", "description": "桌面壳应用 (apps/desktop Tauri/Electron)"},
+    {"name": "area::desktop", "color": "4F46E5", "description": "桌面壳应用 (apps/desktop Tauri)"},
     {"name": "area::admin", "color": "7C3AED", "description": "中控管理控制台 (apps/admin)"},
     {"name": "area::control-plane", "color": "0D9488", "description": "统一中控后端、LLM 网关与沙箱编排 (apps/control-plane)"},
     {"name": "area::auth-security", "color": "BE123C", "description": "中控认证、RBAC 权限、密钥托管与安全策略"},

@@ -14,7 +14,6 @@ case "$2" in
   download)
     [[ $3 == 123 ]]
     case "$5" in
-      desktop-linux-*) ext=AppImage ;;
       desktop-windows-*) ext=exe ;;
       desktop-macos-*) ext=dmg; [[ ${MODE:-} != missing ]] || exit 0 ;;
     esac
@@ -31,8 +30,8 @@ if [[ ${MODE:-} == corrupt ]]; then
   dir=$(mktemp -d)
   trap 'rm -rf -- "$dir"' EXIT
   tar -xf - -C "$dir"
-  printf 'bad\n' >> "$dir/tracking-harness-linux.AppImage"
-  tar -cf - -C "$dir" -- SHA256SUMS tracking-harness-linux.AppImage tracking-harness-windows.exe tracking-harness-macos.dmg | bash -c "$3"
+  printf 'bad\n' >> "$dir/tracking-harness-windows.exe"
+  tar -cf - -C "$dir" -- SHA256SUMS tracking-harness-windows.exe tracking-harness-macos.dmg | bash -c "$3"
 else
   exec bash -c "$3"
 fi
@@ -41,7 +40,8 @@ chmod +x "$work/gh" "$work/ssh"
 mkdir "$DESKTOP_RELEASE_DIR"
 bash "$publisher" fake-test
 old=$(readlink "$DESKTOP_RELEASE_DIR/latest")
-[[ -s $DESKTOP_RELEASE_DIR/latest/latest.json ]]
+manifest=$(<"$DESKTOP_RELEASE_DIR/latest/latest.json")
+[[ $manifest == *'"windows":{'* && $manifest == *'"macos":{'* && $manifest != *'"linux":{'* ]]
 rm -- "$DESKTOP_RELEASE_DIR/connected"
 if MODE=missing bash "$publisher" fake-test 123; then exit 1; fi
 [[ ! -e $DESKTOP_RELEASE_DIR/connected ]]

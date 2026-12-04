@@ -3,18 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "./dist-electron/main.js",
   "scripts": {
     "dev": "vite",
     "dev:tauri": "tauri dev",
-    "dev:electron": "tsc -p electron/tsconfig.json && electron dist-electron/main.js",
     "build:renderer": "tsc -p tsconfig.json --noEmit && vite build",
-    "build:electron": "tsc -p electron/tsconfig.json",
     "build:tauri": "cargo check --manifest-path src-tauri/Cargo.toml",
     "build:tauri:bundle": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json",
-    "build": "pnpm build:renderer && pnpm build:electron",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p electron/tsconfig.json --noEmit",
-    "pack:linux": "pnpm build && electron-builder --config electron/electron-builder.yml --linux",
+    "build": "pnpm build:renderer",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "pack:windows": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles nsis",
     "pack:macos": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles dmg"
   },
@@ -35,8 +31,6 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.0.0",
-    "electron": "^45.3.3",
-    "electron-builder": "^26.18.0",
     "tailwindcss": "^4.3.5",
     "vite": "^8.0.0"
   }

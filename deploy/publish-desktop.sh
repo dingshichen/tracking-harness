@@ -9,7 +9,7 @@ publish_on_server() (
   set -euo pipefail
   umask 022
   local root="$1" revision="$2" staging release file platform digest size first=true
-  local -a files=(tracking-harness-linux.AppImage tracking-harness-windows.exe tracking-harness-macos.dmg)
+  local -a files=(tracking-harness-windows.exe tracking-harness-macos.dmg)
   mkdir -p -- "$root/releases"
   staging=$(mktemp -d "$root/.upload.XXXXXXXX")
   trap 'rm -rf -- "$staging"' EXIT
@@ -68,9 +68,8 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -- "$work/upload"
 shopt -s nullglob
 files=()
-for platform in linux windows macos; do
+for platform in windows macos; do
   case "$platform" in
-    linux) ext=AppImage ;;
     windows) ext=exe ;;
     macos) ext=dmg ;;
   esac

@@ -652,10 +652,27 @@ describe("apps/admin Control Center Console", () => {
     expect(screen.queryByText("中控服务地址 (Control Center URL)")).toBeNull();
     expect(screen.queryByText("仅限组织管理员或只读审计员登录治理。")).toBeNull();
     expect(screen.queryByText(/登录以管理个人用量/)).toBeNull();
-    expect(screen.getByTestId("desktop-download-link").getAttribute("href")).toMatch(
-      /^\/downloads\/desktop\/latest\/tracking-harness-(windows|macos|linux)\.(exe|dmg|AppImage)$/
-    );
     expect(setBaseUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14492");
+  });
+
+  it.each([
+    ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "windows.exe"],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", "macos.dmg"],
+    ["Mozilla/5.0 (X11; Linux x86_64)", null]
+  ])("shows a supported desktop download on the login page for %s", async (userAgent, file) => {
+    const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    try {
+      render(<App initialClient={makeMockAdminClient()} />);
+      await screen.findByTestId("admin-login-view");
+      const link = screen.queryByTestId("desktop-download-link");
+      if (file) {
+        expect(link?.getAttribute("href")).toBe(`/downloads/desktop/latest/tracking-harness-${file}`);
+      } else {
+        expect(link).toBeNull();
+      }
+    } finally {
+      ua.mockRestore();
+    }
   });
 
   it("clears stale session when persisted controlCenterUrl differs from frontend config", async () => {

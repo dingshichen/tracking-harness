@@ -304,7 +304,7 @@ select option {
   color: var(--text-primary);
 }
 
-/* 无边框桌面窗口（Tauri / Electron）顶部拖拽区与内部交互控件豁免 */
+/* 无边框桌面窗口（Tauri）顶部拖拽区与内部交互控件豁免 */
 [data-tauri-drag-region]:not([data-tauri-drag-region="false"]) {
   -webkit-app-region: drag;
   app-region: drag;
