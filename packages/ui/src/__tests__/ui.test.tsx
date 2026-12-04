@@ -4189,19 +4189,27 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
     });
     const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
     const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
-    // 工具胶囊头部的名称是 span.font-code（正文里同名 inline code 不匹配 span 选择器）
-    const label = Array.from(container.querySelectorAll("span.font-code")).find(
-      (el) => el.textContent === "write_file"
-    );
-    expect(label).toBeTruthy();
-    return label!.closest("div.my-1\\.5") as HTMLElement;
+    // 步骤行标题展示可读中文动作，不再渲染内部 toolName 的 font-code 胶囊 (#353)
+    expect(
+      Array.from(container.querySelectorAll("span.font-code")).some(
+        (el) => el.textContent === "write_file"
+      )
+    ).toBe(false);
+    const step = container.querySelector('[data-tool-name="write_file"]') as HTMLElement;
+    expect(step).toBeTruthy();
+    expect(step.textContent).toContain("写入了 autopilot/notes.md");
+    return step;
   };
 
   it("Verbose 工具参数与结果 <pre> 均挂 slim-scroll 且可滚到行尾", () => {
-    const capsule = renderVerboseToolCapsule();
-    expect(capsule).toBeTruthy();
-    const pres = Array.from(capsule.querySelectorAll("pre"));
-    // Verbose 展开后应有参数与结果两个 <pre>
+    const step = renderVerboseToolCapsule();
+    expect(step).toBeTruthy();
+    // 展开步骤后先展示可读摘要，不先铺原始 JSON，点击「查看原始参数」才进入原始参数与结果层 (#353)
+    expect(step.querySelectorAll("pre")).toHaveLength(0);
+    expect(step.textContent).toContain("文件：/autopilot/notes.md");
+    fireEvent.click(within(step).getByTestId("tool-step-raw-toggle"));
+    const pres = Array.from(step.querySelectorAll("pre"));
+    // 进入原始参数层后应有参数与结果两个 <pre>
     expect(pres).toHaveLength(2);
     for (const pre of pres) {
       expect(pre.className).toContain("slim-scroll");
@@ -7935,34 +7943,41 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       });
     });
 
-    // 标准密度下常规成功工具折叠在单行动态过程栏内，失败胶囊自动外露并可直接展开查看错误输出
+    // 默认态不叠红色边框卡片栈，而是直接在无边框单行过程中体现失败并可点开展开处理 (#353)
+    expect(screen.queryByTestId("agent-activity-surfaced-tools")).toBeNull();
     expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
-    const errCapsule = container.querySelector('[data-tool-name="write_file"]') as HTMLElement;
-    expect(errCapsule).toBeTruthy();
+    expect(container.querySelector('[data-tool-name="write_file"]')).toBeNull();
+    const activityBar = screen.getByTestId("agent-activity-bar");
+    expect(activityBar.getAttribute("data-activity-error")).toBe("true");
+    const toggleBtn = screen.getByTestId("agent-activity-toggle");
+    expect(toggleBtn.className).not.toContain("border");
+    expect(toggleBtn.className).not.toContain("bg-sidebar");
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("写入 readonly/out.txt 失败");
 
-    expect(errCapsule.getAttribute("data-tool-status")).toBe("error");
-    expect(errCapsule.classList).toContain("border-diff-del-fg");
-    expect(within(errCapsule).getByTestId("tool-call-failed-badge").textContent).toBe("失败");
-    expect((errCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-del-fg");
+    // 展开单行过程查看全部步骤，失败步骤可进一步点开阅读错误输出（先看错误摘要，再按需展开原始参数）
+    fireEvent.click(toggleBtn);
+    const errStep = container.querySelector('[data-tool-name="write_file"]') as HTMLElement;
+    expect(errStep).toBeTruthy();
+    expect(errStep.getAttribute("data-tool-status")).toBe("error");
+    expect(within(errStep).getByTestId("tool-call-failed-badge").textContent).toBe("失败");
+    expect((errStep.querySelector("svg") as SVGElement).classList).toContain("text-diff-del-fg");
 
-    // 展开失败胶囊，断言输出区带错误态底色、边框与 .slim-scroll
-    fireEvent.click(within(errCapsule).getByRole("button"));
-    const errorOutput = within(errCapsule).getByTestId("tool-call-error-output");
+    fireEvent.click(within(errStep).getByRole("button"));
+    const errorOutput = within(errStep).getByTestId("tool-call-error-output");
     expect(errorOutput.textContent).toContain("EACCES permission denied");
     expect(errorOutput.className).toContain("slim-scroll");
     expect(errorOutput.classList).toContain("bg-diff-del-bg");
     expect(errorOutput.classList).toContain("border-diff-del-fg");
     expect(errorOutput.style.backgroundColor).toBe("");
+    expect(within(errStep).queryByTestId("tool-step-raw-toggle")).toBeTruthy();
 
-    // 点击单行过程栏后可展开查看内部已完成的常规工具胶囊
-    fireEvent.click(screen.getByTestId("agent-activity-toggle"));
-    const okCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
-    expect(okCapsule).toBeTruthy();
-    expect(okCapsule.getAttribute("data-tool-status")).toBe("complete");
-    expect(within(okCapsule).queryByTestId("tool-call-failed-badge")).toBeNull();
-    expect((okCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
+    const okStep = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
+    expect(okStep).toBeTruthy();
+    expect(okStep.getAttribute("data-tool-status")).toBe("complete");
+    expect(within(okStep).queryByTestId("tool-call-failed-badge")).toBeNull();
+    expect((okStep.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
-    // 切换到 Summary 视图密度：成功胶囊折叠隐藏，失败胶囊仍保持可见
+    // 切换到 Summary 视图密度：成功步骤隐藏，失败过程行仍保留并可展开查看错误步骤
     act(() => {
       useHarnessStore.getState().setViewDensity("summary");
     });
@@ -8546,23 +8561,28 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       }
     });
 
-    // 标准密度下等待输入的工具胶囊自动外露，已完成常规工具折叠在单行过程栏中，展开后可见绿色 complete
+    // 默认态不叠强调色边框卡片，直接在单行过程体现等待状态，展开后可见全部步骤 (#353)
+    expect(screen.queryByTestId("agent-activity-surfaced-tools")).toBeNull();
     expect(container.querySelector('[data-tool-name="ls"]')).toBeNull();
-    const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
-    expect(clarifyCapsule).toBeTruthy();
+    expect(container.querySelector('[data-tool-name="request_clarification"]')).toBeNull();
+    expect(screen.getByTestId("agent-activity-bar").getAttribute("data-activity-state")).toBe(
+      "awaiting"
+    );
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("等待需求澄清确认");
+    expect(screen.getByText("Clarify task scope")).toBeTruthy();
+
     fireEvent.click(screen.getByTestId("agent-activity-toggle"));
     const lsCapsule = container.querySelector('[data-tool-name="ls"]') as HTMLElement;
     expect(lsCapsule.getAttribute("data-tool-status")).toBe("complete");
     expect((lsCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
-
+    const clarifyCapsule = container.querySelector('[data-tool-name="request_clarification"]') as HTMLElement;
     expect(clarifyCapsule.getAttribute("data-tool-status")).toBe("awaiting-input");
     expect(within(clarifyCapsule).getByTestId("tool-call-awaiting-badge").textContent).toBe(
       "等待输入"
     );
     expect((clarifyCapsule.querySelector("svg") as SVGElement).classList).toContain("text-accent");
-    expect(screen.getByText("Clarify task scope")).toBeTruthy();
 
-    // Summary 密度下仍保留 awaiting-input 胶囊，已完成胶囊则折叠
+    // Summary 密度下仍保留等待输入行与等待步骤，已完成步骤则隐藏
     act(() => {
       useHarnessStore.getState().setViewDensity("summary");
     });
@@ -8579,6 +8599,14 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       await act(async () => {
         await useHarnessStore.getState().selectSession(replayId, false);
       });
+      expect(screen.getByTestId("agent-activity-bar").getAttribute("data-activity-state")).toBe(
+        "awaiting"
+      );
+      expect(screen.getByTestId("agent-activity-label").textContent).toBe("等待需求澄清确认");
+      const replayToggle = screen.getByTestId("agent-activity-toggle");
+      if (replayToggle.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(replayToggle);
+      }
       const replayedCapsule = container.querySelector(
         '[data-tool-name="request_clarification"]'
       ) as HTMLElement;
@@ -8589,14 +8617,17 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       expect(screen.getByText("Clarify task scope")).toBeTruthy();
     }
 
-    // 3. 恢复后进入 running 状态，刷新回放不再残存幽灵澄清卡片，单行过程栏实时展示正在请求澄清
+    // 3. 恢复后进入 running 状态，刷新回放不再残存幽灵澄清卡片，单行过程实时展示正在请求澄清
     await act(async () => {
       await useHarnessStore.getState().selectSession(sessResumed.id, false);
     });
     expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
     expect(screen.queryByText("Clarify task scope")).toBeNull();
     expect(screen.getByTestId("agent-activity-label").textContent).toContain("正在请求需求澄清");
-    fireEvent.click(screen.getByTestId("agent-activity-toggle"));
+    const resumedToggle = screen.getByTestId("agent-activity-toggle");
+    if (resumedToggle.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(resumedToggle);
+    }
     expect(
       container.querySelector('[data-tool-name="request_clarification"]')?.getAttribute("data-tool-status")
     ).toBe("running");
@@ -8645,7 +8676,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(within(settledCapsule).queryByTestId("tool-call-awaiting-badge")).toBeNull();
     expect((settledCapsule.querySelector("svg") as SVGElement).classList).toContain("text-diff-add-fg");
 
-    // 5. 验证 awaiting_approval 与 awaiting_takeover 工具胶囊同样显示等待输入态
+    // 5. 验证 awaiting_approval 与 awaiting_takeover 工具在单行过程与展开步骤中均显示等待输入态且不露出原始工具名
     act(() => {
       useHarnessStore.setState({
         activeSessionStatus: "awaiting_approval",
@@ -8678,6 +8709,8 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
         ]
       });
     });
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("等待审批 · 写入 x.txt");
+    fireEvent.click(screen.getByTestId("agent-activity-toggle"));
     expect(
       container.querySelector('[data-tool-name="write_file"]')?.getAttribute("data-tool-status")
     ).toBe("awaiting-input");
@@ -8714,6 +8747,11 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
         ]
       });
     });
+    expect(screen.getByTestId("agent-activity-label").textContent).toContain("等待人工接管");
+    const takeToggle = screen.getByTestId("agent-activity-toggle");
+    if (takeToggle.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(takeToggle);
+    }
     expect(
       container
         .querySelector('[data-tool-name="browser_request_takeover"]')
@@ -17981,6 +18019,10 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
     expect(activityBar.getAttribute("data-activity-state")).toBe("running");
     expect(screen.getByTestId("agent-activity-label").textContent).toBe("正在思考…");
     expect(screen.queryByTestId("agent-activity-drawer")).toBeNull();
+    const toggleBtn = screen.getByTestId("agent-activity-toggle");
+    expect(toggleBtn.className).not.toContain("border");
+    expect(toggleBtn.className).not.toContain("bg-sidebar");
+    expect(screen.queryByTestId("agent-activity-step-count")).toBeNull();
 
     // 2. 服务端推送 message.user 与思考分片：乐观气泡平滑对账不重复，单行文案实时跟随最新思考行
     act(() => {
@@ -18017,7 +18059,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
       "正在思考 · 第二步：定位 ChatThread 渲染入口"
     );
 
-    // 3. 工具启动首帧空参数 -> tool.updated 增量补全文件路径：仍在同一行动态刷新目标文件名
+    // 3. 工具启动首帧空参数 -> tool.updated 增量补全文件路径：仍在同一行动态刷新目标文件名且无 N/M 步计数
     act(() => {
       const apply = useHarnessStore.getState().applyEventEnvelope;
       apply({
@@ -18037,7 +18079,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
       });
     });
     expect(screen.getByTestId("agent-activity-label").textContent).toBe("正在编辑 文件");
-    expect(screen.getByTestId("agent-activity-step-count").textContent).toBe("0/1 步");
+    expect(screen.queryByTestId("agent-activity-step-count")).toBeNull();
 
     act(() => {
       useHarnessStore.getState().applyEventEnvelope({
@@ -18059,7 +18101,7 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
       "正在编辑 components/ChatThread.tsx"
     );
 
-    // 4. 工具完成 + 过渡正文 + 第二段工具执行 + 最终正文：呈现交错时间线且每段过程仅占单行
+    // 4. 工具完成 + 过渡正文 + 第二段工具执行 + 最终正文：呈现交错时间线且每段过程仅占一行淡过程，无「调用了 N 个工具」
     act(() => {
       const apply = useHarnessStore.getState().applyEventEnvelope;
       apply({
@@ -18108,8 +18150,11 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
 
     const barsDuringStep2 = screen.getAllByTestId("agent-activity-bar");
     expect(barsDuringStep2).toHaveLength(2);
-    expect(within(barsDuringStep2[0]!).getByTestId("agent-activity-label").textContent).toContain(
-      "已思考 2.0s · 调用了 1 个工具"
+    expect(within(barsDuringStep2[0]!).getByTestId("agent-activity-label").textContent).toBe(
+      "编辑了 components/ChatThread.tsx"
+    );
+    expect(within(barsDuringStep2[0]!).getByTestId("agent-activity-label").textContent).not.toContain(
+      "调用了"
     );
     expect(within(barsDuringStep2[1]!).getByTestId("agent-activity-label").textContent).toBe(
       "正在执行命令 pnpm test"
@@ -18168,11 +18213,11 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
       await sendDonePromise;
     });
 
-    // 整轮对话仍然只有 1 条助手消息气泡，内部包含 2 条单行过程栏 + 2 段正文
+    // 整轮对话仍然只有 1 条助手消息气泡，内部包含 2 条单行过程 + 2 段正文
     expect(container.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(1);
     expect(screen.getByText("所有测试均已通过。")).toBeTruthy();
 
-    // 5. 点击第一条单行过程栏展开有界滚动抽屉（max-h-72 + slim-scroll），查看完整思考与工具胶囊
+    // 5. 点击第一条单行过程展开步骤列表（max-h-72 + slim-scroll），步骤先展示可读文字而非直接铺 JSON
     const firstToggle = screen.getAllByTestId("agent-activity-toggle")[0]!;
     fireEvent.click(firstToggle);
     const drawer = screen.getByTestId("agent-activity-drawer");
@@ -18181,9 +18226,19 @@ describe("packages/ui 对话框底栏工作目录菜单与 Worktree 开关", () 
     expect(screen.getByTestId("agent-reasoning-content").textContent).toContain(
       "第一步：检查协议层事件定义"
     );
-    expect(container.querySelector('[data-tool-call-id="tc-edit-1"]')).toBeTruthy();
+    const editStep = container.querySelector('[data-tool-call-id="tc-edit-1"]') as HTMLElement;
+    expect(editStep).toBeTruthy();
+    expect(editStep.textContent).toContain("编辑了 components/ChatThread.tsx");
+    expect(editStep.textContent).not.toContain("edit_file");
+    expect(editStep.querySelector("pre")).toBeNull();
+    // 进一步点开步骤查看可读摘要，再点击「查看原始参数」才铺开 JSON
+    fireEvent.click(within(editStep).getByRole("button"));
+    expect(editStep.textContent).toContain("文件：/packages/ui/src/components/ChatThread.tsx");
+    expect(editStep.querySelector("pre")).toBeNull();
+    fireEvent.click(within(editStep).getByTestId("tool-step-raw-toggle"));
+    expect(editStep.querySelector("pre")?.textContent).toContain("file_path");
 
-    // 6. 切换至摘要（summary）密度隐藏常规过程栏但保留正文；切换至详细（verbose）密度自动展开全部抽屉
+    // 6. 切换至摘要（summary）密度隐藏常规过程但保留正文；切换至详细（verbose）密度自动展开全部步骤
     act(() => {
       useHarnessStore.getState().setViewDensity("summary");
     });

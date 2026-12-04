@@ -613,39 +613,43 @@ export const LeftSidebar: React.FC = () => {
               children: groupChildren
             }
           ]),
-      {
-        id: "session-export",
-        label: "导出对话",
-        children: [
-          {
-            id: "session-export-markdown",
-            label: "导出为 Markdown",
-            onSelect: () => {
-              void exportSession(item.id, "markdown");
-            }
-          },
-          {
-            id: "session-export-json",
-            label: "导出为 JSON",
-            onSelect: () => {
-              void exportSession(item.id, "json");
-            }
-          }
-        ]
-      },
-      ...(executionMode === "cloud" && !item.isEphemeral && typeof window !== "undefined"
-        ? [
+      ...(isImSession
+        ? []
+        : [
             {
-              id: "session-copy-link",
-              label: "复制会话链接",
-              onSelect: () => {
-                const linkUrl = new URL(window.location.origin);
-                linkUrl.searchParams.set("session", item.id);
-                void copyTextToClipboard(linkUrl.toString(), showToast);
-              }
-            }
-          ]
-        : []),
+              id: "session-export",
+              label: "导出对话",
+              children: [
+                {
+                  id: "session-export-markdown",
+                  label: "导出为 Markdown",
+                  onSelect: () => {
+                    void exportSession(item.id, "markdown");
+                  }
+                },
+                {
+                  id: "session-export-json",
+                  label: "导出为 JSON",
+                  onSelect: () => {
+                    void exportSession(item.id, "json");
+                  }
+                }
+              ]
+            },
+            ...(executionMode === "cloud" && !item.isEphemeral && typeof window !== "undefined"
+              ? [
+                  {
+                    id: "session-copy-link",
+                    label: "复制会话链接",
+                    onSelect: () => {
+                      const linkUrl = new URL(window.location.origin);
+                      linkUrl.searchParams.set("session", item.id);
+                      void copyTextToClipboard(linkUrl.toString(), showToast);
+                    }
+                  }
+                ]
+              : [])
+          ]),
       { id: "session-div-2", type: "divider" },
       {
         id: "session-archive",

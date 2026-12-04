@@ -38,6 +38,8 @@ import { BotTasksPanel } from "./BotTasksPanel.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+import { ModalBackdrop } from "./Modals.js";
+import { Button } from "../primitives/index.js";
 
 function extractLibraryFileName(filePath: string): string {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -112,6 +114,24 @@ export const BotGroupRightPanel: React.FC<{
   const [memberActionKey, setMemberActionKey] = useState<string | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [confirmTarget, setConfirmTarget] = useState<
+    | {
+        kind: "remove";
+        sessionId: string;
+        participantType: "bot" | "user";
+        participantId: string;
+        participantName: string;
+      }
+    | {
+        kind: "leave";
+        sessionId: string;
+        userId: string;
+        groupTitle: string;
+      }
+    | null
+  >(null);
+  const [confirmSubmitting, setConfirmSubmitting] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [previewTab, setPreviewTab] = useState<"preview" | "code">("preview");
   const [previewCopied, setPreviewCopied] = useState(false);
   const [filePreview, setFilePreview] = useState<WorkspaceFilePreviewResult | null>(null);
@@ -148,6 +168,9 @@ export const BotGroupRightPanel: React.FC<{
     setMemberActionKey(null);
     setMoreMenuOpen(false);
     setAddMemberOpen(false);
+    setConfirmTarget(null);
+    setConfirmSubmitting(false);
+    setConfirmError(null);
   }, [activeSession?.id, activeTab]);
 
   useEffect(() => {
@@ -942,9 +965,13 @@ export const BotGroupRightPanel: React.FC<{
                               data-testid={`group-remove-member-${part.type}-${part.id}`}
                               onClick={() => {
                                 setMemberActionKey(null);
-                                void updateCloudGroupParticipants({
+                                setConfirmError(null);
+                                setConfirmTarget({
+                                  kind: "remove",
                                   sessionId: activeSession.id,
-                                  removeParticipant: { type: part.type, id: part.id }
+                                  participantType: part.type,
+                                  participantId: part.id,
+                                  participantName: partName
                                 });
                               }}
                               className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-danger hover:bg-hover"
@@ -1072,9 +1099,12 @@ export const BotGroupRightPanel: React.FC<{
                               const uid = currentUser?.id;
                               if (!uid) return;
                               setMoreMenuOpen(false);
-                              void updateCloudGroupParticipants({
+                              setConfirmError(null);
+                              setConfirmTarget({
+                                kind: "leave",
                                 sessionId: activeSession.id,
-                                removeParticipant: { type: "user", id: uid }
+                                userId: uid,
+                                groupTitle: activeSession.title || "当前群聊"
                               });
                             }}
                             className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-danger hover:bg-hover"
@@ -1091,6 +1121,92 @@ export const BotGroupRightPanel: React.FC<{
           </div>
         )}
       </div>
+
+      {confirmTarget && (
+        <ModalBackdrop
+          title={confirmTarget.kind === "remove" ? "请出成员" : "退出群聊"}
+          maxWidthClass="max-w-sm"
+          onClose={() => {
+            if (confirmSubmitting) return;
+            setConfirmTarget(null);
+            setConfirmError(null);
+          }}
+        >
+          <div data-testid="group-member-confirm-dialog" className="space-y-4">
+            <p className="leading-relaxed text-fg-secondary">
+              {confirmTarget.kind === "remove" ? (
+                <>
+                  确定将「<strong className="text-fg">{confirmTarget.participantName}</strong>」请出当前群聊吗？
+                </>
+              ) : (
+                <>
+                  确定要退出群聊「<strong className="text-fg">{confirmTarget.groupTitle}</strong>」吗？
+                </>
+              )}
+            </p>
+            {confirmError && (
+              <p role="alert" className="text-xs text-danger">
+                {confirmError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="group-member-confirm-cancel-btn"
+                disabled={confirmSubmitting}
+                onClick={() => {
+                  setConfirmTarget(null);
+                  setConfirmError(null);
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                variant="dangerSolid"
+                size="sm"
+                autoFocus
+                data-testid="group-member-confirm-submit-btn"
+                loading={confirmSubmitting}
+                onClick={() => {
+                  if (confirmSubmitting) return;
+                  const target = confirmTarget;
+                  setConfirmSubmitting(true);
+                  setConfirmError(null);
+                  void (async () => {
+                    try {
+                      await updateCloudGroupParticipants({
+                        sessionId: target.sessionId,
+                        removeParticipant:
+                          target.kind === "remove"
+                            ? { type: target.participantType, id: target.participantId }
+                            : { type: "user", id: target.userId }
+                      });
+                      setConfirmTarget(null);
+                    } catch (err) {
+                      setConfirmError(
+                        err instanceof Error
+                          ? err.message
+                          : target.kind === "remove"
+                            ? "请出成员失败，请稍后重试。"
+                            : "退出群聊失败，请稍后重试。"
+                      );
+                    } finally {
+                      setConfirmSubmitting(false);
+                    }
+                  })();
+                }}
+              >
+                {confirmSubmitting
+                  ? "处理中..."
+                  : confirmTarget.kind === "remove"
+                    ? "确认请出"
+                    : "确认退出"}
+              </Button>
+            </div>
+          </div>
+        </ModalBackdrop>
+      )}
     </aside>
   );
 };
