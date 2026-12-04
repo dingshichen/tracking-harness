@@ -300,6 +300,42 @@ export class Evals extends EnginePart {
     });
   }
 
+  /**
+   * 终止指定前缀会话下正在评估中或排队待评估的话题，防止用户点击停止后继续或延后触发思考。
+   * @author ding.shichen
+   */
+  async abortByThreadPrefix(
+    tx: TxRepositories,
+    threadKeyPrefix: string,
+    policy: Policy
+  ): Promise<{ evalIds: string[]; clearedThreads: string[] }> {
+    const active = await tx.threads.active();
+    const evalIds: string[] = [];
+    const clearedThreads: string[] = [];
+    const reason: Reason = { code: "humanStop" };
+    for (const thread of active) {
+      if (!thread.key.startsWith(threadKeyPrefix)) continue;
+      let touched = false;
+      if (thread.evaluating) {
+        evalIds.push(thread.evaluating.id);
+        await this.finish(tx, thread, thread.evaluating, {
+          kind: "ignore",
+          reason: [reason]
+        });
+        touched = true;
+      }
+      if (thread.pending.length > 0) {
+        await this.ignore(tx, thread, [...thread.pending], [reason], policy, this.now());
+        await tx.threads.save(thread);
+        touched = true;
+      }
+      if (touched) {
+        clearedThreads.push(thread.key);
+      }
+    }
+    return { evalIds, clearedThreads };
+  }
+
   async withdraw(tx: TxRepositories, trigger: Trigger): Promise<void> {
     const thread = await tx.threads.get(threadKey(trigger.threads[0]!));
     if (!thread?.pending.includes(trigger.id)) return;

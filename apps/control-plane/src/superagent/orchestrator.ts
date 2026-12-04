@@ -60,7 +60,7 @@ import type { CloudSessionSpaceService } from "../services/cloud-session-space-s
 import { BotDirectoryService } from "../chat/bot-directory-service.js";
 import { ChatEventStore } from "../chat/chat-event-store.js";
 import { ChatSessionService } from "../chat/chat-session-service.js";
-import type { BotRow } from "../chat/types.js";
+import { parseJsonValue, type BotRow } from "../chat/types.js";
 import { SuperagentEffectsQueue } from "./effects.js";
 import { SuperagentOutboxService } from "./outbox.js";
 import { createPgSuperagentRepositories, extractQueryable } from "./pg-repositories.js";
@@ -1248,17 +1248,93 @@ export class SuperagentOrchestrator {
     ]);
 
     const card = this.toProtocolTicketCard(bot.id, bot.name, ticket);
+
+    let requestedBy = ticket.mandate.actor.name?.trim() ?? "";
+    if (!requestedBy && ticket.mandate.actor.source === "chat" && ticket.mandate.actor.id) {
+      const userRes = await this.db
+        .query<{ display_name: string | null }>(
+          `SELECT display_name FROM cc_users WHERE id = $1 LIMIT 1`,
+          [ticket.mandate.actor.id]
+        )
+        .catch(() => ({ rows: [] }));
+      requestedBy = userRes.rows[0]?.display_name?.trim() ?? "";
+    }
+    if (requestedBy && requestedBy === ticket.mandate.actor.id && /^(?:usr|user)_/i.test(requestedBy)) {
+      requestedBy = "";
+    }
+
+    const resolvedThreads: BotTicketDetail["threads"] = [];
+    for (const r of subRows.rows) {
+      let label: string | undefined;
+      let threadRootId: string | undefined;
+      if (r.thread_key.startsWith("chat:")) {
+        const rest = r.thread_key.slice("chat:".length);
+        const sep = rest.indexOf(":");
+        if (sep > 0) {
+          const sid = rest.slice(0, sep);
+          const rootId = rest.slice(sep + 1);
+          if (sid === card.sessionId && rootId) {
+            threadRootId = rootId;
+          }
+          if (rootId) {
+            const evRes = await this.db
+              .query<{ event_json: unknown }>(
+                `SELECT event_json FROM cc_chat_events
+                 WHERE session_id = $1 AND (message_id = $2 OR thread_root_id = $2)
+                 ORDER BY seq ASC LIMIT 1`,
+                [sid, rootId]
+              )
+              .catch(() => ({ rows: [] }));
+            const evObj = parseJsonValue<{ content?: unknown }>(evRes.rows[0]?.event_json, {});
+            if (typeof evObj.content === "string") {
+              const firstLine = evObj.content.replace(/\s+/g, " ").trim();
+              if (firstLine) {
+                label = firstLine.length > 28 ? `${firstLine.slice(0, 28)}…` : firstLine;
+              }
+            }
+          }
+          if (!label) {
+            const sessRes = await this.db
+              .query<{ title: string | null }>(
+                `SELECT title FROM cc_cloud_sessions WHERE id = $1 LIMIT 1`,
+                [sid]
+              )
+              .catch(() => ({ rows: [] }));
+            const title = sessRes.rows[0]?.title?.trim();
+            label = title || "对话话题";
+          }
+        } else {
+          label = "对话话题";
+        }
+      } else if (r.thread_key.startsWith("routine:")) {
+        const routineId = r.thread_key.slice("routine:".length);
+        const rtnRes = await this.db
+          .query<{ name: string | null }>(
+            `SELECT name FROM cc_routines WHERE id = $1 LIMIT 1`,
+            [routineId]
+          )
+          .catch(() => ({ rows: [] }));
+        const rtnName = rtnRes.rows[0]?.name?.trim();
+        label = rtnName ? `例行任务「${rtnName}」` : "定时任务";
+      } else {
+        label = "关联话题";
+      }
+      resolvedThreads.push({
+        thread: r.thread_key,
+        ...(label ? { label } : {}),
+        ...(threadRootId ? { threadRootId } : {}),
+        ...(r.context ? { context: true } : {}),
+        ...(r.bound ? { bound: true } : {})
+      });
+    }
+
     return {
       ...card,
       scope: ticket.mandate.scope,
-      requestedBy: ticket.mandate.actor.name || ticket.mandate.actor.id,
+      requestedBy,
       originTriggerId: ticket.origin.triggerId,
       ...(originTrig ? { originText: originTrig.text } : {}),
-      threads: subRows.rows.map((r) => ({
-        thread: r.thread_key,
-        ...(r.context ? { context: true } : {}),
-        ...(r.bound ? { bound: true } : {})
-      })),
+      threads: resolvedThreads,
       assignments: ticket.assignments.map((a) => ({
         id: a.id,
         state: a.state,
@@ -1319,25 +1395,87 @@ export class SuperagentOrchestrator {
   async abortChatSession(
     orgId: string,
     actor: { userId: string },
-    input: { sessionId: string; botId?: string }
+    input: { sessionId: string; botId?: string; ticketId?: string }
   ): Promise<{ aborted: boolean; abortedBotIds?: string[]; reason?: string }> {
-    await this.chatSessions.assertChatOrSpaceAccess(input.sessionId, {
+    const session = await this.chatSessions.assertChatOrSpaceAccess(input.sessionId, {
       userId: actor.userId,
       orgId
     });
     const { tickets } = await this.listSessionTicketsAndAttentions(input.sessionId);
-    const open = tickets.filter(
-      (t) => !t.ended && (!input.botId || t.botId === input.botId)
+    // 仅停止正在执行或排队中的工单，保留「待你回答」「待验收」「受阻」「失败」等待人处理的任务 (#339)
+    const activeTickets = tickets.filter(
+      (t) =>
+        !t.ended &&
+        (t.state === "working" || t.state === "working/queued") &&
+        (!input.botId || t.botId === input.botId) &&
+        (!input.ticketId || t.ticketId === input.ticketId)
     );
-    if (open.length === 0) {
-      return { aborted: false, abortedBotIds: [], reason: "当前没有进行中的任务。" };
-    }
     const abortedBots = new Set<string>();
-    for (const card of open) {
+    for (const card of activeTickets) {
       await this.getEngine(card.botId)
         .stopTicket(card.ticketId, "用户在对话中停止")
         .catch(() => {});
       abortedBots.add(card.botId);
+    }
+
+    if (!input.ticketId) {
+      let targetBotIds: string[] = [];
+      if (input.botId) {
+        targetBotIds = [input.botId];
+      } else if (session.kind === "bot_dm" && session.bot_id) {
+        targetBotIds = [session.bot_id];
+      } else if (session.kind === "group") {
+        const partRes = await this.db.query<{ participant_id: string }>(
+          `SELECT participant_id FROM cc_session_participants
+           WHERE session_id = $1 AND participant_type = 'bot'`,
+          [input.sessionId]
+        );
+        targetBotIds = partRes.rows.map((r) => r.participant_id);
+      }
+
+      for (const bid of targetBotIds) {
+        const cancelled = await this.getEngine(bid)
+          .abortSessionEvaluations(`chat:${input.sessionId}:`)
+          .catch(() => ({ evalIds: [], clearedThreads: [] }));
+        const bot = await this.botDirectory.getBotRow(bid);
+        let routerStopped = false;
+        if (bot) {
+          const stopRes = await this.sandboxClient
+            .stopRouter(bot, {
+              evalIds: cancelled.evalIds,
+              chatSessionId: input.sessionId,
+              reason: "用户在对话中停止"
+            })
+            .catch(() => ({ stopped: false }));
+          routerStopped = stopRes.stopped;
+        }
+        if (
+          cancelled.evalIds.length > 0 ||
+          cancelled.clearedThreads.length > 0 ||
+          routerStopped
+        ) {
+          abortedBots.add(bid);
+          if (bot) {
+            await this.eventStore
+              .append(
+                input.sessionId,
+                newId("run"),
+                {
+                  type: "bot.router.state",
+                  botId: bot.id,
+                  botName: bot.name,
+                  state: "idle"
+                },
+                { markUnreadForUsers: false }
+              )
+              .catch(() => {});
+          }
+        }
+      }
+    }
+
+    if (abortedBots.size === 0) {
+      return { aborted: false, abortedBotIds: [], reason: "当前没有进行中的任务。" };
     }
     this.effects.kick(true);
     return { aborted: true, abortedBotIds: Array.from(abortedBots) };

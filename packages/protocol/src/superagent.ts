@@ -111,6 +111,8 @@ export const BotTicketDetailSchema = BotTicketCardSchema.extend({
   threads: z.array(
     z.object({
       thread: z.string(),
+      label: z.string().optional(),
+      threadRootId: z.string().optional(),
       context: z.boolean().optional(),
       bound: z.boolean().optional()
     })

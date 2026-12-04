@@ -138,6 +138,14 @@ export const SandboxRouterDeliverRequestSchema = z.object({
   callback: SuperagentCallbackConfigSchema
 });
 
+export const SandboxRouterStopRequestSchema = z.object({
+  botId: z.string().min(1),
+  sessionId: z.string().min(1).default("sa-router"),
+  evalIds: z.array(z.string().min(1)).optional(),
+  chatSessionId: z.string().min(1).optional(),
+  reason: z.string().optional()
+});
+
 export const SandboxWorkerLaunchRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
@@ -257,6 +265,7 @@ export const SuperagentFactEventSchema = z.discriminatedUnion("fact", [
 export type SuperagentCallbackConfig = z.infer<typeof SuperagentCallbackConfigSchema>;
 export type SandboxDeliveryMode = z.infer<typeof SandboxDeliveryModeSchema>;
 export type SandboxRouterDeliverRequest = z.infer<typeof SandboxRouterDeliverRequestSchema>;
+export type SandboxRouterStopRequest = z.infer<typeof SandboxRouterStopRequestSchema>;
 export type SandboxWorkerLaunchRequest = z.infer<typeof SandboxWorkerLaunchRequestSchema>;
 export type SandboxWorkerDeliverRequest = z.infer<typeof SandboxWorkerDeliverRequestSchema>;
 export type SandboxWorkerStopRequest = z.infer<typeof SandboxWorkerStopRequestSchema>;

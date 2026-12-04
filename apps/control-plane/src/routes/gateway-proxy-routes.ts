@@ -1489,7 +1489,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         if (method === "workspace.env") {
           return sendJsonRpcResult(reply, rpcId, {
             mode: "sandbox",
-            hostLabel: "云端 Super-agent",
+            hostLabel: "云端沙箱",
             platform: "linux-container",
             workspaceRoots: [],
             activeRoot: "",
@@ -1522,7 +1522,8 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             { userId: ctx.user.id },
             {
               sessionId: targetSessionId,
-              botId: typeof params.botId === "string" ? params.botId : undefined
+              botId: typeof params.botId === "string" ? params.botId : undefined,
+              ticketId: typeof params.ticketId === "string" ? params.ticketId : undefined
             }
           );
           return sendJsonRpcResult(reply, rpcId, abortRes);

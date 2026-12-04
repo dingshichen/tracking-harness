@@ -1689,8 +1689,8 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                           data-testid="customize-bot-delete-confirm"
                           className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-composer border border-subtle"
                         >
-                          <span className="truncate text-fg">
-                            确认删除「{nameDraft.trim() || selectedBot?.name || "该 Bot"}」？
+                          <span className="min-w-0 flex-1 text-fg">
+                            确认永久删除 Bot「{nameDraft.trim() || selectedBot?.name || "该 Bot"}」？删除后不可恢复，所在群聊中的该 Bot 会一并移出。
                           </span>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <button
@@ -1709,7 +1709,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                               onClick={() => void handleDeleteBot()}
                               className="rounded-lg px-2.5 py-1 text-xs font-medium text-danger bg-danger/10 hover:opacity-85 disabled:opacity-60"
                             >
-                              {deletingBot ? "删除中..." : "删除"}
+                              {deletingBot ? "删除中..." : "确认删除"}
                             </button>
                           </div>
                         </div>
@@ -1727,7 +1727,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                               }}
                               className="rounded-lg px-2 py-1 text-xs text-fg-muted hover:text-danger hover:bg-hover disabled:opacity-60"
                             >
-                              删除
+                              删除 Bot
                             </button>
                           )}
                         </div>

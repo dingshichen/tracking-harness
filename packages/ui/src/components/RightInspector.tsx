@@ -293,6 +293,7 @@ export const RightInspector: React.FC<{
     ? !rawHostLabel ||
       rawHostLabel === "This computer" ||
       rawHostLabel === "本机" ||
+      /super-?agent/i.test(rawHostLabel) ||
       /^Cloud Sandbox(?:\s*\(|$)/i.test(rawHostLabel)
       ? "云端沙箱"
       : rawHostLabel
@@ -633,22 +634,24 @@ export const RightInspector: React.FC<{
             >
               {hostDisplayLabel}
             </span>
-            <button
-              type="button"
-              aria-label={presetEditorOpen ? "取消" : "保存"}
-              title={presetEditorOpen ? "取消保存预设" : "将当前运行环境保存为预设"}
-              onClick={() => {
-                if (presetEditorOpen) {
-                  setPresetEditorOpen(false);
-                  setPresetError(null);
-                } else {
-                  openPresetEditor();
-                }
-              }}
-              className={`shrink-0 underline decoration-dotted underline-offset-2 transition hover:opacity-80 ${presetSavedNotice ? "text-accent" : "text-fg-secondary"}`}
-            >
-              {presetEditorOpen ? "取消" : presetSavedNotice ? "已保存" : "保存"}
-            </button>
+            {!isCloudSandbox && (
+              <button
+                type="button"
+                aria-label={presetEditorOpen ? "取消" : "保存"}
+                title={presetEditorOpen ? "取消保存预设" : "将当前运行环境保存为预设"}
+                onClick={() => {
+                  if (presetEditorOpen) {
+                    setPresetEditorOpen(false);
+                    setPresetError(null);
+                  } else {
+                    openPresetEditor();
+                  }
+                }}
+                className={`shrink-0 underline decoration-dotted underline-offset-2 transition hover:opacity-80 ${presetSavedNotice ? "text-accent" : "text-fg-secondary"}`}
+              >
+                {presetEditorOpen ? "取消" : presetSavedNotice ? "已保存" : "保存"}
+              </button>
+            )}
           </div>
           {!isCloudSandbox && (
             <div
@@ -682,16 +685,43 @@ export const RightInspector: React.FC<{
             </div>
           )}
 
-          <div
-            data-testid="environment-execution-location"
-            className="mt-2 rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px]"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-fg-muted">
-                <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>执行位置</span>
-              </span>
-              {controlStatusText && (
+          {!isCloudSandbox ? (
+            <div
+              data-testid="environment-execution-location"
+              className="mt-2 rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-fg-muted">
+                  <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>执行位置</span>
+                </span>
+                {controlStatusText && (
+                  <span
+                    data-testid="environment-control-holder"
+                    title={controlStatusTitle}
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      controlRole === "taken_over"
+                        ? "bg-status-warn-bg text-status-warn-fg"
+                        : "bg-status-accent-bg text-status-accent-fg"
+                    }`}
+                  >
+                    {controlStatusText}
+                  </span>
+                )}
+              </div>
+              <div
+                className="mt-1 truncate text-[10.5px] text-fg-secondary"
+                title={controlDetailText}
+              >
+                {controlDetailText}
+              </div>
+            </div>
+          ) : (
+            controlStatusText && (
+              <div
+                data-testid="environment-execution-location"
+                className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px]"
+              >
                 <span
                   data-testid="environment-control-holder"
                   title={controlStatusTitle}
@@ -703,15 +733,17 @@ export const RightInspector: React.FC<{
                 >
                   {controlStatusText}
                 </span>
-              )}
-            </div>
-            <div
-              className="mt-1 truncate text-[10.5px] text-fg-secondary"
-              title={controlDetailText}
-            >
-              {controlDetailText}
-            </div>
-          </div>
+                {controlStatusTitle && (
+                  <span
+                    className="min-w-0 truncate text-[10.5px] text-fg-secondary"
+                    title={controlStatusTitle}
+                  >
+                    {controlStatusTitle}
+                  </span>
+                )}
+              </div>
+            )
+          )}
 
           {activeSession?.worktree && (
             <div
@@ -844,7 +876,7 @@ export const RightInspector: React.FC<{
             </div>
           )}
 
-          {presetEditorOpen && (
+          {!isCloudSandbox && presetEditorOpen && (
             <form
               data-testid="env-preset-save-form"
               onSubmit={(e) => void handleConfirmSavePreset(e)}
@@ -894,7 +926,7 @@ export const RightInspector: React.FC<{
             </form>
           )}
 
-          {presetError && (
+          {!isCloudSandbox && presetError && (
             <div
               role="alert"
               data-testid="env-preset-error"
@@ -904,7 +936,7 @@ export const RightInspector: React.FC<{
             </div>
           )}
 
-          {presets.length > 0 && (
+          {!isCloudSandbox && presets.length > 0 && (
             <div className="mt-2.5 pt-2 border-t border-subtle">
               <button
                 type="button"

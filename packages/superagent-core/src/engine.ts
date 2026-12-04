@@ -124,6 +124,18 @@ export class Engine {
     return this.repo.atomic((tx) => this.evals.fail(tx, evalId, reason));
   }
 
+  /**
+   * 取消指定话题前缀（如 `chat:<sessionId>:`）下正在评估与待评估的输入，用于打断 Bot 思考中状态。
+   * @author ding.shichen
+   */
+  abortSessionEvaluations(
+    threadKeyPrefix: string
+  ): Promise<{ evalIds: string[]; clearedThreads: string[] }> {
+    return this.repo.atomic((tx) =>
+      this.evals.abortByThreadPrefix(tx, threadKeyPrefix, this.options.policy())
+    );
+  }
+
   reevaluate(triggerId: string): Promise<boolean> {
     return this.repo.atomic((tx) => this.evals.reevaluate(tx, triggerId));
   }

@@ -113,6 +113,76 @@ async function readCustomOptions(page, triggerLocator) {
   return options;
 }
 
+/**
+ * 通过 LeftSidebar 左下角账户菜单切换工作台三态主题（#345）。
+ * @author ding.shichen
+ */
+async function setWorkbenchTheme(targetPage, preference = "dark", { onlyIfVisible = false } = {}) {
+  const trigger = targetPage.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
+  if (onlyIfVisible && !(await trigger.isVisible().catch(() => false))) {
+    return false;
+  }
+  await trigger.waitFor({ state: "visible", timeout: 5_000 });
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") {
+    await trigger.click();
+  }
+  const option = targetPage.locator(`[data-testid="sidebar-theme-option-${preference}"]`);
+  await option.waitFor({ state: "visible", timeout: 5_000 });
+  await option.click();
+  if (preference === "dark" || preference === "light") {
+    await targetPage
+      .waitForFunction(
+        (wantDark) => document.documentElement.classList.contains("dark") === wantDark,
+        preference === "dark",
+        { timeout: 3_000 }
+      )
+      .catch(() => {});
+  }
+  if ((await trigger.getAttribute("aria-expanded")) === "true") {
+    await targetPage.keyboard.press("Escape").catch(() => {});
+    await targetPage.waitForTimeout(80);
+    if ((await trigger.getAttribute("aria-expanded")) === "true") {
+      await trigger.click().catch(() => {});
+    }
+  }
+  return true;
+}
+
+/**
+ * 通过中控左下角账户菜单切换管理台三态主题（#345）。
+ * @author ding.shichen
+ */
+async function setAdminTheme(adminPage, preference = "dark", { onlyIfVisible = false } = {}) {
+  const trigger = adminPage.locator('aside[aria-label="中控导航栏"] [data-testid="sidebar-account-trigger"]');
+  if (onlyIfVisible && !(await trigger.isVisible().catch(() => false))) {
+    return false;
+  }
+  await trigger.waitFor({ state: "visible", timeout: 5_000 });
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") {
+    await trigger.click();
+  }
+  const option = adminPage.locator(`[data-testid="sidebar-theme-option-${preference}"]`);
+  await option.waitFor({ state: "visible", timeout: 5_000 });
+  await option.click();
+  if (preference === "dark" || preference === "light") {
+    await adminPage
+      .waitForFunction(
+        (wantDark) => document.documentElement.classList.contains("dark") === wantDark,
+        preference === "dark",
+        { timeout: 3_000 }
+      )
+      .catch(() => {});
+  }
+  if ((await trigger.getAttribute("aria-expanded")) === "true") {
+    await adminPage.keyboard.press("Escape").catch(() => {});
+    await adminPage.waitForTimeout(80);
+    if ((await trigger.getAttribute("aria-expanded")) === "true") {
+      await trigger.click().catch(() => {});
+    }
+  }
+  return true;
+}
+
 async function collectDomTelemetry(page) {
   return page.evaluate(() => {
     const doc = document.documentElement;
@@ -945,10 +1015,19 @@ async function main() {
       return { screenshot, telemetry, initialSessionCount, starterPromptCount, webIdentityCheck };
     });
 
-    // 2. 深色模式切换（1440x900）
+    // 2. 深色模式切换（1440x900）并校验 #345 左下角账户菜单三档主题
     await runScenario(scenarios, "02-web-dark-1440", async () => {
-      const darkBtn = page.locator('button[title="切换到深色主题"]');
-      await darkBtn.click();
+      if ((await page.locator('button[title="切换到深色主题"], button[title="切换到浅色主题"]').count()) > 0) {
+        throw new Error("02 底栏仍残留旧两态太阳/月亮主题切换按钮 (#345)");
+      }
+      const accountTrigger02 = page.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]');
+      await accountTrigger02.waitFor({ state: "visible", timeout: 5_000 });
+      await accountTrigger02.click();
+      await page.locator('[data-testid="sidebar-theme-option-light"]').waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('[data-testid="sidebar-theme-option-dark"]').waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('[data-testid="sidebar-theme-option-system"]').waitFor({ state: "visible", timeout: 3_000 });
+      await page.locator('[data-testid="sidebar-theme-option-dark"]').click();
+      await page.keyboard.press("Escape");
       await page.waitForTimeout(300);
       const telemetry = await collectDomTelemetry(page);
       if (!telemetry.darkTheme) {
@@ -972,7 +1051,7 @@ async function main() {
         throw new Error(`刷新后未发消息时初始会话数应仍为 0，实际为: ${afterReload.sessionCount}`);
       }
       // 切回浅色继续后续检查，保留两种主题覆盖
-      await page.locator('button[title="切换到浅色主题"]').click();
+      await setWorkbenchTheme(page, "light");
       await page.waitForTimeout(200);
       return { screenshot, telemetry };
     });
@@ -1255,7 +1334,7 @@ async function main() {
         // 5) 深色模式下检查 MCP 表单控件无泛白（select/input 不得为纯白背景）
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
         await rightSidebar.locator('button[aria-label="在设置中管理 MCP 连接器"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
@@ -1291,7 +1370,7 @@ async function main() {
         const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(150);
 
         // 6) 页面重载校验 SQLite 持久化，随后验证 RightInspector 与 + 菜单联动启停
@@ -1579,9 +1658,7 @@ async function main() {
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
@@ -1989,7 +2066,7 @@ async function main() {
 
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
 
         await page.locator('button[title="设置"]').click();
@@ -2010,9 +2087,7 @@ async function main() {
 
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click();
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page.waitForTimeout(150);
         }
         const telemetry = await collectDomTelemetry(page);
@@ -2026,9 +2101,7 @@ async function main() {
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
       }
     });
@@ -2287,9 +2360,7 @@ async function main() {
             await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page
             .waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
               timeout: 3_000
@@ -2372,7 +2443,7 @@ async function main() {
         const screenshot = await snap(page, "04d-composer-upload-mount-error.png");
 
         // 4) 切深色主题与 1024x768 紧凑视口检视布局，再完整恢复浅色 1440x900 与左右侧栏
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.setViewportSize({ width: 1024, height: 768 });
         await page.waitForTimeout(250);
         const darkCompactTelemetry = await collectDomTelemetry(page);
@@ -2690,9 +2761,7 @@ async function main() {
             await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const lightBtn = page.locator('button[title="切换到浅色主题"]');
-        if (await lightBtn.isVisible().catch(() => false)) {
-          await lightBtn.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page
             .waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
               timeout: 3_000
@@ -2892,9 +2961,7 @@ async function main() {
             await rightInspector.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
           }
         }
-        const lightBtn = page.locator('button[title="切换到浅色主题"]');
-        if (await lightBtn.isVisible().catch(() => false)) {
-          await lightBtn.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page
             .waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
               timeout: 3_000
@@ -3542,7 +3609,7 @@ async function main() {
         await closeArtifactBtn.click();
       }
 
-      await page.locator('button[title="切换到深色主题"]').click();
+      await setWorkbenchTheme(page, "dark");
       await page.keyboard.press("Control+`");
       await page.waitForTimeout(250);
       // Issue #145：验证 1440px 统一工作台多面板下同时请求 Files + Diff + RightInspector / SideChatDrawer 时，
@@ -4089,7 +4156,7 @@ async function main() {
 
     // 8. 无污染 Side Chat (Ctrl+;) + 视图折叠密度切换 (Ctrl+O) + FileTree 自动同步刷新
     await runScenario(scenarios, "08-sidechat-and-density", async () => {
-      await page.locator('button[title="切换到浅色主题"]').click();
+      await setWorkbenchTheme(page, "light");
       // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
       await page.locator('button[title="打开/关闭文件浏览"]').click();
       await page.locator('button[title="打开/关闭 Diff 审查"]').click();
@@ -4161,7 +4228,7 @@ async function main() {
       if (Math.abs(terminalResized.screenWidth - terminalResized.viewportWidth) > 20) {
         throw new Error(`侧栏开关后终端画布与容器尺寸失配: ${JSON.stringify(terminalResized)}`);
       }
-      await page.locator('button[title="切换到深色主题"]').click();
+      await setWorkbenchTheme(page, "dark");
       await page.waitForTimeout(250);
       const terminalDark = await readTerminalTelemetry();
       if (terminalDark.background !== "rgb(22, 21, 19)") {
@@ -4209,7 +4276,7 @@ async function main() {
       if (process.platform === "win32" && !terminalDragged.lines[0]?.startsWith("PS ")) {
         throw new Error(`终端清屏后首行缺少 PS 盘符前缀: ${JSON.stringify(terminalDragged.lines)}`);
       }
-      await page.locator('button[title="切换到浅色主题"]').click();
+      await setWorkbenchTheme(page, "light");
       await page.waitForTimeout(200);
       const terminalLightScreenshot = await snap(page, "08c-terminal-light-resized.png");
 
@@ -4396,10 +4463,10 @@ async function main() {
         throw new Error(`Side Chat 新消息/流式更新后未自动滚动到底部: ${JSON.stringify(sideScrollMetrics)}`);
       }
       const sideFilledLightScreenshot = await snap(page, "08d-sidechat-filled-light.png");
-      await page.locator('button[title="切换到深色主题"]').click();
+      await setWorkbenchTheme(page, "dark");
       await page.waitForTimeout(200);
       const sideFilledDarkScreenshot = await snap(page, "08e-sidechat-filled-dark.png");
-      await page.locator('button[title="切换到浅色主题"]').click();
+      await setWorkbenchTheme(page, "light");
       await page.waitForTimeout(200);
 
       const clearSideBtn = sideDrawer.locator('button[aria-label="清空侧边对话"]');
@@ -5273,7 +5340,7 @@ async function main() {
         const screenshot = await snap(page, "10c-builtin-browser-pane.png");
 
         // 切换深色主题验证 iframe colorScheme 跟随、返回空态与无纯白块材质一致性
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
         const darkLoadedCheck = await browserPane.evaluate((pane) => {
           const iframeEl = pane.querySelector("iframe");
@@ -5319,7 +5386,7 @@ async function main() {
           throw new Error(`Built-in Browser 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "10d-builtin-browser-dark.png");
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(150);
 
         // 1024x768 紧凑视口下打开 Built-in Browser 不应溢出或遮挡 Composer
@@ -5474,14 +5541,14 @@ async function main() {
         }
         const screenshot = await snap(page, "10d-human-takeover-pane.png");
 
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
         const darkTelemetry = await collectDomTelemetry(page);
         if (!darkTelemetry.darkTheme || darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
           throw new Error(`人工接管深色态遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "10d-human-takeover-dark.png");
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(150);
 
         // 4. 点击右上角收起面板不得结束接管，并可通过输入框提示或右侧检查器单入口重开
@@ -5558,9 +5625,7 @@ async function main() {
       } finally {
         page.off("request", onTakeoverRequest);
         try {
-          const lightBtn = page.locator('button[title="切换到浅色主题"]');
-          if (await lightBtn.isVisible().catch(() => false)) {
-            await lightBtn.click();
+          if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           }
           await page.setViewportSize({ width: 1440, height: 900 });
           const browserPane = page.locator('[data-testid="browser-takeover-pane"]');
@@ -5767,9 +5832,7 @@ async function main() {
         }
 
         // A. 1440x900 深色模式 + Diff Review 分屏（主对话栏 < 500px，曾发生右侧硬裁切）
-        const darkBtn = page.locator('button[title="切换到深色主题"]');
-        if (await darkBtn.isVisible().catch(() => false)) {
-          await darkBtn.click();
+        if (await setWorkbenchTheme(page, "dark", { onlyIfVisible: true }).catch(() => false)) {
           await page.waitForTimeout(200);
         }
         await page.locator('button[title="打开/关闭 Diff 审查"]').click();
@@ -5793,7 +5856,7 @@ async function main() {
         await page.keyboard.press("Escape");
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
         await page.locator('button[title="打开/关闭 Diff 审查"]').click();
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(200);
 
         // B. 1440x900 浅色模式 + Built-in Browser 与 Artifacts 分屏验证
@@ -5976,9 +6039,7 @@ async function main() {
       const ensureDesktopChrome = async () => {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(200);
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click();
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page.waitForTimeout(150);
         }
         const leftSidebar = page.locator('aside[aria-label="左侧导航栏"]');
@@ -6206,11 +6267,11 @@ async function main() {
         });
 
         // 切深色主题核验恢复态视觉与对比度
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
         const restoredDarkTelemetry = await collectDomTelemetry(page);
         const restoredDarkScreenshot = await snap(page, "10h-session-a-drafts-restored-dark.png");
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(150);
 
         // 4) 切回会话 B 并通过右键菜单删除会话 B，验证自动回退到会话 A 且不泄漏 B 的附件
@@ -6271,9 +6332,7 @@ async function main() {
         if (sessionBId && !sessionBDeleted) {
           await rpcCall("session.delete", { sessionId: sessionBId }, "cleanup-51-session-b").catch(() => {});
         }
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -6323,9 +6382,7 @@ async function main() {
 
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click();
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page.waitForTimeout(150);
         }
         await ensureDensity("normal");
@@ -6481,14 +6538,14 @@ async function main() {
         const lightScreenshot = await snap(page, "10g-error-card-light.png");
 
         // 切到深色模式并核验与截图
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(250);
         const darkTelemetry = await collectDomTelemetry(page);
         if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`深色主题下错误态遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "10h-error-card-dark.png");
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(200);
 
         // 3) 刷新页面回放历史事件，确认 error 卡片与失败工具胶囊均持久可见
@@ -6622,9 +6679,7 @@ async function main() {
         if (probeFileAbs && fs.existsSync(probeFileAbs)) {
           fs.rmSync(probeFileAbs, { force: true });
         }
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await ensureDensity("normal").catch(() => {});
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
@@ -6635,9 +6690,7 @@ async function main() {
     await runScenario(scenarios, "10b-web-toast-safe-area", async () => {
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
-        const lightBtn = page.locator('button[title="切换到浅色主题"]');
-        if (await lightBtn.isVisible().catch(() => false)) {
-          await lightBtn.click();
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page.waitForTimeout(150);
         }
 
@@ -6664,7 +6717,7 @@ async function main() {
         const screenshot = await snap(page, "10b-web-toast-safe-area-light.png");
 
         // 切深色主题校验对比度与零重叠
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(150);
         await triggerCopyToast();
         const dark1440Check = await assertToastSafeArea(page, "10b-web-toast-dark-1440");
@@ -6692,9 +6745,7 @@ async function main() {
         } else if (await page.locator('section[aria-label="终端"]').isVisible().catch(() => false)) {
           await page.keyboard.press("Control+`").catch(() => {});
         }
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -6739,9 +6790,7 @@ async function main() {
       try {
         await page.setViewportSize({ width: 1440, height: 900 });
         await expandSidebarIfNeeded();
-        const lightBtn = page.locator('button[title="切换到浅色主题"]');
-        if (await lightBtn.isVisible().catch(() => false)) {
-          await lightBtn.click();
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
           await page.waitForTimeout(150);
         }
 
@@ -6769,7 +6818,7 @@ async function main() {
         );
 
         await closeAnyModal(page);
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(150);
         await page.locator('button[title="设置"]').click();
         await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
@@ -6781,7 +6830,7 @@ async function main() {
           "10c-web-auto-archive-settings-dark.png"
         );
         await closeAnyModal(page);
-        await page.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(150);
 
         // 2) 新建企业合规临时会话 -> 欢迎态校验 -> 发送对话 -> 导出 -> 重载隔离验证
@@ -6901,9 +6950,7 @@ async function main() {
           "10c-restore-settings"
         ).catch(() => {});
         await closeAnyModal(page).catch(() => {});
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -6977,17 +7024,24 @@ async function main() {
 
         await sendPrompt(page, "[slow-tool:4800] 远程跨设备接管与纠偏测试");
 
-        // #204：校验设备 A 右侧检查器健康态不显示「本窗口控制中/就绪」与「允许远程接管」
+        // #204/#344：校验设备 A 右侧检查器健康态仅收为一处「云端沙箱」，无保存按钮、环境预设或冗余执行位置说明
         if (!(await page.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
           await page.locator('button[title="展开右侧检查器"]').click();
           await page.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
         }
+        const rightInspectorLoc10d = page.locator('aside[aria-label="右侧检查器"]');
         if ((await page.locator('[data-testid="environment-control-holder"]').count()) > 0) {
           throw new Error("10d 设备 A 健康运行态不得常驻 environment-control-holder 徽章");
         }
-        const deviceALocText = (await page.locator('[data-testid="environment-execution-location"]').textContent()) ?? "";
-        if (deviceALocText.includes("本窗口") || deviceALocText.includes("允许远程接管")) {
-          throw new Error(`10d 设备 A 健康态出现窗口或策略旁白: ${deviceALocText}`);
+        if ((await page.locator('[data-testid="environment-execution-location"]').count()) > 0) {
+          throw new Error("10d 云端模式健康态应收敛冗余 execution-location 卡片 (#344)");
+        }
+        const hostLabel10d = ((await rightInspectorLoc10d.locator('[data-testid="environment-host-label"]').textContent()) ?? "").trim();
+        if (hostLabel10d !== "云端沙箱") {
+          throw new Error(`10d 云端运行环境应统一显示「云端沙箱」，实际为: ${hostLabel10d}`);
+        }
+        if ((await rightInspectorLoc10d.locator('[data-testid="environment-save-preset-btn"]').count()) > 0) {
+          throw new Error("10d 云端模式运行环境不应出现「保存」预设按钮 (#344)");
         }
 
         // 等待运行中会话出现在活跃列表中，获取其 sessionId
@@ -7505,7 +7559,7 @@ async function main() {
         }
         await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
 
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
         const darkErrorTelemetry = await collectDomTelemetry(page);
         const darkErrorScreenshot = await snap(page, "10i-cloud-sync-error-dark.png");
@@ -7568,9 +7622,7 @@ async function main() {
         emptyListInterceptActive = false;
         syncFailInterceptActive = false;
         await page.unroute("**/rpc").catch(() => {});
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -9243,7 +9295,7 @@ async function main() {
           .waitFor({ state: "visible", timeout: 8_000 });
 
         // 2. 深色主题下点开另一条会话：立即高亮、不闪空欢迎页与旧消息、展示对话骨架并在返回后落入真实消息
-        await page.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(150);
         delayMode = "slow";
         await rowB.click();
@@ -9304,9 +9356,7 @@ async function main() {
           slowListGatePromise = null;
         }
         await page.unroute("**/rpc").catch(() => {});
-        const lightSwitch = page.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         for (const sid of createdIds) {
           await rpc23("session.delete", { sessionId: sid }, `23a-del-${sid}`).catch(() => {});
@@ -10096,9 +10146,7 @@ async function main() {
 
     // 12. Desktop 渲染器中文右键菜单与会话管理 E2E 验证（深色主题截图对标）
     await runScenario(scenarios, "12-chinese-context-menu", async () => {
-      const darkBtn = desktopPage.locator('button[title="切换到深色主题"]');
-      if (await darkBtn.isVisible().catch(() => false)) {
-        await darkBtn.click();
+      if (await setWorkbenchTheme(desktopPage, "dark", { onlyIfVisible: true }).catch(() => false)) {
         await desktopPage.waitForTimeout(200);
       }
 
@@ -10299,9 +10347,7 @@ async function main() {
       };
 
       // 先切到浅色主题并展开右侧检查器，验证默认桌面展开态
-      const lightBtn = desktopPage.locator('button[title="切换到浅色主题"]');
-      if (await lightBtn.isVisible().catch(() => false)) {
-        await lightBtn.click();
+      if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         await desktopPage.waitForTimeout(200);
       }
       if (!(await desktopPage.locator('aside[aria-label="右侧检查器"]').isVisible().catch(() => false))) {
@@ -10327,7 +10373,7 @@ async function main() {
       const collapsedScreenshot = await snap(desktopPage, "13a-desktop-collapsed-inspector-light.png");
 
       // 13b. 深色打开 Side Chat -> 控件位于 Side Chat 顶栏，且关闭按钮悬停红色高亮
-      await desktopPage.locator('button[title="切换到深色主题"]').click();
+      await setWorkbenchTheme(desktopPage, "dark");
       await desktopPage.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
       await desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await desktopPage.waitForTimeout(250);
@@ -10355,7 +10401,7 @@ async function main() {
 
       // 13c. 1024x768 紧凑屏（浅色，关闭 Side Chat 后）-> 主工作区顶栏仍常驻唯一窗口控件
       await desktopPage.locator('button[aria-label="收起侧边对话"]').click();
-      await desktopPage.locator('button[title="切换到浅色主题"]').click();
+      await setWorkbenchTheme(desktopPage, "light");
       await desktopPage.setViewportSize({ width: 1024, height: 768 });
       await desktopPage.waitForTimeout(350);
       const desktopExpandLeftCount = await desktopPage
@@ -11031,7 +11077,7 @@ async function main() {
         const replayBubbles = await assertUserAttachmentBubbles("replay");
 
         // 5) 切换深色主题 + 1024x768 紧凑视口验证对比度与防溢出
-        await desktopPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(desktopPage, "dark");
         await desktopPage.setViewportSize({ width: 1024, height: 768 });
         await desktopPage.waitForTimeout(250);
         const darkBubbles = await assertUserAttachmentBubbles("dark-1024");
@@ -11055,9 +11101,7 @@ async function main() {
           darkBubbles
         };
       } finally {
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -11373,9 +11417,7 @@ async function main() {
           await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
         }
         await desktopPage.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 10_000 });
-        const resetLightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await resetLightSwitch.isVisible().catch(() => false)) {
-          await resetLightSwitch.click();
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
           await desktopPage.waitForTimeout(150);
         }
 
@@ -11508,7 +11550,7 @@ async function main() {
         );
 
         // 7) 切换深色主题检查视觉材质与防溢出
-        await desktopPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(desktopPage, "dark");
         await desktopPage.waitForTimeout(200);
         if (!(await desktopPage.getByTestId("workbench-toast").isVisible().catch(() => false))) {
           await applyRenamedBtn.click();
@@ -11534,9 +11576,7 @@ async function main() {
 
         return { screenshot, darkScreenshot, telemetry: lightTelemetry, darkTelemetry, lightToastCheck, darkToastCheck };
       } finally {
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         const presetListRes = await rpcCallServer("cleanup-preset-list", "preset.list", {}).catch(() => null);
         if (Array.isArray(presetListRes?.result)) {
@@ -11710,9 +11750,7 @@ async function main() {
       try {
         await desktopPage.setViewportSize({ width: 1440, height: 900 });
         await desktopPage.waitForTimeout(200);
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click();
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
           await desktopPage.waitForTimeout(150);
         }
 
@@ -12056,7 +12094,7 @@ async function main() {
 
         // 切深色主题并打开 Memory Edit 展示编辑态与双主题对比度，同时校验 1024px 响应式无溢出
         await closeAnyModal(desktopPage);
-        await desktopPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(desktopPage, "dark");
         await desktopPage.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.getByRole("button", { name: "编辑 Project AGENTS.md" }).click();
@@ -12122,9 +12160,7 @@ async function main() {
         // 关闭弹窗并还原浅色后校验工作台主区与 Composer 无遮挡遥测
         await closeAnyModal(desktopPage);
         await dialog.waitFor({ state: "hidden", timeout: 5_000 }).catch(() => {});
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click();
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
           await desktopPage.waitForTimeout(150);
         }
 
@@ -12223,9 +12259,7 @@ async function main() {
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await closeAnyModal(desktopPage).catch(() => {});
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await rpcCall("settings.update", {
           disabledSkillIds: [],
@@ -12399,9 +12433,7 @@ async function main() {
         await ensureLeftSidebar();
         const isDark = await desktopPage.evaluate(() => document.documentElement.classList.contains("dark"));
         if ((target === "dark") !== isDark) {
-          await desktopPage
-            .locator(`button[title="${target === "dark" ? "切换到深色主题" : "切换到浅色主题"}"]`)
-            .click();
+          await setWorkbenchTheme(desktopPage, target, { onlyIfVisible: true });
         }
         await desktopPage.waitForFunction(
           (want) => document.documentElement.classList.contains("dark") === (want === "dark"),
@@ -12677,9 +12709,7 @@ async function main() {
             await desktopPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
           }
         }
-        const darkBtn = desktopPage.locator('button[title="切换到深色主题"]');
-        if (await darkBtn.isVisible().catch(() => false)) {
-          await darkBtn.click();
+        if (await setWorkbenchTheme(desktopPage, "dark", { onlyIfVisible: true }).catch(() => false)) {
           await desktopPage.waitForTimeout(150);
         }
         if (!(await desktopPage.locator('section[aria-label="终端"]').isVisible().catch(() => false))) {
@@ -12698,9 +12728,7 @@ async function main() {
         const screenshot = await snap(desktopPage, "15j-desktop-toast-safe-area-dark.png");
 
         // 2) 切回浅色并进入 1024x768 紧凑桌面端（窗口控制按钮位于 main > header），触发右键复制 Toast 校验零碰撞
-        const lightBtn = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightBtn.isVisible().catch(() => false)) {
-          await lightBtn.click();
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
           await desktopPage.waitForTimeout(150);
         }
         await desktopPage.setViewportSize({ width: 1024, height: 768 });
@@ -12754,9 +12782,7 @@ async function main() {
         } else if (await desktopPage.locator('section[aria-label="终端"]').isVisible().catch(() => false)) {
           await desktopPage.keyboard.press("Control+`").catch(() => {});
         }
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -12914,9 +12940,7 @@ async function main() {
         await ensureLeftSidebar();
         const isDark = await desktopPage.evaluate(() => document.documentElement.classList.contains("dark"));
         if ((target === "dark") !== isDark) {
-          await desktopPage
-            .locator(`button[title="${target === "dark" ? "切换到深色主题" : "切换到浅色主题"}"]`)
-            .click();
+          await setWorkbenchTheme(desktopPage, target, { onlyIfVisible: true });
         }
         await desktopPage.waitForFunction(
           (want) => document.documentElement.classList.contains("dark") === (want === "dark"),
@@ -13327,9 +13351,7 @@ async function main() {
         if (await closeTerm.isVisible().catch(() => false)) {
           await closeTerm.click().catch(() => {});
         }
-        const lightBtn = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightBtn.isVisible().catch(() => false)) {
-          await lightBtn.click().catch(() => {});
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         for (const sid of createdSessionIds) {
           await rpcCall("session.delete", {
@@ -13954,7 +13976,7 @@ async function main() {
         // D. 深色主题下后台刷新失败：切回本机再切回云端并注入 RPC 错误，校验保留缓存且提示可重试（不含「同步失败」）
         await desktopPage.getByTestId("session-source-local-btn").click();
         await sidebar.locator(`[data-session-id="${l1.id}"]`).waitFor({ state: "visible", timeout: 8_000 });
-        await desktopPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(desktopPage, "dark");
         await desktopPage.waitForTimeout(150);
 
         routeMode = "error_cloud";
@@ -14001,9 +14023,7 @@ async function main() {
         cloudGatePromise = null;
         await new Promise((r) => setTimeout(r, 20));
         await desktopPage.unroute("**/rpc").catch(() => {});
-        const lightSwitch = desktopPage.locator('button[title="切换到浅色主题"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
+        if (await setWorkbenchTheme(desktopPage, "light", { onlyIfVisible: true }).catch(() => false)) {
         }
         const localBtn = desktopPage.getByTestId("session-source-local-btn");
         if (await localBtn.isVisible().catch(() => false)) {
@@ -14133,7 +14153,12 @@ async function main() {
           return { beforeBg, afterBg };
         };
 
-        await assertSidebarRoleBadgeSingleLine(adminPage, "组织管理员");
+        // #345: 中控左下改用与工作台一致的紧凑账户触发器（移除常驻用户卡与角色徽章）
+        if ((await adminPage.locator('aside[aria-label="中控导航栏"] [data-testid="sidebar-user-card"]').count()) > 0) {
+          throw new Error("16 中控左下不得保留旧 sidebar-user-card 常驻框 (#345)");
+        }
+        const adminAccountTrigger = adminPage.locator('aside[aria-label="中控导航栏"] [data-testid="sidebar-account-trigger"]');
+        await adminAccountTrigger.waitFor({ state: "visible", timeout: 5_000 });
         await assertSingleActiveNav("总览");
         await assertButtonHoverChangesBg(adminPage, nav.getByRole("button", { name: "用户与角色" }), "浅色侧栏菜单 用户与角色");
         await assertButtonHoverChangesBg(
@@ -14141,11 +14166,13 @@ async function main() {
           adminPage.locator('[data-testid="admin-overview-view"] button:has-text("刷新")'),
           "浅色总览 刷新"
         );
+        await adminAccountTrigger.click();
         await assertButtonHoverChangesBg(
           adminPage,
-          adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="深色"]'),
-          "浅色侧栏 深色按钮"
+          adminPage.locator('[data-testid="sidebar-theme-option-dark"]'),
+          "浅色账户菜单 深色选项"
         );
+        await adminPage.keyboard.press("Escape");
         await adminPage.mouse.move(10, 10);
         await adminPage.waitForTimeout(80);
         const overviewShot = await snap(adminPage, "16b-admin-overview-light.png");
@@ -14678,7 +14705,7 @@ async function main() {
 
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="深色"]').click();
+        await setAdminTheme(adminPage, "dark");
         await adminPage.waitForTimeout(200);
 
         // 验证深色主题写入 localStorage 且刷新页面后仍保持深色模式 (#92)
@@ -14708,11 +14735,13 @@ async function main() {
           adminPage.locator('[data-testid="admin-audit-logs-view"] button:has-text("查询")'),
           "深色审计 查询按钮"
         );
+        await adminPage.locator('aside[aria-label="中控导航栏"] [data-testid="sidebar-account-trigger"]').click();
         await assertButtonHoverChangesBg(
           adminPage,
-          adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="浅色"]'),
-          "深色侧栏 浅色按钮"
+          adminPage.locator('[data-testid="sidebar-theme-option-light"]'),
+          "深色账户菜单 浅色选项"
         );
+        await adminPage.keyboard.press("Escape");
         await adminPage.mouse.move(10, 10);
         await adminPage.waitForTimeout(80);
 
@@ -14894,10 +14923,7 @@ async function main() {
           compactAuditCheck
         };
       } finally {
-        const lightSwitch = adminPage.locator('aside[aria-label="中控导航栏"] button[aria-label="浅色"]');
-        if (await lightSwitch.isVisible().catch(() => false)) {
-          await lightSwitch.click().catch(() => {});
-        }
+        await setAdminTheme(adminPage, "light", { onlyIfVisible: true }).catch(() => {});
         await adminPage.evaluate(() => window.localStorage.removeItem("tracking-harness:admin-theme")).catch(() => {});
         await adminPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
       }
@@ -15029,8 +15055,27 @@ async function main() {
         }
       };
 
+      const assertRbacAccountTriggerCompact = async (expectedDisplayNameOrEmail) => {
+        const check = await rbacPage.evaluate(() => {
+          const sidebar = document.querySelector('aside[aria-label="中控导航栏"]');
+          const userCard = sidebar?.querySelector('[data-testid="sidebar-user-card"]');
+          const trigger = sidebar?.querySelector('[data-testid="sidebar-account-trigger"]');
+          const triggerRect = trigger?.getBoundingClientRect();
+          const sidebarRect = sidebar?.getBoundingClientRect();
+          return {
+            hasOldCard: Boolean(userCard),
+            hasTrigger: Boolean(trigger),
+            text: (trigger?.textContent || "").trim(),
+            rightOverflow: triggerRect && sidebarRect ? Math.round(triggerRect.right - sidebarRect.right) : 0
+          };
+        });
+        if (check.hasOldCard || !check.hasTrigger || check.rightOverflow > 1 || (expectedDisplayNameOrEmail && !check.text.includes(expectedDisplayNameOrEmail))) {
+          throw new Error(`16b 中控左下账户入口异常 (#345): ${JSON.stringify(check)}`);
+        }
+      };
+
       await assertRbacActiveNav(memberNav, "我的用量");
-      await assertRbacBadgeSingleLine("普通成员");
+      await assertRbacAccountTriggerCompact("");
 
       await memberNav.getByText("个人资料与安全").click();
       await rbacPage.locator('[data-testid="portal-my-profile-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -15045,7 +15090,7 @@ async function main() {
       await memberNav.getByText("我的模型与策略").click();
       await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
       await assertRbacActiveNav(memberNav, "我的模型与策略");
-      await assertRbacBadgeSingleLine("普通成员");
+      await assertRbacAccountTriggerCompact("");
 
       const forbiddenTelemetry = await collectDomTelemetry(rbacPage);
       if (forbiddenTelemetry.horizontalOverflowPx > 0 || forbiddenTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -15053,7 +15098,8 @@ async function main() {
       }
       const forbiddenShot = await snap(rbacPage, "16g-portal-member-view.png");
 
-      await rbacPage.locator('aside[aria-label="中控导航栏"] button:has-text("退出")').click();
+      await rbacPage.locator('aside[aria-label="中控导航栏"] [data-testid="sidebar-account-trigger"]').click();
+      await rbacPage.getByRole("button", { name: "退出登录" }).click();
       await rbacPage.locator('[data-testid="admin-login-view"]').waitFor({ state: "visible", timeout: 10_000 });
 
       // 2) 前端 auditor 只读裁剪校验
@@ -15062,8 +15108,7 @@ async function main() {
       await rbacPage.locator('button[type="submit"]').click();
 
       await rbacPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
-      await rbacPage.getByText("审计员（只读）", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
-      await assertRbacBadgeSingleLine("审计员（只读）");
+      await assertRbacAccountTriggerCompact("");
       const nav = rbacPage.locator('nav[aria-label="中控台导航"]');
       await assertRbacActiveNav(nav, "总览");
       if ((await nav.getByText("安全策略").count()) !== 0) {
@@ -17804,7 +17849,7 @@ async function main() {
         const screenshot = await snap(wPage, "21a-drag-drop-overlay-light.png");
 
         // 切深色主题 + 1024x768 紧凑视口验证拖放目标态
-        await wPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(wPage, "dark");
         await wPage.setViewportSize({ width: 1024, height: 768 });
         await wPage.waitForTimeout(250);
         await dispatchDragOnColumn("dragenter");
@@ -17833,7 +17878,7 @@ async function main() {
           await expandRight21.click();
           await wPage.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 5_000 });
         }
-        await wPage.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(wPage, "light");
         await wPage.waitForFunction(() => !document.documentElement.classList.contains("dark"), undefined, {
           timeout: 3_000
         });
@@ -18301,7 +18346,7 @@ async function main() {
         // 5) 切换深色主题验证对话缩略图、文件树图片预览与大图弹窗均清晰可见
         await treePngBtn.click();
         await treePreviewImg.waitFor({ state: "visible", timeout: 8_000 });
-        await wPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(wPage, "dark");
         await wPage.waitForTimeout(250);
         const darkTelemetry = await collectDomTelemetry(wPage);
         if (!darkTelemetry.darkTheme || darkTelemetry.horizontalOverflowPx > 0 || darkTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -18313,7 +18358,7 @@ async function main() {
         await wPage.locator('[data-testid="file-tree-preview-expand-btn"]').click();
         await wPage.locator('[data-testid="file-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
         await wPage.locator('button[aria-label="关闭弹窗"]').click();
-        await wPage.locator('button[title="切换到浅色主题"]').click();
+        await setWorkbenchTheme(wPage, "light");
         await wPage.locator('button[title="关闭文件浏览"]').click();
 
         // B. Desktop 工作台（本地守护进程）：验证对话缩略图、附件点击预览与文件树点击预览一致
@@ -19523,7 +19568,7 @@ async function main() {
         }
         const lightScreenshot = await snap(wPage, "25-file-tree-attach-workspace-file.png");
 
-        await wPage.locator('button[title="切换到深色主题"]').click();
+        await setWorkbenchTheme(wPage, "dark");
         await wPage.setViewportSize({ width: 1024, height: 768 });
         await wPage.waitForTimeout(250);
         const darkCompactTelemetry = await collectDomTelemetry(wPage);
@@ -20543,6 +20588,11 @@ async function main() {
         await wPage27.locator('[data-testid="im-detail-bot-avatar"]').click();
         if ((await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0) {
           throw new Error("27 点击右侧详情里的 Bot 头像不应进入自定义 (#287)");
+        }
+        await wPage27.locator('[data-testid="im-right-tab-tasks"]').click();
+        const emptyTasksText27 = (await wPage27.locator('[data-testid="im-right-panel-tasks"]').textContent()) || "";
+        if (emptyTasksText27.includes("暂无任务记录") || /共\s*0\s*项任务/.test(emptyTasksText27)) {
+          throw new Error(`27 空任务页仍出现冗余空态说明或 0 项计数 (#333): ${emptyTasksText27}`);
         }
         await wPage27.locator('[data-testid="im-right-tab-library"]').click();
         const emptyLibText27 = (await wPage27.locator('[data-testid="im-library-list"]').textContent()) || "";
@@ -22870,6 +22920,13 @@ async function main() {
           { timeout: 10_000 }
         );
 
+        // 0) #333 空任务页应安静留白，无「暂无任务记录」与「共 0 项任务」
+        await page33.locator('[data-testid="im-right-tab-tasks"]').click();
+        const emptyTasksText33 = (await page33.locator('[data-testid="im-right-panel-tasks"]').textContent()) || "";
+        if (emptyTasksText33.includes("暂无任务记录") || /共\s*0\s*项任务/.test(emptyTasksText33)) {
+          throw new Error(`33 空任务页不应显示「暂无任务记录」或「共 0 项任务」(#333): ${emptyTasksText33}`);
+        }
+
         // 1) 制造失败([sa-fail])、待回答([sa-attention])、进行中([sa-slow])三类工单
         await sendPrompt(page33, "@运维排障助手 [sa-fail] 核验发布镜像摘要");
         await sendPrompt(page33, "@运维排障助手 [sa-attention] 确认切流新集群");
@@ -22886,6 +22943,8 @@ async function main() {
         if (!failTkt || !attTkt) {
           throw new Error(`33 未就绪失败/待回答工单: fail=${failTkt?.state}, att=${attTkt?.state}`);
         }
+        // #338: 对话区同步显示失败任务非阻塞短卡片
+        await page33.locator(`[data-testid="bot-ticket-attention-card-${failTkt.ticketId}"]`).waitFor({ state: "visible", timeout: 8_000 });
 
         await sendPrompt(page33, "@运维排障助手 [sa-slow:8000] 长时间日志聚合扫描");
         let slowTkt = null;
@@ -22999,6 +23058,70 @@ async function main() {
           { timeout: 10_000 }
         );
         const tasksAfterRetryScreenshot = await snap(page33, "33b-tasks-panel-after-stop-retry.png");
+
+        // 6) #339: 两项运行中任务并行时，输入栏「停止」弹出选择菜单逐个停，不动等待中(attTkt)任务
+        await sendPrompt(page33, "@运维排障助手 [sa-slow:8000] 并行检查任务甲");
+        await sendPrompt(page33, "@运维排障助手 [sa-slow:8000] 并行检查任务乙");
+        let runA = null;
+        let runB = null;
+        const duoDeadline33 = Date.now() + 15_000;
+        while (Date.now() < duoDeadline33) {
+          const list = await rpcCloud33("bot.ticket.list", { sessionId: grp33.id }, "33-poll-duo");
+          runA = list.find((t) => t.title.includes("并行检查任务甲") && (t.state === "working" || t.state === "working/queued")) || null;
+          runB = list.find((t) => t.title.includes("并行检查任务乙") && (t.state === "working" || t.state === "working/queued")) || null;
+          if (runA && runB) break;
+          await page33.waitForTimeout(150);
+        }
+        if (!runA || !runB) {
+          throw new Error(`33 双并行运行中任务未同时进入运行态: runA=${runA?.state}, runB=${runB?.state}`);
+        }
+        await page33.locator('[data-testid="composer-stop-btn"]').click();
+        const stopMenu33 = page33.locator('[data-testid="composer-stop-menu"]');
+        await stopMenu33.waitFor({ state: "visible", timeout: 5_000 });
+        const stopMenuText33 = (await stopMenu33.textContent()) || "";
+        if (!stopMenuText33.includes("并行检查任务甲") || !stopMenuText33.includes("并行检查任务乙") || stopMenuText33.includes("确认切流新集群")) {
+          throw new Error(`33 composer-stop-menu 内容异常 (#339): ${stopMenuText33}`);
+        }
+        await page33.locator(`[data-testid="composer-stop-ticket-${runA.ticketId}"]`).click();
+        await page33.waitForFunction(
+          (tid) => (document.querySelector(`[data-testid="bot-ticket-card-${tid}"]`)?.textContent || "").includes("已停止"),
+          runA.ticketId,
+          { timeout: 10_000 }
+        );
+        const listAfterSelective33 = await rpcCloud33("bot.ticket.list", { sessionId: grp33.id }, "33-after-selective-stop");
+        const attStillWaiting = listAfterSelective33.find((t) => t.ticketId === attTkt.ticketId)?.state === "person/answer";
+        const runBStillAlive = ["working", "working/queued"].includes(
+          listAfterSelective33.find((t) => t.ticketId === runB.ticketId)?.state
+        );
+        if (!attStillWaiting || !runBStillAlive) {
+          throw new Error(`33 定向停止误伤其余任务 (#339): ${JSON.stringify(listAfterSelective33)}`);
+        }
+        // 停止剩余 runB，并校验 #335 共享 Bot 详情不显示隐私隔离旁白
+        await page33.locator('[data-testid="composer-stop-btn"]').click();
+        await rpcCloud33("bot.update", { botId: opsBot.id, shareScope: "org" }, "33-share-org");
+        await page33.locator(`[data-session-id="${opsBot.dmSessionId}"]`).click();
+        await page33.locator('[data-testid="im-right-tab-details"]').click();
+        await page33.locator('[data-testid="im-detail-name"]').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await page33.locator('[data-testid="im-detail-shared-privacy-note"]').count()) > 0) {
+          throw new Error("33 共享 Bot 详情不得再出现隐私隔离说明 (#335)");
+        }
+
+        // 7) #343: 在左侧导航栏右键创建者的 Bot 私聊 -> 「删除 Bot」-> 二次确认永久删除并从群聊移除
+        const dmRow33 = page33.locator(`aside[aria-label="左侧导航栏"] [data-session-id="${opsBot.dmSessionId}"]`);
+        await dmRow33.click({ button: "right" });
+        const ctxMenu33 = page33.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await ctxMenu33.waitFor({ state: "visible", timeout: 5_000 });
+        await ctxMenu33.getByText("删除 Bot", { exact: true }).click();
+        const delConfirmBtn33 = page33.locator('[data-testid="sidebar-delete-bot-confirm-btn"]');
+        await delConfirmBtn33.waitFor({ state: "visible", timeout: 5_000 });
+        await delConfirmBtn33.click();
+        await dmRow33.waitFor({ state: "detached", timeout: 10_000 });
+        const sessionsAfterDel33 = await rpcCloud33("session.list", {}, "33-after-bot-delete");
+        const grpAfterDel33 = sessionsAfterDel33.find((s) => s.id === grp33.id);
+        if (grpAfterDel33?.participants?.some((p) => p.type === "bot" && p.id === opsBot.id)) {
+          throw new Error(`33 删除 Bot 后群聊仍残留已删 Bot 成员 (#343): ${JSON.stringify(grpAfterDel33.participants)}`);
+        }
+        await page33.locator(`[data-session-id="${grp33.id}"]`).click();
 
         const telemetry33 = await collectDomTelemetry(page33);
         if (
@@ -23175,9 +23298,14 @@ async function main() {
           throw new Error(`34 话题抽屉并发共存与 IM 样式校验失败 (#330): ${JSON.stringify(layoutAudit34)}`);
         }
 
-        // 点击话题头部的任务胶囊 -> 右侧栏切换任务详情，且话题抽屉保持打开 (#330)
+        // 点击话题头部的任务胶囊 -> 右侧栏切换任务详情，且话题抽屉保持打开 (#330/#334)
         await page34.locator(`[data-testid="thread-ticket-pill-${tkt34.ticketId}"]`).click();
         await page34.locator('[data-testid="bot-ticket-detail-view"]').waitFor({ state: "visible", timeout: 8_000 });
+        const detailText34 = (await page34.locator('[data-testid="bot-ticket-detail-view"]').textContent()) || "";
+        const detailFontCodeCount34 = await page34.locator('[data-testid="bot-ticket-detail-view"] .font-code').count();
+        if (detailFontCodeCount34 > 0 || /chat:|routine:|humanStop/.test(detailText34)) {
+          throw new Error(`34 任务详情仍暴露内部引擎字段或等宽话题键 (#334): ${detailText34}`);
+        }
         if ((await threadPanel.count()) === 0) {
           throw new Error("34 点击 thread-ticket-pill 后话题抽屉被意外关闭 (#330)");
         }
