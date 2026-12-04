@@ -2200,4 +2200,247 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     );
     expect(deletedBotAssetCheck.rows).toHaveLength(0);
   }, 40_000);
+
+  it("derives session-isolated artifacts/libraryFiles and botProfile without leaking memory or cross-session files (#287)", async () => {
+    const { baseUrl, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+    const botA = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "研发简报", instructions: "只整理研发侧发布周报。" }
+    );
+    const botB = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "运维值班", instructions: "盯紧线上接口告警。" }
+    );
+
+    const botList = await rpcCall<BotSummary[]>(baseUrl, zhangsan.accessToken, "bot.list", {});
+    const summaryA = botList.find((b) => b.id === botA.bot.id);
+    expect(summaryA?.instructions).toBe("只整理研发侧发布周报。");
+    expect((summaryA as Record<string, unknown> | undefined)?.memoryContent).toBeUndefined();
+
+    // 等待 botA 首次 onboarding 完成，再串行发送记忆、产物与文件产出指令，避免 120ms 合并窗口触发单一分支
+    await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.get",
+          { sessionId: botA.session.id },
+          botA.session.id
+        ),
+      (d) => d.events.some((e) => e.event.type === "message.completed")
+    );
+
+    // 在 Bot A 私聊中记住偏好（长期记忆）并产出页面产物与文件
+    await rpcCall(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.send",
+      { sessionId: botA.session.id, content: "记住以后统一先报线上稳定性" },
+      botA.session.id
+    );
+    await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.get",
+          { sessionId: botA.session.id },
+          botA.session.id
+        ),
+      (d) => d.events.filter((e) => e.event.type === "message.completed").length >= 2
+    );
+
+    await rpcCall(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.send",
+      { sessionId: botA.session.id, content: "[bot-artifact:html:研发发布看板]" },
+      botA.session.id
+    );
+    await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.get",
+          { sessionId: botA.session.id },
+          botA.session.id
+        ),
+      (d) => d.artifacts.some((a) => a.title === "研发发布看板")
+    );
+
+    await rpcCall(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.send",
+      { sessionId: botA.session.id, content: "[bot-write:/dm-brief.md]" },
+      botA.session.id
+    );
+
+    const dmDetailA = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.get",
+          { sessionId: botA.session.id },
+          botA.session.id
+        ),
+      (d) =>
+        d.artifacts.some((a) => a.title === "研发发布看板") &&
+        Boolean(d.libraryFiles?.some((f) => f.path === "/dm-brief.md"))
+    );
+    expect(dmDetailA.botProfile).toMatchObject({
+      id: botA.bot.id,
+      name: "研发简报",
+      instructions: "只整理研发侧发布周报。"
+    });
+    expect((dmDetailA.botProfile as Record<string, unknown> | undefined)?.memoryContent).toBeUndefined();
+    expect(dmDetailA.artifacts.some((a) => a.title === "研发发布看板")).toBe(true);
+    expect(dmDetailA.libraryFiles?.some((f) => f.path === "/dm-brief.md")).toBe(true);
+    expect(
+      dmDetailA.libraryFiles?.some(
+        (f) => f.path.includes("MEMORY") || f.path.includes("AGENTS.md")
+      )
+    ).toBe(false);
+
+    // 确认 Bot A 私聊支持预览资料库产出文件，并拒绝读取内部记忆/指令/穿越路径
+    const previewOk = await rpcCall<{ kind: string; name: string; textContent?: string }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "workspace.previewFile",
+      { sessionId: botA.session.id, path: "/dm-brief.md" },
+      botA.session.id
+    );
+    expect(previewOk.kind).toBe("text");
+    expect(previewOk.name).toBe("dm-brief.md");
+    expect(previewOk.textContent).toContain("已按对话要求整理输出");
+
+    for (const blockedPath of [
+      `/.tracking-harness/bots/${botA.bot.id}/MEMORY.md`,
+      `/.tracking-harness/bots/${botA.bot.id}/AGENTS.md`,
+      "../secret.txt"
+    ]) {
+      await expect(
+        rpcCall(
+          baseUrl,
+          zhangsan.accessToken,
+          "workspace.previewFile",
+          { sessionId: botA.session.id, path: blockedPath },
+          botA.session.id
+        )
+      ).rejects.toThrow(/无权查看/);
+    }
+
+    // 创建一个包含张三、李四与 Bot A/B 的群聊：群详情不含 botProfile，且群里产出的资料共享且不串入私聊
+    const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+      kind: "group",
+      title: "发布资料协同群",
+      participantUserIds: [lisi.user.id],
+      participantBotIds: [botA.bot.id, botB.bot.id]
+    });
+
+    await rpcCall(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.send",
+      { sessionId: grp.id, content: "@研发简报 [bot-artifact:react:发布排期应用]" },
+      grp.id
+    );
+    await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.get",
+          { sessionId: grp.id },
+          grp.id
+        ),
+      (d) => d.artifacts.some((a) => a.title === "发布排期应用")
+    );
+
+    await rpcCall(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.send",
+      { sessionId: grp.id, content: "@研发简报 [bot-write:/group-checklist.md]" },
+      grp.id
+    );
+
+    const grpDetailForZhangsan = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(
+          baseUrl,
+          zhangsan.accessToken,
+          "session.get",
+          { sessionId: grp.id },
+          grp.id
+        ),
+      (d) =>
+        d.artifacts.some((a) => a.title === "发布排期应用") &&
+        Boolean(d.libraryFiles?.some((f) => f.path === "/group-checklist.md"))
+    );
+    expect(grpDetailForZhangsan.botProfile).toBeUndefined();
+    expect(grpDetailForZhangsan.artifacts.some((a) => a.title === "发布排期应用")).toBe(true);
+    expect(grpDetailForZhangsan.libraryFiles?.some((f) => f.path === "/group-checklist.md")).toBe(true);
+    // 群资料库不含私聊里的文件，私聊资料库也不串入群文件
+    expect(grpDetailForZhangsan.libraryFiles?.some((f) => f.path === "/dm-brief.md")).toBe(false);
+
+    const grpDetailForLisi = await rpcCall<SessionDetail>(
+      baseUrl,
+      lisi.accessToken,
+      "session.get",
+      { sessionId: grp.id },
+      grp.id
+    );
+    expect(grpDetailForLisi.botProfile).toBeUndefined();
+    expect(grpDetailForLisi.artifacts.some((a) => a.title === "发布排期应用")).toBe(true);
+    expect(grpDetailForLisi.libraryFiles?.some((f) => f.path === "/group-checklist.md")).toBe(true);
+
+    // 群内成员李四可以预览群资料库文件，但禁止借群会话越权预览 Bot A 私聊空间的文件
+    const lisiGroupPreview = await rpcCall<{ kind: string; textContent?: string }>(
+      baseUrl,
+      lisi.accessToken,
+      "workspace.previewFile",
+      { sessionId: grp.id, path: "/group-checklist.md" },
+      grp.id
+    );
+    expect(lisiGroupPreview.kind).toBe("text");
+
+    await expect(
+      rpcCall(
+        baseUrl,
+        lisi.accessToken,
+        "workspace.previewFile",
+        { sessionId: grp.id, path: "/dm-brief.md" },
+        grp.id
+      )
+    ).rejects.toThrow(/不存在/);
+
+    // 切回 Bot A 与 Bot B 私聊：绝不串用群文件或另一 Bot 的资料
+    const dmDetailAAgain = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: botA.session.id },
+      botA.session.id
+    );
+    expect(dmDetailAAgain.libraryFiles?.some((f) => f.path === "/group-checklist.md")).toBe(false);
+
+    const dmDetailB = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: botB.session.id },
+      botB.session.id
+    );
+    expect(dmDetailB.botProfile?.instructions).toBe("盯紧线上接口告警。");
+    expect(dmDetailB.artifacts).toEqual([]);
+    expect(dmDetailB.libraryFiles ?? []).toEqual([]);
+  }, 45_000);
 });

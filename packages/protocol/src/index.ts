@@ -15,3 +15,4 @@ export * from "./control-center.js";
 export * from "./web-tools.js";
 export * from "./mime.js";
 export * from "./skills.js";
+export * from "./library.js";

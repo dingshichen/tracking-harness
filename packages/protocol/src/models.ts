@@ -584,6 +584,7 @@ export const BotSummarySchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(80),
   avatar: BotAvatarSchema.optional(),
+  instructions: z.string().optional(),
   dmSessionId: z.string().min(1),
   isOwner: z.boolean().optional(),
   shareScope: BotShareScopeSchema.optional(),
@@ -596,6 +597,22 @@ export const BotSummarySchema = z.object({
  * @author ding.shichen
  */
 export type BotSummary = z.infer<typeof BotSummarySchema>;
+
+/**
+ * 会话详情内附带的 Bot 只读基础档案（仅含头像、名字与简短职责，绝不暴露长期记忆正文或运行状态）。
+ * @author ding.shichen
+ */
+export const SessionBotProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  avatar: BotAvatarSchema.optional(),
+  instructions: z.string().default("")
+});
+/**
+ * 会话详情内附带的 Bot 只读基础档案类型。
+ * @author ding.shichen
+ */
+export type SessionBotProfile = z.infer<typeof SessionBotProfileSchema>;
 
 /**
  * 云端 Bot 完整详情（含职责说明与长期记忆）数据结构 Schema。

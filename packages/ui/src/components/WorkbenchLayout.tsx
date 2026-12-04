@@ -7,7 +7,6 @@ import {
   MessageSquareDashed,
   PanelLeftOpen,
   PanelRightOpen,
-  Plus,
   RefreshCw,
   Share2,
   Sparkles,
@@ -35,6 +34,7 @@ import {
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BotAvatarView } from "./BotAvatar.js";
+import { BotGroupRightPanel } from "./BotGroupRightPanel.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
 import { ComposerDock, type ComposerAttachmentIngress } from "./ComposerDock.js";
@@ -228,13 +228,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     messages,
     currentUser,
     bots,
-    orgMembers,
     refreshCloudBotsAndMembers,
-    updateCloudGroupParticipants
+    openImRightPanelTab
   } = useHarnessStore();
-
-  const [groupMembersOpen, setGroupMembersOpen] = useState(false);
-  const [groupAddExpand, setGroupAddExpand] = useState(false);
 
   const { openContextMenu } = useContextMenu();
   const requiresCcAuth = Boolean(
@@ -476,7 +472,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     };
   }, [authStatus, requiresCcAuth]);
   const compactWorkspace = viewportWidth <= 1200;
-  const effectiveRightInspectorOpen = !isImSession && rightInspectorOpen;
+  const useImRightPanel = executionMode === "cloud" && isImSession;
+  const effectiveRightInspectorOpen = (!isImSession || useImRightPanel) && rightInspectorOpen;
   const rightInspectorVisible = effectiveRightInspectorOpen && !sideChatOpen;
   const hasRightSplit =
     (showArtifact && artifacts.length > 0) || showDiff || showBrowser || showTrace;
@@ -586,7 +583,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       }
       if (compactWorkspace && (sideChatOpen || effectiveRightInspectorOpen)) {
         const rightDrawer = document.querySelector(
-          'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"]'
+          'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"], aside[aria-label="对话右侧栏"]'
         );
         const rightRect = rightDrawer?.getBoundingClientRect();
         if (rightRect && rightRect.width > 0) {
@@ -947,212 +944,48 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
           <div className="relative flex shrink-0 items-center gap-1.5">
             {executionMode === "cloud" && activeSession?.kind === "group" && (
-              <div className="relative">
-                <Button
-                  variant={groupMembersOpen ? "soft" : "ghost"}
-                  size="xs"
-                  pill
-                  data-testid="header-group-members-btn"
-                  aria-expanded={groupMembersOpen}
-                  title="成员"
-                  onClick={() => {
-                    const next = !groupMembersOpen;
-                    setGroupMembersOpen(next);
-                    setGroupAddExpand(false);
-                    if (next) {
-                      void refreshCloudBotsAndMembers();
-                    }
-                  }}
-                  className="px-2.5 py-1 font-normal"
-                >
-                  {activeSession.participants && activeSession.participants.length > 0 ? (
-                    <span className="flex items-center -space-x-1.5" aria-hidden="true">
-                      {activeSession.participants.slice(0, 3).map((part) => {
-                        const liveBot =
-                          part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
-                        const partName = liveBot?.name || part.name;
-                        const partAvatar = liveBot?.avatar ?? part.avatar;
-                        return part.type === "bot" ? (
-                          <BotAvatarView
-                            key={`${part.type}:${part.id}`}
-                            avatar={partAvatar}
-                            name={partName}
-                            size="xs"
-                            className="ring-1 ring-canvas"
-                          />
-                        ) : (
-                          <span
-                            key={`${part.type}:${part.id}`}
-                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar text-[9px] font-medium text-fg-secondary ring-1 ring-canvas"
-                          >
-                            {partName.trim()[0] ?? "U"}
-                          </span>
-                        );
-                      })}
-                    </span>
-                  ) : (
-                    <Users className="h-3.5 w-3.5" />
-                  )}
-                  <span>成员{activeSession.participants ? ` · ${activeSession.participants.length}` : ""}</span>
-                </Button>
-
-                {groupMembersOpen && (
-                  <div
-                    data-testid="group-members-popover"
-                    className="absolute right-0 top-9 z-40 w-60 rounded-xl p-2.5 text-xs bg-elevated border border-strong shadow-popover"
-                  >
-                    <div className="mb-1.5 flex items-center justify-between px-1">
-                      <span className="font-medium text-fg">群成员</span>
-                      <button
-                        type="button"
-                        aria-label="关闭成员名单"
-                        onClick={() => setGroupMembersOpen(false)}
-                        className="rounded p-0.5 hover:bg-hover text-fg-muted"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                    <div className="max-h-52 space-y-1 overflow-y-auto">
-                      {(activeSession.participants ?? []).map((part) => {
-                        const liveBot =
-                          part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
-                        const partName = liveBot?.name || part.name;
-                        const partAvatar = liveBot?.avatar ?? part.avatar;
-                        return (
-                          <div
-                            key={`${part.type}:${part.id}`}
-                            data-testid={`group-member-row-${part.type}-${part.id}`}
-                            className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg"
-                          >
-                            {part.type === "bot" ? (
-                              <BotAvatarView avatar={partAvatar} name={partName} size="sm" />
-                            ) : (
-                              <span
-                                aria-hidden="true"
-                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary"
-                              >
-                                {partName.trim()[0] ?? "?"}
-                              </span>
-                            )}
-                            <span className="min-w-0 flex-1 truncate">{partName}</span>
-                            {part.canRemove && (
-                              <button
-                                type="button"
-                                data-testid={`group-remove-member-${part.type}-${part.id}`}
-                                aria-label={`请出 ${partName}`}
-                                onClick={() =>
-                                  void updateCloudGroupParticipants({
-                                    sessionId: activeSession.id,
-                                    removeParticipant: { type: part.type, id: part.id }
-                                  })
-                                }
-                                className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-danger hover:bg-hover"
-                              >
-                                请出
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {(() => {
-                      const existingUserIds = new Set(
-                        (activeSession.participants ?? [])
-                          .filter((p) => p.type === "user")
-                          .map((p) => p.id)
+              <Button
+                variant="ghost"
+                size="xs"
+                pill
+                data-testid="header-group-members-btn"
+                title="成员"
+                aria-label="群成员"
+                onClick={() => {
+                  openImRightPanelTab("members");
+                  void refreshCloudBotsAndMembers();
+                }}
+                className="px-2 py-1 font-normal"
+              >
+                {activeSession.participants && activeSession.participants.length > 0 ? (
+                  <span className="flex items-center -space-x-1.5" aria-hidden="true">
+                    {activeSession.participants.slice(0, 4).map((part) => {
+                      const liveBot =
+                        part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
+                      const partName = liveBot?.name || part.name;
+                      const partAvatar = liveBot?.avatar ?? part.avatar;
+                      return part.type === "bot" ? (
+                        <BotAvatarView
+                          key={`${part.type}:${part.id}`}
+                          avatar={partAvatar}
+                          name={partName}
+                          size="xs"
+                          className="ring-1 ring-canvas"
+                        />
+                      ) : (
+                        <span
+                          key={`${part.type}:${part.id}`}
+                          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar text-[9px] font-medium text-fg-secondary ring-1 ring-canvas"
+                        >
+                          {partName.trim()[0] ?? "U"}
+                        </span>
                       );
-                      const existingBotIds = new Set(
-                        (activeSession.participants ?? [])
-                          .filter((p) => p.type === "bot")
-                          .map((p) => p.id)
-                      );
-                      const candidateUsers = orgMembers.filter(
-                        (m) => m.userId !== currentUser?.id && !existingUserIds.has(m.userId)
-                      );
-                      const candidateBots = bots.filter((b) => !existingBotIds.has(b.id));
-                      const canShowAdd = candidateUsers.length > 0 || candidateBots.length > 0;
-                      const canLeave = Boolean(currentUser?.id);
-                      if (!canShowAdd && !canLeave) {
-                        return null;
-                      }
-                      return (
-                        <div className="mt-2 space-y-1 pt-2 border-t border-subtle">
-                          {canShowAdd &&
-                            (!groupAddExpand ? (
-                              <button
-                                type="button"
-                                data-testid="group-members-add-toggle-btn"
-                                onClick={() => setGroupAddExpand(true)}
-                                className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-fg-secondary hover:bg-hover"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                                <span>添加成员</span>
-                              </button>
-                            ) : (
-                              <div className="max-h-36 space-y-1 overflow-y-auto">
-                                {candidateBots.map((b) => (
-                                  <button
-                                    key={`add-bot-${b.id}`}
-                                    type="button"
-                                    data-testid={`group-add-bot-${b.id}`}
-                                    onClick={() =>
-                                      void updateCloudGroupParticipants({
-                                        sessionId: activeSession.id,
-                                        addBotIds: [b.id]
-                                      })
-                                    }
-                                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-hover text-fg"
-                                  >
-                                    <BotAvatarView avatar={b.avatar} name={b.name} size="sm" />
-                                    <span className="truncate">{b.name}</span>
-                                  </button>
-                                ))}
-                                {candidateUsers.map((m) => (
-                                  <button
-                                    key={`add-user-${m.userId}`}
-                                    type="button"
-                                    data-testid={`group-add-user-${m.userId}`}
-                                    onClick={() =>
-                                      void updateCloudGroupParticipants({
-                                        sessionId: activeSession.id,
-                                        addUserIds: [m.userId]
-                                      })
-                                    }
-                                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-hover text-fg"
-                                  >
-                                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary">
-                                      {m.displayName.trim()[0] ?? "U"}
-                                    </span>
-                                    <span className="truncate">{m.displayName}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            ))}
-                          {canLeave && (
-                            <button
-                              type="button"
-                              data-testid="group-leave-btn"
-                              onClick={() => {
-                                const uid = currentUser?.id;
-                                if (!uid) return;
-                                setGroupMembersOpen(false);
-                                void updateCloudGroupParticipants({
-                                  sessionId: activeSession.id,
-                                  removeParticipant: { type: "user", id: uid }
-                                });
-                              }}
-                              className="flex w-full items-center rounded-lg px-2 py-1 text-left text-fg-muted hover:text-danger hover:bg-hover"
-                            >
-                              退出群聊
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </div>
+                    })}
+                  </span>
+                ) : (
+                  <Users className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-              </div>
+              </Button>
             )}
 
             {activeSessionId && (
@@ -1213,6 +1046,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <MessageSquareDashed className="h-3.5 w-3.5" />
               <span>侧边对话</span>
             </Button>
+
+            {useImRightPanel && !rightInspectorVisible && (
+              <Button
+                variant="ghost"
+                size="icon"
+                data-testid="im-right-panel-expand-btn"
+                title="展开右侧栏"
+                aria-label="展开右侧栏"
+                onClick={toggleRightInspector}
+              >
+                <PanelRightOpen className="h-4 w-4" />
+              </Button>
+            )}
 
             {!isImSession && !rightInspectorVisible && (
               <Button
@@ -1451,6 +1297,24 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {sideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
+      ) : useImRightPanel ? (
+        compactWorkspace ? (
+          effectiveRightInspectorOpen && (
+            <>
+              <button
+                type="button"
+                aria-label="关闭右侧栏"
+                className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
+                onClick={() => setRightInspectorOpen(false)}
+              />
+              <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
+                <BotGroupRightPanel platformBridge={platformBridge} compact />
+              </div>
+            </>
+          )
+        ) : (
+          <BotGroupRightPanel platformBridge={platformBridge} />
+        )
       ) : isImSession ? null : compactWorkspace ? (
         effectiveRightInspectorOpen && (
           <>

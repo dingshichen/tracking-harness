@@ -17,8 +17,14 @@ import {
   OrganizationSummarySchema,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
+  SessionBotProfileSchema,
+  SessionDetailSchema,
+  SessionLibraryFileRecordSchema,
   SessionParticipantSchema,
-  SessionSummarySchema
+  SessionSummarySchema,
+  classifyLibraryCategoryFromArtifactKind,
+  classifyLibraryCategoryFromPath,
+  isExcludedLibraryFilePath
 } from "../index.js";
 
 /**
@@ -330,5 +336,95 @@ describe("cloud bot & group chat protocol contracts", () => {
       avatar: presetAvatar
     });
     expect(sender.avatar).toEqual(presetAvatar);
+  });
+
+  it("validates Bot/group library records, SessionBotProfile, bot.file.produced events, and exclusion filters (#287)", () => {
+    const profile = SessionBotProfileSchema.parse({
+      id: "bot_1",
+      name: "周报助手",
+      instructions: "汇总每周重点进展"
+    });
+    expect(profile.instructions).toBe("汇总每周重点进展");
+
+    const fileRec = SessionLibraryFileRecordSchema.parse({
+      fileId: "file_1",
+      path: "/reports/weekly.md",
+      name: "weekly.md",
+      category: "page",
+      botId: "bot_1",
+      mimeType: "text/markdown",
+      sizeBytes: 256,
+      createdAt: "2026-12-03T10:00:00.000Z"
+    });
+    expect(fileRec.category).toBe("page");
+
+    const fileEvt = HarnessEventSchema.parse({
+      type: "bot.file.produced",
+      file: fileRec
+    });
+    expect(fileEvt.type).toBe("bot.file.produced");
+
+    const detail = SessionDetailSchema.parse({
+      session: {
+        id: "sess_dm_1",
+        title: "周报助手",
+        kind: "bot_dm",
+        botId: "bot_1",
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: "2026-12-03T10:00:00.000Z",
+        updatedAt: "2026-12-03T10:00:00.000Z"
+      },
+      events: [],
+      todos: [],
+      diffs: [],
+      artifacts: [],
+      botProfile: profile,
+      libraryFiles: [fileRec]
+    });
+    expect(detail.botProfile?.instructions).toBe("汇总每周重点进展");
+    expect(detail.libraryFiles).toHaveLength(1);
+
+    const invokeRes = InternalBotInvokeResponseSchema.parse({
+      status: "completed",
+      replyContent: "已完成",
+      artifacts: [
+        {
+          artifactId: "art_1",
+          title: "版本看板",
+          kind: "html",
+          content: "<h1>OK</h1>",
+          version: 1,
+          createdAt: "2026-12-03T10:00:00.000Z"
+        }
+      ],
+      producedFiles: [fileRec]
+    });
+    expect(invokeRes.artifacts).toHaveLength(1);
+    expect(invokeRes.producedFiles).toHaveLength(1);
+
+    // 严格排除记忆文件、指令文件、内部目录及穿越路径
+    expect(isExcludedLibraryFilePath("/.tracking-harness/bots/bot_1/MEMORY.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/.tracking-harness/bots/bot_1/MEMORY_user_1.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/.tracking-harness/bots/bot_1/AGENTS.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/memories/MEMORY.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/skills/demo/SKILL.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/MEMORY_group_1.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("../etc/passwd")).toBe(true);
+
+    expect(isExcludedLibraryFilePath("/reports/weekly.md")).toBe(false);
+    expect(isExcludedLibraryFilePath("/dashboard.html")).toBe(false);
+    expect(isExcludedLibraryFilePath("/app.tsx")).toBe(false);
+    expect(isExcludedLibraryFilePath("/data.json")).toBe(false);
+
+    expect(classifyLibraryCategoryFromPath("/dashboard.html")).toBe("page");
+    expect(classifyLibraryCategoryFromPath("/weekly.md")).toBe("page");
+    expect(classifyLibraryCategoryFromPath("/widget.tsx")).toBe("app");
+    expect(classifyLibraryCategoryFromPath("/report.json")).toBe("file");
+    expect(classifyLibraryCategoryFromArtifactKind("html")).toBe("page");
+    expect(classifyLibraryCategoryFromArtifactKind("react")).toBe("app");
+    expect(classifyLibraryCategoryFromArtifactKind("code")).toBe("file");
   });
 });

@@ -903,4 +903,60 @@ describe("group-router & cloud bot invocation runner", () => {
     );
     expect(boundToolNames.some((n) => n.startsWith("browser_") || n.includes("desktop"))).toBe(false);
   });
+
+  it("collects emitted artifacts and workspace producedFiles while excluding AGENTS/MEMORY assets (#287)", async () => {
+    const { driver, files } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ disableReasoning: true });
+
+    const artifactRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_art_287",
+        sessionId: "sess_dm_287",
+        sessionKind: "bot_dm",
+        botId: "bot_lib_287",
+        botName: "产出助手",
+        instructions: "输出报表与页面",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[bot-artifact:html:发布看板]"
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(artifactRes.status).toBe("completed");
+    expect(artifactRes.artifacts).toHaveLength(1);
+    expect(artifactRes.artifacts?.[0]?.title).toBe("发布看板");
+    expect(artifactRes.artifacts?.[0]?.kind).toBe("html");
+    expect(artifactRes.producedFiles).toBeUndefined();
+
+    const writeRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_write_287",
+        sessionId: "sess_dm_287",
+        sessionKind: "bot_dm",
+        botId: "bot_lib_287",
+        botName: "产出助手",
+        instructions: "输出报表与页面",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[bot-write:/reports/weekly.md]"
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(writeRes.status).toBe("completed");
+    expect(files.has("/reports/weekly.md")).toBe(true);
+    expect(writeRes.producedFiles).toHaveLength(1);
+    expect(writeRes.producedFiles?.[0]).toMatchObject({
+      path: "/reports/weekly.md",
+      name: "weekly.md",
+      category: "page",
+      botId: "bot_lib_287"
+    });
+    expect(
+      writeRes.producedFiles?.some(
+        (f) => f.path.includes("AGENTS.md") || f.path.includes("MEMORY")
+      )
+    ).toBe(false);
+  });
 });

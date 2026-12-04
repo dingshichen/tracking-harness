@@ -960,16 +960,20 @@ describe("cloud bot & group chat workbench UI", () => {
     try {
       render(<WorkbenchLayout platformBridge={defaultBridge} />);
 
-      // 按需打开成员名单：仅显示名字与头像，不展示创建者/运行状态徽章
+      // 按需打开成员页：仅显示名字与头像，不展示创建者/运行状态徽章，且请出和退出按需出现
+      expect(screen.queryByTestId("group-members-popover")).toBeNull();
       fireEvent.click(screen.getByTestId("header-group-members-btn"));
-      const popover = await screen.findByTestId("group-members-popover");
-      expect(within(popover).getByTestId("group-member-row-user-usr_zhangsan")).toBeTruthy();
-      expect(within(popover).getByTestId("group-member-row-bot-bot_1")).toBeTruthy();
-      expect(within(popover).queryByText("群主")).toBeNull();
-      expect(within(popover).queryByText("运行中")).toBeNull();
+      const membersPane = await screen.findByTestId("im-right-panel-members");
+      expect(within(membersPane).getByTestId("group-member-row-user-usr_zhangsan")).toBeTruthy();
+      expect(within(membersPane).getByTestId("group-member-row-bot-bot_1")).toBeTruthy();
+      expect(within(membersPane).queryByText("群主")).toBeNull();
+      expect(within(membersPane).queryByText("运行中")).toBeNull();
+      expect(within(membersPane).queryByTestId("group-remove-member-bot-bot_1")).toBeNull();
+      expect(within(membersPane).queryByTestId("group-leave-btn")).toBeNull();
 
-      // 请出 Bot 后名单同步移除，且不弹 Toast
-      fireEvent.click(within(popover).getByTestId("group-remove-member-bot-bot_1"));
+      // 点击成员行更多操作再请出 Bot：名单同步移除，且不弹 Toast
+      fireEvent.click(within(membersPane).getByTestId("group-member-actions-btn-bot-bot_1"));
+      fireEvent.click(within(membersPane).getByTestId("group-remove-member-bot-bot_1"));
       await waitFor(() => {
         expect(
           useHarnessStore
@@ -980,8 +984,9 @@ describe("cloud bot & group chat workbench UI", () => {
       });
       expect(showToastSpy).not.toHaveBeenCalled();
 
-      // 退出群聊后，该群从会话列表消失并切走，且不弹 Toast
-      fireEvent.click(within(popover).getByTestId("group-leave-btn"));
+      // 从底部更多菜单按需点击「退出群聊」：该群从会话列表消失并切走，且不弹 Toast
+      fireEvent.click(within(membersPane).getByTestId("group-members-more-btn"));
+      fireEvent.click(within(membersPane).getByTestId("group-leave-btn"));
       await waitFor(() => {
         expect(useHarnessStore.getState().sessions.some((s) => s.id === grpSession.id)).toBe(false);
       });
@@ -1307,7 +1312,7 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
-  it("hides RightInspector, workbench panel toggles, and terminal shortcuts in bot_dm and group while preserving desktop window controls and restoring direct sessions (#264)", async () => {
+  it("replaces RightInspector with Bot/group right panel while blocking workbench toggles/shortcuts, keeping desktop window controls, and restoring direct sessions (#264/#287)", async () => {
     const directSession: SessionSummary = {
       id: "sess_direct_insp",
       title: "普通工作台会话",
@@ -1364,8 +1369,19 @@ describe("cloud bot & group chat workbench UI", () => {
       bootstrapControlCenter: vi.fn(async () => {}),
       settings: baseSettings,
       sessions: [directSession, dmSession, grpSession],
+      bots: [
+        {
+          id: "bot_1",
+          name: "周报助手",
+          instructions: "汇总每周重点进展",
+          dmSessionId: dmSession.id,
+          createdAt: "2026-12-03T02:01:00.000Z",
+          updatedAt: "2026-12-03T02:01:00.000Z"
+        }
+      ],
       activeSessionId: directSession.id,
       rightInspectorOpen: true,
+      imRightPanelTab: "details",
       openPanels: []
     });
 
@@ -1385,8 +1401,9 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(directInspector).getByTitle("打开/关闭内置浏览器 / noVNC")).toBeTruthy();
       expect(within(directInspector).getByTitle("打开/关闭文件浏览")).toBeTruthy();
       expect(within(directInspector).getByTestId("inspector-toggle-trace-btn")).toBeTruthy();
+      expect(screen.queryByTestId("im-right-panel")).toBeNull();
 
-      // 切换到 bot_dm（即使预设了 openPanels）：不展示右侧检查器、展开按钮与任何工作台面板，同时保留桌面窗口控件
+      // 切换到 bot_dm（即使预设了 openPanels）：右侧替换为对话右侧栏（详情 / 资料库），无工作台检查器与任何工作台面板，且桌面窗口控件唯一
       act(() => {
         useHarnessStore.setState({
           activeSessionId: dmSession.id,
@@ -1397,13 +1414,17 @@ describe("cloud bot & group chat workbench UI", () => {
 
       expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
+      const dmRightPanel = screen.getByTestId("im-right-panel");
+      expect(within(dmRightPanel).getByTestId("im-right-tab-details").getAttribute("aria-selected")).toBe("true");
+      expect(within(dmRightPanel).getByTestId("im-right-tab-library")).toBeTruthy();
+      expect(within(dmRightPanel).queryByTestId("im-right-tab-members")).toBeNull();
       expect(screen.queryByTitle("打开/关闭终端 (Ctrl+`)")).toBeNull();
       expect(screen.queryByTitle("打开/关闭 Diff 审查")).toBeNull();
       expect(screen.queryByTitle("打开/关闭文件浏览")).toBeNull();
       expect(screen.queryByTestId("inspector-toggle-trace-btn")).toBeNull();
       expect(screen.queryByTitle("打开/关闭内置浏览器 / noVNC")).toBeNull();
       expect(screen.queryByRole("region", { name: "终端" })).toBeNull();
-      expect(screen.getByTestId("desktop-window-controls")).toBeTruthy();
+      expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
 
       // 尝试通过 store action 或 Ctrl+` 打开工作台面板均被拦截
       act(() => {
@@ -1415,7 +1436,7 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.keyDown(window, { key: "`", ctrlKey: true });
       expect(screen.queryByRole("region", { name: "终端" })).toBeNull();
 
-      // 切换到 group 并在紧凑屏（1024px）下验证：不渲染检查器与「关闭紧凑检查器」遮罩
+      // 切换到 group 并在紧凑屏（1024px）下验证：不渲染工作台检查器与「关闭紧凑检查器」，按需可展开对话右侧栏抽屉且桌面窗口控件唯一
       Object.defineProperty(window, "innerWidth", {
         configurable: true,
         writable: true,
@@ -1423,14 +1444,21 @@ describe("cloud bot & group chat workbench UI", () => {
       });
       fireEvent(window, new Event("resize"));
       act(() => {
-        useHarnessStore.setState({ activeSessionId: grpSession.id, rightInspectorOpen: true });
+        useHarnessStore.setState({ activeSessionId: grpSession.id, rightInspectorOpen: false });
       });
       rerender(<WorkbenchLayout platformBridge={desktopBridge} />);
 
       expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       expect(screen.queryByLabelText("关闭紧凑检查器")).toBeNull();
       expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
-      expect(screen.getByTestId("desktop-window-controls")).toBeTruthy();
+      expect(screen.getByTestId("im-right-panel-expand-btn")).toBeTruthy();
+      expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
+
+      fireEvent.click(screen.getByTestId("im-right-panel-expand-btn"));
+      expect(screen.getByTestId("im-right-panel")).toBeTruthy();
+      expect(screen.getByTestId("im-right-tab-members")).toBeTruthy();
+      expect(screen.getByLabelText("关闭右侧栏")).toBeTruthy();
+      expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
 
       // 恢复宽屏并切回 direct 会话：右侧检查器与工作台入口完好恢复
       Object.defineProperty(window, "innerWidth", {
@@ -1440,13 +1468,14 @@ describe("cloud bot & group chat workbench UI", () => {
       });
       fireEvent(window, new Event("resize"));
       act(() => {
-        useHarnessStore.setState({ activeSessionId: directSession.id, openPanels: [] });
+        useHarnessStore.setState({ activeSessionId: directSession.id, openPanels: [], rightInspectorOpen: true });
       });
       rerender(<WorkbenchLayout platformBridge={desktopBridge} />);
 
       const restoredInspector = screen.getByLabelText("右侧检查器");
       expect(within(restoredInspector).getByTitle("打开/关闭终端 (Ctrl+`)")).toBeTruthy();
       expect(within(restoredInspector).getByTestId("inspector-toggle-trace-btn")).toBeTruthy();
+      expect(screen.queryByTestId("im-right-panel")).toBeNull();
     } finally {
       Object.defineProperty(window, "innerWidth", {
         configurable: true,
@@ -3497,12 +3526,13 @@ describe("cloud bot & group chat workbench UI", () => {
         </ContextMenuProvider>
       );
 
-      // 1) 群顶栏头像按钮仅打开成员弹窗、不打开自定义；成员行不挂更换入口也不叠状态徽章
+      // 1) 群顶栏头像按钮直接打开右侧「成员」页（无弹出层）、不打开自定义；成员行不挂更换入口也不叠状态徽章
       fireEvent.click(screen.getByTestId("header-group-members-btn"));
-      const memberPopover = await screen.findByTestId("group-members-popover");
+      expect(screen.queryByTestId("group-members-popover")).toBeNull();
+      const membersPane = await screen.findByTestId("im-right-panel-members");
       expect(useHarnessStore.getState().customizeModalOpen).toBe(false);
-      expect(within(memberPopover).queryByLabelText(/更换头像/)).toBeNull();
-      expect(within(memberPopover).queryByText(/运行中|空闲/)).toBeNull();
+      expect(within(membersPane).queryByLabelText(/更换头像/)).toBeNull();
+      expect(within(membersPane).queryByText(/运行中|空闲/)).toBeNull();
 
       // 2) 非创建者被分享的 Bot 消息头像不可点击进入自定义
       expect(screen.queryByTestId("msg-bot-avatar-btn-msg_ast_shared_281")).toBeNull();
@@ -3515,7 +3545,7 @@ describe("cloud bot & group chat workbench UI", () => {
         expect(nameInput.value).toBe("周报助手");
       });
 
-      // 4) 在自定义里修改名字与预置形象/颜色并保存 -> 侧栏、群成员与消息归属立即同步更新
+      // 4) 在自定义里修改名字与预置形象/颜色并保存 -> 侧栏、群成员页与消息归属立即同步更新
       fireEvent.change(screen.getByTestId("customize-bot-name-input"), {
         target: { value: "发布官" }
       });
@@ -3563,6 +3593,338 @@ describe("cloud bot & group chat workbench UI", () => {
         refreshCloudBotsAndMembers: origRefreshBots,
         customizeModalOpen: false,
         customizeTargetBotId: null
+      });
+    }
+  });
+
+  it("renders Bot DM details/library and Group details/library/members with strict session isolation and zero memory/status leakage (#287)", async () => {
+    const origClient = useHarnessStore.getState().client;
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origRefresh = useHarnessStore.getState().refreshCloudBotsAndMembers;
+
+    const dmSessionA: SessionSummary = {
+      id: "sess_dm_a_287",
+      title: "研发助理",
+      kind: "bot_dm",
+      botId: "bot_a_287",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T09:00:00.000Z",
+      updatedAt: "2026-12-03T09:05:00.000Z"
+    };
+    const dmSessionB: SessionSummary = {
+      id: "sess_dm_b_287",
+      title: "法务顾问",
+      kind: "bot_dm",
+      botId: "bot_b_287",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T09:00:00.000Z",
+      updatedAt: "2026-12-03T09:02:00.000Z"
+    };
+    const grpSession1: SessionSummary = {
+      id: "sess_grp_1_287",
+      title: "版本发布群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "bot", id: "bot_a_287", name: "研发助理", canRemove: true }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-03T09:00:00.000Z",
+      updatedAt: "2026-12-03T09:06:00.000Z"
+    };
+    const grpSession2: SessionSummary = {
+      id: "sess_grp_2_287",
+      title: "合同评审群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "bot", id: "bot_b_287", name: "法务顾问", canRemove: true }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-03T09:00:00.000Z",
+      updatedAt: "2026-12-03T09:04:00.000Z"
+    };
+
+    const detailsMap: Record<string, SessionDetail> = {
+      [dmSessionA.id]: {
+        session: dmSessionA,
+        events: [
+          {
+            seq: 1,
+            sessionId: dmSessionA.id,
+            runId: "run_a1",
+            timestamp: "2026-12-03T09:01:00.000Z",
+            event: {
+              type: "message.completed",
+              messageId: "msg_a1",
+              content: "已生成研发发布看板。"
+            }
+          },
+          {
+            seq: 2,
+            sessionId: dmSessionA.id,
+            runId: "run_a1",
+            timestamp: "2026-12-03T09:01:05.000Z",
+            event: {
+              type: "artifact.emitted",
+              artifact: {
+                artifactId: "art_dm_a",
+                title: "研发发布看板",
+                kind: "html",
+                content: "<h1>发布看板</h1>",
+                version: 1,
+                createdAt: "2026-12-03T09:01:05.000Z"
+              }
+            }
+          }
+        ],
+        todos: [],
+        diffs: [],
+        artifacts: [
+          {
+            artifactId: "art_dm_a",
+            title: "研发发布看板",
+            kind: "html",
+            content: "<h1>发布看板</h1>",
+            version: 1,
+            createdAt: "2026-12-03T09:01:05.000Z"
+          }
+        ],
+        botProfile: {
+          id: "bot_a_287",
+          name: "研发助理",
+          instructions: "负责梳理研发进度与版本风险。"
+        },
+        libraryFiles: [
+          {
+            fileId: "file_dm_a",
+            path: "/dm-weekly.md",
+            name: "dm-weekly.md",
+            category: "page",
+            botId: "bot_a_287",
+            mimeType: "text/markdown",
+            sizeBytes: 128,
+            createdAt: "2026-12-03T09:02:00.000Z"
+          },
+          {
+            fileId: "file_leaked_mem",
+            path: "/.tracking-harness/bots/bot_a_287/MEMORY.md",
+            name: "MEMORY.md",
+            category: "file",
+            botId: "bot_a_287",
+            createdAt: "2026-12-03T09:02:00.000Z"
+          }
+        ]
+      },
+      [dmSessionB.id]: {
+        session: dmSessionB,
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: [],
+        botProfile: {
+          id: "bot_b_287",
+          name: "法务顾问",
+          instructions: "负责审核合作协议与隐私合规条款。"
+        },
+        libraryFiles: []
+      },
+      [grpSession1.id]: {
+        session: grpSession1,
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: [],
+        libraryFiles: [
+          {
+            fileId: "file_grp_1",
+            path: "/release-checklist.json",
+            name: "release-checklist.json",
+            category: "file",
+            botId: "bot_a_287",
+            mimeType: "application/json",
+            sizeBytes: 96,
+            createdAt: "2026-12-03T09:03:00.000Z"
+          }
+        ]
+      },
+      [grpSession2.id]: {
+        session: grpSession2,
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: [],
+        libraryFiles: []
+      }
+    };
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        return detailsMap[String(params?.sessionId ?? "")] ?? detailsMap[dmSessionA.id];
+      }
+      if (method === "workspace.previewFile") {
+        return {
+          path: String(params?.path ?? "/dm-weekly.md"),
+          name: "dm-weekly.md",
+          kind: "text",
+          mimeType: "text/markdown",
+          sizeBytes: 128,
+          textContent: "# 周报正文"
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      refreshCloudBotsAndMembers: vi.fn(async () => {}),
+      customizeModalOpen: false,
+      rightInspectorOpen: true,
+      imRightPanelTab: "details",
+      currentUser: {
+        id: "usr_me",
+        email: "zhangsan@test.dev",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      bots: [
+        {
+          id: "bot_a_287",
+          name: "研发助理",
+          instructions: "负责梳理研发进度与版本风险。",
+          dmSessionId: dmSessionA.id,
+          createdAt: "2026-12-03T09:00:00.000Z",
+          updatedAt: "2026-12-03T09:05:00.000Z"
+        },
+        {
+          id: "bot_b_287",
+          name: "法务顾问",
+          instructions: "负责审核合作协议与隐私合规条款。",
+          dmSessionId: dmSessionB.id,
+          createdAt: "2026-12-03T09:00:00.000Z",
+          updatedAt: "2026-12-03T09:02:00.000Z"
+        }
+      ],
+      orgMembers: [{ userId: "usr_lisi", displayName: "李四" }],
+      sessions: [dmSessionA, dmSessionB, grpSession1, grpSession2],
+      activeSessionId: null,
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1440
+    });
+
+    try {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(dmSessionA.id, true);
+      });
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      // 1) Bot A 私聊：默认选中「详情」，不自动强弹产物分屏；仅显示头像/名字/职责，无状态/动态/例行任务；点击详情头像不进自定义
+      expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+      const panelA = screen.getByTestId("im-right-panel");
+      expect(within(panelA).getByTestId("im-right-tab-details").getAttribute("aria-selected")).toBe("true");
+      expect(within(panelA).queryByTestId("im-right-tab-members")).toBeNull();
+      expect(within(panelA).getByTestId("im-detail-name").textContent).toBe("研发助理");
+      expect(within(panelA).getByTestId("im-detail-instructions").textContent).toBe("负责梳理研发进度与版本风险。");
+      expect(panelA.textContent).not.toMatch(/在线|运行中|记忆|收件箱|动态|例行任务/);
+      fireEvent.click(within(panelA).getByTestId("im-detail-bot-avatar"));
+      expect(useHarnessStore.getState().customizeModalOpen).toBe(false);
+
+      // 2) 切换到 Bot A「资料库」：包含产物和产出文件，严格剔除 MEMORY.md，点击产物打开预览分屏、点击文件打开文件预览弹窗
+      fireEvent.click(within(panelA).getByTestId("im-right-tab-library"));
+      const libA = within(panelA).getByTestId("im-library-list");
+      expect(libA.textContent).toContain("研发发布看板");
+      expect(libA.textContent).toContain("dm-weekly.md");
+      expect(libA.textContent).not.toContain("MEMORY.md");
+
+      fireEvent.click(within(libA).getByText("研发发布看板"));
+      expect(useHarnessStore.getState().activeArtifactId).toBe("art_dm_a");
+      expect(screen.getByTestId("artifact-pane-header")).toBeTruthy();
+
+      fireEvent.click(within(libA).getByText("dm-weekly.md"));
+      expect(await screen.findByTestId("file-preview-modal")).toBeTruthy();
+
+      // 3) 切换到 Bot B 私聊：详情与资料库立即切换且重置回「详情」，不串用 Bot A，且空资料库不出现说明文案
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(dmSessionB.id, true);
+      });
+      const panelB = screen.getByTestId("im-right-panel");
+      expect(within(panelB).getByTestId("im-right-tab-details").getAttribute("aria-selected")).toBe("true");
+      expect(within(panelB).getByTestId("im-detail-name").textContent).toBe("法务顾问");
+      expect(within(panelB).getByTestId("im-detail-instructions").textContent).toBe("负责审核合作协议与隐私合规条款。");
+      expect(screen.queryByTestId("file-preview-modal")).toBeNull();
+
+      fireEvent.click(within(panelB).getByTestId("im-right-tab-library"));
+      const libB = within(panelB).getByTestId("im-library-list");
+      expect(libB.textContent).toBe("");
+      expect(panelB.textContent).not.toContain("显示在这里");
+
+      // 4) 切换到群聊 1：详情仅显示群头像和群名称，绝不把 Bot 职责贴到群上；资料库只显示群文件；切到群聊 2 立即切换不串台
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(grpSession1.id, true);
+      });
+      const panelG1 = screen.getByTestId("im-right-panel");
+      expect(within(panelG1).getByTestId("im-right-tab-details").getAttribute("aria-selected")).toBe("true");
+      expect(within(panelG1).getByTestId("im-right-tab-members")).toBeTruthy();
+      expect(within(panelG1).getByTestId("im-detail-group-avatar")).toBeTruthy();
+      expect(within(panelG1).getByTestId("im-detail-name").textContent).toBe("版本发布群");
+      expect(within(panelG1).queryByTestId("im-detail-instructions")).toBeNull();
+      expect(panelG1.textContent).not.toContain("负责梳理研发进度");
+
+      fireEvent.click(within(panelG1).getByTestId("im-right-tab-library"));
+      expect(within(panelG1).getByTestId("im-library-list").textContent).toContain("release-checklist.json");
+      expect(within(panelG1).getByTestId("im-library-list").textContent).not.toContain("dm-weekly.md");
+
+      fireEvent.click(within(panelG1).getByTestId("im-right-tab-members"));
+      const membersG1 = within(panelG1).getByTestId("im-right-panel-members");
+      expect(within(membersG1).getByTestId("group-member-row-bot-bot_a_287")).toBeTruthy();
+      expect(within(membersG1).getByTestId("group-members-add-toggle-btn")).toBeTruthy();
+
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(grpSession2.id, true);
+      });
+      const panelG2 = screen.getByTestId("im-right-panel");
+      expect(within(panelG2).getByTestId("im-right-tab-details").getAttribute("aria-selected")).toBe("true");
+      expect(within(panelG2).getByTestId("im-detail-name").textContent).toBe("合同评审群");
+      expect(within(panelG2).queryByTestId("im-detail-instructions")).toBeNull();
+      fireEvent.click(within(panelG2).getByTestId("im-right-tab-library"));
+      expect(within(panelG2).getByTestId("im-library-list").textContent).toBe("");
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth
+      });
+      useHarnessStore.setState({
+        client: origClient,
+        bootstrapControlCenter: origBootstrap,
+        refreshCloudBotsAndMembers: origRefresh,
+        filePreviewTarget: null
       });
     }
   });

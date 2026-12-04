@@ -896,6 +896,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
         lower.includes("[bot-task]") ||
         lower.includes("[bot-slow-task") ||
         lower.includes("[bot-slow-shell") ||
+        lower.includes("[bot-artifact") ||
+        lower.includes("[bot-write:") ||
         lower.includes("[call-tool:") ||
         prompt.includes("查一下") ||
         prompt.includes("执行命令") ||
@@ -1047,6 +1049,66 @@ export class DeterministicMockChatModel extends BaseChatModel {
             {
               name: "schedule_bot_routine",
               args: scheduleArgs
+            }
+          ]
+        };
+      }
+
+      if (lower.includes("[bot-artifact") && this.boundToolNames.includes("emit_artifact")) {
+        const match = prompt.match(
+          /\[bot-artifact(?::(markdown|html|react|svg|chart|code|json))?(?::([^\]]+))?\]/i
+        );
+        const kind = (match?.[1]?.toLowerCase() ?? "html") as
+          | "markdown"
+          | "html"
+          | "react"
+          | "svg"
+          | "chart"
+          | "code"
+          | "json";
+        const title = match?.[2]?.trim() || "版本看板";
+        const contentByKind: Record<typeof kind, string> = {
+          html: `<!doctype html><html lang="zh-CN"><body><h1>${title}</h1><p>状态正常</p></body></html>`,
+          markdown: `# ${title}\n\n- 核心进展：已整理就绪\n`,
+          react: `export default function App(){return <div>${title}</div>;}`,
+          svg: `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text x="8" y="24">${title}</text></svg>`,
+          chart: JSON.stringify({ title, series: [1, 2, 3] }),
+          code: `export const summaryTitle = ${JSON.stringify(title)};\n`,
+          json: JSON.stringify({ title, ok: true }, null, 2)
+        };
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "emit_artifact",
+              args: {
+                title,
+                kind,
+                ...(kind === "code" ? { language: "typescript" } : {}),
+                content: contentByKind[kind]
+              }
+            }
+          ]
+        };
+      }
+
+      if (
+        lower.includes("[bot-write:") &&
+        !lower.includes("[bot-slow-task") &&
+        !lower.includes("[bot-slow-shell") &&
+        this.boundToolNames.includes("write_file")
+      ) {
+        const writeMatch = prompt.match(/\[bot-write:([^\]]+)\]/i);
+        const targetPath = writeMatch?.[1]?.trim() || "/bot-note.md";
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "write_file",
+              args: {
+                filePath: targetPath,
+                content: `# ${targetPath.split("/").pop() || "产出文件"}\n\n已按对话要求整理输出。\n`
+              }
             }
           ]
         };
