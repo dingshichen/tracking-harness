@@ -66,6 +66,9 @@ export interface UpdateOrganizationInput {
   systemInstructionsPrefix?: string;
   botModelId?: string | null;
   botReasoningEffort?: ReasoningEffort | null;
+  botRouterModelId?: string | null;
+  botRouterReasoningEffort?: ReasoningEffort | null;
+  botMaxWorkers?: number;
   mcpPolicy?: McpSecurityPolicy;
 }
 
@@ -174,10 +177,44 @@ export class OrgUserService {
     let nextBotReasoningEffort: ReasoningEffort | null = current.botReasoningEffort ?? null;
     if (patch.botReasoningEffort !== undefined) {
       nextBotReasoningEffort = patch.botReasoningEffort ?? null;
-    } else if (patch.botModelId !== undefined && nextBotModelId !== (current.botModelId ?? null)) {
-      // 切换 Bot 模型但未显式传入推理强度时保留当前设置或由管理员同时指定
-      nextBotReasoningEffort = current.botReasoningEffort ?? null;
     }
+
+    let nextBotRouterModelId: string | null = current.botRouterModelId ?? null;
+    if (patch.botRouterModelId !== undefined) {
+      const candidateId =
+        typeof patch.botRouterModelId === "string" ? patch.botRouterModelId.trim() : "";
+      if (!candidateId) {
+        nextBotRouterModelId = null;
+      } else {
+        const modelCheck = await this.db.query<{
+          id: string;
+          enabled: boolean;
+          provider_enabled: boolean;
+        }>(
+          `SELECT m.id, m.enabled, p.enabled AS provider_enabled
+           FROM cc_models m
+           JOIN cc_providers p ON p.id = m.provider_id
+           WHERE m.id = $1 AND m.org_id = $2 AND m.scope = 'org'`,
+          [candidateId, orgId]
+        );
+        const foundModel = modelCheck.rows[0];
+        if (!foundModel || !foundModel.enabled || !foundModel.provider_enabled) {
+          throw new HttpError(400, "INVALID_BOT_MODEL", "所选 Router 模型不存在或未启用。");
+        }
+        nextBotRouterModelId = foundModel.id;
+      }
+    }
+
+    let nextBotRouterReasoningEffort: ReasoningEffort | null =
+      current.botRouterReasoningEffort ?? null;
+    if (patch.botRouterReasoningEffort !== undefined) {
+      nextBotRouterReasoningEffort = patch.botRouterReasoningEffort ?? null;
+    }
+
+    const nextBotMaxWorkers =
+      patch.botMaxWorkers !== undefined
+        ? Math.min(16, Math.max(1, Math.trunc(patch.botMaxWorkers)))
+        : (current.botMaxWorkers ?? 3);
 
     const res = await this.db.query(
       `UPDATE cc_organizations
@@ -195,8 +232,11 @@ export class OrgUserService {
            mcp_policy_json = $12::jsonb,
            bot_model_id = $13,
            bot_reasoning_effort = $14,
+           bot_router_model_id = $15,
+           bot_router_reasoning_effort = $16,
+           bot_max_workers = $17,
            updated_at = NOW()
-       WHERE id = $15
+       WHERE id = $18
        RETURNING *`,
       [
         nextName,
@@ -213,6 +253,9 @@ export class OrgUserService {
         JSON.stringify(nextMcpPolicy),
         nextBotModelId,
         nextBotReasoningEffort,
+        nextBotRouterModelId,
+        nextBotRouterReasoningEffort,
+        nextBotMaxWorkers,
         orgId
       ]
     );

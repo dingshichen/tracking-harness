@@ -629,65 +629,6 @@ export const BotDetailSchema = BotSummarySchema.extend({
 export type BotDetail = z.infer<typeof BotDetailSchema>;
 
 /**
- * 云端 Bot 非阻塞拍板短卡片数据结构 Schema（仅含要批准的内容、关键后果及目标决策人）。
- * @author ding.shichen
- */
-export const BotDecisionCardSchema = z.object({
-  decisionId: z.string().min(1),
-  sessionId: z.string().min(1),
-  botId: z.string().min(1),
-  botName: z.string().min(1),
-  invocationId: z.string().min(1),
-  recipientUserId: z.string().min(1),
-  actionSummary: z.string().min(1),
-  consequence: z.string().min(1),
-  status: z.enum(["pending", "approved", "rejected"]).default("pending"),
-  createdAt: z.string(),
-  remindedAt: z.string().optional()
-});
-/**
- * 云端 Bot 非阻塞拍板短卡片类型。
- * @author ding.shichen
- */
-export type BotDecisionCard = z.infer<typeof BotDecisionCardSchema>;
-
-/**
- * Bot 在对话中承接口头定时或稍后跟进生成的待注册例行任务描述 Schema。
- * @author ding.shichen
- */
-export const ScheduledBotRoutineSpecSchema = z.object({
-  name: z.string().trim().min(1).max(120),
-  prompt: z.string().trim().min(1),
-  scheduleCron: z.string().trim().optional(),
-  runAt: z.string().optional(),
-  delayMinutes: z.number().positive().max(43200).optional(),
-  oneShot: z.boolean().default(false)
-});
-/**
- * Bot 口头定时/跟进待注册例行任务描述类型。
- * @author ding.shichen
- */
-export type ScheduledBotRoutineSpec = z.infer<typeof ScheduledBotRoutineSpecSchema>;
-
-/**
- * 当前对话里仍处于激活状态的 Bot 口头约定定时/跟进摘要 Schema，用于对话内精准或澄清取消。
- * @author ding.shichen
- */
-export const ActiveBotRoutineSummarySchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  prompt: z.string().default(""),
-  scheduleCron: z.string().optional(),
-  runAt: z.string().optional(),
-  oneShot: z.boolean().default(false)
-});
-/**
- * 当前对话里仍处于激活状态的 Bot 口头约定定时/跟进摘要类型。
- * @author ding.shichen
- */
-export type ActiveBotRoutineSummary = z.infer<typeof ActiveBotRoutineSummarySchema>;
-
-/**
  * 当前运行环境元数据信息数据结构 Schema。
  * @author ding.shichen
  */

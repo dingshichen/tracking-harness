@@ -28,7 +28,7 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, DropdownButton, Select } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Input, Select } from "@tracking-harness/ui/primitives";
 import {
   formatCatalogSyncStatusLabel,
   formatModelVisibilityLabel,
@@ -76,6 +76,9 @@ export const ProvidersModelsView: React.FC<{
   const [org, setOrg] = useState<OrganizationSummary | null>(null);
   const [botModelDraft, setBotModelDraft] = useState("");
   const [botReasoningEffortDraft, setBotReasoningEffortDraft] = useState("");
+  const [botRouterModelDraft, setBotRouterModelDraft] = useState("");
+  const [botRouterReasoningEffortDraft, setBotRouterReasoningEffortDraft] = useState("");
+  const [botMaxWorkersDraft, setBotMaxWorkersDraft] = useState("3");
   const [savingBotModel, setSavingBotModel] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +124,9 @@ export const ProvidersModelsView: React.FC<{
         setOrg(orgRes);
         setBotModelDraft(orgRes.botModelId ?? "");
         setBotReasoningEffortDraft(orgRes.botReasoningEffort ?? "");
+        setBotRouterModelDraft(orgRes.botRouterModelId ?? "");
+        setBotRouterReasoningEffortDraft(orgRes.botRouterReasoningEffort ?? "");
+        setBotMaxWorkersDraft(String(orgRes.botMaxWorkers ?? 3));
       }
       if (catalogRes) {
         setCatalogEntries(catalogRes.items);
@@ -420,12 +426,26 @@ export const ProvidersModelsView: React.FC<{
   const configuredBotModel = org?.botModelId
     ? enabledOrgModels.find((m) => m.id === org.botModelId) ?? null
     : null;
+  const configuredRouterModel = org?.botRouterModelId
+    ? enabledOrgModels.find((m) => m.id === org.botRouterModelId) ?? null
+    : null;
   const isConfiguredBotModelInvalid = Boolean(org?.botModelId && !configuredBotModel);
+  const isConfiguredRouterModelInvalid = Boolean(org?.botRouterModelId && !configuredRouterModel);
   const effectiveBotDraftModel = botModelDraft
     ? enabledOrgModels.find((m) => m.id === botModelDraft) ?? null
     : enabledOrgModels[0] ?? null;
   const botAllowedEfforts = getModelAllowedEfforts(effectiveBotDraftModel);
   const botSupportsReasoning = Boolean(effectiveBotDraftModel?.supportsReasoning);
+
+  const effectiveRouterDraftModel = botRouterModelDraft
+    ? enabledOrgModels.find((m) => m.id === botRouterModelDraft) ?? null
+    : effectiveBotDraftModel;
+  const routerAllowedEfforts = getModelAllowedEfforts(effectiveRouterDraftModel);
+  const routerSupportsReasoning = Boolean(effectiveRouterDraftModel?.supportsReasoning);
+
+  const parsedMaxWorkers = Number.parseInt(botMaxWorkersDraft, 10);
+  const isMaxWorkersValid =
+    Number.isFinite(parsedMaxWorkers) && parsedMaxWorkers >= 1 && parsedMaxWorkers <= 16;
 
   const handleBotModelChange = (nextModelId: string) => {
     setBotModelDraft(nextModelId);
@@ -446,8 +466,31 @@ export const ProvidersModelsView: React.FC<{
     }
   };
 
+  const handleRouterModelChange = (nextModelId: string) => {
+    setBotRouterModelDraft(nextModelId);
+    const nextModel = nextModelId
+      ? enabledOrgModels.find((m) => m.id === nextModelId) ?? null
+      : effectiveBotDraftModel;
+    if (!nextModel?.supportsReasoning) {
+      setBotRouterReasoningEffortDraft("");
+      return;
+    }
+    const nextEfforts = getModelAllowedEfforts(nextModel);
+    if (
+      botRouterReasoningEffortDraft &&
+      botRouterReasoningEffortDraft !== "off" &&
+      !nextEfforts.includes(botRouterReasoningEffortDraft as ReasoningEffort)
+    ) {
+      setBotRouterReasoningEffortDraft("");
+    }
+  };
+
   const handleSaveBotModel = async () => {
     if (!canWrite || savingBotModel) return;
+    if (!isMaxWorkersValid) {
+      toast.error("并行任务上限需在 1 至 16 之间");
+      return;
+    }
     setSavingBotModel(true);
     setError(null);
     try {
@@ -455,21 +498,31 @@ export const ProvidersModelsView: React.FC<{
       const nextBotReasoningEffort: ReasoningEffort | null = botSupportsReasoning
         ? (botReasoningEffortDraft.trim() as ReasoningEffort) || null
         : null;
+      const nextRouterModelId = botRouterModelDraft.trim() || null;
+      const nextRouterReasoningEffort: ReasoningEffort | null = routerSupportsReasoning
+        ? (botRouterReasoningEffortDraft.trim() as ReasoningEffort) || null
+        : null;
       const updatedOrg = await client.updateOrganization({
         botModelId: nextBotModelId,
-        botReasoningEffort: nextBotReasoningEffort
+        botReasoningEffort: nextBotReasoningEffort,
+        botRouterModelId: nextRouterModelId,
+        botRouterReasoningEffort: nextRouterReasoningEffort,
+        botMaxWorkers: parsedMaxWorkers
       });
       setOrg(updatedOrg);
       setBotModelDraft(updatedOrg.botModelId ?? "");
       setBotReasoningEffortDraft(updatedOrg.botReasoningEffort ?? "");
+      setBotRouterModelDraft(updatedOrg.botRouterModelId ?? "");
+      setBotRouterReasoningEffortDraft(updatedOrg.botRouterReasoningEffort ?? "");
+      setBotMaxWorkersDraft(String(updatedOrg.botMaxWorkers ?? parsedMaxWorkers));
       const picked = models.find((m) => m.id === updatedOrg.botModelId);
       const effortNote = updatedOrg.botReasoningEffort
         ? `（推理强度：${formatReasoningEffortLabel(updatedOrg.botReasoningEffort)}）`
         : "";
       toast.success(
         updatedOrg.botModelId && picked
-          ? `已更新 Bot 运行模型为「${picked.label}」${effortNote}`
-          : `已更新 Bot 运行模型为自动回退首个已启用模型${effortNote}`
+          ? `已更新 Bot 运行配置：执行模型「${picked.label}」${effortNote}`
+          : `已更新 Bot 运行配置：自动回退首个已启用模型${effortNote}`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -481,7 +534,10 @@ export const ProvidersModelsView: React.FC<{
 
   const botModelDirty =
     (org?.botModelId ?? "") !== botModelDraft ||
-    (org?.botReasoningEffort ?? "") !== botReasoningEffortDraft;
+    (org?.botReasoningEffort ?? "") !== botReasoningEffortDraft ||
+    (org?.botRouterModelId ?? "") !== botRouterModelDraft ||
+    (org?.botRouterReasoningEffort ?? "") !== botRouterReasoningEffortDraft ||
+    String(org?.botMaxWorkers ?? 3) !== botMaxWorkersDraft.trim();
 
   return (
     <div className="space-y-4" data-testid="admin-providers-view">
@@ -547,14 +603,14 @@ export const ProvidersModelsView: React.FC<{
         actions={
           <div className="flex flex-wrap items-center gap-1.5">
             {isConfiguredBotModelInvalid ? (
-              <StatusBadge tone="warn" label="当前指定的模型已停用，请重新选择" />
+              <StatusBadge tone="warn" label="当前指定的执行模型已停用，请重新选择" />
             ) : configuredBotModel ? (
               <StatusBadge
                 tone="accent"
-                label={`${configuredBotModel.providerName} · ${configuredBotModel.label}`}
+                label={`执行：${configuredBotModel.providerName} · ${configuredBotModel.label}`}
               />
             ) : (
-              <StatusBadge tone="neutral" label="未指定" />
+              <StatusBadge tone="neutral" label="执行：未指定" />
             )}
             {org?.botReasoningEffort && (
               <StatusBadge
@@ -562,84 +618,179 @@ export const ProvidersModelsView: React.FC<{
                 label={`推理：${formatReasoningEffortLabel(org.botReasoningEffort)}`}
               />
             )}
+            {isConfiguredRouterModelInvalid ? (
+              <StatusBadge tone="warn" label="调度模型已停用" />
+            ) : configuredRouterModel ? (
+              <StatusBadge
+                tone="accent"
+                label={`调度：${configuredRouterModel.providerName} · ${configuredRouterModel.label}`}
+              />
+            ) : (
+              <StatusBadge tone="neutral" label="调度：跟随执行模型" />
+            )}
+            <StatusBadge tone="neutral" label={`并发上限：${org?.botMaxWorkers ?? 3}`} />
           </div>
         }
       >
-        <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <div className="flex items-center gap-1.5 text-fg-secondary">
-            <Bot className="h-4 w-4 text-accent" />
-            <span>所有云端 Bot 私聊与群聊统一使用的模型：</span>
-          </div>
-          <div className="min-w-60 flex-1">
-            <Select
-              aria-label="Bot 运行模型"
-              data-testid="admin-bot-model-select"
-              surface="composer"
-              controlSize="md"
-              fullWidth
-              disabled={!canWrite || savingBotModel}
-              value={botModelDraft}
-              onValueChange={handleBotModelChange}
-              options={[
-                {
-                  value: "",
-                  label: "未指定（默认使用首个已启用模型）"
-                },
-                ...enabledOrgModels.map((m) => ({
-                  value: m.id,
-                  label: `${m.providerName} · ${m.label} (${m.modelKey})`
-                }))
-              ]}
-            />
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="shrink-0 text-fg-secondary">推理强度：</span>
-            <div className="w-48">
+        <div className="space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex w-32 shrink-0 items-center gap-1.5 text-fg-secondary">
+              <Bot className="h-4 w-4 text-accent" />
+              <span>执行模型</span>
+            </div>
+            <div className="min-w-60 flex-1">
               <Select
-                aria-label="Bot 推理强度"
-                data-testid="admin-bot-reasoning-effort-select"
+                aria-label="Bot 运行模型"
+                data-testid="admin-bot-model-select"
                 surface="composer"
                 controlSize="md"
                 fullWidth
-                disabled={!canWrite || savingBotModel || !botSupportsReasoning}
-                value={botSupportsReasoning ? botReasoningEffortDraft : ""}
-                onValueChange={setBotReasoningEffortDraft}
-                options={
-                  botSupportsReasoning
-                    ? [
-                        {
-                          value: "",
-                          label: effectiveBotDraftModel
-                            ? `跟随模型默认（${formatReasoningEffortLabel(effectiveBotDraftModel.reasoningEffort)}）`
-                            : "跟随模型默认"
-                        },
-                        { value: "off", label: "关闭（快速）" },
-                        ...botAllowedEfforts
-                          .filter((eff) => eff !== "off")
-                          .map((eff) => ({
-                            value: eff,
-                            label: formatReasoningEffortLabel(eff)
-                          }))
-                      ]
-                    : [{ value: "", label: "当前模型不支持深度推理" }]
-                }
+                disabled={!canWrite || savingBotModel}
+                value={botModelDraft}
+                onValueChange={handleBotModelChange}
+                options={[
+                  {
+                    value: "",
+                    label: "未指定（默认使用首个已启用模型）"
+                  },
+                  ...enabledOrgModels.map((m) => ({
+                    value: m.id,
+                    label: `${m.providerName} · ${m.label} (${m.modelKey})`
+                  }))
+                ]}
               />
             </div>
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 text-fg-secondary">推理强度：</span>
+              <div className="w-48">
+                <Select
+                  aria-label="Bot 推理强度"
+                  data-testid="admin-bot-reasoning-effort-select"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled={!canWrite || savingBotModel || !botSupportsReasoning}
+                  value={botSupportsReasoning ? botReasoningEffortDraft : ""}
+                  onValueChange={setBotReasoningEffortDraft}
+                  options={
+                    botSupportsReasoning
+                      ? [
+                          {
+                            value: "",
+                            label: effectiveBotDraftModel
+                              ? `跟随模型默认（${formatReasoningEffortLabel(effectiveBotDraftModel.reasoningEffort)}）`
+                              : "跟随模型默认"
+                          },
+                          { value: "off", label: "关闭（快速）" },
+                          ...botAllowedEfforts
+                            .filter((eff) => eff !== "off")
+                            .map((eff) => ({
+                              value: eff,
+                              label: formatReasoningEffortLabel(eff)
+                            }))
+                        ]
+                      : [{ value: "", label: "当前模型不支持深度推理" }]
+                  }
+                />
+              </div>
+            </div>
           </div>
-          {canWrite && (
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              data-testid="admin-bot-model-save-btn"
-              disabled={savingBotModel || !botModelDirty}
-              onClick={() => void handleSaveBotModel()}
-              className="px-3 py-1.5"
-            >
-              <Save className="h-3.5 w-3.5" />
-              <span>{savingBotModel ? "保存中..." : "保存"}</span>
-            </Button>
-          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex w-32 shrink-0 items-center gap-1.5 text-fg-secondary">
+              <Zap className="h-4 w-4 text-fg-muted" />
+              <span>调度模型</span>
+            </div>
+            <div className="min-w-60 flex-1">
+              <Select
+                aria-label="Bot 调度模型"
+                data-testid="admin-bot-router-model-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingBotModel}
+                value={botRouterModelDraft}
+                onValueChange={handleRouterModelChange}
+                options={[
+                  {
+                    value: "",
+                    label: "跟随执行模型"
+                  },
+                  ...enabledOrgModels.map((m) => ({
+                    value: m.id,
+                    label: `${m.providerName} · ${m.label} (${m.modelKey})`
+                  }))
+                ]}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="shrink-0 text-fg-secondary">推理强度：</span>
+              <div className="w-48">
+                <Select
+                  aria-label="Bot 调度推理强度"
+                  data-testid="admin-bot-router-reasoning-effort-select"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled={!canWrite || savingBotModel || !routerSupportsReasoning}
+                  value={routerSupportsReasoning ? botRouterReasoningEffortDraft : ""}
+                  onValueChange={setBotRouterReasoningEffortDraft}
+                  options={
+                    routerSupportsReasoning
+                      ? [
+                          {
+                            value: "",
+                            label: effectiveRouterDraftModel
+                              ? `跟随模型默认（${formatReasoningEffortLabel(effectiveRouterDraftModel.reasoningEffort)}）`
+                              : "跟随模型默认"
+                          },
+                          { value: "off", label: "关闭（快速）" },
+                          ...routerAllowedEfforts
+                            .filter((eff) => eff !== "off")
+                            .map((eff) => ({
+                              value: eff,
+                              label: formatReasoningEffortLabel(eff)
+                            }))
+                        ]
+                      : [{ value: "", label: "当前模型不支持深度推理" }]
+                  }
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+            <div className="flex items-center gap-2.5">
+              <span className="w-32 shrink-0 text-fg-secondary">单 Bot 并行上限</span>
+              <div className="w-24">
+                <Input
+                  type="number"
+                  min={1}
+                  max={16}
+                  aria-label="单 Bot 并行任务上限"
+                  data-testid="admin-bot-max-workers-input"
+                  disabled={!canWrite || savingBotModel}
+                  value={botMaxWorkersDraft}
+                  onChange={(e) => setBotMaxWorkersDraft(e.target.value)}
+                />
+              </div>
+              <span className="text-fg-muted">1–16 个并发任务</span>
+            </div>
+            {canWrite && (
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                data-testid="admin-bot-model-save-btn"
+                disabled={savingBotModel || !botModelDirty || !isMaxWorkersValid}
+                onClick={() => void handleSaveBotModel()}
+                className="px-3 py-1.5"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{savingBotModel ? "保存中..." : "保存"}</span>
+              </Button>
+            )}
+          </div>
         </div>
       </PanelCard>
 
@@ -933,6 +1084,9 @@ export const ProvidersModelsView: React.FC<{
                                     />
                                     {org?.botModelId === m.id && (
                                       <StatusBadge tone="accent" label="Bot 运行模型" />
+                                    )}
+                                    {org?.botRouterModelId === m.id && (
+                                      <StatusBadge tone="accent" label="Bot 调度模型" />
                                     )}
                                     <StatusBadge
                                       tone={m.supportsVision ? "accent" : "neutral"}

@@ -14,6 +14,7 @@
 
 ```text
 ├── packages/
+│   ├── superagent-core/        # Super-agent 纯领域状态机（Trigger/Thread/Decision/Ticket/Assignment/Outbox）
 │   ├── protocol/               # 共享通信协议、JSON-RPC/SSE 事件类型、状态机定义
 │   ├── harness-core/           # 核心 Agent Loop、Context 压缩、MCP Client、Sub-agent/Bot 编排
 │   ├── driver-local/           # 本地宿主机驱动（Local FS、Child Process、SQLite 存储）
@@ -37,3 +38,20 @@
 2. **单行搜索与过滤**：搜索框与必要筛选项统一置于表格上方同一行，条件在服务端生效；翻页保留已填条件，更改搜索或筛选条件时自动回到第 1 页。
 3. **克制的标题、分页器与空态**：有命中总数时，列表标题写成「共 N 条」并配合底部分页器；无总数时不得把本页条数写进标题，以免造成已见底的错觉。底部分页器收短，仅保留翻页控件与页码，不堆叠「共 N 条」「每页多少」等说明文案；无匹配结果时单行提示「没有匹配的结果」。
 4. **配置类小表豁免**：配额规则、安全策略开关等不会持续涨长的配置类小表，不必硬套这套服务端分页。
+
+---
+
+## 4. Super-agent 云端 Bot 架构约定
+
+云端 Bot（私聊 `bot_dm` 与群聊 `group`）遵循「**一个常驻调度者（Router）+ 多个独立工作器（Worker）+ 确定性领域控制面**」架构：
+
+1. **领域与执行分离**：
+   - `packages/superagent-core` 不依赖数据库、HTTP 或 LLM，集中封装 `Trigger`、`Thread`、`Decision`、`Ticket`、`Assignment`、`Subscription`、`Outbox` 与 `Policy/Gate` 确定性状态机。
+   - `apps/control-plane` 持有 PostgreSQL 权威状态（`sa_*` 表）、持久副作用队列 `sa_effects`（`FOR UPDATE SKIP LOCKED` + generation fencing + 重试上限）和保序发件箱 `sa_outbox`，绝不在中控进程内运行 LLM。
+   - Bot 沙箱（`packages/harness-core/src/superagent/` + `packages/harness-server`）维护每个 Bot 的唯一常驻 Router 会话与按工单隔离的独立 Worker 会话（隔离目录 `/work/<shortName>`），Worker 完整复用 Deep Agents 运行时（MCP、Skills、子 Agent、增强文件系统、摘要压缩、产物发射与异步 `bg_start`）。
+2. **Router 与 Worker 权责边界**：
+   - Router 只拥有路由与对话级工具（`sa_route`、`sa_reply`、`sa_read`、`sa_ticket_*`、`sa_routine_*`、`sa_memory_update`），不直接接触文件系统或 Shell，支持简单问答直答（`answer`）与并行派发多工单（`accept`）。
+   - Worker 仅处理所属工单目录与受限资源读取（仅可见所属工单与绑定话题），支持话题内人类跟进快路径直达（无需经 Router）、超出范围时通过 `sa_handback` 退回给 Router、遇到需人类决策事项时经 `sa_report(human_action)` 发出非阻塞 Attention 卡片。
+3. **计费与模型分层**：
+   - 组织管理员可在 `apps/admin` 分别配置 Bot Worker 执行模型、Router 调度模型（留空默认复用 Worker 模型）及单 Bot 最大并发任务数（`1..16`，默认 `3` + `1` 人类跟进优先槽位）。
+   - 每次沙箱回调均独立签发 per-session `ManagedRuntimeContext` 头（Router 归属 Bot 创建者、Worker 归属工单 Mandate 发起人、Routine 归属例行任务创建者），彻底杜绝多会话共享沙箱时的全局 Token 串号。

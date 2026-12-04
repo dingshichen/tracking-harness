@@ -24,6 +24,7 @@ import {
   Globe,
   Image as ImageIcon,
   Loader2,
+  MessageSquare,
   Monitor,
   MonitorPlay,
   Pencil,
@@ -62,7 +63,9 @@ import {
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
 import { AgentActivityBar } from "./AgentActivityBar.js";
+import { BotAttentionCards } from "./AttentionCard.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
+import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -980,6 +983,7 @@ const UserMessageRow: React.FC = () => {
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const openFilePreview = useHarnessStore((s) => s.openFilePreview);
+  const openThread = useHarnessStore((s) => s.openThread);
   const showToast = useHarnessStore((s) => s.showToast);
   const actions = useContext(MessageActionsContext);
 
@@ -1320,6 +1324,18 @@ const UserMessageRow: React.FC = () => {
             toastMessage="已复制消息"
             onToast={showToast}
           />
+          {isImSession && !storeMessage?.optimistic && (
+            <button
+              type="button"
+              data-testid={`msg-action-thread-${message.id}`}
+              aria-label="话题回复"
+              onClick={() => void openThread(storeMessage?.threadRootId || message.id)}
+              className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>话题</span>
+            </button>
+          )}
           {canMutateTurn && (
             <>
               <button
@@ -1867,6 +1883,20 @@ const AssistantMessageRow: React.FC = () => {
             toastMessage="已复制回复内容"
             onToast={showToast}
           />
+          {isImSession && !storeMsg?.optimistic && !storeMsg?.isNotice && (
+            <button
+              type="button"
+              data-testid={`msg-action-thread-${message.id}`}
+              aria-label="话题回复"
+              onClick={() =>
+                void useHarnessStore.getState().openThread(storeMsg?.threadRootId || message.id)
+              }
+              className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>话题</span>
+            </button>
+          )}
           {!isImSession && Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
             <button
               type="button"
@@ -2591,7 +2621,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
 };
 
 /**
- * 云端 Bot 对话与群聊中的实时思考/处理状态栏。
+ * 云端 Bot 对话与群聊中的实时思考/执行状态栏（聚合 Router 状态与进行中的 Worker 工单）。
  * @author ding.shichen
  */
 export const BotActivityStatusBar: React.FC = () => {
@@ -2600,32 +2630,50 @@ export const BotActivityStatusBar: React.FC = () => {
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
   const bots = useHarnessStore((s) => s.bots);
-  const activeBotActivities = useHarnessStore((s) => s.activeBotActivities);
+  const botRouterStates = useHarnessStore((s) => s.botRouterStates);
+  const sessionTickets = useHarnessStore((s) => s.sessionTickets);
+  const openImRightPanelTab = useHarnessStore((s) => s.openImRightPanelTab);
 
   if (
     executionMode !== "cloud" ||
     !activeSession ||
-    (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
-    activeBotActivities.length === 0
+    (activeSession.kind !== "bot_dm" && activeSession.kind !== "group")
   ) {
     return null;
   }
 
-  const uniqueBots = Array.from(
-    new Map(
-      activeBotActivities.map((item) => {
-        const liveBot = bots.find((b) => b.id === item.botId);
-        return [
-          item.botId,
-          {
-            botId: item.botId,
-            name: liveBot?.name || item.botName,
-            avatar: liveBot?.avatar
-          }
-        ];
-      })
-    ).values()
-  );
+  const activeTickets = sessionTickets.filter(isTicketActivelyRunning);
+  if (botRouterStates.length === 0 && activeTickets.length === 0) {
+    return null;
+  }
+
+  const botEntries = new Map<
+    string,
+    { botId: string; name: string; avatar?: BotAvatar }
+  >();
+  for (const item of botRouterStates) {
+    const liveBot = bots.find((b) => b.id === item.botId);
+    botEntries.set(item.botId, {
+      botId: item.botId,
+      name: liveBot?.name || item.botName,
+      avatar: liveBot?.avatar
+    });
+  }
+  for (const t of activeTickets) {
+    if (!botEntries.has(t.botId)) {
+      const liveBot = bots.find((b) => b.id === t.botId);
+      botEntries.set(t.botId, {
+        botId: t.botId,
+        name: liveBot?.name || t.botName,
+        avatar: liveBot?.avatar
+      });
+    }
+  }
+  const uniqueBots = Array.from(botEntries.values());
+  const statusText =
+    activeTickets.length > 0
+      ? `${uniqueBots.map((b) => b.name).join("、")} 正在执行 ${activeTickets.length} 项任务…`
+      : `${uniqueBots.map((b) => b.name).join("、")} 思考中…`;
 
   return (
     <div
@@ -2645,123 +2693,16 @@ export const BotActivityStatusBar: React.FC = () => {
           />
         ))}
       </span>
-      <span className="truncate">
-        {uniqueBots.map((item) => item.name).join("、")} 输入中…
-      </span>
-    </div>
-  );
-};
-
-/**
- * 云端 Bot 非阻塞拍板短卡片：
- * 仅展示要批准的内容、关键后果、同意与拒绝按钮；关掉卡片仅本地收起，绝不等于答复，且不锁输入栏。
- * @author ding.shichen
- */
-export const BotDecisionShortCards: React.FC = () => {
-  const executionMode = useHarnessStore((s) => s.executionMode);
-  const activeSession = useHarnessStore(
-    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
-  );
-  const pendingBotDecisions = useHarnessStore((s) => s.pendingBotDecisions);
-  const dismissedDecisionIds = useHarnessStore((s) => s.dismissedDecisionIds);
-  const resolveCloudBotDecision = useHarnessStore((s) => s.resolveCloudBotDecision);
-  const dismissCloudBotDecisionCard = useHarnessStore((s) => s.dismissCloudBotDecisionCard);
-  const reopenDismissedBotDecisions = useHarnessStore((s) => s.reopenDismissedBotDecisions);
-  const [submittingId, setSubmittingId] = useState<string | null>(null);
-
-  if (
-    executionMode !== "cloud" ||
-    !activeSession ||
-    (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
-    pendingBotDecisions.length === 0
-  ) {
-    return null;
-  }
-
-  const visibleCards = pendingBotDecisions.filter(
-    (d) => d.status === "pending" && !dismissedDecisionIds[d.decisionId]
-  );
-  const hiddenCount = pendingBotDecisions.filter(
-    (d) => d.status === "pending" && Boolean(dismissedDecisionIds[d.decisionId])
-  ).length;
-
-  const handleDecision = async (decisionId: string, resolution: "approved" | "rejected") => {
-    if (submittingId) return;
-    setSubmittingId(decisionId);
-    try {
-      await resolveCloudBotDecision(decisionId, resolution);
-    } finally {
-      setSubmittingId(null);
-    }
-  };
-
-  return (
-    <div className="my-2.5 space-y-2" data-testid="bot-decision-cards-region">
-      {visibleCards.map((card) => {
-        const isBusy = submittingId === card.decisionId;
-        return (
-          <div
-            key={card.decisionId}
-            data-testid={`bot-decision-card-${card.decisionId}`}
-            className="rounded-2xl p-3.5 text-xs bg-elevated border border-strong"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-sm font-medium text-fg">{card.actionSummary}</div>
-                <div className="text-fg-secondary">{card.consequence}</div>
-              </div>
-              <button
-                type="button"
-                data-testid={`bot-decision-dismiss-${card.decisionId}`}
-                aria-label="关掉卡片"
-                disabled={isBusy}
-                onClick={() => dismissCloudBotDecisionCard(card.decisionId)}
-                className="rounded p-1 hover:bg-hover text-fg-muted"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <div className="mt-3 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                size="xs"
-                data-testid={`bot-decision-reject-${card.decisionId}`}
-                disabled={isBusy}
-                onClick={() => void handleDecision(card.decisionId, "rejected")}
-              >
-                拒绝
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                size="xs"
-                data-testid={`bot-decision-approve-${card.decisionId}`}
-                disabled={isBusy}
-                onClick={() => void handleDecision(card.decisionId, "approved")}
-              >
-                同意
-              </Button>
-            </div>
-          </div>
-        );
-      })}
-
-      {hiddenCount > 0 && (
-        <div
-          data-testid="bot-decision-dismissed-bar"
-          className="flex items-center justify-between rounded-xl px-3 py-1.5 text-xs bg-sidebar border border-subtle text-fg-secondary"
+      <span className="truncate">{statusText}</span>
+      {activeTickets.length > 0 && (
+        <button
+          type="button"
+          data-testid="bot-activity-open-tasks-btn"
+          onClick={() => openImRightPanelTab("tasks")}
+          className="shrink-0 font-medium text-accent hover:opacity-85"
         >
-          <span>还有 {hiddenCount} 项待确认</span>
-          <button
-            type="button"
-            data-testid="bot-decision-reopen-btn"
-            onClick={reopenDismissedBotDecisions}
-            className="font-medium text-accent hover:opacity-85"
-          >
-            查看
-          </button>
-        </div>
+          查看任务
+        </button>
       )}
     </div>
   );
@@ -3597,7 +3538,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
               <EmptySessionWelcome />
             </div>
             <BotActivityStatusBar />
-            <BotDecisionShortCards />
+            <BotAttentionCards />
             {!isImSession && <SessionErrorCard />}
           </div>
         ) : (
@@ -3634,7 +3575,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <PendingInterruptCard platformBridge={platformBridge} />
               </>
             )}
-            <BotDecisionShortCards />
+            <BotAttentionCards />
             {!isImSession && <SessionErrorCard />}
           </div>
         )}

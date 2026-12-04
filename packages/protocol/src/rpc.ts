@@ -16,7 +16,6 @@ import {
   AssetScopeSchema,
   AttachmentRefSchema,
   BotAvatarInputSchema,
-  BotDecisionCardSchema,
   BotDetailSchema,
   BotShareScopeSchema,
   BotSummarySchema,
@@ -40,6 +39,11 @@ import {
   WorkspaceStorageStatsSchema
 } from "./models.js";
 import { SessionLibraryFileRecordSchema } from "./library.js";
+import {
+  BotTicketAttentionSchema,
+  BotTicketCardSchema,
+  BotTicketDetailSchema
+} from "./superagent.js";
 import {
   ArtifactRecordSchema,
   ContextSnapshotSchema,
@@ -206,9 +210,11 @@ export const SessionDetailSchema = z.object({
   context: ContextSnapshotSchema.optional(),
   environment: EnvironmentInfoSchema.optional(),
   usage: SessionUsageSummarySchema.optional(),
-  pendingDecisions: z.array(BotDecisionCardSchema).optional(),
+  tickets: z.array(BotTicketCardSchema).optional(),
+  pendingAttentions: z.array(BotTicketAttentionSchema).optional(),
   botProfile: SessionBotProfileSchema.optional(),
-  libraryFiles: z.array(SessionLibraryFileRecordSchema).optional()
+  libraryFiles: z.array(SessionLibraryFileRecordSchema).optional(),
+  hasMoreEvents: z.boolean().optional()
 });
 /**
  * 会话完整详情响应类型。
@@ -330,7 +336,8 @@ export const RpcMethodSchemas = {
   "session.get": {
     params: z.object({
       sessionId: z.string(),
-      afterSeq: z.number().int().nonnegative().optional()
+      afterSeq: z.number().int().nonnegative().optional(),
+      limit: z.number().int().positive().max(1000).optional()
     }),
     result: SessionDetailSchema
   },
@@ -339,6 +346,7 @@ export const RpcMethodSchemas = {
       sessionId: z.string(),
       content: z.string(),
       attachments: z.array(AttachmentRefSchema).default([]),
+      replyToMessageId: z.string().trim().min(1).optional(),
       modelId: z.string().optional(),
       permissionMode: PermissionModeSchema.optional(),
       reasoningEffort: ReasoningEffortSchema.nullable().optional(),
@@ -348,7 +356,9 @@ export const RpcMethodSchemas = {
     }),
     result: z.object({
       runId: z.string(),
-      accepted: z.boolean()
+      accepted: z.boolean(),
+      messageId: z.string().optional(),
+      threadRootId: z.string().optional()
     })
   },
   "session.steer": {
@@ -982,14 +992,54 @@ export const RpcMethodSchemas = {
     }),
     result: SessionSummarySchema
   },
-  "session.resolveBotDecision": {
+  "bot.ticket.list": {
     params: z.object({
-      sessionId: z.string().trim().min(1),
-      decisionId: z.string().trim().min(1),
-      resolution: z.enum(["approved", "rejected"])
+      botId: z.string().trim().min(1).optional(),
+      sessionId: z.string().trim().min(1).optional(),
+      includeEnded: z.boolean().default(true).optional()
+    }),
+    result: z.array(BotTicketCardSchema)
+  },
+  "bot.ticket.get": {
+    params: z.object({
+      botId: z.string().trim().min(1),
+      ticketId: z.string().trim().min(1)
+    }),
+    result: BotTicketDetailSchema
+  },
+  "bot.ticket.stop": {
+    params: z.object({
+      botId: z.string().trim().min(1),
+      ticketId: z.string().trim().min(1),
+      reason: z.string().trim().max(300).optional()
+    }),
+    result: BotTicketCardSchema
+  },
+  "bot.ticket.retry": {
+    params: z.object({
+      botId: z.string().trim().min(1),
+      ticketId: z.string().trim().min(1)
+    }),
+    result: BotTicketCardSchema
+  },
+  "bot.thread.unsubscribe": {
+    params: z.object({
+      botId: z.string().trim().min(1),
+      thread: z.string().trim().min(1)
     }),
     result: z.object({
-      resolved: z.boolean()
+      unsubscribed: z.boolean()
+    })
+  },
+  "session.thread.get": {
+    params: z.object({
+      sessionId: z.string().trim().min(1),
+      rootMessageId: z.string().trim().min(1)
+    }),
+    result: z.object({
+      rootEvent: HarnessEventEnvelopeSchema.nullable(),
+      events: z.array(HarnessEventEnvelopeSchema),
+      tickets: z.array(BotTicketCardSchema)
     })
   }
 } as const;

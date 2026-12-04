@@ -1,18 +1,14 @@
 import { z } from "zod";
 import { ArtifactRecordSchema } from "./events.js";
-import { SessionLibraryFileRecordSchema } from "./library.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
-  ActiveBotRoutineSummarySchema,
   BotAvatarSchema,
   DiscoveredModelSchema,
   ImageGenerationConfigSchema,
   LlmProviderIdSchema,
-  MessageSenderSchema,
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
-  ScheduledBotRoutineSpecSchema,
   TerminalIdSchema,
   VideoGenerationConfigSchema,
   WorkspaceStorageStatsSchema
@@ -162,6 +158,9 @@ export const OrganizationSummarySchema = z.object({
   systemInstructionsPrefix: z.string(),
   botModelId: z.string().nullable().optional(),
   botReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  botRouterModelId: z.string().nullable().optional(),
+  botRouterReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  botMaxWorkers: z.number().int().min(1).max(16).optional(),
   mcpPolicy: McpSecurityPolicySchema.optional(),
   webToolsConfig: OrgWebToolsSettingsSchema.optional(),
   createdAt: z.string(),
@@ -1395,67 +1394,6 @@ export const ActiveCloudSessionItemSchema = z.object({
 export type ActiveCloudSessionItem = z.infer<typeof ActiveCloudSessionItemSchema>;
 
 /**
- * 传入轻量 Bot 沙箱的历史对话消息摘要 Schema。
- * @author ding.shichen
- */
-export const InternalBotHistoryMessageSchema = z.object({
-  role: z.enum(["user", "assistant"]),
-  content: z.string(),
-  sender: MessageSenderSchema.optional()
-});
-export type InternalBotHistoryMessage = z.infer<typeof InternalBotHistoryMessageSchema>;
-
-/**
- * 中控向轻量无桌面沙箱发起单次云端 Bot 调用或恢复拍板的内部请求 Schema。
- * @author ding.shichen
- */
-export const InternalBotInvokeRequestSchema = z.object({
-  invocationId: z.string().min(1),
-  sessionId: z.string().min(1),
-  sessionKind: z.enum(["bot_dm", "group"]),
-  botId: z.string().min(1),
-  botName: z.string().min(1),
-  instructions: z.string().default(""),
-  memoryContent: z.string().default(""),
-  memoryScopeKey: z.string().min(1).optional(),
-  triggerKind: z.enum(["message", "routine_due", "decision_resume", "onboarding"]),
-  modelId: z.string().optional(),
-  reasoningEffort: ReasoningEffortSchema.optional(),
-  history: z.array(InternalBotHistoryMessageSchema).default([]),
-  incomingText: z.string().default(""),
-  activeRoutines: z.array(ActiveBotRoutineSummarySchema).optional(),
-  resumeDecision: z
-    .object({
-      decisionId: z.string().min(1),
-      resolution: z.enum(["approved", "rejected"])
-    })
-    .optional()
-});
-export type InternalBotInvokeRequest = z.infer<typeof InternalBotInvokeRequestSchema>;
-
-/**
- * 轻量无桌面沙箱执行云端 Bot 单次调用的返回结果 Schema。
- * @author ding.shichen
- */
-export const InternalBotInvokeResponseSchema = z.object({
-  status: z.enum(["completed", "silent", "decision_requested", "aborted"]),
-  quickReplyContent: z.string().optional(),
-  replyContent: z.string().optional(),
-  decision: z
-    .object({
-      actionSummary: z.string().min(1),
-      consequence: z.string().min(1)
-    })
-    .optional(),
-  scheduledRoutines: z.array(ScheduledBotRoutineSpecSchema).default([]),
-  cancelledRoutineIds: z.array(z.string().min(1)).optional(),
-  updatedMemoryContent: z.string().optional(),
-  artifacts: z.array(ArtifactRecordSchema).optional(),
-  producedFiles: z.array(SessionLibraryFileRecordSchema).optional()
-});
-export type InternalBotInvokeResponse = z.infer<typeof InternalBotInvokeResponseSchema>;
-
-/**
  * 沙箱守护进程运行态与忙碌原因探测响应 Schema（GET /internal/status）。
  * @author ding.shichen
  */
@@ -1547,28 +1485,3 @@ export const SingleSpaceUpgradeResultSchema = z.object({
   error: z.string().optional()
 });
 export type SingleSpaceUpgradeResult = z.infer<typeof SingleSpaceUpgradeResultSchema>;
-
-/**
- * 中控向轻量无桌面沙箱发起云端 Bot 调用取消的内部请求 Schema。
- * @author ding.shichen
- */
-export const InternalBotAbortRequestSchema = z
-  .object({
-    invocationId: z.string().min(1).optional(),
-    sessionId: z.string().min(1).optional(),
-    botId: z.string().min(1).optional()
-  })
-  .refine((val) => Boolean(val.invocationId || val.sessionId || val.botId), {
-    message: "至少需要指定 invocationId、sessionId 或 botId 之一"
-  });
-export type InternalBotAbortRequest = z.infer<typeof InternalBotAbortRequestSchema>;
-
-/**
- * 轻量无桌面沙箱执行云端 Bot 取消的返回结果 Schema。
- * @author ding.shichen
- */
-export const InternalBotAbortResponseSchema = z.object({
-  aborted: z.boolean(),
-  abortedInvocationIds: z.array(z.string()).default([])
-});
-export type InternalBotAbortResponse = z.infer<typeof InternalBotAbortResponseSchema>;

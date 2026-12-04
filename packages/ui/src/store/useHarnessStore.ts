@@ -18,10 +18,13 @@ import {
   type AuthUser,
   type BotAvatar,
   type BotAvatarInput,
-  type BotDecisionCard,
   type BotDetail,
+  type BotRouterState,
   type BotShareScope,
   type BotSummary,
+  type BotTicketAttention,
+  type BotTicketCard,
+  type BotTicketDetail,
   type ClarifyingQuestion,
   type ContextSnapshot,
   type CreateOrgShareInput,
@@ -210,14 +213,109 @@ export interface UiChatMessage {
   turnUserMessageId?: string;
   checkpointId?: string;
   runId?: string;
+  threadRootId?: string;
+  replyToMessageId?: string;
+  ticketId?: string;
 }
 
-export interface UiBotActivity {
+export interface UiBotRouterActivity {
   botId: string;
   botName: string;
-  invocationId: string;
-  state: "thinking" | "working";
+  state: BotRouterState;
   updatedAt: string;
+  optimistic?: boolean;
+}
+
+interface SuperagentEventSlice {
+  tickets: BotTicketCard[];
+  pendingAttentions: BotTicketAttention[];
+  routerStates: UiBotRouterActivity[];
+}
+
+/**
+ * Super-agent 事件的单一归约函数（回放与实时路径共享，保证双路径状态完全一致）。
+ * @author ding.shichen
+ */
+function reduceSuperagentEvent(
+  slice: SuperagentEventSlice,
+  env: HarnessEventEnvelope
+): SuperagentEventSlice {
+  const ev = env.event;
+  switch (ev.type) {
+    case "bot.ticket.updated": {
+      const nextTicket = ev.ticket;
+      const tickets = [
+        nextTicket,
+        ...slice.tickets.filter((t) => t.ticketId !== nextTicket.ticketId)
+      ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      let pendingAttentions = slice.pendingAttentions;
+      if (nextTicket.ended || !nextTicket.attention) {
+        pendingAttentions = pendingAttentions.filter((a) => a.ticketId !== nextTicket.ticketId);
+      }
+      const routerStates = slice.routerStates.filter(
+        (r) => !(r.botId === nextTicket.botId && r.optimistic)
+      );
+      return { tickets, pendingAttentions, routerStates };
+    }
+    case "bot.attention.requested": {
+      const att = ev.attention;
+      const pendingAttentions = [
+        ...slice.pendingAttentions.filter(
+          (a) => a.id !== att.id && a.ticketId !== att.ticketId
+        ),
+        att
+      ];
+      const routerStates = slice.routerStates.filter(
+        (r) => !(r.botId === att.botId && r.optimistic)
+      );
+      return { ...slice, pendingAttentions, routerStates };
+    }
+    case "bot.attention.resolved": {
+      const pendingAttentions = slice.pendingAttentions.filter(
+        (a) => a.id !== ev.attentionId && a.ticketId !== ev.ticketId
+      );
+      return { ...slice, pendingAttentions };
+    }
+    case "bot.router.state": {
+      const others = slice.routerStates.filter((r) => r.botId !== ev.botId);
+      const routerStates =
+        ev.state === "idle"
+          ? others
+          : [
+              ...others,
+              {
+                botId: ev.botId,
+                botName: ev.botName,
+                state: ev.state,
+                updatedAt: env.timestamp
+              }
+            ];
+      return { ...slice, routerStates };
+    }
+    case "message.completed": {
+      if (ev.sender?.kind === "bot") {
+        const bid = ev.sender.id;
+        if (slice.routerStates.some((r) => r.botId === bid && r.optimistic)) {
+          return {
+            ...slice,
+            routerStates: slice.routerStates.filter((r) => !(r.botId === bid && r.optimistic))
+          };
+        }
+      }
+      return slice;
+    }
+    case "bot.notice": {
+      if (ev.botId && slice.routerStates.some((r) => r.botId === ev.botId && r.optimistic)) {
+        return {
+          ...slice,
+          routerStates: slice.routerStates.filter((r) => !(r.botId === ev.botId && r.optimistic))
+        };
+      }
+      return slice;
+    }
+    default:
+      return slice;
+  }
 }
 
 /**
@@ -446,7 +544,7 @@ export interface UiCompactionRecord {
 
 export type SsoFlowState = "idle" | "waiting_browser" | "exchanging" | "popup_callback_done";
 
-export type ImRightPanelTab = "details" | "library" | "members";
+export type ImRightPanelTab = "details" | "tasks" | "library" | "members";
 
 /**
  * UI 本地待提交批注：在协议 InlineDiffComment 基础上附加客户端稳定 id，
@@ -818,12 +916,20 @@ export interface HarnessUiState {
   pendingSearchTarget: PendingSearchLocateState | null;
   highlightedMessageId: string | null;
 
-  // 云端 Bot、群聊成员、实时状态与非阻塞拍板短卡片（仅 executionMode === "cloud" 有效）
+  // 云端 Bot、群聊成员、Super-agent 任务工单、Router 状态、话题与 Attention 卡片（仅 executionMode === "cloud" 有效）
   bots: BotSummary[];
   orgMembers: OrgDirectoryMember[];
-  activeBotActivities: UiBotActivity[];
-  pendingBotDecisions: BotDecisionCard[];
-  dismissedDecisionIds: Record<string, boolean>;
+  botRouterStates: UiBotRouterActivity[];
+  sessionTickets: BotTicketCard[];
+  pendingBotAttentions: BotTicketAttention[];
+  dismissedAttentionIds: Record<string, boolean>;
+  activeThreadRootId: string | null;
+  activeThreadRootEvent: HarnessEventEnvelope | null;
+  activeThreadEvents: HarnessEventEnvelope[];
+  activeThreadTickets: BotTicketCard[];
+  activeThreadLoading: boolean;
+  selectedTicketDetail: BotTicketDetail | null;
+  selectedTicketLoading: boolean;
   activeSessionBotProfile: (SessionBotProfile & { sessionId: string }) | null;
   sessionLibraryFiles: SessionLibraryFileRecord[];
   sessionLibrarySessionId: string | null;
@@ -1035,7 +1141,10 @@ export interface HarnessUiState {
 
   addPendingAttachment: (att: AttachmentRef, targetSessionId?: string | null) => void;
   removePendingAttachment: (id: string) => void;
-  sendMessage: (content: string, options?: { skillId?: string }) => Promise<boolean>;
+  sendMessage: (
+    content: string,
+    options?: { skillId?: string; replyToMessageId?: string }
+  ) => Promise<boolean>;
   editAndResendMessage: (input: {
     messageId: string;
     content: string;
@@ -1240,12 +1349,18 @@ export interface HarnessUiState {
     addBotIds?: string[];
     removeParticipant?: { type: "user" | "bot"; id: string };
   }) => Promise<SessionSummary | null>;
-  resolveCloudBotDecision: (
-    decisionId: string,
-    resolution: "approved" | "rejected"
-  ) => Promise<void>;
-  dismissCloudBotDecisionCard: (decisionId: string) => void;
-  reopenDismissedBotDecisions: () => void;
+  replyBotAttention: (attention: BotTicketAttention, replyText: string) => Promise<boolean>;
+  dismissBotAttentionCard: (attentionId: string) => void;
+  reopenDismissedBotAttentions: () => void;
+  openThread: (rootMessageId: string) => Promise<void>;
+  closeThread: () => void;
+  sendThreadReply: (rootMessageId: string, content: string) => Promise<boolean>;
+  refreshSessionTickets: () => Promise<void>;
+  openTicketDetail: (botId: string, ticketId: string) => Promise<void>;
+  closeTicketDetail: () => void;
+  stopBotTicket: (botId: string, ticketId: string, reason?: string) => Promise<void>;
+  retryBotTicket: (botId: string, ticketId: string) => Promise<void>;
+  unsubscribeBotThread: (botId: string, thread: string) => Promise<void>;
   applyEventEnvelope: (env: HarnessEventEnvelope) => void;
 }
 
@@ -1415,7 +1530,17 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   takeoverVncError: null as string | null,
   sessionError: null as SessionErrorState | null,
   mcpWarnings: [] as McpRuntimeWarningItem[],
-  activeBotActivities: [] as UiBotActivity[],
+  botRouterStates: [] as UiBotRouterActivity[],
+  sessionTickets: [] as BotTicketCard[],
+  pendingBotAttentions: [] as BotTicketAttention[],
+  dismissedAttentionIds: {} as Record<string, boolean>,
+  activeThreadRootId: null as string | null,
+  activeThreadRootEvent: null as HarnessEventEnvelope | null,
+  activeThreadEvents: [] as HarnessEventEnvelope[],
+  activeThreadTickets: [] as BotTicketCard[],
+  activeThreadLoading: false,
+  selectedTicketDetail: null as BotTicketDetail | null,
+  selectedTicketLoading: false,
   activeSessionControl: null as SessionControlState | null,
   sessionControlTakenOverBy: null as TakenOverByInfo | null,
   takingOverControl: false,
@@ -2287,8 +2412,9 @@ function buildMessagesFromEvents(
   checkpoints: TurnCheckpoint[];
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
-  pendingBotDecisions: BotDecisionCard[];
-  activeBotActivities: UiBotActivity[];
+  sessionTickets: BotTicketCard[];
+  pendingBotAttentions: BotTicketAttention[];
+  botRouterStates: UiBotRouterActivity[];
   sessionError: SessionErrorState | null;
   mcpWarnings: McpRuntimeWarningItem[];
   sessionUsage: SessionUsageSummary;
@@ -2304,8 +2430,11 @@ function buildMessagesFromEvents(
   const checkpoints: TurnCheckpoint[] = [];
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
-  const decisionsMap = new Map<string, BotDecisionCard>();
-  const botActivityMap = new Map<string, UiBotActivity>();
+  let saSlice: SuperagentEventSlice = {
+    tickets: [],
+    pendingAttentions: [],
+    routerStates: []
+  };
   let sessionError: SessionErrorState | null = null;
   let mcpWarnings: McpRuntimeWarningItem[] = [];
   let sessionUsage = createEmptySessionUsage();
@@ -2393,6 +2522,8 @@ function buildMessagesFromEvents(
           role: "user",
           text: ev.content,
           ...(ev.sender ? { sender: ev.sender } : {}),
+          ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
+          ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
           attachments: ev.attachments,
           toolCalls: [],
           diffs: [],
@@ -2429,6 +2560,9 @@ function buildMessagesFromEvents(
         msg.text = ev.content;
         if (ev.sender) msg.sender = ev.sender;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
+        if (ev.threadRootId) msg.threadRootId = ev.threadRootId;
+        if (ev.replyToMessageId) msg.replyToMessageId = ev.replyToMessageId;
+        if (ev.ticketId) msg.ticketId = ev.ticketId;
         msg.segments = finalizeSegmentsOnComplete(
           msg.segments,
           ev.content,
@@ -2442,6 +2576,7 @@ function buildMessagesFromEvents(
         }
         msg.isStreaming = false;
         msg.optimistic = false;
+        saSlice = reduceSuperagentEvent(saSlice, env);
         break;
       }
       case "checkpoint.recorded": {
@@ -2624,13 +2759,11 @@ function buildMessagesFromEvents(
           timestamp: env.timestamp
         }));
         break;
-      case "bot.decision.requested":
-        if (ev.decision.status === "pending") {
-          decisionsMap.set(ev.decision.decisionId, ev.decision);
-        }
-        break;
-      case "bot.decision.resolved":
-        decisionsMap.delete(ev.decisionId);
+      case "bot.ticket.updated":
+      case "bot.attention.requested":
+      case "bot.attention.resolved":
+      case "bot.router.state":
+        saSlice = reduceSuperagentEvent(saSlice, env);
         break;
       case "bot.notice":
         messages.push({
@@ -2649,22 +2782,8 @@ function buildMessagesFromEvents(
           isStreaming: false,
           seq: env.seq
         });
+        saSlice = reduceSuperagentEvent(saSlice, env);
         break;
-      case "bot.activity": {
-        const actKey = `${ev.botId}:${ev.invocationId}`;
-        if (ev.state === "idle") {
-          botActivityMap.delete(actKey);
-        } else {
-          botActivityMap.set(actKey, {
-            botId: ev.botId,
-            botName: ev.botName,
-            invocationId: ev.invocationId,
-            state: ev.state,
-            updatedAt: env.timestamp
-          });
-        }
-        break;
-      }
       case "error":
         messages = settleMessagesOnTerminate(messages, true);
         sessionError = {
@@ -2714,8 +2833,9 @@ function buildMessagesFromEvents(
     checkpoints,
     compactions,
     pendingInterrupt,
-    pendingBotDecisions: Array.from(decisionsMap.values()),
-    activeBotActivities: Array.from(botActivityMap.values()),
+    sessionTickets: saSlice.tickets,
+    pendingBotAttentions: saSlice.pendingAttentions,
+    botRouterStates: saSlice.routerStates,
     sessionError,
     mcpWarnings,
     sessionUsage,
@@ -3560,9 +3680,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   highlightedMessageId: null,
   bots: [],
   orgMembers: [],
-  activeBotActivities: [],
-  pendingBotDecisions: [],
-  dismissedDecisionIds: {},
+  botRouterStates: [],
+  sessionTickets: [],
+  pendingBotAttentions: [],
+  dismissedAttentionIds: {},
+  activeThreadRootId: null,
+  activeThreadRootEvent: null,
+  activeThreadEvents: [],
+  activeThreadTickets: [],
+  activeThreadLoading: false,
+  selectedTicketDetail: null,
+  selectedTicketLoading: false,
   activeSessionBotProfile: null,
   sessionLibraryFiles: [],
   sessionLibrarySessionId: null,
@@ -5109,9 +5237,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? {
             bots: [],
             orgMembers: [],
-            activeBotActivities: [],
-            pendingBotDecisions: [],
-            dismissedDecisionIds: {},
+            botRouterStates: [],
+            sessionTickets: [],
+            pendingBotAttentions: [],
+            dismissedAttentionIds: {},
+            activeThreadRootId: null,
+            activeThreadRootEvent: null,
+            activeThreadEvents: [],
+            activeThreadTickets: [],
+            activeThreadLoading: false,
+            selectedTicketDetail: null,
+            selectedTicketLoading: false,
             activeSessionBotProfile: null,
             sessionLibraryFiles: [],
             sessionLibrarySessionId: null,
@@ -7049,13 +7185,28 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           isControlCenterVncUrl(built.pendingInterrupt.vncUrl)
             ? { ...built.pendingInterrupt, vncUrl: undefined }
             : built.pendingInterrupt,
-        pendingBotDecisions: detail.pendingDecisions ?? built.pendingBotDecisions,
-        activeBotActivities:
-          built.activeBotActivities.length > 0
-            ? built.activeBotActivities
+        sessionTickets: Array.isArray(detail.tickets) ? detail.tickets : built.sessionTickets,
+        pendingBotAttentions: Array.isArray(detail.pendingAttentions)
+          ? detail.pendingAttentions
+          : built.pendingBotAttentions,
+        botRouterStates:
+          built.botRouterStates.length > 0
+            ? built.botRouterStates
             : isSameSession
-              ? s.activeBotActivities.filter((a) => a.invocationId === "__optimistic__")
+              ? s.botRouterStates.filter((a) => a.optimistic)
               : [],
+        ...(isSameSession
+          ? {}
+          : {
+              dismissedAttentionIds: {},
+              activeThreadRootId: null,
+              activeThreadRootEvent: null,
+              activeThreadEvents: [],
+              activeThreadTickets: [],
+              activeThreadLoading: false,
+              selectedTicketDetail: null,
+              selectedTicketLoading: false
+            }),
         interruptSubmitting: false,
         interruptError: null,
         takeoverVncBaseUrl:
@@ -7787,7 +7938,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       };
     }),
 
-  sendMessage: async (content: string, options?: { skillId?: string }) => {
+  sendMessage: async (
+    content: string,
+    options?: { skillId?: string; replyToMessageId?: string }
+  ) => {
     const preState = get();
     const offlineLocked =
       preState.executionMode === "cloud" &&
@@ -7832,16 +7986,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       get().executionMode === "cloud" &&
       (currentActiveSessForSend?.kind === "bot_dm" ||
         currentActiveSessForSend?.kind === "group");
-    const optimisticBotActivity: UiBotActivity | null =
+    const optimisticRouterState: UiBotRouterActivity | null =
       isCloudImSession &&
       currentActiveSessForSend?.kind === "bot_dm" &&
       currentActiveSessForSend.botId
         ? {
             botId: currentActiveSessForSend.botId,
             botName: currentActiveSessForSend.title,
-            invocationId: "__optimistic__",
             state: "thinking",
-            updatedAt: now
+            updatedAt: now,
+            optimistic: true
           }
         : null;
 
@@ -7905,13 +8059,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         optUserMsg,
         ...(isCloudImSession ? [] : [optAstMsg])
       ],
-      ...(optimisticBotActivity
+      ...(optimisticRouterState
         ? {
-            activeBotActivities: s.activeBotActivities.some(
-              (a) => a.botId === optimisticBotActivity.botId
+            botRouterStates: s.botRouterStates.some(
+              (a) => a.botId === optimisticRouterState.botId
             )
-              ? s.activeBotActivities
-              : [...s.activeBotActivities, optimisticBotActivity]
+              ? s.botRouterStates
+              : [...s.botRouterStates, optimisticRouterState]
           }
         : {}),
       sessionError: null,
@@ -7924,19 +8078,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
       set((s) => {
         const hasOpt = s.messages.some((m) => m.id === optUserId || m.id === optAstId);
-        const hasOptActivity = s.activeBotActivities.some(
-          (a) => a.invocationId === "__optimistic__"
-        );
-        if (!hasOpt && !hasOptActivity) return {};
+        const hasOptRouter = s.botRouterStates.some((a) => a.optimistic);
+        if (!hasOpt && !hasOptRouter) return {};
         return {
           ...(hasOpt
             ? { messages: s.messages.filter((m) => m.id !== optUserId && m.id !== optAstId) }
             : {}),
-          ...(hasOptActivity
+          ...(hasOptRouter
             ? {
-                activeBotActivities: s.activeBotActivities.filter(
-                  (a) => a.invocationId !== "__optimistic__"
-                )
+                botRouterStates: s.botRouterStates.filter((a) => !a.optimistic)
               }
             : {})
         };
@@ -7978,7 +8128,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sessionId: activeSessionId,
         content,
         attachments: attachmentsToSend,
-        ...(matchedSkillId ? { skillId: matchedSkillId } : {})
+        ...(matchedSkillId ? { skillId: matchedSkillId } : {}),
+        ...(options?.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {})
       });
       if (inFlightOptimisticTurn === optimisticHandle) {
         inFlightOptimisticTurn = null;
@@ -8438,11 +8589,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         if (res?.aborted) {
           const stoppedIds = new Set(res.abortedBotIds ?? (options?.botId ? [options.botId] : []));
           set((s) => ({
-            activeBotActivities:
+            botRouterStates:
               stoppedIds.size > 0
-                ? s.activeBotActivities.filter((a) => !stoppedIds.has(a.botId))
+                ? s.botRouterStates.filter((a) => !stoppedIds.has(a.botId))
                 : []
           }));
+          void get().refreshSessionTickets();
         } else if (res?.reason) {
           get().showToast(res.reason);
         }
@@ -9795,26 +9947,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ]
     }));
     await get().selectSession(created.session.id, true);
-    set((s) => {
-      if (
-        s.activeSessionId !== created.session.id ||
-        s.messages.length > 0 ||
-        s.activeBotActivities.length > 0
-      ) {
-        return {};
-      }
-      return {
-        activeBotActivities: [
-          {
-            botId: created.bot.id,
-            botName: created.bot.name,
-            invocationId: "__optimistic__",
-            state: "thinking",
-            updatedAt: new Date().toISOString()
-          }
-        ]
-      };
-    });
     return created.session;
   },
 
@@ -9885,8 +10017,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             }
           : msg
       ),
-      activeBotActivities: s.activeBotActivities.map((act) =>
+      botRouterStates: s.botRouterStates.map((act) =>
         act.botId === updated.id ? { ...act, botName: updated.name } : act
+      ),
+      sessionTickets: s.sessionTickets.map((t) =>
+        t.botId === updated.id ? { ...t, botName: updated.name } : t
       )
     }));
     clearCloudSessionBuckets();
@@ -9981,35 +10116,172 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return updated;
   },
 
-  resolveCloudBotDecision: async (decisionId, resolution) => {
+  replyBotAttention: async (attention, replyText) => {
     const { activeSessionId, client } = get();
-    if (!activeSessionId) return;
-    await client.call("session.resolveBotDecision", {
-      sessionId: activeSessionId,
-      decisionId,
-      resolution
+    const targetSessionId = attention.sessionId || activeSessionId;
+    const trimmed = replyText.trim();
+    if (!targetSessionId || !trimmed) return false;
+    await client.call("session.send", {
+      sessionId: targetSessionId,
+      content: trimmed,
+      attachments: [],
+      ...(attention.threadRootId ? { replyToMessageId: attention.threadRootId } : {})
     });
     set((s) => {
-      const nextDismissed = { ...s.dismissedDecisionIds };
-      delete nextDismissed[decisionId];
+      const nextDismissed = { ...s.dismissedAttentionIds };
+      delete nextDismissed[attention.id];
       return {
-        pendingBotDecisions: s.pendingBotDecisions.filter((d) => d.decisionId !== decisionId),
-        dismissedDecisionIds: nextDismissed
+        pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.id !== attention.id),
+        dismissedAttentionIds: nextDismissed
       };
     });
+    return true;
   },
 
-  dismissCloudBotDecisionCard: (decisionId) => {
+  dismissBotAttentionCard: (attentionId) => {
     set((s) => ({
-      dismissedDecisionIds: {
-        ...s.dismissedDecisionIds,
-        [decisionId]: true
+      dismissedAttentionIds: {
+        ...s.dismissedAttentionIds,
+        [attentionId]: true
       }
     }));
   },
 
-  reopenDismissedBotDecisions: () => {
-    set({ dismissedDecisionIds: {} });
+  reopenDismissedBotAttentions: () => {
+    set({ dismissedAttentionIds: {} });
+  },
+
+  openThread: async (rootMessageId) => {
+    const { activeSessionId, client } = get();
+    if (!activeSessionId || !rootMessageId) return;
+    set({
+      activeThreadRootId: rootMessageId,
+      activeThreadLoading: true
+    });
+    try {
+      const detail = await client.call("session.thread.get", {
+        sessionId: activeSessionId,
+        rootMessageId
+      });
+      if (get().activeSessionId !== activeSessionId || get().activeThreadRootId !== rootMessageId) {
+        return;
+      }
+      set({
+        activeThreadRootEvent: detail.rootEvent,
+        activeThreadEvents: detail.events,
+        activeThreadTickets: detail.tickets,
+        activeThreadLoading: false
+      });
+    } catch (err) {
+      set({ activeThreadLoading: false });
+      get().showToast(err instanceof Error ? err.message : "加载话题失败");
+    }
+  },
+
+  closeThread: () => {
+    set({
+      activeThreadRootId: null,
+      activeThreadRootEvent: null,
+      activeThreadEvents: [],
+      activeThreadTickets: [],
+      activeThreadLoading: false
+    });
+  },
+
+  sendThreadReply: async (rootMessageId, content) => {
+    const { activeSessionId, client } = get();
+    const trimmed = content.trim();
+    if (!activeSessionId || !rootMessageId || !trimmed) return false;
+    await client.call("session.send", {
+      sessionId: activeSessionId,
+      content: trimmed,
+      attachments: [],
+      replyToMessageId: rootMessageId
+    });
+    return true;
+  },
+
+  refreshSessionTickets: async () => {
+    const { activeSessionId, client, executionMode } = get();
+    if (!activeSessionId || executionMode !== "cloud") return;
+    try {
+      const tickets = await client.call("bot.ticket.list", { sessionId: activeSessionId });
+      if (get().activeSessionId === activeSessionId && Array.isArray(tickets)) {
+        set({ sessionTickets: tickets });
+      }
+    } catch {
+      // 忽略瞬时刷新失败
+    }
+  },
+
+  openTicketDetail: async (botId, ticketId) => {
+    const { client } = get();
+    set({ selectedTicketLoading: true });
+    try {
+      const detail = await client.call("bot.ticket.get", { botId, ticketId });
+      set({ selectedTicketDetail: detail, selectedTicketLoading: false });
+    } catch (err) {
+      set({ selectedTicketLoading: false });
+      get().showToast(err instanceof Error ? err.message : "获取任务详情失败");
+    }
+  },
+
+  closeTicketDetail: () => {
+    set({ selectedTicketDetail: null, selectedTicketLoading: false });
+  },
+
+  stopBotTicket: async (botId, ticketId, reason) => {
+    const { client } = get();
+    try {
+      const updated = await client.call("bot.ticket.stop", {
+        botId,
+        ticketId,
+        ...(reason ? { reason } : {})
+      });
+      set((s) => ({
+        sessionTickets: [
+          updated,
+          ...s.sessionTickets.filter((t) => t.ticketId !== updated.ticketId)
+        ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.ticketId !== updated.ticketId),
+        ...(s.selectedTicketDetail?.ticketId === updated.ticketId
+          ? { selectedTicketDetail: { ...s.selectedTicketDetail, ...updated } }
+          : {})
+      }));
+      get().showToast("已停止任务");
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "停止任务失败");
+    }
+  },
+
+  retryBotTicket: async (botId, ticketId) => {
+    const { client } = get();
+    try {
+      const updated = await client.call("bot.ticket.retry", { botId, ticketId });
+      set((s) => ({
+        sessionTickets: [
+          updated,
+          ...s.sessionTickets.filter((t) => t.ticketId !== updated.ticketId)
+        ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        ...(s.selectedTicketDetail?.ticketId === updated.ticketId
+          ? { selectedTicketDetail: { ...s.selectedTicketDetail, ...updated } }
+          : {})
+      }));
+      get().showToast("已重新派发任务");
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "重试任务失败");
+    }
+  },
+
+  unsubscribeBotThread: async (botId, thread) => {
+    const { client } = get();
+    try {
+      await client.call("bot.thread.unsubscribe", { botId, thread });
+      get().showToast("已取消关注该话题");
+      void get().refreshSessionTickets();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "取消关注失败");
+    }
   },
 
   applyEventEnvelope: (env: HarnessEventEnvelope) => {
@@ -10290,8 +10562,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextAutoOpened = s.browserAutoOpenedForTakeover;
       let nextSessionControl = s.activeSessionControl;
       let nextTakenOverBy = s.sessionControlTakenOverBy;
-      let nextPendingBotDecisions = s.pendingBotDecisions;
-      let nextBotActivities = s.activeBotActivities;
+      let nextSaSlice: SuperagentEventSlice = {
+        tickets: s.sessionTickets,
+        pendingAttentions: s.pendingBotAttentions,
+        routerStates: s.botRouterStates
+      };
+      let nextActiveThreadEvents = s.activeThreadEvents;
+      let nextActiveThreadTickets = s.activeThreadTickets;
+      let nextSelectedTicketDetail = s.selectedTicketDetail;
       let nextPreviewUpdate: string | undefined;
       const isImActiveSession = isBotOrGroupSession(resolveActiveSession(s));
 
@@ -10443,6 +10721,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               id: ev.messageId,
               text: ev.content,
               ...(ev.sender ? { sender: ev.sender } : {}),
+              ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
+              ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
               attachments: ev.attachments ?? nextMsgs[optIdx]!.attachments,
               createdAt: env.timestamp,
               seq: env.seq,
@@ -10463,6 +10743,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               role: "user",
               text: ev.content,
               ...(ev.sender ? { sender: ev.sender } : {}),
+              ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
+              ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
               attachments: ev.attachments,
               toolCalls: [],
               diffs: [],
@@ -10514,6 +10796,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             ...cur,
             text: ev.content,
             ...(ev.sender ? { sender: ev.sender } : {}),
+            ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
+            ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
+            ...(ev.ticketId ? { ticketId: ev.ticketId } : {}),
             reasoning: nextReasoning,
             segments: finalizeSegmentsOnComplete(
               cur.segments,
@@ -10530,14 +10815,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             const oneLine = ev.content.replace(/\s+/g, " ").trim().slice(0, 72);
             nextPreviewUpdate = ev.sender?.name ? `${ev.sender.name}：${oneLine}` : oneLine;
           }
-          if (ev.sender?.kind === "bot") {
-            const botId = ev.sender.id;
-            if (nextBotActivities.some((a) => a.botId === botId && a.invocationId === "__optimistic__")) {
-              nextBotActivities = nextBotActivities.filter(
-                (a) => !(a.botId === botId && a.invocationId === "__optimistic__")
-              );
-            }
-          }
+          nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
           if (ev.usage) {
             nextSessionUsage = mergeUsageIntoSessionSummary(nextSessionUsage, ev.usage, 1);
           }
@@ -10833,20 +11111,25 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           }
           break;
         }
-        case "bot.decision.requested":
-          if (ev.decision.status === "pending") {
-            nextPendingBotDecisions = [
-              ...nextPendingBotDecisions.filter(
-                (item) => item.decisionId !== ev.decision.decisionId
-              ),
-              ev.decision
+        case "bot.ticket.updated":
+          nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
+          if (
+            s.activeThreadRootId &&
+            ev.ticket.threadRootId === s.activeThreadRootId
+          ) {
+            nextActiveThreadTickets = [
+              ev.ticket,
+              ...nextActiveThreadTickets.filter((t) => t.ticketId !== ev.ticket.ticketId)
             ];
           }
+          if (nextSelectedTicketDetail?.ticketId === ev.ticket.ticketId) {
+            nextSelectedTicketDetail = { ...nextSelectedTicketDetail, ...ev.ticket };
+          }
           break;
-        case "bot.decision.resolved":
-          nextPendingBotDecisions = nextPendingBotDecisions.filter(
-            (item) => item.decisionId !== ev.decisionId
-          );
+        case "bot.attention.requested":
+        case "bot.attention.resolved":
+        case "bot.router.state":
+          nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
           break;
         case "bot.notice":
           nextMsgs.push({
@@ -10865,42 +11148,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             isStreaming: false,
             seq: env.seq
           });
-          if (ev.botId) {
-            const noticeBotId = ev.botId;
-            if (
-              nextBotActivities.some(
-                (a) => a.botId === noticeBotId && a.invocationId === "__optimistic__"
-              )
-            ) {
-              nextBotActivities = nextBotActivities.filter(
-                (a) => !(a.botId === noticeBotId && a.invocationId === "__optimistic__")
-              );
-            }
-          }
+          nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
           break;
-        case "bot.activity": {
-          const filtered = nextBotActivities.filter(
-            (a) =>
-              !(
-                a.botId === ev.botId &&
-                (a.invocationId === "__optimistic__" || a.invocationId === ev.invocationId)
-              )
-          );
-          nextBotActivities =
-            ev.state === "idle"
-              ? filtered
-              : [
-                  ...filtered,
-                  {
-                    botId: ev.botId,
-                    botName: ev.botName,
-                    invocationId: ev.invocationId,
-                    state: ev.state,
-                    updatedAt: env.timestamp
-                  }
-                ];
-          break;
-        }
         case "error":
           nextMsgs = settleMessagesOnTerminate(nextMsgs, true);
           nextSessionError = {
@@ -10910,6 +11159,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             timestamp: env.timestamp
           };
           break;
+      }
+
+      // 同步追加打开中的话题面板增量事件
+      if (s.activeThreadRootId) {
+        const matchesThread =
+          (ev.type === "message.user" &&
+            (ev.threadRootId === s.activeThreadRootId || ev.messageId === s.activeThreadRootId)) ||
+          (ev.type === "message.completed" &&
+            (ev.threadRootId === s.activeThreadRootId || ev.messageId === s.activeThreadRootId)) ||
+          (ev.type === "bot.attention.requested" &&
+            ev.attention.threadRootId === s.activeThreadRootId);
+        if (matchesThread && !nextActiveThreadEvents.some((item) => item.seq === env.seq)) {
+          nextActiveThreadEvents = [...nextActiveThreadEvents, env];
+        }
       }
 
       return {
@@ -10945,9 +11208,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         browserAutoOpenedForTakeover: nextAutoOpened,
         activeSessionControl: nextSessionControl,
         sessionControlTakenOverBy: nextTakenOverBy,
-        pendingBotDecisions: nextPendingBotDecisions,
-        ...(nextBotActivities !== s.activeBotActivities
-          ? { activeBotActivities: nextBotActivities }
+        sessionTickets: nextSaSlice.tickets,
+        pendingBotAttentions: nextSaSlice.pendingAttentions,
+        ...(nextSaSlice.routerStates !== s.botRouterStates
+          ? { botRouterStates: nextSaSlice.routerStates }
+          : {}),
+        ...(nextActiveThreadEvents !== s.activeThreadEvents
+          ? { activeThreadEvents: nextActiveThreadEvents }
+          : {}),
+        ...(nextActiveThreadTickets !== s.activeThreadTickets
+          ? { activeThreadTickets: nextActiveThreadTickets }
+          : {}),
+        ...(nextSelectedTicketDetail !== s.selectedTicketDetail
+          ? { selectedTicketDetail: nextSelectedTicketDetail }
           : {}),
         ...(ev.type === "session.status" ||
         ev.type === "control.transferred" ||

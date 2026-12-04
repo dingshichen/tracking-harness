@@ -905,6 +905,71 @@ export class ProviderModelService {
   }
 
   /**
+   * 解析当前组织的 Super-agent Router/Worker 模型分层与单 Bot 并发槽位配置：
+   * 未指定 Router 模型时自动回退至 Worker 模型（即组织 `bot_model_id` 或首个已启用组织模型）。
+   * @author ding.shichen
+   */
+  async resolveOrgBotRoleModels(orgId: string): Promise<{
+    router: { modelId: string; reasoningEffort?: ReasoningEffort };
+    worker: { modelId: string; reasoningEffort?: ReasoningEffort };
+    maxWorkers: number;
+  }> {
+    const worker = await this.resolveOrgBotModelConfig(orgId);
+    const orgRes = await this.db.query<{
+      bot_router_model_id: string | null;
+      bot_router_reasoning_effort: ReasoningEffort | null;
+      bot_max_workers: number | null;
+    }>(
+      `SELECT bot_router_model_id, bot_router_reasoning_effort, bot_max_workers
+       FROM cc_organizations WHERE id = $1`,
+      [orgId]
+    );
+    const row = orgRes.rows[0];
+    const maxWorkers = Math.min(16, Math.max(1, Number(row?.bot_max_workers ?? 3)));
+    const routerModelId = row?.bot_router_model_id?.trim() || null;
+    const routerEffort = row?.bot_router_reasoning_effort ?? undefined;
+    if (!routerModelId) {
+      return {
+        router: {
+          modelId: worker.modelId,
+          ...(routerEffort ?? worker.reasoningEffort
+            ? { reasoningEffort: routerEffort ?? worker.reasoningEffort }
+            : {})
+        },
+        worker,
+        maxWorkers
+      };
+    }
+    const checkRes = await this.db.query<{
+      id: string;
+      enabled: boolean;
+      provider_enabled: boolean;
+    }>(
+      `SELECT m.id, m.enabled, p.enabled AS provider_enabled
+       FROM cc_models m
+       JOIN cc_providers p ON p.id = m.provider_id
+       WHERE m.id = $1 AND m.org_id = $2 AND m.scope = 'org'`,
+      [routerModelId, orgId]
+    );
+    const found = checkRes.rows[0];
+    if (!found || !found.enabled || !found.provider_enabled) {
+      throw new HttpError(
+        400,
+        "BOT_MODEL_DISABLED",
+        "中控配置的 Router 模型已停用，请在中控管理台重新指定。"
+      );
+    }
+    return {
+      router: {
+        modelId: found.id,
+        ...(routerEffort ? { reasoningEffort: routerEffort } : {})
+      },
+      worker,
+      maxWorkers
+    };
+  }
+
+  /**
    * 解析当前组织所有 Bot 统一使用的运行模型 ID（向后兼容便捷方法）。
    * @author ding.shichen
    */
@@ -954,11 +1019,16 @@ export class ProviderModelService {
         [modelId, userId]
       );
       if (!grantRes.rows[0]) {
-        const orgBotModelRes = await this.db.query<{ bot_model_id: string | null }>(
-          "SELECT bot_model_id FROM cc_organizations WHERE id = $1",
-          [orgId]
-        );
-        if (orgBotModelRes.rows[0]?.bot_model_id !== modelId) {
+        const orgBotModelRes = await this.db.query<{
+          bot_model_id: string | null;
+          bot_router_model_id: string | null;
+        }>("SELECT bot_model_id, bot_router_model_id FROM cc_organizations WHERE id = $1", [
+          orgId
+        ]);
+        const allowedBotModel =
+          orgBotModelRes.rows[0]?.bot_model_id === modelId ||
+          orgBotModelRes.rows[0]?.bot_router_model_id === modelId;
+        if (!allowedBotModel) {
           throw new HttpError(
             403,
             "MODEL_ACCESS_DENIED",

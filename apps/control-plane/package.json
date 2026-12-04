@@ -18,6 +18,7 @@
     "@tracking-harness/harness-core": "workspace:*",
     "@tracking-harness/harness-server": "workspace:*",
     "@tracking-harness/protocol": "workspace:*",
+    "@tracking-harness/superagent-core": "workspace:*",
     "croner": "^10.0.1",
     "dockerode": "^4.0.9",
     "fastify": "^5.6.0",

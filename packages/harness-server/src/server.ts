@@ -4,15 +4,20 @@ import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
-  InternalBotAbortRequestSchema,
-  InternalBotInvokeRequestSchema,
   ManagedRuntimeContextSchema,
   resolveAttachmentMimeAndKind,
   type AttachmentRef,
   type HarnessEventEnvelope,
   type IHarnessDriver,
+  type ManagedRuntimeContext,
   type SandboxRuntimeStatus
 } from "@tracking-harness/protocol";
+import {
+  SandboxRouterDeliverRequestSchema,
+  SandboxWorkerDeliverRequestSchema,
+  SandboxWorkerLaunchRequestSchema,
+  SandboxWorkerStopRequestSchema
+} from "@tracking-harness/superagent-core";
 import { createId, HarnessEngine } from "@tracking-harness/harness-core";
 import { parseSafeTerminalId, PtyManager, type TerminalSocketLike } from "./pty-manager.js";
 import { dispatchJsonRpc } from "./rpc-dispatcher.js";
@@ -237,117 +242,109 @@ export async function createHarnessServer(
     return { ok: true, managed: parsed.data.managed, modelCount: parsed.data.models.length };
   });
 
-  function applyRuntimeContextHeader(request: FastifyRequest): void {
+  function parseRuntimeContextHeader(request: FastifyRequest): ManagedRuntimeContext | undefined {
     const ctxHeader = request.headers["x-harness-runtime-context"];
     if (typeof ctxHeader === "string" && ctxHeader.trim()) {
       try {
         const decoded = JSON.parse(Buffer.from(ctxHeader, "base64url").toString("utf8"));
         const parsed = ManagedRuntimeContextSchema.safeParse(decoded);
         if (parsed.success) {
-          engine.setManagedContext(parsed.data);
+          return parsed.data;
         }
       } catch {
         // 忽略格式错误的运行时上下文头
       }
     }
+    return undefined;
   }
 
-  app.post("/internal/bot-invoke", async (request, reply) => {
+  function applyRuntimeContextHeader(request: FastifyRequest): void {
+    const ctx = parseRuntimeContextHeader(request);
+    if (ctx) {
+      engine.setManagedContext(ctx);
+    }
+  }
+
+  app.post("/internal/superagent/router/deliver", async (request, reply) => {
     if (draining) {
       return reply.status(503).send({
         error: "沙箱正在平滑升级，请稍候。",
         code: "SANDBOX_DRAINING"
       });
     }
-    applyRuntimeContextHeader(request);
-    const parsed = InternalBotInvokeRequestSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.status(400).send({ error: "Invalid bot invoke request", details: parsed.error.flatten() });
-    }
-    const acceptHeader = typeof request.headers.accept === "string" ? request.headers.accept : "";
-    const wantsStream = acceptHeader.includes("application/x-ndjson");
-
-    activeBotHttpRequests += 1;
-    const reqAbortController = new AbortController();
-    let completed = false;
-    const onAborted = () => {
-      if (!completed) {
-        reqAbortController.abort();
-      }
-    };
-    const onReplyClose = () => {
-      if (!completed) {
-        reqAbortController.abort();
-      }
-    };
-    request.raw.on("aborted", onAborted);
-    reply.raw.on("close", onReplyClose);
-
-    if (!wantsStream) {
-      try {
-        const result = await engine.invokeCloudBot(parsed.data, {
-          signal: reqAbortController.signal
-        });
-        completed = true;
-        return result;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return reply.status(500).send({ error: msg });
-      } finally {
-        activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
-        request.raw.off("aborted", onAborted);
-        reply.raw.off("close", onReplyClose);
-      }
-    }
-
-    reply.raw.writeHead(200, {
-      "Content-Type": "application/x-ndjson; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "X-Accel-Buffering": "no"
-    });
-    reply.raw.flushHeaders?.();
-
-    const writeLine = (obj: unknown) => {
-      if (reply.raw.writableEnded || reqAbortController.signal.aborted) return;
-      reply.raw.write(`${JSON.stringify(obj)}\n`);
-    };
-
-    try {
-      const response = await engine.invokeCloudBot(parsed.data, {
-        signal: reqAbortController.signal,
-        onQuickReply: (content) => {
-          writeLine({ type: "quick_reply", content });
-        },
-        onActivityChange: (state) => {
-          writeLine({ type: "activity", state });
-        }
-      });
-      completed = true;
-      writeLine({ type: "result", response });
-    } catch (err) {
-      if (!reqAbortController.signal.aborted) {
-        const msg = err instanceof Error ? err.message : String(err);
-        writeLine({ type: "error", error: msg });
-      }
-    } finally {
-      activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
-      request.raw.off("aborted", onAborted);
-      reply.raw.off("close", onReplyClose);
-      if (!reply.raw.writableEnded) {
-        reply.raw.end();
-      }
-    }
-    return reply;
-  });
-
-  app.post("/internal/bot-invoke/abort", async (request, reply) => {
-    const parsed = InternalBotAbortRequestSchema.safeParse(request.body);
+    const parsed = SandboxRouterDeliverRequestSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply
         .status(400)
-        .send({ error: "Invalid bot abort request", details: parsed.error.flatten() });
+        .send({ error: "Invalid superagent router deliver request", details: parsed.error.flatten() });
     }
-    return engine.abortCloudBotInvocation(parsed.data);
+    const managedCtx = parseRuntimeContextHeader(request);
+    activeBotHttpRequests += 1;
+    try {
+      return await engine.getSuperagentHost().deliverToRouter(parsed.data, managedCtx);
+    } finally {
+      activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
+    }
+  });
+
+  app.post("/internal/superagent/worker/launch", async (request, reply) => {
+    if (draining) {
+      return reply.status(503).send({
+        error: "沙箱正在平滑升级，请稍候。",
+        code: "SANDBOX_DRAINING"
+      });
+    }
+    const parsed = SandboxWorkerLaunchRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply
+        .status(400)
+        .send({ error: "Invalid superagent worker launch request", details: parsed.error.flatten() });
+    }
+    const managedCtx = parseRuntimeContextHeader(request);
+    activeBotHttpRequests += 1;
+    try {
+      return await engine.getSuperagentHost().launchWorker(parsed.data, managedCtx);
+    } finally {
+      activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
+    }
+  });
+
+  app.post("/internal/superagent/worker/deliver", async (request, reply) => {
+    if (draining) {
+      return reply.status(503).send({
+        error: "沙箱正在平滑升级，请稍候。",
+        code: "SANDBOX_DRAINING"
+      });
+    }
+    const parsed = SandboxWorkerDeliverRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply
+        .status(400)
+        .send({ error: "Invalid superagent worker deliver request", details: parsed.error.flatten() });
+    }
+    const managedCtx = parseRuntimeContextHeader(request);
+    activeBotHttpRequests += 1;
+    try {
+      return await engine.getSuperagentHost().deliverToWorker(parsed.data, managedCtx);
+    } catch (err) {
+      return reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
+    }
+  });
+
+  app.post("/internal/superagent/worker/stop", async (request, reply) => {
+    const parsed = SandboxWorkerStopRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply
+        .status(400)
+        .send({ error: "Invalid superagent worker stop request", details: parsed.error.flatten() });
+    }
+    return engine.getSuperagentHost().stopWorker(parsed.data);
+  });
+
+  app.get("/internal/superagent/status", async () => {
+    return engine.getSuperagentHost().getStatusSnapshot();
   });
 
   app.post("/rpc", async (request, reply) => {
@@ -678,6 +675,7 @@ export async function createHarnessServer(
         if (drainTimeoutMs > 0) {
           await engine.waitForIdle(drainTimeoutMs);
         }
+        await engine.getSuperagentHost().shutdownAll(3_000).catch(() => {});
         ptyManager.closeAll();
         await engine.purgeEphemeralSessions().catch(() => 0);
         app.server.closeIdleConnections?.();

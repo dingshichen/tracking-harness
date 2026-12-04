@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     projects: [
+      "packages/superagent-core",
       "packages/protocol",
       "packages/harness-core",
       "packages/driver-local",

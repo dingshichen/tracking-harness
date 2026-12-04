@@ -1,0 +1,183 @@
+import React, { useState } from "react";
+import { MessageSquare, Send, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
+import type { BotTicketAttention } from "@tracking-harness/protocol";
+import { Button, Input } from "../primitives/index.js";
+import { useHarnessStore } from "../store/useHarnessStore.js";
+
+/**
+ * Super-agent 非阻塞待回答提问卡片：
+ * 对应 Worker 提出的 human_action 问题，人类可直接点选快捷答复、输入自定义答复或打开话题追问；
+ * 关掉卡片仅在本地临时收起，不等于回复，也不锁定对话输入栏。
+ * @author ding.shichen
+ */
+export const BotAttentionCards: React.FC = () => {
+  const executionMode = useHarnessStore((s) => s.executionMode);
+  const activeSession = useHarnessStore(
+    useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
+  );
+  const pendingBotAttentions = useHarnessStore((s) => s.pendingBotAttentions);
+  const dismissedAttentionIds = useHarnessStore((s) => s.dismissedAttentionIds);
+  const replyBotAttention = useHarnessStore((s) => s.replyBotAttention);
+  const dismissBotAttentionCard = useHarnessStore((s) => s.dismissBotAttentionCard);
+  const reopenDismissedBotAttentions = useHarnessStore((s) => s.reopenDismissedBotAttentions);
+  const openThread = useHarnessStore((s) => s.openThread);
+
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [draftById, setDraftById] = useState<Record<string, string>>({});
+
+  if (
+    executionMode !== "cloud" ||
+    !activeSession ||
+    (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
+    pendingBotAttentions.length === 0
+  ) {
+    return null;
+  }
+
+  const visibleCards = pendingBotAttentions.filter((a) => !dismissedAttentionIds[a.id]);
+  const hiddenCount = pendingBotAttentions.filter((a) => Boolean(dismissedAttentionIds[a.id])).length;
+
+  const handleReply = async (attention: BotTicketAttention, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || submittingId) return;
+    setSubmittingId(attention.id);
+    try {
+      const ok = await replyBotAttention(attention, trimmed);
+      if (ok) {
+        setDraftById((prev) => {
+          const next = { ...prev };
+          delete next[attention.id];
+          return next;
+        });
+      }
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
+  return (
+    <div className="my-2.5 space-y-2" data-testid="bot-attention-cards-region">
+      {visibleCards.map((card) => {
+        const isBusy = submittingId === card.id;
+        const draft = draftById[card.id] ?? "";
+        return (
+          <div
+            key={card.id}
+            data-testid={`bot-attention-card-${card.id}`}
+            className="rounded-2xl border border-strong bg-elevated p-3.5 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center rounded-full bg-status-warn-bg px-2 py-0.5 text-[11px] font-medium text-status-warn-fg">
+                    待你回答
+                  </span>
+                  <span className="truncate font-medium text-fg-secondary">
+                    {card.botName} · {card.ticketTitle}
+                  </span>
+                </div>
+                <div className="text-sm font-medium leading-snug text-fg">{card.question}</div>
+              </div>
+              <button
+                type="button"
+                data-testid={`bot-attention-dismiss-${card.id}`}
+                aria-label="暂时收起"
+                disabled={isBusy}
+                onClick={() => dismissBotAttentionCard(card.id)}
+                className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <div className="flex min-w-44 flex-1 items-center gap-1.5">
+                <Input
+                  type="text"
+                  aria-label="输入回复内容"
+                  data-testid={`bot-attention-input-${card.id}`}
+                  placeholder="输入你的回复…"
+                  disabled={isBusy}
+                  value={draft}
+                  onChange={(e) =>
+                    setDraftById((prev) => ({ ...prev, [card.id]: e.target.value }))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void handleReply(card, draft);
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  aria-label="发送回复"
+                  data-testid={`bot-attention-send-${card.id}`}
+                  disabled={isBusy || !draft.trim()}
+                  onClick={() => void handleReply(card, draft)}
+                >
+                  <Send className="h-3 w-3" aria-hidden="true" />
+                </Button>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {card.threadRootId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    data-testid={`bot-attention-thread-${card.id}`}
+                    disabled={isBusy}
+                    onClick={() => void openThread(card.threadRootId!)}
+                  >
+                    <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                    <span>话题</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  data-testid={`bot-attention-reject-${card.id}`}
+                  disabled={isBusy}
+                  onClick={() => void handleReply(card, "暂不执行")}
+                >
+                  暂不执行
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="xs"
+                  data-testid={`bot-attention-approve-${card.id}`}
+                  disabled={isBusy}
+                  onClick={() => void handleReply(card, "同意继续")}
+                >
+                  同意继续
+                </Button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+
+      {hiddenCount > 0 && (
+        <div
+          data-testid="bot-attention-dismissed-bar"
+          className="flex items-center justify-between rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
+        >
+          <span>还有 {hiddenCount} 项待你回答</span>
+          <button
+            type="button"
+            data-testid="bot-attention-reopen-btn"
+            onClick={reopenDismissedBotAttentions}
+            className="font-medium text-accent hover:opacity-85"
+          >
+            查看
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

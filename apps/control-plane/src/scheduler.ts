@@ -458,27 +458,36 @@ export class RoutineScheduler {
     const targetBotId = dbRec?.botId ?? known?.botId;
     const targetSessionId = dbRec?.targetSessionId ?? known?.targetSessionId;
     if (orgId && targetBotId && targetSessionId && this.deps.onBotRoutineDue) {
-      if (dbRec?.oneShot || known?.oneShot) {
+      try {
+        const result = await this.deps.onBotRoutineDue({
+          routineId,
+          orgId,
+          ownerUserId,
+          botId: targetBotId,
+          targetSessionId,
+          name: dbRec?.name ?? known?.name ?? "例行跟进",
+          prompt: dbRec?.prompt ?? known?.prompt ?? "请执行例行检查。",
+          oneShot: Boolean(dbRec?.oneShot ?? known?.oneShot)
+        });
+        if (dbRec?.oneShot || known?.oneShot) {
+          const current = this.routinesById.get(routineId);
+          if (current) {
+            this.routinesById.set(routineId, { ...current, enabled: false, lastStatus: "success" });
+          }
+          const oldTimer = this.oneShotTimers.get(routineId);
+          if (oldTimer) {
+            clearTimeout(oldTimer);
+            this.oneShotTimers.delete(routineId);
+          }
+        }
+        return result;
+      } catch (err) {
         const current = this.routinesById.get(routineId);
         if (current) {
-          this.routinesById.set(routineId, { ...current, enabled: false, lastStatus: "success" });
+          this.routinesById.set(routineId, { ...current, lastStatus: "error" });
         }
-        const oldTimer = this.oneShotTimers.get(routineId);
-        if (oldTimer) {
-          clearTimeout(oldTimer);
-          this.oneShotTimers.delete(routineId);
-        }
+        throw err;
       }
-      return this.deps.onBotRoutineDue({
-        routineId,
-        orgId,
-        ownerUserId,
-        botId: targetBotId,
-        targetSessionId,
-        name: dbRec?.name ?? known?.name ?? "例行跟进",
-        prompt: dbRec?.prompt ?? known?.prompt ?? "请执行例行检查。",
-        oneShot: Boolean(dbRec?.oneShot ?? known?.oneShot)
-      });
     }
 
     const spaceKey =

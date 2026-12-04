@@ -26,6 +26,7 @@
     "@langchain/mcp-adapters": "^2.0.3",
     "@langchain/openai": "^1.8.4",
     "@tracking-harness/protocol": "workspace:*",
+    "@tracking-harness/superagent-core": "workspace:*",
     "deepagents": "^1.16.5",
     "diff": "^8.0.2",
     "langchain": "^1.6.6",

@@ -35,6 +35,7 @@ import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/l
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { BotGroupRightPanel } from "./BotGroupRightPanel.js";
+import { ThreadPanel } from "./ThreadPanel.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
 import { ComposerDock, type ComposerAttachmentIngress } from "./ComposerDock.js";
@@ -182,6 +183,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     pendingInterrupt,
     activeSessionStatus,
     sideChatOpen,
+    activeThreadRootId,
+    closeThread,
     searchModalOpen,
     customizeModalOpen,
     routinesModalOpen,
@@ -1369,6 +1372,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
       {effectiveSideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
+      ) : isImSession && activeThreadRootId ? (
+        compactWorkspace ? (
+          <>
+            <button
+              type="button"
+              aria-label="关闭话题"
+              className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
+              onClick={closeThread}
+            />
+            <div className="fixed inset-y-0 right-0 z-50 shadow-2xl">
+              <ThreadPanel compact />
+            </div>
+          </>
+        ) : (
+          <ThreadPanel />
+        )
       ) : useImRightPanel ? (
         compactWorkspace ? (
           effectiveRightInspectorOpen && (

@@ -144,12 +144,19 @@ describe("harness-server smooth upgrade & graceful drain", () => {
       };
       expect(sendErr.error.data.code).toBe("SANDBOX_DRAINING");
 
-      const rejectedBot = await fetch(`${baseUrl}/internal/bot-invoke`, {
+      const rejectedRouter = await fetch(`${baseUrl}/internal/superagent/router/deliver`, {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({})
       });
-      expect(rejectedBot.status).toBe(503);
+      expect(rejectedRouter.status).toBe(503);
+
+      const rejectedWorker = await fetch(`${baseUrl}/internal/superagent/worker/launch`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({})
+      });
+      expect(rejectedWorker.status).toBe(503);
 
       // 但只读查询仍被允许
       const listOk = await fetch(`${baseUrl}/rpc`, {

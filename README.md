@@ -4,7 +4,8 @@
 
 ## 包与应用（Packages & Apps）
 
-- `packages/protocol`: 共享通信协议，包含 JSON-RPC 2.0、WebSocket/SSE 事件信封（Event Envelopes）、会话状态机与平台无关驱动接口。
+- `packages/superagent-core`: 零外部运行时依赖的 Super-agent 纯领域引擎，负责 Trigger/Thread/Decision/Ticket/Assignment/Subscription/Outbox 确定性状态机、门控与卡片构建。
+- `packages/protocol`: 共享通信协议，包含 JSON-RPC 2.0、WebSocket/SSE 事件信封（Event Envelopes）、Super-agent 工单/话题契约、会话状态机与平台无关驱动接口。
 - `packages/harness-core`: 100% 平台无关的纯逻辑智能体引擎（包含 `createDeepAgent`、上下文白盒遥测、澄清式卡片、执行中实时纠偏（Mid-flight Steering）、行级 Diff 追踪器、浏览器接管（Browser Takeover）、Artifacts 产物发射器、侧边支线对话（Side Chat）以及 MCP 适配器）。
 - `packages/driver-local`: 本地宿主机驱动，提供本地文件系统、ChildProcess/PTY Shell 终端、SQLite 检查点/存储/事件日志、本地 Playwright 以及 Git/系统环境检查器。
 - `packages/driver-sandbox`: 云端沙箱内部驱动，提供持久化卷文件系统、Bash Shell、带 X11 图形界面的有头 Playwright 浏览器以及 PostgreSQL + Redis 检查点与事件回放存储。
@@ -40,8 +41,9 @@ flowchart LR
     drvSandbox["packages/driver-sandbox"]
   end
 
-  subgraph Base["基础协议层"]
+  subgraph Base["基础协议与领域层"]
     protocol["packages/protocol"]
+    saCore["packages/superagent-core"]
   end
 
   web --> ui
@@ -53,14 +55,18 @@ flowchart LR
   cp --> core
   cp --> drvLocal
   cp --> protocol
+  cp --> saCore
 
   server --> core
   server --> drvLocal
   server --> drvSandbox
   server --> protocol
+  server --> saCore
 
   ui --> protocol
   core --> protocol
+  core --> saCore
+  protocol --> saCore
   drvLocal --> protocol
   drvSandbox --> protocol
 ```
@@ -136,6 +142,7 @@ pnpm dev:web
 - **统一中控后端与执行网关 (`apps/control-plane`, 默认端口 `17721`)**：
   - **PostgreSQL 独占存储**：组织、用户、成员角色（`platform_admin` / `org_admin` / `auditor` / `member`）、登录会话与吊销、工作区元数据、组织加密供应商密钥（AES-256-GCM）、模型目录与定价授权、额度配额、LLM 调用记账与不可篡改审计日志均由中控独占（支持外部 `POSTGRES_URL` 或无依赖开发/测试模式 `CONTROL_PLANE_DB_MODE=pglite`）。
   - **多协议 LLM 透明代理与配额拦截 (`/llm/:protocol/:modelId/*`)**：仅代理组织授权模型，支持 OpenAI Compatible、Anthropic、Google Gemini、DeepSeek 协议的密钥注入、流式 SSE / 非流式 Usage 真实提取、费用归集与月/日硬性限额拦截（已下线中控侧个人 BYOK 接口）。
+  - **Super-agent 云端 Bot 引擎**：采用「确定性领域核心在中控 PG（`sa_*` 表 + 持久 `sa_effects` 队列 + `sa_outbox` 保序写侧），推理执行在 Bot 沙箱（每 Bot 全局常驻 Router + 每工单独立隔离 Worker `/work/<shortName>`）」的分层架构；支持直答与多任务并行不阻塞、话题快路径与 `sa_handback`、非阻塞 Attention 提问卡片、后台异步 `bg_start`、以及 Router/Worker 模型分层与单 Bot 并发上限治理。
   - **沙箱容器生命周期与内网代理**：`SANDBOX_RUNTIME=docker` 下每工作区对应 1 个独立容器 + `/data` 持久卷（运行期通过 `X-Harness-Internal-Token` 在 Docker 内部桥接网络 `th_sandbox_internal` 鉴权通信，不对外暴露明文密钥、不向沙箱注入中心 PG/Redis 凭据，且不 `PublishAllPorts`）。
 - **独立中控管理控制台 (`apps/admin`, Vite 默认端口 `17722`)**：
   - 仅允许 `org_admin`（或 `platform_admin`）及只读 `auditor` 访问，普通 `member` 登录将被拦截；`auditor` 自动裁剪所有写操作按钮。

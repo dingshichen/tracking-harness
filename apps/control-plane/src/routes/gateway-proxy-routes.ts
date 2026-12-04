@@ -1,14 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { buildContextSnapshot, HarnessMcpManager } from "@tracking-harness/harness-core";
 import {
-  BotAvatarInputSchema,
   evaluateMcpSandboxPolicy,
   formatSessionExport,
   redactMcpServerConfig,
   restoreMaskedMcpSecrets,
+  RpcMethodSchemas,
   TerminalIdSchema,
   type AttachmentRef,
-  type BotAvatarInput,
   type HarnessEventEnvelope,
   type HarnessSettings,
   type HarnessSettingsPatch,
@@ -32,13 +31,13 @@ import { HttpError } from "../errors.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { RoutineScheduler } from "../scheduler.js";
 import type { AuditService } from "../services/audit-service.js";
-import type { CloudBotService } from "../services/cloud-bot-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
 import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
+import type { SuperagentOrchestrator } from "../superagent/orchestrator.js";
 
 export type ConnectionKind = "ws" | "sse" | "terminal" | "vnc";
 
@@ -177,7 +176,7 @@ export interface GatewayProxyDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
-  cloudBotService?: CloudBotService;
+  superagentOrchestrator?: SuperagentOrchestrator;
   sandboxManager: ISandboxLifecycleManager;
   providerModelService: ProviderModelService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -271,13 +270,28 @@ function sendJsonRpcError(
   id: unknown,
   code: number,
   message: string,
-  statusCode = 200
+  statusCode = 200,
+  data?: Record<string, unknown>
 ) {
   return reply.status(statusCode).type("application/json").send({
     jsonrpc: "2.0",
     id: id ?? null,
-    error: { code, message }
+    error: {
+      code,
+      message,
+      ...(data ? { data } : {})
+    }
   });
+}
+
+function sendRpcException(reply: FastifyReply, id: unknown, err: unknown) {
+  if (err instanceof HttpError) {
+    return sendJsonRpcError(reply, id, -32000, err.message, 200, {
+      code: err.code,
+      status: err.statusCode
+    });
+  }
+  return sendJsonRpcError(reply, id, -32000, err instanceof Error ? err.message : String(err));
 }
 
 function extractTargetSessionId(
@@ -519,8 +533,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (method === "session.list") {
       const [directSessions, chatSessions] = await Promise.all([
         deps.cloudSessionSpaceService.listUserSessions(ctx.activeOrg.id, ctx.user.id),
-        deps.cloudBotService
-          ? deps.cloudBotService.listUserChatSessions(ctx.activeOrg.id, ctx.user.id)
+        deps.superagentOrchestrator
+          ? deps.superagentOrchestrator.chatSessions.listUserChatSessions(
+              ctx.activeOrg.id,
+              ctx.user.id
+            )
           : Promise.resolve([])
       ]);
       const combined = [...directSessions, ...chatSessions].sort(
@@ -537,8 +554,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           ctx.user.id,
           searchParams
         ),
-        deps.cloudBotService
-          ? deps.cloudBotService.listUserChatSessions(ctx.activeOrg.id, ctx.user.id)
+        deps.superagentOrchestrator
+          ? deps.superagentOrchestrator.chatSessions.listUserChatSessions(
+              ctx.activeOrg.id,
+              ctx.user.id
+            )
           : Promise.resolve([])
       ]);
       const qLower = (searchParams.query ?? "").trim().toLowerCase();
@@ -587,148 +607,245 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "bot.list") {
-      if (!deps.cloudBotService) return sendJsonRpcResult(reply, rpcId, []);
-      const bots = await deps.cloudBotService.listBots(ctx.activeOrg.id, ctx.user.id);
+      if (!deps.superagentOrchestrator) return sendJsonRpcResult(reply, rpcId, []);
+      const bots = await deps.superagentOrchestrator.botDirectory.listBots(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
       return sendJsonRpcResult(reply, rpcId, bots);
     }
 
     if (method === "bot.get") {
-      if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.get"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "Bot 查询参数无效。");
+      }
       try {
-        const bot = await deps.cloudBotService.getBot(
+        const bot = await deps.superagentOrchestrator.botDirectory.getBot(
           ctx.activeOrg.id,
           ctx.user.id,
-          String(params.botId ?? "")
+          parsed.data.botId
         );
         return sendJsonRpcResult(reply, rpcId, bot);
       } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+        return sendRpcException(reply, rpcId, err);
       }
     }
 
     if (method === "bot.create") {
-      if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
-      let avatarInput: BotAvatarInput | undefined;
-      if (params.avatar !== undefined) {
-        const parsedAvatar = BotAvatarInputSchema.safeParse(params.avatar);
-        if (!parsedAvatar.success) {
-          return sendJsonRpcError(reply, rpcId, -32602, "头像配置无效。");
-        }
-        avatarInput = parsedAvatar.data;
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.create"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "Bot 创建参数无效。");
       }
       try {
-        const created = await deps.cloudBotService.createBot(
+        const created = await deps.superagentOrchestrator.botDirectory.createBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp },
-          {
-            name: String(params.name ?? ""),
-            instructions: typeof params.instructions === "string" ? params.instructions : "",
-            avatar: avatarInput
-          }
+          { userId: ctx.user.id, email: ctx.user.email, displayName: ctx.user.displayName },
+          parsed.data
         );
         return sendJsonRpcResult(reply, rpcId, created);
       } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+        return sendRpcException(reply, rpcId, err);
       }
     }
 
     if (method === "bot.update") {
-      if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
-      let avatarInput: BotAvatarInput | undefined;
-      if (params.avatar !== undefined) {
-        const parsedAvatar = BotAvatarInputSchema.safeParse(params.avatar);
-        if (!parsedAvatar.success) {
-          return sendJsonRpcError(reply, rpcId, -32602, "头像配置无效。");
-        }
-        avatarInput = parsedAvatar.data;
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.update"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "Bot 更新参数无效。");
       }
       try {
-        const updated = await deps.cloudBotService.updateBot(
+        const { botId, ...patch } = parsed.data;
+        const updated = await deps.superagentOrchestrator.botDirectory.updateBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, email: ctx.user.email, isAdmin, sourceIp: ctx.sourceIp },
-          {
-            botId: String(params.botId ?? ""),
-            name: typeof params.name === "string" ? params.name : undefined,
-            instructions: typeof params.instructions === "string" ? params.instructions : undefined,
-            memoryContent:
-              typeof params.memoryContent === "string" ? params.memoryContent : undefined,
-            avatar: avatarInput,
-            shareScope:
-              params.shareScope === "private" ||
-              params.shareScope === "users" ||
-              params.shareScope === "org"
-                ? params.shareScope
-                : undefined,
-            sharedUserIds: Array.isArray(params.sharedUserIds)
-              ? params.sharedUserIds.map((id) => String(id))
-              : undefined
-          }
+          { userId: ctx.user.id, email: ctx.user.email },
+          botId,
+          patch
         );
         return sendJsonRpcResult(reply, rpcId, updated);
       } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+        return sendRpcException(reply, rpcId, err);
       }
     }
 
     if (method === "bot.delete") {
-      if (!deps.cloudBotService) return sendJsonRpcResult(reply, rpcId, { deleted: false });
+      if (!deps.superagentOrchestrator) return sendJsonRpcResult(reply, rpcId, { deleted: false });
+      const parsed = RpcMethodSchemas["bot.delete"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "Bot 删除参数无效。");
+      }
       try {
-        const res = await deps.cloudBotService.deleteBot(
+        const res = await deps.superagentOrchestrator.botDirectory.deleteBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp, isAdmin },
-          String(params.botId ?? "")
+          { userId: ctx.user.id, email: ctx.user.email },
+          parsed.data.botId
         );
         return sendJsonRpcResult(reply, rpcId, res);
       } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+        return sendRpcException(reply, rpcId, err);
+      }
+    }
+
+    if (method === "bot.ticket.list") {
+      if (!deps.superagentOrchestrator) return sendJsonRpcResult(reply, rpcId, []);
+      const parsed = RpcMethodSchemas["bot.ticket.list"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "任务列表参数无效。");
+      }
+      try {
+        const tickets = await deps.superagentOrchestrator.listTickets(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          parsed.data
+        );
+        return sendJsonRpcResult(reply, rpcId, tickets);
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
+      }
+    }
+
+    if (method === "bot.ticket.get") {
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.ticket.get"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "任务详情参数无效。");
+      }
+      try {
+        const detail = await deps.superagentOrchestrator.getTicketDetail(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          parsed.data
+        );
+        return sendJsonRpcResult(reply, rpcId, detail);
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
+      }
+    }
+
+    if (method === "bot.ticket.stop") {
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.ticket.stop"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "停止任务参数无效。");
+      }
+      try {
+        const card = await deps.superagentOrchestrator.stopTicket(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          parsed.data
+        );
+        return sendJsonRpcResult(reply, rpcId, card);
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
+      }
+    }
+
+    if (method === "bot.ticket.retry") {
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.ticket.retry"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "重试任务参数无效。");
+      }
+      try {
+        const card = await deps.superagentOrchestrator.retryTicket(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          parsed.data
+        );
+        return sendJsonRpcResult(reply, rpcId, card);
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
+      }
+    }
+
+    if (method === "bot.thread.unsubscribe") {
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["bot.thread.unsubscribe"].params.safeParse(params);
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "退订话题参数无效。");
+      }
+      try {
+        const res = await deps.superagentOrchestrator.unsubscribeThread(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          parsed.data
+        );
+        return sendJsonRpcResult(reply, rpcId, res);
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
+      }
+    }
+
+    if (method === "session.thread.get") {
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "话题服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["session.thread.get"].params.safeParse({
+        ...params,
+        sessionId: params.sessionId ?? targetSessionId
+      });
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "话题查询参数无效。");
+      }
+      try {
+        const detail = await deps.superagentOrchestrator.chatSessions.getThreadDetail(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          parsed.data.sessionId,
+          parsed.data.rootMessageId
+        );
+        return sendJsonRpcResult(reply, rpcId, detail);
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
       }
     }
 
     if (method === "session.updateParticipants") {
-      if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "群聊服务不可用。");
+      if (!deps.superagentOrchestrator) {
+        return sendJsonRpcError(reply, rpcId, -32601, "群聊服务不可用。");
+      }
+      const parsed = RpcMethodSchemas["session.updateParticipants"].params.safeParse({
+        ...params,
+        sessionId: params.sessionId ?? targetSessionId
+      });
+      if (!parsed.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "群成员变更参数无效。");
+      }
       try {
-        const updated = await deps.cloudBotService.updateSessionParticipants(
+        const updated = await deps.superagentOrchestrator.chatSessions.updateSessionParticipants(
           ctx.activeOrg.id,
-          ctx.user.id,
-          {
-            sessionId: String(params.sessionId ?? targetSessionId ?? ""),
-            addUserIds: Array.isArray(params.addUserIds) ? (params.addUserIds as string[]) : undefined,
-            addBotIds: Array.isArray(params.addBotIds) ? (params.addBotIds as string[]) : undefined,
-            removeParticipant: params.removeParticipant as
-              | { type: "user" | "bot"; id: string }
-              | undefined
-          }
+          { userId: ctx.user.id, email: ctx.user.email },
+          parsed.data
         );
         return sendJsonRpcResult(reply, rpcId, updated);
       } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
-      }
-    }
-
-    if (method === "session.resolveBotDecision") {
-      if (!deps.cloudBotService) return sendJsonRpcError(reply, rpcId, -32601, "Bot 服务不可用。");
-      try {
-        const resolved = await deps.cloudBotService.resolveBotDecision(
-          ctx.activeOrg.id,
-          ctx.user.id,
-          {
-            sessionId: String(params.sessionId ?? targetSessionId ?? ""),
-            decisionId: String(params.decisionId ?? ""),
-            resolution: params.resolution === "approved" ? "approved" : "rejected"
-          }
-        );
-        return sendJsonRpcResult(reply, rpcId, resolved);
-      } catch (err) {
-        return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+        return sendRpcException(reply, rpcId, err);
       }
     }
 
     if (method === "session.create") {
-      if (params.kind === "group" && deps.cloudBotService) {
+      if (params.kind === "group" && deps.superagentOrchestrator) {
         try {
-          const groupSession = await deps.cloudBotService.createGroupSession(
+          const groupSession = await deps.superagentOrchestrator.chatSessions.createGroupSession(
             ctx.activeOrg.id,
-            { userId: ctx.user.id, displayName: ctx.user.displayName },
+            { userId: ctx.user.id, email: ctx.user.email, displayName: ctx.user.displayName },
             {
               title: typeof params.title === "string" ? params.title : undefined,
               participantUserIds: Array.isArray(params.participantUserIds)
@@ -741,7 +858,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           );
           return sendJsonRpcResult(reply, rpcId, groupSession);
         } catch (err) {
-          return sendJsonRpcError(reply, rpcId, -32000, err instanceof Error ? err.message : String(err));
+          return sendRpcException(reply, rpcId, err);
         }
       }
 
@@ -777,6 +894,21 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (method === "session.delete") {
       if (!targetSessionId) {
         return sendJsonRpcError(reply, rpcId, -32602, "缺少目标会话标识。");
+      }
+      if (
+        deps.superagentOrchestrator &&
+        (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(targetSessionId))
+      ) {
+        try {
+          const deleted = await deps.superagentOrchestrator.chatSessions.deleteChatSession(
+            ctx.activeOrg.id,
+            { userId: ctx.user.id, email: ctx.user.email },
+            targetSessionId
+          );
+          return sendJsonRpcResult(reply, rpcId, deleted);
+        } catch (err) {
+          return sendRpcException(reply, rpcId, err);
+        }
       }
       deps.connections.disconnectSession?.(targetSessionId);
       try {
@@ -1258,36 +1390,55 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       return sendJsonRpcError(reply, rpcId, -32602, "请先创建或选择会话。");
     }
 
-    // 6. 云端 Bot 私聊与群聊会话（中心数据库权威会话流 + 按需唤醒无桌面沙箱）
-    if (deps.cloudBotService && (await deps.cloudBotService.isManagedChatSession(targetSessionId))) {
+    // 6. 云端 Bot 私聊与群聊会话（Super-agent 权威会话流 + 话题 + 任务工单）
+    if (
+      deps.superagentOrchestrator &&
+      (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(targetSessionId))
+    ) {
+      const orch = deps.superagentOrchestrator;
       try {
-        const chatRow = await deps.cloudBotService.assertChatOrSpaceAccess(targetSessionId, {
+        await orch.chatSessions.assertChatOrSpaceAccess(targetSessionId, {
           userId: ctx.user.id,
-          orgId: ctx.activeOrg.id,
-          allowAdminInOrg: true,
-          isAdmin
+          orgId: ctx.activeOrg.id
         });
 
         if (method === "session.get") {
-          const detail = await deps.cloudBotService.getChatSessionDetail(
+          const afterSeq =
+            typeof params.afterSeq === "number" && Number.isFinite(params.afterSeq)
+              ? Math.max(0, Math.floor(params.afterSeq))
+              : 0;
+          const limit =
+            typeof params.limit === "number" && Number.isFinite(params.limit)
+              ? Math.max(1, Math.min(1000, Math.floor(params.limit)))
+              : 300;
+          const detail = await orch.chatSessions.getChatSessionDetail(
             ctx.activeOrg.id,
             ctx.user.id,
             targetSessionId,
-            isAdmin
+            afterSeq,
+            limit
           );
           return sendJsonRpcResult(reply, rpcId, detail);
         }
 
         if (method === "session.send") {
-          const sendRes = await deps.cloudBotService.sendChatMessage(
+          const parsedSend = RpcMethodSchemas["session.send"].params.safeParse({
+            ...params,
+            sessionId: targetSessionId
+          });
+          if (!parsedSend.success) {
+            return sendJsonRpcError(reply, rpcId, -32602, "消息发送参数无效。");
+          }
+          const sendRes = await orch.chatSessions.sendChatMessage(
             ctx.activeOrg.id,
             { userId: ctx.user.id, displayName: ctx.user.displayName },
             {
               sessionId: targetSessionId,
-              content: String(params.content ?? ""),
-              attachments: Array.isArray(params.attachments)
-                ? (params.attachments as AttachmentRef[])
-                : []
+              content: parsedSend.data.content,
+              attachments: parsedSend.data.attachments as AttachmentRef[],
+              ...(parsedSend.data.replyToMessageId
+                ? { replyToMessageId: parsedSend.data.replyToMessageId }
+                : {})
             }
           );
           return sendJsonRpcResult(reply, rpcId, sendRes);
@@ -1311,35 +1462,25 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               "Bot 私聊与群聊不支持加入会话分组。"
             );
           }
-          await deps.cloudSessionSpaceService.updateCloudSessionMetadata(
+          const updatedSummary = await orch.chatSessions.updateChatSessionMetadata(
+            ctx.activeOrg.id,
+            { userId: ctx.user.id },
             targetSessionId,
             {
               title: typeof params.title === "string" ? params.title : undefined,
               isUnread: typeof params.isUnread === "boolean" ? params.isUnread : undefined,
               isPinned: typeof params.isPinned === "boolean" ? params.isPinned : undefined,
-              isArchived: typeof params.isArchived === "boolean" ? params.isArchived : undefined,
-              groupId:
-                params.groupId === null || typeof params.groupId === "string"
-                  ? (params.groupId as string | null)
-                  : undefined
-            },
-            { userId: ctx.user.id, orgId: ctx.activeOrg.id }
+              isArchived: typeof params.isArchived === "boolean" ? params.isArchived : undefined
+            }
           );
-          const detail = await deps.cloudBotService.getChatSessionDetail(
-            ctx.activeOrg.id,
-            ctx.user.id,
-            targetSessionId,
-            isAdmin
-          );
-          return sendJsonRpcResult(reply, rpcId, detail.session);
+          return sendJsonRpcResult(reply, rpcId, updatedSummary);
         }
 
         if (method === "session.export") {
-          const detail = await deps.cloudBotService.getChatSessionDetail(
+          const detail = await orch.chatSessions.getChatSessionDetail(
             ctx.activeOrg.id,
             ctx.user.id,
-            targetSessionId,
-            isAdmin
+            targetSessionId
           );
           const format: SessionExportFormat = params.format === "json" ? "json" : "markdown";
           return sendJsonRpcResult(reply, rpcId, formatSessionExport(detail, format));
@@ -1348,7 +1489,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         if (method === "workspace.env") {
           return sendJsonRpcResult(reply, rpcId, {
             mode: "sandbox",
-            hostLabel: "云端沙箱",
+            hostLabel: "云端 Super-agent",
             platform: "linux-container",
             workspaceRoots: [],
             activeRoot: "",
@@ -1358,25 +1499,17 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
 
         if (method === "workspace.previewFile") {
-          try {
-            const preview = await deps.cloudBotService.previewChatSessionFile(
-              ctx.activeOrg.id,
-              ctx.user.id,
-              targetSessionId,
-              String(params.path ?? ""),
-              {
-                maxLines: typeof params.maxLines === "number" ? params.maxLines : undefined,
-                maxBytes: typeof params.maxBytes === "number" ? params.maxBytes : undefined,
-                isAdmin
-              }
-            );
-            return sendJsonRpcResult(reply, rpcId, preview);
-          } catch (err) {
-            if (err instanceof HttpError) {
-              return sendJsonRpcError(reply, rpcId, -32000, err.message);
+          const preview = await orch.chatSessions.previewChatSessionFile(
+            ctx.activeOrg.id,
+            ctx.user.id,
+            {
+              sessionId: targetSessionId,
+              path: String(params.path ?? ""),
+              maxLines: typeof params.maxLines === "number" ? params.maxLines : undefined,
+              maxBytes: typeof params.maxBytes === "number" ? params.maxBytes : undefined
             }
-            throw err;
-          }
+          );
+          return sendJsonRpcResult(reply, rpcId, preview);
         }
 
         if (READONLY_EMPTY_LIST_METHODS.has(method)) {
@@ -1384,14 +1517,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
 
         if (method === "session.abort") {
-          const abortRes = await deps.cloudBotService.abortChatSession(
+          const abortRes = await orch.abortChatSession(
             ctx.activeOrg.id,
-            { userId: ctx.user.id, displayName: ctx.user.displayName },
+            { userId: ctx.user.id },
             {
               sessionId: targetSessionId,
-              botId: typeof params.botId === "string" ? params.botId : undefined,
-              invocationId:
-                typeof params.invocationId === "string" ? params.invocationId : undefined
+              botId: typeof params.botId === "string" ? params.botId : undefined
             }
           );
           return sendJsonRpcResult(reply, rpcId, abortRes);
@@ -1406,10 +1537,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
         return sendJsonRpcError(reply, rpcId, -32602, "当前 Bot 或群聊会话不支持该操作。");
       } catch (err) {
-        if (err instanceof HttpError && err.code === "SESSION_NOT_FOUND") {
-          return sendJsonRpcError(reply, rpcId, -32000, err.message);
-        }
-        throw err;
+        return sendRpcException(reply, rpcId, err);
       }
     }
 
@@ -1621,36 +1749,36 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (!sessionId) {
       throw new HttpError(400, "SESSION_REQUIRED", "请先创建或选择会话后再上传附件。");
     }
+    if (
+      deps.superagentOrchestrator &&
+      (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
+    ) {
+      const uploadBody = (req.body ?? {}) as {
+        name?: string;
+        contentBase64?: string;
+        mimeType?: string;
+      };
+      if (typeof uploadBody.name !== "string" || typeof uploadBody.contentBase64 !== "string") {
+        throw new HttpError(400, "INVALID_UPLOAD", "缺少上传文件名或文件内容。");
+      }
+      const attachment = await deps.superagentOrchestrator.chatSessions.uploadChatAttachment(
+        ctx.activeOrg.id,
+        { userId: ctx.user.id },
+        {
+          sessionId,
+          name: uploadBody.name,
+          contentBase64: uploadBody.contentBase64,
+          mimeType: typeof uploadBody.mimeType === "string" ? uploadBody.mimeType : undefined
+        }
+      );
+      return reply.status(200).send(attachment);
+    }
     await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
       userId: ctx.user.id,
       orgId: ctx.activeOrg.id,
       allowAdminInOrg: true,
       isAdmin
     });
-    if (deps.cloudBotService && (await deps.cloudBotService.isManagedChatSession(sessionId))) {
-      const uploadBody = (req.body ?? {}) as {
-        name?: string;
-        contentBase64?: string;
-        mimeType?: string;
-      };
-      const rawName = typeof uploadBody.name === "string" ? uploadBody.name.trim() : "attachment";
-      const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, "_") || "attachment";
-      const sizeBytes =
-        typeof uploadBody.contentBase64 === "string"
-          ? Buffer.from(uploadBody.contentBase64, "base64").byteLength
-          : 0;
-      const mimeType = uploadBody.mimeType || "application/octet-stream";
-      return reply.status(200).send({
-        attachment: {
-          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          kind: mimeType.startsWith("image/") ? "image" : "file",
-          name: safeName,
-          path: `/uploads/${safeName}`,
-          mimeType,
-          sizeBytes
-        }
-      });
-    }
 
     const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -1675,13 +1803,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
   app.post("/api/bot-avatars", async (req, reply) => {
     const ctx = await requireAuth(req, deps.authService);
-    if (!deps.cloudBotService) {
+    if (!deps.superagentOrchestrator) {
       throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用");
     }
     const body = (req.body ?? {}) as { contentBase64?: unknown; mimeType?: unknown };
-    const uploaded = await deps.cloudBotService.uploadBotAvatar(
+    const uploaded = await deps.superagentOrchestrator.botDirectory.uploadBotAvatar(
       ctx.activeOrg.id,
-      { userId: ctx.user.id },
+      { userId: ctx.user.id, email: ctx.user.email },
       {
         contentBase64: typeof body.contentBase64 === "string" ? body.contentBase64 : "",
         mimeType: typeof body.mimeType === "string" ? body.mimeType : undefined
@@ -1692,11 +1820,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
   app.get("/api/bot-avatars/:avatarId", async (req, reply) => {
     const ctx = await requireAuth(req, deps.authService);
-    if (!deps.cloudBotService) {
+    if (!deps.superagentOrchestrator) {
       throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用");
     }
     const { avatarId } = req.params as { avatarId: string };
-    const asset = await deps.cloudBotService.getBotAvatarAsset(
+    const asset = await deps.superagentOrchestrator.botDirectory.getBotAvatarAsset(
       ctx.activeOrg.id,
       ctx.user.id,
       avatarId
@@ -1713,6 +1841,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const { sessionId } = req.params as { sessionId: string };
     const query = (req.query ?? {}) as { ticket?: string; afterSeq?: string };
 
+    const isManagedChat = Boolean(
+      deps.superagentOrchestrator &&
+        (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
+    );
+
     let userId: string;
     if (query.ticket) {
       const consumed = await deps.authService.consumeWsTicket(query.ticket, "sse", undefined, {
@@ -1723,15 +1856,23 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       const ctx = await requireAuth(req, deps.authService);
       const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
       userId = ctx.user.id;
-      await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
-        userId: ctx.user.id,
-        orgId: ctx.activeOrg.id,
-        allowAdminInOrg: true,
-        isAdmin
-      });
+      if (isManagedChat && deps.superagentOrchestrator) {
+        await deps.superagentOrchestrator.chatSessions.assertChatOrSpaceAccess(sessionId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id
+        });
+      } else {
+        await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id,
+          allowAdminInOrg: true,
+          isAdmin
+        });
+      }
     }
 
-    if (deps.cloudBotService && (await deps.cloudBotService.isManagedChatSession(sessionId))) {
+    if (isManagedChat && deps.superagentOrchestrator) {
+      const eventStore = deps.superagentOrchestrator.eventStore;
       const afterNum = Number.parseInt(
         query.afterSeq ?? String(req.headers["last-event-id"] ?? "0"),
         10
@@ -1760,7 +1901,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       };
 
       let revokeSse = () => {};
-      const unsub = deps.cloudBotService.subscribeSessionEvents(
+      const unsub = eventStore.subscribeSessionEvents(
         sessionId,
         userId,
         (env) => {
@@ -1773,7 +1914,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           lastSentSeq = env.seq;
           writeEnv(env, false);
         },
-        () => revokeSse()
+        { initialLastSeq: startAfter, onRevoke: () => revokeSse() }
       );
       const heartbeat = setInterval(() => {
         if (!disposed) {
@@ -1802,13 +1943,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         deps.connections.trackSession?.(sessionId, cleanupChatSse) ?? (() => {});
       req.raw.on("close", cleanupChatSse);
 
-      const missed = await deps.cloudBotService.readChatEventsAfter(sessionId, startAfter, userId);
+      const missed = await eventStore.readAfter(sessionId, startAfter, userId);
       if (!disposed) {
         for (const env of missed) {
           if (env.seq <= lastSentSeq) continue;
           lastSentSeq = env.seq;
           writeEnv(env, true);
         }
+        buffered.sort((a, b) => a.seq - b.seq);
         for (const env of buffered) {
           if (env.seq <= lastSentSeq) continue;
           lastSentSeq = env.seq;
@@ -1976,10 +2118,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       });
 
       if (
-        deps.cloudBotService &&
-        (await deps.cloudBotService.isManagedChatSession(targetSessionId))
+        deps.superagentOrchestrator &&
+        (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(targetSessionId))
       ) {
-        const chatBotSvc = deps.cloudBotService;
+        const orch = deps.superagentOrchestrator;
         const subscriptions = new Map<string, () => void>();
         const closeAllSubs = () => {
           for (const fn of subscriptions.values()) {
@@ -1990,9 +2132,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         const handleClientWsFrame = async (rawStr: string) => {
           try {
             const msg = JSON.parse(rawStr) as Record<string, unknown>;
+            if (msg.type === "unsubscribe" && typeof msg.sessionId === "string") {
+              subscriptions.get(msg.sessionId)?.();
+              subscriptions.delete(msg.sessionId);
+              return;
+            }
             if (msg.type === "subscribe" && typeof msg.sessionId === "string") {
               const subSessionId = msg.sessionId;
-              await chatBotSvc.assertChatOrSpaceAccess(subSessionId, {
+              await orch.chatSessions.assertChatOrSpaceAccess(subSessionId, {
                 userId: consumed.userId,
                 orgId: consumed.orgId
               });
@@ -2004,7 +2151,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               let subDisposed = false;
               const buffered: HarnessEventEnvelope[] = [];
 
-              const unsub = chatBotSvc.subscribeSessionEvents(
+              const unsub = orch.eventStore.subscribeSessionEvents(
                 subSessionId,
                 consumed.userId,
                 (env) => {
@@ -2019,9 +2166,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
                     clientSocket.send(JSON.stringify({ type: "event", envelope: env }));
                   }
                 },
-                () => {
-                  subDisposed = true;
-                  subscriptions.delete(subSessionId);
+                {
+                  initialLastSeq: afterSeq,
+                  onRevoke: () => {
+                    subDisposed = true;
+                    subscriptions.delete(subSessionId);
+                  }
                 }
               );
               subscriptions.set(subSessionId, () => {
@@ -2029,7 +2179,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
                 unsub();
               });
 
-              const missed = await chatBotSvc.readChatEventsAfter(
+              const missed = await orch.eventStore.readAfter(
                 subSessionId,
                 afterSeq,
                 consumed.userId
@@ -2044,6 +2194,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
                   );
                 }
               }
+              buffered.sort((a, b) => a.seq - b.seq);
               for (const env of buffered) {
                 if (env.seq <= lastSentSeq) continue;
                 lastSentSeq = env.seq;
@@ -2053,6 +2204,15 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               }
               buffered.length = 0;
               replayDone = true;
+              if (clientSocket.readyState === 1) {
+                clientSocket.send(
+                  JSON.stringify({
+                    type: "subscribed",
+                    sessionId: subSessionId,
+                    lastSeq: lastSentSeq
+                  })
+                );
+              }
             }
           } catch {
             // ignore malformed frame

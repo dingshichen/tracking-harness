@@ -32,8 +32,12 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
-import { CloudBotService } from "./services/cloud-bot-service.js";
 import { CloudSessionSpaceService } from "./services/cloud-session-space-service.js";
+import { registerSuperagentCallbackRoutes } from "./superagent/callback-routes.js";
+import {
+  deriveSuperagentCallbackSecret,
+  SuperagentOrchestrator
+} from "./superagent/orchestrator.js";
 import { McpOAuthService } from "./services/mcp-oauth-service.js";
 import { ModelCatalogService } from "./services/model-catalog-service.js";
 import { OrgMcpCatalogService } from "./services/org-mcp-catalog-service.js";
@@ -75,14 +79,14 @@ export interface ControlPlaneOptions {
   sandboxUpgradeIdleGraceMs?: number;
   /** 沙箱滚动升级最大并发数。 */
   sandboxUpgradeConcurrency?: number;
-  /** Bot 收件箱租约时长毫秒数。 */
-  botLeaseDurationMs?: number;
-  /** Bot 收件箱续租心跳间隔毫秒数。 */
-  botLeaseRenewIntervalMs?: number;
-  /** Bot 收件箱 pending 扫描间隔毫秒数。 */
-  botPendingScanIntervalMs?: number;
-  /** Bot 拍板短卡片超时提醒等待毫秒数。 */
-  botDecisionReminderAfterMs?: number;
+  /** Super-agent 回调签名密钥。 */
+  superagentCallbackSecret?: string;
+  /** Super-agent Passes 推进循环周期毫秒数。 */
+  superagentPassIntervalMs?: number;
+  /** Super-agent Effects 轮询间隔毫秒数。 */
+  superagentEffectPollIntervalMs?: number;
+  /** Bot 沙箱空闲休眠毫秒数。 */
+  botIdleSleepMs?: number;
 }
 
 export interface ControlPlaneInstance {
@@ -96,7 +100,7 @@ export interface ControlPlaneInstance {
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
-  cloudBotService: CloudBotService;
+  superagentOrchestrator: SuperagentOrchestrator;
   providerModelService: ProviderModelService;
   modelCatalogService: ModelCatalogService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -294,7 +298,7 @@ export async function createControlPlaneServer(
     return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
   };
 
-  let cloudBotServiceRef: CloudBotService | undefined;
+  let superagentOrchestratorRef: SuperagentOrchestrator | undefined;
 
   const scheduler = new RoutineScheduler(sandboxManager, {
     db,
@@ -308,23 +312,22 @@ export async function createControlPlaneServer(
         : workspaceService.ensureWorkspaceSandboxRunning(workspaceId),
     onRoutineTriggered: (info) => cloudSessionSpaceService.registerRoutineSession(info),
     onBotRoutineDue: async (info) => {
-      if (!cloudBotServiceRef) {
-        throw new Error("CloudBotService is not initialized.");
+      if (!superagentOrchestratorRef) {
+        throw new Error("SuperagentOrchestrator is not initialized.");
       }
-      return cloudBotServiceRef.enqueueRoutineDue(info);
+      return superagentOrchestratorRef.enqueueRoutineDue({
+        ...info,
+        oneShot: Boolean(info.oneShot)
+      });
     },
     buildRuntimeContextHeader
   });
 
-  const envDecisionReminderMs = Number(process.env.CONTROL_PLANE_BOT_DECISION_REMINDER_MS);
-  const botDecisionReminderAfterMs =
-    options.botDecisionReminderAfterMs !== undefined
-      ? options.botDecisionReminderAfterMs
-      : Number.isFinite(envDecisionReminderMs) && envDecisionReminderMs > 0
-        ? envDecisionReminderMs
-        : undefined;
+  const superagentCallbackSecret =
+    options.superagentCallbackSecret?.trim() ||
+    deriveSuperagentCallbackSecret(options.encryptionKey ?? options.jwtSecret);
 
-  const cloudBotService = new CloudBotService(
+  const superagentOrchestrator = new SuperagentOrchestrator(
     db,
     sandboxManager,
     cloudSessionSpaceService,
@@ -332,14 +335,15 @@ export async function createControlPlaneServer(
     {
       instanceId: lifecycle.instanceId,
       lifecycle,
-      decisionReminderAfterMs: botDecisionReminderAfterMs,
-      leaseDurationMs: options.botLeaseDurationMs,
-      leaseRenewIntervalMs: options.botLeaseRenewIntervalMs,
-      pendingScanIntervalMs: options.botPendingScanIntervalMs,
+      callbackSecret: superagentCallbackSecret,
+      resolveControlPlaneCallbackUrl: () =>
+        (process.env.CONTROL_PLANE_INTERNAL_URL?.trim() || listeningAddress).replace(/\/+$/, ""),
       waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
       buildRuntimeContextHeader,
-      resolveBotModelId: (orgId) => providerModelService.resolveOrgBotModelId(orgId),
-      resolveBotModelConfig: (orgId) => providerModelService.resolveOrgBotModelConfig(orgId),
+      resolveBotRoleModels: (orgId) => providerModelService.resolveOrgBotRoleModels(orgId),
+      passIntervalMs: options.superagentPassIntervalMs,
+      effectPollIntervalMs: options.superagentEffectPollIntervalMs,
+      idleSleepMs: options.botIdleSleepMs,
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
         scheduler.registerRoutine(ownerUserId, routine, orgId);
       },
@@ -357,15 +361,10 @@ export async function createControlPlaneServer(
         for (const id of sessionIds) {
           connections.disconnectSession?.(id);
         }
-      },
-      onBotAccessRevoked: (sessionIds) => {
-        for (const sid of sessionIds) {
-          connections.disconnectSession?.(sid);
-        }
       }
     }
   );
-  cloudBotServiceRef = cloudBotService;
+  superagentOrchestratorRef = superagentOrchestrator;
 
   // 停用用户或吊销会话时，即时断开 WS / PTY / SSE / VNC 长连接并停止该用户沙箱
   authService.setSessionRevokedHandler(async (userId) => {
@@ -393,7 +392,7 @@ export async function createControlPlaneServer(
   await authService.ensureBootstrapFromEnv();
   await modelCatalogService.ensureSeeded();
   await scheduler.bootstrapFromDb();
-  await cloudBotService.bootstrapRecovery();
+  await superagentOrchestrator.bootstrapRecovery();
 
   const shouldAutoSyncCatalog =
     options.autoSyncModelCatalog === true ||
@@ -555,7 +554,7 @@ export async function createControlPlaneServer(
       lifecycle.markDraining();
       modelCatalogService.stopPeriodicSync();
       const [botDrained] = await Promise.all([
-        cloudBotService.drain(timeoutMs),
+        superagentOrchestrator.drain(timeoutMs),
         scheduler.beginDrain(),
         sandboxUpgradeService.stopAutoUpgradeLoop()
       ]);
@@ -650,11 +649,12 @@ export async function createControlPlaneServer(
     webToolsService,
     lifecycle
   });
+  registerSuperagentCallbackRoutes(app, superagentOrchestrator);
   registerGatewayProxyRoutes(app, {
     authService,
     workspaceService,
     cloudSessionSpaceService,
-    cloudBotService,
+    superagentOrchestrator,
     sandboxManager,
     providerModelService,
     orgMcpCatalogService,
@@ -681,7 +681,7 @@ export async function createControlPlaneServer(
       await drain({ timeoutMs: shutdownOpts.drainTimeoutMs ?? 600_000 });
       lifecycle.markStopping();
       unsubGlobalEvents();
-      cloudBotService.stop();
+      superagentOrchestrator.stop();
       // 发送 1012 Service Restart，通知前端工作台/终端/noVNC 静默快连新槽位
       connections.closeAllForRestart();
       await app.close();
@@ -704,7 +704,7 @@ export async function createControlPlaneServer(
     orgUserService,
     workspaceService,
     cloudSessionSpaceService,
-    cloudBotService,
+    superagentOrchestrator,
     providerModelService,
     modelCatalogService,
     orgMcpCatalogService,
@@ -730,7 +730,7 @@ export async function createControlPlaneServer(
         unsubGlobalEvents();
         modelCatalogService.stopPeriodicSync();
         await sandboxUpgradeService.stopAutoUpgradeLoop().catch(() => {});
-        cloudBotService.stop();
+        superagentOrchestrator.stop();
         await scheduler.beginDrain().catch(() => {
           scheduler.stopAll();
         });

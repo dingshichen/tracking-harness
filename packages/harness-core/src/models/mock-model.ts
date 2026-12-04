@@ -15,57 +15,18 @@ import type { Runnable } from "@langchain/core/runnables";
 import { createId } from "../utils/id.js";
 import { estimateMessagesTokens, estimateTextTokens, extractTextContent } from "../utils/tokens.js";
 import type { StructuredToolInterface } from "@langchain/core/tools";
-import {
-  formatActiveRoutineCandidatesPrompt,
-  isCancelAllRoutineIntent,
-  isCancelRoutineIntent
-} from "../middleware/bot-tools.js";
 
-function parseActiveRoutinesFromSystemText(
-  systemTexts: string
-): Array<{ id: string; name: string; prompt: string }> {
-  const marker = "[Active Conversation Routines]\n";
-  const idx = systemTexts.indexOf(marker);
-  if (idx < 0) return [];
-  const block = systemTexts.slice(idx + marker.length).split("\n\n")[0] ?? "";
-  const items: Array<{ id: string; name: string; prompt: string }> = [];
-  for (const rawLine of block.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith("- id=")) continue;
-    const idMatch = line.match(/^- id=([^\s|]+)/);
-    const nameMatch = line.match(/\|\s*name=([^|]+)/);
-    const promptMatch = line.match(/\|\s*prompt=(.+)$/);
-    if (idMatch?.[1] && nameMatch?.[1]) {
-      items.push({
-        id: idMatch[1].trim(),
-        name: nameMatch[1].trim(),
-        prompt: promptMatch?.[1]?.trim() ?? ""
-      });
-    }
+function tryParseJsonRecord(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
   }
-  return items;
-}
-
-function isPrevAssistantCancelClarification(messages: BaseMessage[]): boolean {
-  let lastHumanIdx = -1;
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]?.getType() === "human") {
-      lastHumanIdx = i;
-      break;
-    }
-  }
-  if (lastHumanIdx <= 0) return false;
-  for (let i = lastHumanIdx - 1; i >= 0; i -= 1) {
-    const m = messages[i];
-    if (m?.getType() === "ai") {
-      const txt = extractTextContent(m.content);
-      return txt.includes("你想取消哪一条") || txt.includes("要取消哪一条");
-    }
-    if (m?.getType() === "human") {
-      break;
-    }
-  }
-  return false;
 }
 
 export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
@@ -452,76 +413,49 @@ export class DeterministicMockChatModel extends BaseChatModel {
         toolOutput = binarySummaries.join(" ").slice(0, 280);
       }
       const toolName = targetToolMsg.name ?? "tool";
-      if (toolName === "schedule_bot_routine") {
-        return {
-          content: "好，已经记下这个安排，到点我会跟进处理。"
-        };
-      }
-      if (toolName === "cancel_bot_routine") {
-        try {
-          const fullText = extractTextContent(targetToolMsg.content);
-          const parsed = JSON.parse(fullText) as {
-            ok?: boolean;
-            ambiguous?: boolean;
-            error?: string;
-            cancelled?: Array<{ id?: string; name?: string }>;
-            candidates?: Array<{ id?: string; name?: string; prompt?: string }>;
-          };
-          if (parsed.ok) {
-            const names = (parsed.cancelled ?? [])
-              .map((c) => c.name?.trim())
-              .filter(Boolean) as string[];
-            if (names.length > 1) {
-              return {
-                content: "好的，这几条定时和跟进都已取消，不再触发。"
-              };
-            }
-            if (names.length === 1) {
-              return {
-                content: `好的，已取消「${names[0]}」，到期不再提醒。`
-              };
-            }
-            return {
-              content: "好的，已取消这条约定，不再触发。"
-            };
-          }
-          if (parsed.ambiguous && Array.isArray(parsed.candidates) && parsed.candidates.length > 0) {
-            return {
-              content: formatActiveRoutineCandidatesPrompt(
-                parsed.candidates.map((c) => ({
-                  name: c.name ?? "约定",
-                  prompt: c.prompt ?? ""
-                }))
-              )
-            };
-          }
-          return {
-            content: parsed.error?.trim() || "暂时无法取消这条约定，请稍后再试。"
-          };
-        } catch {
-          return {
-            content: "好的，已取消这条约定，不再触发。"
-          };
-        }
-      }
-      if (toolName === "request_bot_decision") {
-        const isApproved = toolOutput.includes('"approved"');
-        return {
-          content: isApproved
-            ? "已收到你的同意，相关操作已执行完毕。"
-            : "好的，已按你的决定取消该操作。"
-        };
-      }
       const sysForTool = messages
         .filter((m) => m.getType() === "system")
         .map((m) => extractTextContent(m.content))
         .join("\n");
-      if (sysForTool.includes("[Cloud Bot Runtime]")) {
-        const botNameMatch = sysForTool.match(/你是「([^」]+)」/);
-        const botLabel = botNameMatch?.[1] ?? "助手";
-        return {
-          content: `${botLabel}已完成任务处理：${toolOutput}`
-        };
+      if (sysForTool.includes("[Super-agent Router]")) {
+        return { content: "已完成路由与对外交付。" };
+      }
+      if (sysForTool.includes("[Super-agent Worker]")) {
+        if (toolName === "sa_report" || toolName === "sa_handback") {
+          return { content: "已向 Router 汇报。" };
+        }
+        if (toolName === "bg_start") {
+          return { content: "后台任务已启动，等待完成后继续。" };
+        }
+        if (toolName === "sa_ack" && this.boundToolNames.includes("sa_report")) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                name: "sa_report",
+                args: {
+                  state: "ready",
+                  summary: "已采纳话题跟进并完成处理。"
+                }
+              }
+            ]
+          };
+        }
+        if (this.boundToolNames.includes("sa_report")) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                name: "sa_report",
+                args: {
+                  state: "ready",
+                  summary: `已完成操作（${toolName}）：${toolOutput.slice(0, 120)}`
+                }
+              }
+            ]
+          };
+        }
+        return { content: `已完成：${toolOutput.slice(0, 120)}` };
       }
       const steerNote =
         turnSteerDirectives.length > 0
@@ -848,217 +782,270 @@ export class DeterministicMockChatModel extends BaseChatModel {
       .map((m) => extractTextContent(m.content))
       .join("\n");
 
-    if (systemTexts.includes("[Cloud Bot Onboarding]")) {
-      const botNameMatch = systemTexts.match(/你是「([^」]+)」/);
-      const botLabel = botNameMatch?.[1] ?? "助手";
-      const instMatch = systemTexts.match(/\[Cross-Turn Bot User Instructions\]\n([\s\S]+)$/);
-      const instSnippet = instMatch?.[1]?.trim();
-      if (instSnippet) {
-        return {
-          content: [
-            `你好，我是${botLabel}。我已经记下你的初步安排：「${instSnippet}」。`,
-            "为了后续把事情做得更准确，想再和你确认几个具体细节：",
-            "1. 具体要覆盖哪些范围或参考哪些文件/数据来源？",
-            "2. 你期望的输出格式、重点内容和汇报频率是怎样的？",
-            "3. 哪些情况需要先向你确认后再执行？"
-          ].join("\n")
-        };
+    if (systemTexts.includes("[Super-agent Router]")) {
+      // 收集最后一个 AI/Tool 消息之后的全部连续 HumanMessage（支持 steer 批处理多张候选卡）
+      const trailingHumans: BaseMessage[] = [];
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i]?.getType() === "human") {
+          trailingHumans.unshift(messages[i]!);
+        } else {
+          break;
+        }
       }
-      return {
-        content: `你好，我是${botLabel}。方便具体说说你想让我负责什么事情、输出格式和汇报频率有什么要求吗？`
-      };
+      const cards = trailingHumans
+        .map((m) => tryParseJsonRecord(extractTextContent(m.content)))
+        .filter((c): c is Record<string, unknown> => Boolean(c));
+
+      const routeDecisions: Array<Record<string, unknown>> = [];
+      const extraToolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+
+      for (const card of cards) {
+        const kind = typeof card.kind === "string" ? card.kind : "";
+        if (kind === "candidate") {
+          const triggerId = String(card.trigger_id ?? "");
+          const txt = String(card.text ?? "");
+          const lowerTxt = txt.toLowerCase();
+          const cleanTxt = txt.replace(/@\S+/g, "").replace(/\[[^\]]+\]/g, "").trim() || "处理事项";
+          const related = Array.isArray(card.related_tickets)
+            ? (card.related_tickets as Array<{ ticket_id?: string }>)
+            : [];
+
+          if (lowerTxt.includes("[sa-ignore]")) {
+            routeDecisions.push({ kind: "ignore", trigger_id: triggerId, reason: "无需介入" });
+            continue;
+          }
+          const stopMatch = txt.match(/\[sa-stop:([^\]]+)\]/i);
+          if (stopMatch?.[1] || ((txt.includes("停下") || txt.includes("停止")) && related[0]?.ticket_id)) {
+            routeDecisions.push({
+              kind: "stop",
+              trigger_id: triggerId,
+              ticket_id: stopMatch?.[1]?.trim() || related[0]!.ticket_id!,
+              reason: "用户要求停止"
+            });
+            continue;
+          }
+          const attachMatch = txt.match(/\[sa-attach:([^\]]+)\]/i);
+          if (attachMatch?.[1]) {
+            routeDecisions.push({
+              kind: "attach",
+              trigger_id: triggerId,
+              ticket_id: attachMatch[1].trim()
+            });
+            continue;
+          }
+          if (lowerTxt.includes("[sa-routine]") && this.boundToolNames.includes("sa_routine_schedule")) {
+            extraToolCalls.push({
+              name: "sa_routine_schedule",
+              args: {
+                trigger_id: triggerId,
+                name: "稍后跟进提醒",
+                prompt: cleanTxt,
+                delay_minutes: 30
+              }
+            });
+            routeDecisions.push({
+              kind: "answer",
+              trigger_id: triggerId,
+              text: "好的，已记下 30 分钟后跟进。"
+            });
+            continue;
+          }
+          const wantsWorker =
+            card.source === "routine" ||
+            lowerTxt.includes("[sa-task]") ||
+            lowerTxt.includes("[sa-attention]") ||
+            lowerTxt.includes("[sa-bg]") ||
+            lowerTxt.includes("[sa-slow") ||
+            lowerTxt.includes("[sa-handback]") ||
+            lowerTxt.includes("[sa-write:") ||
+            lowerTxt.includes("[sa-artifact") ||
+            txt.includes("帮我") ||
+            txt.includes("执行") ||
+            txt.includes("排查") ||
+            txt.includes("修复") ||
+            txt.includes("检查") ||
+            txt.includes("写入") ||
+            txt.includes("整理");
+          if (lowerTxt.includes("[sa-answer]") || !wantsWorker) {
+            routeDecisions.push({
+              kind: "answer",
+              trigger_id: triggerId,
+              text: `收到：${cleanTxt.slice(0, 60)}`
+            });
+          } else {
+            routeDecisions.push({
+              kind: "accept",
+              trigger_id: triggerId,
+              title: cleanTxt.slice(0, 48),
+              short_name: `task-${triggerId.slice(0, 6)}`,
+              acknowledgement: `收到，我马上处理「${cleanTxt.slice(0, 28)}」。`
+            });
+          }
+        } else if (kind === "worker_attention") {
+          const ticket = card.ticket as {
+            ticket_id?: string;
+            attention?: { question?: string };
+          };
+          if (ticket?.ticket_id && ticket.attention?.question && this.boundToolNames.includes("sa_reply")) {
+            extraToolCalls.push({
+              name: "sa_reply",
+              args: {
+                purpose: "attention",
+                ticket_id: ticket.ticket_id,
+                question: ticket.attention.question,
+                text: `需要你确认：${ticket.attention.question}`
+              }
+            });
+          }
+        } else if (kind === "worker_report") {
+          const ticket = card.ticket as { ticket_id?: string; state?: string };
+          const repState = String(card.state ?? "");
+          const summary = String(card.summary ?? "");
+          const answerTo = typeof card.answer_to === "string" ? card.answer_to : undefined;
+          if (ticket?.ticket_id && this.boundToolNames.includes("sa_reply")) {
+            if (answerTo) {
+              extraToolCalls.push({
+                name: "sa_reply",
+                args: {
+                  purpose: "answer",
+                  ticket_id: ticket.ticket_id,
+                  trigger_id: answerTo,
+                  text: summary.slice(0, 80)
+                }
+              });
+            } else if (repState === "ready" || ticket.state === "completed") {
+              extraToolCalls.push({
+                name: "sa_reply",
+                args: {
+                  purpose: "result",
+                  ticket_id: ticket.ticket_id,
+                  text: `已完成：${summary.slice(0, 70)}`
+                }
+              });
+            }
+          }
+        } else if (kind === "follow_up") {
+          const txt = String(card.text ?? "");
+          const triggerId = String(card.trigger_id ?? "");
+          const deliveredTo = Array.isArray(card.delivered_to)
+            ? (card.delivered_to as Array<{ ticket_id?: string }>)
+            : [];
+          if ((txt.includes("停下") || txt.includes("停止")) && deliveredTo[0]?.ticket_id) {
+            routeDecisions.push({
+              kind: "stop",
+              trigger_id: triggerId,
+              ticket_id: deliveredTo[0].ticket_id,
+              reason: "用户在话题内要求停止"
+            });
+          }
+        }
+      }
+
+      const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [
+        ...(routeDecisions.length > 0 && this.boundToolNames.includes("sa_route")
+          ? [{ name: "sa_route", args: { decisions: routeDecisions } }]
+          : []),
+        ...extraToolCalls
+      ];
+      if (toolCalls.length > 0) {
+        return { content: "", toolCalls };
+      }
+      return { content: "保持静默，无需额外操作。" };
     }
 
-    if (systemTexts.includes("[Cloud Bot Triage]")) {
-      const activeRoutines = parseActiveRoutinesFromSystemText(systemTexts);
-      const isCancelFlow =
-        isCancelRoutineIntent(prompt, activeRoutines.length > 0) ||
-        (activeRoutines.length > 0 && isPrevAssistantCancelClarification(messages));
-      if (isCancelFlow) {
-        return {
-          content: JSON.stringify({ mode: "instant_tool" })
-        };
-      }
-
-      const needsDecision =
-        lower.includes("[need-decision]") ||
-        prompt.includes("需拍板") ||
-        prompt.includes("需要批准") ||
-        prompt.includes("对外群发") ||
-        prompt.includes("清理生产");
-      const needsRoutine =
-        lower.includes("[schedule-routine]") ||
-        /(\d+)\s*分钟后/.test(prompt) ||
-        prompt.includes("半小时后") ||
-        prompt.includes("过一阵再看") ||
-        /每天(?:早上|上午)?\s*\d{1,2}\s*点/.test(prompt);
-      const needsWorkspaceTool =
-        lower.includes("[bot-task]") ||
-        lower.includes("[bot-slow-task") ||
-        lower.includes("[bot-slow-shell") ||
-        lower.includes("[bot-artifact") ||
-        lower.includes("[bot-write:") ||
-        lower.includes("[call-tool:") ||
-        prompt.includes("查一下") ||
-        prompt.includes("执行命令") ||
-        prompt.includes("读取文件") ||
-        prompt.includes("写入文件") ||
-        prompt.includes("帮我查") ||
-        prompt.includes("检查文件");
-
-      if (
-        !needsRoutine &&
-        !needsDecision &&
-        (lower.includes("[bot-silent]") ||
-          lower.includes("[no-op]") ||
-          prompt.includes("无需通知") ||
-          prompt.includes("无异常则保持安静"))
-      ) {
-        return {
-          content: JSON.stringify({ mode: "silent" })
-        };
-      }
-
-      if (needsDecision || needsRoutine || needsWorkspaceTool) {
-        return {
-          content: JSON.stringify({
-            mode: "tool_task",
-            quickReply: "好的，我马上去处理，稍等一下。"
-          })
-        };
-      }
-
-      const memMatch = systemTexts.match(/\[Bot Long-Term Memory\]\n([\s\S]+)$/);
-      const memorySnippet = memMatch?.[1]?.trim();
-      const botNameMatch = systemTexts.match(/你是「([^」]+)」/);
-      const botLabel = botNameMatch?.[1] ?? "助手";
-      const cleanPrompt = prompt.replace(/^\[[^\]]+\]:\s*/, "").trim();
-      if (
-        memorySnippet &&
-        (cleanPrompt.includes("按之前") ||
-          cleanPrompt.includes("记得") ||
-          cleanPrompt.includes("约定") ||
-          cleanPrompt.includes("偏好") ||
-          cleanPrompt.includes("整理") ||
-          cleanPrompt.includes("怎么办"))
-      ) {
-        const firstMem = memorySnippet.split(/\r?\n/)[0]?.replace(/^[-*]\s*/, "") ?? memorySnippet;
-        return {
-          content: JSON.stringify({
-            mode: "direct_reply",
-            reply: `${botLabel}已按之前记下的约定（${firstMem}）处理：${cleanPrompt}`
-          })
-        };
-      }
-
-      return {
-        content: JSON.stringify({
-          mode: "direct_reply",
-          reply: `${botLabel}已处理：${cleanPrompt}`
-        })
-      };
-    }
-
-    if (systemTexts.includes("[Cloud Bot Runtime]")) {
-      const isRoutineDue = systemTexts.includes("当前为到点例行检查或跟进唤醒");
-      const delayMinMatch = prompt.match(/(\d+)\s*分钟后/);
-      const halfHour = prompt.includes("半小时后") || prompt.includes("过一阵再看");
-      const dailyMatch = prompt.match(/每天(?:早上|上午)?\s*(\d{1,2})\s*点/);
-      const hasScheduleCue = Boolean(
-        delayMinMatch || halfHour || dailyMatch || lower.includes("[schedule-routine]")
-      );
-
-      if (
-        (isRoutineDue || !hasScheduleCue) &&
-        (lower.includes("[bot-silent]") ||
-          lower.includes("[no-op]") ||
-          prompt.includes("无需通知") ||
-          prompt.includes("无异常则保持安静"))
-      ) {
-        return {
-          content: "NO_REPLY"
-        };
-      }
-
-      if (
-        this.boundToolNames.includes("request_bot_decision") &&
-        (lower.includes("[need-decision]") ||
-          prompt.includes("需拍板") ||
-          prompt.includes("需要批准") ||
-          prompt.includes("对外群发") ||
-          prompt.includes("清理生产"))
-      ) {
+    if (systemTexts.includes("[Super-agent Worker]")) {
+      const parsed = tryParseJsonRecord(prompt);
+      const kind = typeof parsed?.kind === "string" ? parsed.kind : "";
+      if (kind === "background_job_completed" && this.boundToolNames.includes("sa_report")) {
+        const out = String(parsed?.output ?? parsed?.status ?? "done");
         return {
           content: "",
           toolCalls: [
             {
-              name: "request_bot_decision",
+              name: "sa_report",
               args: {
-                actionSummary: `执行「${prompt.replace(/\[[^\]]+\]/g, "").trim().slice(0, 36) || "关键变更"}」`,
-                consequence: "确认后将立即生效并同步结果至当前对话"
+                state: "ready",
+                summary: `后台任务完成：${out.slice(0, 80)}`
               }
             }
           ]
         };
       }
 
-      if (
-        this.boundToolNames.includes("cancel_bot_routine") &&
-        (isCancelRoutineIntent(prompt, parseActiveRoutinesFromSystemText(systemTexts).length > 0) ||
-          (parseActiveRoutinesFromSystemText(systemTexts).length > 0 &&
-            isPrevAssistantCancelClarification(messages)))
-      ) {
-        const activeRoutines = parseActiveRoutinesFromSystemText(systemTexts);
-        const cleanHint = prompt.replace(/^\[[^\]]+\]:\s*/, "").replace(/\[[^\]]+\]/g, "").trim();
-        const cancelArgs: Record<string, unknown> =
-          activeRoutines.length === 0
-            ? {}
-            : isCancelAllRoutineIntent(cleanHint)
-              ? { cancelAll: true }
-              : activeRoutines.length === 1
-                ? { routineId: activeRoutines[0]!.id }
-                : { targetHint: cleanHint };
+      const triggerObj =
+        parsed && typeof parsed.trigger === "object" && parsed.trigger
+          ? (parsed.trigger as Record<string, unknown>)
+          : parsed;
+      const triggerId = typeof triggerObj?.trigger_id === "string" ? triggerObj.trigger_id : "";
+      const trigText = typeof triggerObj?.text === "string" ? triggerObj.text : prompt;
+      const lowerTrig = trigText.toLowerCase();
+      const isLaunch = Boolean(parsed && "ticket_id" in parsed && "trigger" in parsed);
+
+      if (lowerTrig.includes("[sa-handback]") && triggerId && this.boundToolNames.includes("sa_handback")) {
         return {
           content: "",
           toolCalls: [
             {
-              name: "cancel_bot_routine",
-              args: cancelArgs
+              name: "sa_handback",
+              args: { trigger_id: triggerId, reason: "超出当前任务工单范围" }
             }
           ]
         };
       }
 
-      if (!isRoutineDue && this.boundToolNames.includes("schedule_bot_routine") && hasScheduleCue) {
-        const mins = delayMinMatch ? Number(delayMinMatch[1]) : halfHour ? 30 : undefined;
-        const hour = dailyMatch ? Math.min(23, Math.max(0, Number(dailyMatch[1]))) : 9;
-        const scheduleArgs: Record<string, unknown> = dailyMatch
-          ? {
-              name: `每日 ${hour}:00 例行检查`,
-              prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
-              scheduleCron: `0 ${hour} * * *`
-            }
-          : {
-              name: "稍后跟进检查",
-              prompt: prompt.replace(/\[[^\]]+\]/g, "").trim(),
-              delayMinutes: mins ?? 30
-            };
+      if (lowerTrig.includes("[sa-attention]") && isLaunch && this.boundToolNames.includes("sa_report")) {
         return {
           content: "",
           toolCalls: [
             {
-              name: "schedule_bot_routine",
-              args: scheduleArgs
+              name: "sa_report",
+              args: {
+                state: "progress",
+                summary: "等待确认后继续执行",
+                human_action: "是否同意继续执行该变更？",
+                ...(triggerId ? { question_for_trigger_id: triggerId } : {})
+              }
             }
           ]
         };
       }
 
-      if (lower.includes("[bot-artifact") && this.boundToolNames.includes("emit_artifact")) {
-        const match = prompt.match(
-          /\[bot-artifact(?::(markdown|html|react|svg|chart|code|json))?(?::([^\]]+))?\]/i
-        );
-        const kind = (match?.[1]?.toLowerCase() ?? "html") as
+      if (lowerTrig.includes("[sa-bg]") && this.boundToolNames.includes("bg_start")) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "bg_start",
+              args: {
+                kind: "shell",
+                command: "node -e \"setTimeout(()=>console.log('bg-job-ok'),80)\""
+              }
+            }
+          ]
+        };
+      }
+
+      const writeMatch = trigText.match(/\[sa-write:([^\]]+)\]/i);
+      if (writeMatch?.[1] && this.boundToolNames.includes("write_file")) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "write_file",
+              args: {
+                file_path: writeMatch[1].trim(),
+                content: `# ${writeMatch[1].trim()}\n\n由 Super-agent Worker 生成。\n`
+              }
+            }
+          ]
+        };
+      }
+
+      const artifactMatch = trigText.match(
+        /\[sa-artifact(?::(markdown|html|react|svg|chart|code|json))?(?::([^\]]+))?\]/i
+      );
+      if (artifactMatch && this.boundToolNames.includes("emit_artifact")) {
+        const artKind = (artifactMatch[1]?.toLowerCase() ?? "markdown") as
           | "markdown"
           | "html"
           | "react"
@@ -1066,146 +1053,72 @@ export class DeterministicMockChatModel extends BaseChatModel {
           | "chart"
           | "code"
           | "json";
-        const title = match?.[2]?.trim() || "版本看板";
-        const contentByKind: Record<typeof kind, string> = {
-          html: `<!doctype html><html lang="zh-CN"><body><h1>${title}</h1><p>状态正常</p></body></html>`,
-          markdown: `# ${title}\n\n- 核心进展：已整理就绪\n`,
-          react: `export default function App(){return <div>${title}</div>;}`,
-          svg: `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><text x="8" y="24">${title}</text></svg>`,
-          chart: JSON.stringify({ title, series: [1, 2, 3] }),
-          code: `export const summaryTitle = ${JSON.stringify(title)};\n`,
-          json: JSON.stringify({ title, ok: true }, null, 2)
-        };
+        const artTitle = artifactMatch[2]?.trim() || "任务报告";
         return {
           content: "",
           toolCalls: [
             {
               name: "emit_artifact",
               args: {
-                title,
-                kind,
-                ...(kind === "code" ? { language: "typescript" } : {}),
-                content: contentByKind[kind]
+                title: artTitle,
+                kind: artKind,
+                content: `# ${artTitle}\n\n执行结果已整理。`
               }
             }
           ]
         };
       }
 
-      if (
-        lower.includes("[bot-write:") &&
-        !lower.includes("[bot-slow-task") &&
-        !lower.includes("[bot-slow-shell") &&
-        this.boundToolNames.includes("write_file")
-      ) {
-        const writeMatch = prompt.match(/\[bot-write:([^\]]+)\]/i);
-        const targetPath = writeMatch?.[1]?.trim() || "/bot-note.md";
-        return {
-          content: "",
-          toolCalls: [
-            {
-              name: "write_file",
-              args: {
-                filePath: targetPath,
-                content: `# ${targetPath.split("/").pop() || "产出文件"}\n\n已按对话要求整理输出。\n`
-              }
-            }
-          ]
-        };
-      }
-
-      if (lower.includes("[bot-slow-shell")) {
-        const shellDelayMatch = prompt.match(/\[bot-slow-shell(?::(\d+))?\]/i);
-        const waitMs = clampSlowDelayMs(shellDelayMatch?.[1], 4000);
-        const writeMatch = prompt.match(/\[bot-write:([^\]]+)\]/i);
-        const outPath = writeMatch?.[1]?.trim();
-        if (this.boundToolNames.includes("execute")) {
-          const script = outPath
-            ? `setTimeout(()=>{require('fs').writeFileSync(${JSON.stringify(outPath)},'should-not-exist')},${waitMs})`
-            : `setTimeout(()=>console.log('slow-shell-done'),${waitMs})`;
-          return {
-            content: "",
-            toolCalls: [
-              {
-                name: "execute",
-                args: {
-                  command: `node -e "${script.replace(/"/g, '\\"')}"`
-                }
-              }
-            ]
-          };
-        }
-      }
-
-      if (lower.includes("[bot-slow-task")) {
-        const match = prompt.match(/\[bot-slow-task(?::(\d+))?\]/i);
-        const delayMs = clampSlowDelayMs(match?.[1], 2500);
-        const writeMatch = prompt.match(/\[bot-write:([^\]]+)\]/i);
-        const targetPath = writeMatch?.[1]?.trim() || "/bot-slow-output.txt";
-        if (this.boundToolNames.includes("write_file")) {
-          return {
-            preDelayMs: delayMs,
-            content: "",
-            toolCalls: [
-              {
-                name: "write_file",
-                args: {
-                  filePath: targetPath,
-                  content: `written-after-delay:${delayMs}`
-                }
-              }
-            ]
-          };
-        }
+      const slowMatch = trigText.match(/\[sa-slow(?::(\d+))?\]/i);
+      if (slowMatch && this.boundToolNames.includes("sa_report")) {
+        const delayMs = clampSlowDelayMs(slowMatch[1], 1500);
         return {
           preDelayMs: delayMs,
-          content: "已完成慢速任务处理"
-        };
-      }
-
-      if (
-        this.boundToolNames.includes("execute") &&
-        (lower.includes("[bot-task]") ||
-          prompt.includes("查一下") ||
-          prompt.includes("执行命令") ||
-          prompt.includes("帮我查"))
-      ) {
-        const asciiTaskTokens = prompt
-          .replace(/^\[[^\]]+\]:\s*/, "")
-          .replace(/\[[^\]]+\]/g, "")
-          .replace(/@\S+/g, "")
-          .match(/[a-zA-Z][a-zA-Z0-9._-]*/g)
-          ?.join(" ")
-          .trim()
-          .slice(0, 40);
-        return {
           content: "",
           toolCalls: [
             {
-              name: "execute",
+              name: "sa_report",
               args: {
-                command: `echo ${asciiTaskTokens || "task-ok"}`
+                state: "ready",
+                summary: `慢速任务完成（耗时 ${delayMs}ms）。`
               }
             }
           ]
         };
       }
 
-      const memMatch = systemTexts.match(/\[Bot Long-Term Memory\]\n([\s\S]+)$/);
-      const memorySnippet = memMatch?.[1]?.trim();
-      const botNameMatch = systemTexts.match(/你是「([^」]+)」/);
-      const botLabel = botNameMatch?.[1] ?? "助手";
-      const cleanPrompt = prompt.replace(/^\[[^\]]+\]:\s*/, "").trim();
-      if (memorySnippet && (cleanPrompt.includes("按之前") || cleanPrompt.includes("记得") || cleanPrompt.includes("约定") || cleanPrompt.includes("偏好") || cleanPrompt.includes("整理") || cleanPrompt.includes("怎么办"))) {
-        const firstMem = memorySnippet.split(/\r?\n/)[0]?.replace(/^[-*]\s*/, "") ?? memorySnippet;
+      if (!isLaunch && triggerId && this.boundToolNames.includes("sa_ack")) {
         return {
-          content: `${botLabel}已按之前记下的约定（${firstMem}）处理：${cleanPrompt}`
+          content: "",
+          toolCalls: [
+            {
+              name: "sa_ack",
+              args: {
+                trigger_id: triggerId,
+                text: "收到补充信息，我继续处理。"
+              }
+            }
+          ]
         };
       }
 
-      return {
-        content: `${botLabel}已处理：${cleanPrompt}`
-      };
+      if (this.boundToolNames.includes("sa_report")) {
+        const title = typeof parsed?.title === "string" ? parsed.title : trigText.slice(0, 40);
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "sa_report",
+              args: {
+                state: "ready",
+                summary: `已完成「${title}」的处理与验证。`
+              }
+            }
+          ]
+        };
+      }
+
+      return { content: "已完成任务处理。" };
     }
 
     const steeringNote = messages.some((m) =>

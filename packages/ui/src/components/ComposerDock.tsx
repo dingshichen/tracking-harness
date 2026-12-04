@@ -412,7 +412,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     compactSession,
     steerRun,
     abortRun,
-    activeBotActivities,
+    botRouterStates,
+    sessionTickets,
     bots,
     orgMembers,
     clientId,
@@ -2577,7 +2578,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
           <div className="flex shrink-0 items-center gap-2">
             {isCloudImSession &&
-            activeBotActivities.length > 0 &&
+            (botRouterStates.length > 0 ||
+              sessionTickets.some(
+                (t) => !t.ended && (t.state === "working" || t.state === "working/queued")
+              )) &&
             !isRemoteReadOnly &&
             !isCloudOfflineReadOnly &&
             !hasText &&
@@ -2590,15 +2594,19 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 aria-label="停止"
                 title="停止"
                 onClick={() => {
-                  const uniqueBots = Array.from(
-                    new Map(activeBotActivities.map((item) => [item.botId, item])).values()
+                  const activeBotIds = Array.from(
+                    new Set([
+                      ...botRouterStates.map((item) => item.botId),
+                      ...sessionTickets
+                        .filter(
+                          (t) =>
+                            !t.ended && (t.state === "working" || t.state === "working/queued")
+                        )
+                        .map((t) => t.botId)
+                    ])
                   );
-                  if (uniqueBots.length === 1) {
-                    const only = uniqueBots[0]!;
-                    void abortRun({
-                      botId: only.botId,
-                      invocationId: only.invocationId
-                    });
+                  if (activeBotIds.length === 1) {
+                    void abortRun({ botId: activeBotIds[0]! });
                   } else {
                     void abortRun();
                   }

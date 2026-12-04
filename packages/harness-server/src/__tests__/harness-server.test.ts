@@ -4566,8 +4566,8 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/strict-edit.ts"]);
   }, 30_000);
 
-  it("aborts an in-flight /internal/bot-invoke execution via /internal/bot-invoke/abort and enforces internal token (#262)", async () => {
-    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-bot-abort-srv-"));
+  it("enforces internal token and stops an active Super-agent worker via /internal/superagent/worker/stop", async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-sa-stop-srv-"));
     const wsDir = path.join(baseDir, "ws");
     const dataDir = path.join(baseDir, "data");
     await fs.mkdir(wsDir, { recursive: true });
@@ -4578,7 +4578,7 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
       dbPath: path.join(dataDir, "harness.db"),
       enableBrowser: false
     });
-    const internalToken = "bot-abort-internal-secret";
+    const internalToken = "sa-stop-internal-secret";
     const server = await createHarnessServer({
       driver,
       internalToken,
@@ -4617,69 +4617,67 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
     };
     const ctxB64 = Buffer.from(JSON.stringify(ctxPayload), "utf8").toString("base64url");
 
-    // 缺少 internalToken 必须拒绝 /internal/bot-invoke/abort
-    const unauthRes = await fetch(`${baseUrl}/internal/bot-invoke/abort`, {
+    // 缺少 internalToken 必须拒绝
+    const unauthRes = await fetch(`${baseUrl}/internal/superagent/worker/stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ invocationId: "inv_any" })
+      body: JSON.stringify({ botId: "bot_1", ticketId: "tkt_1", sessionId: "sa-worker-tkt_1" })
     });
     expect(unauthRes.status).toBe(401);
 
-    // 启动一个慢速写文件 Bot 调用
-    const invokePromise = fetch(`${baseUrl}/internal/bot-invoke`, {
+    // 启动慢速 Worker 并立刻通过 stop 终止
+    const launchRes = await fetch(`${baseUrl}/internal/superagent/worker/launch`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Accept: "application/x-ndjson",
         "x-harness-internal-token": internalToken,
         "x-harness-runtime-context": ctxB64
       },
       body: JSON.stringify({
-        invocationId: "inv_srv_abort_1",
-        sessionId: "sess_dm_srv_abort",
-        sessionKind: "bot_dm",
         botId: "bot_srv_1",
-        botName: "运维助手",
-        instructions: "协助运维",
-        memoryContent: "",
-        triggerKind: "message",
+        ticketId: "tkt_srv_1",
+        assignmentId: "asg_srv_1",
+        sessionId: "sa-worker-tkt_srv_1",
+        shortName: "srv-slow-test",
+        title: "慢速测试任务",
+        messageId: "msg_launch_1",
+        text: JSON.stringify({
+          ticket_id: "tkt_srv_1",
+          title: "慢速测试任务",
+          trigger: { trigger_id: "trg_1", text: "[sa-slow:1800]" }
+        }),
         modelId: "mock::echo",
-        history: [],
-        incomingText: "[bot-slow-task:1800][bot-write:/srv-aborted.txt]"
+        callback: {
+          baseUrl: "http://127.0.0.1:1",
+          token: "cb_tok",
+          botId: "bot_srv_1",
+          botName: "运维助手",
+          botInstructions: "",
+          botMemory: ""
+        }
       })
     });
+    expect(launchRes.status).toBe(200);
+    const launchBody = (await launchRes.json()) as { accepted: boolean };
+    expect(launchBody.accepted).toBe(true);
 
-    // 等快回流发出后再发取消
-    await new Promise((r) => setTimeout(r, 150));
-    const abortRes = await fetch(`${baseUrl}/internal/bot-invoke/abort`, {
+    // 确认每请求隔离：全局 engine.getManagedContext() 未被污染
+    expect(server.engine.getManagedContext()).toBeNull();
+
+    const stopRes = await fetch(`${baseUrl}/internal/superagent/worker/stop`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "x-harness-internal-token": internalToken
       },
       body: JSON.stringify({
-        invocationId: "inv_srv_abort_1",
-        sessionId: "sess_dm_srv_abort",
-        botId: "bot_srv_1"
+        botId: "bot_srv_1",
+        ticketId: "tkt_srv_1",
+        sessionId: "sa-worker-tkt_srv_1",
+        reason: "stopped_by_test"
       })
     });
-    expect(abortRes.status).toBe(200);
-    const abortBody = (await abortRes.json()) as { aborted: boolean; abortedInvocationIds: string[] };
-    expect(abortBody.aborted).toBe(true);
-    expect(abortBody.abortedInvocationIds).toEqual(["inv_srv_abort_1"]);
-
-    const invokeRes = await invokePromise;
-    expect(invokeRes.status).toBe(200);
-    const bodyText = await invokeRes.text();
-    const lines = bodyText
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as { type: string; response?: { status: string } });
-    const resultEvt = lines.find((l) => l.type === "result");
-    expect(resultEvt?.response?.status).toBe("aborted");
-
-    await new Promise((r) => setTimeout(r, 300));
-    await expect(fs.access(path.join(wsDir, "srv-aborted.txt"))).rejects.toThrow();
+    expect(stopRes.status).toBe(200);
+    expect(((await stopRes.json()) as { stopped: boolean }).stopped).toBe(true);
   }, 20_000);
 });

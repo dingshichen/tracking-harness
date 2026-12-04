@@ -15,7 +15,7 @@ pnpm test
 
 多数共享包通过 `dist/` 导出，首次安装后先构建；修改共享包后，重新构建再验证依赖它的应用。`@tracking-harness/ui` 则直接导出源码。仓库没有独立 lint 脚本，静态检查用 `pnpm typecheck`。
 
-- `pnpm test:watch`：监听模式。根 `vitest.config.ts` 汇总九个项目（含 `apps/admin` 与 `apps/control-plane`），不包含桌面壳。测试与源码同放在各项目的 `src/__tests__/`；现有套件不需要真实模型凭据或启动 Docker。
+- `pnpm test:watch`：监听模式。根 `vitest.config.ts` 汇总十个项目（含 `packages/superagent-core`、`apps/admin` 与 `apps/control-plane`），不包含桌面壳。测试与源码同放在各项目的 `src/__tests__/`；现有套件不需要真实模型凭据或启动 Docker。
 - 单文件：`pnpm test packages/protocol/src/__tests__/protocol.test.ts`。
 - 单用例：`pnpm test packages/protocol/src/__tests__/protocol.test.ts -t 'enforces valid session status transitions'`。
 
@@ -32,7 +32,7 @@ pnpm test
 - **协议与运行时边界。** `packages/protocol` 定义 Zod RPC 参数、事件信封、中控治理契约（`control-center.ts`）、会话状态机和 `IHarnessDriver`。`packages/harness-core/src/engine/harness-engine.ts` 将模型、MCP 工具、驱动适配器、LangGraph 检查点和中间件装配给 Deep Agents；澄清、审批和浏览器接管通过中断与恢复进入同一会话流程。核心不依赖具体宿主驱动；文件、Shell、浏览器和持久化通过驱动注入。按 `design.md`，优先复用 LangChain / Deep Agents 自带中间件。
 - **请求和事件分离。** `packages/harness-server/src/rpc-dispatcher.ts` 校验并分派 JSON-RPC；`server.ts` 提供 HTTP `/rpc`、WebSocket `/ws`、SSE `/events/:sessionId` 和交互终端 `/ws/terminal/:sessionId`。引擎把事件写入驱动的会话事件日志；WS 用 `afterSeq`，SSE 用 `afterSeq` 或 `Last-Event-ID` 回放。新增 RPC 或事件时，从协议追到分派器或事件生产者，再核对客户端消费，包括回放和实时两条路径。
 - **客户端与中控共享前端。** Web 和桌面都渲染 `packages/ui` 的 `WorkbenchLayout` 与强制登录 `LoginView`，通过 `IPlatformBridge` 注入原生能力与 `runtimeMode`。`apps/admin` 为独立中控管理控制台（按 `org_admin` / `auditor` / `member` 实施 RBAC 拦截与只读裁剪）。`HarnessRpcClient` 发送 RPC 并按序号重连；Zustand `useHarnessStore` 从会话历史重建状态并归约实时事件，`useHarnessRuntime` 将聊天状态接入 assistant-ui。工作台交互规格见 `desktop-design.md`。
-- **统一中控治理与独立沙箱持久化。** `apps/control-plane` 独占 PostgreSQL/PGlite（组织/用户/RBAC、AES-256-GCM 密钥托管、多协议 `/llm` 透明代理与配额拦截、审计日志与静态 DDL `migrations/`），并通过 `X-Harness-Internal-Token` 代理转发工作区 RPC、事件、终端和 noVNC，调度 Cron/Webhook Routines。本地守护进程（`driver-local`）与沙箱容器（`driver-sandbox`）均独立使用各自的 SQLite `/data/harness.db` 持久化会话与产物，中心数据库凭据不进入沙箱。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排。完整运行拓扑见 `README.md`。
+- **统一中控治理、Super-agent Bot 引擎与独立沙箱持久化。** `apps/control-plane` 独占 PostgreSQL/PGlite（组织/用户/RBAC、AES-256-GCM 密钥托管、多协议 `/llm` 透明代理与配额拦截、审计日志与静态 DDL `migrations/`），通过 `X-Harness-Internal-Token` 代理转发工作区 RPC、事件、终端和 noVNC，调度 Cron/Webhook Routines；云端 Bot 采用 `packages/superagent-core` 纯领域引擎（Trigger/Thread/Decision/Ticket/Assignment/Subscription/Outbox）+ 持久 `sa_effects` 副作用队列驱动，按每 Bot 一全局常驻 Router + 每任务工单独立隔离 Worker（`/work/<shortName>`）在 Bot 沙箱中并发运行。本地守护进程（`driver-local`）与沙箱容器（`driver-sandbox`）均独立使用各自的 SQLite `/data/harness.db` 持久化会话与产物，中心数据库凭据不进入沙箱。只有 `SANDBOX_RUNTIME=docker` 才启用 Docker 编排。完整运行拓扑见 `README.md`。
 
 ## 样式与主题规范
 
@@ -63,7 +63,7 @@ pnpm test
    - **推理强度**：`off` → `关闭`（下拉首项 `关闭（快速）`），`low` → `低`，`medium` → `中`，`high` → `高`，`xhigh` → `极高`，`max` → `最高`。
    - **上下文分类**：`messages` → `对话消息`，`mcp_tools` → `MCP 工具`，`system_tools` → `系统工具`，`system_prompt` → `系统提示词`，`skills` → `Skills`，`memory_files` → `记忆文件`，`autocompact_buffer` → `自动压缩预留`，`free_space` → `可用空间`。
    - **运行环境与常用模块**：`Local Daemon` → `本地守护进程`，`Cloud Sandbox` → `云端沙箱`，`This computer` → `本机`，`Default Workspace` → `默认工作区`，`Default Organization` → `默认组织`，`Control Center Portal` → `中控门户`，`New` → `新建对话`，`Search` → `搜索`，`Customize` → `自定义`，`Routines` → `例行任务`，`Settings` → `设置`，`Side Chat` → `侧边对话`，`Connectors` → `MCP 连接器`（紧凑位置用 `连接器`），`Plugins` → `插件`，`Diff Review` → `Diff 审查`。
-   - **状态标签**：用户 `正常`/`已禁用`；沙箱 `运行中`/`已停止`/`启动中`/`创建中`/`异常`/`未知`；连接 `连接中`/`已连接`/`已断开`；健康 `健康`/`不可达`；审计结果 `成功`/`已拒绝`/`失败`；调用流水 `成功`/`配额超限`/`失败`；配额维度 `组织`/`成员`/`工作区`/`模型`，周期 `每日`/`每月`；计费来源 `组织模型`/`个人 BYOK`/`本地直连`/`Mock`。
+   - **状态标签**：用户 `正常`/`已禁用`；沙箱 `运行中`/`已停止`/`启动中`/`创建中`/`异常`/`未知`；连接 `连接中`/`已连接`/`已断开`；健康 `健康`/`不可达`；审计结果 `成功`/`已拒绝`/`失败`；调用流水 `成功`/`配额超限`/`失败`；配额维度 `组织`/`成员`/`工作区`/`模型`，周期 `每日`/`每月`；计费来源 `组织模型`/`个人 BYOK`/`本地直连`/`Mock`；Super-agent 工单 `待你回答`/`待验收`/`投递异常`/`受阻`/`失败`/`排队中`/`执行中`/`等待中`/`已完成`/`已合并`/`已关闭`/`已放弃`/`已停止`。
 4. **文案克制**
    - 界面以自明为先。功能能从按钮、图标或布局本身看出时，不要再加说明、旁白或教学式 tooltip。
    - 工作台跳转中控统一认证是常见模式，用户完全能理解；登录/授权页不要堆叠机制说明、门户地址盒或页脚旁白。

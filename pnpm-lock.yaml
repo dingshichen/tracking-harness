@@ -84,6 +84,9 @@ importers:
       '@tracking-harness/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
+      '@tracking-harness/superagent-core':
+        specifier: workspace:*
+        version: link:../../packages/superagent-core
       croner:
         specifier: ^10.0.1
         version: 10.0.1
@@ -299,6 +302,9 @@ importers:
       '@tracking-harness/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@tracking-harness/superagent-core':
+        specifier: workspace:*
+        version: link:../superagent-core
       deepagents:
         specifier: ^1.16.5
         version: 1.16.5(a471c33a6e98acb6e009d0a3fd415528)
@@ -336,6 +342,9 @@ importers:
       '@tracking-harness/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@tracking-harness/superagent-core':
+        specifier: workspace:*
+        version: link:../superagent-core
       fastify:
         specifier: ^5.6.0
         version: 5.12.8
@@ -355,9 +364,18 @@ importers:
 
   packages/protocol:
     dependencies:
+      '@tracking-harness/superagent-core':
+        specifier: workspace:*
+        version: link:../superagent-core
       croner:
         specifier: ^10.0.1
         version: 10.0.1
+      zod:
+        specifier: ^4.3.6
+        version: 4.6.7
+
+  packages/superagent-core:
+    dependencies:
       zod:
         specifier: ^4.3.6
         version: 4.6.7

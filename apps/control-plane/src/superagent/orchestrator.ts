@@ -1,0 +1,1530 @@
+import crypto from "node:crypto";
+import type {
+  BotTicketAttention,
+  BotTicketCard,
+  BotTicketDetail,
+  ReasoningEffort,
+  RoutineDefinition
+} from "@tracking-harness/protocol";
+import {
+  buildCandidateCard,
+  buildFollowupRelay,
+  buildWorkerAttentionRelay,
+  buildWorkerLaunchMessage,
+  buildWorkerReportRelay,
+  canRetry,
+  checkedImText,
+  createInternalPolicy,
+  createInternalScope,
+  Engine,
+  followupOwners,
+  formatWorkerInputText,
+  IM_WORDS,
+  key,
+  latestReport,
+  liveTicket,
+  NOTE_WORDS,
+  preview,
+  runningAssignment,
+  SaAckSchema,
+  SaHandbackSchema,
+  SaMemoryUpdateSchema,
+  SaReadSchema,
+  SaReplySchema,
+  SaReportSchema,
+  SaRoutineCancelSchema,
+  SaRoutineScheduleSchema,
+  SaRouteSchema,
+  SaThreadFollowSchema,
+  SaThreadUnrelatedSchema,
+  SaThreadUnsubscribeSchema,
+  SaTicketIdSchema,
+  SaTicketNoteSchema,
+  sanitizeShortName,
+  ticketCardState,
+  UserError,
+  type Candidate,
+  type Repositories,
+  type SuperagentFactEvent,
+  type SuperagentToolCallRequest,
+  type Ticket,
+  type Trigger,
+  type TriggerDisposition
+} from "@tracking-harness/superagent-core";
+import type { ControlPlaneDatabase } from "../db/client.js";
+import { HttpError, newId } from "../errors.js";
+import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
+import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
+import type { AuditService } from "../services/audit-service.js";
+import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
+import { BotDirectoryService } from "../chat/bot-directory-service.js";
+import { ChatEventStore } from "../chat/chat-event-store.js";
+import { ChatSessionService } from "../chat/chat-session-service.js";
+import type { BotRow } from "../chat/types.js";
+import { SuperagentEffectsQueue } from "./effects.js";
+import { SuperagentOutboxService } from "./outbox.js";
+import { createPgSuperagentRepositories, extractQueryable } from "./pg-repositories.js";
+import { readSuperagentResource } from "./resources.js";
+import { SuperagentSandboxClient } from "./sandbox-client.js";
+import {
+  buildChatTriggersForMessage,
+  createChatChannelDeliverer
+} from "./sources/chat-source.js";
+import {
+  buildRoutineTrigger,
+  cancelSuperagentRoutine,
+  scheduleSuperagentRoutine,
+  type RoutineDuePayload
+} from "./sources/routine-source.js";
+
+/**
+ * 中控 Super-agent 总编排器：
+ * - 统一对外暴露 Bot 目录、聊天会话、话题、任务工单与实时事件服务；
+ * - 驱动所有 Bot 的纯领域 Engine、Passes 推进循环、持久 Effects 队列与 Outbox 保序发送；
+ * - 承接沙箱内 Router / Worker 的领域工具回调与执行事实回传。
+ * @author ding.shichen
+ */
+export interface SuperagentOrchestratorOptions {
+  instanceId?: string;
+  lifecycle?: ControlPlaneLifecycleController;
+  callbackSecret: string;
+  resolveControlPlaneCallbackUrl: () => string;
+  buildRuntimeContextHeader: (
+    orgId: string,
+    userId: string,
+    workspaceId: string,
+    opts?: { requiredModelId?: string }
+  ) => Promise<string>;
+  resolveBotRoleModels: (orgId: string) => Promise<{
+    router: { modelId: string; reasoningEffort?: ReasoningEffort };
+    worker: { modelId: string; reasoningEffort?: ReasoningEffort };
+    maxWorkers: number;
+  }>;
+  waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
+  onRoutineCreated?: (
+    orgId: string,
+    ownerUserId: string,
+    routine: RoutineDefinition
+  ) => Promise<void> | void;
+  onRoutinesDisabled?: (routineIds: string[]) => void;
+  onRoutinesDeleted?: (routineIds: string[]) => void;
+  onSessionsDeleted?: (sessionIds: string[]) => void;
+  passIntervalMs?: number;
+  effectPollIntervalMs?: number;
+  idleSleepMs?: number;
+}
+
+export class SuperagentOrchestrator {
+  readonly eventStore: ChatEventStore;
+  readonly botDirectory: BotDirectoryService;
+  readonly chatSessions: ChatSessionService;
+  readonly effects: SuperagentEffectsQueue;
+  readonly outbox: SuperagentOutboxService;
+  readonly sandboxClient: SuperagentSandboxClient;
+  readonly callbackSecret: string;
+
+  private readonly reposByBot = new Map<string, Repositories>();
+  private readonly enginesByBot = new Map<string, Engine>();
+  private passTimer: ReturnType<typeof setInterval> | null = null;
+  private passInFlight = false;
+  private passRequestedAgain = false;
+  private closed = false;
+  private draining = false;
+
+  constructor(
+    private readonly db: ControlPlaneDatabase,
+    private readonly sandboxManager: ISandboxLifecycleManager,
+    private readonly cloudSessionSpaceService: CloudSessionSpaceService,
+    private readonly audit: AuditService,
+    private readonly options: SuperagentOrchestratorOptions
+  ) {
+    this.callbackSecret = options.callbackSecret;
+    this.eventStore = new ChatEventStore(db, { instanceId: options.instanceId });
+    this.effects = new SuperagentEffectsQueue(db, {
+      instanceId: options.instanceId,
+      lifecycle: options.lifecycle
+    });
+
+    this.botDirectory = new BotDirectoryService(db, sandboxManager, audit, this.eventStore, {
+      onBotDeleted: async (botId, dmSessionIds, routineIds) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (bot) {
+          this.sandboxClient.clearBotTimers(bot.runtime_space_id, botId);
+        }
+        this.enginesByBot.delete(botId);
+        this.reposByBot.delete(botId);
+        if (routineIds.length > 0) options.onRoutinesDeleted?.(routineIds);
+        if (dmSessionIds.length > 0) options.onSessionsDeleted?.(dmSessionIds);
+      },
+      onSessionsRevoked: (sessionIds) => {
+        if (sessionIds.length > 0) options.onSessionsDeleted?.(sessionIds);
+      }
+    });
+
+    this.outbox = new SuperagentOutboxService(
+      db,
+      this.effects,
+      createChatChannelDeliverer({
+        db,
+        eventStore: this.eventStore,
+        botDirectory: this.botDirectory,
+        getTicketTitle: async (botId, ticketId) => {
+          const t = await this.getRepo(botId).tickets.get(ticketId);
+          return t?.title;
+        }
+      })
+    );
+
+    this.sandboxClient = new SuperagentSandboxClient({
+      sandboxManager,
+      callbackSecret: options.callbackSecret,
+      resolveControlPlaneCallbackUrl: options.resolveControlPlaneCallbackUrl,
+      buildRuntimeContextHeader: options.buildRuntimeContextHeader,
+      resolveBotRoleModels: options.resolveBotRoleModels,
+      waitForSpaceUpgrade: options.waitForSpaceUpgrade,
+      idleSleepMs: options.idleSleepMs
+    });
+
+    this.chatSessions = new ChatSessionService(
+      db,
+      sandboxManager,
+      cloudSessionSpaceService,
+      audit,
+      this.eventStore,
+      this.botDirectory,
+      {
+        waitForSpaceUpgrade: options.waitForSpaceUpgrade,
+        listSessionTickets: (sessionId) => this.listSessionTicketsAndAttentions(sessionId),
+        listThreadTickets: (sessionId, rootMessageId) =>
+          this.listThreadTickets(sessionId, rootMessageId),
+        onChatMessageAppended: (input) => this.ingestChatMessage(input),
+        onSessionDeleted: async (sessionId) => {
+          await this.stopAllTicketsInSession(sessionId, "会话已删除");
+          options.onSessionsDeleted?.([sessionId]);
+        },
+        onBotRemovedFromGroup: async (sessionId, botId) => {
+          await this.stopBotTicketsInSession(botId, sessionId, "Bot 已移出群聊");
+        }
+      }
+    );
+
+    this.registerEffectHandlers();
+  }
+
+  // --- 生命周期 ---
+
+  async bootstrapRecovery(): Promise<void> {
+    this.eventStore.startCrossInstanceListener();
+
+    // 重启恢复：检查所有 running Assignment，按原型语义重启忙碌中的任务或补投待送 Input
+    const runningRes = await this.db.query<{
+      ticket_id: string;
+      assignment_id: string;
+      bot_id: string;
+    }>(
+      `SELECT a.ticket_id, a.id AS assignment_id, t.bot_id
+       FROM sa_assignments a
+       JOIN sa_tickets t ON t.id = a.ticket_id
+       WHERE a.state = 'running' AND t.ended IS NULL
+       ORDER BY t.created_at ASC`
+    );
+    for (const row of runningRes.rows) {
+      await this.getEngine(row.bot_id)
+        .assignmentInterrupted(row.ticket_id, row.assignment_id)
+        .catch(() => {});
+    }
+
+    this.effects.start(this.options.effectPollIntervalMs ?? 500);
+    if (!this.passTimer) {
+      this.passTimer = setInterval(() => {
+        this.requestPass();
+      }, this.options.passIntervalMs ?? 2_000);
+      this.passTimer.unref?.();
+    }
+    this.requestPass();
+  }
+
+  getActiveDrainCount(): number {
+    return this.effects.getActiveCount();
+  }
+
+  async drain(timeoutMs = 300_000): Promise<boolean> {
+    this.draining = true;
+    if (this.passTimer) {
+      clearInterval(this.passTimer);
+      this.passTimer = null;
+    }
+    this.sandboxClient.stopAllTimers();
+    return this.effects.drain(timeoutMs);
+  }
+
+  stop(): void {
+    this.closed = true;
+    this.draining = true;
+    if (this.passTimer) {
+      clearInterval(this.passTimer);
+      this.passTimer = null;
+    }
+    this.effects.stop();
+    this.sandboxClient.stopAllTimers();
+    this.eventStore.stop();
+  }
+
+  // --- 领域 Engine 装配 ---
+
+  private getRepo(botId: string): Repositories {
+    let repo = this.reposByBot.get(botId);
+    if (!repo) {
+      repo = createPgSuperagentRepositories(this.db, botId);
+      this.reposByBot.set(botId, repo);
+    }
+    return repo;
+  }
+
+  private getEngine(botId: string): Engine {
+    let engine = this.enginesByBot.get(botId);
+    if (!engine) {
+      const repo = this.getRepo(botId);
+      engine = new Engine({
+        repo,
+        policy: () => createInternalPolicy({ version: "v1", paused: false }),
+        scope: createInternalScope(),
+        assessor: {
+          request: async (tx, candidate: Candidate) => {
+            const q = extractQueryable(tx, this.db);
+            const primary = candidate.triggers.at(-1)!;
+            await this.effects.enqueue(q, botId, "assessment", candidate.evalId, {
+              evalId: candidate.evalId,
+              triggerId: primary.id,
+              threadKey: candidate.thread.key
+            });
+          },
+          release: async (tx, evalId) => {
+            const q = extractQueryable(tx, this.db);
+            await this.effects.remove(q, botId, "assessment", evalId);
+          }
+        },
+        executor: {
+          start: async (tx, ticket, assignment) => {
+            const q = extractQueryable(tx, this.db);
+            await this.effects.enqueue(q, botId, "launch", assignment.id, {
+              ticketId: ticket.id,
+              assignmentId: assignment.id
+            });
+          },
+          deliver: async (tx, ticket) => {
+            const q = extractQueryable(tx, this.db);
+            await this.effects.enqueue(q, botId, "delivery", ticket.id, {
+              ticketId: ticket.id
+            });
+          },
+          stop: async (tx, ticket, assignment, reason) => {
+            const q = extractQueryable(tx, this.db);
+            await this.effects.enqueue(q, botId, "stop", assignment.id, {
+              ticketId: ticket.id,
+              assignmentId: assignment.id,
+              reason
+            });
+          }
+        },
+        outbox: this.outbox.forBot(botId),
+        prepareTicket: (ticket, outcome) => {
+          const shortName = sanitizeShortName(outcome.name, `task-${ticket.id.slice(0, 6)}`);
+          return {
+            ...ticket,
+            execution: {
+              name: shortName,
+              directory: `work/${shortName}`,
+              assignment: outcome.scope
+            }
+          };
+        },
+        emit: (event) => {
+          void this.handleDomainEvent(botId, event.type, event.data).catch(() => {});
+        }
+      });
+      this.enginesByBot.set(botId, engine);
+    }
+    return engine;
+  }
+
+  private registerEffectHandlers(): void {
+    this.effects.register("assessment", {
+      limit: () => (this.draining ? 0 : 4),
+      initialBackoffMs: 2_000,
+      maxBackoffMs: 60_000,
+      maxAttempts: 3,
+      run: async (botId, _key, payload) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) return;
+        const engine = this.getEngine(botId);
+        const repo = this.getRepo(botId);
+        const candidate = await engine.candidate(payload.triggerId);
+        if (!candidate || candidate.evalId !== payload.evalId) return;
+
+        const dispositions = new Map<string, TriggerDisposition>();
+        for (const t of candidate.triggers) {
+          const d = await repo.triggers.disposition(t.id);
+          if (d) dispositions.set(t.id, d);
+        }
+        const primary = candidate.triggers.at(-1)!;
+        const repliedTo = await this.findParentTrigger(repo, botId, primary);
+        const card = buildCandidateCard({ candidate, dispositions, repliedTo });
+
+        await this.sandboxClient.deliverToRouter(bot, {
+          sessionId: "sa-router",
+          messageId: `candidate:${candidate.evalId}`,
+          mode: "steer",
+          text: JSON.stringify(card)
+        });
+        await engine.candidateDelivered(candidate.evalId);
+      }
+    });
+
+    this.effects.register("launch", {
+      limit: () => (this.draining ? 0 : 4),
+      initialBackoffMs: 3_000,
+      maxBackoffMs: 60_000,
+      maxAttempts: 3,
+      run: async (botId, _key, payload) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) return;
+        const repo = this.getRepo(botId);
+        const ticket = await repo.tickets.get(payload.ticketId);
+        if (!ticket || !liveTicket(ticket)) return;
+        const asg = ticket.assignments.find((a) => a.id === payload.assignmentId);
+        if (!asg || asg.state === "ended") return;
+
+        const originTrigger = await repo.triggers.get(ticket.origin.triggerId);
+        if (!originTrigger) return;
+        const batchTriggers: Trigger[] = [];
+        for (const tid of ticket.origin.triggerIds) {
+          const t = await repo.triggers.get(tid);
+          if (t) batchTriggers.push(t);
+        }
+        const repliedTo = await this.findParentTrigger(repo, botId, originTrigger);
+        const asgIdx = ticket.assignments.findIndex((a) => a.id === asg.id);
+        const text = buildWorkerLaunchMessage({
+          ticket,
+          primaryTrigger: originTrigger,
+          batchTriggers,
+          repliedTo,
+          assignmentSeq: asgIdx + 1,
+          hasInitialHistory: asgIdx > 0
+        });
+
+        const hasHumanWaiting = ticket.undelivered.some((id) => {
+          const inp = ticket.inputs.find((x) => x.id === id);
+          return inp?.kind === "trigger" && Boolean(inp.human);
+        });
+        const untakenIds = ticket.inputs
+          .filter((i) => i.kind === "trigger" && i.readAt === null)
+          .map((i) => `input:${i.id}`);
+
+        const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
+        await this.sandboxClient.launchWorker(
+          bot,
+          billingUserId,
+          {
+            ticketId: ticket.id,
+            assignmentId: asg.id,
+            sessionId: `sa-worker-${ticket.id}`,
+            shortName: ticket.execution?.name ?? `task-${ticket.id.slice(0, 6)}`,
+            title: ticket.title,
+            messageId: `assignment:${ticket.id}:${asg.id}`,
+            text,
+            ...(untakenIds.length ? { removeInboxIds: untakenIds } : {})
+          },
+          hasHumanWaiting
+        );
+      },
+      onExhausted: async (botId, _key, payload, error) => {
+        const engine = this.getEngine(botId);
+        const updated = await engine
+          .report(payload.ticketId, {
+            state: "failed",
+            summary: `任务执行器多次启动失败：${error}`
+          })
+          .catch(() => null);
+        if (updated) {
+          await this.broadcastTicketUpdate(botId, updated);
+          await this.enqueueWorkerReportRelay(botId, updated, "failed", `任务执行器多次启动失败：${error}`);
+        }
+      }
+    });
+
+    this.effects.register("delivery", {
+      limit: () => (this.draining ? 0 : 4),
+      initialBackoffMs: 2_000,
+      maxBackoffMs: 60_000,
+      maxAttempts: 5,
+      run: async (botId, _key, payload) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) return;
+        const repo = this.getRepo(botId);
+        const engine = this.getEngine(botId);
+        const ticket = await repo.tickets.get(payload.ticketId);
+        if (!ticket || !liveTicket(ticket) || ticket.undelivered.length === 0) return;
+        const running = runningAssignment(ticket);
+        if (!running) return;
+
+        const messages: Array<{
+          messageId: string;
+          inputId: string;
+          text: string;
+          mode: "steer" | "queue" | "inject";
+        }> = [];
+        let humanPriority = false;
+
+        for (const inputId of ticket.undelivered) {
+          const input = ticket.inputs.find((i) => i.id === inputId);
+          if (!input) continue;
+          let trig: Trigger | undefined;
+          let repliedTo: Trigger | undefined;
+          if (input.kind === "trigger") {
+            trig = await repo.triggers.get(input.triggerId);
+            if (trig) repliedTo = await this.findParentTrigger(repo, botId, trig);
+            if (input.human) humanPriority = true;
+          }
+          const formatted = formatWorkerInputText({ ticket, input, trigger: trig, repliedTo });
+          messages.push({
+            messageId: `input:${input.id}`,
+            inputId: input.id,
+            text: formatted,
+            mode: "steer"
+          });
+        }
+        if (messages.length === 0) return;
+
+        try {
+          const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
+          await this.sandboxClient.deliverToWorker(
+            bot,
+            billingUserId,
+            {
+              ticketId: ticket.id,
+              assignmentId: running.id,
+              sessionId: `sa-worker-${ticket.id}`,
+              messages
+            },
+            humanPriority
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await engine.deliveryFailed(ticket.id, running.id, msg).catch(() => {});
+          const refreshed = await repo.tickets.get(ticket.id);
+          if (refreshed) await this.broadcastTicketUpdate(botId, refreshed);
+          throw err;
+        }
+      }
+    });
+
+    this.effects.register("relay", {
+      limit: () => (this.draining ? 0 : 2),
+      initialBackoffMs: 2_000,
+      maxBackoffMs: 60_000,
+      maxAttempts: 5,
+      ordered: true,
+      run: async (botId, _key, payload) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) return;
+        await this.sandboxClient.deliverToRouter(bot, {
+          sessionId: "sa-router",
+          messageId: payload.requestId,
+          mode: "steer",
+          text: payload.text
+        });
+      }
+    });
+
+    this.effects.register("notice", {
+      limit: () => (this.draining ? 0 : 2),
+      initialBackoffMs: 2_000,
+      maxBackoffMs: 60_000,
+      maxAttempts: 5,
+      ordered: true,
+      run: async (botId, _key, payload) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) return;
+        await this.sandboxClient.deliverToRouter(bot, {
+          sessionId: "sa-router",
+          messageId: payload.requestId,
+          mode: "inject",
+          text: payload.text
+        });
+      }
+    });
+
+    this.effects.register("reply", {
+      limit: () => (this.draining ? 0 : 4),
+      initialBackoffMs: 3_000,
+      maxBackoffMs: 120_000,
+      maxAttempts: 5,
+      run: async (botId, _key, payload) => {
+        await this.outbox.dispatchOutboxItem(botId, payload.outboxId);
+      }
+    });
+
+    this.effects.register("stop", {
+      limit: () => 4,
+      initialBackoffMs: 1_000,
+      maxBackoffMs: 15_000,
+      maxAttempts: 3,
+      run: async (botId, _key, payload) => {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) return;
+        await this.sandboxClient.stopWorker(bot, {
+          ticketId: payload.ticketId,
+          sessionId: `sa-worker-${payload.ticketId}`,
+          reason: payload.reason
+        });
+      }
+    });
+  }
+
+  // --- Passes 推进 ---
+
+  requestPass(): void {
+    if (this.closed || this.draining) return;
+    if (this.passInFlight) {
+      this.passRequestedAgain = true;
+      return;
+    }
+    this.passInFlight = true;
+    void (async () => {
+      try {
+        await this.runPass();
+      } catch (err) {
+        console.error("[SuperagentOrchestrator] Pass failed:", err);
+      } finally {
+        this.passInFlight = false;
+        if (this.passRequestedAgain && !this.closed && !this.draining) {
+          this.passRequestedAgain = false;
+          this.requestPass();
+        }
+      }
+    })();
+  }
+
+  private async runPass(): Promise<void> {
+    this.effects.kick();
+    const res = await this.db.query<{ bot_id: string }>(
+      `SELECT DISTINCT bot_id FROM sa_threads WHERE cardinality(pending) > 0 OR evaluating IS NOT NULL
+       UNION
+       SELECT DISTINCT bot_id FROM sa_tickets WHERE ended IS NOT NULL AND cardinality(undelivered) > 0`
+    );
+    for (const row of res.rows) {
+      await this.getEngine(row.bot_id).evaluateDue().catch(() => {});
+    }
+    this.effects.kick(true);
+  }
+
+  // --- 信源摄入 ---
+
+  async ingestChatMessage(input: {
+    orgId: string;
+    session: {
+      id: string;
+      org_id: string;
+      owner_user_id: string;
+      title: string;
+      kind: "direct" | "bot_dm" | "group";
+      bot_id: string | null;
+      last_message_preview: string | null;
+      created_at: unknown;
+      updated_at: unknown;
+    };
+    messageId: string;
+    threadRootId: string;
+    replyToMessageId?: string;
+    replyTargetBotId?: string;
+    sender: { userId: string; displayName: string };
+    content: string;
+    attachments: import("@tracking-harness/protocol").AttachmentRef[];
+    timestamp: string;
+  }): Promise<void> {
+    const triggers = await buildChatTriggersForMessage({
+      db: this.db,
+      session: input.session,
+      messageId: input.messageId,
+      threadRootId: input.threadRootId,
+      replyToMessageId: input.replyToMessageId,
+      replyTargetBotId: input.replyTargetBotId,
+      sender: input.sender,
+      content: input.content,
+      attachments: input.attachments,
+      timestamp: input.timestamp
+    });
+
+    for (const { botId, trigger } of triggers) {
+      const engine = this.getEngine(botId);
+      const repo = this.getRepo(botId);
+      const result = await engine.receive(trigger);
+      if (result === "stored") {
+        // 如果这是一条直通 Worker 的人类跟进，同步发一条 follow_up relay 给 Router（用于叫停感知）
+        const owners = await followupOwners(trigger, repo);
+        if (owners.length > 0) {
+          const deliveredTickets: { ticket: Ticket; context?: boolean }[] = [];
+          for (const tid of owners) {
+            const t = await repo.tickets.get(tid);
+            if (t) {
+              deliveredTickets.push({ ticket: t });
+              // 若该工单存在待确认 Attention 且用户在该话题回复，标记 Attention 已回答
+              if (t.attention) {
+                await this.emitAttentionResolved(input.session.id, t.attention.id, t.id, "answered");
+              }
+            }
+          }
+          if (deliveredTickets.length > 0) {
+            const repliedTo = await this.findParentTrigger(repo, botId, trigger);
+            const relay = buildFollowupRelay({ trigger, deliveredTickets, repliedTo });
+            await this.effects.enqueue(this.db, botId, "relay", `followup:${trigger.id}`, {
+              requestId: `followup:${trigger.id}`,
+              text: JSON.stringify(relay)
+            });
+          }
+        }
+      }
+    }
+
+    this.requestPass();
+  }
+
+  async enqueueRoutineDue(input: RoutineDuePayload): Promise<{ sessionId: string; runId: string }> {
+    const runId = newId("run");
+    const firedAt = new Date().toISOString();
+    const trigger = buildRoutineTrigger(input, firedAt);
+    await this.getEngine(input.botId).receive(trigger);
+    await this.db
+      .query(
+        `UPDATE cc_routines
+         SET last_run_at = $1::timestamptz,
+             enabled = CASE WHEN one_shot THEN FALSE ELSE enabled END,
+             updated_at = NOW()
+         WHERE id = $2`,
+        [firedAt, input.routineId]
+      )
+      .catch(() => {});
+    this.requestPass();
+    return { sessionId: input.targetSessionId, runId };
+  }
+
+  // --- 沙箱工具与事实回调 ---
+
+  async handleToolCall(botId: string, req: SuperagentToolCallRequest): Promise<unknown> {
+    const bot = await this.botDirectory.getBotRow(botId);
+    if (!bot) throw new HttpError(404, "BOT_NOT_FOUND", "Bot 不存在。");
+    const engine = this.getEngine(botId);
+    const repo = this.getRepo(botId);
+
+    if (req.tool === "sa_read") {
+      const args = SaReadSchema.parse(req.args);
+      return readSuperagentResource({
+        db: this.db,
+        chatEvents: this.eventStore,
+        repo,
+        botId,
+        role: req.role,
+        workerTicketId: req.ticketId,
+        resource: args.resource,
+        offset: args.offset,
+        limit: args.limit
+      });
+    }
+
+    if (req.role === "router") {
+      return this.handleRouterTool(bot, engine, repo, req.tool, req.args);
+    }
+    if (!req.ticketId) {
+      throw new HttpError(400, "MISSING_TICKET_ID", "Worker 工具调用缺少 ticketId。");
+    }
+    return this.handleWorkerTool(bot, engine, repo, req.ticketId, req.tool, req.args);
+  }
+
+  private async handleRouterTool(
+    bot: BotRow,
+    engine: Engine,
+    repo: Repositories,
+    toolName: string,
+    rawArgs: Record<string, unknown>
+  ): Promise<unknown> {
+    switch (toolName) {
+      case "sa_route": {
+        const parsed = SaRouteSchema.parse(rawArgs);
+        const results: unknown[] = [];
+        for (const item of parsed.decisions) {
+          try {
+            if (item.kind === "accept") {
+              const title = item.title?.trim();
+              if (!title) throw new Error("accept 必须提供 title。");
+              if (item.note) checkedImText(item.note, NOTE_WORDS);
+              const decision = await engine.decide(item.trigger_id, {
+                kind: "accept",
+                title,
+                scope: title,
+                reason: { code: "explicitRouted" },
+                ...(item.acknowledgement ? { acknowledgement: item.acknowledgement } : {}),
+                ...(item.short_name ? { name: item.short_name } : {}),
+                ...(item.note ? { note: item.note } : {})
+              });
+              const ticket = decision.ticketId
+                ? await repo.tickets.get(decision.ticketId)
+                : undefined;
+              results.push({
+                trigger_id: item.trigger_id,
+                kind: "accept",
+                decision_id: decision.id,
+                ...(ticket ? { ticket_id: ticket.id, title: ticket.title } : {})
+              });
+            } else if (item.kind === "answer") {
+              const text = item.text?.trim();
+              if (!text) throw new Error("answer 必须提供回复正文 text。");
+              const decision = await engine.decide(item.trigger_id, {
+                kind: "answer",
+                text,
+                reason: item.reason ?? { code: "directAnswered" }
+              });
+              results.push({ trigger_id: item.trigger_id, kind: "answer", decision_id: decision.id });
+            } else if (item.kind === "attach") {
+              if (!item.ticket_id) throw new Error("attach 必须提供 ticket_id。");
+              if (item.note) checkedImText(item.note, NOTE_WORDS);
+              const ticket = await engine.attach(item.ticket_id, item.trigger_id, item.note ?? undefined);
+              results.push({ trigger_id: item.trigger_id, kind: "attach", ticket_id: ticket.id });
+            } else if (item.kind === "stop") {
+              if (!item.ticket_id) throw new Error("stop 必须提供 ticket_id。");
+              const decision = await engine.decide(item.trigger_id, {
+                kind: "stop",
+                ticketId: item.ticket_id,
+                reason: item.reason ?? { code: "humanStop" }
+              });
+              results.push({
+                trigger_id: item.trigger_id,
+                kind: "stop",
+                decision_id: decision.id,
+                ticket_id: item.ticket_id
+              });
+            } else {
+              const decision = await engine.decide(item.trigger_id, {
+                kind: "ignore",
+                reason: item.reason ?? "无需介入"
+              });
+              results.push({ trigger_id: item.trigger_id, kind: "ignore", decision_id: decision.id });
+            }
+          } catch (err) {
+            results.push({
+              trigger_id: item.trigger_id,
+              kind: item.kind,
+              refused: err instanceof Error ? err.message : String(err)
+            });
+          }
+        }
+        this.requestPass();
+        return { results };
+      }
+
+      case "sa_reply": {
+        const args = SaReplySchema.parse(rawArgs);
+        const reply = await engine.reply({
+          purpose: args.purpose,
+          ...(args.ticket_id ? { ticketId: args.ticket_id } : {}),
+          ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
+          ...(args.question ? { question: args.question } : {}),
+          text: args.text
+        });
+        this.effects.kick(true);
+        return reply;
+      }
+
+      case "sa_ticket_note": {
+        const args = SaTicketNoteSchema.parse(rawArgs);
+        checkedImText(args.text, IM_WORDS);
+        const ticket = await engine.note(args.ticket_id, args.text);
+        this.effects.kick(true);
+        return { ok: true, ticket_id: ticket.id };
+      }
+
+      case "sa_ticket_request_status": {
+        const args = SaTicketIdSchema.parse(rawArgs);
+        const requested = await engine.requestStatus(args.ticket_id);
+        this.effects.kick(true);
+        return { requested };
+      }
+
+      case "sa_thread_unsubscribe": {
+        const args = SaThreadUnsubscribeSchema.parse(rawArgs);
+        const unsubscribed = await engine.unsubscribe(args.thread);
+        return { unsubscribed };
+      }
+
+      case "sa_routine_schedule": {
+        const args = SaRoutineScheduleSchema.parse(rawArgs);
+        const trig = await repo.triggers.get(args.trigger_id);
+        const targetSessionId = trig?.channel?.address.sessionId || bot.dm_session_id;
+        const ownerUserId = trig?.actor.id || bot.owner_user_id;
+        const routine = await scheduleSuperagentRoutine({
+          db: this.db,
+          orgId: bot.org_id,
+          ownerUserId,
+          botId: bot.id,
+          targetSessionId,
+          name: args.name,
+          prompt: args.prompt,
+          scheduleCron: args.schedule_cron,
+          delayMinutes: args.delay_minutes,
+          runAt: args.run_at,
+          onRoutineCreated: this.options.onRoutineCreated
+        });
+        return { scheduled: true, routine_id: routine.id, name: routine.name };
+      }
+
+      case "sa_routine_cancel": {
+        const args = SaRoutineCancelSchema.parse(rawArgs);
+        return cancelSuperagentRoutine({
+          db: this.db,
+          botId: bot.id,
+          routineId: args.routine_id,
+          onRoutinesDisabled: this.options.onRoutinesDisabled
+        });
+      }
+
+      case "sa_memory_update": {
+        const args = SaMemoryUpdateSchema.parse(rawArgs);
+        await this.botDirectory.updateBotMemory(bot.id, args.content);
+        return { updated: true, chars: args.content.length };
+      }
+
+      default:
+        throw new HttpError(400, "UNKNOWN_TOOL", `未知 Router 工具：${toolName}`);
+    }
+  }
+
+  private async handleWorkerTool(
+    bot: BotRow,
+    engine: Engine,
+    repo: Repositories,
+    ticketId: string,
+    toolName: string,
+    rawArgs: Record<string, unknown>
+  ): Promise<unknown> {
+    switch (toolName) {
+      case "sa_ack": {
+        const args = SaAckSchema.parse(rawArgs);
+        const reply = await engine.reply({
+          purpose: "acknowledgement",
+          ticketId,
+          triggerId: args.trigger_id,
+          text: args.text
+        });
+        this.effects.kick(true);
+        return reply;
+      }
+
+      case "sa_report": {
+        const args = SaReportSchema.parse(rawArgs);
+        const before = await repo.tickets.get(ticketId);
+        const prevAttention = before?.attention;
+        const updated = await engine.report(ticketId, {
+          state: args.state,
+          summary: args.summary,
+          ...(args.human_action !== undefined ? { question: args.human_action } : {}),
+          ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
+          ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id } : {})
+        });
+        await this.broadcastTicketUpdate(bot.id, updated);
+
+        const sessionId = updated.channels[0]?.address.sessionId;
+        if (prevAttention && (!updated.attention || updated.attention.id !== prevAttention.id) && sessionId) {
+          await this.emitAttentionResolved(
+            sessionId,
+            prevAttention.id,
+            updated.id,
+            updated.ended ? "ended" : "cleared"
+          );
+        }
+
+        let notification: "router" | "internal_only" = "internal_only";
+        if (updated.attention && updated.attention.id !== prevAttention?.id) {
+          const attRelay = buildWorkerAttentionRelay(updated);
+          await this.effects.enqueue(
+            this.db,
+            bot.id,
+            "relay",
+            `attention:${updated.id}:${updated.attention.id}`,
+            {
+              requestId: `attention:${updated.id}:${updated.attention.id}`,
+              text: JSON.stringify(attRelay)
+            }
+          );
+          this.sandboxClient.releaseWorkerSlot(bot.id, updated.id, bot.runtime_space_id);
+          notification = "router";
+        } else if (args.state !== "progress" || args.reply_to_trigger_id) {
+          await this.enqueueWorkerReportRelay(
+            bot.id,
+            updated,
+            args.state,
+            args.summary,
+            args.reply_to_trigger_id
+          );
+          if (args.state !== "progress") {
+            this.sandboxClient.releaseWorkerSlot(bot.id, updated.id, bot.runtime_space_id);
+          }
+          notification = "router";
+        }
+
+        this.effects.kick(true);
+        return {
+          reported: true,
+          state: ticketCardState(updated),
+          notification,
+          ...(updated.attention ? { attention: updated.attention } : {})
+        };
+      }
+
+      case "sa_handback": {
+        const args = SaHandbackSchema.parse(rawArgs);
+        const queued = await engine.handback(ticketId, args.trigger_id, args.reason);
+        this.requestPass();
+        return { queued };
+      }
+
+      case "sa_thread_unrelated": {
+        const args = SaThreadUnrelatedSchema.parse(rawArgs);
+        await engine.markUnrelated(ticketId, args.thread, args.reason);
+        this.requestPass();
+        return { unsubscribed: true };
+      }
+
+      case "sa_thread_follow": {
+        const args = SaThreadFollowSchema.parse(rawArgs);
+        const idx = args.thread.indexOf(":");
+        const ref =
+          idx > 0
+            ? { source: args.thread.slice(0, idx), id: args.thread.slice(idx + 1) }
+            : { source: "chat", id: args.thread };
+        const followed = await engine.followForContext(ticketId, ref);
+        return { followed };
+      }
+
+      default:
+        throw new HttpError(400, "UNKNOWN_TOOL", `未知 Worker 工具：${toolName}`);
+    }
+  }
+
+  async handleFactEvent(botId: string, fact: SuperagentFactEvent): Promise<void> {
+    const bot = await this.botDirectory.getBotRow(botId);
+    if (!bot) return;
+    const engine = this.getEngine(botId);
+    const repo = this.getRepo(botId);
+
+    switch (fact.fact) {
+      case "assignment.started": {
+        await engine.assignmentStarted(fact.ticketId, fact.assignmentId);
+        const ticket = await repo.tickets.get(fact.ticketId);
+        if (ticket) await this.broadcastTicketUpdate(botId, ticket);
+        this.effects.kick(true);
+        break;
+      }
+      case "inputs.delivered": {
+        await engine.inputsDelivered(fact.ticketId, fact.assignmentId, fact.inputIds);
+        break;
+      }
+      case "inputs.read": {
+        await engine.inputsRead(fact.ticketId, fact.inputIds);
+        break;
+      }
+      case "turn.ended": {
+        await engine.turnEnded(fact.ticketId, fact.assignmentId);
+        this.sandboxClient.releaseWorkerSlot(botId, fact.ticketId, bot.runtime_space_id);
+        const ticket = await repo.tickets.get(fact.ticketId);
+        if (ticket && liveTicket(ticket) && !fact.hadReport) {
+          const summary =
+            fact.lastAssistantText?.trim() || "本轮执行已结束，等待后续输入或指示。";
+          const updated = await engine
+            .report(fact.ticketId, { state: "waiting", summary })
+            .catch(() => null);
+          if (updated) {
+            await this.broadcastTicketUpdate(botId, updated);
+          }
+        }
+        break;
+      }
+      case "turn.failed": {
+        this.sandboxClient.releaseWorkerSlot(botId, fact.ticketId, bot.runtime_space_id);
+        const updated = await engine
+          .report(fact.ticketId, {
+            state: "failed",
+            summary: `执行过程中发生异常：${fact.error}`
+          })
+          .catch(() => null);
+        if (updated) {
+          await this.broadcastTicketUpdate(botId, updated);
+          await this.enqueueWorkerReportRelay(
+            botId,
+            updated,
+            "failed",
+            `执行过程中发生异常：${fact.error}`
+          );
+          this.effects.kick(true);
+        }
+        break;
+      }
+      case "router.state": {
+        // 向该 Bot 所在的最近活跃会话广播 Router 状态（仅轻量展示，不触发未读）
+        const sessRes = await this.db.query<{ id: string }>(
+          `SELECT id FROM cc_cloud_sessions
+           WHERE (kind = 'bot_dm' AND bot_id = $1)
+              OR id IN (SELECT session_id FROM cc_session_participants WHERE participant_type = 'bot' AND participant_id = $1)
+           ORDER BY updated_at DESC LIMIT 10`,
+          [bot.id]
+        );
+        for (const s of sessRes.rows) {
+          await this.eventStore
+            .append(
+              s.id,
+              newId("run"),
+              {
+                type: "bot.router.state",
+                botId: bot.id,
+                botName: bot.name,
+                state: fact.state
+              },
+              { markUnreadForUsers: false }
+            )
+            .catch(() => {});
+        }
+        break;
+      }
+      case "worker.file.produced": {
+        const ticket = await repo.tickets.get(fact.ticketId);
+        const sessionId = ticket?.channels[0]?.address.sessionId;
+        if (sessionId) {
+          await this.eventStore
+            .append(
+              sessionId,
+              newId("run"),
+              {
+                type: "bot.file.produced",
+                file: {
+                  ...fact.file,
+                  category:
+                    fact.file.category === "page" || fact.file.category === "app"
+                      ? fact.file.category
+                      : "file",
+                  botId: bot.id
+                }
+              },
+              { markUnreadForUsers: false }
+            )
+            .catch(() => {});
+        }
+        break;
+      }
+      case "worker.artifact.emitted": {
+        const ticket = await repo.tickets.get(fact.ticketId);
+        const sessionId = ticket?.channels[0]?.address.sessionId;
+        if (sessionId) {
+          await this.eventStore
+            .append(
+              sessionId,
+              newId("run"),
+              {
+                type: "artifact.emitted",
+                artifact: fact.artifact
+              },
+              { markUnreadForUsers: false }
+            )
+            .catch(() => {});
+        }
+        break;
+      }
+    }
+  }
+
+  // --- 人类端工单查询与控制 RPC ---
+
+  async listTickets(
+    orgId: string,
+    userId: string,
+    input: { botId?: string; sessionId?: string; includeEnded?: boolean }
+  ): Promise<BotTicketCard[]> {
+    if (input.sessionId) {
+      await this.chatSessions.assertChatOrSpaceAccess(input.sessionId, { userId, orgId });
+      const bundle = await this.listSessionTicketsAndAttentions(input.sessionId);
+      return input.includeEnded === false
+        ? bundle.tickets.filter((t) => !t.ended)
+        : bundle.tickets;
+    }
+
+    const accessibleBots = await this.botDirectory.listBots(orgId, userId);
+    const botIds = input.botId
+      ? accessibleBots.filter((b) => b.id === input.botId).map((b) => b.id)
+      : accessibleBots.map((b) => b.id);
+    if (botIds.length === 0) return [];
+
+    const nameMap = new Map(accessibleBots.map((b) => [b.id, b.name]));
+    const cards: BotTicketCard[] = [];
+    for (const bid of botIds) {
+      const repo = this.getRepo(bid);
+      const tickets = input.includeEnded === false ? await repo.tickets.open() : await repo.tickets.list();
+      for (const t of tickets) {
+        cards.push(this.toProtocolTicketCard(bid, nameMap.get(bid) ?? "助手", t));
+      }
+    }
+    return cards.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async getTicketDetail(
+    orgId: string,
+    userId: string,
+    input: { botId: string; ticketId: string }
+  ): Promise<BotTicketDetail> {
+    const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    const repo = this.getRepo(bot.id);
+    const ticket = await repo.tickets.get(input.ticketId);
+    if (!ticket) throw new HttpError(404, "TICKET_NOT_FOUND", "未找到对应的任务工单。");
+
+    const [originTrig, subRows] = await Promise.all([
+      repo.triggers.get(ticket.origin.triggerId),
+      this.db.query<{ thread_key: string; context: boolean; bound: boolean }>(
+        `SELECT thread_key, context, bound FROM sa_subscriptions WHERE bot_id = $1 AND ticket_id = $2`,
+        [bot.id, ticket.id]
+      )
+    ]);
+
+    const card = this.toProtocolTicketCard(bot.id, bot.name, ticket);
+    return {
+      ...card,
+      scope: ticket.mandate.scope,
+      requestedBy: ticket.mandate.actor.name || ticket.mandate.actor.id,
+      originTriggerId: ticket.origin.triggerId,
+      ...(originTrig ? { originText: originTrig.text } : {}),
+      threads: subRows.rows.map((r) => ({
+        thread: r.thread_key,
+        ...(r.context ? { context: true } : {}),
+        ...(r.bound ? { bound: true } : {})
+      })),
+      assignments: ticket.assignments.map((a) => ({
+        id: a.id,
+        state: a.state,
+        createdAt: a.createdAt,
+        ...(a.startedAt ? { startedAt: a.startedAt } : {}),
+        ...(a.endedAt ? { endedAt: a.endedAt } : {}),
+        ...(a.endedReason ? { endedReason: a.endedReason } : {}),
+        ...(a.report ? { report: a.report } : {})
+      })),
+      ...(ticket.delivery ? { deliveryError: ticket.delivery } : {})
+    };
+  }
+
+  async stopTicket(
+    orgId: string,
+    userId: string,
+    input: { botId: string; ticketId: string; reason?: string }
+  ): Promise<BotTicketCard> {
+    const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    const updated = await this.getEngine(bot.id).stopTicket(
+      input.ticketId,
+      input.reason?.trim() || "由用户手动停止"
+    );
+    await this.broadcastTicketUpdate(bot.id, updated);
+    this.effects.kick(true);
+    return this.toProtocolTicketCard(bot.id, bot.name, updated);
+  }
+
+  async retryTicket(
+    orgId: string,
+    userId: string,
+    input: { botId: string; ticketId: string }
+  ): Promise<BotTicketCard> {
+    const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    try {
+      const updated = await this.getEngine(bot.id).retryTicket(input.ticketId);
+      await this.broadcastTicketUpdate(bot.id, updated);
+      this.effects.kick(true);
+      return this.toProtocolTicketCard(bot.id, bot.name, updated);
+    } catch (err) {
+      if (err instanceof UserError) {
+        throw new HttpError(err.missing ? 404 : 400, err.code.toUpperCase(), err.message);
+      }
+      throw err;
+    }
+  }
+
+  async unsubscribeThread(
+    orgId: string,
+    userId: string,
+    input: { botId: string; thread: string }
+  ): Promise<{ unsubscribed: boolean }> {
+    const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    const unsubscribed = await this.getEngine(bot.id).unsubscribe(input.thread);
+    return { unsubscribed };
+  }
+
+  async abortChatSession(
+    orgId: string,
+    actor: { userId: string },
+    input: { sessionId: string; botId?: string }
+  ): Promise<{ aborted: boolean; abortedBotIds?: string[]; reason?: string }> {
+    await this.chatSessions.assertChatOrSpaceAccess(input.sessionId, {
+      userId: actor.userId,
+      orgId
+    });
+    const { tickets } = await this.listSessionTicketsAndAttentions(input.sessionId);
+    const open = tickets.filter(
+      (t) => !t.ended && (!input.botId || t.botId === input.botId)
+    );
+    if (open.length === 0) {
+      return { aborted: false, abortedBotIds: [], reason: "当前没有进行中的任务。" };
+    }
+    const abortedBots = new Set<string>();
+    for (const card of open) {
+      await this.getEngine(card.botId)
+        .stopTicket(card.ticketId, "用户在对话中停止")
+        .catch(() => {});
+      abortedBots.add(card.botId);
+    }
+    this.effects.kick(true);
+    return { aborted: true, abortedBotIds: Array.from(abortedBots) };
+  }
+
+  // --- 内部辅助 ---
+
+  private async handleDomainEvent(
+    botId: string,
+    type: string,
+    data: Record<string, unknown>
+  ): Promise<void> {
+    if (type === "ticket.created" || type === "ticket.resumed" || type === "ticket.ended") {
+      const ticketId = String(data.ticketId ?? "");
+      if (!ticketId) return;
+      const ticket = await this.getRepo(botId).tickets.get(ticketId);
+      if (ticket) {
+        await this.broadcastTicketUpdate(botId, ticket);
+      }
+      if (type === "ticket.ended") {
+        const noticeKey = `ticket_ended:${ticketId}:${Date.now()}`;
+        await this.effects.enqueue(this.db, botId, "notice", noticeKey, {
+          requestId: noticeKey,
+          text: JSON.stringify({
+            kind: "ticket_ended",
+            ticket_id: ticketId,
+            outcome: data.outcome,
+            by: data.by
+          })
+        });
+      }
+    }
+  }
+
+  private async broadcastTicketUpdate(botId: string, ticket: Ticket): Promise<void> {
+    const bot = await this.botDirectory.getBotRow(botId);
+    if (!bot) return;
+    const card = this.toProtocolTicketCard(bot.id, bot.name, ticket);
+    const sessionIds = new Set<string>();
+    for (const ch of ticket.channels) {
+      if (ch.address.sessionId) sessionIds.add(ch.address.sessionId);
+    }
+    for (const sid of sessionIds) {
+      await this.eventStore
+        .append(
+          sid,
+          newId("run"),
+          {
+            type: "bot.ticket.updated",
+            ticket: card
+          },
+          {
+            markUnreadForUsers: false,
+            threadRootId: card.threadRootId
+          }
+        )
+        .catch(() => {});
+    }
+  }
+
+  private async emitAttentionResolved(
+    sessionId: string,
+    attentionId: string,
+    ticketId: string,
+    resolution: "answered" | "cleared" | "ended"
+  ): Promise<void> {
+    await this.eventStore
+      .append(
+        sessionId,
+        newId("run"),
+        {
+          type: "bot.attention.resolved",
+          attentionId,
+          ticketId,
+          resolution
+        },
+        { markUnreadForUsers: false }
+      )
+      .catch(() => {});
+  }
+
+  private async enqueueWorkerReportRelay(
+    botId: string,
+    ticket: Ticket,
+    state: string,
+    summary: string,
+    answerTo?: string
+  ): Promise<void> {
+    const relay = buildWorkerReportRelay({ ticket, state, summary, answerTo });
+    const reqId = `report:${key(ticket.id, state, summary, answerTo ?? "", ticket.updatedAt)}`;
+    await this.effects.enqueue(this.db, botId, "relay", reqId, {
+      requestId: reqId,
+      text: JSON.stringify(relay)
+    });
+  }
+
+  private async findParentTrigger(
+    repo: Repositories,
+    botId: string,
+    trigger: Trigger
+  ): Promise<Trigger | undefined> {
+    const replyToMsgId =
+      typeof trigger.meta.replyToMessageId === "string" ? trigger.meta.replyToMessageId : undefined;
+    if (!replyToMsgId) return undefined;
+    return repo.triggers.get(key("chat", botId, replyToMsgId));
+  }
+
+  private toProtocolTicketCard(botId: string, botName: string, ticket: Ticket): BotTicketCard {
+    const primaryChannel = ticket.channels[0];
+    const sessionId = primaryChannel?.address.sessionId;
+    const threadRootId = primaryChannel?.address.threadRootId;
+    return {
+      ticketId: ticket.id,
+      botId,
+      botName,
+      ...(sessionId ? { sessionId } : {}),
+      ...(threadRootId ? { threadRootId } : {}),
+      title: ticket.title,
+      shortName: ticket.execution?.name ?? `task-${ticket.id.slice(0, 6)}`,
+      state: ticketCardState(ticket),
+      strength: ticket.mandate.strength,
+      canRetry: canRetry(ticket),
+      preview: preview(latestReport(ticket)?.summary ?? ""),
+      ...(ticket.attention ? { attention: ticket.attention } : {}),
+      ...(ticket.ended ? { ended: ticket.ended } : {}),
+      createdAt: ticket.createdAt,
+      updatedAt: ticket.updatedAt
+    };
+  }
+
+  private async listSessionTicketsAndAttentions(sessionId: string): Promise<{
+    tickets: BotTicketCard[];
+    pendingAttentions: BotTicketAttention[];
+  }> {
+    const rows = await this.db.query<{ id: string; bot_id: string; bot_name: string }>(
+      `SELECT DISTINCT t.id, t.bot_id, b.name AS bot_name
+       FROM sa_tickets t
+       JOIN cc_bots b ON b.id = t.bot_id
+       LEFT JOIN sa_subscriptions s ON s.bot_id = t.bot_id AND s.ticket_id = t.id
+       WHERE s.thread_key LIKE $1 OR t.channels::text LIKE $2`,
+      [`chat:${sessionId}:%`, `%"sessionId":"${sessionId}"%`]
+    );
+    const tickets: BotTicketCard[] = [];
+    const pendingAttentions: BotTicketAttention[] = [];
+    for (const r of rows.rows) {
+      const t = await this.getRepo(r.bot_id).tickets.get(r.id);
+      if (!t) continue;
+      const card = this.toProtocolTicketCard(r.bot_id, r.bot_name, t);
+      tickets.push(card);
+      if (!t.ended && t.attention) {
+        pendingAttentions.push({
+          id: t.attention.id,
+          ticketId: t.id,
+          ticketTitle: t.title,
+          botId: r.bot_id,
+          botName: r.bot_name,
+          sessionId,
+          ...(card.threadRootId ? { threadRootId: card.threadRootId } : {}),
+          ...(t.attention.triggerId ? { triggerId: t.attention.triggerId } : {}),
+          question: t.attention.question,
+          createdAt: t.updatedAt
+        });
+      }
+    }
+    tickets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return { tickets, pendingAttentions };
+  }
+
+  private async listThreadTickets(
+    sessionId: string,
+    rootMessageId: string
+  ): Promise<BotTicketCard[]> {
+    const tKey = `chat:${sessionId}:${rootMessageId}`;
+    const rows = await this.db.query<{ ticket_id: string; bot_id: string; bot_name: string }>(
+      `SELECT s.ticket_id, s.bot_id, b.name AS bot_name
+       FROM sa_subscriptions s
+       JOIN cc_bots b ON b.id = s.bot_id
+       WHERE s.thread_key = $1`,
+      [tKey]
+    );
+    const out: BotTicketCard[] = [];
+    for (const r of rows.rows) {
+      const t = await this.getRepo(r.bot_id).tickets.get(r.ticket_id);
+      if (t) out.push(this.toProtocolTicketCard(r.bot_id, r.bot_name, t));
+    }
+    return out;
+  }
+
+  private async stopAllTicketsInSession(sessionId: string, reason: string): Promise<void> {
+    const { tickets } = await this.listSessionTicketsAndAttentions(sessionId);
+    for (const card of tickets) {
+      if (!card.ended) {
+        await this.getEngine(card.botId).stopTicket(card.ticketId, reason).catch(() => {});
+      }
+    }
+    this.effects.kick(true);
+  }
+
+  private async stopBotTicketsInSession(
+    botId: string,
+    sessionId: string,
+    reason: string
+  ): Promise<void> {
+    const { tickets } = await this.listSessionTicketsAndAttentions(sessionId);
+    for (const card of tickets) {
+      if (card.botId === botId && !card.ended) {
+        await this.getEngine(botId).stopTicket(card.ticketId, reason).catch(() => {});
+      }
+    }
+    this.effects.kick(true);
+  }
+
+  private async assertBotViewableByUser(
+    orgId: string,
+    userId: string,
+    botId: string
+  ): Promise<BotRow> {
+    const bot = await this.botDirectory.getBotRow(botId);
+    if (!bot || bot.org_id !== orgId) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
+    }
+    if (await this.botDirectory.canUserAccessBot(bot, userId)) return bot;
+    const coGroup = await this.db.query<{ present: number }>(
+      `SELECT 1 AS present
+       FROM cc_session_participants pu
+       JOIN cc_session_participants pb
+         ON pb.session_id = pu.session_id AND pb.participant_type = 'bot' AND pb.participant_id = $2
+       WHERE pu.participant_type = 'user' AND pu.participant_id = $1
+       LIMIT 1`,
+      [userId, botId]
+    );
+    if (!coGroup.rows[0]) {
+      throw new HttpError(403, "FORBIDDEN", "无权访问该 Bot。");
+    }
+    return bot;
+  }
+}
+
+export function deriveSuperagentCallbackSecret(seed?: string): string {
+  const envSecret = process.env.SUPERAGENT_CALLBACK_SECRET?.trim();
+  if (envSecret) return envSecret;
+  return crypto
+    .createHash("sha256")
+    .update(`superagent-callback::${seed ?? "default-dev-seed"}`)
+    .digest("hex");
+}

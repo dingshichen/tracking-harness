@@ -1,0 +1,282 @@
+import type { ReasoningEffort } from "@tracking-harness/protocol";
+import type {
+  SandboxRouterDeliverRequest,
+  SandboxWorkerDeliverRequest,
+  SandboxWorkerLaunchRequest,
+  SandboxWorkerStopRequest
+} from "@tracking-harness/superagent-core";
+import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
+import type { BotRow } from "../chat/types.js";
+import { LaterError, signSuperagentCallbackToken } from "./types.js";
+
+/**
+ * 中控 → Bot 沙箱 Super-agent HTTP 执行客户端 + Worker 并发槽位控制：
+ * - Router 与 Worker 每次调用按独立计费人签发专属 RuntimeContext 头（Router → Bot Owner，Worker → Mandate Actor）；
+ * - WorkerSlots 限制每 Bot 并发上限（默认 3 + 1 人类跟进优先槽位），槽满抛 LaterError 不计失败；
+ * - 统一设置请求超时（30s），遇到 SANDBOX_DRAINING 时等待平滑升级完成再重试。
+ * @author ding.shichen
+ */
+export interface SandboxClientDeps {
+  sandboxManager: ISandboxLifecycleManager;
+  callbackSecret: string;
+  resolveControlPlaneCallbackUrl: () => string;
+  buildRuntimeContextHeader: (
+    orgId: string,
+    userId: string,
+    workspaceId: string,
+    opts?: { requiredModelId?: string }
+  ) => Promise<string>;
+  resolveBotRoleModels: (orgId: string) => Promise<{
+    router: { modelId: string; reasoningEffort?: ReasoningEffort };
+    worker: { modelId: string; reasoningEffort?: ReasoningEffort };
+    maxWorkers: number;
+  }>;
+  waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
+  idleSleepMs?: number;
+}
+
+export class SuperagentSandboxClient {
+  private readonly activeWorkerTickets = new Map<string, Set<string>>();
+  private readonly idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly idleSleepMs: number;
+
+  constructor(private readonly deps: SandboxClientDeps) {
+    this.idleSleepMs = deps.idleSleepMs ?? 120_000;
+  }
+
+  buildCallbackConfig(bot: BotRow) {
+    return {
+      baseUrl: this.deps.resolveControlPlaneCallbackUrl(),
+      token: signSuperagentCallbackToken(this.deps.callbackSecret, bot.id, bot.runtime_space_id),
+      botId: bot.id,
+      botName: bot.name,
+      botInstructions: bot.instructions ?? "",
+      botMemory: bot.memory_content ?? ""
+    };
+  }
+
+  markWorkerSlotHeld(botId: string, ticketId: string): void {
+    let set = this.activeWorkerTickets.get(botId);
+    if (!set) {
+      set = new Set();
+      this.activeWorkerTickets.set(botId, set);
+    }
+    set.add(ticketId);
+  }
+
+  releaseWorkerSlot(botId: string, ticketId: string, runtimeSpaceId?: string): void {
+    const set = this.activeWorkerTickets.get(botId);
+    if (set) {
+      set.delete(ticketId);
+      if (set.size === 0) {
+        this.activeWorkerTickets.delete(botId);
+        if (runtimeSpaceId) {
+          this.scheduleIdleSleep(botId, runtimeSpaceId);
+        }
+      }
+    }
+  }
+
+  hasFreeWorkerSlot(botId: string, ticketId: string, maxWorkers: number, humanPriority = false): boolean {
+    const set = this.activeWorkerTickets.get(botId);
+    if (!set || set.has(ticketId)) return true;
+    const effectiveLimit = humanPriority ? maxWorkers + 1 : maxWorkers;
+    return set.size < effectiveLimit;
+  }
+
+  clearBotTimers(runtimeSpaceId: string, botId: string): void {
+    const t = this.idleTimers.get(runtimeSpaceId);
+    if (t) {
+      clearTimeout(t);
+      this.idleTimers.delete(runtimeSpaceId);
+    }
+    this.activeWorkerTickets.delete(botId);
+  }
+
+  stopAllTimers(): void {
+    for (const t of this.idleTimers.values()) clearTimeout(t);
+    this.idleTimers.clear();
+  }
+
+  async deliverToRouter(
+    bot: BotRow,
+    input: Omit<SandboxRouterDeliverRequest, "botId" | "callback" | "modelId" | "reasoningEffort">
+  ): Promise<{ accepted: boolean; deduplicated?: boolean }> {
+    this.cancelIdleSleep(bot.runtime_space_id);
+    const models = await this.deps.resolveBotRoleModels(bot.org_id);
+    const body: SandboxRouterDeliverRequest = {
+      ...input,
+      botId: bot.id,
+      modelId: models.router.modelId,
+      ...(models.router.reasoningEffort ? { reasoningEffort: models.router.reasoningEffort } : {}),
+      callback: this.buildCallbackConfig(bot)
+    };
+    return this.postToSandbox(
+      bot,
+      bot.owner_user_id,
+      models.router.modelId,
+      "/internal/superagent/router/deliver",
+      body
+    );
+  }
+
+  async launchWorker(
+    bot: BotRow,
+    billingUserId: string,
+    input: Omit<SandboxWorkerLaunchRequest, "botId" | "callback" | "modelId" | "reasoningEffort">,
+    humanPriority = false
+  ): Promise<{ accepted: boolean; deduplicated?: boolean }> {
+    const models = await this.deps.resolveBotRoleModels(bot.org_id);
+    if (!this.hasFreeWorkerSlot(bot.id, input.ticketId, models.maxWorkers, humanPriority)) {
+      throw new LaterError(1_500, `Bot ${bot.id} worker slots full (${models.maxWorkers})`);
+    }
+    this.cancelIdleSleep(bot.runtime_space_id);
+    this.markWorkerSlotHeld(bot.id, input.ticketId);
+    const body: SandboxWorkerLaunchRequest = {
+      ...input,
+      botId: bot.id,
+      modelId: models.worker.modelId,
+      ...(models.worker.reasoningEffort ? { reasoningEffort: models.worker.reasoningEffort } : {}),
+      callback: this.buildCallbackConfig(bot)
+    };
+    try {
+      return await this.postToSandbox(
+        bot,
+        billingUserId || bot.owner_user_id,
+        models.worker.modelId,
+        "/internal/superagent/worker/launch",
+        body
+      );
+    } catch (err) {
+      this.releaseWorkerSlot(bot.id, input.ticketId);
+      throw err;
+    }
+  }
+
+  async deliverToWorker(
+    bot: BotRow,
+    billingUserId: string,
+    input: Omit<SandboxWorkerDeliverRequest, "botId" | "callback" | "modelId" | "reasoningEffort">,
+    humanPriority = false
+  ): Promise<{ accepted: boolean; deliveredInputIds: string[] }> {
+    const models = await this.deps.resolveBotRoleModels(bot.org_id);
+    if (!this.hasFreeWorkerSlot(bot.id, input.ticketId, models.maxWorkers, humanPriority)) {
+      throw new LaterError(1_000, `Bot ${bot.id} worker slots full`);
+    }
+    this.cancelIdleSleep(bot.runtime_space_id);
+    this.markWorkerSlotHeld(bot.id, input.ticketId);
+    const body: SandboxWorkerDeliverRequest = {
+      ...input,
+      botId: bot.id,
+      modelId: models.worker.modelId,
+      ...(models.worker.reasoningEffort ? { reasoningEffort: models.worker.reasoningEffort } : {}),
+      callback: this.buildCallbackConfig(bot)
+    };
+    return this.postToSandbox(
+      bot,
+      billingUserId || bot.owner_user_id,
+      models.worker.modelId,
+      "/internal/superagent/worker/deliver",
+      body
+    );
+  }
+
+  async stopWorker(bot: BotRow, input: Omit<SandboxWorkerStopRequest, "botId">): Promise<void> {
+    this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
+    const endpoint = await this.deps.sandboxManager.getSandbox?.(bot.runtime_space_id).catch(() => null);
+    if (!endpoint) return;
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    await fetch(`${endpoint.serverUrl}/internal/superagent/worker/stop`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...input, botId: bot.id }),
+      signal: AbortSignal.timeout(10_000)
+    }).catch(() => {});
+  }
+
+  private async postToSandbox<T>(
+    bot: BotRow,
+    billingUserId: string,
+    requiredModelId: string,
+    endpointPath: string,
+    body: unknown
+  ): Promise<T> {
+    const callOnce = async (): Promise<Response> => {
+      await this.deps.waitForSpaceUpgrade?.(bot.runtime_space_id);
+      const endpoint = await this.deps.sandboxManager.ensureSandbox(
+        bot.owner_user_id,
+        bot.runtime_space_id,
+        { enableDesktop: false }
+      );
+      const ctxHeader = await this.deps.buildRuntimeContextHeader(
+        bot.org_id,
+        billingUserId,
+        bot.runtime_space_id,
+        { requiredModelId }
+      );
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-harness-runtime-context": ctxHeader
+      };
+      if (endpoint.internalToken) {
+        headers["x-harness-internal-token"] = endpoint.internalToken;
+      }
+      return fetch(`${endpoint.serverUrl}${endpointPath}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000)
+      });
+    };
+
+    let res = await callOnce();
+    if (res.status === 503) {
+      const txt = await res.text().catch(() => "");
+      if (txt.includes("SANDBOX_DRAINING")) {
+        await this.deps.waitForSpaceUpgrade?.(bot.runtime_space_id);
+        res = await callOnce();
+      } else {
+        throw new Error(`Sandbox unavailable (503): ${txt.slice(0, 200)}`);
+      }
+    }
+    const text = await res.text();
+    let parsed: unknown;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { raw: text };
+    }
+    if (!res.ok) {
+      const msg =
+        parsed && typeof parsed === "object" && "error" in parsed
+          ? String((parsed as { error?: unknown }).error)
+          : `Sandbox HTTP ${res.status}: ${text.slice(0, 200)}`;
+      throw new Error(msg);
+    }
+    return parsed as T;
+  }
+
+  private cancelIdleSleep(runtimeSpaceId: string): void {
+    const existing = this.idleTimers.get(runtimeSpaceId);
+    if (existing) {
+      clearTimeout(existing);
+      this.idleTimers.delete(runtimeSpaceId);
+    }
+  }
+
+  private scheduleIdleSleep(botId: string, runtimeSpaceId: string): void {
+    if (this.idleSleepMs <= 0) return;
+    this.cancelIdleSleep(runtimeSpaceId);
+    const timer = setTimeout(() => {
+      this.idleTimers.delete(runtimeSpaceId);
+      if ((this.activeWorkerTickets.get(botId)?.size ?? 0) === 0) {
+        void this.deps.sandboxManager.stopSandbox(runtimeSpaceId).catch(() => {});
+      }
+    }, this.idleSleepMs);
+    timer.unref?.();
+    this.idleTimers.set(runtimeSpaceId, timer);
+  }
+}

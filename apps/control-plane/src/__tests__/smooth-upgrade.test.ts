@@ -42,7 +42,7 @@ describe("Control Plane blue/green smooth upgrade & zero-interruption sandbox ro
     }
   });
 
-  it("shares one-time WS tickets, hands off scheduler leadership, protects in-flight LLM streams, and coordinates blue/green CloudBotService without duplicate execution", async () => {
+  it("shares one-time WS tickets, hands off scheduler leadership, protects in-flight LLM streams, and coordinates blue/green SuperagentOrchestrator without duplicate execution", async () => {
     const sharedDb: ControlPlaneDatabase = await createPgliteDatabase();
     cleanups.push(() => sharedDb.close());
 
@@ -136,14 +136,14 @@ describe("Control Plane blue/green smooth upgrade & zero-interruption sandbox ro
       cpBlue.authService.consumeWsTicket(ticket, "ws", undefined, { sessionId })
     ).rejects.toThrow(/invalid or already used/i);
 
-    // 3. 跨实例 Bot 事件实时推送 + 进行中收件箱任务不被新槽 bootstrapRecovery 误抢占
-    const { bot } = await cpBlue.cloudBotService.createBot(
+    // 3. 跨实例 Bot 事件实时推送 + 进行中 Super-agent 副作用租约不被新槽误抢占
+    const { bot } = await cpBlue.superagentOrchestrator.botDirectory.createBot(
       auth.activeOrg.id,
-      { userId: auth.user.id, email: auth.user.email },
+      { userId: auth.user.id, email: auth.user.email, displayName: "测试管理员" },
       { name: "升级值守助手", instructions: "测试" }
     );
     const receivedOnGreen: Array<{ seq: number; type: string }> = [];
-    const unsubGreen = cpGreen.cloudBotService.subscribeSessionEvents(
+    const unsubGreen = cpGreen.superagentOrchestrator.eventStore.subscribeSessionEvents(
       bot.dmSessionId,
       auth.user.id,
       (env) => {
@@ -151,22 +151,22 @@ describe("Control Plane blue/green smooth upgrade & zero-interruption sandbox ro
       }
     );
 
-    // 模拟 Blue 正在处理一条未过期的 processing 收件箱任务
+    // 模拟 Blue 正在处理一条未过期的 sa_effects 副作用租约
     await sharedDb.query(
-      `INSERT INTO cc_bot_inbox (id, org_id, bot_id, session_id, trigger_user_id, kind, payload_json, status, lease_expires_at, worker_instance_id)
-       VALUES ('inb_active_1', $1, $2, $3, $4, 'message', '{"content":"hi"}'::jsonb, 'processing', NOW() + INTERVAL '2 minutes', 'cp_blue_1')`,
-      [auth.activeOrg.id, bot.id, bot.dmSessionId, auth.user.id]
+      `INSERT INTO sa_effects (bot_id, kind, key, payload, due_at, generation, attempts, lease_owner, lease_expires_at)
+       VALUES ($1, 'relay', 'relay_active_1', '{"requestId":"relay_active_1","text":"hi"}'::jsonb, NOW(), 0, 0, 'cp_blue_1', NOW() + INTERVAL '2 minutes')`,
+      [bot.id]
     );
-    await cpGreen.cloudBotService.bootstrapRecovery();
-    const inboxRow = await sharedDb.query<{ status: string; worker_instance_id: string | null }>(
-      "SELECT status, worker_instance_id FROM cc_bot_inbox WHERE id = 'inb_active_1'"
+    await cpGreen.superagentOrchestrator.bootstrapRecovery();
+    const effectRow = await sharedDb.query<{ lease_owner: string | null }>(
+      "SELECT lease_owner FROM sa_effects WHERE bot_id = $1 AND kind = 'relay' AND key = 'relay_active_1'",
+      [bot.id]
     );
-    // 仍在有效租约内的任务绝不被重置为 pending
-    expect(inboxRow.rows[0]?.status).toBe("processing");
-    expect(inboxRow.rows[0]?.worker_instance_id).toBe("cp_blue_1");
+    // 仍在有效租约内的副作用任务绝不被 Green 抢占或清空
+    expect(effectRow.rows[0]?.lease_owner).toBe("cp_blue_1");
 
     // Blue 写入群/Bot 会话消息后，Green 上的订阅者通过跨实例通道实时收到
-    await cpBlue.cloudBotService.sendChatMessage(
+    await cpBlue.superagentOrchestrator.chatSessions.sendChatMessage(
       auth.activeOrg.id,
       { userId: auth.user.id, displayName: "测试管理员" },
       { sessionId: bot.dmSessionId, content: "蓝槽发出的消息" }

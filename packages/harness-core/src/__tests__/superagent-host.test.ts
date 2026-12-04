@@ -1,0 +1,299 @@
+import { describe, expect, it, vi } from "vitest";
+import { MemorySaver } from "@langchain/langgraph";
+import type { IHarnessDriver, ManagedRuntimeContext } from "@tracking-harness/protocol";
+import type {
+  SuperagentCallbackConfig,
+  SuperagentFactEvent,
+  SuperagentToolCallRequest
+} from "@tracking-harness/superagent-core";
+import { DeterministicMockChatModel } from "../models/mock-model.js";
+import { SteeringMailbox } from "../middleware/steering.js";
+import { SuperagentAgentHost } from "../superagent/agent-host.js";
+import { createAgent } from "langchain";
+
+function createFakeDriver(): IHarnessDriver {
+  const files = new Map<string, string>();
+  return {
+    mode: "local",
+    fs: {
+      getRootPath: () => "/tmp/sa-host-test",
+      read: async (p: string) => files.get(p) ?? "",
+      readRaw: async (p: string) => ({ content: (files.get(p) ?? "").split("\n") }),
+      write: async (p: string, content: string) => {
+        files.set(p, content);
+        return { path: p };
+      },
+      edit: async (p: string, oldStr: string, newStr: string) => {
+        const cur = files.get(p) ?? "";
+        files.set(p, cur.replace(oldStr, newStr));
+        return { path: p, occurrences: 1 };
+      },
+      lsInfo: async () => [],
+      globInfo: async () => [],
+      grepRaw: async () => [],
+      stat: async () => null,
+      delete: async (p: string) => {
+        files.delete(p);
+      }
+    },
+    shell: {
+      execute: async (command: string, opts?: { signal?: AbortSignal }) => {
+        await new Promise((r) => setTimeout(r, 40));
+        if (opts?.signal?.aborted) throw new Error("Aborted");
+        return { exitCode: 0, output: `ran:${command}` };
+      }
+    },
+    env: {
+      getInfo: async () => ({
+        hostLabel: "test",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/tmp/sa-host-test"],
+        activeRoot: "/tmp/sa-host-test",
+        vncAvailable: false
+      }),
+      listSkills: async () => [],
+      listMemoryFiles: async () => []
+    },
+    persistence: {
+      sessions: {
+        get: async () => null,
+        list: async () => [],
+        create: async () => {
+          throw new Error("unused");
+        },
+        update: async () => {
+          throw new Error("unused");
+        },
+        delete: async () => {}
+      },
+      events: {
+        append: async () => {
+          throw new Error("unused");
+        },
+        readAfter: async () => []
+      },
+      settings: {
+        get: async () => null,
+        set: async () => {}
+      },
+      kvStore: {
+        get: async () => null,
+        put: async () => {},
+        delete: async () => {},
+        list: async () => []
+      },
+      checkpointer: new MemorySaver()
+    },
+    close: async () => {}
+  } as unknown as IHarnessDriver;
+}
+
+const baseCallback: SuperagentCallbackConfig = {
+  baseUrl: "http://127.0.0.1:17721",
+  token: "test-token",
+  botId: "bot_test",
+  botName: "研发助手",
+  botInstructions: "专注排查和修复问题",
+  botMemory: ""
+};
+
+async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("waitUntil timed out");
+}
+
+describe("SuperagentAgentHost", () => {
+  it("batches queued steer messages into router and keeps inject silent without triggering a turn", async () => {
+    const toolCalls: SuperagentToolCallRequest[] = [];
+    const facts: SuperagentFactEvent[] = [];
+    const mailbox = new SteeringMailbox();
+    const driver = createFakeDriver();
+
+    const host = new SuperagentAgentHost({
+      driver,
+      mailbox,
+      callbackClient: {
+        callTool: async (_cfg, req) => {
+          toolCalls.push(req);
+          return { ok: true };
+        },
+        emitFact: async (_cfg, fact) => {
+          facts.push(fact);
+        }
+      },
+      resolveModelForSession: async () => ({
+        model: new DeterministicMockChatModel({ modelName: "mock-router" }),
+        contextWindowTokens: 128_000
+      }),
+      buildWorkerAgent: async () => ({ invoke: async () => ({ messages: [] }) })
+    });
+
+    // inject 不唤醒 Router
+    await host.deliverToRouter({
+      botId: "bot_test",
+      sessionId: "sa-router",
+      messageId: "notice_1",
+      mode: "inject",
+      text: JSON.stringify({ kind: "notice", summary: "工单已结束" }),
+      callback: baseCallback
+    });
+    expect(host.getActiveCount()).toBe(0);
+    expect(toolCalls).toHaveLength(0);
+
+    // 幂等去重
+    const dup = await host.deliverToRouter({
+      botId: "bot_test",
+      sessionId: "sa-router",
+      messageId: "notice_1",
+      mode: "inject",
+      text: "duplicate",
+      callback: baseCallback
+    });
+    expect(dup.deduplicated).toBe(true);
+
+    // steer 投递候选卡，Router 调用 sa_route 并在结束后恢复 idle
+    await host.deliverToRouter({
+      botId: "bot_test",
+      sessionId: "sa-router",
+      messageId: "cand_1",
+      mode: "steer",
+      text: JSON.stringify({
+        kind: "candidate",
+        trigger_id: "trg_1",
+        text: "你好",
+        conversation: { id: "s1", kind: "bot_dm", label: "私聊" }
+      }),
+      callback: baseCallback
+    });
+
+    await waitUntil(() => toolCalls.some((c) => c.tool === "sa_route") && host.getActiveCount() === 0);
+    expect(toolCalls[0]?.args).toMatchObject({
+      decisions: [{ kind: "answer", trigger_id: "trg_1" }]
+    });
+    expect(facts.some((f) => f.fact === "router.state" && f.state === "thinking")).toBe(true);
+    expect(facts.some((f) => f.fact === "router.state" && f.state === "idle")).toBe(true);
+  });
+
+  it("isolates ManagedRuntimeContext per worker session and runs async bg_start without blocking", async () => {
+    const toolCalls: SuperagentToolCallRequest[] = [];
+    const facts: SuperagentFactEvent[] = [];
+    const seenTokens = new Map<string, string | undefined>();
+    const mailbox = new SteeringMailbox();
+    const driver = createFakeDriver();
+
+    const host = new SuperagentAgentHost({
+      driver,
+      mailbox,
+      callbackClient: {
+        callTool: async (_cfg, req) => {
+          toolCalls.push(req);
+          return { ok: true };
+        },
+        emitFact: async (_cfg, fact) => {
+          facts.push(fact);
+        }
+      },
+      resolveModelForSession: async (input) => {
+        seenTokens.set(input.sessionId, input.managedContext?.llmToken);
+        return {
+          model: new DeterministicMockChatModel({ modelName: "mock-worker" }),
+          contextWindowTokens: 128_000
+        };
+      },
+      buildWorkerAgent: async (input) => {
+        seenTokens.set(input.sessionId, input.managedContext?.llmToken);
+        const model = new DeterministicMockChatModel({ modelName: "mock-worker" });
+        const agent = createAgent({
+          model,
+          tools: input.extraTools,
+          systemPrompt: input.systemPrompt,
+          checkpointer: driver.persistence.checkpointer as MemorySaver,
+          middleware: [input.steeringMiddleware as never]
+        });
+        return {
+          invoke: (arg, cfg) =>
+            (agent as unknown as { invoke: (i: unknown, c?: unknown) => Promise<unknown> }).invoke(
+              arg,
+              cfg
+            )
+        };
+      }
+    });
+
+    const ctxA: ManagedRuntimeContext = {
+      managed: true,
+      allowLocalCustomProviders: false,
+      llmToken: "token-user-A",
+      models: []
+    };
+    const ctxB: ManagedRuntimeContext = {
+      managed: true,
+      allowLocalCustomProviders: false,
+      llmToken: "token-user-B",
+      models: []
+    };
+
+    // 同时启动两个不同用户的 Worker：A 执行异步后台任务 [sa-bg]，B 执行普通任务
+    await Promise.all([
+      host.launchWorker(
+        {
+          botId: "bot_test",
+          ticketId: "tkt_A",
+          assignmentId: "asg_A",
+          sessionId: "sa-worker-tkt_A",
+          shortName: "task-a",
+          title: "后台命令测试",
+          messageId: "launch_A",
+          text: JSON.stringify({
+            ticket_id: "tkt_A",
+            title: "后台命令测试",
+            trigger: { trigger_id: "trg_A", text: "[sa-bg] 跑一下慢命令" }
+          }),
+          callback: baseCallback
+        },
+        ctxA
+      ),
+      host.launchWorker(
+        {
+          botId: "bot_test",
+          ticketId: "tkt_B",
+          assignmentId: "asg_B",
+          sessionId: "sa-worker-tkt_B",
+          shortName: "task-b",
+          title: "普通任务 B",
+          messageId: "launch_B",
+          text: JSON.stringify({
+            ticket_id: "tkt_B",
+            title: "普通任务 B",
+            trigger: { trigger_id: "trg_B", text: "普通执行" }
+          }),
+          callback: baseCallback
+        },
+        ctxB
+      )
+    ]);
+
+    // 等待 A 的 bg_start 完成后自动唤醒并汇报 ready，以及 B 汇报 ready
+    await waitUntil(
+      () =>
+        toolCalls.some((c) => c.ticketId === "tkt_A" && c.tool === "sa_report") &&
+        toolCalls.some((c) => c.ticketId === "tkt_B" && c.tool === "sa_report") &&
+        host.getActiveCount() === 0,
+      6000
+    );
+
+    expect(seenTokens.get("sa-worker-tkt_A")).toBe("token-user-A");
+    expect(seenTokens.get("sa-worker-tkt_B")).toBe("token-user-B");
+
+    const reportA = toolCalls.find((c) => c.ticketId === "tkt_A" && c.tool === "sa_report");
+    expect(reportA?.args.state).toBe("ready");
+    expect(String(reportA?.args.summary)).toContain("后台任务完成");
+    expect(facts.some((f) => f.fact === "turn.ended" && f.ticketId === "tkt_A" && f.hadReport)).toBe(true);
+    expect(vi.fn()).toBeDefined();
+  });
+});

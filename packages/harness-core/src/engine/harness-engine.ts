@@ -66,8 +66,6 @@ import {
   type IFileSystemDriver,
   type IHarnessDriver,
   type InlineDiffComment,
-  type InternalBotInvokeRequest,
-  type InternalBotInvokeResponse,
   type LlmProviderId,
   type LocalUsageSummary,
   type ManagedRuntimeContext,
@@ -172,9 +170,11 @@ import {
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
 import {
-  runCloudBotInvocation,
-  type RunCloudBotInvocationDeps
-} from "./bot-invocation-runner.js";
+  SuperagentAgentHost,
+  type BuildWorkerAgentInput,
+  type BuiltWorkerAgent
+} from "../superagent/agent-host.js";
+import type { SuperagentCallbackClient } from "../superagent/callback-client.js";
 import { createId, nowIso } from "../utils/id.js";
 import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 import {
@@ -209,6 +209,8 @@ export interface HarnessEngineOptions {
   defaultSettings?: Partial<HarnessSettings>;
   /** 是否允许在宿主模式下配置与直连本地自定义供应商（云端沙箱始终强制禁用）。 */
   allowLocalCustomProviders?: boolean;
+  /** 可选自定义 Super-agent 回调客户端（测试时可注入内存实现）。 */
+  superagentCallbackClient?: SuperagentCallbackClient;
   /** 可选显式注入的 MCP 安全策略（用于测试或沙箱强制护栏）。 */
   mcpSecurityPolicy?: McpSecurityPolicy;
   /** 可选显式注入的联网工具 fetch 实现（主要用于测试隔离）。 */
@@ -302,10 +304,7 @@ export class HarnessEngine {
   private readonly steeringMailbox = new SteeringMailbox();
   private readonly mcpManager = new HarnessMcpManager();
   private readonly activeAbortControllers = new Map<string, AbortController>();
-  private readonly activeBotInvocations = new Map<
-    string,
-    { controller: AbortController; sessionId: string; botId: string }
-  >();
+  private readonly superagentHost: SuperagentAgentHost;
   private readonly activeAgents = new Map<string, DeepAgent>();
   private readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
@@ -391,6 +390,48 @@ export class HarnessEngine {
     } else {
       this.defaultSettings = normalizedDefaults;
     }
+
+    this.superagentHost = new SuperagentAgentHost({
+      driver: this.driver,
+      mailbox: this.steeringMailbox,
+      callbackClient: options.superagentCallbackClient,
+      resolveModelForSession: async (input) => {
+        const baseSettings = await this.getRawSettings();
+        const effectiveCtx = input.managedContext ?? this.managedContext;
+        const effectiveSettings = effectiveCtx?.managed
+          ? this.buildManagedCatalogSettings(baseSettings, effectiveCtx)
+          : baseSettings;
+        const target = this.resolveModelExecutionTarget(
+          effectiveSettings,
+          input.modelId,
+          false,
+          effectiveCtx
+        );
+        const cfg =
+          input.reasoningEffort !== undefined
+            ? { ...target.config, reasoningEffort: input.reasoningEffort }
+            : target.config;
+        const model = createChatModel(
+          cfg,
+          this.createModelFactoryOptionsForTarget(
+            target,
+            input.sessionId,
+            input.callSource,
+            false,
+            input.runId
+          )
+        );
+        return { model, contextWindowTokens: cfg.contextWindowTokens };
+      },
+      buildWorkerAgent: (input) => this.buildSuperagentWorkerAgent(input),
+      onActivityChange: () => {
+        this.notifyIdleWaitersIfIdle();
+      }
+    });
+  }
+
+  getSuperagentHost(): SuperagentAgentHost {
+    return this.superagentHost;
   }
 
   setManagedContext(ctx: ManagedRuntimeContext | null): void {
@@ -413,7 +454,7 @@ export class HarnessEngine {
   getActivitySnapshot(): EngineActivitySnapshot {
     const activeRuns = this.activeAbortControllers.size;
     const startingRuns = this.startingRuns.size;
-    const activeBotInvocations = this.activeBotInvocations.size;
+    const activeBotInvocations = this.superagentHost.getActiveCount();
     const pendingInterrupts = this.pendingInterrupts.size;
     const busyReasons: string[] = [];
     if (activeRuns > 0 || startingRuns > 0) busyReasons.push("agent_run");
@@ -437,7 +478,7 @@ export class HarnessEngine {
     return (
       this.activeAbortControllers.size > 0 ||
       this.startingRuns.size > 0 ||
-      this.activeBotInvocations.size > 0
+      this.superagentHost.getActiveCount() > 0
     );
   }
 
@@ -504,13 +545,20 @@ export class HarnessEngine {
     return true;
   }
 
-  private isManagedOrgModel(modelId: string): boolean {
-    if (!this.managedContext?.managed) return false;
-    return this.managedContext.models.some((m) => m.id === modelId);
+  private isManagedOrgModel(
+    modelId: string,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): boolean {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (!ctx?.managed) return false;
+    return ctx.models.some((m) => m.id === modelId);
   }
 
-  private buildManagedCatalogSettings(base: HarnessSettings): HarnessSettings {
-    const ctx = this.managedContext;
+  private buildManagedCatalogSettings(
+    base: HarnessSettings,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): HarnessSettings {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
     if (!ctx?.managed) return base;
 
     const providerMap = new Map<string, ProviderConfig>();
@@ -5523,7 +5571,8 @@ export class HarnessEngine {
   private resolveModelExecutionTarget(
     settings: HarnessSettings,
     overrideId?: string,
-    strictOverride = false
+    strictOverride = false,
+    overrideCtx?: ManagedRuntimeContext | null
   ): ResolvedModelExecutionTarget {
     const enabled = getEnabledModels(settings);
     if (enabled.length === 0) {
@@ -5544,10 +5593,11 @@ export class HarnessEngine {
       };
     }
 
-    if (this.managedContext?.managed) {
-      if (this.isManagedOrgModel(resolved.id)) {
-        const gatewayBase = this.managedContext.llmGatewayBaseUrl?.replace(/\/+$/, "");
-        const llmToken = this.managedContext.llmToken?.trim();
+    const activeCtx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (activeCtx?.managed) {
+      if (this.isManagedOrgModel(resolved.id, activeCtx)) {
+        const gatewayBase = activeCtx.llmGatewayBaseUrl?.replace(/\/+$/, "");
+        const llmToken = activeCtx.llmToken?.trim();
         if (!gatewayBase || !llmToken) {
           throw new Error("Managed LLM gateway context is missing token or baseUrl.");
         }
@@ -6189,87 +6239,178 @@ export class HarnessEngine {
   }
 
   /**
-   * 供云端中控在轻量无桌面沙箱内执行单次 Bot 唤醒调用或恢复拍板短卡片，支持可跟踪取消。
+   * 为 Super-agent Worker 构建完整 Deep Agents 运行时（复用 MCP、Skills、子 Agent、增强文件系统、权限策略、摘要压缩与产物工具），
+   * 并按当前会话独立注入 ManagedRuntimeContext，确保跨用户计费与工具策略完全隔离。
    * @author ding.shichen
    */
-  async invokeCloudBot(
-    req: InternalBotInvokeRequest,
-    callbacks?: Pick<RunCloudBotInvocationDeps, "onQuickReply" | "onActivityChange" | "signal">
-  ): Promise<InternalBotInvokeResponse> {
-    const controller = new AbortController();
-    const externalSignal = callbacks?.signal;
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        controller.abort();
-      } else {
-        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-      }
-    }
-    this.activeBotInvocations.set(req.invocationId, {
-      controller,
-      sessionId: req.sessionId,
-      botId: req.botId
-    });
-    try {
-      const settings = await this.getSettings();
-      return await runCloudBotInvocation(req, {
-        driver: this.driver,
-        onQuickReply: callbacks?.onQuickReply,
-        onActivityChange: callbacks?.onActivityChange,
-        signal: controller.signal,
-        resolveChatModel: async (input) => {
-          const target = this.resolveModelExecutionTarget(settings, input.modelId, false);
-          const cfg =
-            input.reasoningEffort !== undefined
-              ? { ...target.config, reasoningEffort: input.reasoningEffort }
-              : target.config;
-          return createChatModel(
-            cfg,
-            this.createModelFactoryOptionsForTarget(
-              target,
-              input.sessionId,
-              input.callSource,
-              false,
-              input.runId
-            )
-          );
-        }
-      });
-    } finally {
-      externalSignal?.removeEventListener("abort", onExternalAbort);
-      const existing = this.activeBotInvocations.get(req.invocationId);
-      if (existing?.controller === controller) {
-        this.activeBotInvocations.delete(req.invocationId);
-      }
-      this.notifyIdleWaitersIfIdle();
-    }
-  }
+  private async buildSuperagentWorkerAgent(
+    input: BuildWorkerAgentInput
+  ): Promise<BuiltWorkerAgent> {
+    const baseSettings = await this.getRawSettings();
+    const effectiveCtx = input.managedContext ?? this.managedContext;
+    const settings = effectiveCtx?.managed
+      ? this.buildManagedCatalogSettings(baseSettings, effectiveCtx)
+      : baseSettings;
+    const target = this.resolveModelExecutionTarget(
+      settings,
+      input.modelId,
+      false,
+      effectiveCtx
+    );
+    const modelConfig =
+      input.reasoningEffort !== undefined
+        ? { ...target.config, reasoningEffort: input.reasoningEffort }
+        : target.config;
+    const model = createChatModel(
+      modelConfig,
+      this.createModelFactoryOptionsForTarget(
+        target,
+        input.sessionId,
+        input.callSource,
+        false,
+        input.runId
+      )
+    );
 
-  /**
-   * 立即取消沙箱内匹配 invocationId / sessionId / botId 的在途 Bot 调用。
-   * @author ding.shichen
-   */
-  abortCloudBotInvocation(filter: {
-    invocationId?: string;
-    sessionId?: string;
-    botId?: string;
-  }): { aborted: boolean; abortedInvocationIds: string[] } {
-    const abortedInvocationIds: string[] = [];
-    for (const [invocationId, entry] of Array.from(this.activeBotInvocations.entries())) {
-      if (filter.invocationId && invocationId !== filter.invocationId) continue;
-      if (filter.sessionId && entry.sessionId !== filter.sessionId) continue;
-      if (filter.botId && entry.botId !== filter.botId) continue;
-      entry.controller.abort();
-      this.activeBotInvocations.delete(invocationId);
-      abortedInvocationIds.push(invocationId);
-    }
-    if (abortedInvocationIds.length > 0) {
-      this.notifyIdleWaitersIfIdle();
-    }
+    const allowedMcpServers = this.getAllowedMcpServers(settings);
+    const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
+      this.mcpManager.loadEnabledTools(allowedMcpServers, {
+        resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)
+      }),
+      this.loadActiveSkillsAndMemories(this.driver.fs.getRootPath(), settings)
+    ]);
+
+    const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
+    const orgDeniedTools = normalizeToolRulePatternList(effectiveCtx?.policy?.deniedTools);
+    const sessionFs = this.resolveFsForRoot(input.workDirPath);
+    const trackedFs: IFileSystemDriver = input.onFileWritten
+      ? new Proxy(sessionFs, {
+          get(target, prop, receiver) {
+            if (prop === "write") {
+              return async (p: string, content: string) => {
+                const res = await target.write(p, content);
+                if (!res.error) {
+                  input.onFileWritten?.(res.path ?? p, Buffer.byteLength(content, "utf8"));
+                }
+                return res;
+              };
+            }
+            if (prop === "edit") {
+              return async (p: string, oldStr: string, newStr: string, replaceAll?: boolean) => {
+                const res = await target.edit(p, oldStr, newStr, replaceAll);
+                if (!res.error) {
+                  input.onFileWritten?.(res.path ?? p, Buffer.byteLength(newStr, "utf8"));
+                }
+                return res;
+              };
+            }
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === "function" ? val.bind(target) : val;
+          }
+        })
+      : sessionFs;
+
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const activeSkillIds = new Set(skills.map((s) => s.id));
+    const skillsSource: SkillsBackendSource | undefined = readSkillFile
+      ? {
+          listSkills: async () => skills,
+          readSkillFile: async (relativePath) => {
+            const normalized = relativePath.replace(/^\/+/, "");
+            const skillId = (
+              normalized.startsWith("skills/") ? normalized.slice("skills/".length) : normalized
+            )
+              .split("/")
+              .filter(Boolean)[0];
+            if (!skillId || !activeSkillIds.has(skillId)) return null;
+            return readSkillFile(this.driver.fs.getRootPath(), relativePath);
+          }
+        }
+      : undefined;
+
+    const compositeBackend = createHarnessCompositeBackend(
+      trackedFs,
+      this.driver.shell,
+      this.storeAdapter,
+      skillsSource,
+      undefined
+    );
+
+    const artifactEmit = (ev: HarnessEvent) => {
+      if (ev.type === "artifact.emitted") {
+        input.onArtifactEmitted(ev.artifact);
+      }
+    };
+
+    const customMiddlewares = [
+      createEnhancedFilesystemMiddleware({
+        backend: compositeBackend,
+        permissions: [],
+        readTracker: this.getSessionReadTracker(input.sessionId)
+      }),
+      createToolPermissionMiddleware({
+        permissionMode: "auto",
+        rules: normalizedRules,
+        orgDeniedTools
+      }),
+      createWebToolsMiddleware({
+        webTools: effectiveCtx?.managed ? effectiveCtx.webTools : undefined,
+        llmToken: effectiveCtx?.managed ? effectiveCtx.llmToken : undefined,
+        sessionId: input.sessionId,
+        callSource: input.callSource,
+        fetchImpl: createResilientGatewayFetch(
+          this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch
+        )
+      }),
+      todoListMiddleware(),
+      toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
+      createAutoCompactionMiddleware({
+        model,
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactThresholdRatio: settings.autocompactThresholdRatio,
+        staticOverheadTokens: Math.ceil(input.systemPrompt.length / 3),
+        emit: () => {}
+      }),
+      input.steeringMiddleware,
+      createArtifactEmitterMiddleware(artifactEmit, new Map())
+    ];
+
+    const subagents: SubAgent[] = [
+      createExploreSubagent({
+        backend: compositeBackend,
+        rules: normalizedRules,
+        orgDeniedTools
+      }),
+      {
+        name: "code-reviewer",
+        description: "Reviews code changes, diffs, and test results in an isolated context.",
+        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions."
+      }
+    ];
+
+    const checkpointer = this.getActiveCheckpointer();
+    const skillPaths = skills.length > 0 ? ["/skills/"] : undefined;
+    const memoryPaths = memoryFiles.map((m) => m.path);
+
+    const agent = createDeepAgent({
+      name: "tracking-harness-superagent-worker",
+      model,
+      tools: [...mcpToolset.tools, ...input.extraTools],
+      systemPrompt: input.systemPrompt,
+      backend: compositeBackend,
+      store: this.storeAdapter,
+      checkpointer,
+      middleware: customMiddlewares as never,
+      subagents,
+      permissions: [],
+      skills: skillPaths,
+      memory: memoryPaths.length > 0 ? memoryPaths : undefined
+    });
+
     return {
-      aborted: abortedInvocationIds.length > 0,
-      abortedInvocationIds
+      invoke: (invokeInput, config) =>
+        (agent as unknown as { invoke: BuiltWorkerAgent["invoke"] }).invoke(invokeInput, config),
+      cleanup: mcpToolset.close
     };
   }
 }

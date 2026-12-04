@@ -27,6 +27,7 @@
     "@tracking-harness/driver-sandbox": "workspace:*",
     "@tracking-harness/harness-core": "workspace:*",
     "@tracking-harness/protocol": "workspace:*",
+    "@tracking-harness/superagent-core": "workspace:*",
     "fastify": "^5.6.0",
     "zod": "^4.3.6"
   },

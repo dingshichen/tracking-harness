@@ -487,6 +487,9 @@ export class AdminControlCenterClient {
     systemInstructionsPrefix?: string;
     botModelId?: string | null;
     botReasoningEffort?: ReasoningEffort | null;
+    botRouterModelId?: string | null;
+    botRouterReasoningEffort?: ReasoningEffort | null;
+    botMaxWorkers?: number;
     mcpPolicy?: McpSecurityPolicy;
   }): Promise<OrganizationSummary> {
     return this.rawRequest<OrganizationSummary>("/api/admin/organization", {

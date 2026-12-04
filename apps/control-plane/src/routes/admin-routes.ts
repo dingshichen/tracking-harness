@@ -61,6 +61,9 @@ const UpdateOrgSchema = z.object({
   systemInstructionsPrefix: z.string().max(8000).optional(),
   botModelId: z.string().trim().min(1).nullable().optional(),
   botReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  botRouterModelId: z.string().trim().min(1).nullable().optional(),
+  botRouterReasoningEffort: ReasoningEffortSchema.nullable().optional(),
+  botMaxWorkers: z.number().int().min(1).max(16).optional(),
   mcpPolicy: McpSecurityPolicySchema.optional()
 });
 

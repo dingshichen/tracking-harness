@@ -34,6 +34,7 @@ import {
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
 import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
+import { BotTasksPanel } from "./BotTasksPanel.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
@@ -86,6 +87,7 @@ export const BotGroupRightPanel: React.FC<{
     orgMembers,
     currentUser,
     activeSessionBotProfile,
+    sessionTickets,
     artifacts,
     sessionLibraryFiles,
     sessionLibrarySessionId,
@@ -444,14 +446,17 @@ export const BotGroupRightPanel: React.FC<{
   const canShowAdd = candidateBots.length > 0 || candidateUsers.length > 0;
   const canLeaveGroup = isGroupSession && Boolean(currentUser?.id);
 
-  const tabs: Array<{ id: ImRightPanelTab; label: string }> = isGroupSession
+  const liveTicketCount = sessionTickets.filter((t) => !t.ended).length;
+  const tabs: Array<{ id: ImRightPanelTab; label: string; count?: number }> = isGroupSession
     ? [
         { id: "details", label: "详情" },
+        { id: "tasks", label: "任务", count: liveTicketCount },
         { id: "library", label: "资料库" },
         { id: "members", label: "成员" }
       ]
     : [
         { id: "details", label: "详情" },
+        { id: "tasks", label: "任务", count: liveTicketCount },
         { id: "library", label: "资料库" }
       ];
 
@@ -491,7 +496,12 @@ export const BotGroupRightPanel: React.FC<{
                     : "text-fg-secondary hover:text-fg"
                 }`}
               >
-                {tab.label}
+                <span>{tab.label}</span>
+                {tab.count !== undefined && tab.count > 0 && (
+                  <span className="ml-1 inline-flex min-w-4 items-center justify-center rounded-full bg-status-accent-bg px-1 text-[10px] font-medium text-status-accent-fg">
+                    {tab.count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -557,11 +567,21 @@ export const BotGroupRightPanel: React.FC<{
                       {dmBotInstructions}
                     </p>
                   )}
+                  {matchedBot?.shareScope && matchedBot.shareScope !== "private" && (
+                    <p
+                      data-testid="im-detail-shared-privacy-note"
+                      className="w-full rounded-lg bg-hover/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-muted"
+                    >
+                      此 Bot 已共享给团队成员，各对话历史彼此隔离。
+                    </p>
+                  )}
                 </div>
               </div>
             )}
           </div>
         )}
+
+        {activeTab === "tasks" && <BotTasksPanel />}
 
         {activeTab === "library" && (
           <div

@@ -109,6 +109,9 @@ interface OrgRow extends Record<string, unknown> {
   system_instructions_prefix: string;
   bot_model_id?: string | null;
   bot_reasoning_effort?: ReasoningEffort | null;
+  bot_router_model_id?: string | null;
+  bot_router_reasoning_effort?: ReasoningEffort | null;
+  bot_max_workers?: number | null;
   mcp_policy_json?: unknown;
   web_tools_config_json?: unknown;
   created_at: unknown;
@@ -180,6 +183,9 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
     botModelId: row.bot_model_id ?? null,
     botReasoningEffort: row.bot_reasoning_effort ?? null,
+    botRouterModelId: row.bot_router_model_id ?? null,
+    botRouterReasoningEffort: row.bot_router_reasoning_effort ?? null,
+    botMaxWorkers: Math.min(16, Math.max(1, Number(row.bot_max_workers ?? 3))),
     mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
     webToolsConfig: parseOrgWebToolsConfig(row.web_tools_config_json),
     createdAt: toIso(row.created_at),

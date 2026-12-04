@@ -2,7 +2,6 @@ import { z } from "zod";
 import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   AttachmentRefSchema,
-  BotDecisionCardSchema,
   LlmProviderIdSchema,
   MessageSenderSchema,
   TokenUsageSourceSchema,
@@ -13,6 +12,11 @@ import {
   type ToolCategory
 } from "./models.js";
 import { SessionStatusSchema } from "./state-machine.js";
+import {
+  BotRouterStateSchema,
+  BotTicketAttentionSchema,
+  BotTicketCardSchema
+} from "./superagent.js";
 import { TraceRunSummarySchema, TraceSpanSummarySchema } from "./trace.js";
 
 export {
@@ -309,7 +313,9 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     content: z.string(),
     attachments: z.array(AttachmentRefSchema).default([]),
     skillId: z.string().trim().min(1).optional(),
-    sender: MessageSenderSchema.optional()
+    sender: MessageSenderSchema.optional(),
+    threadRootId: z.string().optional(),
+    replyToMessageId: z.string().optional()
   }),
   z.object({
     type: z.literal("token.delta"),
@@ -330,7 +336,10 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     content: z.string(),
     reasoning: z.string().optional(),
     usage: TokenUsageSummarySchema.optional(),
-    sender: MessageSenderSchema.optional()
+    sender: MessageSenderSchema.optional(),
+    threadRootId: z.string().optional(),
+    replyToMessageId: z.string().optional(),
+    ticketId: z.string().optional()
   }),
   z.object({
     type: z.literal("usage.recorded"),
@@ -493,13 +502,24 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     span: TraceSpanSummarySchema
   }),
   z.object({
-    type: z.literal("bot.decision.requested"),
-    decision: BotDecisionCardSchema
+    type: z.literal("bot.ticket.updated"),
+    ticket: BotTicketCardSchema
   }),
   z.object({
-    type: z.literal("bot.decision.resolved"),
-    decisionId: z.string().min(1),
-    resolution: z.enum(["approved", "rejected"])
+    type: z.literal("bot.attention.requested"),
+    attention: BotTicketAttentionSchema
+  }),
+  z.object({
+    type: z.literal("bot.attention.resolved"),
+    attentionId: z.string().min(1),
+    ticketId: z.string().min(1),
+    resolution: z.enum(["answered", "cleared", "ended"])
+  }),
+  z.object({
+    type: z.literal("bot.router.state"),
+    botId: z.string().min(1),
+    botName: z.string().min(1),
+    state: BotRouterStateSchema
   }),
   z.object({
     type: z.literal("bot.notice"),
@@ -508,14 +528,7 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     botId: z.string().optional(),
     botName: z.string().optional(),
     content: z.string().min(1),
-    reason: z.enum(["delivery_failed", "run_failed", "decision_timeout", "abort_failed"])
-  }),
-  z.object({
-    type: z.literal("bot.activity"),
-    botId: z.string().min(1),
-    botName: z.string().min(1),
-    invocationId: z.string().min(1),
-    state: z.enum(["thinking", "working", "idle"])
+    reason: z.enum(["delivery_failed", "run_failed", "abort_failed", "system"])
   }),
   z.object({
     type: z.literal("bot.file.produced"),

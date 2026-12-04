@@ -3537,11 +3537,21 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     };
     let currentOrg = makeOrg();
     const updateOrgSpy = vi.fn(
-      async (patch: { botModelId?: string | null; botReasoningEffort?: string | null }) => {
+      async (patch: {
+        botModelId?: string | null;
+        botReasoningEffort?: string | null;
+        botRouterModelId?: string | null;
+        botRouterReasoningEffort?: string | null;
+        botMaxWorkers?: number;
+      }) => {
         currentOrg = {
           ...currentOrg,
           botModelId: patch.botModelId ?? null,
-          botReasoningEffort: (patch.botReasoningEffort ?? null) as OrganizationSummary["botReasoningEffort"]
+          botReasoningEffort: (patch.botReasoningEffort ?? null) as OrganizationSummary["botReasoningEffort"],
+          botRouterModelId: patch.botRouterModelId ?? null,
+          botRouterReasoningEffort: (patch.botRouterReasoningEffort ??
+            null) as OrganizationSummary["botRouterReasoningEffort"],
+          botMaxWorkers: patch.botMaxWorkers ?? currentOrg.botMaxWorkers ?? 3
         };
         return currentOrg;
       }
@@ -3566,7 +3576,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     const opts = readCustomSelectOptions(selectTrigger);
     expect(opts.some((o) => o.value === "mod-bot-a" && o.text.includes("GPT-5.2"))).toBe(true);
 
-    // 选择模型与推理强度（「最高」）并保存
+    // 选择执行模型、推理强度（「最高」）、调度模型与并行上限并保存
     fireEvent.click(selectTrigger);
     const listbox = getCustomSelectListbox(selectTrigger);
     const targetOpt = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
@@ -3578,15 +3588,28 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(readCustomSelectOptions(botEffortSelect).some((o) => o.value === "max" && o.text === "最高")).toBe(true);
     selectCustomSelectOption(botEffortSelect, "max");
 
+    const routerSelect = within(botModelCard).getByTestId("admin-bot-router-model-select");
+    selectCustomSelectOption(routerSelect, "mod-bot-a");
+    const routerEffortSelect = within(botModelCard).getByTestId("admin-bot-router-reasoning-effort-select");
+    selectCustomSelectOption(routerEffortSelect, "low");
+
+    const maxWorkersInput = within(botModelCard).getByTestId("admin-bot-max-workers-input") as HTMLInputElement;
+    fireEvent.change(maxWorkersInput, { target: { value: "6" } });
+
     fireEvent.click(within(botModelCard).getByTestId("admin-bot-model-save-btn"));
 
     await waitFor(() => {
       expect(updateOrgSpy).toHaveBeenCalledWith({
         botModelId: "mod-bot-a",
-        botReasoningEffort: "max"
+        botReasoningEffort: "max",
+        botRouterModelId: "mod-bot-a",
+        botRouterReasoningEffort: "low",
+        botMaxWorkers: 6
       });
       expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 运行模型")).toBeTruthy();
+      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 调度模型")).toBeTruthy();
       expect(within(botModelCard).getByText("推理：最高")).toBeTruthy();
+      expect(within(botModelCard).getByText("并发上限：6")).toBeTruthy();
     });
 
     // 审计员仅只读查看，不可保存
@@ -3609,6 +3632,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     const auditorCard = await screen.findByTestId("admin-bot-model-card");
     expect((within(auditorCard).getByTestId("admin-bot-model-select") as HTMLButtonElement).disabled).toBe(true);
     expect((within(auditorCard).getByTestId("admin-bot-reasoning-effort-select") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(auditorCard).getByTestId("admin-bot-router-model-select") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(auditorCard).getByTestId("admin-bot-max-workers-input") as HTMLInputElement).disabled).toBe(true);
     expect(within(auditorCard).queryByTestId("admin-bot-model-save-btn")).toBeNull();
   });
 

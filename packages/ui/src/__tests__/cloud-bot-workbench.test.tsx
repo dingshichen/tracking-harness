@@ -4,8 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HarnessSettingsSchema,
-  type BotDecisionCard,
   type BotDetail,
+  type BotTicketAttention,
+  type BotTicketCard,
+  type BotTicketDetail,
   type HarnessEventEnvelope,
   type HarnessSettings,
   type SessionDetail,
@@ -18,11 +20,10 @@ import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
-import {
-  BotActivityStatusBar,
-  BotDecisionShortCards,
-  LiveTodoStrip
-} from "../components/ChatThread.js";
+import { BotAttentionCards } from "../components/AttentionCard.js";
+import { BotTasksPanel } from "../components/BotTasksPanel.js";
+import { ThreadPanel } from "../components/ThreadPanel.js";
+import { BotActivityStatusBar, LiveTodoStrip } from "../components/ChatThread.js";
 import { ComposerDock } from "../components/ComposerDock.js";
 import {
   isBotOrGroupSession,
@@ -101,9 +102,17 @@ describe("cloud bot & group chat workbench UI", () => {
       messages: [],
       bots: [],
       orgMembers: [],
-      activeBotActivities: [],
-      pendingBotDecisions: [],
-      dismissedDecisionIds: {},
+      botRouterStates: [],
+      sessionTickets: [],
+      pendingBotAttentions: [],
+      dismissedAttentionIds: {},
+      activeThreadRootId: null,
+      activeThreadRootEvent: null,
+      activeThreadEvents: [],
+      activeThreadTickets: [],
+      activeThreadLoading: false,
+      selectedTicketDetail: null,
+      selectedTicketLoading: false,
       pendingInterrupt: null
     });
   });
@@ -292,7 +301,7 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(screen.queryByTitle("打开/关闭内置浏览器 / noVNC")).toBeNull();
   });
 
-  it("displays bot thinking/working activity bar from bot.activity events and supports non-blocking dismissible decision short cards", async () => {
+  it("displays router thinking & running ticket status bar and supports non-blocking dismissible Attention cards", async () => {
     const callSpy = vi.fn(async (method: string) => {
       if (method === "bot.create") {
         return {
@@ -337,22 +346,22 @@ describe("cloud bot & group chat workbench UI", () => {
           todos: [],
           diffs: [],
           artifacts: [],
-          pendingDecisions: []
+          tickets: [],
+          pendingAttentions: []
         };
       }
-      return {};
+      return { runId: "run_1", accepted: true };
     });
 
-    const card: BotDecisionCard = {
-      decisionId: "dec_short_1",
-      sessionId: "sess_new_dm",
+    const attention: BotTicketAttention = {
+      id: "att_1",
+      ticketId: "tkt_1",
+      ticketTitle: "全组告警静音",
       botId: "bot_new",
       botName: "巡检搭档",
-      invocationId: "inv_1",
-      recipientUserId: "usr_1",
-      actionSummary: "执行全组告警静音 1 小时",
-      consequence: "静音期间非紧急告警将暂不推送",
-      status: "pending",
+      sessionId: "sess_new_dm",
+      threadRootId: "msg_root_1",
+      question: "是否执行全组告警静音 1 小时？",
       createdAt: "2026-12-02T10:20:00.000Z"
     };
 
@@ -376,85 +385,138 @@ describe("cloud bot & group chat workbench UI", () => {
     const { rerender } = render(
       <>
         <BotActivityStatusBar />
-        <BotDecisionShortCards />
+        <BotAttentionCards />
       </>
     );
 
-    // 创建后进入空会话立即展示克制单行「输入中…」（无边框胶囊、无停止按钮）
-    const statusBar = screen.getByTestId("bot-activity-status-bar");
-    expect(statusBar.textContent).toContain("巡检搭档 输入中…");
-    expect(statusBar.textContent).not.toContain("正在思考");
-    expect(screen.queryByTestId("bot-activity-stop-bot_new")).toBeNull();
-
-    // 收到服务端 bot.activity (working) 事件仍保持克制短提示，不出现说明腔文案
+    // 收到 bot.router.state (thinking) 事件展示克制单行「思考中…」
     act(() => {
       useHarnessStore.getState().applyEventEnvelope({
         seq: 1,
         sessionId: "sess_new_dm",
-        runId: "inv_task",
+        runId: "run_router",
         timestamp: "2026-12-02T10:01:00.000Z",
         event: {
-          type: "bot.activity",
+          type: "bot.router.state",
           botId: "bot_new",
           botName: "巡检搭档",
-          invocationId: "inv_task",
-          state: "working"
+          state: "thinking"
         }
       });
     });
-    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain("巡检搭档 输入中…");
-    expect(screen.getByTestId("bot-activity-status-bar").textContent).not.toContain("正在思考并处理任务");
+    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain("巡检搭档 思考中…");
 
-    // 收到 idle 后状态栏消失
+    // 收到进行中的工单事件后状态栏显示执行任务数与「查看任务」入口
     act(() => {
       useHarnessStore.getState().applyEventEnvelope({
         seq: 2,
         sessionId: "sess_new_dm",
-        runId: "inv_task",
+        runId: "run_tkt",
+        timestamp: "2026-12-02T10:01:30.000Z",
+        event: {
+          type: "bot.ticket.updated",
+          ticket: {
+            ticketId: "tkt_1",
+            botId: "bot_new",
+            botName: "巡检搭档",
+            sessionId: "sess_new_dm",
+            threadRootId: "msg_root_1",
+            title: "全组告警静音",
+            shortName: "mute-alerts",
+            state: "working",
+            strength: "explicit",
+            canRetry: false,
+            preview: "",
+            createdAt: "2026-12-02T10:01:30.000Z",
+            updatedAt: "2026-12-02T10:01:30.000Z"
+          }
+        }
+      });
+    });
+    expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain("正在执行 1 项任务");
+    expect(screen.getByTestId("bot-activity-open-tasks-btn")).toBeTruthy();
+
+    // Router idle 且工单进入待回答后，状态栏消失并弹出非阻塞 Attention 卡片
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 3,
+        sessionId: "sess_new_dm",
+        runId: "run_router_idle",
         timestamp: "2026-12-02T10:02:00.000Z",
         event: {
-          type: "bot.activity",
+          type: "bot.router.state",
           botId: "bot_new",
           botName: "巡检搭档",
-          invocationId: "inv_task",
           state: "idle"
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 4,
+        sessionId: "sess_new_dm",
+        runId: "run_att",
+        timestamp: "2026-12-02T10:02:05.000Z",
+        event: {
+          type: "bot.ticket.updated",
+          ticket: {
+            ticketId: "tkt_1",
+            botId: "bot_new",
+            botName: "巡检搭档",
+            sessionId: "sess_new_dm",
+            threadRootId: "msg_root_1",
+            title: "全组告警静音",
+            shortName: "mute-alerts",
+            state: "person/answer",
+            strength: "explicit",
+            canRetry: false,
+            preview: "等待确认",
+            attention: { id: "att_1", question: attention.question },
+            createdAt: "2026-12-02T10:01:30.000Z",
+            updatedAt: "2026-12-02T10:02:05.000Z"
+          }
+        }
+      });
+      useHarnessStore.getState().applyEventEnvelope({
+        seq: 5,
+        sessionId: "sess_new_dm",
+        runId: "run_att",
+        timestamp: "2026-12-02T10:02:06.000Z",
+        event: {
+          type: "bot.attention.requested",
+          attention
         }
       });
     });
     expect(screen.queryByTestId("bot-activity-status-bar")).toBeNull();
+    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
 
-    // 注入一张待决拍板短卡片，验证关掉卡片不等于答复，且不会设置阻塞输入栏的 pendingInterrupt
-    useHarnessStore.setState({
-      pendingBotDecisions: [card]
-    });
     rerender(
       <>
         <BotActivityStatusBar />
-        <BotDecisionShortCards />
+        <BotAttentionCards />
       </>
     );
 
-    expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
-    const cardEl = screen.getByTestId("bot-decision-card-dec_short_1");
-    expect(within(cardEl).getByText("执行全组告警静音 1 小时")).toBeTruthy();
-    expect(within(cardEl).getByText("静音期间非紧急告警将暂不推送")).toBeTruthy();
+    const cardEl = screen.getByTestId("bot-attention-card-att_1");
+    expect(within(cardEl).getByText("待你回答")).toBeTruthy();
+    expect(within(cardEl).getByText("是否执行全组告警静音 1 小时？")).toBeTruthy();
 
-    // 点击关掉卡片按钮：仅收起，绝不调用 session.resolveBotDecision
-    fireEvent.click(screen.getByTestId("bot-decision-dismiss-dec_short_1"));
-    expect(
-      callSpy.mock.calls.some(([m]) => m === "session.resolveBotDecision")
-    ).toBe(false);
-    expect(screen.getByTestId("bot-decision-dismissed-bar").textContent).toContain(
-      "还有 1 项待确认"
+    // 点击暂时收起按钮：仅本地收起，绝不调用 session.send
+    fireEvent.click(screen.getByTestId("bot-attention-dismiss-att_1"));
+    expect(callSpy.mock.calls.some(([m]) => m === "session.send")).toBe(false);
+    expect(screen.getByTestId("bot-attention-dismissed-bar").textContent).toContain(
+      "还有 1 项待你回答"
     );
 
-    // 重新展开并点击同意
-    fireEvent.click(screen.getByTestId("bot-decision-reopen-btn"));
-    fireEvent.click(screen.getByTestId("bot-decision-approve-dec_short_1"));
+    // 重新展开并点击「同意继续」，以话题回复（带 replyToMessageId）发送给对应 Worker
+    fireEvent.click(screen.getByTestId("bot-attention-reopen-btn"));
+    fireEvent.click(screen.getByTestId("bot-attention-approve-att_1"));
     await waitFor(() => {
-      expect(
-        callSpy.mock.calls.some(([m]) => m === "session.resolveBotDecision")
-      ).toBe(true);
+      expect(callSpy).toHaveBeenCalledWith("session.send", {
+        sessionId: "sess_new_dm",
+        content: "同意继续",
+        attachments: [],
+        replyToMessageId: "msg_root_1"
+      });
     });
   });
 
@@ -1241,19 +1303,17 @@ describe("cloud bot & group chat workbench UI", () => {
       sessions: [grpSession],
       activeSessionId: grpSession.id,
       activeSessionStatus: "idle",
-      activeBotActivities: [
+      botRouterStates: [
         {
           botId: "bot_a",
           botName: "发布助手",
-          invocationId: "inv_a",
-          state: "working",
+          state: "thinking",
           updatedAt: "2026-12-03T01:01:00.000Z"
         },
         {
           botId: "bot_b",
           botName: "周报助手",
-          invocationId: "inv_b",
-          state: "working",
+          state: "thinking",
           updatedAt: "2026-12-03T01:01:00.000Z"
         }
       ],
@@ -1282,9 +1342,8 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.change(input, { target: { value: "" } });
       expect(screen.getByTestId("composer-stop-btn")).toBeTruthy();
 
-      // 时间线只保留单行「输入中…」提示，不再渲染重复停止按钮，停止入口统一在输入栏主按钮 (#314)
       expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain(
-        "发布助手、周报助手 输入中…"
+        "发布助手、周报助手 思考中…"
       );
       expect(screen.queryByTestId("bot-activity-stop-bot_a")).toBeNull();
       expect(screen.queryByTestId("bot-activity-stop-bot_b")).toBeNull();
@@ -1300,12 +1359,11 @@ describe("cloud bot & group chat workbench UI", () => {
       // 只剩 1 个忙碌 Bot 时再点底部停止按钮，自动带上 bot_b
       act(() => {
         useHarnessStore.setState({
-          activeBotActivities: [
+          botRouterStates: [
             {
               botId: "bot_b",
               botName: "周报助手",
-              invocationId: "inv_b",
-              state: "working",
+              state: "thinking",
               updatedAt: "2026-12-03T01:01:00.000Z"
             }
           ]
@@ -1315,8 +1373,7 @@ describe("cloud bot & group chat workbench UI", () => {
       await waitFor(() => {
         expect(callSpy).toHaveBeenCalledWith("session.abort", {
           sessionId: grpSession.id,
-          botId: "bot_b",
-          invocationId: "inv_b"
+          botId: "bot_b"
         });
       });
 
@@ -3101,7 +3158,7 @@ describe("cloud bot & group chat workbench UI", () => {
             botId: "bot_watch_ui",
             botName: "巡检助手",
             content: "「执行清理缓存」仍在等待确认，处理后将继续执行。",
-            reason: "decision_timeout"
+            reason: "system"
           }
         });
         cb?.({
@@ -4702,5 +4759,178 @@ describe("cloud bot & group chat workbench UI", () => {
         imLibraryPreviewFile: null
       });
     }
+  });
+
+  it("renders Super-agent Tasks panel with Chinese state labels, ticket detail drawer, stop/retry actions, and Thread panel replies", async () => {
+    const runningCard: BotTicketCard = {
+      ticketId: "tkt_run_1",
+      botId: "bot_sa",
+      botName: "研发助手",
+      sessionId: "sess_sa_dm",
+      threadRootId: "msg_root_sa",
+      title: "排查支付接口超时",
+      shortName: "pay-timeout",
+      state: "working",
+      strength: "explicit",
+      canRetry: false,
+      preview: "正在拉取慢查询日志",
+      createdAt: "2026-12-04T08:00:00.000Z",
+      updatedAt: "2026-12-04T08:01:00.000Z"
+    };
+    const failedCard: BotTicketCard = {
+      ticketId: "tkt_fail_2",
+      botId: "bot_sa",
+      botName: "研发助手",
+      sessionId: "sess_sa_dm",
+      threadRootId: "msg_root_sa_2",
+      title: "同步构建产物",
+      shortName: "sync-build",
+      state: "person/failed",
+      strength: "explicit",
+      canRetry: true,
+      preview: "网络超时",
+      createdAt: "2026-12-04T07:50:00.000Z",
+      updatedAt: "2026-12-04T07:55:00.000Z"
+    };
+    const detailResp: BotTicketDetail = {
+      ...runningCard,
+      scope: "定位支付接口 99 线延迟抖动根因",
+      requestedBy: "张三",
+      originTriggerId: "trg_1",
+      threads: [{ thread: "chat:sess_sa_dm:msg_root_sa", bound: true }],
+      assignments: [
+        {
+          id: "asg_1",
+          state: "running",
+          createdAt: "2026-12-04T08:00:05.000Z",
+          startedAt: "2026-12-04T08:00:06.000Z",
+          report: {
+            state: "progress",
+            summary: "已收集链路追踪样本",
+            at: "2026-12-04T08:01:00.000Z"
+          }
+        }
+      ]
+    };
+    const rootEnv: HarnessEventEnvelope = {
+      seq: 1,
+      sessionId: "sess_sa_dm",
+      runId: "run_1",
+      timestamp: "2026-12-04T08:00:00.000Z",
+      event: {
+        type: "message.user",
+        messageId: "msg_root_sa",
+        content: "帮我排查支付接口超时",
+        attachments: [],
+        sender: { kind: "user", id: "usr_1", name: "张三" },
+        threadRootId: "msg_root_sa"
+      }
+    };
+    const replyEnv: HarnessEventEnvelope = {
+      seq: 2,
+      sessionId: "sess_sa_dm",
+      runId: "run_2",
+      timestamp: "2026-12-04T08:00:10.000Z",
+      event: {
+        type: "message.completed",
+        messageId: "msg_ack_1",
+        content: "收到，我马上排查支付接口超时。",
+        sender: { kind: "bot", id: "bot_sa", name: "研发助手" },
+        threadRootId: "msg_root_sa",
+        ticketId: "tkt_run_1"
+      }
+    };
+
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.ticket.get") return detailResp;
+      if (method === "bot.ticket.stop") {
+        return {
+          ...runningCard,
+          state: "stopped" as const,
+          ended: { at: "2026-12-04T08:02:00.000Z", by: "human" as const, outcome: "stopped" as const }
+        };
+      }
+      if (method === "bot.ticket.retry") {
+        return { ...failedCard, state: "working/queued" as const, canRetry: false };
+      }
+      if (method === "session.thread.get") {
+        return { rootEvent: rootEnv, events: [rootEnv, replyEnv], tickets: [runningCard] };
+      }
+      if (method === "session.send") {
+        return { runId: "run_reply", accepted: true };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      activeSessionId: "sess_sa_dm",
+      sessionTickets: [runningCard, failedCard],
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    render(
+      <>
+        <BotTasksPanel />
+        <ThreadPanel />
+      </>
+    );
+
+    // 验证中文状态分组与标签（绝不裸露 working/running 或 person/failed）
+    const tasksPanel = screen.getByTestId("im-right-panel-tasks");
+    expect(within(tasksPanel).getByText("执行中")).toBeTruthy();
+    expect(within(tasksPanel).getByText("失败")).toBeTruthy();
+    expect(tasksPanel.textContent).not.toContain("working/running");
+    expect(tasksPanel.textContent).not.toContain("person/failed");
+
+    // 快捷重试失败工单
+    fireEvent.click(screen.getByTestId("bot-ticket-quick-retry-tkt_fail_2"));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("bot.ticket.retry", {
+        botId: "bot_sa",
+        ticketId: "tkt_fail_2"
+      });
+    });
+
+    // 点开任务详情抽屉并点击「打开话题」
+    fireEvent.click(within(screen.getByTestId("bot-ticket-card-tkt_run_1")).getByText("排查支付接口超时"));
+    const detailView = await screen.findByTestId("bot-ticket-detail-view");
+    expect(detailView.textContent).toContain("定位支付接口 99 线延迟抖动根因");
+    expect(detailView.textContent).toContain("已收集链路追踪样本");
+
+    // 停止任务
+    fireEvent.click(screen.getByTestId("bot-ticket-stop-btn"));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("bot.ticket.stop", {
+        botId: "bot_sa",
+        ticketId: "tkt_run_1"
+      });
+    });
+
+    // 打开话题抽屉并发送带 replyToMessageId 的话题回复
+    fireEvent.click(screen.getByTestId("bot-ticket-open-thread-btn"));
+    const threadPanel = await screen.findByTestId("im-thread-panel");
+    expect(within(threadPanel).getByTestId("im-thread-root-message").textContent).toContain(
+      "帮我排查支付接口超时"
+    );
+    expect(within(threadPanel).getByTestId("im-thread-replies").textContent).toContain(
+      "收到，我马上排查支付接口超时。"
+    );
+
+    const replyInput = screen.getByTestId("im-thread-reply-input") as HTMLTextAreaElement;
+    fireEvent.change(replyInput, { target: { value: "重点看一下华东机房节点" } });
+    fireEvent.click(screen.getByTestId("im-thread-reply-send-btn"));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("session.send", {
+        sessionId: "sess_sa_dm",
+        content: "重点看一下华东机房节点",
+        attachments: [],
+        replyToMessageId: "msg_root_sa"
+      });
+    });
   });
 });

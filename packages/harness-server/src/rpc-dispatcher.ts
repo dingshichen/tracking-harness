@@ -939,8 +939,13 @@ async function executeRpcMethod(
     case "bot.create":
     case "bot.update":
     case "bot.delete":
+    case "bot.ticket.list":
+    case "bot.ticket.get":
+    case "bot.ticket.stop":
+    case "bot.ticket.retry":
+    case "bot.thread.unsubscribe":
     case "session.updateParticipants":
-    case "session.resolveBotDecision": {
+    case "session.thread.get": {
       throw new Error("Bot 与群聊仅在云端模式下可用。");
     }
   }

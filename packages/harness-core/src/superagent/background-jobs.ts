@@ -1,0 +1,270 @@
+import type { IHarnessDriver } from "@tracking-harness/protocol";
+import { createId } from "../utils/id.js";
+
+/**
+ * Worker 异步 ReAct 后台任务管理器（start / stop / list）：
+ * - 调用 start 立即返回 { jobId, status: "started" }，不阻塞当前推理回合；
+ * - 后台执行完毕后将截断后的摘要 + 完整日志路径作为新事件消息回投给所属 Worker 会话；
+ * - 支持单任务终止与 Assignment 结束时全量清理，防止孤儿进程。
+ * @author ding.shichen
+ */
+export type BackgroundJobKind = "shell" | "subagent";
+export type BackgroundJobStatus = "running" | "completed" | "failed" | "stopped";
+
+export interface BackgroundJobRecord {
+  jobId: string;
+  sessionId: string;
+  kind: BackgroundJobKind;
+  label: string;
+  status: BackgroundJobStatus;
+  startedAt: string;
+  endedAt?: string;
+  exitCode?: number;
+  logPath?: string;
+  outputPreview?: string;
+  error?: string;
+}
+
+export interface BackgroundJobCompletion {
+  job: BackgroundJobRecord;
+  messageText: string;
+}
+
+const HEAD_CHARS = 4096;
+const TAIL_CHARS = 1024;
+const MAX_TIMEOUT_MS = 30 * 60 * 1000;
+
+function truncateOutput(raw: string): { text: string; truncated: boolean } {
+  if (raw.length <= HEAD_CHARS + TAIL_CHARS + 64) {
+    return { text: raw, truncated: false };
+  }
+  const omitted = raw.length - HEAD_CHARS - TAIL_CHARS;
+  return {
+    text: `${raw.slice(0, HEAD_CHARS)}\n...[已省略 ${omitted} 字符]...\n${raw.slice(-TAIL_CHARS)}`,
+    truncated: true
+  };
+}
+
+interface InternalJobEntry {
+  record: BackgroundJobRecord;
+  controller: AbortController;
+}
+
+export class SuperagentBackgroundJobManager {
+  private readonly jobsBySession = new Map<string, Map<string, InternalJobEntry>>();
+
+  startShellJob(params: {
+    sessionId: string;
+    workDirRelative: string;
+    command: string;
+    timeoutMinutes?: number;
+    driver: IHarnessDriver;
+    onComplete: (completion: BackgroundJobCompletion) => void;
+  }): BackgroundJobRecord {
+    const jobId = createId("bg");
+    const controller = new AbortController();
+    const timeoutMs = Math.min(
+      MAX_TIMEOUT_MS,
+      Math.max(5_000, Math.round((params.timeoutMinutes ?? 10) * 60_000))
+    );
+    const record: BackgroundJobRecord = {
+      jobId,
+      sessionId: params.sessionId,
+      kind: "shell",
+      label: params.command.slice(0, 80),
+      status: "running",
+      startedAt: new Date().toISOString()
+    };
+
+    const bucket = this.ensureBucket(params.sessionId);
+    bucket.set(jobId, { record, controller });
+
+    const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
+
+    void (async () => {
+      try {
+        const res = await params.driver.shell.execute(params.command, {
+          timeoutMs,
+          signal: controller.signal
+        });
+        if (controller.signal.aborted) {
+          record.status = "stopped";
+          record.endedAt = new Date().toISOString();
+          return;
+        }
+        const rawOutput = res.output ?? "";
+        const { text: previewText, truncated } = truncateOutput(rawOutput);
+        if (truncated) {
+          await params.driver.fs.write(logPath, rawOutput).catch(() => {});
+          record.logPath = logPath;
+        }
+        record.exitCode = res.exitCode ?? 0;
+        record.outputPreview = previewText;
+        record.status = record.exitCode === 0 ? "completed" : "failed";
+        record.endedAt = new Date().toISOString();
+
+        const msg = JSON.stringify({
+          kind: "background_job_completed",
+          job_id: jobId,
+          job_kind: "shell",
+          status: record.status,
+          exit_code: record.exitCode,
+          output: previewText,
+          ...(record.logPath ? { full_log_path: record.logPath, total_chars: rawOutput.length } : {})
+        });
+        params.onComplete({ job: { ...record }, messageText: msg });
+      } catch (err) {
+        if (controller.signal.aborted) {
+          record.status = "stopped";
+          record.endedAt = new Date().toISOString();
+          return;
+        }
+        record.status = "failed";
+        record.error = err instanceof Error ? err.message : String(err);
+        record.endedAt = new Date().toISOString();
+        const msg = JSON.stringify({
+          kind: "background_job_completed",
+          job_id: jobId,
+          job_kind: "shell",
+          status: "failed",
+          error: record.error
+        });
+        params.onComplete({ job: { ...record }, messageText: msg });
+      }
+    })();
+
+    return { ...record };
+  }
+
+  startSubagentJob(params: {
+    sessionId: string;
+    workDirRelative: string;
+    description: string;
+    prompt: string;
+    driver: IHarnessDriver;
+    runSubagent: (prompt: string, signal: AbortSignal) => Promise<string>;
+    onComplete: (completion: BackgroundJobCompletion) => void;
+  }): BackgroundJobRecord {
+    const jobId = createId("bg");
+    const controller = new AbortController();
+    const record: BackgroundJobRecord = {
+      jobId,
+      sessionId: params.sessionId,
+      kind: "subagent",
+      label: params.description.slice(0, 80),
+      status: "running",
+      startedAt: new Date().toISOString()
+    };
+
+    const bucket = this.ensureBucket(params.sessionId);
+    bucket.set(jobId, { record, controller });
+    const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
+
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, MAX_TIMEOUT_MS);
+    timer.unref?.();
+
+    void (async () => {
+      try {
+        const rawOutput = await params.runSubagent(params.prompt, controller.signal);
+        clearTimeout(timer);
+        if (controller.signal.aborted) {
+          record.status = "stopped";
+          record.endedAt = new Date().toISOString();
+          return;
+        }
+        const { text: previewText, truncated } = truncateOutput(rawOutput);
+        if (truncated) {
+          await params.driver.fs.write(logPath, rawOutput).catch(() => {});
+          record.logPath = logPath;
+        }
+        record.outputPreview = previewText;
+        record.status = "completed";
+        record.endedAt = new Date().toISOString();
+        const msg = JSON.stringify({
+          kind: "background_job_completed",
+          job_id: jobId,
+          job_kind: "subagent",
+          description: params.description,
+          status: "completed",
+          output: previewText,
+          ...(record.logPath ? { full_log_path: record.logPath, total_chars: rawOutput.length } : {})
+        });
+        params.onComplete({ job: { ...record }, messageText: msg });
+      } catch (err) {
+        clearTimeout(timer);
+        if (controller.signal.aborted) {
+          record.status = "stopped";
+          record.endedAt = new Date().toISOString();
+          return;
+        }
+        record.status = "failed";
+        record.error = err instanceof Error ? err.message : String(err);
+        record.endedAt = new Date().toISOString();
+        const msg = JSON.stringify({
+          kind: "background_job_completed",
+          job_id: jobId,
+          job_kind: "subagent",
+          description: params.description,
+          status: "failed",
+          error: record.error
+        });
+        params.onComplete({ job: { ...record }, messageText: msg });
+      }
+    })();
+
+    return { ...record };
+  }
+
+  stopJob(sessionId: string, jobId: string): { stopped: boolean; status?: BackgroundJobStatus } {
+    const entry = this.jobsBySession.get(sessionId)?.get(jobId);
+    if (!entry) return { stopped: false };
+    if (entry.record.status !== "running") {
+      return { stopped: false, status: entry.record.status };
+    }
+    entry.record.status = "stopped";
+    entry.record.endedAt = new Date().toISOString();
+    entry.controller.abort();
+    return { stopped: true, status: "stopped" };
+  }
+
+  listJobs(sessionId: string): BackgroundJobRecord[] {
+    const bucket = this.jobsBySession.get(sessionId);
+    if (!bucket) return [];
+    return Array.from(bucket.values()).map((e) => ({ ...e.record }));
+  }
+
+  hasRunningJobs(sessionId: string): boolean {
+    const bucket = this.jobsBySession.get(sessionId);
+    if (!bucket) return false;
+    for (const entry of bucket.values()) {
+      if (entry.record.status === "running") return true;
+    }
+    return false;
+  }
+
+  stopAllJobs(sessionId: string): number {
+    const bucket = this.jobsBySession.get(sessionId);
+    if (!bucket) return 0;
+    let count = 0;
+    for (const entry of bucket.values()) {
+      if (entry.record.status === "running") {
+        entry.record.status = "stopped";
+        entry.record.endedAt = new Date().toISOString();
+        entry.controller.abort();
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private ensureBucket(sessionId: string): Map<string, InternalJobEntry> {
+    let bucket = this.jobsBySession.get(sessionId);
+    if (!bucket) {
+      bucket = new Map();
+      this.jobsBySession.set(sessionId, bucket);
+    }
+    return bucket;
+  }
+}
