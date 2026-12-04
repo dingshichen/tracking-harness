@@ -82,6 +82,7 @@ import {
   type ContextMenuItem
 } from "./ContextMenu.js";
 import { ModalBackdrop } from "./Modals.js";
+import { SidebarListRow, SidebarRowActionButton } from "./SidebarListRow.js";
 
 /**
  * 云端模式下 Bot 分组默认预览条数。
@@ -732,17 +733,44 @@ export const LeftSidebar: React.FC = () => {
           : "text-fg-muted";
 
     return (
-      <div
+      <SidebarListRow
         key={item.id}
+        size="session"
         data-session-id={item.id}
+        active={active}
+        tone={active || item.isUnread ? "primary" : "secondary"}
+        mainAlign="start"
+        ariaLabel={displayTitle}
+        title={fullRowTitle}
+        mainClassName={item.isUnread ? "font-medium" : ""}
         onContextMenu={(e) => {
           if (isRenaming) return;
           openContextMenu(e, buildSessionContextMenu(item));
         }}
-        className={`group relative flex items-center rounded-lg transition ${active ? "bg-active" : "bg-transparent"}`}
-      >
-        {isRenaming ? (
-          <div className="w-full px-1 py-0.5">
+        onClick={() => void selectSession(item.id, true)}
+        onKeyDown={(e) => {
+          if (e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
+          const k = e.key.toLowerCase();
+          if (k === "u") {
+            e.preventDefault();
+            void toggleSessionUnread(item.id);
+          } else if (k === "p") {
+            e.preventDefault();
+            void toggleSessionPin(item.id);
+          } else if (k === "r" && item.kind !== "bot_dm") {
+            e.preventDefault();
+            setRenamingSessionId(item.id);
+          } else if (k === "a") {
+            e.preventDefault();
+            requestArchiveToggle(item);
+          } else if (k === "d" || e.key === "Delete") {
+            if (item.kind === "bot_dm" && !resolveBotDeleteTarget(item)) return;
+            e.preventDefault();
+            requestDeleteSession(item);
+          }
+        }}
+        editingContent={
+          isRenaming ? (
             <InlineRenameInput
               initialValue={item.title}
               onCommit={(nextTitle) => {
@@ -751,158 +779,133 @@ export const LeftSidebar: React.FC = () => {
               }}
               onCancel={() => setRenamingSessionId(null)}
             />
-          </div>
-        ) : (
+          ) : undefined
+        }
+        leading={
           <>
-            <button
-              type="button"
-              aria-label={displayTitle}
-              onClick={() => void selectSession(item.id, true)}
-              onKeyDown={(e) => {
-                if (e.ctrlKey || e.metaKey || e.altKey || e.nativeEvent.isComposing) return;
-                const k = e.key.toLowerCase();
-                if (k === "u") {
-                  e.preventDefault();
-                  void toggleSessionUnread(item.id);
-                } else if (k === "p") {
-                  e.preventDefault();
-                  void toggleSessionPin(item.id);
-                } else if (k === "r" && item.kind !== "bot_dm") {
-                  e.preventDefault();
-                  setRenamingSessionId(item.id);
-                } else if (k === "a") {
-                  e.preventDefault();
-                  requestArchiveToggle(item);
-                } else if (k === "d" || e.key === "Delete") {
-                  if (item.kind === "bot_dm" && !resolveBotDeleteTarget(item)) return;
-                  e.preventDefault();
-                  requestDeleteSession(item);
-                }
-              }}
-              className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
-                item.isUnread ? "font-medium" : ""
-              } ${active || item.isUnread ? "text-fg" : "text-fg-secondary"}`}
-              title={fullRowTitle}
-            >
-              {!isImSession && item.isUnread && (
-                <span
-                  aria-label="未读"
-                  className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
-                />
-              )}
-              {item.kind === "group" ? (
-                <GroupAvatarView
-                  participants={item.participants ?? []}
-                  botsById={botsById}
+            {!isImSession && item.isUnread && (
+              <span
+                aria-label="未读"
+                className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+              />
+            )}
+            {item.kind === "group" ? (
+              <GroupAvatarView
+                participants={item.participants ?? []}
+                botsById={botsById}
+                size="sm"
+                className="mt-0.5"
+                testId={`sidebar-group-avatar-${item.id}`}
+              />
+            ) : (
+              item.kind === "bot_dm" && (
+                <BotAvatarView
+                  avatar={botRowAvatar}
+                  name={displayTitle}
                   size="sm"
                   className="mt-0.5"
-                  testId={`sidebar-group-avatar-${item.id}`}
+                  testId={`sidebar-bot-avatar-${item.id}`}
                 />
-              ) : (
-                item.kind === "bot_dm" && (
-                  <BotAvatarView
-                    avatar={botRowAvatar}
-                    name={displayTitle}
-                    size="sm"
-                    className="mt-0.5"
-                    testId={`sidebar-bot-avatar-${item.id}`}
-                  />
-                )
-              )}
-              {!isImSession && item.worktree && (
-                <span
-                  className="mt-1 inline-flex shrink-0"
-                  title={item.worktree.branch}
-                >
-                  <GitBranch
-                    className="h-3 w-3 text-accent"
-                    aria-label="独立 Git Worktree"
-                  />
-                </span>
-              )}
-              <span className="min-w-0 flex-1 flex flex-col">
-                <span className="truncate">{displayTitle}</span>
-                {isImSession && item.lastMessagePreview && (
-                  <span
-                    data-testid={`im-session-preview-${item.id}`}
-                    className="mt-0.5 truncate text-[11px] leading-tight font-normal text-fg-muted"
-                  >
-                    {item.lastMessagePreview}
-                  </span>
-                )}
-                {showSessionSyncMeta && syncMeta && (
-                  <span
-                    data-testid="session-sync-meta"
-                    className={`mt-0.5 flex items-center gap-1 truncate text-[10.5px] leading-tight font-normal ${syncMetaToneClass}`}
-                  >
-                    {syncMeta.syncStatus === "error" ? (
-                      <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    ) : syncMeta.syncStatus === "offline" || syncMeta.syncStatus === "conflict" ? (
-                      <WifiOff className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    ) : syncMeta.origin === "local" ? (
-                      <Laptop className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <Cloud className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="truncate">
-                      {formatSessionOriginLabel(syncMeta.origin)} · {formatSessionSyncStatusLabel(syncMeta.syncStatus)}
-                    </span>
-                  </span>
-                )}
+              )
+            )}
+            {!isImSession && item.worktree && (
+              <span
+                className="mt-1 inline-flex shrink-0"
+                title={item.worktree.branch}
+              >
+                <GitBranch
+                  className="h-3 w-3 text-accent"
+                  aria-label="独立 Git Worktree"
+                />
               </span>
-              {isImSession && item.isUnread && (
-                <span
-                  aria-label="未读"
-                  className="ml-auto mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
-                />
-              )}
-              {!isImSession && isSessionActiveOrAwaiting(item.status) && (() => {
-                const isRemoteControlled = Boolean(
-                  item.control?.controllerClientId && item.control.controllerClientId !== clientId
-                );
-                const statusLabel =
-                  item.control?.allowRemoteControl === false
-                    ? item.status === "awaiting_takeover"
-                      ? formatSessionStatusLabel(item.status)
-                      : `${formatSessionStatusLabel(item.status)} · 未开放接管`
-                    : isRemoteControlled
-                      ? `${formatSessionStatusLabel(item.status)} · 可接管`
-                      : formatSessionStatusLabel(item.status);
-                return (
-                  <span
-                    data-testid={`session-status-badge-${item.id}`}
-                    title={statusLabel}
-                    className="ml-auto max-w-[96px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg"
-                  >
-                    {statusLabel}
-                  </span>
-                );
-              })()}
-            </button>
-
-            <button
-              type="button"
-              aria-label={`对话操作：${displayTitle}`}
-              title="对话操作"
-              onClick={(e) => {
-                e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                openContextMenu(
-                  {
-                    clientX: rect.right - 4,
-                    clientY: rect.bottom + 4,
-                    currentTarget: e.currentTarget
-                  },
-                  buildSessionContextMenu(item)
-                );
-              }}
-              className="mr-1 rounded-md p-1 opacity-0 transition group-hover:opacity-100 focus:opacity-100 hover:bg-hover text-fg-muted"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
+            )}
           </>
-        )}
-      </div>
+        }
+        mainTrailing={
+          <>
+            {isImSession && item.isUnread && (
+              <span
+                aria-label="未读"
+                className="ml-auto mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+              />
+            )}
+            {!isImSession && isSessionActiveOrAwaiting(item.status) && (() => {
+              const isRemoteControlled = Boolean(
+                item.control?.controllerClientId && item.control.controllerClientId !== clientId
+              );
+              const statusLabel =
+                item.control?.allowRemoteControl === false
+                  ? item.status === "awaiting_takeover"
+                    ? formatSessionStatusLabel(item.status)
+                    : `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                  : isRemoteControlled
+                    ? `${formatSessionStatusLabel(item.status)} · 可接管`
+                    : formatSessionStatusLabel(item.status);
+              return (
+                <span
+                  data-testid={`session-status-badge-${item.id}`}
+                  title={statusLabel}
+                  className="ml-auto max-w-[96px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg"
+                >
+                  {statusLabel}
+                </span>
+              );
+            })()}
+          </>
+        }
+        actions={
+          <SidebarRowActionButton
+            revealOnHover
+            aria-label={`对话操作：${displayTitle}`}
+            title="对话操作"
+            onClick={(e) => {
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              openContextMenu(
+                {
+                  clientX: rect.right - 4,
+                  clientY: rect.bottom + 4,
+                  currentTarget: e.currentTarget
+                },
+                buildSessionContextMenu(item)
+              );
+            }}
+          >
+            <MoreHorizontal className="h-3.5 w-3.5" />
+          </SidebarRowActionButton>
+        }
+      >
+        <span className="min-w-0 flex-1 flex flex-col">
+          <span className="truncate">{displayTitle}</span>
+          {isImSession && item.lastMessagePreview && (
+            <span
+              data-testid={`im-session-preview-${item.id}`}
+              className="mt-0.5 truncate text-[11px] leading-tight font-normal text-fg-muted"
+            >
+              {item.lastMessagePreview}
+            </span>
+          )}
+          {showSessionSyncMeta && syncMeta && (
+            <span
+              data-testid="session-sync-meta"
+              className={`mt-0.5 flex items-center gap-1 truncate text-[10.5px] leading-tight font-normal ${syncMetaToneClass}`}
+            >
+              {syncMeta.syncStatus === "error" ? (
+                <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              ) : syncMeta.syncStatus === "offline" || syncMeta.syncStatus === "conflict" ? (
+                <WifiOff className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              ) : syncMeta.origin === "local" ? (
+                <Laptop className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Cloud className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {formatSessionOriginLabel(syncMeta.origin)} · {formatSessionSyncStatusLabel(syncMeta.syncStatus)}
+              </span>
+            </span>
+          )}
+        </span>
+      </SidebarListRow>
     );
   };
 
@@ -936,7 +939,15 @@ export const LeftSidebar: React.FC = () => {
         data-testid={`sidebar-session-group-${grp.id}`}
         className={inCloudChatSection ? "mb-1.5" : "mb-3"}
       >
-        <div
+        <SidebarListRow
+          size="compact"
+          tone="muted"
+          className="mb-1"
+          ariaExpanded={!isCollapsed}
+          title={projectTitleParts.length > 0 ? projectTitleParts.join(" · ") : grp.name}
+          onClick={() =>
+            setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
+          }
           onContextMenu={(e) => {
             openContextMenu(e, [
               {
@@ -986,46 +997,38 @@ export const LeftSidebar: React.FC = () => {
               }
             ]);
           }}
-          className="group/grp mb-1 flex items-center justify-between gap-1 px-1 py-0.5"
+          leading={<Folder className="h-3 w-3 shrink-0" />}
+          actions={
+            <>
+              <SidebarRowActionButton
+                size="xs"
+                revealOnHover
+                aria-label={`分组设置：${grp.name}`}
+                title="分组设置（专属指令与参考资料）"
+                onClick={openGroupSettings}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+              </SidebarRowActionButton>
+              <span className="font-code px-1 text-[10px] text-fg-muted">
+                {groupItems.length}
+              </span>
+            </>
+          }
         >
-          <button
-            type="button"
-            onClick={() =>
-              setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
-            }
-            title={projectTitleParts.length > 0 ? projectTitleParts.join(" · ") : grp.name}
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
-          >
-            <Folder className="h-3 w-3 shrink-0" />
-            <span className="truncate">{grp.name}</span>
-            {hasProjectConfig && (
-              <BookOpen
-                data-testid={`group-project-badge-${grp.id}`}
-                className="h-3 w-3 shrink-0 text-accent"
-                aria-label="已配置分组指令或参考资料"
-              />
-            )}
-            <ChevronDown
-              className={`h-3 w-3 shrink-0 transition-transform ${
-                isCollapsed ? "-rotate-90" : ""
-              }`}
+          <span className="truncate">{grp.name}</span>
+          {hasProjectConfig && (
+            <BookOpen
+              data-testid={`group-project-badge-${grp.id}`}
+              className="h-3 w-3 shrink-0 text-accent"
+              aria-label="已配置分组指令或参考资料"
             />
-          </button>
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              aria-label={`分组设置：${grp.name}`}
-              title="分组设置（专属指令与参考资料）"
-              onClick={openGroupSettings}
-              className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover"
-            >
-              <SlidersHorizontal className="h-3 w-3" />
-            </button>
-            <span className="font-code px-1 text-[10px] text-fg-muted">
-              {groupItems.length}
-            </span>
-          </div>
-        </div>
+          )}
+          <ChevronDown
+            className={`h-3 w-3 shrink-0 transition-transform ${
+              isCollapsed ? "-rotate-90" : ""
+            }`}
+          />
+        </SidebarListRow>
 
         {!isCollapsed &&
           (inCloudChatSection ? (
@@ -1095,36 +1098,36 @@ export const LeftSidebar: React.FC = () => {
         data-testid={testId}
         className={`${hasBody ? "mb-3" : "mb-2.5"} ${hasTopDivider ? "pt-2.5 border-t border-subtle" : ""}`}
       >
-        <div
-          className={`group/grp ${!isCollapsed && hasBody ? "mb-1" : ""} flex items-center justify-between gap-1 px-1 py-0.5`}
+        <SidebarListRow
+          size="compact"
+          tone="muted"
+          className={!isCollapsed && hasBody ? "mb-1" : ""}
+          ariaExpanded={!isCollapsed}
+          onClick={() =>
+            setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
+          }
+          mainGapClassName="gap-1"
+          actions={
+            addAction ? (
+              <SidebarRowActionButton
+                size="xs"
+                data-testid={addAction.testId}
+                aria-label={addAction.ariaLabel}
+                title={addAction.ariaLabel}
+                onClick={addAction.onClick}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </SidebarRowActionButton>
+            ) : undefined
+          }
         >
-          <button
-            type="button"
-            onClick={() =>
-              setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
-            }
-            className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
-          >
-            <span>{title}</span>
-            <ChevronDown
-              className={`h-3 w-3 shrink-0 transition-transform ${
-                isCollapsed ? "-rotate-90" : ""
-              }`}
-            />
-          </button>
-          {addAction && (
-            <button
-              type="button"
-              data-testid={addAction.testId}
-              aria-label={addAction.ariaLabel}
-              title={addAction.ariaLabel}
-              onClick={addAction.onClick}
-              className="rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg"
-            >
-              <Plus className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+          <span>{title}</span>
+          <ChevronDown
+            className={`h-3 w-3 shrink-0 transition-transform ${
+              isCollapsed ? "-rotate-90" : ""
+            }`}
+          />
+        </SidebarListRow>
 
         {!isCollapsed && hasBody && (
           <div className="space-y-0.5">
@@ -1259,110 +1262,105 @@ export const LeftSidebar: React.FC = () => {
 
       {/* 2. Primary Actions */}
       <nav className="mt-2 space-y-0.5 px-2.5">
-        <div className="relative flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setNewPresetMenuOpen(false);
-              void createNewSession();
-            }}
-            className="min-w-0 flex-1 justify-start gap-2.5 px-2.5 py-1.5 text-sm text-fg"
-          >
-            <Plus className="h-4 w-4 shrink-0 text-accent" />
-            <span className="truncate">新建对话</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            data-testid="sidebar-new-ephemeral-session-btn"
-            aria-label="新建临时会话"
-            title="新建临时会话"
-            onClick={() => {
-              setNewPresetMenuOpen(false);
-              void createNewSession({ isEphemeral: true });
-            }}
-            className="shrink-0"
-          >
-            <EyeOff className="h-3.5 w-3.5" />
-          </Button>
-          {presets.length > 0 && (
-            <DropdownButton
-              aria-label="从环境预设新建对话"
-              menuAriaLabel="新建对话预设列表"
-              title="从预设新建"
-              variant="ghost"
-              size="icon"
-              hideChevron
-              open={newPresetMenuOpen}
-              onOpenChange={setNewPresetMenuOpen}
-              placement="bottom-end"
-              triggerClassName="shrink-0"
-              menuClassName="w-60"
-              icon={<ChevronDown className="h-3.5 w-3.5" />}
-              groups={[
-                {
-                  id: "presets",
-                  label: "选择预设发起对话",
-                  items: presets.map((preset) => ({
-                    id: preset.id,
-                    label: preset.name,
-                    description: `${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`,
-                    ariaLabel: `使用预设 ${preset.name} 新建对话`,
-                    onSelect: () => startSessionWithPreset(preset.id)
-                  }))
-                }
-              ]}
-            />
-          )}
-          {canUseWorktree && (
-            <Button
-              variant="ghost"
-              size="icon"
-              data-testid="sidebar-new-worktree-session-btn"
-              aria-label="新建 Worktree 对话"
-              title="新建 Worktree 对话"
-              onClick={() => {
-                setNewPresetMenuOpen(false);
-                void createNewSession({ useWorktree: true });
-              }}
-              className="shrink-0 text-accent hover:text-accent"
-            >
-              <GitBranch className="h-3.5 w-3.5" />
-            </Button>
-          )}
-        </div>
-        <Button
-          variant="ghost"
-          size="sm"
-          fullWidth
+        <SidebarListRow
+          size="nav"
+          tone="primary"
+          highlighted={newPresetMenuOpen}
+          onClick={() => {
+            setNewPresetMenuOpen(false);
+            void createNewSession();
+          }}
+          leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
+          actions={
+            <>
+              <SidebarRowActionButton
+                tone="secondary"
+                data-testid="sidebar-new-ephemeral-session-btn"
+                aria-label="新建临时会话"
+                title="新建临时会话"
+                onClick={() => {
+                  setNewPresetMenuOpen(false);
+                  void createNewSession({ isEphemeral: true });
+                }}
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+              </SidebarRowActionButton>
+              {presets.length > 0 && (
+                <DropdownButton
+                  aria-label="从环境预设新建对话"
+                  menuAriaLabel="新建对话预设列表"
+                  title="从预设新建"
+                  variant="rowAction"
+                  size="iconXs"
+                  hideChevron
+                  open={newPresetMenuOpen}
+                  onOpenChange={setNewPresetMenuOpen}
+                  placement="bottom-end"
+                  triggerClassName="shrink-0"
+                  menuClassName="w-60"
+                  icon={<ChevronDown className="h-3.5 w-3.5" />}
+                  groups={[
+                    {
+                      id: "presets",
+                      label: "选择预设发起对话",
+                      items: presets.map((preset) => ({
+                        id: preset.id,
+                        label: preset.name,
+                        description: `${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`,
+                        ariaLabel: `使用预设 ${preset.name} 新建对话`,
+                        onSelect: () => startSessionWithPreset(preset.id)
+                      }))
+                    }
+                  ]}
+                />
+              )}
+              {canUseWorktree && (
+                <SidebarRowActionButton
+                  tone="accent"
+                  data-testid="sidebar-new-worktree-session-btn"
+                  aria-label="新建 Worktree 对话"
+                  title="新建 Worktree 对话"
+                  onClick={() => {
+                    setNewPresetMenuOpen(false);
+                    void createNewSession({ useWorktree: true });
+                  }}
+                >
+                  <GitBranch className="h-3.5 w-3.5" />
+                </SidebarRowActionButton>
+              )}
+            </>
+          }
+        >
+          <span className="truncate">新建对话</span>
+        </SidebarListRow>
+        <SidebarListRow
+          size="nav"
+          tone="secondary"
           title="搜索对话 (Ctrl+K)"
+          mainClassName="font-normal"
           onClick={() => setModalOpen("search", true)}
-          className="justify-start gap-2.5 px-2.5 py-1.5 text-sm font-normal"
+          leading={<Search className="h-4 w-4 shrink-0" />}
         >
-          <Search className="h-4 w-4" />
           <span>搜索</span>
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          fullWidth
+        </SidebarListRow>
+        <SidebarListRow
+          size="nav"
+          tone="secondary"
+          mainClassName="font-normal"
           onClick={() => setModalOpen("customize", true)}
-          className="justify-start gap-2.5 px-2.5 py-1.5 text-sm font-normal"
+          leading={<SlidersHorizontal className="h-4 w-4 shrink-0" />}
         >
-          <SlidersHorizontal className="h-4 w-4" />
           <span>自定义</span>
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          fullWidth
+        </SidebarListRow>
+        <SidebarListRow
+          size="nav"
+          tone="secondary"
+          mainClassName="font-normal"
           onClick={() => setModalOpen("routines", true)}
-          className="justify-start gap-2.5 px-2.5 py-1.5 text-sm font-normal"
+          leading={<Clock className="h-4 w-4 shrink-0" />}
         >
-          <Clock className="h-4 w-4" />
           <span>例行任务</span>
-        </Button>
+        </SidebarListRow>
       </nav>
 
       {canSwitchCloudMode && (
@@ -1509,21 +1507,22 @@ export const LeftSidebar: React.FC = () => {
                         ? `${formatSessionStatusLabel(item.status)} · 可接管`
                         : formatSessionStatusLabel(item.status);
                   return (
-                    <button
+                    <SidebarListRow
                       key={`run-${item.id}`}
-                      type="button"
-                      data-testid={`sidebar-running-item-${item.id}`}
+                      size="session"
+                      active={item.id === effectiveSelectedSessionId}
+                      tone={item.id === effectiveSelectedSessionId ? "primary" : "secondary"}
+                      mainTestId={`sidebar-running-item-${item.id}`}
                       title={`${titleText} · ${tagText}`}
                       onClick={() => void selectSession(item.id, true)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition hover:bg-hover ${
-                        item.id === effectiveSelectedSessionId ? "bg-active text-fg" : "text-fg-secondary"
-                      }`}
+                      mainTrailing={
+                        <span className="ml-auto max-w-[92px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
+                          {tagText}
+                        </span>
+                      }
                     >
                       <span className="min-w-0 flex-1 truncate">{titleText}</span>
-                      <span className="max-w-[92px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
-                        {tagText}
-                      </span>
-                    </button>
+                    </SidebarListRow>
                   );
                 })}
                 {cloudRunning.map((entry) => {
@@ -1531,23 +1530,25 @@ export const LeftSidebar: React.FC = () => {
                   const isCloudMode = executionMode === "cloud";
                   const tagText = `云端 · ${formatSessionStatusLabel(entry.session.status)}`;
                   return (
-                    <button
+                    <SidebarListRow
                       key={`cloud-run-${entry.session.id}`}
-                      type="button"
-                      data-testid={`sidebar-running-cloud-${entry.session.id}`}
+                      size="session"
+                      tone="secondary"
+                      mainTestId={`sidebar-running-cloud-${entry.session.id}`}
                       title={`${titleText} · ${tagText}`}
                       onClick={() =>
                         isCloudMode
                           ? void selectSession(entry.session.id, true)
                           : void switchExecutionMode("cloud", { sessionId: entry.session.id })
                       }
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-fg-secondary transition hover:bg-hover"
+                      mainTrailing={
+                        <span className="ml-auto max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
+                          {tagText}
+                        </span>
+                      }
                     >
                       <span className="min-w-0 flex-1 truncate">{titleText}</span>
-                      <span className="max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
-                        {tagText}
-                      </span>
-                    </button>
+                    </SidebarListRow>
                   );
                 })}
               </div>
@@ -1581,24 +1582,27 @@ export const LeftSidebar: React.FC = () => {
 
         {pinnedSessions.length > 0 && (
           <div className="mb-3">
-            <button
-              type="button"
+            <SidebarListRow
+              size="compact"
+              tone="muted"
+              className="mb-1"
+              ariaExpanded={!collapsedGroups.__pinned__}
               onClick={() =>
                 setCollapsedGroups((p) => ({
                   ...p,
                   __pinned__: !(p.__pinned__ ?? false)
                 }))
               }
-              className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted"
+              mainGapClassName="gap-1"
+              leading={<Pin className="h-3 w-3 shrink-0" />}
             >
-              <Pin className="h-3 w-3" />
               <span>置顶</span>
               <ChevronDown
-                className={`h-3 w-3 transition-transform ${
+                className={`h-3 w-3 shrink-0 transition-transform ${
                   collapsedGroups.__pinned__ ? "-rotate-90" : ""
                 }`}
               />
-            </button>
+            </SidebarListRow>
             {!collapsedGroups.__pinned__ && (
               <div className="space-y-0.5">{pinnedSessions.map(renderSessionRow)}</div>
             )}
@@ -1684,20 +1688,23 @@ export const LeftSidebar: React.FC = () => {
                 const isCollapsed = collapsedGroups[group.label] ?? false;
                 return (
                   <div key={group.label} className="mb-3">
-                    <button
-                      type="button"
+                    <SidebarListRow
+                      size="compact"
+                      tone="muted"
+                      className="mb-1"
+                      ariaExpanded={!isCollapsed}
                       onClick={() =>
                         setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
                       }
-                      className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide uppercase text-fg-muted"
+                      mainGapClassName="gap-1"
                     >
-                      <span>{group.label}</span>
+                      <span className="uppercase">{group.label}</span>
                       <ChevronDown
-                        className={`h-3 w-3 transition-transform ${
+                        className={`h-3 w-3 shrink-0 transition-transform ${
                           isCollapsed ? "-rotate-90" : ""
                         }`}
                       />
-                    </button>
+                    </SidebarListRow>
 
                     {!isCollapsed && (
                       <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
@@ -1710,27 +1717,31 @@ export const LeftSidebar: React.FC = () => {
 
         {archivedSessions.length > 0 && (
           <div className="mt-4 pt-2 border-t border-subtle">
-            <button
-              type="button"
+            <SidebarListRow
+              size="compact"
+              tone="muted"
+              className="mb-1"
+              ariaExpanded={!(collapsedGroups.__archived__ ?? true)}
               onClick={() =>
                 setCollapsedGroups((p) => ({
                   ...p,
                   __archived__: !(p.__archived__ ?? true)
                 }))
               }
-              className="mb-1 flex w-full items-center justify-between gap-1 px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted"
+              leading={<Archive className="h-3 w-3 shrink-0" />}
+              mainTrailing={
+                <span className="font-code ml-auto px-1 text-[10px] text-fg-muted">
+                  {archivedSessions.length}
+                </span>
+              }
             >
-              <span className="flex items-center gap-1.5">
-                <Archive className="h-3 w-3" />
-                <span>已归档</span>
-                <ChevronDown
-                  className={`h-3 w-3 transition-transform ${
-                    collapsedGroups.__archived__ ? "-rotate-90" : ""
-                  }`}
-                />
-              </span>
-              <span className="font-code text-[10px]">{archivedSessions.length}</span>
-            </button>
+              <span>已归档</span>
+              <ChevronDown
+                className={`h-3 w-3 shrink-0 transition-transform ${
+                  collapsedGroups.__archived__ ? "-rotate-90" : ""
+                }`}
+              />
+            </SidebarListRow>
             {!collapsedGroups.__archived__ && (
               <div className="space-y-0.5">{archivedSessions.map(renderSessionRow)}</div>
             )}
