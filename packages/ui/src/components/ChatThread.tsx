@@ -31,7 +31,6 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
-  Square,
   X,
   XCircle
 } from "lucide-react";
@@ -63,7 +62,7 @@ import {
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
 import { AgentActivityBar } from "./AgentActivityBar.js";
-import { BotAvatarView, GroupAvatarView } from "./BotAvatar.js";
+import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -83,6 +82,18 @@ const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
     <div
       data-testid="editorial-prose-block"
       className="leading-[1.72] text-fg text-prose"
+    >
+      <MarkdownContent content={text} />
+    </div>
+  );
+};
+
+const ImMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
+  if (!text.trim()) return null;
+  return (
+    <div
+      data-testid="im-message-prose"
+      className="leading-relaxed text-fg text-chat-user"
     >
       <MarkdownContent content={text} />
     </div>
@@ -962,6 +973,7 @@ const UserMessageRow: React.FC = () => {
   );
   const executionMode = useHarnessStore((s) => s.executionMode);
   const currentUser = useHarnessStore((s) => s.currentUser);
+  const orgMembers = useHarnessStore((s) => s.orgMembers);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
   const anyStreaming = useHarnessStore((s) => s.messages.some((m) => m.isStreaming));
   const sendShortcut = useHarnessStore((s) => s.sendShortcut);
@@ -1024,6 +1036,14 @@ const UserMessageRow: React.FC = () => {
   };
   const senderDisplayName =
     storeMessage?.sender?.name || currentUser?.displayName || "";
+  const senderUserId = storeMessage?.sender?.id || currentUser?.id;
+  const senderAvatar =
+    storeMessage?.sender?.avatar ??
+    (senderUserId
+      ? (activeSession?.participants?.find(
+          (p) => p.type === "user" && p.id === senderUserId
+        )?.avatar ?? orgMembers.find((m) => m.userId === senderUserId)?.avatar)
+      : undefined);
 
   return (
     <div
@@ -1140,12 +1160,12 @@ const UserMessageRow: React.FC = () => {
             isOtherGroupMember ? "" : "flex-row-reverse"
           }`}
         >
-          <span
-            aria-hidden="true"
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
-          >
-            {senderDisplayName.trim()[0] ?? "U"}
-          </span>
+          <ParticipantAvatarView
+            type="user"
+            avatar={senderAvatar}
+            name={senderDisplayName}
+            size="sm"
+          />
           <span className="truncate">{senderDisplayName}</span>
         </div>
       )}
@@ -1368,6 +1388,7 @@ const AssistantMessageRow: React.FC = () => {
   );
   const executionMode = useHarnessStore((s) => s.executionMode);
   const currentUser = useHarnessStore((s) => s.currentUser);
+  const orgMembers = useHarnessStore((s) => s.orgMembers);
   const bots = useHarnessStore((s) => s.bots);
   const openCustomizeForBot = useHarnessStore((s) => s.openCustomizeForBot);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
@@ -1545,9 +1566,13 @@ const AssistantMessageRow: React.FC = () => {
 
   return (
     <div
-      className={`group rounded-2xl py-3 transition-colors duration-300 ${
-        highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
-      }`}
+      className={
+        isImSession
+          ? "group flex flex-col items-start py-2"
+          : `group rounded-2xl py-3 transition-colors duration-300 ${
+              highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
+            }`
+      }
       data-message-id={message.id}
       data-message-role="assistant"
       data-checkpoint-id={resolvedCheckpointId ?? undefined}
@@ -1678,15 +1703,17 @@ const AssistantMessageRow: React.FC = () => {
           );
         }
 
-        menuItems.push(
-          { id: "msg-ast-div-2", type: "divider" },
-          {
-            id: "msg-ast-density",
-            label: `切换视图密度（当前：${VIEW_DENSITY_LABEL[viewDensity] ?? viewDensity}）`,
-            shortcut: "Ctrl+O",
-            onSelect: cycleViewDensity
-          }
-        );
+        if (!isImSession) {
+          menuItems.push(
+            { id: "msg-ast-div-2", type: "divider" },
+            {
+              id: "msg-ast-density",
+              label: `切换视图密度（当前：${VIEW_DENSITY_LABEL[viewDensity] ?? viewDensity}）`,
+              shortcut: "Ctrl+O",
+              onSelect: cycleViewDensity
+            }
+          );
+        }
 
         ctxMenu.openContextMenu(e, menuItems);
       }}
@@ -1699,7 +1726,7 @@ const AssistantMessageRow: React.FC = () => {
               : `bot-msg-sender-${message.id}`
           }
           data-bot-sender-id={botSenderId}
-          className="mb-1.5 flex items-center gap-1.5 text-xs text-fg-secondary"
+          className="mb-1 flex items-center gap-1.5 px-1 text-xs text-fg-secondary"
         >
           {canOpenBotCustomize ? (
             <button
@@ -1719,13 +1746,36 @@ const AssistantMessageRow: React.FC = () => {
         </div>
       )}
 
-      {storeMsg ? (
+      {isImSession ? (
+        <div
+          data-testid="im-bot-message-bubble"
+          className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-sidebar px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
+            highlighted ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
+          }`}
+        >
+          {storeMsg ? (
+            <div className="space-y-2" data-testid="assistant-timeline-segments">
+              {timelineSegments.map((seg) => {
+                if (seg.kind === "activity") return null;
+                return <ImMessageTextPart key={seg.id} text={seg.text} />;
+              })}
+            </div>
+          ) : (
+            <MessagePrimitive.Parts
+              components={{
+                Text: ImMessageTextPart,
+                Reasoning: ReasoningPart,
+                tools: {
+                  Fallback: ToolCallCapsule
+                }
+              }}
+            />
+          )}
+        </div>
+      ) : storeMsg ? (
         <div className="space-y-2" data-testid="assistant-timeline-segments">
           {timelineSegments.map((seg, segIdx) => {
             if (seg.kind === "activity") {
-              if (isImSession) {
-                return null;
-              }
               const segTools = seg.toolCallIds
                 .map((id) => toolCallById.get(id))
                 .filter((item): item is UiToolCallRecord => Boolean(item));
@@ -2551,7 +2601,6 @@ export const BotActivityStatusBar: React.FC = () => {
   );
   const bots = useHarnessStore((s) => s.bots);
   const activeBotActivities = useHarnessStore((s) => s.activeBotActivities);
-  const abortRun = useHarnessStore((s) => s.abortRun);
 
   if (
     executionMode !== "cloud" ||
@@ -2562,45 +2611,43 @@ export const BotActivityStatusBar: React.FC = () => {
     return null;
   }
 
+  const uniqueBots = Array.from(
+    new Map(
+      activeBotActivities.map((item) => {
+        const liveBot = bots.find((b) => b.id === item.botId);
+        return [
+          item.botId,
+          {
+            botId: item.botId,
+            name: liveBot?.name || item.botName,
+            avatar: liveBot?.avatar
+          }
+        ];
+      })
+    ).values()
+  );
+
   return (
     <div
       role="status"
       aria-live="polite"
       data-testid="bot-activity-status-bar"
-      className="my-2 flex flex-wrap items-center gap-2"
+      className="my-1.5 flex items-center gap-2 px-1 text-xs text-fg-muted"
     >
-      {activeBotActivities.map((item) => {
-        const liveBot = bots.find((b) => b.id === item.botId);
-        const displayBotName = liveBot?.name || item.botName;
-        return (
-          <div
-            key={`${item.botId}:${item.invocationId}`}
-            data-testid={`bot-activity-item-${item.botId}`}
-            data-bot-state={item.state}
-            className="inline-flex items-center gap-2 rounded-full border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
-          >
-            <BotAvatarView avatar={liveBot?.avatar} name={displayBotName} size="xs" />
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
-            <span className="font-medium text-fg">{displayBotName}</span>
-            <span>{item.state === "working" ? "正在思考并处理任务..." : "正在思考..."}</span>
-            <button
-              type="button"
-              data-testid={`bot-activity-stop-${item.botId}`}
-              aria-label={`停止 ${displayBotName}`}
-              title="停止"
-              onClick={() =>
-                void abortRun({
-                  botId: item.botId,
-                  invocationId: item.invocationId
-                })
-              }
-              className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-fg-secondary transition hover:bg-hover hover:text-fg"
-            >
-              <Square className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-            </button>
-          </div>
-        );
-      })}
+      <span className="flex shrink-0 items-center -space-x-1" aria-hidden="true">
+        {uniqueBots.slice(0, 3).map((item) => (
+          <BotAvatarView
+            key={item.botId}
+            avatar={item.avatar}
+            name={item.name}
+            size="xs"
+            className="ring-1 ring-canvas"
+          />
+        ))}
+      </span>
+      <span className="truncate">
+        {uniqueBots.map((item) => item.name).join("、")} 输入中…
+      </span>
     </div>
   );
 };
@@ -3462,17 +3509,13 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
                   shortcut: "Ctrl+;",
                   onSelect: () => setModalOpen("sideChat", !sideChatOpen)
-                }
-              ]),
-          {
-            id: "thread-density",
-            label: "切换视图密度",
-            shortcut: "Ctrl+O",
-            onSelect: cycleViewDensity
-          },
-          ...(isImSession
-            ? []
-            : [
+                },
+                {
+                  id: "thread-density",
+                  label: "切换视图密度",
+                  shortcut: "Ctrl+O",
+                  onSelect: cycleViewDensity
+                },
                 {
                   id: "thread-terminal",
                   label: "切换内置终端",

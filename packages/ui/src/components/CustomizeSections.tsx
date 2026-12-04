@@ -15,6 +15,7 @@ import {
   BotAvatarPicker,
   BotAvatarView,
   normalizeBotAvatarError,
+  ParticipantAvatarView,
   toBotAvatarInput
 } from "./BotAvatar.js";
 
@@ -1515,13 +1516,12 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                 <div className="py-3 text-xs text-fg-muted">加载中...</div>
               ) : (
                 <div className="space-y-3 rounded-xl p-3 bg-sidebar border border-subtle">
-                  <div className="flex items-end gap-3">
+                  <div className="flex items-start gap-3">
                     {isOwner ? (
                       <button
                         type="button"
                         data-testid="customize-bot-avatar-trigger"
-                        aria-label="更换头像"
-                        title="更换头像"
+                        aria-label="头像"
                         aria-expanded={avatarPickerOpen}
                         disabled={savingBot || deletingBot || avatarUploading}
                         onClick={() => setAvatarPickerOpen((prev) => !prev)}
@@ -1544,72 +1544,72 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                         testId="customize-bot-avatar-preview"
                       />
                     )}
-                    <div className="min-w-0 flex-1">
-                      <label className="mb-1 block text-xs font-medium text-fg-secondary">
-                        名字
-                      </label>
-                      <input
-                        type="text"
-                        data-testid="customize-bot-name-input"
-                        readOnly={!isOwner}
-                        value={nameDraft}
-                        onChange={(e) => {
-                          if (!isOwner) return;
-                          setNameDraft(e.target.value);
-                          setFeedback(null);
-                        }}
-                        className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg"
-                      />
+                    <div className="min-w-0 flex-1 space-y-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                          名字
+                        </label>
+                        <input
+                          type="text"
+                          data-testid="customize-bot-name-input"
+                          readOnly={!isOwner}
+                          value={nameDraft}
+                          onChange={(e) => {
+                            if (!isOwner) return;
+                            setNameDraft(e.target.value);
+                            setFeedback(null);
+                          }}
+                          className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                        />
+                      </div>
+                      {isOwner && avatarPickerOpen && (
+                        <BotAvatarPicker
+                          value={avatarDraft}
+                          surfaceClassName="bg-composer"
+                          disabled={savingBot || deletingBot}
+                          onChange={(next) => {
+                            setAvatarDraft(next);
+                            setFeedback(null);
+                          }}
+                          onUploadingChange={setAvatarUploading}
+                          onError={(msg) => setFeedback(msg ? { ok: false, text: msg } : null)}
+                        />
+                      )}
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                          说明
+                        </label>
+                        <textarea
+                          rows={3}
+                          data-testid="customize-bot-instructions-input"
+                          readOnly={!isOwner}
+                          value={instructionsDraft}
+                          onChange={(e) => {
+                            if (!isOwner) return;
+                            setInstructionsDraft(e.target.value);
+                            setFeedback(null);
+                          }}
+                          className="w-full resize-none rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                          记忆
+                        </label>
+                        <textarea
+                          rows={4}
+                          data-testid="customize-bot-memory-input"
+                          readOnly={!isOwner}
+                          value={memoryDraft}
+                          onChange={(e) => {
+                            if (!isOwner) return;
+                            setMemoryDraft(e.target.value);
+                            setFeedback(null);
+                          }}
+                          className="w-full resize-none rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                        />
+                      </div>
                     </div>
-                  </div>
-                  {isOwner && avatarPickerOpen && (
-                    <BotAvatarPicker
-                      value={avatarDraft}
-                      surfaceClassName="bg-composer"
-                      disabled={savingBot || deletingBot}
-                      onChange={(next) => {
-                        setAvatarDraft(next);
-                        setFeedback(null);
-                      }}
-                      onUploadingChange={setAvatarUploading}
-                      onError={(msg) => setFeedback(msg ? { ok: false, text: msg } : null)}
-                    />
-                  )}
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-fg-secondary">
-                      说明
-                    </label>
-                    <textarea
-                      rows={3}
-                      data-testid="customize-bot-instructions-input"
-                      readOnly={!isOwner}
-                      value={instructionsDraft}
-                      onChange={(e) => {
-                        if (!isOwner) return;
-                        setInstructionsDraft(e.target.value);
-                        setFeedback(null);
-                      }}
-                      placeholder="暂无说明"
-                      className="w-full rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-fg-secondary">
-                      记忆
-                    </label>
-                    <textarea
-                      rows={4}
-                      data-testid="customize-bot-memory-input"
-                      readOnly={!isOwner}
-                      value={memoryDraft}
-                      onChange={(e) => {
-                        if (!isOwner) return;
-                        setMemoryDraft(e.target.value);
-                        setFeedback(null);
-                      }}
-                      placeholder="暂无记录"
-                      className="w-full rounded-xl p-2.5 text-xs outline-none bg-composer border border-subtle text-fg"
-                    />
                   </div>
                   {isOwner && (
                     <div data-testid="customize-bot-share-section" className="space-y-2">
@@ -1665,12 +1665,12 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                                   }`}
                                 >
                                   <span className="flex min-w-0 items-center gap-2">
-                                    <span
-                                      aria-hidden="true"
-                                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary"
-                                    >
-                                      {m.displayName.trim()[0] ?? "U"}
-                                    </span>
+                                    <ParticipantAvatarView
+                                      type="user"
+                                      avatar={m.avatar}
+                                      name={m.displayName}
+                                      size="sm"
+                                    />
                                     <span className="truncate">{m.displayName}</span>
                                   </span>
                                   {checked && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}

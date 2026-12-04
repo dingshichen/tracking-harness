@@ -122,14 +122,14 @@ export type BotAvatarSize = "2xs" | "xs" | "sm" | "md" | "lg" | "xl";
 
 const SIZE_CLASSES: Record<
   BotAvatarSize,
-  { box: string; icon: string }
+  { box: string; icon: string; initialText: string }
 > = {
-  "2xs": { box: "h-2.5 w-2.5", icon: "h-1.5 w-1.5" },
-  xs: { box: "h-4 w-4", icon: "h-2.5 w-2.5" },
-  sm: { box: "h-5 w-5", icon: "h-3 w-3" },
-  md: { box: "h-7 w-7", icon: "h-4 w-4" },
-  lg: { box: "h-11 w-11", icon: "h-5 w-5" },
-  xl: { box: "h-16 w-16", icon: "h-7 w-7" }
+  "2xs": { box: "h-2.5 w-2.5", icon: "h-1.5 w-1.5", initialText: "text-[7px]" },
+  xs: { box: "h-4 w-4", icon: "h-2.5 w-2.5", initialText: "text-[9px]" },
+  sm: { box: "h-5 w-5", icon: "h-3 w-3", initialText: "text-[11px]" },
+  md: { box: "h-7 w-7", icon: "h-4 w-4", initialText: "text-xs" },
+  lg: { box: "h-11 w-11", icon: "h-5 w-5", initialText: "text-sm" },
+  xl: { box: "h-16 w-16", icon: "h-7 w-7", initialText: "text-lg" }
 };
 
 export interface BotAvatarViewProps {
@@ -386,65 +386,106 @@ export function toBotAvatarInput(avatar: BotAvatar): BotAvatarInput {
   return { kind: "preset", presetId: avatar.presetId, color: avatar.color };
 }
 
+export interface ParticipantAvatarViewProps {
+  type: "user" | "bot";
+  avatar?: BotAvatar | null;
+  name: string;
+  size?: BotAvatarSize;
+  className?: string;
+  testId?: string;
+}
+
+/**
+ * 统一成员圆形头像组件：Bot 与携带头像的成员均使用 BotAvatarView，无头像人类成员退回等尺寸首字圆标。
+ * @author ding.shichen
+ */
+export const ParticipantAvatarView: React.FC<ParticipantAvatarViewProps> = ({
+  type,
+  avatar,
+  name,
+  size = "sm",
+  className = "",
+  testId
+}) => {
+  if (type === "bot" || avatar) {
+    return (
+      <BotAvatarView
+        avatar={avatar}
+        name={name}
+        size={size}
+        className={className}
+        testId={testId}
+      />
+    );
+  }
+  const sizeStyle = SIZE_CLASSES[size];
+  return (
+    <span
+      aria-hidden="true"
+      data-testid={testId}
+      data-participant-avatar-kind="initial"
+      className={`inline-flex shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated font-medium leading-none text-fg-secondary ${sizeStyle.box} ${sizeStyle.initialText} ${className}`.trim()}
+    >
+      {name.trim()[0] ?? "?"}
+    </span>
+  );
+};
+
 export interface GroupAvatarViewProps {
   participants: readonly SessionParticipant[];
   botsById: ReadonlyMap<string, { name: string; avatar?: BotAvatar }>;
-  size?: "md" | "lg" | "xl";
+  size?: "sm" | "md" | "lg" | "xl";
   className?: string;
   testId?: string;
 }
 
 const GROUP_AVATAR_LAYOUT: Record<
-  "md" | "lg" | "xl",
+  "sm" | "md" | "lg" | "xl",
   {
     box: string;
     emptyIcon: string;
-    singleUserText: string;
     pairContainer: string;
     pairMemberSize: BotAvatarSize;
-    pairUserClass: string;
     gridContainer: string;
     gridMemberSize: BotAvatarSize;
-    gridUserClass: string;
   }
 > = {
+  sm: {
+    box: "h-5 w-5",
+    emptyIcon: "h-3 w-3",
+    pairContainer: "flex items-center justify-center gap-[1px]",
+    pairMemberSize: "2xs",
+    gridContainer: "grid grid-cols-2 place-items-center gap-[1px] p-[1px]",
+    gridMemberSize: "2xs"
+  },
   md: {
     box: "h-7 w-7",
     emptyIcon: "h-3.5 w-3.5",
-    singleUserText: "text-[11px]",
     pairContainer: "flex items-center justify-center gap-[1px]",
     pairMemberSize: "2xs",
-    pairUserClass: "h-2.5 w-2.5 text-[7px]",
     gridContainer: "grid grid-cols-2 place-items-center gap-[1px] p-[3px]",
-    gridMemberSize: "2xs",
-    gridUserClass: "h-2.5 w-2.5 text-[7px]"
+    gridMemberSize: "2xs"
   },
   lg: {
     box: "h-11 w-11",
     emptyIcon: "h-5 w-5",
-    singleUserText: "text-sm",
     pairContainer: "flex items-center justify-center gap-0.5 px-0.5",
     pairMemberSize: "sm",
-    pairUserClass: "h-5 w-5 text-[10px]",
     gridContainer: "grid grid-cols-2 place-items-center gap-0.5 p-1.5",
-    gridMemberSize: "xs",
-    gridUserClass: "h-4 w-4 text-[9px]"
+    gridMemberSize: "xs"
   },
   xl: {
     box: "h-16 w-16",
     emptyIcon: "h-7 w-7",
-    singleUserText: "text-lg",
     pairContainer: "flex items-center justify-center gap-1 px-1",
     pairMemberSize: "md",
-    pairUserClass: "h-7 w-7 text-xs",
     gridContainer: "grid grid-cols-2 place-items-center gap-1 p-2",
-    gridMemberSize: "sm",
-    gridUserClass: "h-5 w-5 text-[10px]"
+    gridMemberSize: "sm"
   }
 };
 
 /**
- * 群聊统一圆形复合头像组件（用于顶栏、空会话欢迎区与右侧详情页）。
+ * 群聊统一圆形复合头像组件（用于侧栏、顶栏、空会话欢迎区与右侧详情页）。
  * @author ding.shichen
  */
 export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
@@ -481,16 +522,12 @@ export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
         data-group-avatar-shape="circle"
         className={`inline-flex shrink-0 rounded-full ${className}`.trim()}
       >
-        {only.type === "bot" ? (
-          <BotAvatarView avatar={avatar} name={name} size={size} />
-        ) : (
-          <span
-            aria-hidden="true"
-            className={`flex shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated font-medium text-fg-secondary ${layout.box} ${layout.singleUserText}`}
-          >
-            {name.trim()[0] ?? "?"}
-          </span>
-        )}
+        <ParticipantAvatarView
+          type={only.type}
+          avatar={avatar}
+          name={name}
+          size={size}
+        />
       </span>
     );
   }
@@ -498,7 +535,6 @@ export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
   const isPair = preview.length === 2;
   const containerLayoutClass = isPair ? layout.pairContainer : layout.gridContainer;
   const memberSize = isPair ? layout.pairMemberSize : layout.gridMemberSize;
-  const userClass = isPair ? layout.pairUserClass : layout.gridUserClass;
 
   return (
     <span
@@ -511,20 +547,14 @@ export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
         const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
         const name = liveBot?.name || part.name;
         const avatar = liveBot?.avatar ?? part.avatar;
-        return part.type === "bot" ? (
-          <BotAvatarView
+        return (
+          <ParticipantAvatarView
             key={`${part.type}:${part.id}`}
+            type={part.type}
             avatar={avatar}
             name={name}
             size={memberSize}
           />
-        ) : (
-          <span
-            key={`${part.type}:${part.id}`}
-            className={`flex shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar font-medium leading-none text-fg-secondary ${userClass}`}
-          >
-            {name.trim()[0] ?? "?"}
-          </span>
         );
       })}
     </span>
