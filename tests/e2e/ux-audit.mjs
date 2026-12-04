@@ -11520,9 +11520,26 @@ async function main() {
         await applyRenamedBtn.waitFor({ state: "visible", timeout: 5_000 });
 
         await selectCustomOption(desktopPage, permSelect, "plan");
+        await desktopPage.waitForFunction(
+          () => {
+            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
+            return sel && sel.getAttribute("data-value") === "plan";
+          },
+          undefined,
+          { timeout: 5_000 }
+        );
         await presetsList.getByRole("button", { name: "更新预设 Frontend Renamed", exact: true }).click();
-        await desktopPage.waitForTimeout(200);
+        await applyRenamedBtn.getByText("规划", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await applyRenamedBtn.getByText("当前使用", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await selectCustomOption(desktopPage, permSelect, "auto");
+        await desktopPage.waitForFunction(
+          () => {
+            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
+            return sel && sel.getAttribute("data-value") === "auto";
+          },
+          undefined,
+          { timeout: 5_000 }
+        );
         await applyRenamedBtn.click();
         await desktopPage.waitForFunction(
           () => {
@@ -23390,6 +23407,295 @@ async function main() {
         }
         for (const bId of createdBotIds34) {
           await rpcCloud34("bot.delete", { botId: bId }, "34-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 35. Issue #347：侧栏统一行容器（新建对话、Bot/群聊/普通对话、分段与分组标题）整行 hover/active 背景与右侧操作几何对齐
+    await runScenario(scenarios, "35-sidebar-row-unified-hover", async () => {
+      const rpcCloud35 = async (method, params = {}, id = `35-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`35 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx35 = null;
+      const createdBotIds35 = [];
+      const createdSessionIds35 = [];
+      const createdGroupIds35 = [];
+
+      try {
+        const { bot: hoverBot } = await rpcCloud35("bot.create", {
+          name: "巡检助手347",
+          instructions: "用于验收侧栏统一行容器"
+        });
+        createdBotIds35.push(hoverBot.id);
+
+        const group35 = await rpcCloud35("session.create", {
+          kind: "group",
+          title: "侧栏行统一验收群",
+          participantUserIds: [],
+          participantBotIds: [hoverBot.id]
+        });
+        createdSessionIds35.push(group35.id);
+
+        const sGroup35 = await rpcCloud35("sessionGroup.create", {
+          name: "验收分组347"
+        });
+        createdGroupIds35.push(sGroup35.id);
+
+        const direct35 = await rpcCloud35("session.create", {
+          title: "普通对话347"
+        });
+        createdSessionIds35.push(direct35.id);
+
+        webCtx35 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page35 = await webCtx35.newPage();
+        attachListeners(page35, "web-35-sidebar-row-hover");
+        await page35.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page35.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup35] = await Promise.all([
+          webCtx35.waitForEvent("page", { timeout: 15_000 }),
+          page35.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup35.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup35.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup35.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup35.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup35.locator('button[type="submit"]').click();
+
+        const sidebar35 = page35.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar35.waitFor({ state: "visible", timeout: 20_000 });
+        await setWorkbenchTheme(page35, "light");
+
+        await sidebar35.locator(`[data-session-id="${hoverBot.dmSessionId}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar35.locator(`[data-session-id="${group35.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar35.locator(`[data-session-id="${direct35.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar35.locator(`[data-testid="sidebar-session-group-${sGroup35.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+
+        const inspectRowHoverPair = async ({ label, rowLocator, mainLocator, actionLocator, expectRevealOnHover = false }) => {
+          await page35.mouse.move(720, 120);
+          await page35.waitForTimeout(80);
+
+          await mainLocator.hover();
+          await page35.waitForTimeout(180);
+          const [rowHandle, mainHandle, actionHandle] = await Promise.all([
+            rowLocator.elementHandle(),
+            mainLocator.elementHandle(),
+            actionLocator.elementHandle()
+          ]);
+          if (!rowHandle || !mainHandle || !actionHandle) {
+            throw new Error(`35 ${label} 缺少预期 DOM 节点`);
+          }
+
+          const onMainHover = await page35.evaluate(
+            ([rowEl, mainEl, actionEl]) => {
+              const rStyle = getComputedStyle(rowEl);
+              const mStyle = getComputedStyle(mainEl);
+              const aStyle = getComputedStyle(actionEl);
+              const rRect = rowEl.getBoundingClientRect();
+              const mRect = mainEl.getBoundingClientRect();
+              const aRect = actionEl.getBoundingClientRect();
+              return {
+                rowBg: rStyle.backgroundColor,
+                mainBg: mStyle.backgroundColor,
+                actionBg: aStyle.backgroundColor,
+                actionOpacity: aStyle.opacity,
+                containedX: aRect.left >= rRect.left - 0.5 && aRect.right <= rRect.right + 0.5,
+                containedY: aRect.top >= rRect.top - 0.5 && aRect.bottom <= rRect.bottom + 0.5,
+                rightInsetPx: Math.round((rRect.right - aRect.right) * 10) / 10,
+                gapBetweenMainAndActionPx: Math.round((aRect.left - mRect.right) * 10) / 10
+              };
+            },
+            [rowHandle, mainHandle, actionHandle]
+          );
+
+          if (
+            onMainHover.rowBg === "rgba(0, 0, 0, 0)" ||
+            onMainHover.rowBg === "transparent" ||
+            onMainHover.mainBg !== "rgba(0, 0, 0, 0)" ||
+            onMainHover.actionBg !== "rgba(0, 0, 0, 0)" ||
+            !onMainHover.containedX ||
+            !onMainHover.containedY ||
+            onMainHover.rightInsetPx < 1.5 ||
+            onMainHover.gapBetweenMainAndActionPx < -0.5 ||
+            onMainHover.gapBetweenMainAndActionPx > 10 ||
+            (expectRevealOnHover && onMainHover.actionOpacity !== "1")
+          ) {
+            throw new Error(`35 ${label} 悬停主标题时行背景或操作按钮几何异常: ${JSON.stringify(onMainHover)}`);
+          }
+
+          await actionLocator.hover();
+          await page35.waitForTimeout(180);
+          const onActionHover = await page35.evaluate(
+            ([rowEl, mainEl, actionEl]) => {
+              const rStyle = getComputedStyle(rowEl);
+              const mStyle = getComputedStyle(mainEl);
+              const aStyle = getComputedStyle(actionEl);
+              const rRect = rowEl.getBoundingClientRect();
+              const aRect = actionEl.getBoundingClientRect();
+              return {
+                rowBg: rStyle.backgroundColor,
+                mainBg: mStyle.backgroundColor,
+                actionBg: aStyle.backgroundColor,
+                containedX: aRect.left >= rRect.left - 0.5 && aRect.right <= rRect.right + 0.5,
+                containedY: aRect.top >= rRect.top - 0.5 && aRect.bottom <= rRect.bottom + 0.5
+              };
+            },
+            [rowHandle, mainHandle, actionHandle]
+          );
+
+          if (
+            onActionHover.rowBg !== onMainHover.rowBg ||
+            onActionHover.mainBg !== "rgba(0, 0, 0, 0)" ||
+            onActionHover.actionBg === onActionHover.rowBg ||
+            !onActionHover.containedX ||
+            !onActionHover.containedY
+          ) {
+            throw new Error(`35 ${label} 悬停右侧操作时未保持整行统一样式或独立画出第二块背景: ${JSON.stringify({ onMainHover, onActionHover })}`);
+          }
+        };
+
+        // 1) 顶部「新建对话」+「新建临时会话」
+        const newChatBtn35 = sidebar35.getByRole("button", { name: "新建对话", exact: true });
+        const newChatRow35 = newChatBtn35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        const newEphBtn35 = sidebar35.getByTestId("sidebar-new-ephemeral-session-btn");
+        await inspectRowHoverPair({
+          label: "新建对话行",
+          rowLocator: newChatRow35,
+          mainLocator: newChatBtn35,
+          actionLocator: newEphBtn35
+        });
+
+        // 2) Bot 私聊、群聊、普通对话行
+        const botRow35 = sidebar35.locator(`[data-session-id="${hoverBot.dmSessionId}"]`);
+        await inspectRowHoverPair({
+          label: "Bot 私聊行",
+          rowLocator: botRow35,
+          mainLocator: botRow35.locator("button").first(),
+          actionLocator: botRow35.getByRole("button", { name: "对话操作：巡检助手347" }),
+          expectRevealOnHover: true
+        });
+
+        const grpSessionRow35 = sidebar35.locator(`[data-session-id="${group35.id}"]`);
+        await inspectRowHoverPair({
+          label: "群聊行",
+          rowLocator: grpSessionRow35,
+          mainLocator: grpSessionRow35.locator("button").first(),
+          actionLocator: grpSessionRow35.getByRole("button", { name: "对话操作：侧栏行统一验收群" }),
+          expectRevealOnHover: true
+        });
+
+        const directRow35 = sidebar35.locator(`[data-session-id="${direct35.id}"]`);
+        await inspectRowHoverPair({
+          label: "普通对话行",
+          rowLocator: directRow35,
+          mainLocator: directRow35.locator("button").first(),
+          actionLocator: directRow35.getByRole("button", { name: "对话操作：普通对话347" }),
+          expectRevealOnHover: true
+        });
+
+        // 3) 分段标题（Bot / 群聊）与会话分组标题
+        const botAddBtn35 = sidebar35.getByTestId("sidebar-bots-section-add-btn");
+        const botHeaderRow35 = botAddBtn35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        await inspectRowHoverPair({
+          label: "Bot 分段标题",
+          rowLocator: botHeaderRow35,
+          mainLocator: botHeaderRow35.locator("button").first(),
+          actionLocator: botAddBtn35
+        });
+
+        const grpAddBtn35 = sidebar35.getByTestId("sidebar-group-chats-section-add-btn");
+        const grpHeaderRow35 = grpAddBtn35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        await inspectRowHoverPair({
+          label: "群聊分段标题",
+          rowLocator: grpHeaderRow35,
+          mainLocator: grpHeaderRow35.locator("button").first(),
+          actionLocator: grpAddBtn35
+        });
+
+        const sessionGrpSettings35 = sidebar35.getByRole("button", { name: "分组设置：验收分组347" });
+        const sessionGrpHeader35 = sessionGrpSettings35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        await inspectRowHoverPair({
+          label: "会话分组标题",
+          rowLocator: sessionGrpHeader35,
+          mainLocator: sessionGrpHeader35.locator("button").first(),
+          actionLocator: sessionGrpSettings35,
+          expectRevealOnHover: true
+        });
+
+        // 4) 选中行悬停时不分裂成双色
+        await directRow35.locator("button").first().click();
+        await page35.waitForFunction(
+          (sid) => document.querySelector(`[data-session-id="${sid}"]`)?.className.includes("bg-active"),
+          direct35.id,
+          { timeout: 5_000 }
+        );
+        await directRow35.locator("button").first().hover();
+        await page35.waitForTimeout(180);
+        const activeHoverCheck = await page35.evaluate((sid) => {
+          const rowEl = document.querySelector(`[data-session-id="${sid}"]`);
+          const mainEl = rowEl?.querySelector("button");
+          if (!rowEl || !mainEl) return null;
+          return {
+            rowBg: getComputedStyle(rowEl).backgroundColor,
+            mainBg: getComputedStyle(mainEl).backgroundColor
+          };
+        }, direct35.id);
+        if (
+          !activeHoverCheck ||
+          activeHoverCheck.rowBg === "rgba(0, 0, 0, 0)" ||
+          activeHoverCheck.mainBg !== "rgba(0, 0, 0, 0)"
+        ) {
+          throw new Error(`35 选中行悬停时背景出现内部分裂: ${JSON.stringify(activeHoverCheck)}`);
+        }
+
+        // 5) 浅色悬停 Bot 行截图 + 深色悬停「新建对话」行截图
+        await botRow35.locator("button").first().hover();
+        await page35.waitForTimeout(200);
+        const hoverLightScreenshot = await snap(page35, "35a-sidebar-row-hover-light.png");
+
+        await setWorkbenchTheme(page35, "dark");
+        await page35.waitForTimeout(180);
+        await newChatBtn35.hover();
+        await page35.waitForTimeout(200);
+        const hoverDarkScreenshot = await snap(page35, "35b-sidebar-new-chat-hover-dark.png");
+
+        const telemetry35 = await collectDomTelemetry(page35);
+        if (
+          telemetry35.horizontalOverflowPx > 0 ||
+          telemetry35.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry35.composerVisible ||
+          !telemetry35.composerUnobstructed
+        ) {
+          throw new Error(`35 页面遥测异常: ${JSON.stringify(telemetry35)}`);
+        }
+
+        return {
+          hoverLightScreenshot,
+          hoverDarkScreenshot,
+          telemetry: telemetry35
+        };
+      } finally {
+        if (webCtx35) await webCtx35.close().catch(() => {});
+        for (const gId of createdGroupIds35) {
+          await rpcCloud35("sessionGroup.delete", { groupId: gId }, "35-clean-group").catch(() => {});
+        }
+        for (const sId of createdSessionIds35) {
+          await rpcCloud35("session.delete", { sessionId: sId }, "35-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds35) {
+          await rpcCloud35("bot.delete", { botId: bId }, "35-clean-bot").catch(() => {});
         }
       }
     });
