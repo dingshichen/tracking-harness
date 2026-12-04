@@ -1390,6 +1390,8 @@ let serverEpoch = 0;
 let switchExecutionModeSeq = 0;
 let workspacePrefSeq = 0;
 let cloudBotRefreshSeq = 0;
+const deletingBotIds = new Set<string>();
+const deletedBotIds = new Set<string>();
 let activeInitTracking: {
   seq: number;
   epoch: number;
@@ -3205,7 +3207,9 @@ const UNAUTHENTICATED_AUTH_RESET = {
   sessionSyncConflict: null as SessionSyncConflict | null,
   dismissedSyncBannerSessionId: null as string | null,
   isShowingCachedBucket: false,
-  backgroundRefreshError: null as { sessionId?: string | null; message: string } | null
+  backgroundRefreshError: null as { sessionId?: string | null; message: string } | null,
+  bots: [] as BotSummary[],
+  orgMembers: [] as OrgDirectoryMember[]
 };
 
 /**
@@ -3772,6 +3776,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         initSeq += 1;
         selectSessionSeq += 1;
         sessionActionSeq += 1;
+        cloudBotRefreshSeq += 1;
+        deletingBotIds.clear();
+        deletedBotIds.clear();
         serverEpoch += 1;
         activeInitTracking = null;
         sideChatReqSeq += 1;
@@ -4250,6 +4257,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     initSeq += 1;
     selectSessionSeq += 1;
     sessionActionSeq += 1;
+    cloudBotRefreshSeq += 1;
+    deletingBotIds.clear();
+    deletedBotIds.clear();
     serverEpoch += 1;
     activeInitTracking = null;
     sideChatReqSeq += 1;
@@ -4633,6 +4643,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (executionMode === "cloud") {
       selectSessionSeq += 1;
       sessionActionSeq += 1;
+      cloudBotRefreshSeq += 1;
+      deletingBotIds.clear();
+      deletedBotIds.clear();
       serverEpoch += 1;
       activeInitTracking = null;
       sideChatReqSeq += 1;
@@ -4644,6 +4657,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       activeOrg: tokens.activeOrg,
       orgRole: tokens.orgRole,
       organizations: tokens.organizations ?? get().organizations,
+      bots: [],
+      orgMembers: [],
       myUsageDashboard: null,
       myUsageLogs: [],
       myQuotas: [],
@@ -4755,6 +4770,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     disposeActiveEphemeralSession(get, set);
     selectSessionSeq += 1;
     sessionActionSeq += 1;
+    cloudBotRefreshSeq += 1;
+    deletingBotIds.clear();
+    deletedBotIds.clear();
     serverEpoch += 1;
     const currentSwitchSeq = ++switchExecutionModeSeq;
     activeInitTracking = null;
@@ -5203,6 +5221,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const currentSwitchSeq = ++switchExecutionModeSeq;
     selectSessionSeq += 1;
     sessionActionSeq += 1;
+    cloudBotRefreshSeq += 1;
+    deletingBotIds.clear();
+    deletedBotIds.clear();
     sideChatReqSeq += 1;
     activeInitTracking = null;
     inFlightInit = null;
@@ -9891,17 +9912,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { executionMode, client, controlCenterClient, authStatus } = get();
     if (executionMode !== "cloud") return;
     const seq = ++cloudBotRefreshSeq;
+    const startEpoch = serverEpoch;
     const [botsRes, membersRes] = await Promise.all([
       client.call("bot.list", {}).catch(() => null),
       authStatus === "authenticated"
         ? controlCenterClient.listOrgMembers().catch(() => null)
         : Promise.resolve(null)
     ]);
-    if (seq !== cloudBotRefreshSeq) return;
+    if (seq !== cloudBotRefreshSeq || startEpoch !== serverEpoch) return;
     set((s) => {
       if (s.executionMode !== "cloud") return {};
+      const nextBots = Array.isArray(botsRes)
+        ? botsRes.filter((b) => !deletingBotIds.has(b.id) && !deletedBotIds.has(b.id))
+        : null;
       return {
-        ...(Array.isArray(botsRes) ? { bots: botsRes } : {}),
+        ...(nextBots ? { bots: nextBots } : {}),
         ...(Array.isArray(membersRes) ? { orgMembers: membersRes } : {})
       };
     });
@@ -9946,6 +9971,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       instructions: input.instructions,
       ...(input.avatar ? { avatar: input.avatar } : {})
     });
+    cloudBotRefreshSeq += 1;
+    deletedBotIds.delete(created.bot.id);
     set((s) => ({
       bots: [...s.bots.filter((b) => b.id !== created.bot.id), created.bot],
       sessions: [
@@ -9953,6 +9980,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ...s.sessions.filter((sess) => sess.id !== created.session.id)
       ]
     }));
+    clearCloudSessionBuckets();
+    syncCurrentBucketMetaToCache(get());
     await get().selectSession(created.session.id, true);
     return created.session;
   },
@@ -9965,72 +9994,90 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   updateCloudBot: async (patch) => {
     const { client } = get();
     const updated = await client.call("bot.update", patch);
-    set((s) => ({
-      bots: s.bots.map((b) =>
-        b.id === updated.id
+    cloudBotRefreshSeq += 1;
+    set((s) => {
+      const updatedSummary: BotSummary = {
+        id: updated.id,
+        name: updated.name,
+        ...(updated.avatar ? { avatar: updated.avatar } : {}),
+        instructions: updated.instructions,
+        dmSessionId: updated.dmSessionId,
+        ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+        ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
+        ...(updated.sharedUserIds !== undefined ? { sharedUserIds: updated.sharedUserIds } : {}),
+        createdAt: updated.createdAt,
+        updatedAt: updated.updatedAt
+      };
+      const exists = s.bots.some((b) => b.id === updated.id);
+      return {
+        bots: exists
+          ? s.bots.map((b) =>
+              b.id === updated.id
+                ? {
+                    ...b,
+                    name: updated.name,
+                    instructions: updated.instructions,
+                    ...(updated.avatar ? { avatar: updated.avatar } : {}),
+                    dmSessionId: updated.dmSessionId,
+                    ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+                    ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
+                    ...(updated.sharedUserIds !== undefined
+                      ? { sharedUserIds: updated.sharedUserIds }
+                      : {}),
+                    updatedAt: updated.updatedAt
+                  }
+                : b
+            )
+          : [...s.bots, updatedSummary],
+        ...(s.activeSessionBotProfile?.id === updated.id
           ? {
-              ...b,
-              name: updated.name,
-              instructions: updated.instructions,
-              ...(updated.avatar ? { avatar: updated.avatar } : {}),
-              dmSessionId: updated.dmSessionId,
-              ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
-              ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
-              ...(updated.sharedUserIds !== undefined
-                ? { sharedUserIds: updated.sharedUserIds }
-                : {}),
-              updatedAt: updated.updatedAt
+              activeSessionBotProfile: {
+                ...s.activeSessionBotProfile,
+                name: updated.name,
+                instructions: updated.instructions,
+                ...(updated.avatar ? { avatar: updated.avatar } : {})
+              }
             }
-          : b
-      ),
-      ...(s.activeSessionBotProfile?.id === updated.id
-        ? {
-            activeSessionBotProfile: {
-              ...s.activeSessionBotProfile,
-              name: updated.name,
-              instructions: updated.instructions,
-              ...(updated.avatar ? { avatar: updated.avatar } : {})
-            }
+          : {}),
+        sessions: s.sessions.map((sess) => {
+          const nextParticipants = sess.participants?.map((part) =>
+            part.type === "bot" && part.id === updated.id
+              ? {
+                  ...part,
+                  name: updated.name,
+                  ...(updated.avatar ? { avatar: updated.avatar } : {})
+                }
+              : part
+          );
+          if (sess.kind === "bot_dm" && sess.botId === updated.id) {
+            return {
+              ...sess,
+              title: updated.name,
+              ...(nextParticipants ? { participants: nextParticipants } : {})
+            };
           }
-        : {}),
-      sessions: s.sessions.map((sess) => {
-        const nextParticipants = sess.participants?.map((part) =>
-          part.type === "bot" && part.id === updated.id
+          return nextParticipants ? { ...sess, participants: nextParticipants } : sess;
+        }),
+        messages: s.messages.map((msg) =>
+          msg.sender?.kind === "bot" && msg.sender.id === updated.id
             ? {
-                ...part,
-                name: updated.name,
-                ...(updated.avatar ? { avatar: updated.avatar } : {})
+                ...msg,
+                sender: {
+                  ...msg.sender,
+                  name: updated.name,
+                  ...(updated.avatar ? { avatar: updated.avatar } : {})
+                }
               }
-            : part
-        );
-        if (sess.kind === "bot_dm" && sess.botId === updated.id) {
-          return {
-            ...sess,
-            title: updated.name,
-            ...(nextParticipants ? { participants: nextParticipants } : {})
-          };
-        }
-        return nextParticipants ? { ...sess, participants: nextParticipants } : sess;
-      }),
-      messages: s.messages.map((msg) =>
-        msg.sender?.kind === "bot" && msg.sender.id === updated.id
-          ? {
-              ...msg,
-              sender: {
-                ...msg.sender,
-                name: updated.name,
-                ...(updated.avatar ? { avatar: updated.avatar } : {})
-              }
-            }
-          : msg
-      ),
-      botRouterStates: s.botRouterStates.map((act) =>
-        act.botId === updated.id ? { ...act, botName: updated.name } : act
-      ),
-      sessionTickets: s.sessionTickets.map((t) =>
-        t.botId === updated.id ? { ...t, botName: updated.name } : t
-      )
-    }));
+            : msg
+        ),
+        botRouterStates: s.botRouterStates.map((act) =>
+          act.botId === updated.id ? { ...act, botName: updated.name } : act
+        ),
+        sessionTickets: s.sessionTickets.map((t) =>
+          t.botId === updated.id ? { ...t, botName: updated.name } : t
+        )
+      };
+    });
     clearCloudSessionBuckets();
     return updated;
   },
@@ -10046,7 +10093,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (targetBot?.dmSessionId) {
       removedDmIds.add(targetBot.dmSessionId);
     }
-    await client.call("bot.delete", { botId });
+    deletingBotIds.add(botId);
+    cloudBotRefreshSeq += 1;
+    try {
+      await client.call("bot.delete", { botId });
+    } catch (err) {
+      deletingBotIds.delete(botId);
+      throw err;
+    }
+    deletingBotIds.delete(botId);
+    deletedBotIds.add(botId);
+    cloudBotRefreshSeq += 1;
     if (activeSessionId && removedDmIds.has(activeSessionId)) {
       clearActiveSubscription();
     }
@@ -10069,11 +10126,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.botId !== botId),
       activeThreadTickets: s.activeThreadTickets.filter((t) => t.botId !== botId),
       ...(s.selectedTicketDetail?.botId === botId ? { selectedTicketDetail: null } : {}),
-      ...(s.activeSessionBotProfile && removedDmIds.has(s.activeSessionBotProfile.sessionId)
+      ...(s.activeSessionBotProfile &&
+      (s.activeSessionBotProfile.id === botId ||
+        removedDmIds.has(s.activeSessionBotProfile.sessionId))
         ? { activeSessionBotProfile: null }
         : {})
     }));
     clearCloudSessionBuckets();
+    syncCurrentBucketMetaToCache(get());
     if (activeSessionId && removedDmIds.has(activeSessionId)) {
       const remaining = get().sessions.filter((sess) => !sess.isArchived);
       if (remaining[0]) {
@@ -10081,6 +10141,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       } else {
         await get().createNewSession();
       }
+      syncCurrentBucketMetaToCache(get());
     }
   },
 

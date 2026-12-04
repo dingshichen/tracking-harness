@@ -1326,28 +1326,50 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [deletingBot, setDeletingBot] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const wasModalOpenRef = useRef(false);
+  const lastTargetBotIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!modalOpen || executionMode !== "cloud") {
+      wasModalOpenRef.current = false;
+      lastTargetBotIdRef.current = null;
       setAvatarPickerOpen(false);
+      setAvatarUploading(false);
+      setLoadingDetail(false);
+      setConfirmingDelete(false);
+      setFeedback(null);
       return;
     }
+    const justOpened = !wasModalOpenRef.current;
+    const targetChanged = customizeTargetBotId !== lastTargetBotIdRef.current;
+    wasModalOpenRef.current = true;
+    lastTargetBotIdRef.current = customizeTargetBotId;
+
+    if (!justOpened && !targetChanged) {
+      return;
+    }
+
     void refreshCloudBotsAndMembers();
     if (customizeTargetBotId) {
       setSelectedBotId(customizeTargetBotId);
       setExpanded(true);
       return;
     }
-    const activeSess = sessions.find((s) => s.id === activeSessionId);
-    if (activeSess?.kind === "bot_dm" && activeSess.botId) {
-      setSelectedBotId(activeSess.botId);
-      setExpanded(true);
+    if (justOpened) {
+      const activeSess = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
+      if (activeSess?.kind === "bot_dm" && activeSess.botId) {
+        setSelectedBotId(activeSess.botId);
+        setExpanded(true);
+      }
     }
   }, [
     modalOpen,
     executionMode,
     customizeTargetBotId,
-    activeSessionId,
-    sessions,
     refreshCloudBotsAndMembers
   ]);
 
@@ -1359,7 +1381,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
       : firstBotId;
 
   useEffect(() => {
-    if (!expanded || executionMode !== "cloud") return;
+    if (!modalOpen || !expanded || executionMode !== "cloud") return;
     if (!effectiveBotId) return;
     if (effectiveBotId !== selectedBotId) {
       setSelectedBotId(effectiveBotId);
@@ -1394,7 +1416,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     return () => {
       cancelled = true;
     };
-  }, [expanded, executionMode, effectiveBotId, selectedBotId, getCloudBotDetail]);
+  }, [modalOpen, expanded, executionMode, effectiveBotId, selectedBotId, getCloudBotDetail]);
 
   if (executionMode !== "cloud") return null;
 
@@ -1446,6 +1468,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     try {
       await deleteCloudBot(selectedBotId);
       setConfirmingDelete(false);
+      setAvatarPickerOpen(false);
       setSelectedBotId("");
     } catch (err) {
       setConfirmingDelete(false);
@@ -1494,11 +1517,12 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                         key={b.id}
                         type="button"
                         data-testid={`customize-select-bot-${b.id}`}
+                        disabled={savingBot || deletingBot || avatarUploading}
                         onClick={() => {
                           setSelectedBotId(b.id);
                           setAvatarPickerOpen(false);
                         }}
-                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition disabled:opacity-60 ${
                           isSelected
                             ? "bg-active text-fg border border-strong"
                             : "bg-sidebar text-fg-secondary border border-subtle hover:bg-hover"
@@ -1720,7 +1744,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                             <button
                               type="button"
                               data-testid="customize-bot-delete-btn"
-                              disabled={savingBot || deletingBot}
+                              disabled={savingBot || deletingBot || avatarUploading}
                               onClick={() => {
                                 setFeedback(null);
                                 setConfirmingDelete(true);

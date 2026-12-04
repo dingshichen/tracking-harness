@@ -5819,4 +5819,306 @@ describe("cloud bot & group chat workbench UI", () => {
     const grpAfter = nextState.sessions.find((s) => s.id === "sess_grp_343");
     expect(grpAfter?.participants?.some((p) => p.type === "bot" && p.id === ownBot.id)).toBe(false);
   });
+
+  it("keeps selected bot and saved feedback in CustomizeModal after saving avatar while viewing another bot DM (#340)", async () => {
+    const nowIso = "2026-12-04T10:00:00.000Z";
+    const bot1: BotDetail = {
+      id: "bot_340_1",
+      name: "预置头像助手",
+      instructions: "职责一",
+      memoryContent: "记忆一",
+      avatar: { kind: "preset", presetId: "spark", color: "terracotta" },
+      dmSessionId: "sess_dm_340_1",
+      isOwner: true,
+      shareScope: "private",
+      sharedUserIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const bot2: BotDetail = {
+      id: "bot_340_2",
+      name: "上传头像助手",
+      instructions: "职责二",
+      memoryContent: "记忆二",
+      avatar: { kind: "upload", avatarId: "avt_340_2", url: "/api/bot-avatars/avt_340_2" },
+      dmSessionId: "sess_dm_340_2",
+      isOwner: true,
+      shareScope: "private",
+      sharedUserIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const sessions: SessionSummary[] = [
+      {
+        id: bot1.dmSessionId,
+        title: bot1.name,
+        kind: "bot_dm",
+        botId: bot1.id,
+        participants: [
+          { type: "user", id: "u_self", name: "我" },
+          { type: "bot", id: bot1.id, name: bot1.name, avatar: bot1.avatar }
+        ],
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      },
+      {
+        id: bot2.dmSessionId,
+        title: bot2.name,
+        kind: "bot_dm",
+        botId: bot2.id,
+        participants: [
+          { type: "user", id: "u_self", name: "我" },
+          { type: "bot", id: bot2.id, name: bot2.name, avatar: bot2.avatar }
+        ],
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      }
+    ];
+
+    const botStore = new Map<string, BotDetail>([
+      [bot1.id, bot1],
+      [bot2.id, bot2]
+    ]);
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.list") {
+        return Array.from(botStore.values());
+      }
+      if (method === "bot.get") {
+        return botStore.get(String(params?.botId))!;
+      }
+      if (method === "bot.update") {
+        const id = String(params?.botId);
+        const cur = botStore.get(id)!;
+        const avatarRaw = params?.avatar as
+          | BotDetail["avatar"]
+          | { kind: "upload"; avatarId: string }
+          | undefined;
+        const nextAvatar: BotDetail["avatar"] = avatarRaw
+          ? avatarRaw.kind === "upload"
+            ? { kind: "upload", avatarId: avatarRaw.avatarId, url: `/api/bot-avatars/${avatarRaw.avatarId}` }
+            : avatarRaw
+          : cur.avatar;
+        const updated: BotDetail = {
+          ...cur,
+          name: typeof params?.name === "string" && params.name.trim() ? params.name.trim() : cur.name,
+          avatar: nextAvatar,
+          updatedAt: "2026-12-04T10:05:00.000Z"
+        };
+        botStore.set(id, updated);
+        return updated;
+      }
+      if (method === "bot.delete") {
+        const id = String(params?.botId);
+        botStore.delete(id);
+        return { deleted: true };
+      }
+      return { ok: true };
+    });
+
+    const origCcClient = useHarnessStore.getState().controlCenterClient;
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      customizeModalOpen: true,
+      customizeTargetBotId: null,
+      activeSessionId: bot2.dmSessionId,
+      sessions,
+      bots: [bot1, bot2],
+      selectSession: vi.fn(async () => {}),
+      createNewSession: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
+      controlCenterClient: {
+        ...origCcClient,
+        getBaseUrl: () => "http://127.0.0.1:17721",
+        listOrgMembers: vi.fn(async () => []),
+        fetchBotAvatarBlob: vi.fn(async () => null)
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["controlCenterClient"]
+    });
+
+    render(<CustomizeModal />);
+
+    // 初始停留在当前私聊 bot2 上
+    await waitFor(() => {
+      expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe("上传头像助手");
+    });
+
+    // 切换到 bot1 编辑头像，保存后不得被 sessions 变更弹回 bot2，且「已保存」提示持续可见
+    fireEvent.click(screen.getByTestId(`customize-select-bot-${bot1.id}`));
+    await waitFor(() => {
+      expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe("预置头像助手");
+    });
+
+    fireEvent.click(screen.getByTestId("customize-bot-avatar-trigger"));
+    fireEvent.click(screen.getByTestId("bot-avatar-preset-feather"));
+    fireEvent.click(screen.getByTestId("bot-avatar-color-sage"));
+    fireEvent.click(screen.getByTestId("customize-bot-save-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("customize-bot-feedback").textContent).toBe("已保存");
+    });
+    expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe("预置头像助手");
+    expect(screen.getByTestId("customize-bot-avatar-preview").getAttribute("data-bot-avatar-preset")).toBe("feather");
+    expect(screen.getByTestId("customize-bot-avatar-preview").getAttribute("data-bot-avatar-color")).toBe("sage");
+
+    // 此时删除仍作用于当前选中的 bot1，而不是 bot2
+    fireEvent.click(screen.getByTestId("customize-bot-delete-btn"));
+    fireEvent.click(screen.getByTestId("customize-bot-delete-confirm-btn"));
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("bot.delete", { botId: bot1.id });
+    });
+    expect(callSpy).not.toHaveBeenCalledWith("bot.delete", { botId: bot2.id });
+  });
+
+  it("prevents stale bot.list refreshes from resurrecting deleted bots in group creation and add-member dialogs (#342)", async () => {
+    const nowIso = "2026-12-04T10:10:00.000Z";
+    const deletedBot: BotDetail = {
+      id: "bot_342_del",
+      name: "已删除候选助手",
+      instructions: "待删除",
+      memoryContent: "",
+      dmSessionId: "sess_dm_342_del",
+      isOwner: true,
+      shareScope: "private",
+      sharedUserIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const keepBot: BotDetail = {
+      id: "bot_342_keep",
+      name: "保留在线助手",
+      instructions: "保留",
+      memoryContent: "",
+      dmSessionId: "sess_dm_342_keep",
+      isOwner: true,
+      shareScope: "private",
+      sharedUserIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const groupSession: SessionSummary = {
+      id: "sess_grp_342",
+      title: "排障群",
+      kind: "group",
+      participants: [{ type: "user", id: "usr_1", name: "张三" }],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    let resolveStaleList!: (rows: BotDetail[]) => void;
+    const staleListPromise = new Promise<BotDetail[]>((resolve) => {
+      resolveStaleList = resolve;
+    });
+    let listCallCount = 0;
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.list") {
+        listCallCount += 1;
+        if (listCallCount === 1) {
+          return staleListPromise;
+        }
+        // 即使后端或中间层意外仍返回已删记录，前端墓碑也应继续拦截
+        return [deletedBot, keepBot];
+      }
+      if (method === "bot.delete") {
+        return { deleted: true };
+      }
+      return { ok: true };
+    });
+
+    const origCcClient = useHarnessStore.getState().controlCenterClient;
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "usr_1",
+        email: "zhangsan@example.com",
+        displayName: "张三",
+        role: "member",
+        avatarUrl: null
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["currentUser"],
+      bots: [deletedBot, keepBot],
+      orgMembers: [],
+      sessions: [
+        {
+          id: deletedBot.dmSessionId,
+          title: deletedBot.name,
+          kind: "bot_dm",
+          botId: deletedBot.id,
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        },
+        groupSession
+      ],
+      activeSessionId: groupSession.id,
+      rightInspectorOpen: true,
+      imRightPanelTab: "members",
+      selectSession: vi.fn(async () => {}),
+      createNewSession: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
+      controlCenterClient: {
+        ...origCcClient,
+        getBaseUrl: () => "http://127.0.0.1:17721",
+        listOrgMembers: vi.fn(async () => [])
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["controlCenterClient"]
+    });
+
+    // 1. 先发起一次慢刷新，再删除 bot_342_del，随后慢刷新才返回旧列表
+    const staleRefreshPromise = useHarnessStore.getState().refreshCloudBotsAndMembers();
+    await useHarnessStore.getState().deleteCloudBot(deletedBot.id);
+    await act(async () => {
+      resolveStaleList([deletedBot, keepBot]);
+      await staleRefreshPromise;
+    });
+
+    expect(useHarnessStore.getState().bots.map((b) => b.id)).toEqual([keepBot.id]);
+
+    // 2. 打开「发起群聊」触发一次刷新后，已删 Bot 仍不得出现在候选中
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    fireEvent.click(screen.getByTestId("sidebar-group-chats-section-add-btn"));
+    const groupDialog = await screen.findByTestId("create-group-dialog-form");
+    await waitFor(() => {
+      expect(listCallCount).toBeGreaterThanOrEqual(2);
+    });
+    expect(within(groupDialog).queryByText("已删除候选助手")).toBeNull();
+    expect(within(groupDialog).getByText("保留在线助手")).toBeTruthy();
+    fireEvent.click(within(groupDialog).getByText("取消"));
+
+    // 3. 现有群聊右侧「成员 -> 添加成员」展开时同样刷新并屏蔽已删 Bot
+    cleanup();
+    render(<BotGroupRightPanel platformBridge={defaultBridge} />);
+    const addToggle = await screen.findByTestId("group-members-add-toggle-btn");
+    fireEvent.click(addToggle);
+    await waitFor(() => {
+      expect(listCallCount).toBeGreaterThanOrEqual(3);
+    });
+    expect(screen.queryByTestId(`group-add-bot-${deletedBot.id}`)).toBeNull();
+    expect(screen.getByTestId(`group-add-bot-${keepBot.id}`)).toBeTruthy();
+  });
 });

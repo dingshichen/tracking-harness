@@ -1028,9 +1028,13 @@ export const BotGroupRightPanel: React.FC<{
                       type="button"
                       data-testid="group-members-add-toggle-btn"
                       onClick={() => {
+                        const nextOpen = !addMemberOpen;
                         setMemberActionKey(null);
                         setMoreMenuOpen(false);
-                        setAddMemberOpen((v) => !v);
+                        setAddMemberOpen(nextOpen);
+                        if (nextOpen) {
+                          void refreshCloudBotsAndMembers();
+                        }
                       }}
                       className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-fg transition hover:bg-hover"
                     >
