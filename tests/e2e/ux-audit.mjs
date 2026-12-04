@@ -20359,6 +20359,39 @@ async function main() {
         if ((await wPage27.locator('[data-testid="bot-avatar-picker"]').count()) !== 0) {
           throw new Error("27 创建 Bot 弹窗默认不应展开大型头像选择面板 (#281)");
         }
+        const createBotLayout27 = await wPage27.evaluate(() => {
+          const form = document.querySelector('[data-testid="create-bot-dialog-form"]');
+          const nameInput = document.querySelector('[data-testid="create-bot-name-input"]');
+          const instInput = document.querySelector('[data-testid="create-bot-instructions-input"]');
+          const avatarBtn = document.querySelector('[data-testid="create-bot-avatar-trigger"]');
+          if (!form || !nameInput || !instInput || !avatarBtn) return null;
+          const nameRect = nameInput.getBoundingClientRect();
+          const instRect = instInput.getBoundingClientRect();
+          const nameColRect = nameInput.parentElement?.getBoundingClientRect();
+          const instStyle = getComputedStyle(instInput);
+          return {
+            nameLeft: Math.round(nameRect.left),
+            instLeft: Math.round(instRect.left),
+            nameWidthRatio: nameColRect ? nameRect.width / nameColRect.width : 0,
+            instWidthRatio: nameColRect ? instRect.width / nameColRect.width : 0,
+            resize: instStyle.resize,
+            namePlaceholder: nameInput.getAttribute("placeholder"),
+            instPlaceholder: instInput.getAttribute("placeholder"),
+            avatarTitle: avatarBtn.getAttribute("title")
+          };
+        });
+        if (
+          !createBotLayout27 ||
+          Math.abs(createBotLayout27.nameLeft - createBotLayout27.instLeft) > 2 ||
+          createBotLayout27.nameWidthRatio < 0.9 ||
+          createBotLayout27.instWidthRatio < 0.9 ||
+          createBotLayout27.resize !== "none" ||
+          createBotLayout27.namePlaceholder !== null ||
+          createBotLayout27.instPlaceholder !== null ||
+          createBotLayout27.avatarTitle !== null
+        ) {
+          throw new Error(`27 创建 Bot 弹窗排版/对齐/文案异常 (#304): ${JSON.stringify(createBotLayout27)}`);
+        }
         await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
         await wPage27.locator('[data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
         const createDialogText27 = await wPage27.locator('[data-testid="create-bot-dialog-form"]').textContent();
@@ -20393,50 +20426,119 @@ async function main() {
             clarificationCardCount: document.querySelectorAll('[data-testid="chat-clarification-card"]').length,
             approvalCardCount: document.querySelectorAll('[data-testid="chat-approval-card"]').length,
             takeoverCardCount: document.querySelectorAll('[data-testid="chat-takeover-card"]').length,
-            popoverCount: document.querySelectorAll('[data-testid="group-members-popover"]').length
+            popoverCount: document.querySelectorAll('[data-testid="group-members-popover"]').length,
+            headerExportCount: document.querySelectorAll('[data-testid="workbench-export-btn"]').length,
+            headerShareCount: document.querySelectorAll('[data-testid="header-share-session-btn"]').length,
+            headerSideChatCount: document.querySelectorAll('button[title="打开侧边对话 (Ctrl+;)"]').length,
+            artifactPaneCount: document.querySelectorAll('[data-testid="artifact-pane-header"]').length
           }));
           if (Object.values(check).some((count) => count !== 0)) {
-            throw new Error(`27 ${label} 不应展示工作台检查器、过程条、旧弹出层或工作台错误/中断卡 (#264/#274/#287): ${JSON.stringify(check)}`);
+            throw new Error(`27 ${label} 不应展示工作台检查器、顶栏工作台按钮、过程条、分屏或中断卡 (#264/#274/#287/#305/#307): ${JSON.stringify(check)}`);
+          }
+          const headerAvatarTestId = expectedKind === "group" ? "header-im-group-avatar" : "header-im-bot-avatar";
+          const headerAvatarAudit = await wPage27.evaluate((avatarTid) => {
+            const avatar = document.querySelector(`[data-testid="${avatarTid}"]`);
+            const title = document.querySelector('[data-testid="workbench-header-title"]');
+            if (!avatar || !title) return { hasAvatar: Boolean(avatar), hasTitle: Boolean(title) };
+            const aRect = avatar.getBoundingClientRect();
+            const tRect = title.getBoundingClientRect();
+            return {
+              hasAvatar: true,
+              hasTitle: true,
+              avatarBeforeTitle: aRect.right <= tRect.left + 4
+            };
+          }, headerAvatarTestId);
+          if (!headerAvatarAudit.hasAvatar || !headerAvatarAudit.avatarBeforeTitle) {
+            throw new Error(`27 ${label} 顶栏左侧缺少会话头像 (#309): ${JSON.stringify(headerAvatarAudit)}`);
           }
           const imPanel = wPage27.locator('[data-testid="im-right-panel"]');
           await imPanel.waitFor({ state: "visible", timeout: 5_000 });
-          const panelAudit = await imPanel.evaluate((el) => ({
-            kind: el.getAttribute("data-im-kind"),
-            detailsSelected: el.querySelector('[data-testid="im-right-tab-details"]')?.getAttribute("aria-selected"),
-            hasLibraryTab: Boolean(el.querySelector('[data-testid="im-right-tab-library"]')),
-            hasMembersTab: Boolean(el.querySelector('[data-testid="im-right-tab-members"]')),
-            text: el.textContent || ""
-          }));
+          const panelAudit = await imPanel.evaluate((el) => {
+            const panelRect = el.getBoundingClientRect();
+            const detailsTab = el.querySelector('[data-testid="im-right-tab-details"]');
+            const tabRect = detailsTab?.getBoundingClientRect();
+            return {
+              kind: el.getAttribute("data-im-kind"),
+              detailsSelected: detailsTab?.getAttribute("aria-selected"),
+              hasLibraryTab: Boolean(el.querySelector('[data-testid="im-right-tab-library"]')),
+              hasMembersTab: Boolean(el.querySelector('[data-testid="im-right-tab-members"]')),
+              hasLegacyCollapseCopy:
+                Boolean(el.querySelector('[title="收起右侧栏"], [aria-label="收起右侧栏"]')) ||
+                (el.textContent || "").includes("收起右侧栏"),
+              firstChildIsHeader: el.firstElementChild?.getAttribute("data-testid") === "im-right-panel-header",
+              tabTopOffset: tabRect ? Math.round(tabRect.top - panelRect.top) : -1,
+              text: el.textContent || ""
+            };
+          });
           if (
             panelAudit.kind !== expectedKind ||
             panelAudit.detailsSelected !== "true" ||
             !panelAudit.hasLibraryTab ||
             panelAudit.hasMembersTab !== (expectedKind === "group") ||
+            panelAudit.hasLegacyCollapseCopy ||
+            !panelAudit.firstChildIsHeader ||
+            panelAudit.tabTopOffset < 0 ||
+            panelAudit.tabTopOffset > 16 ||
             /在线|运行中|收件箱|条记忆|例行任务|动态/.test(panelAudit.text)
           ) {
-            throw new Error(`27 ${label} 右侧栏结构或文案异常 (#287): ${JSON.stringify(panelAudit)}`);
+            throw new Error(`27 ${label} 右侧栏结构或文案异常 (#287/#310): ${JSON.stringify(panelAudit)}`);
           }
           await wPage27.keyboard.press("Control+Backquote");
           const terminalPaneCount = await wPage27.locator('section[aria-label="终端"]').count();
           if (terminalPaneCount !== 0) {
             throw new Error(`27 ${label} 按 Ctrl+\` 不应弹出终端面板 (#264)`);
           }
+          await wPage27.keyboard.press("Control+Semicolon");
+          if ((await wPage27.locator('aside[aria-label="侧边对话抽屉"]').count()) !== 0) {
+            throw new Error(`27 ${label} 按 Ctrl+; 不应弹出侧边对话抽屉 (#305)`);
+          }
         };
 
         await assertNoWorkbenchChromeInIm("Bot 私聊", "bot_dm");
 
-        // 2.5) 验证 Bot 私聊右侧「详情」与「资料库」空态，及产物和文件写入资料库 (#287)
-        const dmDetailCheck27 = await wPage27.evaluate(() => ({
-          name: document.querySelector('[data-testid="im-detail-name"]')?.textContent?.trim(),
-          instructions: document.querySelector('[data-testid="im-detail-instructions"]')?.textContent?.trim(),
-          hasAvatar: Boolean(document.querySelector('[data-testid="im-detail-bot-avatar"]'))
-        }));
+        // 2.4) 验证 Bot 私聊空态欢迎区使用 BotAvatarView 且不含首字圆标 (#308)
+        const emptyDmAudit27 = await wPage27.evaluate(() => {
+          const emptyRoot = document.querySelector('[data-testid="empty-im-session"]');
+          const avatar = emptyRoot?.querySelector('[data-testid="empty-im-bot-avatar"]');
+          return {
+            hasRoot: Boolean(emptyRoot),
+            hasAvatar: Boolean(avatar),
+            text: (emptyRoot?.textContent || "").trim()
+          };
+        });
+        if (!emptyDmAudit27.hasRoot || !emptyDmAudit27.hasAvatar || emptyDmAudit27.text !== "周报助手") {
+          throw new Error(`27 Bot 私聊空会话欢迎区头像或文案异常 (#308): ${JSON.stringify(emptyDmAudit27)}`);
+        }
+
+        // 2.5) 验证 Bot 私聊右侧「详情」头像大小/左对齐与「资料库」空态，及产物和文件写入资料库 (#287/#306/#307)
+        const dmDetailCheck27 = await wPage27.evaluate(() => {
+          const avatarEl = document.querySelector('[data-testid="im-detail-bot-avatar"]');
+          const nameEl = document.querySelector('[data-testid="im-detail-name"]');
+          const instEl = document.querySelector('[data-testid="im-detail-instructions"]');
+          const aRect = avatarEl?.getBoundingClientRect();
+          const nRect = nameEl?.getBoundingClientRect();
+          const iRect = instEl?.getBoundingClientRect();
+          return {
+            name: nameEl?.textContent?.trim(),
+            instructions: instEl?.textContent?.trim(),
+            hasAvatar: Boolean(avatarEl),
+            avatarWidth: aRect ? Math.round(aRect.width) : 0,
+            avatarHeight: aRect ? Math.round(aRect.height) : 0,
+            nameLeft: nRect ? Math.round(nRect.left) : -1,
+            instLeft: iRect ? Math.round(iRect.left) : -1,
+            avatarLeft: aRect ? Math.round(aRect.left) : -1
+          };
+        });
         if (
           dmDetailCheck27.name !== "周报助手" ||
           !dmDetailCheck27.instructions?.includes("负责汇总每周进展并跟进发布事项") ||
-          !dmDetailCheck27.hasAvatar
+          !dmDetailCheck27.hasAvatar ||
+          dmDetailCheck27.avatarWidth < 60 ||
+          dmDetailCheck27.avatarHeight < 60 ||
+          Math.abs(dmDetailCheck27.nameLeft - dmDetailCheck27.instLeft) > 2 ||
+          Math.abs(dmDetailCheck27.nameLeft - dmDetailCheck27.avatarLeft) > 2
         ) {
-          throw new Error(`27 Bot 私聊「详情」展示异常 (#287): ${JSON.stringify(dmDetailCheck27)}`);
+          throw new Error(`27 Bot 私聊「详情」视觉层次或对齐异常 (#287/#306): ${JSON.stringify(dmDetailCheck27)}`);
         }
         await wPage27.locator('[data-testid="im-detail-bot-avatar"]').click();
         if ((await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0) {
@@ -20464,6 +20566,23 @@ async function main() {
           throw new Error(`27 Bot 资料库不应暴露长期记忆或指令文件 (#287): ${dmLibText27}`);
         }
         const screenshotDmLibrary = await snap(wPage27, "27h-cloud-bot-dm-library.png");
+        const chatColWidthBeforeLibOpen = await wPage27.evaluate(
+          () => document.querySelector('[data-testid="main-conversation-column"]')?.getBoundingClientRect().width ?? 0
+        );
+        await wPage27.locator('[data-testid="im-library-item"]').filter({ hasText: "周报看板" }).first().click();
+        await wPage27.locator('[data-testid="im-library-artifact-preview"]').waitFor({ state: "visible", timeout: 5_000 });
+        const libPreviewCheck27 = await wPage27.evaluate(() => ({
+          artifactPaneCount: document.querySelectorAll('[data-testid="artifact-pane-header"]').length,
+          chatColWidthAfter: document.querySelector('[data-testid="main-conversation-column"]')?.getBoundingClientRect().width ?? 0
+        }));
+        if (
+          libPreviewCheck27.artifactPaneCount !== 0 ||
+          Math.abs(libPreviewCheck27.chatColWidthAfter - chatColWidthBeforeLibOpen) > 2
+        ) {
+          throw new Error(`27 点开资料库产物不得重新打开工作台分屏或挤窄对话区 (#307): ${JSON.stringify(libPreviewCheck27)}`);
+        }
+        await wPage27.locator('[data-testid="im-library-preview-back-btn"]').click();
+        await wPage27.locator('[data-testid="im-library-list"]').waitFor({ state: "visible", timeout: 5_000 });
         await wPage27.locator('[data-testid="im-right-library-item-weekly"], [data-testid="im-library-item"]').filter({ hasText: "weekly-brief.md" }).first().click();
         await wPage27.locator('[data-testid="file-preview-modal"]').waitFor({ state: "visible", timeout: 10_000 });
         await closeAnyModal(wPage27);
@@ -20715,21 +20834,25 @@ async function main() {
         const groupDialogCheck27 = await wPage27.evaluate(() => {
           const form = document.querySelector('[data-testid="create-group-dialog-form"]');
           const titleEl = document.querySelector('[data-testid="create-group-title-input"]');
+          const titleParentRect = titleEl?.parentElement?.getBoundingClientRect();
+          const titleRect = titleEl?.getBoundingClientRect();
           const formText = form?.textContent || "";
           return {
             hasSplitBotHeader: formText.includes("选择 Bot"),
             hasSplitUserHeader: formText.includes("选择成员"),
             hasEmptyBotCopy: formText.includes("还没有 Bot"),
-            placeholder: titleEl?.getAttribute("placeholder") || ""
+            placeholder: titleEl?.getAttribute("placeholder") || "",
+            titleWidthRatio: titleParentRect && titleRect ? titleRect.width / titleParentRect.width : 0
           };
         });
         if (
           groupDialogCheck27.hasSplitBotHeader ||
           groupDialogCheck27.hasSplitUserHeader ||
           groupDialogCheck27.hasEmptyBotCopy ||
-          groupDialogCheck27.placeholder.includes("留空则按成员名称生成")
+          groupDialogCheck27.placeholder.includes("留空则按成员名称生成") ||
+          groupDialogCheck27.titleWidthRatio < 0.9
         ) {
-          throw new Error(`27 发起群聊弹窗未与点名名单收口或包含冗余文案 (#271): ${JSON.stringify(groupDialogCheck27)}`);
+          throw new Error(`27 发起群聊弹窗异常 (#271/#304): ${JSON.stringify(groupDialogCheck27)}`);
         }
         const createGroupDialogShot = await snap(wPage27, "27d-cloud-create-group-dialog.png");
         await wPage27.locator('[data-testid="create-group-title-input"]').fill("版本发布协同群");
@@ -20743,19 +20866,52 @@ async function main() {
         );
         await assertNoWorkbenchChromeInIm("群聊", "group");
         await assertImComposerChrome("群聊");
-        const grpDetailCheck27 = await wPage27.evaluate(() => ({
-          name: document.querySelector('[data-testid="im-detail-name"]')?.textContent?.trim(),
-          hasGroupAvatar: Boolean(document.querySelector('[data-testid="im-detail-group-avatar"]')),
-          instructionsCount: document.querySelectorAll('[data-testid="im-detail-instructions"]').length,
-          panelText: document.querySelector('[data-testid="im-right-panel"]')?.textContent || ""
-        }));
+        const emptyGroupAudit27 = await wPage27.evaluate(() => {
+          const emptyRoot = document.querySelector('[data-testid="empty-im-session"]');
+          const avatar = emptyRoot?.querySelector('[data-testid="empty-im-group-avatar"]');
+          const heading = emptyRoot?.querySelector("h1");
+          return {
+            hasRoot: Boolean(emptyRoot),
+            hasAvatar: Boolean(avatar),
+            shape: avatar?.getAttribute("data-group-avatar-shape"),
+            headingText: (heading?.textContent || "").trim(),
+            childCount: emptyRoot ? emptyRoot.children.length : 0
+          };
+        });
+        if (
+          !emptyGroupAudit27.hasRoot ||
+          !emptyGroupAudit27.hasAvatar ||
+          emptyGroupAudit27.shape !== "circle" ||
+          emptyGroupAudit27.headingText !== "版本发布协同群" ||
+          emptyGroupAudit27.childCount !== 2
+        ) {
+          throw new Error(`27 群聊空会话欢迎区头像或文案异常 (#308): ${JSON.stringify(emptyGroupAudit27)}`);
+        }
+        const grpDetailCheck27 = await wPage27.evaluate(() => {
+          const avatar = document.querySelector('[data-testid="im-detail-group-avatar"]');
+          const rect = avatar?.getBoundingClientRect();
+          const cs = avatar ? getComputedStyle(avatar) : null;
+          return {
+            name: document.querySelector('[data-testid="im-detail-name"]')?.textContent?.trim(),
+            hasGroupAvatar: Boolean(avatar),
+            shape: avatar?.getAttribute("data-group-avatar-shape"),
+            width: rect ? Math.round(rect.width) : 0,
+            height: rect ? Math.round(rect.height) : 0,
+            borderRadius: cs?.borderRadius || "",
+            instructionsCount: document.querySelectorAll('[data-testid="im-detail-instructions"]').length,
+            panelText: document.querySelector('[data-testid="im-right-panel"]')?.textContent || ""
+          };
+        });
         if (
           grpDetailCheck27.name !== "版本发布协同群" ||
           !grpDetailCheck27.hasGroupAvatar ||
+          grpDetailCheck27.shape !== "circle" ||
+          grpDetailCheck27.width < 60 ||
+          grpDetailCheck27.height < 60 ||
           grpDetailCheck27.instructionsCount !== 0 ||
           grpDetailCheck27.panelText.includes("负责汇总每周进展")
         ) {
-          throw new Error(`27 群聊「详情」应仅展示群头像和群名称，不得贴上 Bot 职责 (#287): ${JSON.stringify(grpDetailCheck27)}`);
+          throw new Error(`27 群聊「详情」视觉层次或圆形头像异常 (#287/#306): ${JSON.stringify(grpDetailCheck27)}`);
         }
         // 切入群聊「资料库」不得串用私聊已生成的产物或文件
         await wPage27.locator('[data-testid="im-right-tab-library"]').click();

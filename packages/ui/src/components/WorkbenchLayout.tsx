@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   AlertTriangle,
@@ -33,7 +33,7 @@ import {
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
-import { BotAvatarView } from "./BotAvatar.js";
+import { BotAvatarView, GroupAvatarView } from "./BotAvatar.js";
 import { BotGroupRightPanel } from "./BotGroupRightPanel.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
@@ -228,6 +228,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     messages,
     currentUser,
     bots,
+    activeSessionBotProfile,
     refreshCloudBotsAndMembers,
     openImRightPanelTab
   } = useHarnessStore();
@@ -293,6 +294,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         setModalOpen("search", true);
       } else if (mod && e.key === ";") {
         e.preventDefault();
+        if (isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))) return;
         setModalOpen("sideChat", !sideChatOpen);
       } else if (mod && e.key === "`") {
         e.preventDefault();
@@ -389,12 +391,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           void createNewSession({ isEphemeral: true });
         }
       },
-      {
-        id: "ws-sidechat",
-        label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
-        shortcut: "Ctrl+;",
-        onSelect: () => setModalOpen("sideChat", !sideChatOpen)
-      },
+      ...(isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))
+        ? []
+        : [
+            {
+              id: "ws-sidechat",
+              label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
+              shortcut: "Ctrl+;",
+              onSelect: () => setModalOpen("sideChat", !sideChatOpen)
+            }
+          ]),
       {
         id: "ws-density",
         label: "切换视图密度",
@@ -471,18 +477,39 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       observer.disconnect();
     };
   }, [authStatus, requiresCcAuth]);
+  const botsById = useMemo(() => {
+    const map = new Map<string, (typeof bots)[number]>();
+    for (const bot of bots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [bots]);
+  const matchedHeaderBot =
+    activeSession?.kind === "bot_dm" && activeSession.botId
+      ? botsById.get(activeSession.botId)
+      : undefined;
+  const headerBotAvatar =
+    activeSession?.kind === "bot_dm"
+      ? (matchedHeaderBot?.avatar ??
+        (activeSessionBotProfile?.sessionId === activeSession.id
+          ? activeSessionBotProfile.avatar
+          : undefined))
+      : undefined;
+
   const compactWorkspace = viewportWidth <= 1200;
+  const effectiveSideChatOpen = !isImSession && sideChatOpen;
   const useImRightPanel = executionMode === "cloud" && isImSession;
   const effectiveRightInspectorOpen = (!isImSession || useImRightPanel) && rightInspectorOpen;
-  const rightInspectorVisible = effectiveRightInspectorOpen && !sideChatOpen;
+  const rightInspectorVisible = effectiveRightInspectorOpen && !effectiveSideChatOpen;
   const hasRightSplit =
-    (showArtifact && artifacts.length > 0) || showDiff || showBrowser || showTrace;
+    !isImSession &&
+    ((showArtifact && artifacts.length > 0) || showDiff || showBrowser || showTrace);
   const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
     viewportWidth,
     compactWorkspace,
     leftSidebarOpen,
     rightInspectorOpen: effectiveRightInspectorOpen,
-    sideChatOpen,
+    sideChatOpen: effectiveSideChatOpen,
     showFiles,
     hasRightSplit
   });
@@ -581,7 +608,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           leftBound = Math.max(leftBound, leftRect.right + 8);
         }
       }
-      if (compactWorkspace && (sideChatOpen || effectiveRightInspectorOpen)) {
+      if (compactWorkspace && (effectiveSideChatOpen || effectiveRightInspectorOpen)) {
         const rightDrawer = document.querySelector(
           'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"], aside[aria-label="对话右侧栏"]'
         );
@@ -624,7 +651,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     compactWorkspace,
     rightInspectorVisible,
     effectiveRightInspectorOpen,
-    sideChatOpen,
+    effectiveSideChatOpen,
     renderFilesPane,
     viewportWidth
   ]);
@@ -887,9 +914,27 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 <PanelLeftOpen className="h-4 w-4" />
               </Button>
             )}
+            {activeSession?.kind === "bot_dm" && (
+              <BotAvatarView
+                avatar={headerBotAvatar}
+                name={headerTitle}
+                size="md"
+                testId="header-im-bot-avatar"
+              />
+            )}
+            {activeSession?.kind === "group" && (
+              <GroupAvatarView
+                participants={activeSession.participants ?? []}
+                botsById={botsById}
+                size="md"
+                testId="header-im-group-avatar"
+              />
+            )}
             <span
               data-testid="workbench-header-title"
-              className="max-w-[280px] truncate font-medium sm:max-w-[420px] text-fg-secondary"
+              className={`max-w-[280px] truncate font-medium sm:max-w-[420px] ${
+                isImSession ? "text-[13px] text-fg" : "text-fg-secondary"
+              }`}
               title={headerTitle}
             >
               {headerTitle}
@@ -988,7 +1033,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </Button>
             )}
 
-            {activeSessionId && (
+            {!isImSession && activeSessionId && (
               <DropdownButton
                 data-testid="workbench-export-btn"
                 menuTestId="workbench-export-menu"
@@ -1020,7 +1065,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 ]}
               />
             )}
-            {authStatus === "authenticated" && activeSessionId && !isEphemeralActive && (
+            {!isImSession && authStatus === "authenticated" && activeSessionId && !isEphemeralActive && (
               <Button
                 variant="ghost"
                 size="xs"
@@ -1035,25 +1080,26 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </Button>
             )}
 
-            <Button
-              variant={sideChatOpen ? "soft" : "ghost"}
-              size="xs"
-              pill
-              title="打开侧边对话 (Ctrl+;)"
-              onClick={() => setModalOpen("sideChat", !sideChatOpen)}
-              className="px-2.5 py-1 font-normal"
-            >
-              <MessageSquareDashed className="h-3.5 w-3.5" />
-              <span>侧边对话</span>
-            </Button>
+            {!isImSession && (
+              <Button
+                variant={sideChatOpen ? "soft" : "ghost"}
+                size="xs"
+                pill
+                title="打开侧边对话 (Ctrl+;)"
+                onClick={() => setModalOpen("sideChat", !sideChatOpen)}
+                className="px-2.5 py-1 font-normal"
+              >
+                <MessageSquareDashed className="h-3.5 w-3.5" />
+                <span>侧边对话</span>
+              </Button>
+            )}
 
             {useImRightPanel && !rightInspectorVisible && (
               <Button
                 variant="ghost"
                 size="icon"
                 data-testid="im-right-panel-expand-btn"
-                title="展开右侧栏"
-                aria-label="展开右侧栏"
+                aria-label="打开详情"
                 onClick={toggleRightInspector}
               >
                 <PanelRightOpen className="h-4 w-4" />
@@ -1072,7 +1118,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </Button>
             )}
 
-            {!sideChatOpen && !effectiveRightInspectorOpen && platformBridge.isDesktop && (
+            {!effectiveSideChatOpen && !effectiveRightInspectorOpen && platformBridge.isDesktop && (
               <>
                 <span
                   aria-hidden="true"
@@ -1284,7 +1330,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 />
               </div>
 
-              {showArtifact && <ArtifactsPane />}
+              {!isImSession && showArtifact && <ArtifactsPane />}
               {showDiff && <DiffReviewerPane />}
               {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
               {showTrace && <TraceInspectorPane />}
@@ -1295,7 +1341,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         </div>
       </main>
 
-      {sideChatOpen ? (
+      {effectiveSideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
       ) : useImRightPanel ? (
         compactWorkspace ? (

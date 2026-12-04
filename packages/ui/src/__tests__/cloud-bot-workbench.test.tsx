@@ -24,7 +24,11 @@ import {
   LiveTodoStrip
 } from "../components/ChatThread.js";
 import { ComposerDock } from "../components/ComposerDock.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  isBotOrGroupSession,
+  resolveRightPaneVisibility,
+  useHarnessStore
+} from "../store/useHarnessStore.js";
 
 /**
  * 云端工作台手动创建 Bot、禁用 Bot/群聊切模型、思考与任务处理状态栏、非阻塞拍板短卡片及自定义说明/记忆测试。
@@ -3855,7 +3859,7 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.click(within(panelA).getByTestId("im-detail-bot-avatar"));
       expect(useHarnessStore.getState().customizeModalOpen).toBe(false);
 
-      // 2) 切换到 Bot A「资料库」：包含产物和产出文件，严格剔除 MEMORY.md，点击产物打开预览分屏、点击文件打开文件预览弹窗
+      // 2) 切换到 Bot A「资料库」：包含产物和产出文件，严格剔除 MEMORY.md；点击产物在右侧栏内联预览（不拉起工作台分屏），点击文件打开文件预览弹窗
       fireEvent.click(within(panelA).getByTestId("im-right-tab-library"));
       const libA = within(panelA).getByTestId("im-library-list");
       expect(libA.textContent).toContain("研发发布看板");
@@ -3863,10 +3867,16 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(libA.textContent).not.toContain("MEMORY.md");
 
       fireEvent.click(within(libA).getByText("研发发布看板"));
-      expect(useHarnessStore.getState().activeArtifactId).toBe("art_dm_a");
-      expect(screen.getByTestId("artifact-pane-header")).toBeTruthy();
+      expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+      expect(screen.queryByTestId("artifact-pane-header")).toBeNull();
+      expect(within(panelA).getByTestId("im-library-artifact-preview")).toBeTruthy();
+      expect(within(panelA).getByTestId("im-library-preview-title").textContent).toBe("研发发布看板");
 
-      fireEvent.click(within(libA).getByText("dm-weekly.md"));
+      fireEvent.click(within(panelA).getByTestId("im-library-preview-back-btn"));
+      expect(within(panelA).queryByTestId("im-library-artifact-preview")).toBeNull();
+
+      const libAAfterBack = within(panelA).getByTestId("im-library-list");
+      fireEvent.click(within(libAAfterBack).getByText("dm-weekly.md"));
       expect(await screen.findByTestId("file-preview-modal")).toBeTruthy();
 
       // 3) 切换到 Bot B 私聊：详情与资料库立即切换且重置回「详情」，不串用 Bot A，且空资料库不出现说明文案
@@ -3924,7 +3934,292 @@ describe("cloud bot & group chat workbench UI", () => {
         client: origClient,
         bootstrapControlCenter: origBootstrap,
         refreshCloudBotsAndMembers: origRefresh,
-        filePreviewTarget: null
+        filePreviewTarget: null,
+        imLibraryPreviewArtifactId: null
+      });
+    }
+  });
+
+  it("enforces IM dialog full-width layout (#304), clean IM header & side-chat isolation (#305/#309), right-panel visual hierarchy (#306/#310), inline library preview (#307), and empty-welcome avatars (#308)", async () => {
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const origRefresh = useHarnessStore.getState().refreshCloudBotsAndMembers;
+    const origClient = useHarnessStore.getState().client;
+    const origInnerWidth = window.innerWidth;
+
+    const directSession: SessionSummary = {
+      id: "sess_direct_304_310",
+      title: "普通工作台对话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: "2026-12-04T01:00:00.000Z",
+      updatedAt: "2026-12-04T01:00:00.000Z"
+    };
+    const dmSession: SessionSummary = {
+      id: "sess_dm_304_310",
+      title: "发布助手",
+      kind: "bot_dm",
+      botId: "bot_304_310",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: "2026-12-04T01:01:00.000Z",
+      updatedAt: "2026-12-04T01:01:00.000Z"
+    };
+    const grpSession: SessionSummary = {
+      id: "sess_grp_304_310",
+      title: "核心发布群",
+      kind: "group",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      participants: [
+        { type: "bot", id: "bot_304_310", name: "发布助手", avatar: { kind: "preset", presetId: "feather", color: "ocean" } },
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "user", id: "usr_lisi", name: "李四" }
+      ],
+      createdAt: "2026-12-04T01:02:00.000Z",
+      updatedAt: "2026-12-04T01:02:00.000Z"
+    };
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        if (sid === dmSession.id) {
+          return {
+            session: dmSession,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [
+              {
+                artifactId: "art_im_307",
+                title: "发布汇报页",
+                kind: "markdown",
+                version: 1,
+                content: "# 发布汇报\n\n一切顺利。",
+                createdAt: "2026-12-04T01:05:00.000Z"
+              }
+            ],
+            botProfile: {
+              id: "bot_304_310",
+              name: "发布助手",
+              instructions: "负责发布检查与结果汇总。",
+              avatar: { kind: "preset", presetId: "feather", color: "ocean" }
+            },
+            libraryFiles: []
+          } satisfies SessionDetail;
+        }
+        if (sid === grpSession.id) {
+          return {
+            session: grpSession,
+            events: [],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            libraryFiles: []
+          } satisfies SessionDetail;
+        }
+        return {
+          session: directSession,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [
+            {
+              artifactId: "art_direct_307",
+              title: "代码设计文档",
+              kind: "markdown",
+              version: 1,
+              content: "# 设计文档",
+              createdAt: "2026-12-04T01:00:00.000Z"
+            }
+          ]
+        } satisfies SessionDetail;
+      }
+      if (method === "session.list") {
+        return [directSession, dmSession, grpSession];
+      }
+      return {};
+    });
+
+    // #307 协议可见性断言：disableWorkbenchPanels=true 时 showArtifact 必须为 false
+    expect(
+      resolveRightPaneVisibility(["files", "diff", "browser", "trace", "terminal"], "art_any", {
+        disableWorkbenchPanels: true
+      })
+    ).toEqual({
+      showFiles: false,
+      showTerminal: false,
+      showArtifact: false,
+      showDiff: false,
+      showBrowser: false,
+      showTrace: false
+    });
+    expect(resolveRightPaneVisibility([], "art_any").showArtifact).toBe(true);
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      refreshCloudBotsAndMembers: vi.fn(async () => {}),
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      imRightPanelTab: "details",
+      currentUser: {
+        id: "usr_me",
+        email: "zhangsan@test.dev",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      bots: [
+        {
+          id: "bot_304_310",
+          name: "发布助手",
+          instructions: "负责发布检查与结果汇总。",
+          avatar: { kind: "preset", presetId: "feather", color: "ocean" },
+          dmSessionId: dmSession.id,
+          createdAt: "2026-12-04T01:00:00.000Z",
+          updatedAt: "2026-12-04T01:00:00.000Z"
+        }
+      ],
+      orgMembers: [{ userId: "usr_lisi", displayName: "李四" }],
+      sessions: [directSession, dmSession, grpSession],
+      activeSessionId: null,
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1440
+    });
+
+    try {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(dmSession.id, true);
+      });
+      const desktopBridge = createBrowserPlatformBridge({
+        defaultServerUrl: "http://127.0.0.1:17721",
+        defaultControlCenterUrl: "http://127.0.0.1:17721",
+        isDesktop: true
+      });
+      const { rerender } = render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      // #304 创建 Bot 与发起群聊弹窗：fullWidth、禁止 textarea resize、无教学占位
+      fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+      const nameInput = screen.getByTestId("create-bot-name-input");
+      const instInput = screen.getByTestId("create-bot-instructions-input");
+      const avatarTrigger = screen.getByTestId("create-bot-avatar-trigger");
+      expect(nameInput.className).toContain("w-full");
+      expect(instInput.className).toContain("w-full");
+      expect(instInput.className).toContain("resize-none");
+      expect(nameInput.getAttribute("placeholder")).toBeNull();
+      expect(instInput.getAttribute("placeholder")).toBeNull();
+      expect(avatarTrigger.getAttribute("title")).toBeNull();
+      expect(avatarTrigger.getAttribute("aria-label")).toBe("头像");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      fireEvent.click(screen.getByTestId("sidebar-group-chats-section-add-btn"));
+      const groupTitleInput = screen.getByTestId("create-group-title-input");
+      expect(groupTitleInput.className).toContain("w-full");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // #309 Bot 私聊顶栏含 Bot 头像；#305 不含导出/分享/侧边对话；#308 空态用 BotAvatarView 而非首字圆标
+      expect(screen.getByTestId("header-im-bot-avatar")).toBeTruthy();
+      expect(screen.getByTestId("workbench-header-title").textContent).toBe("发布助手");
+      expect(screen.queryByTestId("workbench-export-btn")).toBeNull();
+      expect(screen.queryByTestId("header-share-session-btn")).toBeNull();
+      expect(screen.queryByTitle("打开侧边对话 (Ctrl+;)")).toBeNull();
+      fireEvent.keyDown(window, { key: ";", ctrlKey: true });
+      act(() => {
+        useHarnessStore.getState().setModalOpen("sideChat", true);
+      });
+      expect(useHarnessStore.getState().sideChatOpen).toBe(false);
+      expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
+
+      const emptyImDm = screen.getByTestId("empty-im-session");
+      expect(within(emptyImDm).getByTestId("empty-im-bot-avatar")).toBeTruthy();
+      expect(emptyImDm.textContent).toBe("发布助手");
+
+      // #306 & #310 Bot 私聊右侧栏：第一层即 tablist，无「收起右侧栏」文案，详情 64px 头像且名字/职责左对齐
+      const dmPanel = screen.getByTestId("im-right-panel");
+      expect(dmPanel.firstElementChild?.getAttribute("data-testid")).toBe("im-right-panel-header");
+      expect(within(dmPanel).queryByLabelText("收起右侧栏")).toBeNull();
+      expect(within(dmPanel).queryByTitle("收起右侧栏")).toBeNull();
+      expect(within(dmPanel).getByTestId("im-right-panel-collapse-btn").getAttribute("aria-label")).toBe("关闭");
+      expect(within(dmPanel).getByTestId("im-detail-bot-avatar").className).toContain("h-16 w-16");
+      expect(within(dmPanel).getByTestId("im-detail-name").parentElement?.parentElement?.className).toContain("items-start");
+
+      // #307 即使手动调用 openArtifact 也不打开工作台分屏；点击资料库产物在侧栏内联预览
+      act(() => {
+        useHarnessStore.getState().openArtifact("art_im_307");
+      });
+      expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+      expect(screen.queryByTestId("artifact-pane-header")).toBeNull();
+
+      fireEvent.click(within(dmPanel).getByTestId("im-right-tab-library"));
+      fireEvent.click(within(dmPanel).getByText("发布汇报页"));
+      expect(useHarnessStore.getState().activeArtifactId).toBeNull();
+      expect(screen.queryByTestId("artifact-pane-header")).toBeNull();
+      expect(within(dmPanel).getByTestId("im-library-artifact-preview")).toBeTruthy();
+
+      // 切换到群聊：验证群头像、空态群头像、圆形复合详情头像（64px，非 rounded-2xl）及桌面端窗口控件唯一性
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(grpSession.id, true);
+      });
+      rerender(<WorkbenchLayout platformBridge={desktopBridge} />);
+      expect(screen.getByTestId("header-im-group-avatar").getAttribute("data-group-avatar-shape")).toBe("circle");
+      expect(screen.getByTestId("header-group-members-btn")).toBeTruthy();
+      expect(screen.queryByTestId("workbench-export-btn")).toBeNull();
+      expect(screen.queryByTestId("header-share-session-btn")).toBeNull();
+      expect(screen.queryByTitle("打开侧边对话 (Ctrl+;)")).toBeNull();
+
+      const emptyImGroup = screen.getByTestId("empty-im-session");
+      expect(within(emptyImGroup).getByTestId("empty-im-group-avatar").getAttribute("data-group-avatar-shape")).toBe("circle");
+      expect(within(emptyImGroup).getByRole("heading", { level: 1 }).textContent).toBe("核心发布群");
+
+      const grpPanel = screen.getByTestId("im-right-panel");
+      const grpDetailAvatar = within(grpPanel).getByTestId("im-detail-group-avatar");
+      expect(grpDetailAvatar.getAttribute("data-group-avatar-shape")).toBe("circle");
+      expect(grpDetailAvatar.className).toContain("h-16 w-16");
+      expect(grpDetailAvatar.className).toContain("rounded-full");
+      expect(grpDetailAvatar.className).not.toContain("rounded-2xl");
+      expect(screen.getAllByTestId("desktop-window-controls")).toHaveLength(1);
+
+      // 切回普通工作台会话：导出 / 分享 / 侧边对话 / ArtifactsPane 全部保持不变
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(directSession.id, true);
+      });
+      rerender(<WorkbenchLayout platformBridge={defaultBridge} />);
+      expect(screen.queryByTestId("header-im-bot-avatar")).toBeNull();
+      expect(screen.queryByTestId("header-im-group-avatar")).toBeNull();
+      expect(screen.getByTestId("workbench-export-btn")).toBeTruthy();
+      expect(screen.getByTestId("header-share-session-btn")).toBeTruthy();
+      expect(screen.getByTitle("打开侧边对话 (Ctrl+;)")).toBeTruthy();
+      expect(screen.getByTestId("artifact-pane-header")).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        writable: true,
+        value: origInnerWidth
+      });
+      useHarnessStore.setState({
+        client: origClient,
+        bootstrapControlCenter: origBootstrap,
+        refreshCloudBotsAndMembers: origRefresh,
+        filePreviewTarget: null,
+        imLibraryPreviewArtifactId: null
       });
     }
   });

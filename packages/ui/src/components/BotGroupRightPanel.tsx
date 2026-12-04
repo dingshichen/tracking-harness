@@ -1,21 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  Check,
+  Code,
+  Copy,
+  Download,
+  Eye,
   FileText,
   Globe,
   LayoutGrid,
   MoreHorizontal,
   PanelRightClose,
   Plus,
-  Users,
   X
 } from "lucide-react";
 import {
   classifyLibraryCategoryFromArtifactKind,
   isExcludedLibraryFilePath,
   normalizeLibraryFilePath,
-  type BotAvatar,
-  type SessionLibraryCategory,
-  type SessionParticipant
+  type SessionLibraryCategory
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
@@ -23,8 +26,11 @@ import {
   useHarnessStore,
   type ImRightPanelTab
 } from "../store/useHarnessStore.js";
-import { BotAvatarView } from "./BotAvatar.js";
+import { buildArtifactExportFileName } from "../utils/artifact-export.js";
+import { BotAvatarView, GroupAvatarView } from "./BotAvatar.js";
+import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
+import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 
 function formatLibraryCategoryLabel(category: SessionLibraryCategory): string {
   if (category === "page") return "页面";
@@ -50,72 +56,6 @@ interface LibraryEntryItem {
   createdAtMs: number;
   onOpen: () => void;
 }
-
-const GroupDetailCompositeAvatar: React.FC<{
-  participants: readonly SessionParticipant[];
-  botsById: ReadonlyMap<string, { name: string; avatar?: BotAvatar }>;
-}> = ({ participants, botsById }) => {
-  const preview = participants.slice(0, 4);
-  if (preview.length === 0) {
-    return (
-      <span
-        data-testid="im-detail-group-avatar"
-        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-subtle bg-elevated text-fg-secondary"
-      >
-        <Users className="h-5 w-5" aria-hidden="true" />
-      </span>
-    );
-  }
-  if (preview.length === 1) {
-    const only = preview[0]!;
-    const liveBot = only.type === "bot" ? botsById.get(only.id) : undefined;
-    const name = liveBot?.name || only.name;
-    const avatar = liveBot?.avatar ?? only.avatar;
-    return (
-      <span data-testid="im-detail-group-avatar" className="inline-flex shrink-0">
-        {only.type === "bot" ? (
-          <BotAvatarView avatar={avatar} name={name} size="lg" />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated text-sm font-medium text-fg-secondary"
-          >
-            {name.trim()[0] ?? "?"}
-          </span>
-        )}
-      </span>
-    );
-  }
-
-  return (
-    <span
-      data-testid="im-detail-group-avatar"
-      aria-hidden="true"
-      className="grid h-12 w-12 shrink-0 grid-cols-2 place-items-center gap-0.5 rounded-2xl border border-subtle bg-elevated p-1"
-    >
-      {preview.map((part) => {
-        const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
-        const name = liveBot?.name || part.name;
-        const avatar = liveBot?.avatar ?? part.avatar;
-        return part.type === "bot" ? (
-          <BotAvatarView
-            key={`${part.type}:${part.id}`}
-            avatar={avatar}
-            name={name}
-            size="sm"
-          />
-        ) : (
-          <span
-            key={`${part.type}:${part.id}`}
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar text-[10px] font-medium text-fg-secondary"
-          >
-            {name.trim()[0] ?? "?"}
-          </span>
-        );
-      })}
-    </span>
-  );
-};
 
 /**
  * 云端 Bot 私聊与群聊专用的右侧栏（详情 / 资料库 / 群成员），
@@ -143,16 +83,30 @@ export const BotGroupRightPanel: React.FC<{
     artifacts,
     sessionLibraryFiles,
     sessionLibrarySessionId,
-    openArtifact,
+    imLibraryPreviewArtifactId,
+    openImLibraryArtifact,
     openFilePreview,
     refreshCloudBotsAndMembers,
-    updateCloudGroupParticipants
+    updateCloudGroupParticipants,
+    theme,
+    showToast
   } = useHarnessStore();
 
   const [memberActionKey, setMemberActionKey] = useState<string | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [previewTab, setPreviewTab] = useState<"preview" | "code">("preview");
+  const [previewCopied, setPreviewCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeSession = resolveActiveSession({
     sessions,
@@ -172,6 +126,11 @@ export const BotGroupRightPanel: React.FC<{
     setMoreMenuOpen(false);
     setAddMemberOpen(false);
   }, [activeSession?.id, activeTab]);
+
+  useEffect(() => {
+    setPreviewTab("preview");
+    setPreviewCopied(false);
+  }, [imLibraryPreviewArtifactId, activeSession?.id]);
 
   // 切换到群聊「成员」页时刷新可用成员名单
   useEffect(() => {
@@ -205,6 +164,11 @@ export const BotGroupRightPanel: React.FC<{
         setAddMemberOpen(false);
         return;
       }
+      if (activeTab === "library" && imLibraryPreviewArtifactId) {
+        e.preventDefault();
+        openImLibraryArtifact(null);
+        return;
+      }
       if (compact) {
         setRightInspectorOpen(false);
       }
@@ -212,11 +176,14 @@ export const BotGroupRightPanel: React.FC<{
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    activeTab,
     addMemberOpen,
     compact,
+    imLibraryPreviewArtifactId,
     isImSession,
     memberActionKey,
     moreMenuOpen,
+    openImLibraryArtifact,
     rightInspectorOpen,
     setRightInspectorOpen
   ]);
@@ -253,8 +220,7 @@ export const BotGroupRightPanel: React.FC<{
         category: classifyLibraryCategoryFromArtifactKind(art.kind),
         createdAtMs: Date.parse(art.createdAt) || 0,
         onOpen: () => {
-          openArtifact(art.artifactId);
-          if (compact) setRightInspectorOpen(false);
+          openImLibraryArtifact(art.artifactId);
         }
       });
     }
@@ -291,17 +257,47 @@ export const BotGroupRightPanel: React.FC<{
   }, [
     activeSession,
     artifacts,
-    compact,
-    openArtifact,
     openFilePreview,
+    openImLibraryArtifact,
     sessionLibraryFiles,
-    sessionLibrarySessionId,
-    setRightInspectorOpen
+    sessionLibrarySessionId
   ]);
 
   if (!rightInspectorOpen || !isImSession || !activeSession) {
     return null;
   }
+
+  const previewArtifact =
+    activeTab === "library" && imLibraryPreviewArtifactId
+      ? artifacts.find((a) => a.artifactId === imLibraryPreviewArtifactId) ?? null
+      : null;
+
+  const canTogglePreviewCode =
+    previewArtifact !== null &&
+    previewArtifact.kind !== "code" &&
+    previewArtifact.kind !== "json";
+
+  const handleCopyPreviewArtifact = async () => {
+    if (!previewArtifact) return;
+    await copyTextToClipboard(previewArtifact.content, showToast);
+    setPreviewCopied(true);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+    }
+    copiedTimerRef.current = window.setTimeout(() => setPreviewCopied(false), 1500);
+  };
+
+  const handleDownloadPreviewArtifact = () => {
+    if (!previewArtifact) return;
+    const fileName = buildArtifactExportFileName(previewArtifact);
+    const blob = new Blob([previewArtifact.content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = fileName;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   const matchedBot =
     activeSession.kind === "bot_dm" && activeSession.botId
@@ -355,35 +351,16 @@ export const BotGroupRightPanel: React.FC<{
       data-im-session-id={activeSession.id}
       className="flex h-full w-[308px] shrink-0 flex-col select-none bg-sidebar border-l border-subtle"
     >
-      {/* Top Bar */}
+      {/* Header: 栏目导航作为首层，不铺检查器顶栏或空白占位 */}
       <div
+        data-testid="im-right-panel-header"
         data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center justify-between px-2.5"
+        className="flex h-11 shrink-0 items-center gap-1.5 border-b border-subtle px-2.5"
       >
-        <button
-          type="button"
-          data-testid="im-right-panel-collapse-btn"
-          title="收起右侧栏"
-          aria-label="收起右侧栏"
-          onClick={toggleRightInspector}
-          className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
-        >
-          <PanelRightClose className="h-4 w-4" aria-hidden="true" />
-        </button>
-
-        {platformBridge.isDesktop ? (
-          <DesktopWindowControls platformBridge={platformBridge} />
-        ) : (
-          <div className="w-4" />
-        )}
-      </div>
-
-      {/* Tabs */}
-      <div className="shrink-0 px-3 pb-2 border-b border-subtle">
         <div
           role="tablist"
           aria-label="右侧栏栏目"
-          className="grid grid-flow-col auto-cols-fr gap-1 rounded-xl bg-hover p-1 text-xs"
+          className="grid min-w-0 flex-1 grid-flow-col auto-cols-fr gap-0.5 rounded-xl bg-hover p-0.5 text-xs"
         >
           {tabs.map((tab) => {
             const selected = activeTab === tab.id;
@@ -395,7 +372,7 @@ export const BotGroupRightPanel: React.FC<{
                 aria-selected={selected}
                 data-testid={`im-right-tab-${tab.id}`}
                 onClick={() => setImRightPanelTab(tab.id)}
-                className={`rounded-lg px-2 py-1 font-medium ${
+                className={`whitespace-nowrap rounded-lg px-1.5 py-1 font-medium ${
                   selected
                     ? "bg-elevated text-fg shadow-xs"
                     : "text-fg-secondary hover:text-fg"
@@ -406,6 +383,23 @@ export const BotGroupRightPanel: React.FC<{
             );
           })}
         </div>
+
+        <button
+          type="button"
+          data-testid="im-right-panel-collapse-btn"
+          aria-label="关闭"
+          onClick={toggleRightInspector}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+        >
+          <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+
+        {platformBridge.isDesktop && (
+          <>
+            <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
+            <DesktopWindowControls platformBridge={platformBridge} />
+          </>
+        )}
       </div>
 
       {/* Body */}
@@ -413,74 +407,185 @@ export const BotGroupRightPanel: React.FC<{
         {activeTab === "details" && (
           <div data-testid="im-right-panel-details" className="space-y-3">
             {isGroupSession ? (
-              <div className="flex flex-col items-center gap-2.5 rounded-xl border border-subtle bg-elevated px-4 py-5 text-center">
-                <GroupDetailCompositeAvatar
+              <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
+                <GroupAvatarView
                   participants={participants}
                   botsById={botsById}
+                  size="xl"
+                  testId="im-detail-group-avatar"
                 />
                 <div
                   data-testid="im-detail-name"
-                  className="max-w-full break-words text-sm font-semibold text-fg"
+                  className="w-full break-words text-base font-semibold leading-snug text-fg"
                 >
                   {activeSession.title || "群聊"}
                 </div>
               </div>
             ) : (
-              <div className="flex flex-col items-center gap-2.5 rounded-xl border border-subtle bg-elevated px-4 py-5 text-center">
+              <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
                 <BotAvatarView
                   avatar={dmBotAvatar}
                   name={dmBotName}
-                  size="lg"
+                  size="xl"
                   testId="im-detail-bot-avatar"
                 />
-                <div
-                  data-testid="im-detail-name"
-                  className="max-w-full break-words text-sm font-semibold text-fg"
-                >
-                  {dmBotName}
-                </div>
-                {dmBotInstructions && (
-                  <p
-                    data-testid="im-detail-instructions"
-                    className="w-full whitespace-pre-wrap break-words text-left text-xs leading-relaxed text-fg-secondary"
+                <div className="w-full space-y-1.5">
+                  <div
+                    data-testid="im-detail-name"
+                    className="w-full break-words text-base font-semibold leading-snug text-fg"
                   >
-                    {dmBotInstructions}
-                  </p>
-                )}
+                    {dmBotName}
+                  </div>
+                  {dmBotInstructions && (
+                    <p
+                      data-testid="im-detail-instructions"
+                      className="w-full whitespace-pre-wrap break-words text-left text-xs leading-relaxed text-fg-secondary"
+                    >
+                      {dmBotInstructions}
+                    </p>
+                  )}
+                </div>
               </div>
             )}
           </div>
         )}
 
         {activeTab === "library" && (
-          <div data-testid="im-right-panel-library">
-            <div data-testid="im-library-list" className="space-y-1.5">
-              {libraryItems.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  data-testid="im-library-item"
-                  data-library-category={item.category}
-                  onClick={item.onOpen}
-                  className="flex w-full items-center gap-2.5 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition hover:bg-hover"
-                >
-                  <LibraryCategoryIcon category={item.category} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-medium text-fg">
-                      {item.title}
-                    </span>
-                    {item.subtitle && (
-                      <span className="mt-0.5 block truncate font-code text-[10.5px] text-fg-muted">
-                        {item.subtitle}
-                      </span>
+          <div
+            data-testid="im-right-panel-library"
+            className={previewArtifact ? "flex h-full min-h-0 flex-col" : undefined}
+          >
+            {previewArtifact ? (
+              <div
+                data-testid="im-library-artifact-preview"
+                className="flex min-h-0 flex-1 flex-col gap-2"
+              >
+                <div className="flex shrink-0 items-center gap-1 border-b border-subtle pb-2">
+                  <button
+                    type="button"
+                    data-testid="im-library-preview-back-btn"
+                    aria-label="返回资料库"
+                    onClick={() => openImLibraryArtifact(null)}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <span
+                    data-testid="im-library-preview-title"
+                    title={previewArtifact.title}
+                    className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
+                  >
+                    {previewArtifact.title}
+                  </span>
+                  {canTogglePreviewCode && (
+                    <div className="flex shrink-0 items-center rounded-lg bg-hover p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        aria-label="预览"
+                        aria-pressed={previewTab === "preview"}
+                        onClick={() => setPreviewTab("preview")}
+                        className={`rounded-md px-1.5 py-0.5 transition ${
+                          previewTab === "preview"
+                            ? "bg-elevated text-fg"
+                            : "text-fg-secondary hover:text-fg"
+                        }`}
+                      >
+                        <Eye className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="源码"
+                        aria-pressed={previewTab === "code"}
+                        onClick={() => setPreviewTab("code")}
+                        className={`rounded-md px-1.5 py-0.5 transition ${
+                          previewTab === "code"
+                            ? "bg-elevated text-fg"
+                            : "text-fg-secondary hover:text-fg"
+                        }`}
+                      >
+                        <Code className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="复制内容"
+                    onClick={() => void handleCopyPreviewArtifact()}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    {previewCopied ? (
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
-                  </span>
-                  <span className="shrink-0 rounded-md bg-hover px-1.5 py-0.5 text-[10.5px] text-fg-secondary">
-                    {formatLibraryCategoryLabel(item.category)}
-                  </span>
-                </button>
-              ))}
-            </div>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="导出"
+                    onClick={handleDownloadPreviewArtifact}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div
+                  data-testid="im-library-artifact-preview-body"
+                  className="slim-scroll flex min-h-0 flex-1 flex-col overflow-auto"
+                >
+                  {canTogglePreviewCode && previewTab === "code" ? (
+                    <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed text-fg">
+                      {previewArtifact.content}
+                    </pre>
+                  ) : previewArtifact.kind === "html" || previewArtifact.kind === "svg" ? (
+                    <iframe
+                      title={previewArtifact.title}
+                      sandbox="allow-scripts"
+                      srcDoc={previewArtifact.content}
+                      className="min-h-[360px] w-full flex-1 rounded-lg border border-subtle bg-canvas"
+                      style={{ colorScheme: theme }}
+                    />
+                  ) : previewArtifact.kind === "code" || previewArtifact.kind === "json" ? (
+                    <CodeBlock
+                      code={previewArtifact.content}
+                      language={previewArtifact.language || previewArtifact.kind}
+                    />
+                  ) : (
+                    <article className="font-editorial min-w-0 break-words leading-6 text-fg text-artifact-prose">
+                      <MarkdownContent content={previewArtifact.content} />
+                    </article>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div data-testid="im-library-list" className="space-y-1.5">
+                {libraryItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid="im-library-item"
+                    data-library-category={item.category}
+                    onClick={item.onOpen}
+                    className="flex w-full items-center gap-2.5 rounded-xl border border-subtle bg-elevated px-3 py-2 text-left transition hover:bg-hover"
+                  >
+                    <LibraryCategoryIcon category={item.category} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-medium text-fg">
+                        {item.title}
+                      </span>
+                      {item.subtitle && (
+                        <span className="mt-0.5 block truncate font-code text-[10.5px] text-fg-muted">
+                          {item.subtitle}
+                        </span>
+                      )}
+                    </span>
+                    <span className="shrink-0 rounded-md bg-hover px-1.5 py-0.5 text-[10.5px] text-fg-secondary">
+                      {formatLibraryCategoryLabel(item.category)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
