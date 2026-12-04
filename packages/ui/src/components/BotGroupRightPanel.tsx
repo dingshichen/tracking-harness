@@ -72,7 +72,14 @@ interface LibraryEntryItem {
 export const BotGroupRightPanel: React.FC<{
   platformBridge: IPlatformBridge;
   compact?: boolean;
-}> = ({ platformBridge, compact = false }) => {
+  showWindowControls?: boolean;
+  deferEscape?: boolean;
+}> = ({
+  platformBridge,
+  compact = false,
+  showWindowControls = true,
+  deferEscape = false
+}) => {
   const {
     executionMode,
     rightInspectorOpen,
@@ -236,7 +243,7 @@ export const BotGroupRightPanel: React.FC<{
 
   // 紧凑屏下按 Esc 优先关闭已打开的按需菜单，其次收起抽屉
   useEffect(() => {
-    if (!rightInspectorOpen || !isImSession) return;
+    if (!rightInspectorOpen || !isImSession || deferEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('[data-modal-backdrop="true"]')) return;
       if (e.key !== "Escape") return;
@@ -267,6 +274,7 @@ export const BotGroupRightPanel: React.FC<{
     activeTab,
     addMemberOpen,
     compact,
+    deferEscape,
     imLibraryPreviewArtifactId,
     imLibraryPreviewFile,
     isImSession,
@@ -460,6 +468,57 @@ export const BotGroupRightPanel: React.FC<{
         { id: "library", label: "资料库" }
       ];
 
+  const collapseButton = (
+    <button
+      type="button"
+      data-testid="im-right-panel-collapse-btn"
+      aria-label="关闭"
+      onClick={toggleRightInspector}
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+    >
+      <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+    </button>
+  );
+
+  const tabListElement = (
+    <div
+      role="tablist"
+      aria-label="右侧栏栏目"
+      className={`flex min-w-0 items-center gap-0.5 rounded-xl bg-hover p-0.5 text-xs ${
+        platformBridge.isDesktop ? "w-full" : "flex-1"
+      }`}
+    >
+      {tabs.map((tab) => {
+        const selected = activeTab === tab.id;
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            data-testid={`im-right-tab-${tab.id}`}
+            onClick={() => setImRightPanelTab(tab.id)}
+            className={`inline-flex min-w-0 flex-auto items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 font-medium transition-colors ${
+              selected
+                ? "bg-elevated text-fg shadow-xs"
+                : "text-fg-secondary hover:text-fg"
+            }`}
+          >
+            <span className="shrink-0">{tab.label}</span>
+            {tab.count !== undefined && tab.count > 0 && (
+              <span
+                data-testid={`im-right-tab-${tab.id}-count`}
+                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-status-accent-bg px-1 text-[10px] font-medium leading-none tabular-nums text-status-accent-fg"
+              >
+                {tab.count > 99 ? "99+" : tab.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   return (
     <aside
       ref={panelRef}
@@ -467,63 +526,37 @@ export const BotGroupRightPanel: React.FC<{
       data-testid="im-right-panel"
       data-im-kind={activeSession.kind}
       data-im-session-id={activeSession.id}
-      className="flex h-full w-[308px] shrink-0 flex-col select-none bg-sidebar border-l border-subtle"
+      className={`flex h-full shrink-0 flex-col select-none bg-sidebar border-l border-subtle ${
+        compact ? "w-[308px] max-w-[85vw]" : "w-[308px]"
+      }`}
     >
-      {/* Header: 栏目导航作为首层，不铺检查器顶栏或空白占位 */}
-      <div
-        data-testid="im-right-panel-header"
-        data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center gap-1.5 border-b border-subtle px-2.5"
-      >
+      {/* Header: 桌面端双行分离窗口控制区与页签栏；Web 端单行保持首层即页签导航 */}
+      {platformBridge.isDesktop ? (
         <div
-          role="tablist"
-          aria-label="右侧栏栏目"
-          className="grid min-w-0 flex-1 grid-flow-col auto-cols-fr gap-0.5 rounded-xl bg-hover p-0.5 text-xs"
+          data-testid="im-right-panel-header"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-subtle px-2.5 pb-2 pt-1.5"
         >
-          {tabs.map((tab) => {
-            const selected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                data-testid={`im-right-tab-${tab.id}`}
-                onClick={() => setImRightPanelTab(tab.id)}
-                className={`whitespace-nowrap rounded-lg px-1.5 py-1 font-medium ${
-                  selected
-                    ? "bg-elevated text-fg shadow-xs"
-                    : "text-fg-secondary hover:text-fg"
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.count !== undefined && tab.count > 0 && (
-                  <span className="ml-1 inline-flex min-w-4 items-center justify-center rounded-full bg-status-accent-bg px-1 text-[10px] font-medium text-status-accent-fg">
-                    {tab.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          <div data-tauri-drag-region className="flex h-7 items-center justify-end gap-1.5">
+            {collapseButton}
+            {showWindowControls && (
+              <>
+                <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
+                <DesktopWindowControls platformBridge={platformBridge} />
+              </>
+            )}
+          </div>
+          {tabListElement}
         </div>
-
-        <button
-          type="button"
-          data-testid="im-right-panel-collapse-btn"
-          aria-label="关闭"
-          onClick={toggleRightInspector}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+      ) : (
+        <div
+          data-testid="im-right-panel-header"
+          data-tauri-drag-region
+          className="flex h-11 shrink-0 items-center gap-1.5 border-b border-subtle px-2.5"
         >
-          <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-
-        {platformBridge.isDesktop && (
-          <>
-            <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
-            <DesktopWindowControls platformBridge={platformBridge} />
-          </>
-        )}
-      </div>
+          {tabListElement}
+          {collapseButton}
+        </div>
+      )}
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 text-xs slim-scroll">

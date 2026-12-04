@@ -209,5 +209,11 @@ export function isEventVisibleToUser(envelope: HarnessEventEnvelope, userId: str
   if (envelope.event.type === "bot.notice" && envelope.event.recipientUserId) {
     return envelope.event.recipientUserId === userId;
   }
+  if (
+    envelope.event.type === "bot.attention.requested" &&
+    envelope.event.attention.recipientUserId
+  ) {
+    return envelope.event.attention.recipientUserId === userId;
+  }
   return true;
 }

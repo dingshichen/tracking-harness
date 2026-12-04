@@ -46,6 +46,7 @@ export const BotTicketAttentionSchema = z.object({
   botId: z.string().min(1),
   botName: z.string().min(1),
   sessionId: z.string().min(1),
+  recipientUserId: z.string().min(1).optional(),
   threadRootId: z.string().optional(),
   triggerId: z.string().optional(),
   question: z.string().min(1),

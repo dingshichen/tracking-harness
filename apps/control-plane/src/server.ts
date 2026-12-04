@@ -87,6 +87,8 @@ export interface ControlPlaneOptions {
   superagentEffectPollIntervalMs?: number;
   /** Bot 沙箱空闲休眠毫秒数。 */
   botIdleSleepMs?: number;
+  /** Bot「待你回答」超时提醒阈值毫秒数。 */
+  botDecisionReminderAfterMs?: number;
 }
 
 export interface ControlPlaneInstance {
@@ -327,6 +329,11 @@ export async function createControlPlaneServer(
     options.superagentCallbackSecret?.trim() ||
     deriveSuperagentCallbackSecret(options.encryptionKey ?? options.jwtSecret);
 
+  const envReminderMs = Number(process.env.CONTROL_PLANE_BOT_DECISION_REMINDER_MS ?? "");
+  const attentionReminderAfterMs =
+    options.botDecisionReminderAfterMs ??
+    (Number.isFinite(envReminderMs) && envReminderMs > 0 ? envReminderMs : undefined);
+
   const superagentOrchestrator = new SuperagentOrchestrator(
     db,
     sandboxManager,
@@ -344,6 +351,7 @@ export async function createControlPlaneServer(
       passIntervalMs: options.superagentPassIntervalMs,
       effectPollIntervalMs: options.superagentEffectPollIntervalMs,
       idleSleepMs: options.botIdleSleepMs,
+      attentionReminderAfterMs,
       onRoutineCreated: async (orgId, ownerUserId, routine) => {
         scheduler.registerRoutine(ownerUserId, routine, orgId);
       },

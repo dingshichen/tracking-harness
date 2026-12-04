@@ -176,6 +176,7 @@ export const SandboxWorkerDeliverRequestSchema = z.object({
 export const SandboxWorkerStopRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
+  assignmentId: z.string().min(1).optional(),
   sessionId: z.string().min(1),
   reason: z.string().optional(),
   keepInbox: z.boolean().optional()

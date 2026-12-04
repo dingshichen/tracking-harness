@@ -116,6 +116,14 @@ export class Engine {
     return this.repo.atomic((tx) => this.evals.delivered(tx, evalId, this.options.policy()));
   }
 
+  /**
+   * 永久失败时安全收敛并释放卡住的评估会话，避免毒消息循环阻塞后续输入。
+   * @author ding.shichen
+   */
+  failAssessment(evalId: string, reason: string): Promise<Decision | null> {
+    return this.repo.atomic((tx) => this.evals.fail(tx, evalId, reason));
+  }
+
   reevaluate(triggerId: string): Promise<boolean> {
     return this.repo.atomic((tx) => this.evals.reevaluate(tx, triggerId));
   }

@@ -16426,23 +16426,42 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       availableMainWidthPx: 1024
     });
 
-    expect(
-      resolveWorkspacePaneLayout({
-        viewportWidth: 1024,
-        compactWorkspace: true,
-        leftSidebarOpen: false,
-        rightInspectorOpen: false,
-        sideChatOpen: true,
-        showFiles: true,
-        hasRightSplit: true
-      })
-    ).toEqual({
-      renderLeftSidebarInline: false,
-      renderRightInspectorInline: false,
-      renderFilesPane: false,
-      availableMainWidthPx: 744
+      expect(
+        resolveWorkspacePaneLayout({
+          viewportWidth: 1024,
+          compactWorkspace: true,
+          leftSidebarOpen: false,
+          rightInspectorOpen: false,
+          sideChatOpen: true,
+          showFiles: true,
+          hasRightSplit: true
+        })
+      ).toEqual({
+        renderLeftSidebarInline: false,
+        renderRightInspectorInline: false,
+        renderFilesPane: false,
+        availableMainWidthPx: 744
+      });
+
+      // 1280px 下同时打开 ThreadPanel(340) 与右侧栏(308) 时：自动收敛左侧栏，主列 632px >= 420px 与双侧栏并存 (#330)
+      expect(
+        resolveWorkspacePaneLayout({
+          viewportWidth: 1280,
+          compactWorkspace: false,
+          leftSidebarOpen: true,
+          rightInspectorOpen: true,
+          sideChatOpen: false,
+          threadOpen: true,
+          showFiles: false,
+          hasRightSplit: false
+        })
+      ).toEqual({
+        renderLeftSidebarInline: false,
+        renderRightInspectorInline: true,
+        renderFilesPane: false,
+        availableMainWidthPx: 632
+      });
     });
-  });
 
   it("1440px 与 1280px Code 模式多面板下 Diff 顶栏保持单行不折字、自动按优先级收敛面板且可按需呼出 (#145)", async () => {
     const originalWidth = window.innerWidth;
