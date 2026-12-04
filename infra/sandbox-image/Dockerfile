@@ -1,3 +1,5 @@
+ARG RUNTIME_BASE=node:22-bookworm-slim
+
 FROM node:22-bookworm-slim AS base
 
 ARG APT_MIRROR=""
@@ -42,7 +44,6 @@ RUN pnpm --filter @tracking-harness/superagent-core build \
  && pnpm --filter @tracking-harness/driver-sandbox build \
  && pnpm --filter @tracking-harness/harness-server build
 
-ARG RUNTIME_BASE=node:22-bookworm-slim
 FROM ${RUNTIME_BASE} AS runtime
 
 ARG APT_MIRROR=""
