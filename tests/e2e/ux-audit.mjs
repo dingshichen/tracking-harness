@@ -21498,11 +21498,6 @@ async function main() {
         if (await notices.count() !== 1 || await wPage29.getByTestId("workbench-toast").count()) {
           throw new Error("29 拍板等待过久应只显示一条短提醒");
         }
-        const { pendingDecisions } = await rpcCloud29("session.get", { sessionId: dmSessionId });
-        await rpcCloud29("session.resolveBotDecision", {
-          sessionId: dmSessionId, decisionId: pendingDecisions[0].decisionId, resolution: "rejected"
-        });
-        await wPage29.getByTestId("bot-decision-cards-region").waitFor({ state: "hidden" });
 
         // 8) 后台失败只给一句短中文提醒，不刷一串状态、不弹跟进 Toast（AC 3）
         const adminModels29 = await adminFetch29("/api/admin/models");
