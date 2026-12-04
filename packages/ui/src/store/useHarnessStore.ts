@@ -392,7 +392,7 @@ export function resolveRightPaneVisibility(
     return {
       showFiles: false,
       showTerminal: false,
-      showArtifact,
+      showArtifact: false,
       showDiff: false,
       showBrowser: false,
       showTrace: false
@@ -709,6 +709,7 @@ export interface HarnessUiState {
   leftSidebarOpen: boolean;
   rightInspectorOpen: boolean;
   imRightPanelTab: ImRightPanelTab;
+  imLibraryPreviewArtifactId: string | null;
   viewDensity: ViewDensity;
   openPanels: AuxPanelKind[];
   activeArtifactId: string | null;
@@ -902,6 +903,7 @@ export interface HarnessUiState {
   setRightInspectorOpen: (open: boolean) => void;
   setImRightPanelTab: (tab: ImRightPanelTab) => void;
   openImRightPanelTab: (tab: ImRightPanelTab) => void;
+  openImLibraryArtifact: (artifactId: string | null) => void;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
   setSessionReasoningEffort: (effort: ReasoningEffort | null) => Promise<void>;
@@ -1427,6 +1429,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSearchTarget: null as PendingSearchLocateState | null,
   highlightedMessageId: null as string | null,
   imRightPanelTab: "details" as ImRightPanelTab,
+  imLibraryPreviewArtifactId: null as string | null,
   activeSessionBotProfile: null as (SessionBotProfile & { sessionId: string }) | null,
   sessionLibraryFiles: [] as SessionLibraryFileRecord[],
   sessionLibrarySessionId: null as string | null,
@@ -1736,11 +1739,12 @@ function buildHydrationPatchFromBucket(
             mcpWarnings: [...activeSnap.mcpWarnings],
             activeSessionControl: activeSnap.activeSessionControl,
             lastSeenSeq: activeSnap.lastSeenSeq,
-            activeArtifactId: activeSnap.activeArtifactId
+            activeArtifactId: activeSnap.activeArtifactId,
+            imLibraryPreviewArtifactId: null
           }
         : expectedTargetSessionId
-          ? { loadingSessionId: expectedTargetSessionId }
-          : {})
+          ? { loadingSessionId: expectedTargetSessionId, imLibraryPreviewArtifactId: null }
+          : { imLibraryPreviewArtifactId: null })
     }
   };
 }
@@ -3444,6 +3448,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   viewDensity: initialUiPrefs.viewDensity,
   openPanels: [],
   activeArtifactId: null,
+  imLibraryPreviewArtifactId: null,
   activeDiffId: null,
   browserPaneMode: "preview",
   takeoverSurface: "browser",
@@ -5709,13 +5714,35 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? { rightInspectorOpen: true, sideChatOpen: false }
         : { rightInspectorOpen: false }
     ),
-  setImRightPanelTab: (tab: ImRightPanelTab) => set({ imRightPanelTab: tab }),
+  setImRightPanelTab: (tab: ImRightPanelTab) =>
+    set((s) => ({
+      imRightPanelTab: tab,
+      ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
+        ? { imLibraryPreviewArtifactId: null }
+        : {})
+    })),
   openImRightPanelTab: (tab: ImRightPanelTab) =>
-    set({
+    set((s) => ({
       imRightPanelTab: tab,
       rightInspectorOpen: true,
-      sideChatOpen: false
-    }),
+      sideChatOpen: false,
+      ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
+        ? { imLibraryPreviewArtifactId: null }
+        : {})
+    })),
+  openImLibraryArtifact: (artifactId: string | null) =>
+    set((s) =>
+      artifactId !== null
+        ? {
+            imLibraryPreviewArtifactId: artifactId,
+            imRightPanelTab: "library",
+            rightInspectorOpen: true,
+            sideChatOpen: false
+          }
+        : s.imLibraryPreviewArtifactId !== null
+          ? { imLibraryPreviewArtifactId: null }
+          : {}
+    ),
 
   setPermissionMode: async (mode: PermissionMode) => {
     const { activeSessionId, client } = get();
@@ -6058,6 +6085,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   openArtifact: (artifactId: string | null) =>
     set((s) => {
+      if (artifactId !== null && isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
       const wasBrowserVisible =
         s.activeArtifactId === null && s.openPanels.includes("browser");
       const isTakeoverState =
@@ -6443,6 +6473,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     switch (modal) {
       case "sideChat":
+        if (open && isBotOrGroupSession(resolveActiveSession(get()))) {
+          return;
+        }
         set({
           sideChatOpen: open,
           ...(open ? {} : { sideChatModelWarning: false })
@@ -6894,10 +6927,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const preserveCollapsedTakeover =
         sameTakeoverInterrupt && !wasBrowserVisible;
       const resolvedNextArtifactId = isImTarget
-        ? locatedArtifactId
+        ? null
         : isTakeoverSession && !preserveCollapsedTakeover
           ? null
           : nextActiveArtifactId;
+      const nextImLibraryPreviewArtifactId = isImTarget
+        ? locatedArtifactId ??
+          (isSameSession &&
+          s.imLibraryPreviewArtifactId &&
+          detail.artifacts.some((a) => a.artifactId === s.imLibraryPreviewArtifactId)
+            ? s.imLibraryPreviewArtifactId
+            : null)
+        : null;
       const nextOpenPanels = isImTarget
         ? []
         : isTakeoverSession
@@ -6989,6 +7030,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sessionDrafts: nextDrafts,
         lastSeenSeq: built.lastSeq,
         activeArtifactId: resolvedNextArtifactId,
+        imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
         activeDiffId: nextActiveDiffId,
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
@@ -6999,11 +7041,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           : null,
         sessionLibraryFiles: Array.isArray(detail.libraryFiles) ? detail.libraryFiles : [],
         sessionLibrarySessionId: sessionId,
-        imRightPanelTab: isSameSession
-          ? detail.session.kind === "group" || s.imRightPanelTab !== "members"
-            ? s.imRightPanelTab
-            : "details"
-          : "details",
+        imRightPanelTab:
+          isImTarget && locatedArtifactId
+            ? "library"
+            : isSameSession
+              ? detail.session.kind === "group" || s.imRightPanelTab !== "members"
+                ? s.imRightPanelTab
+                : "details"
+              : "details",
+        ...(isImTarget && locatedArtifactId ? { rightInspectorOpen: true } : {}),
         openPanels: nextOpenPanels,
         browserAutoOpenedForTakeover: nextAutoOpenedForTakeover,
         ...(isTakeoverSession

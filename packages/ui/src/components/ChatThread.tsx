@@ -63,7 +63,7 @@ import {
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
 import { AgentActivityBar } from "./AgentActivityBar.js";
-import { BotAvatarView } from "./BotAvatar.js";
+import { BotAvatarView, GroupAvatarView } from "./BotAvatar.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -1377,6 +1377,7 @@ const AssistantMessageRow: React.FC = () => {
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
+  const openImLibraryArtifact = useHarnessStore((s) => s.openImLibraryArtifact);
   const openTracePanel = useHarnessStore((s) => s.openTracePanel);
   const traceRuns = useHarnessStore((s) => s.traceRuns);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
@@ -1789,7 +1790,11 @@ const AssistantMessageRow: React.FC = () => {
               key={a.artifactId}
               type="button"
               data-pill-kind="artifact"
-              onClick={() => openArtifact(a.artifactId)}
+              onClick={() =>
+                isImSession
+                  ? openImLibraryArtifact(a.artifactId)
+                  : openArtifact(a.artifactId)
+              }
               className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85 bg-accent-soft text-accent"
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -2879,6 +2884,8 @@ const EmptySessionWelcome: React.FC = () => {
   const createNewSession = useHarnessStore((s) => s.createNewSession);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
+  const bots = useHarnessStore((s) => s.bots);
+  const activeSessionBotProfile = useHarnessStore((s) => s.activeSessionBotProfile);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const presets = useHarnessStore((s) => s.presets);
   const activePresetId = useHarnessStore((s) => s.activePresetId);
@@ -2892,6 +2899,14 @@ const EmptySessionWelcome: React.FC = () => {
     executionMode === "cloud" &&
     (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
+
+  const botsById = useMemo(() => {
+    const map = new Map<string, (typeof bots)[number]>();
+    for (const bot of bots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [bots]);
 
   const pendingGroup = useMemo(
     () =>
@@ -2918,15 +2933,45 @@ const EmptySessionWelcome: React.FC = () => {
   };
 
   if (isCloudImSession && activeSession) {
+    if (activeSession.kind === "group") {
+      return (
+        <div
+          data-testid="empty-im-session"
+          className="mx-auto flex w-full max-w-[640px] flex-col items-center py-6 text-center"
+        >
+          <GroupAvatarView
+            participants={activeSession.participants ?? []}
+            botsById={botsById}
+            size="lg"
+            className="mb-2.5"
+            testId="empty-im-group-avatar"
+          />
+          <h1 className="text-lg font-medium text-fg">{activeSession.title || "群聊"}</h1>
+        </div>
+      );
+    }
+
+    const matchedBot = activeSession.botId ? botsById.get(activeSession.botId) : undefined;
+    const matchedProfile =
+      activeSessionBotProfile && activeSessionBotProfile.sessionId === activeSession.id
+        ? activeSessionBotProfile
+        : undefined;
+    const botName = matchedBot?.name || matchedProfile?.name || activeSession.title || "Bot";
+    const botAvatar = matchedBot?.avatar ?? matchedProfile?.avatar;
+
     return (
       <div
         data-testid="empty-im-session"
         className="mx-auto flex w-full max-w-[640px] flex-col items-center py-6 text-center"
       >
-        <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-full text-sm font-medium bg-accent-soft text-accent">
-          {activeSession.title.trim()[0] ?? "B"}
-        </div>
-        <h1 className="text-lg font-medium text-fg">{activeSession.title}</h1>
+        <BotAvatarView
+          avatar={botAvatar}
+          name={botName}
+          size="lg"
+          className="mb-2.5"
+          testId="empty-im-bot-avatar"
+        />
+        <h1 className="text-lg font-medium text-fg">{botName}</h1>
       </div>
     );
   }

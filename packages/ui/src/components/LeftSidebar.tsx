@@ -2035,16 +2035,15 @@ export const LeftSidebar: React.FC = () => {
               })();
             }}
           >
-            <div className="flex items-end gap-3">
+            <div className="flex items-start gap-3">
               <button
                 type="button"
                 data-testid="create-bot-avatar-trigger"
-                aria-label="选择头像"
-                title="选择头像"
+                aria-label="头像"
                 aria-expanded={botAvatarPickerOpen}
                 disabled={botCreateSubmitting}
                 onClick={() => setBotAvatarPickerOpen((prev) => !prev)}
-                className={`shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`mt-5 shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   botAvatarPickerOpen ? "ring-2 ring-accent" : ""
                 }`}
               >
@@ -2055,42 +2054,57 @@ export const LeftSidebar: React.FC = () => {
                   testId="create-bot-avatar-preview"
                 />
               </button>
-              <div className="min-w-0 flex-1">
-                <label className="mb-1 block text-xs font-medium text-fg-secondary">名字</label>
-                <Input
-                  autoFocus
-                  data-testid="create-bot-name-input"
-                  value={botNameDraft}
-                  onChange={(e) => {
-                    setBotNameDraft(e.target.value);
-                    setBotCreateError(null);
-                  }}
-                  placeholder="例如：周报助手"
-                />
+              <div className="min-w-0 flex-1 space-y-3">
+                <div>
+                  <label
+                    htmlFor="create-bot-name-input"
+                    className="mb-1 block text-xs font-medium text-fg-secondary"
+                  >
+                    名字
+                  </label>
+                  <Input
+                    id="create-bot-name-input"
+                    autoFocus
+                    fullWidth
+                    data-testid="create-bot-name-input"
+                    value={botNameDraft}
+                    onChange={(e) => {
+                      setBotNameDraft(e.target.value);
+                      setBotCreateError(null);
+                    }}
+                  />
+                </div>
+                {botAvatarPickerOpen && (
+                  <BotAvatarPicker
+                    value={botAvatarDraft}
+                    disabled={botCreateSubmitting}
+                    onChange={(next) => {
+                      setBotAvatarDraft(next);
+                      setBotAvatarTouched(true);
+                      setBotCreateError(null);
+                    }}
+                    onUploadingChange={setBotAvatarUploading}
+                    onError={setBotCreateError}
+                  />
+                )}
+                <div>
+                  <label
+                    htmlFor="create-bot-instructions-input"
+                    className="mb-1 block text-xs font-medium text-fg-secondary"
+                  >
+                    职责
+                  </label>
+                  <Textarea
+                    id="create-bot-instructions-input"
+                    rows={3}
+                    fullWidth
+                    data-testid="create-bot-instructions-input"
+                    value={botInstructionsDraft}
+                    onChange={(e) => setBotInstructionsDraft(e.target.value)}
+                    className="resize-none"
+                  />
+                </div>
               </div>
-            </div>
-            {botAvatarPickerOpen && (
-              <BotAvatarPicker
-                value={botAvatarDraft}
-                disabled={botCreateSubmitting}
-                onChange={(next) => {
-                  setBotAvatarDraft(next);
-                  setBotAvatarTouched(true);
-                  setBotCreateError(null);
-                }}
-                onUploadingChange={setBotAvatarUploading}
-                onError={setBotCreateError}
-              />
-            )}
-            <div>
-              <label className="mb-1 block text-xs font-medium text-fg-secondary">职责</label>
-              <Textarea
-                rows={3}
-                data-testid="create-bot-instructions-input"
-                value={botInstructionsDraft}
-                onChange={(e) => setBotInstructionsDraft(e.target.value)}
-                placeholder="几句话写清它负责什么事"
-              />
             </div>
             {botCreateError && (
               <p role="alert" className="text-xs text-danger">
@@ -2168,6 +2182,7 @@ export const LeftSidebar: React.FC = () => {
               </label>
               <Input
                 id="create-group-title-input"
+                fullWidth
                 data-testid="create-group-title-input"
                 value={groupChatTitleDraft}
                 onChange={(e) => setGroupChatTitleDraft(e.target.value)}

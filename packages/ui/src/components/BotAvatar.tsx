@@ -8,6 +8,7 @@ import {
   Orbit,
   Sparkles,
   Terminal,
+  Users,
   type LucideIcon
 } from "lucide-react";
 import {
@@ -15,7 +16,8 @@ import {
   type BotAvatar,
   type BotAvatarColor,
   type BotAvatarInput,
-  type BotAvatarPresetId
+  type BotAvatarPresetId,
+  type SessionParticipant
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { getCachedBotAvatarUrl, loadBotAvatarUrl } from "../utils/bot-avatar-cache.js";
@@ -116,20 +118,24 @@ export function normalizeBotAvatarError(err: unknown, fallback: string): string 
   return firstLine.length > 60 ? `${firstLine.slice(0, 60)}…` : firstLine;
 }
 
+export type BotAvatarSize = "2xs" | "xs" | "sm" | "md" | "lg" | "xl";
+
 const SIZE_CLASSES: Record<
-  "xs" | "sm" | "md" | "lg",
+  BotAvatarSize,
   { box: string; icon: string }
 > = {
+  "2xs": { box: "h-2.5 w-2.5", icon: "h-1.5 w-1.5" },
   xs: { box: "h-4 w-4", icon: "h-2.5 w-2.5" },
   sm: { box: "h-5 w-5", icon: "h-3 w-3" },
   md: { box: "h-7 w-7", icon: "h-4 w-4" },
-  lg: { box: "h-11 w-11", icon: "h-5 w-5" }
+  lg: { box: "h-11 w-11", icon: "h-5 w-5" },
+  xl: { box: "h-16 w-16", icon: "h-7 w-7" }
 };
 
 export interface BotAvatarViewProps {
   avatar?: BotAvatar | null;
   name: string;
-  size?: "xs" | "sm" | "md" | "lg";
+  size?: BotAvatarSize;
   className?: string;
   testId?: string;
 }
@@ -379,3 +385,148 @@ export function toBotAvatarInput(avatar: BotAvatar): BotAvatarInput {
   }
   return { kind: "preset", presetId: avatar.presetId, color: avatar.color };
 }
+
+export interface GroupAvatarViewProps {
+  participants: readonly SessionParticipant[];
+  botsById: ReadonlyMap<string, { name: string; avatar?: BotAvatar }>;
+  size?: "md" | "lg" | "xl";
+  className?: string;
+  testId?: string;
+}
+
+const GROUP_AVATAR_LAYOUT: Record<
+  "md" | "lg" | "xl",
+  {
+    box: string;
+    emptyIcon: string;
+    singleUserText: string;
+    pairContainer: string;
+    pairMemberSize: BotAvatarSize;
+    pairUserClass: string;
+    gridContainer: string;
+    gridMemberSize: BotAvatarSize;
+    gridUserClass: string;
+  }
+> = {
+  md: {
+    box: "h-7 w-7",
+    emptyIcon: "h-3.5 w-3.5",
+    singleUserText: "text-[11px]",
+    pairContainer: "flex items-center justify-center gap-[1px]",
+    pairMemberSize: "2xs",
+    pairUserClass: "h-2.5 w-2.5 text-[7px]",
+    gridContainer: "grid grid-cols-2 place-items-center gap-[1px] p-[3px]",
+    gridMemberSize: "2xs",
+    gridUserClass: "h-2.5 w-2.5 text-[7px]"
+  },
+  lg: {
+    box: "h-11 w-11",
+    emptyIcon: "h-5 w-5",
+    singleUserText: "text-sm",
+    pairContainer: "flex items-center justify-center gap-0.5 px-0.5",
+    pairMemberSize: "sm",
+    pairUserClass: "h-5 w-5 text-[10px]",
+    gridContainer: "grid grid-cols-2 place-items-center gap-0.5 p-1.5",
+    gridMemberSize: "xs",
+    gridUserClass: "h-4 w-4 text-[9px]"
+  },
+  xl: {
+    box: "h-16 w-16",
+    emptyIcon: "h-7 w-7",
+    singleUserText: "text-lg",
+    pairContainer: "flex items-center justify-center gap-1 px-1",
+    pairMemberSize: "md",
+    pairUserClass: "h-7 w-7 text-xs",
+    gridContainer: "grid grid-cols-2 place-items-center gap-1 p-2",
+    gridMemberSize: "sm",
+    gridUserClass: "h-5 w-5 text-[10px]"
+  }
+};
+
+/**
+ * 群聊统一圆形复合头像组件（用于顶栏、空会话欢迎区与右侧详情页）。
+ * @author ding.shichen
+ */
+export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
+  participants,
+  botsById,
+  size = "lg",
+  className = "",
+  testId
+}) => {
+  const layout = GROUP_AVATAR_LAYOUT[size];
+  const preview = participants.slice(0, 4);
+
+  if (preview.length === 0) {
+    return (
+      <span
+        data-testid={testId}
+        data-group-avatar-shape="circle"
+        aria-hidden="true"
+        className={`flex shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated text-fg-secondary ${layout.box} ${className}`.trim()}
+      >
+        <Users className={layout.emptyIcon} aria-hidden="true" />
+      </span>
+    );
+  }
+
+  if (preview.length === 1) {
+    const only = preview[0]!;
+    const liveBot = only.type === "bot" ? botsById.get(only.id) : undefined;
+    const name = liveBot?.name || only.name;
+    const avatar = liveBot?.avatar ?? only.avatar;
+    return (
+      <span
+        data-testid={testId}
+        data-group-avatar-shape="circle"
+        className={`inline-flex shrink-0 rounded-full ${className}`.trim()}
+      >
+        {only.type === "bot" ? (
+          <BotAvatarView avatar={avatar} name={name} size={size} />
+        ) : (
+          <span
+            aria-hidden="true"
+            className={`flex shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated font-medium text-fg-secondary ${layout.box} ${layout.singleUserText}`}
+          >
+            {name.trim()[0] ?? "?"}
+          </span>
+        )}
+      </span>
+    );
+  }
+
+  const isPair = preview.length === 2;
+  const containerLayoutClass = isPair ? layout.pairContainer : layout.gridContainer;
+  const memberSize = isPair ? layout.pairMemberSize : layout.gridMemberSize;
+  const userClass = isPair ? layout.pairUserClass : layout.gridUserClass;
+
+  return (
+    <span
+      data-testid={testId}
+      data-group-avatar-shape="circle"
+      aria-hidden="true"
+      className={`shrink-0 overflow-hidden rounded-full border border-subtle bg-elevated ${layout.box} ${containerLayoutClass} ${className}`.trim()}
+    >
+      {preview.map((part) => {
+        const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
+        const name = liveBot?.name || part.name;
+        const avatar = liveBot?.avatar ?? part.avatar;
+        return part.type === "bot" ? (
+          <BotAvatarView
+            key={`${part.type}:${part.id}`}
+            avatar={avatar}
+            name={name}
+            size={memberSize}
+          />
+        ) : (
+          <span
+            key={`${part.type}:${part.id}`}
+            className={`flex shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar font-medium leading-none text-fg-secondary ${userClass}`}
+          >
+            {name.trim()[0] ?? "?"}
+          </span>
+        );
+      })}
+    </span>
+  );
+};
