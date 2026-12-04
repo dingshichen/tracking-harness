@@ -40,6 +40,6 @@ FROM nginx:1.27-alpine AS runtime
 COPY --from=builder /app/apps/admin/dist /usr/share/nginx/html
 COPY deploy/docker/frontend-nginx.conf /etc/nginx/conf.d/default.conf
 COPY deploy/docker/frontend-entrypoint.sh /docker-entrypoint.d/99-sync-assets.sh
-RUN chmod +x /docker-entrypoint.d/99-sync-assets.sh && mkdir -p /var/cache/th-assets
+RUN chmod +x /docker-entrypoint.d/99-sync-assets.sh && mkdir -p /var/cache/th-assets /var/lib/th-desktop-releases
 
 EXPOSE 80

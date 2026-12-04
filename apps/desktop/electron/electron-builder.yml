@@ -2,6 +2,7 @@ appId: com.trackingharness.desktop
 productName: Tracking Harness
 directories:
   output: release
+artifactName: tracking-harness-${os}-${arch}.${ext}
 files:
   - dist/**/*
   - dist-electron/**/*

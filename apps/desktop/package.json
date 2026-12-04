@@ -11,9 +11,12 @@
     "build:renderer": "tsc -p tsconfig.json --noEmit && vite build",
     "build:electron": "tsc -p electron/tsconfig.json",
     "build:tauri": "cargo check --manifest-path src-tauri/Cargo.toml",
+    "build:tauri:bundle": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json",
     "build": "pnpm build:renderer && pnpm build:electron",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p electron/tsconfig.json --noEmit",
-    "pack:linux": "pnpm build && electron-builder --config electron/electron-builder.yml --linux"
+    "pack:linux": "pnpm build && electron-builder --config electron/electron-builder.yml --linux",
+    "pack:windows": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles nsis",
+    "pack:macos": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles dmg"
   },
   "dependencies": {
     "@novnc/novnc": "^1.7.0",

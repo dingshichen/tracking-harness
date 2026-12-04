@@ -106,6 +106,7 @@ services:
     restart: unless-stopped
     volumes:
       - th_admin_assets_history:/var/cache/th-assets
+      - "${DESKTOP_RELEASE_DIR:-./data/desktop-releases}:/var/lib/th-desktop-releases:ro"
     networks:
       - th_sandbox_internal
 
@@ -116,6 +117,7 @@ services:
     restart: unless-stopped
     volumes:
       - th_admin_assets_history:/var/cache/th-assets
+      - "${DESKTOP_RELEASE_DIR:-./data/desktop-releases}:/var/lib/th-desktop-releases:ro"
     networks:
       - th_sandbox_internal
 

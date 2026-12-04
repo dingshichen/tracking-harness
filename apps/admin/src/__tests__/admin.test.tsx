@@ -652,6 +652,9 @@ describe("apps/admin Control Center Console", () => {
     expect(screen.queryByText("中控服务地址 (Control Center URL)")).toBeNull();
     expect(screen.queryByText("仅限组织管理员或只读审计员登录治理。")).toBeNull();
     expect(screen.queryByText(/登录以管理个人用量/)).toBeNull();
+    expect(screen.getByTestId("desktop-download-link").getAttribute("href")).toMatch(
+      /^\/downloads\/desktop\/latest\/tracking-harness-(windows|macos|linux)\.(exe|dmg|AppImage)$/
+    );
     expect(setBaseUrlSpy).toHaveBeenCalledWith("http://127.0.0.1:14492");
   });
 
