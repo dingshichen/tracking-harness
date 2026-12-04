@@ -4,6 +4,8 @@ import {
   extractLeadingSlashSkillToken,
   formatSessionExport,
   getEnabledModels,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
   type ActiveCloudSessionItem,
   type ArtifactRecord,
   type AssetScope,
@@ -61,12 +63,14 @@ import {
   type ProviderConfig,
   type ReasoningEffort,
   type RoutineDefinition,
+  type SessionBotProfile,
   type SessionControlState,
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
   type SessionGroup,
   type SessionGroupReference,
+  type SessionLibraryFileRecord,
   type SessionSearchHitKind,
   type SessionSearchParams,
   type SessionSearchResponse,
@@ -442,6 +446,8 @@ export interface UiCompactionRecord {
 
 export type SsoFlowState = "idle" | "waiting_browser" | "exchanging" | "popup_callback_done";
 
+export type ImRightPanelTab = "details" | "library" | "members";
+
 /**
  * UI 本地待提交批注：在协议 InlineDiffComment 基础上附加客户端稳定 id，
  * 删除按 id 精确定位，避免渲染索引与全局数组索引耦合导致误删他文件批注。
@@ -702,6 +708,7 @@ export interface HarnessUiState {
   // 导航与工作台布局
   leftSidebarOpen: boolean;
   rightInspectorOpen: boolean;
+  imRightPanelTab: ImRightPanelTab;
   viewDensity: ViewDensity;
   openPanels: AuxPanelKind[];
   activeArtifactId: string | null;
@@ -815,6 +822,9 @@ export interface HarnessUiState {
   activeBotActivities: UiBotActivity[];
   pendingBotDecisions: BotDecisionCard[];
   dismissedDecisionIds: Record<string, boolean>;
+  activeSessionBotProfile: (SessionBotProfile & { sessionId: string }) | null;
+  sessionLibraryFiles: SessionLibraryFileRecord[];
+  sessionLibrarySessionId: string | null;
 
   // 执行追踪与分析
   traceRuns: TraceRunSummary[];
@@ -890,6 +900,8 @@ export interface HarnessUiState {
   toggleLeftSidebar: () => void;
   toggleRightInspector: () => void;
   setRightInspectorOpen: (open: boolean) => void;
+  setImRightPanelTab: (tab: ImRightPanelTab) => void;
+  openImRightPanelTab: (tab: ImRightPanelTab) => void;
   setPermissionMode: (mode: PermissionMode) => Promise<void>;
   setActiveModel: (modelId: string) => Promise<void>;
   setSessionReasoningEffort: (effort: ReasoningEffort | null) => Promise<void>;
@@ -1413,7 +1425,12 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   activeDiffId: null as string | null,
   activePresetId: null as string | null,
   pendingSearchTarget: null as PendingSearchLocateState | null,
-  highlightedMessageId: null as string | null
+  highlightedMessageId: null as string | null,
+  imRightPanelTab: "details" as ImRightPanelTab,
+  activeSessionBotProfile: null as (SessionBotProfile & { sessionId: string }) | null,
+  sessionLibraryFiles: [] as SessionLibraryFileRecord[],
+  sessionLibrarySessionId: null as string | null,
+  filePreviewTarget: null as FilePreviewTarget | null
 };
 
 function getAuthScope(
@@ -3532,6 +3549,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   activeBotActivities: [],
   pendingBotDecisions: [],
   dismissedDecisionIds: {},
+  activeSessionBotProfile: null,
+  sessionLibraryFiles: [],
+  sessionLibrarySessionId: null,
+  imRightPanelTab: "details",
   traceRuns: [],
   traceSpansByRunId: {},
   tracePayloadsBySpanId: {},
@@ -5076,7 +5097,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             orgMembers: [],
             activeBotActivities: [],
             pendingBotDecisions: [],
-            dismissedDecisionIds: {}
+            dismissedDecisionIds: {},
+            activeSessionBotProfile: null,
+            sessionLibraryFiles: [],
+            sessionLibrarySessionId: null,
+            imRightPanelTab: "details" as ImRightPanelTab
           }
         : {}),
       ...initialHydration.patch
@@ -5684,6 +5709,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? { rightInspectorOpen: true, sideChatOpen: false }
         : { rightInspectorOpen: false }
     ),
+  setImRightPanelTab: (tab: ImRightPanelTab) => set({ imRightPanelTab: tab }),
+  openImRightPanelTab: (tab: ImRightPanelTab) =>
+    set({
+      imRightPanelTab: tab,
+      rightInspectorOpen: true,
+      sideChatOpen: false
+    }),
 
   setPermissionMode: async (mode: PermissionMode) => {
     const { activeSessionId, client } = get();
@@ -6861,8 +6893,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         s.activeArtifactId === null && s.openPanels.includes("browser");
       const preserveCollapsedTakeover =
         sameTakeoverInterrupt && !wasBrowserVisible;
-      const resolvedNextArtifactId =
-        isTakeoverSession && !preserveCollapsedTakeover ? null : nextActiveArtifactId;
+      const resolvedNextArtifactId = isImTarget
+        ? locatedArtifactId
+        : isTakeoverSession && !preserveCollapsedTakeover
+          ? null
+          : nextActiveArtifactId;
       const nextOpenPanels = isImTarget
         ? []
         : isTakeoverSession
@@ -6958,6 +6993,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
         highlightedMessageId: null,
+        filePreviewTarget: isSameSession ? s.filePreviewTarget : null,
+        activeSessionBotProfile: detail.botProfile
+          ? { sessionId, ...detail.botProfile }
+          : null,
+        sessionLibraryFiles: Array.isArray(detail.libraryFiles) ? detail.libraryFiles : [],
+        sessionLibrarySessionId: sessionId,
+        imRightPanelTab: isSameSession
+          ? detail.session.kind === "group" || s.imRightPanelTab !== "members"
+            ? s.imRightPanelTab
+            : "details"
+          : "details",
         openPanels: nextOpenPanels,
         browserAutoOpenedForTakeover: nextAutoOpenedForTakeover,
         ...(isTakeoverSession
@@ -9690,6 +9736,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           ? {
               ...b,
               name: updated.name,
+              instructions: updated.instructions,
               ...(updated.avatar ? { avatar: updated.avatar } : {}),
               dmSessionId: updated.dmSessionId,
               ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
@@ -9701,6 +9748,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             }
           : b
       ),
+      ...(s.activeSessionBotProfile?.id === updated.id
+        ? {
+            activeSessionBotProfile: {
+              ...s.activeSessionBotProfile,
+              name: updated.name,
+              instructions: updated.instructions,
+              ...(updated.avatar ? { avatar: updated.avatar } : {})
+            }
+          }
+        : {}),
       sessions: s.sessions.map((sess) => {
         const nextParticipants = sess.participants?.map((part) =>
           part.type === "bot" && part.id === updated.id
@@ -9994,23 +10051,67 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     if (ev.type === "artifact.emitted") {
       set((s) => {
+        const isImActiveSession = isBotOrGroupSession(resolveActiveSession(s));
         const messages = [...s.messages];
         const last = messages[messages.length - 1];
         if (last?.role === "assistant") {
-          messages[messages.length - 1] = {
-            ...last,
-            artifacts: [...last.artifacts, ev.artifact]
-          };
+          const alreadyOnMsg = last.artifacts.some(
+            (art) => art.artifactId === ev.artifact.artifactId
+          );
+          if (!alreadyOnMsg) {
+            messages[messages.length - 1] = {
+              ...last,
+              artifacts: [...last.artifacts, ev.artifact]
+            };
+          }
         }
+        const nextArtifacts = s.artifacts.some(
+          (art) => art.artifactId === ev.artifact.artifactId
+        )
+          ? s.artifacts
+          : [...s.artifacts, ev.artifact];
         return {
           lastSeenSeq: env.seq,
           activeEvents: [...s.activeEvents, env],
           messages,
-          artifacts: [...s.artifacts, ev.artifact],
-          activeArtifactId: ev.artifact.artifactId,
-          openPanels: stripRightSplitPanels(s.openPanels)
+          artifacts: nextArtifacts,
+          ...(isImActiveSession
+            ? {}
+            : {
+                activeArtifactId: ev.artifact.artifactId,
+                openPanels: stripRightSplitPanels(s.openPanels)
+              })
         };
       });
+      return;
+    }
+
+    if (ev.type === "bot.file.produced") {
+      const normPath = normalizeLibraryFilePath(ev.file.path);
+      if (normPath && !isExcludedLibraryFilePath(normPath)) {
+        const nextFile: SessionLibraryFileRecord = {
+          ...ev.file,
+          path: normPath
+        };
+        set((s) => {
+          const baseFiles =
+            s.sessionLibrarySessionId === env.sessionId ? s.sessionLibraryFiles : [];
+          const filtered = baseFiles.filter(
+            (item) => normalizeLibraryFilePath(item.path) !== normPath
+          );
+          return {
+            lastSeenSeq: env.seq,
+            activeEvents: [...s.activeEvents, env],
+            sessionLibraryFiles: [...filtered, nextFile],
+            sessionLibrarySessionId: env.sessionId
+          };
+        });
+      } else {
+        set((s) => ({
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env]
+        }));
+      }
       return;
     }
 

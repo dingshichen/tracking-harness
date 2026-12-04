@@ -53,6 +53,7 @@ import {
   isBotOrGroupSession,
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
+  resolveActiveSession,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -212,6 +213,7 @@ export const LeftSidebar: React.FC = () => {
     sessionsLoading,
     sessionGroups,
     activeSessionId,
+    activeEphemeralSession,
     loadingSessionId,
     selectSession,
     createNewSession,
@@ -267,6 +269,12 @@ export const LeftSidebar: React.FC = () => {
   } = useHarnessStore();
 
   const effectiveSelectedSessionId = loadingSessionId ?? activeSessionId;
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
+  const isCloudImActive = executionMode === "cloud" && isBotOrGroupSession(activeSession);
   const isListLoading = sessionsLoading && sessions.length === 0;
   const showListSkeleton = useDelayedVisible(isListLoading, SKELETON_SHOW_DELAY_MS);
 
@@ -1153,7 +1161,8 @@ export const LeftSidebar: React.FC = () => {
           <Button
             variant="ghost"
             size="icon"
-            title="打开/关闭右侧检查器"
+            title={isCloudImActive ? "打开/关闭右侧栏" : "打开/关闭右侧检查器"}
+            aria-label={isCloudImActive ? "打开/关闭右侧栏" : "打开/关闭右侧检查器"}
             onClick={toggleRightInspector}
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { AIMessage, HumanMessage, SystemMessage, type BaseMessage } from "@langchain/core/messages";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { tool } from "@langchain/core/tools";
@@ -5,13 +6,19 @@ import { Command, MemorySaver } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import { createAgent } from "langchain";
 import { z } from "zod";
-import type {
-  ActiveBotRoutineSummary,
-  IHarnessDriver,
-  InternalBotInvokeRequest,
-  InternalBotInvokeResponse,
-  ReasoningEffort,
-  ScheduledBotRoutineSpec
+import {
+  classifyLibraryCategoryFromPath,
+  inferMimeTypeFromFilename,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
+  type ActiveBotRoutineSummary,
+  type ArtifactRecord,
+  type IHarnessDriver,
+  type InternalBotInvokeRequest,
+  type InternalBotInvokeResponse,
+  type ReasoningEffort,
+  type ScheduledBotRoutineSpec,
+  type SessionLibraryFileRecord
 } from "@tracking-harness/protocol";
 import {
   BOT_SILENT_REPLY_TOKEN,
@@ -138,7 +145,16 @@ async function syncAndReadBotMemoryAssets(
   };
 }
 
-function createLightweightWorkspaceTools(driver: IHarnessDriver, signal?: AbortSignal) {
+function createLightweightWorkspaceTools(
+  driver: IHarnessDriver,
+  botId: string,
+  collector: {
+    artifacts: ArtifactRecord[];
+    producedFiles: Map<string, SessionLibraryFileRecord>;
+    artifactVersions: Map<string, number>;
+  },
+  signal?: AbortSignal
+) {
   const readFileTool = tool(
     async ({ filePath }) => {
       throwIfAborted(signal);
@@ -168,6 +184,21 @@ function createLightweightWorkspaceTools(driver: IHarnessDriver, signal?: AbortS
       const res = await driver.fs.write(filePath, content);
       throwIfAborted(signal);
       if (res.error) return `写入失败：${res.error}`;
+      const writtenPath = normalizeLibraryFilePath(res.path ?? filePath);
+      if (writtenPath && !isExcludedLibraryFilePath(writtenPath)) {
+        const name = writtenPath.split("/").pop() || writtenPath;
+        const mimeType = inferMimeTypeFromFilename(name);
+        collector.producedFiles.set(writtenPath, {
+          fileId: `file_${crypto.randomBytes(8).toString("hex")}`,
+          path: writtenPath,
+          name,
+          category: classifyLibraryCategoryFromPath(writtenPath, mimeType),
+          botId,
+          mimeType,
+          sizeBytes: Buffer.byteLength(content, "utf8"),
+          createdAt: new Date().toISOString()
+        });
+      }
       return `已写入 ${res.path ?? filePath}`;
     },
     {
@@ -176,6 +207,38 @@ function createLightweightWorkspaceTools(driver: IHarnessDriver, signal?: AbortS
       schema: z.object({
         filePath: z.string().min(1),
         content: z.string()
+      })
+    }
+  );
+
+  const emitArtifactTool = tool(
+    async (input) => {
+      throwIfAborted(signal);
+      const nextVersion = (collector.artifactVersions.get(input.title) ?? 0) + 1;
+      collector.artifactVersions.set(input.title, nextVersion);
+      const artifactId = `art_${crypto.randomBytes(8).toString("hex")}`;
+      const cleanFilePath = input.filePath ? normalizeLibraryFilePath(input.filePath) : undefined;
+      collector.artifacts.push({
+        artifactId,
+        title: input.title,
+        kind: input.kind,
+        ...(input.language ? { language: input.language } : {}),
+        content: input.content,
+        version: nextVersion,
+        ...(cleanFilePath ? { filePath: cleanFilePath } : {}),
+        createdAt: new Date().toISOString()
+      });
+      return `已生成「${input.title}」`;
+    },
+    {
+      name: "emit_artifact",
+      description: "发布结构化页面、报告、图表或代码产物（Markdown、HTML、React、SVG、Chart、Code、JSON）",
+      schema: z.object({
+        title: z.string().min(1),
+        kind: z.enum(["markdown", "html", "react", "svg", "chart", "code", "json"]),
+        language: z.string().optional(),
+        content: z.string(),
+        filePath: z.string().optional()
       })
     }
   );
@@ -196,7 +259,7 @@ function createLightweightWorkspaceTools(driver: IHarnessDriver, signal?: AbortS
     }
   );
 
-  return [readFileTool, writeFileTool, executeCommandTool];
+  return [readFileTool, writeFileTool, emitArtifactTool, executeCommandTool];
 }
 
 function buildOnboardingPrompts(params: {
@@ -238,7 +301,7 @@ function buildTriageSystemPrompt(params: {
   const parts = [
     "[Cloud Bot Triage]",
     `你是「${params.botName}」。请先判断用户这条消息属于「无需插话」「简单直接对话」「即时轻量工具确认」还是「需要调用工具处理任务」。`,
-    "你当前可用的工具有：read_file（读取工作空间文件）、write_file（写入工作空间文件）、execute（执行命令）、schedule_bot_routine（约定定时/周期/稍后跟进）、cancel_bot_routine（取消或停下当前对话里已约定的定时或跟进）、request_bot_decision（重要或不可逆操作需用户拍板）。",
+    "你当前可用的工具有：read_file（读取工作空间文件）、write_file（写入工作空间文件）、emit_artifact（生成页面/应用/图表/代码产物）、execute（执行命令）、schedule_bot_routine（约定定时/周期/稍后跟进）、cancel_bot_routine（取消或停下当前对话里已约定的定时或跟进）、request_bot_decision（重要或不可逆操作需用户拍板）。",
     params.sessionKind === "group"
       ? `当前在多人与 Bot 协同的群聊中：只针对点名你或明确交给你的事项回应；若与你无关或无需插话，返回 {"mode":"silent"}。`
       : "",
@@ -517,14 +580,25 @@ export async function runCloudBotInvocation(
       scheduledRoutines: ScheduledBotRoutineSpec[];
       cancelledRoutineIds: string[];
       activeRoutines: ActiveBotRoutineSummary[];
+      artifacts: ArtifactRecord[];
+      producedFiles: Map<string, SessionLibraryFileRecord>;
+      artifactVersions: Map<string, number>;
     } = {
       scheduledRoutines: [],
       cancelledRoutineIds: [],
-      activeRoutines: req.activeRoutines ?? []
+      activeRoutines: req.activeRoutines ?? [],
+      artifacts: [],
+      producedFiles: new Map(),
+      artifactVersions: new Map()
     };
 
     const botTools = createCloudBotTools(collector, signal);
-    const workspaceTools = createLightweightWorkspaceTools(deps.driver, signal);
+    const workspaceTools = createLightweightWorkspaceTools(
+      deps.driver,
+      req.botId,
+      collector,
+      signal
+    );
     const systemPrompt = buildBotSystemPrompt({
       botName: req.botName,
       sessionKind: req.sessionKind,
@@ -634,6 +708,8 @@ export async function runCloudBotInvocation(
     }
     throwIfAborted(signal);
 
+    const producedFiles = Array.from(collector.producedFiles.values());
+
     return {
       status: "completed",
       ...(quickReplySent ? { quickReplyContent: quickReplySent } : {}),
@@ -642,7 +718,9 @@ export async function runCloudBotInvocation(
       ...(collector.cancelledRoutineIds.length > 0
         ? { cancelledRoutineIds: collector.cancelledRoutineIds }
         : {}),
-      ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {})
+      ...(updatedMemoryContent !== undefined ? { updatedMemoryContent } : {}),
+      ...(collector.artifacts.length > 0 ? { artifacts: collector.artifacts } : {}),
+      ...(producedFiles.length > 0 ? { producedFiles } : {})
     };
   } catch (err) {
     if (signal?.aborted || isAbortError(err)) {

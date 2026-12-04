@@ -12,6 +12,7 @@ import {
   ModelCatalogSyncStatusSchema
 } from "./model-catalog.js";
 import {
+  SessionBotProfileSchema,
   AssetScopeSchema,
   AttachmentRefSchema,
   BotAvatarInputSchema,
@@ -38,6 +39,7 @@ import {
   TerminalSessionSummarySchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
+import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   ArtifactRecordSchema,
   ContextSnapshotSchema,
@@ -204,7 +206,9 @@ export const SessionDetailSchema = z.object({
   context: ContextSnapshotSchema.optional(),
   environment: EnvironmentInfoSchema.optional(),
   usage: SessionUsageSummarySchema.optional(),
-  pendingDecisions: z.array(BotDecisionCardSchema).optional()
+  pendingDecisions: z.array(BotDecisionCardSchema).optional(),
+  botProfile: SessionBotProfileSchema.optional(),
+  libraryFiles: z.array(SessionLibraryFileRecordSchema).optional()
 });
 /**
  * 会话完整详情响应类型。

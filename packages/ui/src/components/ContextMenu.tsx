@@ -30,11 +30,53 @@ export interface ContextMenuItem {
   children?: ContextMenuItem[];
 }
 
+interface ScrollSnapshot {
+  top: number;
+  left: number;
+}
+
 interface MenuPosition {
   x: number;
   y: number;
   items: ContextMenuItem[];
   anchorEl?: Element | null;
+  scrollSnapshots?: Map<EventTarget, ScrollSnapshot>;
+}
+
+function captureAnchorScrollPositions(anchorEl: Element | null): Map<EventTarget, ScrollSnapshot> {
+  const snapshots = new Map<EventTarget, ScrollSnapshot>();
+  if (typeof window !== "undefined") {
+    snapshots.set(window, { top: window.scrollY, left: window.scrollX });
+  }
+  if (typeof document !== "undefined") {
+    snapshots.set(document, {
+      top: document.documentElement?.scrollTop ?? window.scrollY ?? 0,
+      left: document.documentElement?.scrollLeft ?? window.scrollX ?? 0
+    });
+  }
+  let cur: Element | null = anchorEl;
+  while (cur) {
+    snapshots.set(cur, { top: cur.scrollTop, left: cur.scrollLeft });
+    cur = cur.parentElement;
+  }
+  return snapshots;
+}
+
+function readTargetScrollPosition(target: EventTarget | null): ScrollSnapshot | null {
+  if (!target) return null;
+  if (typeof window !== "undefined" && target === window) {
+    return { top: window.scrollY, left: window.scrollX };
+  }
+  if (typeof document !== "undefined" && target === document) {
+    return {
+      top: document.documentElement?.scrollTop ?? window.scrollY ?? 0,
+      left: document.documentElement?.scrollLeft ?? window.scrollX ?? 0
+    };
+  }
+  if (target instanceof Element) {
+    return { top: target.scrollTop, left: target.scrollLeft };
+  }
+  return null;
 }
 
 interface ContextMenuContextValue {
@@ -436,7 +478,13 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
         closeContextMenu();
         return;
       }
-      setMenu({ x, y, items, anchorEl: anchorEl ?? null });
+      setMenu({
+        x,
+        y,
+        items,
+        anchorEl: anchorEl ?? null,
+        scrollSnapshots: captureAnchorScrollPositions(anchorEl ?? null)
+      });
       setHighlightedIdx(-1);
       setSubmenuState(null);
     },
@@ -498,6 +546,15 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
           target === document ||
           (target instanceof Node && target.contains(anchor));
         if (!affectsAnchor) {
+          return;
+        }
+      }
+      // 浏览器在执行 scrollIntoView / 聚焦滚动后，原生 scroll 事件会在下一帧延迟派发；
+      // 若滚动位置与打开菜单瞬间完全一致（未产生新位移），视为打开前的延迟回声而非菜单开启后的新滚动。
+      if (e.isTrusted && target && menu.scrollSnapshots) {
+        const saved = menu.scrollSnapshots.get(target);
+        const cur = readTargetScrollPosition(target);
+        if (saved && cur && cur.top === saved.top && cur.left === saved.left) {
           return;
         }
       }

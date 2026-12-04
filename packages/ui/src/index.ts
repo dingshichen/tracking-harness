@@ -8,6 +8,7 @@ export * from "./components/LoginView.js";
 export * from "./components/DesktopWindowControls.js";
 export * from "./components/LeftSidebar.js";
 export * from "./components/RightInspector.js";
+export * from "./components/BotGroupRightPanel.js";
 export * from "./components/ChatThread.js";
 export * from "./components/AgentActivityBar.js";
 export * from "./components/BotAvatar.js";

@@ -10,7 +10,12 @@ import {
   BOT_AVATAR_COLORS,
   BOT_AVATAR_PRESET_IDS,
   DEFAULT_BOT_AVATAR,
+  classifyLibraryCategoryFromPath,
+  inferMimeTypeFromFilename,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
   type ActiveBotRoutineSummary,
+  type ArtifactRecord,
   type AttachmentRef,
   type BotAvatar,
   type BotAvatarColor,
@@ -32,9 +37,13 @@ import {
   type ReasoningEffort,
   type RoutineDefinition,
   type ScheduledBotRoutineSpec,
+  type SessionBotProfile,
   type SessionDetail,
+  type SessionLibraryFileRecord,
   type SessionParticipant,
-  type SessionSummary
+  type SessionSummary,
+  type WorkspaceFilePreviewResult,
+  type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
 import { HttpError, newId, toIso } from "../errors.js";
@@ -291,6 +300,7 @@ function mapBotSummary(
     id: row.id,
     name: row.name,
     avatar: mapBotAvatar(row),
+    ...(row.instructions ? { instructions: row.instructions } : {}),
     dmSessionId: row.dm_session_id,
     ...(isOwner !== undefined ? { isOwner } : {}),
     ...(isOwner ? { shareScope: row.share_scope ?? "private" } : {}),
@@ -1934,7 +1944,43 @@ export class CloudBotService {
   }
 
   /**
-   * 读取 `bot_dm` 或 `group` 会话详情，清空当前成员未读标记，并按 `recipientUserId` 严格过滤待决拍板短卡片。
+   * 递归扁平化运行中 Bot 空间的文件目录树，过滤内部目录、长期记忆与技能文件后提取叶子文件清单。
+   * @author ding.shichen
+   */
+  private collectWorkspaceLibraryFiles(
+    nodes: readonly WorkspaceTreeNode[],
+    botId: string,
+    fallbackIso: string,
+    out: SessionLibraryFileRecord[] = []
+  ): SessionLibraryFileRecord[] {
+    for (const node of nodes) {
+      if (node.kind === "directory") {
+        if (node.children && node.children.length > 0) {
+          this.collectWorkspaceLibraryFiles(node.children, botId, fallbackIso, out);
+        }
+        continue;
+      }
+      const normPath = normalizeLibraryFilePath(node.path);
+      if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+      const name = node.name || normPath.split("/").pop() || normPath;
+      const mimeType = inferMimeTypeFromFilename(name);
+      out.push({
+        fileId: `space_${Buffer.from(normPath, "utf8").toString("base64url").slice(0, 40)}`,
+        path: normPath,
+        name,
+        category: classifyLibraryCategoryFromPath(normPath, mimeType),
+        botId,
+        mimeType,
+        ...(typeof node.size === "number" ? { sizeBytes: node.size } : {}),
+        createdAt: fallbackIso
+      });
+    }
+    return out;
+  }
+
+  /**
+   * 读取 `bot_dm` 或 `group` 会话详情，清空当前成员未读标记，按 `recipientUserId` 过滤拍板短卡片，
+   * 并派生当前会话的资料库条目与（仅 `bot_dm` 下的）Bot 基础档案。
    * @author ding.shichen
    */
   async getChatSessionDetail(
@@ -1960,7 +2006,7 @@ export class CloudBotService {
       await this.db.query("UPDATE cc_cloud_sessions SET is_unread = FALSE WHERE id = $1", [row.id]);
     }
 
-    const [summary, events, decRes] = await Promise.all([
+    const [summary, events, decRes, botRes] = await Promise.all([
       this.buildChatSessionSummary({ ...row, is_unread: false }, userId),
       this.readChatEventsAfter(row.id, 0, userId),
       this.db.query<DecisionRow>(
@@ -1968,8 +2014,95 @@ export class CloudBotService {
          WHERE session_id = $1 AND recipient_user_id = $2 AND status = 'pending'
          ORDER BY created_at ASC`,
         [row.id, userId]
-      )
+      ),
+      row.kind === "bot_dm" && row.bot_id
+        ? this.db.query<BotRow>("SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2 LIMIT 1", [
+            row.bot_id,
+            orgId
+          ])
+        : Promise.resolve({ rows: [] as BotRow[] })
     ]);
+
+    const artifacts: ArtifactRecord[] = [];
+    const libraryFileMap = new Map<string, SessionLibraryFileRecord>();
+    for (const env of events) {
+      if (env.event.type === "artifact.emitted") {
+        artifacts.push(env.event.artifact);
+      } else if (env.event.type === "bot.file.produced") {
+        const normPath = normalizeLibraryFilePath(env.event.file.path);
+        if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+        libraryFileMap.set(normPath, {
+          ...env.event.file,
+          path: normPath
+        });
+      }
+    }
+
+    let botProfile: SessionBotProfile | undefined;
+    const dmBot = botRes.rows[0];
+    if (row.kind === "bot_dm" && dmBot) {
+      botProfile = {
+        id: dmBot.id,
+        name: dmBot.name,
+        avatar: mapBotAvatar(dmBot),
+        instructions: dmBot.instructions ?? ""
+      };
+
+      // 若该 Bot 沙箱当前正在运行且当前查看者为创建者，同步补全该会话空间下非内部/非记忆文件，避免与群聊/其他会话文件串台
+      if (dmBot.owner_user_id === userId) {
+        const runningEndpoint = await this.sandboxManager
+          .getSandbox(dmBot.runtime_space_id)
+          .catch(() => null);
+        if (runningEndpoint && runningEndpoint.status === "running" && runningEndpoint.serverUrl) {
+          try {
+            const [otherProducedRes, treeRes] = await Promise.all([
+              this.db.query<{ file_path: string }>(
+                `SELECT event_json->'file'->>'path' AS file_path
+                 FROM cc_chat_events
+                 WHERE session_id <> $1
+                   AND event_json->>'type' = 'bot.file.produced'
+                   AND event_json->'file'->>'botId' = $2`,
+                [row.id, dmBot.id]
+              ),
+              (async () => {
+                const headers: Record<string, string> = { "Content-Type": "application/json" };
+                if (runningEndpoint.internalToken) {
+                  headers["x-harness-internal-token"] = runningEndpoint.internalToken;
+                }
+                const rpcRes = await fetch(`${runningEndpoint.serverUrl}/rpc`, {
+                  method: "POST",
+                  headers,
+                  body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: `bot_tree_${row.id}`,
+                    method: "workspace.tree",
+                    params: { maxDepth: 4 }
+                  }),
+                  signal: AbortSignal.timeout(1500)
+                });
+                if (!rpcRes.ok) return [] as WorkspaceTreeNode[];
+                const parsed = (await rpcRes.json()) as { result?: WorkspaceTreeNode[] };
+                return Array.isArray(parsed.result) ? parsed.result : [];
+              })()
+            ]);
+
+            const otherSessionPaths = new Set(
+              otherProducedRes.rows
+                .map((r) => normalizeLibraryFilePath(r.file_path ?? ""))
+                .filter(Boolean)
+            );
+            const fallbackIso = toIso(row.updated_at);
+            for (const item of this.collectWorkspaceLibraryFiles(treeRes, dmBot.id, fallbackIso)) {
+              if (!libraryFileMap.has(item.path) && !otherSessionPaths.has(item.path)) {
+                libraryFileMap.set(item.path, item);
+              }
+            }
+          } catch {
+            // 运行中空间探测超时不阻断详情加载
+          }
+        }
+      }
+    }
 
     const environment: EnvironmentInfo = {
       hostLabel: "云端沙箱",
@@ -1990,10 +2123,129 @@ export class CloudBotService {
       events,
       todos: [],
       diffs: [],
-      artifacts: [],
+      artifacts,
+      libraryFiles: Array.from(libraryFileMap.values()),
+      ...(botProfile ? { botProfile } : {}),
       environment,
       pendingDecisions: decRes.rows.map(mapDecisionRow)
     };
+  }
+
+  /**
+   * 仅限安全预览当前 Bot 私聊或群聊资料库中已产出的文件，严格阻断记忆/内部目录与跨会话文件读取。
+   * @author ding.shichen
+   */
+  async previewChatSessionFile(
+    orgId: string,
+    userId: string,
+    sessionId: string,
+    rawPath: string,
+    opts: { maxLines?: number; maxBytes?: number; isAdmin?: boolean } = {}
+  ): Promise<WorkspaceFilePreviewResult> {
+    const row = await this.assertChatOrSpaceAccess(sessionId, {
+      userId,
+      orgId,
+      allowAdminInOrg: true,
+      isAdmin: opts.isAdmin
+    });
+
+    const normPath = normalizeLibraryFilePath(rawPath);
+    if (!normPath || isExcludedLibraryFilePath(rawPath) || isExcludedLibraryFilePath(normPath)) {
+      throw new HttpError(403, "FORBIDDEN", "无权查看该文件。");
+    }
+
+    const eventsRes = await this.db.query<ChatEventRow>(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM cc_chat_events
+       WHERE session_id = $1
+         AND event_json->>'type' = 'bot.file.produced'
+       ORDER BY seq DESC`,
+      [row.id]
+    );
+
+    let targetBotId: string | undefined;
+    for (const evRow of eventsRes.rows) {
+      const ev = parseJsonValue<HarnessEvent | null>(evRow.event_json, null);
+      if (
+        ev?.type === "bot.file.produced" &&
+        normalizeLibraryFilePath(ev.file.path) === normPath
+      ) {
+        targetBotId = ev.file.botId;
+        break;
+      }
+    }
+
+    if (!targetBotId) {
+      if (row.kind !== "bot_dm" || !row.bot_id || row.owner_user_id !== userId) {
+        throw new HttpError(404, "FILE_NOT_FOUND", "当前会话资料库中不存在该文件。");
+      }
+      const otherSessionProduced = await this.db.query<{ found: number }>(
+        `SELECT 1 AS found
+         FROM cc_chat_events
+         WHERE session_id <> $1
+           AND event_json->>'type' = 'bot.file.produced'
+           AND event_json->'file'->>'botId' = $2
+           AND event_json->'file'->>'path' = $3
+         LIMIT 1`,
+        [row.id, row.bot_id, normPath]
+      );
+      if (otherSessionProduced.rows[0]) {
+        throw new HttpError(404, "FILE_NOT_FOUND", "当前会话资料库中不存在该文件。");
+      }
+      targetBotId = row.bot_id;
+    }
+
+    const botRes = await this.db.query<BotRow>(
+      "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2 LIMIT 1",
+      [targetBotId, orgId]
+    );
+    const bot = botRes.rows[0];
+    if (!bot) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到产出该文件的 Bot。");
+    }
+
+    this.markBotActive(bot.runtime_space_id);
+    try {
+      await this.options.waitForSpaceUpgrade?.(bot.runtime_space_id);
+      const endpoint = await this.sandboxManager.ensureSandbox(
+        bot.owner_user_id,
+        bot.runtime_space_id,
+        { enableDesktop: false }
+      );
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (endpoint.internalToken) {
+        headers["x-harness-internal-token"] = endpoint.internalToken;
+      }
+      const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `preview_${row.id}`,
+          method: "workspace.previewFile",
+          params: {
+            path: normPath,
+            ...(opts.maxLines !== undefined ? { maxLines: opts.maxLines } : {}),
+            ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {})
+          }
+        }),
+        signal: AbortSignal.timeout(10_000)
+      });
+      const payload = (await rpcRes.json().catch(() => ({}))) as {
+        result?: WorkspaceFilePreviewResult;
+        error?: { message?: string };
+      };
+      if (!rpcRes.ok || payload.error || !payload.result) {
+        throw new HttpError(
+          404,
+          "FILE_NOT_FOUND",
+          payload.error?.message || "无法预览该文件。"
+        );
+      }
+      return payload.result;
+    } finally {
+      this.markBotIdle(bot.runtime_space_id);
+    }
   }
 
   private async hydrateChatEventSenders(
@@ -3347,6 +3599,28 @@ export class CloudBotService {
           }
           if (response.replyContent?.trim()) {
             await emitBotReply(response.replyContent);
+          }
+          if (response.artifacts && response.artifacts.length > 0) {
+            for (const artifact of response.artifacts) {
+              await this.appendChatEvent(sess.id, invocationId, {
+                type: "artifact.emitted",
+                artifact
+              });
+            }
+          }
+          if (response.producedFiles && response.producedFiles.length > 0) {
+            for (const file of response.producedFiles) {
+              const normPath = normalizeLibraryFilePath(file.path);
+              if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+              await this.appendChatEvent(sess.id, invocationId, {
+                type: "bot.file.produced",
+                file: {
+                  ...file,
+                  path: normPath,
+                  botId: bot.id
+                }
+              });
+            }
           }
         }
       }

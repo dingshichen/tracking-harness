@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   AttachmentRefSchema,
   BotDecisionCardSchema,
@@ -515,6 +516,10 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     botName: z.string().min(1),
     invocationId: z.string().min(1),
     state: z.enum(["thinking", "working", "idle"])
+  }),
+  z.object({
+    type: z.literal("bot.file.produced"),
+    file: SessionLibraryFileRecordSchema
   }),
   z.object({
     type: z.literal("error"),
