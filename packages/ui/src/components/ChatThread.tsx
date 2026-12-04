@@ -1551,15 +1551,19 @@ const AssistantMessageRow: React.FC = () => {
                 insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
               }
             },
-            {
-              id: "msg-ast-side",
-              label: "在侧边对话中追问",
-              shortcut: "Ctrl+;",
-              onSelect: () => {
-                setModalOpen("sideChat", true);
-                void sendSideChat(`请结合上下文进一步解释：\n\n${selected}`);
-              }
-            },
+            ...(isImSession
+              ? []
+              : [
+                  {
+                    id: "msg-ast-side",
+                    label: "在侧边对话中追问",
+                    shortcut: "Ctrl+;",
+                    onSelect: () => {
+                      setModalOpen("sideChat", true);
+                      void sendSideChat(`请结合上下文进一步解释：\n\n${selected}`);
+                    }
+                  }
+                ]),
             { id: "msg-ast-div-1", type: "divider" },
             {
               id: "msg-ast-copy-full",
@@ -1602,15 +1606,16 @@ const AssistantMessageRow: React.FC = () => {
                   }
                 }
               ]
-            : []),
-          {
-            id: "msg-ast-side-open",
-            label: "在侧边对话中继续追问",
-            shortcut: "Ctrl+;",
-            onSelect: () => {
-              setModalOpen("sideChat", true);
-            }
-          }
+            : [
+                {
+                  id: "msg-ast-side-open",
+                  label: "在侧边对话中继续追问",
+                  shortcut: "Ctrl+;",
+                  onSelect: () => {
+                    setModalOpen("sideChat", true);
+                  }
+                }
+              ])
         ];
 
         if (showTurnActions && turnUserMsgId) {
@@ -3367,12 +3372,16 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
               void createNewSession();
             }
           },
-          {
-            id: "thread-sidechat",
-            label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
-            shortcut: "Ctrl+;",
-            onSelect: () => setModalOpen("sideChat", !sideChatOpen)
-          },
+          ...(isImSession
+            ? []
+            : [
+                {
+                  id: "thread-sidechat",
+                  label: sideChatOpen ? "收起侧边对话" : "打开侧边对话",
+                  shortcut: "Ctrl+;",
+                  onSelect: () => setModalOpen("sideChat", !sideChatOpen)
+                }
+              ]),
           {
             id: "thread-density",
             label: "切换视图密度",

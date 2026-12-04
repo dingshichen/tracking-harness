@@ -219,6 +219,9 @@ export function isEventVisibleToUser(envelope: HarnessEventEnvelope, userId: str
   if (envelope.event.type === "bot.decision.requested") {
     return envelope.event.decision.recipientUserId === userId;
   }
+  if (envelope.event.type === "bot.notice" && envelope.event.recipientUserId) {
+    return envelope.event.recipientUserId === userId;
+  }
   return true;
 }
 
@@ -3340,39 +3343,19 @@ export class CloudBotService {
    * 检查等待过久仍未答复的拍板短卡片，仅发送一次简短中文提醒。
    * @author ding.shichen
    */
-  async checkOverdueDecisions(options?: {
-    maxAgeMs?: number;
-    sessionId?: string;
-    orgId?: string;
-  }): Promise<number> {
-    const thresholdMs =
-      options?.maxAgeMs !== undefined && Number.isFinite(options.maxAgeMs)
-        ? Math.max(0, options.maxAgeMs)
-        : this.decisionReminderAfterMs;
-    const cutoffIso = new Date(Date.now() - thresholdMs).toISOString();
-    const conditions = [
-      "status = 'pending'",
-      "reminded_at IS NULL",
-      "created_at <= $1::timestamptz"
-    ];
-    const params: unknown[] = [cutoffIso];
-    if (options?.sessionId?.trim()) {
-      params.push(options.sessionId.trim());
-      conditions.push(`session_id = $${params.length}`);
-    }
-    if (options?.orgId?.trim()) {
-      params.push(options.orgId.trim());
-      conditions.push(`org_id = $${params.length}`);
-    }
+  async checkOverdueDecisions(): Promise<number> {
+    const cutoffIso = new Date(Date.now() - this.decisionReminderAfterMs).toISOString();
     const overdueRes = await this.db.query<DecisionRow>(
       `SELECT * FROM cc_bot_decisions
-       WHERE ${conditions.join(" AND ")}`,
-      params
+       WHERE status = 'pending'
+         AND reminded_at IS NULL
+         AND created_at <= $1::timestamptz`,
+      [cutoffIso]
     );
     let reminded = 0;
     for (const dec of overdueRes.rows) {
       const updated = await this.db.query<{ id: string }>(
-        "UPDATE cc_bot_decisions SET reminded_at = NOW(), updated_at = NOW() WHERE id = $1 AND reminded_at IS NULL RETURNING id",
+        "UPDATE cc_bot_decisions SET reminded_at = NOW(), updated_at = NOW() WHERE id = $1 AND status = 'pending' AND reminded_at IS NULL RETURNING id",
         [dec.id]
       );
       if (!updated.rows[0]) continue;
@@ -3382,6 +3365,7 @@ export class CloudBotService {
         botId: dec.bot_id,
         botName: dec.bot_name,
         content: `「${dec.action_summary}」仍在等待确认，处理后将继续执行。`,
+        recipientUserId: dec.recipient_user_id,
         reason: "decision_timeout"
       }).catch(() => {});
       reminded += 1;

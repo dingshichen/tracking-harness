@@ -1283,6 +1283,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
 
         if (method === "session.update") {
+          if (typeof params.groupId === "string") {
+            return sendJsonRpcError(
+              reply,
+              rpcId,
+              -32602,
+              "Bot 私聊与群聊不支持加入会话分组。"
+            );
+          }
           await deps.cloudSessionSpaceService.updateCloudSessionMetadata(
             targetSessionId,
             {

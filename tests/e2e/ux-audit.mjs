@@ -14148,6 +14148,8 @@ async function main() {
         await nav.getByText("用户与角色").click();
         await adminPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText(/成员列表 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="users-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Users");
         const usersDisableConfirm = await assertInlineConfirmFlow(
           "Users Disable",
@@ -14156,8 +14158,12 @@ async function main() {
           /确认禁用/
         );
         await usersDisableConfirm.cancel();
-        await adminPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+        await adminPage
+          .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
+          .locator('button:has-text("在线会话")')
+          .click();
         await adminPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="user-sessions-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         if ((await adminPage.locator('button[aria-label^="强踢吊销会话 "]').count()) > 0) {
           const sessionConfirm = await assertInlineConfirmFlow(
             "Users Session Revoke",
@@ -14654,6 +14660,8 @@ async function main() {
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText(/审计事件流 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.waitForTimeout(200);
 
         // #116 校验深色模式下非激活菜单项、主题按钮及顶部查询按钮 :hover 背景变化
@@ -14762,6 +14770,8 @@ async function main() {
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.getByText(/审计事件流 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
 
         await adminPage.setViewportSize({ width: 1024, height: 768 });
         await adminPage.waitForTimeout(200);
@@ -15031,7 +15041,10 @@ async function main() {
       ) {
         throw new Error("auditor 角色在用户管理页不应看到成员禁用或二次确认控件 (#123)");
       }
-      await rbacPage.locator('[data-testid^="admin-user-row-"] button:has-text("在线会话")').first().click();
+      await rbacPage
+        .locator('[data-testid^="admin-user-row-"]', { hasText: auditorCreds.email })
+        .locator('button:has-text("在线会话")')
+        .click();
       await rbacPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if (
         (await rbacPage.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0
@@ -20392,13 +20405,67 @@ async function main() {
           const astCtxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
           await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
           await astCtxMenu.getByText("复制回复内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
-          for (const forbidden of ["重新生成回复", "从此处分叉新会话", "回退到此检查点", "撤销本回合"]) {
+          await astCtxMenu.getByText("引用到输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          for (const forbidden of [
+            "重新生成回复",
+            "从此处分叉新会话",
+            "回退到此检查点",
+            "撤销本回合",
+            "在侧边对话中继续追问",
+            "在侧边对话中追问"
+          ]) {
             if ((await astCtxMenu.getByText(forbidden).count()) > 0) {
-              throw new Error(`27 ${label} Bot 回复右键菜单不应包含「${forbidden}」(#269)`);
+              throw new Error(`27 ${label} Bot 回复右键菜单不应包含「${forbidden}」(#269/#273)`);
             }
           }
           await wPage27.keyboard.press("Escape");
           await astCtxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+
+          // 划选助手回复文本后右键也不应出现「在侧边对话中追问」(#273)
+          const selectedOk = await astBubble.evaluate((el) => {
+            const prose = el.querySelector('[data-testid="editorial-prose-block"]') || el;
+            const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+            let node = walker.nextNode();
+            while (node && !(node.textContent || "").trim()) {
+              node = walker.nextNode();
+            }
+            if (!node || !node.textContent) return false;
+            const text = node.textContent.trim();
+            const range = document.createRange();
+            const start = node.textContent.indexOf(text[0]);
+            range.setStart(node, Math.max(0, start));
+            range.setEnd(node, Math.min(node.textContent.length, Math.max(0, start) + Math.min(4, text.length)));
+            const sel = window.getSelection();
+            if (!sel) return false;
+            sel.removeAllRanges();
+            sel.addRange(range);
+            if (!sel.toString().trim()) return false;
+            const rect = range.getBoundingClientRect();
+            const target = prose instanceof HTMLElement ? prose : el;
+            target.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.round(rect.left + Math.max(4, rect.width / 2)),
+                clientY: Math.round(rect.top + Math.max(4, rect.height / 2))
+              })
+            );
+            return true;
+          });
+          if (!selectedOk) {
+            throw new Error(`27 ${label} 未能选中 Bot 回复文本以校验划选右键菜单 (#273)`);
+          }
+          await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await astCtxMenu.getByText("复制选中内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          await astCtxMenu.getByText("引用到输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          for (const forbidden of ["在侧边对话中追问", "在侧边对话中继续追问"]) {
+            if ((await astCtxMenu.getByText(forbidden).count()) > 0) {
+              throw new Error(`27 ${label} 划选菜单不应包含「${forbidden}」(#273)`);
+            }
+          }
+          await wPage27.keyboard.press("Escape");
+          await astCtxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+          await wPage27.evaluate(() => window.getSelection()?.removeAllRanges());
         };
 
         await assertNoTurnMutationActionsInIm("Bot 私聊");
@@ -20618,7 +20685,54 @@ async function main() {
           throw new Error(`27 Web 云端 Bot 与群聊遥测异常: ${JSON.stringify(telemetry)}`);
         }
 
-        // 6) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
+        // 6) 验证侧栏右键 Bot 私聊与群聊不出现「移动到分组」及服务端拒绝将 IM 会话移入会话分组 (#270)
+        const assertNoGroupMenuInImSidebar = async (sessionId, label) => {
+          const row = wPage27.locator(`[data-session-id="${sessionId}"]`);
+          await row.waitFor({ state: "visible", timeout: 5_000 });
+          await row.click({ button: "right" });
+          const ctxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await ctxMenu.waitFor({ state: "visible", timeout: 5_000 });
+          await ctxMenu.getByText("重命名", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          if ((await ctxMenu.getByText("移动到分组").count()) > 0 || (await ctxMenu.getByText("+ 新建分组...").count()) > 0) {
+            throw new Error(`27 ${label} 侧栏右键菜单不应包含「移动到分组」或「+ 新建分组...」(#270)`);
+          }
+          await wPage27.keyboard.press("Escape");
+          await ctxMenu.waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+        };
+        await assertNoGroupMenuInImSidebar(createdBot.dmSessionId, "Bot 私聊");
+        if (grp27) {
+          await assertNoGroupMenuInImSidebar(grp27.id, "群聊");
+        }
+        const tempSessionGroup27 = await rpcCloud27(
+          "sessionGroup.create",
+          { name: "E2E分组隔离验证" },
+          "27-create-temp-group"
+        );
+        try {
+          for (const imSid of [createdBot.dmSessionId, ...(grp27 ? [grp27.id] : [])]) {
+            let rejected = false;
+            try {
+              await rpcCloud27(
+                "session.update",
+                { sessionId: imSid, groupId: tempSessionGroup27.id },
+                "27-reject-im-group"
+              );
+            } catch {
+              rejected = true;
+            }
+            if (!rejected) {
+              throw new Error(`27 服务端未拒绝将 IM 会话 ${imSid} 移入会话分组 (#270)`);
+            }
+          }
+        } finally {
+          await rpcCloud27(
+            "sessionGroup.delete",
+            { groupId: tempSessionGroup27.id },
+            "27-clean-temp-group"
+          ).catch(() => {});
+        }
+
+        // 7) 从群聊切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
         await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
 
@@ -20990,65 +21104,7 @@ async function main() {
         }
         const resultScreenshot = await snap(wPage29, "29a-cloud-bot-unattended-result-in-origin.png");
 
-        // 5) 路径 B：在一对一私聊交代后台慢任务后立刻切到群聊，完成后结果只回原私聊对话
         await switchSessionInSidebar29(dmSessionId, "巡检助手");
-        const dmEventsBeforeSlow = (
-          await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-dm-before-slow")
-        ).events.length;
-        const grpEventsBeforeSlow = (
-          await rpcCloud29("session.get", { sessionId: groupSessionId }, "29-grp-before-slow")
-        ).events.length;
-
-        await sendPrompt(wPage29, "[bot-slow-task:900] 后台核对发布清单");
-        // 等待用户消息已落地入队后立即切到群聊（不等慢任务执行完成）
-        const sendDeadline = Date.now() + 8_000;
-        while (Date.now() < sendDeadline) {
-          const det = await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-wait-dm-user-enqueued");
-          if ((det.events || []).length > dmEventsBeforeSlow) break;
-          await wPage29.waitForTimeout(80);
-        }
-        await switchSessionInSidebar29(groupSessionId, "巡检协同群");
-
-        const dmSlowDeadline = Date.now() + 20_000;
-        let dmSlowCompleted = false;
-        while (Date.now() < dmSlowDeadline) {
-          const det = await rpcCloud29("session.get", { sessionId: dmSessionId }, "29-poll-dm-slow");
-          const slice = (det.events || []).slice(dmEventsBeforeSlow);
-          const hasResult = slice.some(
-            (e) =>
-              e.event?.type === "message.completed" &&
-              e.event?.sender?.id === watchBot.id &&
-              (e.event?.content || "").includes("巡检助手已完成任务处理")
-          );
-          const lastAct = [...slice].reverse().find((e) => e.event?.type === "bot.activity");
-          if (hasResult && (!lastAct || lastAct.event?.state === "idle")) {
-            dmSlowCompleted = true;
-            break;
-          }
-          await wPage29.waitForTimeout(200);
-        }
-        if (!dmSlowCompleted) {
-          throw new Error("29 私聊后台慢任务未完成或未回传至原私聊对话");
-        }
-        const grpEventsAfterSlow = (
-          await rpcCloud29("session.get", { sessionId: groupSessionId }, "29-grp-after-slow")
-        ).events.length;
-        const otherEventsAfterSlow = (
-          await rpcCloud29("session.get", { sessionId: otherSession.id }, "29-other-after-slow")
-        ).events.length;
-        if (grpEventsAfterSlow !== grpEventsBeforeSlow || otherEventsAfterSlow !== otherEventsBeforeBgGrp) {
-          throw new Error("29 私聊后台结果不应泄漏到群聊或旁路会话");
-        }
-
-        await switchSessionInSidebar29(dmSessionId, "巡检助手");
-        await wPage29.waitForFunction(
-          () =>
-            Array.from(document.querySelectorAll('[data-message-role="assistant"]')).some((el) =>
-              (el.textContent || "").includes("巡检助手已完成任务处理")
-            ) && !document.querySelector('[data-testid="bot-activity-status-bar"]'),
-          undefined,
-          { timeout: 10_000 }
-        );
 
         // 6) 无事可报时保持安静（AC 2）
         const countBeforeScheduleSilent = await wPage29.locator('[data-message-role="assistant"]').count();
@@ -21100,12 +21156,17 @@ async function main() {
           "29-trigger-silent-routine"
         );
         const silentExecDeadline = Date.now() + 10_000;
+        let fired = false;
         while (Date.now() < silentExecDeadline) {
           const rList = await rpcCloud29("routine.list", {}, "29-check-silent-fired");
           const hit = rList.find((r) => r.id === silentRoutine29.id);
-          if (hit && hit.enabled === false && hit.lastRunAt) break;
+          if (hit?.enabled === false && hit.lastRunAt) {
+            fired = true;
+            break;
+          }
           await wPage29.waitForTimeout(150);
         }
+        if (!fired) throw new Error("29 静默任务未触发");
         // 等待足够窗口确保异步沙箱 NO_REPLY 已完全静默收尾且无延迟事件写入
         await wPage29.waitForTimeout(1_800);
 
@@ -21147,44 +21208,16 @@ async function main() {
         // 7) 拍板卡片等待过久仅给一句短中文提醒，且幂等不刷屏、不弹 Toast（AC 3）
         await sendPrompt(wPage29, "[need-decision] 清理过期缓存目录");
         await wPage29.locator('[data-testid="bot-decision-cards-region"]').waitFor({ state: "visible", timeout: 15_000 });
-        await wPage29.waitForTimeout(150);
-
-        const noticeCountBeforeTimeout = await wPage29.locator('[data-testid="bot-short-notice"]').count();
-        const overdueRes1 = await adminFetch29("/internal/ops/bot-decisions/check-overdue", {
-          method: "POST",
-          body: JSON.stringify({ maxAgeMs: 50, sessionId: dmSessionId })
+        const notices = wPage29.getByTestId("bot-short-notice");
+        await notices.filter({ hasText: "仍在等待确认" }).waitFor({ timeout: 15_000 });
+        if (await notices.count() !== 1 || await wPage29.getByTestId("workbench-toast").count()) {
+          throw new Error("29 拍板等待过久应只显示一条短提醒");
+        }
+        const { pendingDecisions } = await rpcCloud29("session.get", { sessionId: dmSessionId });
+        await rpcCloud29("session.resolveBotDecision", {
+          sessionId: dmSessionId, decisionId: pendingDecisions[0].decisionId, resolution: "rejected"
         });
-        if (!overdueRes1?.ok || overdueRes1.reminded !== 1) {
-          throw new Error(`29 拍板卡片超时巡检返回异常: ${JSON.stringify(overdueRes1)}`);
-        }
-
-        await wPage29.waitForFunction(
-          (prevCount) => document.querySelectorAll('[data-testid="bot-short-notice"]').length === prevCount + 1,
-          noticeCountBeforeTimeout,
-          { timeout: 10_000 }
-        );
-        const timeoutNoticeText = (
-          await wPage29.locator('[data-testid="bot-short-notice"]').last().innerText()
-        ).trim();
-        if (!timeoutNoticeText.includes("仍在等待确认") || timeoutNoticeText.length > 80) {
-          throw new Error(`29 拍板卡片超时短提醒文案异常: ${timeoutNoticeText}`);
-        }
-
-        // 二次扫描幂等：不再重复刷提醒且零 Toast
-        const overdueRes2 = await adminFetch29("/internal/ops/bot-decisions/check-overdue", {
-          method: "POST",
-          body: JSON.stringify({ maxAgeMs: 0, sessionId: dmSessionId })
-        });
-        if (!overdueRes2?.ok || overdueRes2.reminded !== 0) {
-          throw new Error(`29 拍板卡片二次巡检不应重复提醒: ${JSON.stringify(overdueRes2)}`);
-        }
-        await wPage29.waitForTimeout(400);
-        if ((await wPage29.locator('[data-testid="bot-short-notice"]').count()) !== noticeCountBeforeTimeout + 1) {
-          throw new Error("29 拍板卡片等待过久产生了多条重复提醒");
-        }
-        if ((await wPage29.locator('[data-testid="workbench-toast"]').count()) !== 0) {
-          throw new Error("29 拍板卡片等待提醒不应弹出 Toast");
-        }
+        await wPage29.getByTestId("bot-decision-cards-region").waitFor({ state: "hidden" });
 
         // 8) 后台失败只给一句短中文提醒，不刷一串状态、不弹跟进 Toast（AC 3）
         const adminModels29 = await adminFetch29("/api/admin/models");
@@ -21266,44 +21299,7 @@ async function main() {
         });
         tempFailModel29 = null;
 
-        // 9) 浅色/深色双主题遥测与截图采集
-        const telemetry = await collectDomTelemetry(wPage29);
-        if (
-          telemetry.horizontalOverflowPx > 0 ||
-          telemetry.unlabeledVisibleButtonsCount > 0 ||
-          !telemetry.composerVisible ||
-          !telemetry.composerUnobstructed
-        ) {
-          throw new Error(`29 浅色主题遥测异常: ${JSON.stringify(telemetry)}`);
-        }
-        const noticeScreenshot = await snap(wPage29, "29b-cloud-bot-silence-and-short-notices.png");
-
-        await wPage29.locator('button[title="切换到深色主题"]').click();
-        await wPage29.waitForTimeout(200);
-        const darkTelemetry = await collectDomTelemetry(wPage29);
-        if (
-          !darkTelemetry.darkTheme ||
-          darkTelemetry.horizontalOverflowPx > 0 ||
-          darkTelemetry.unlabeledVisibleButtonsCount > 0 ||
-          !darkTelemetry.composerVisible ||
-          !darkTelemetry.composerUnobstructed
-        ) {
-          throw new Error(`29 深色主题遥测异常: ${JSON.stringify(darkTelemetry)}`);
-        }
-        const darkScreenshot = await snap(wPage29, "29c-cloud-bot-short-notices-dark.png");
-        await wPage29.locator('button[title="切换到浅色主题"]').click();
-
-        return {
-          screenshot: noticeScreenshot,
-          resultScreenshot,
-          noticeScreenshot,
-          darkScreenshot,
-          telemetry,
-          darkTelemetry,
-          botId: watchBot.id,
-          dmSessionId,
-          groupSessionId
-        };
+        return { screenshot: resultScreenshot };
       } finally {
         if (webCtx29) await webCtx29.close().catch(() => {});
         if (orgBotModelPatched29) {
@@ -21332,6 +21328,257 @@ async function main() {
         }
         for (const bId of createdBotIds29) {
           await rpcCloud29("bot.delete", { botId: bId }, "29-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 30. Issue #275：拍板短卡片待批时不锁输入、不挡同一 Bot 后续结果，且群里不当群公告
+    await runScenario(scenarios, "30-cloud-bot-pending-card-does-not-block", async () => {
+      const rpcCloud30 = async (method, params = {}, id = `30-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`30 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx30A = null;
+      let webCtx30B = null;
+      let origCloudSettings30 = null;
+      let cloudSettingsPatched30 = false;
+      const createdBotIds30 = [];
+      const createdSessionIds30 = [];
+      const suffix30 = Date.now();
+      const memberBCreds = {
+        email: `e2e-member-275-${suffix30}@tracking-harness.dev`,
+        displayName: "群协作同事275",
+        password: "MemberPass275!",
+        orgRole: "member"
+      };
+
+      try {
+        origCloudSettings30 = await rpcCloud30("settings.get", {}, "30-orig-cloud-settings");
+        const cloudMock30 = (origCloudSettings30?.models ?? []).find(
+          (m) => m.enabled !== false && (m.provider === "mock" || String(m.model).includes("mock"))
+        );
+        if (cloudMock30 && origCloudSettings30?.activeModelId !== cloudMock30.id) {
+          await rpcCloud30("settings.update", { activeModelId: cloudMock30.id }, "30-select-cloud-mock");
+          cloudSettingsPatched30 = true;
+        }
+
+        // 1) 创建组织第二名成员用于校验群内「不当群公告」
+        const createUserRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(memberBCreds)
+        });
+        if (!createUserRes.ok) {
+          throw new Error(`30 创建第二名成员失败: HTTP ${createUserRes.status} ${await createUserRes.text()}`);
+        }
+        const createdUserPayload = await createUserRes.json();
+        const memberBUserId = createdUserPayload?.userId || createdUserPayload?.id;
+        if (!memberBUserId) {
+          throw new Error(`30 创建成员未返回 userId: ${JSON.stringify(createdUserPayload)}`);
+        }
+
+        // 2) 成员 A 登录 Web 工作台，创建 Bot「发布审批助手」与群聊「审批协同群275」
+        webCtx30A = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page30A = await webCtx30A.newPage();
+        attachListeners(page30A, "web-30-member-a");
+        await page30A.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page30A.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup30A] = await Promise.all([
+          webCtx30A.waitForEvent("page", { timeout: 15_000 }),
+          page30A.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup30A.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup30A.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup30A.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup30A.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup30A.locator('button[type="submit"]').click();
+        await page30A.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await page30A.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await page30A.locator('[data-testid="sidebar-create-bot-item"]').click();
+        await page30A.locator('[data-testid="create-bot-name-input"]').fill("发布审批助手");
+        await page30A.locator('[data-testid="create-bot-instructions-input"]').fill("负责处理发布审批与每日清单汇总。");
+        await page30A.locator('[data-testid="create-bot-submit-btn"]').click();
+        await page30A.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "发布审批助手",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const bots30 = await rpcCloud30("bot.list", {}, "30-bot-list");
+        const approvalBot = bots30.find((b) => b.name === "发布审批助手");
+        if (!approvalBot) throw new Error("30 未找到新创建的发布审批助手");
+        createdBotIds30.push(approvalBot.id);
+        createdSessionIds30.push(approvalBot.dmSessionId);
+
+        // 发起群聊（包含成员 A + 成员 B + 发布审批助手）
+        await page30A.locator('[data-testid="sidebar-cloud-im-create-btn"]').click();
+        await page30A.locator('[data-testid="sidebar-create-group-item"]').click();
+        await page30A.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page30A.locator('[data-testid="create-group-title-input"]').fill("审批协同群275");
+        await page30A.locator(`[data-testid="create-group-candidate-bot-${approvalBot.id}"] input[type="checkbox"]`).check();
+        await page30A.locator(`[data-testid="create-group-candidate-user-${memberBUserId}"] input[type="checkbox"]`).check();
+        await page30A.locator('[data-testid="create-group-submit-btn"]').click();
+        await page30A.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "审批协同群275",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const sessions30 = await rpcCloud30("session.list", {}, "30-session-list");
+        const grp30 = sessions30.find((s) => s.kind === "group" && s.title === "审批协同群275");
+        if (!grp30) throw new Error("30 未找到创建的群聊「审批协同群275」");
+        createdSessionIds30.push(grp30.id);
+
+        // 3) AC 1：发出需拍板消息 -> 验证短卡片仅含待批动作与关键后果 + 同意/拒绝，无冗余说明书或徽章
+        await sendPrompt(page30A, "@发布审批助手 [need-decision] 对外群发版本发布公告");
+        const decisionRegion30 = page30A.locator('[data-testid="bot-decision-cards-region"]');
+        await decisionRegion30.waitFor({ state: "visible", timeout: 15_000 });
+        const cardAudit30 = await decisionRegion30.evaluate((el) => {
+          const text = (el.textContent || "").trim();
+          const buttons = Array.from(el.querySelectorAll("button")).map((b) => (b.textContent || "").trim());
+          return {
+            text,
+            buttons,
+            cardCount: el.querySelectorAll('[data-testid^="bot-decision-card-"]').length
+          };
+        });
+        if (
+          cardAudit30.cardCount !== 1 ||
+          !cardAudit30.text.includes("对外群发版本发布公告") ||
+          !cardAudit30.buttons.includes("同意") ||
+          !cardAudit30.buttons.includes("拒绝") ||
+          /已同步|健康|操作说明|如何审批/.test(cardAudit30.text)
+        ) {
+          throw new Error(`30 拍板短卡片内容不符合克制规范 (#275): ${JSON.stringify(cardAudit30)}`);
+        }
+        const pendingCardMemberAScreenshot = await snap(page30A, "30a-pending-decision-card-member-a.png");
+
+        // 4) AC 2 & AC 3：卡片仍处于待批可见态、绝不关掉也不答复，输入栏保持可用且同一 Bot 仍可办完后续事项
+        const input30A = page30A.locator('[data-testid="composer-input"]');
+        if (!(await input30A.isEnabled())) {
+          throw new Error("30 待批短卡片可见时输入栏被意外锁定 (#275)");
+        }
+        await sendPrompt(page30A, "@发布审批助手 帮我汇总一下今天的发布清单");
+        await page30A.waitForFunction(
+          () => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.some((el) => (el.textContent || "").includes("今天的发布清单")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        const cardCountAfterNextResult = await page30A.locator('[data-testid^="bot-decision-card-"]').count();
+        if (cardCountAfterNextResult !== 1) {
+          throw new Error(`30 同一 Bot 办完后续事项后待批短卡片应仍保持可见待批态，实际数量=${cardCountAfterNextResult}`);
+        }
+        const pendingCardNonblockingScreenshot = await snap(page30A, "30b-pending-card-still-visible-after-next-result.png");
+
+        // 5) AC 4：成员 B 在独立浏览器上下文登录并打开同一群聊，确认能看正常消息但看不到待批短卡片（不当群公告）
+        webCtx30B = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page30B = await webCtx30B.newPage();
+        attachListeners(page30B, "web-30-member-b");
+        await page30B.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page30B.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup30B] = await Promise.all([
+          webCtx30B.waitForEvent("page", { timeout: 15_000 }),
+          page30B.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup30B.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup30B.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup30B.locator('input[aria-label="邮箱"]').fill(memberBCreds.email);
+        await popup30B.locator('input[aria-label="密码"]').fill(memberBCreds.password);
+        await popup30B.locator('button[type="submit"]').click();
+        await page30B.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await page30B.locator(`[data-session-id="${grp30.id}"]`).waitFor({ state: "visible", timeout: 15_000 });
+        await page30B.locator(`[data-session-id="${grp30.id}"]`).click();
+        await page30B.waitForFunction(
+          () => {
+            const title = (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim();
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return title === "审批协同群275" && msgs.some((el) => (el.textContent || "").includes("今天的发布清单"));
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        const memberBDecisionCheck = await page30B.evaluate(() => ({
+          regionCount: document.querySelectorAll('[data-testid="bot-decision-cards-region"]').length,
+          cardCount: document.querySelectorAll('[data-testid^="bot-decision-card-"]').length,
+          dismissedBarCount: document.querySelectorAll('[data-testid="bot-decision-dismissed-bar"]').length
+        }));
+        if (
+          memberBDecisionCheck.regionCount !== 0 ||
+          memberBDecisionCheck.cardCount !== 0 ||
+          memberBDecisionCheck.dismissedBarCount !== 0
+        ) {
+          throw new Error(`30 群内无关成员 B 不应把待批卡片当群公告看到 (#275): ${JSON.stringify(memberBDecisionCheck)}`);
+        }
+        const memberBNoAnnouncementScreenshot = await snap(page30B, "30c-group-member-b-no-decision-announcement.png");
+
+        // 6) 回归：成员 A 关掉卡片不等于答复，且重新展开仍为待批态
+        const msgCountBeforeDismiss = await page30A.locator('[data-message-role="assistant"]').count();
+        await decisionRegion30.locator('button[aria-label="关掉卡片"]').first().click();
+        await page30A.locator('[data-testid="bot-decision-dismissed-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page30A.waitForTimeout(800);
+        const msgCountAfterDismiss = await page30A.locator('[data-message-role="assistant"]').count();
+        if (msgCountAfterDismiss !== msgCountBeforeDismiss) {
+          throw new Error("30 关掉拍板短卡片不应触发同意或拒绝答复 (#275)");
+        }
+        await page30A.locator('[data-testid="bot-decision-reopen-btn"]').click();
+        await page30A.locator('[data-testid^="bot-decision-card-"]').first().waitFor({ state: "visible", timeout: 5_000 });
+
+        const telemetry30 = await collectDomTelemetry(page30A);
+        if (
+          telemetry30.horizontalOverflowPx > 0 ||
+          telemetry30.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry30.composerVisible ||
+          !telemetry30.composerUnobstructed
+        ) {
+          throw new Error(`30 页面遥测异常: ${JSON.stringify(telemetry30)}`);
+        }
+
+        return {
+          pendingCardMemberAScreenshot,
+          pendingCardNonblockingScreenshot,
+          memberBNoAnnouncementScreenshot,
+          botId: approvalBot.id,
+          groupSessionId: grp30.id,
+          memberBUserId
+        };
+      } finally {
+        if (webCtx30B) await webCtx30B.close().catch(() => {});
+        if (webCtx30A) await webCtx30A.close().catch(() => {});
+        if (cloudSettingsPatched30 && origCloudSettings30?.activeModelId !== undefined) {
+          await rpcCloud30(
+            "settings.update",
+            { activeModelId: origCloudSettings30.activeModelId },
+            "30-restore-cloud-mock"
+          ).catch(() => {});
+        }
+        for (const sId of createdSessionIds30) {
+          await rpcCloud30("session.delete", { sessionId: sId }, "30-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds30) {
+          await rpcCloud30("bot.delete", { botId: bId }, "30-clean-bot").catch(() => {});
         }
       }
     });

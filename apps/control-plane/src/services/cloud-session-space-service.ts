@@ -862,7 +862,19 @@ export class CloudSessionSpaceService {
     },
     actor: { userId: string; orgId: string }
   ): Promise<SessionSummary> {
+    const row = await this.getSessionRowOrThrow(sessionId);
     await this.assertSessionAccess(sessionId, actor);
+    if (
+      patch.groupId !== undefined &&
+      patch.groupId !== null &&
+      (row.kind === "bot_dm" || row.kind === "group")
+    ) {
+      throw new HttpError(
+        400,
+        "INVALID_SESSION_GROUP_TARGET",
+        "Bot 私聊与群聊不支持加入会话分组。"
+      );
+    }
     if (patch.groupId) {
       const grp = await this.db.query(
         "SELECT id FROM cc_cloud_session_groups WHERE id = $1 AND org_id = $2 AND owner_user_id = $3",

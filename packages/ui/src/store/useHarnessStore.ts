@@ -7121,7 +7121,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   moveSessionToGroup: async (sessionId: string, groupId: string | null) => {
-    const { client, sessionGroups, activeSessionId, showToast } = get();
+    const { client, sessionGroups, sessions, activeSessionId, showToast } = get();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (target && isBotOrGroupSession(target) && groupId !== null) {
+      showToast("Bot 私聊与群聊不能加入会话分组");
+      return;
+    }
     const updated = await client.call("session.update", {
       sessionId,
       groupId
@@ -7130,7 +7135,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
     }));
     syncCurrentBucketMetaToCache(get());
-    if (activeSessionId === sessionId) {
+    if (activeSessionId === sessionId && !isBotOrGroupSession(updated)) {
       void refreshBaselineContext(get, set);
     }
     if (groupId) {
@@ -7465,7 +7470,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     });
     set((s) => ({ sessionGroups: [...s.sessionGroups, created] }));
     syncCurrentBucketMetaToCache(get());
-    if (assignSessionId) {
+    const assignTarget = assignSessionId
+      ? get().sessions.find((s) => s.id === assignSessionId)
+      : undefined;
+    if (assignSessionId && !(assignTarget && isBotOrGroupSession(assignTarget))) {
       await get().moveSessionToGroup(assignSessionId, created.id);
     } else {
       showToast(`已创建分组「${created.name}」`);

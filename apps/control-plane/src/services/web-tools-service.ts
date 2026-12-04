@@ -26,6 +26,7 @@ import {
 import type { LlmExecutionTokenPayload } from "../auth/auth-service.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, maskApiKey } from "../db/crypto.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableIso, toNum } from "../errors.js";
 import { DeepSeekWebToolsAdapter } from "../web-tools/deepseek-adapter.js";
 import {
@@ -1220,9 +1221,25 @@ export class WebToolsService {
 
   async getUsageSummary(
     orgId: string,
-    range: "today" | "7d" | "30d" = "30d",
-    limit = 50
-  ): Promise<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[] }> {
+    rangeOrOpts:
+      | "today"
+      | "7d"
+      | "30d"
+      | {
+          range?: "today" | "7d" | "30d";
+          query?: string;
+          toolName?: WebToolName;
+          status?: WebToolLogStatus;
+          limit?: number;
+          offset?: number;
+        } = "30d",
+    legacyLimit = 50
+  ): Promise<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[]; total: number }> {
+    const opts =
+      typeof rangeOrOpts === "string"
+        ? { range: rangeOrOpts, limit: legacyLimit }
+        : (rangeOrOpts ?? {});
+    const range = opts.range === "today" || opts.range === "7d" || opts.range === "30d" ? opts.range : "30d";
     const sinceIso = resolveRangeSinceIso(range);
     const aggRes = await this.db.query<{
       total_requests: string | number;
@@ -1267,20 +1284,55 @@ export class WebToolsService {
       estimatedCostUsd: toNum(row?.estimated_cost_usd)
     };
 
-    const safeLimit = Math.min(200, Math.max(1, limit));
+    const clauses = ["l.org_id = $1", "l.created_at >= $2::timestamptz"];
+    const params: unknown[] = [orgId, sinceIso];
+
+    if (opts.toolName) {
+      params.push(opts.toolName);
+      clauses.push(`l.tool_name = $${params.length}`);
+    }
+    if (opts.status) {
+      params.push(opts.status);
+      clauses.push(`l.status = $${params.length}`);
+    }
+    if (opts.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(opts.query.trim())}%`);
+      const p = `$${params.length}`;
+      clauses.push(
+        `(l.query_or_domain ILIKE ${p} ESCAPE '\\' OR COALESCE(u.email, l.user_id) ILIKE ${p} ESCAPE '\\' OR l.provider_type ILIKE ${p} ESCAPE '\\')`
+      );
+    }
+
+    const whereSql = `WHERE ${clauses.join(" AND ")}`;
+    const countRes = await this.db.query<{ cnt: string | number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM cc_web_tool_usage_logs l
+       LEFT JOIN cc_users u ON l.user_id = u.id
+       ${whereSql}`,
+      params
+    );
+    const total = Number(countRes.rows[0]?.cnt ?? 0);
+
+    const { limit, offset } = parsePaginationParams(
+      { limit: opts.limit, offset: opts.offset },
+      { limit: 20, maxLimit: 200 }
+    );
+    params.push(limit, offset);
+
     const logsRes = await this.db.query<WebToolUsageLogRow>(
       `SELECT l.*, u.email AS user_email
        FROM cc_web_tool_usage_logs l
        LEFT JOIN cc_users u ON l.user_id = u.id
-       WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz
-       ORDER BY l.created_at DESC
-       LIMIT $3`,
-      [orgId, sinceIso, safeLimit]
+       ${whereSql}
+       ORDER BY l.created_at DESC, l.id DESC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
     );
 
     return {
       stats,
-      logs: logsRes.rows.map(mapUsageLogRow)
+      logs: logsRes.rows.map(mapUsageLogRow),
+      total
     };
   }
 }

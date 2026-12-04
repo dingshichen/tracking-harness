@@ -1,5 +1,6 @@
 import type { AuditLogRecord } from "@tracking-harness/protocol";
 import type { PgQueryable } from "../db/client.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { newId, toIso } from "../errors.js";
 
 export interface RecordAuditInput {
@@ -107,7 +108,9 @@ export class AuditService {
 
     if (query.orgId) pushCond("org_id = ?", query.orgId);
     if (query.actorUserId) pushCond("actor_user_id = ?", query.actorUserId);
-    if (query.action) pushCond("action = ?", query.action);
+    if (query.action?.trim()) {
+      pushCond("action ILIKE ? ESCAPE '\\'", `%${escapeSqlLikePattern(query.action.trim())}%`);
+    }
     if (query.targetType) pushCond("target_type = ?", query.targetType);
     if (query.result) pushCond("result = ?", query.result);
     if (query.from) pushCond("created_at >= ?::timestamptz", query.from);
@@ -120,12 +123,14 @@ export class AuditService {
     );
     const total = Number(countRes.rows[0]?.cnt ?? 0);
 
-    const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
-    const offset = Math.max(query.offset ?? 0, 0);
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 50, maxLimit: 200 }
+    );
     params.push(limit, offset);
 
     const rowsRes = await this.db.query<AuditRow>(
-      `SELECT * FROM cc_audit_logs ${whereSql} ORDER BY created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      `SELECT * FROM cc_audit_logs ${whereSql} ORDER BY created_at DESC, id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
 

@@ -523,9 +523,7 @@ export async function createControlPlaneServer(
   const configuredOpsToken =
     options.opsToken?.trim() || process.env.CONTROL_PLANE_OPS_TOKEN?.trim() || "";
 
-  const assertOpsAuthorized = async (
-    req: FastifyRequest
-  ): Promise<{ mode: "ops_token" } | { mode: "admin_jwt"; orgId: string }> => {
+  const assertOpsAuthorized = async (req: FastifyRequest): Promise<void> => {
     const opsHeader = req.headers["x-control-plane-ops-token"];
     if (
       configuredOpsToken &&
@@ -533,13 +531,13 @@ export async function createControlPlaneServer(
       opsHeader.trim() &&
       timingSafeTokenEquals(opsHeader.trim(), configuredOpsToken)
     ) {
-      return { mode: "ops_token" };
+      return;
     }
     const authHeader = req.headers.authorization;
     if (typeof authHeader === "string" && authHeader.trim()) {
       const ctx = await requireAuth(req, authService);
       assertOrgRole(ctx, ["org_admin"]);
-      return { mode: "admin_jwt", orgId: ctx.activeOrg.id };
+      return;
     }
     throw new HttpError(401, "OPS_UNAUTHORIZED", "Unauthorized: valid ops token or admin credential required.");
   };
@@ -600,35 +598,6 @@ export async function createControlPlaneServer(
     return sandboxUpgradeService.triggerRollout({
       orgId: typeof body.orgId === "string" && body.orgId.trim() ? body.orgId.trim() : undefined
     });
-  });
-
-  app.post("/internal/ops/bot-decisions/check-overdue", async (req) => {
-    const caller = await assertOpsAuthorized(req);
-    const body = (req.body ?? {}) as {
-      maxAgeMs?: unknown;
-      sessionId?: unknown;
-      orgId?: unknown;
-    };
-    const maxAgeMs =
-      typeof body.maxAgeMs === "number" && Number.isFinite(body.maxAgeMs) && body.maxAgeMs >= 0
-        ? body.maxAgeMs
-        : undefined;
-    const sessionId =
-      typeof body.sessionId === "string" && body.sessionId.trim()
-        ? body.sessionId.trim()
-        : undefined;
-    const scopedOrgId =
-      caller.mode === "admin_jwt"
-        ? caller.orgId
-        : typeof body.orgId === "string" && body.orgId.trim()
-          ? body.orgId.trim()
-          : undefined;
-    const reminded = await cloudBotService.checkOverdueDecisions({
-      ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      ...(scopedOrgId ? { orgId: scopedOrgId } : {})
-    });
-    return { ok: true, reminded };
   });
 
   registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });

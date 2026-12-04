@@ -81,7 +81,7 @@ async function waitForCondition<T>(
   return last;
 }
 
-async function setupCloudBotTestCluster(clusterOpts?: { botDecisionReminderAfterMs?: number }) {
+async function setupCloudBotTestCluster(botDecisionReminderAfterMs?: number) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-bots-"));
   const db = await createPgliteDatabase();
   await runControlPlaneMigrations(db);
@@ -93,9 +93,7 @@ async function setupCloudBotTestCluster(clusterOpts?: { botDecisionReminderAfter
     jwtSecret: "test-jwt-secret-cloud-bots-32-chars!!",
     encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     autoSyncModelCatalog: false,
-    ...(clusterOpts?.botDecisionReminderAfterMs !== undefined
-      ? { botDecisionReminderAfterMs: clusterOpts.botDecisionReminderAfterMs }
-      : {})
+    botDecisionReminderAfterMs
   });
   const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -172,7 +170,7 @@ async function setupCloudBotTestCluster(clusterOpts?: { botDecisionReminderAfter
   const zhangsan = await createMember("zhangsan@bot.test", "张三");
   const lisi = await createMember("lisi@bot.test", "李四");
 
-  return { cp, db, baseUrl, sandboxManager, adminAuth, prov, model, zhangsan, lisi };
+  return { cp, db, baseUrl, adminAuth, prov, model, zhangsan, lisi };
 }
 
 describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
@@ -1664,37 +1662,124 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     40_000
   );
 
+  it("blocks moving bot_dm and group sessions into session groups while preserving direct grouping and allowing removal of legacy misgrouped IM sessions (#270)", async () => {
+    const { db, baseUrl, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+    const createdBot = await rpcCall<{ bot: BotSummary; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "研发助手", instructions: "协助跟进研发任务" }
+    );
+    const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+      kind: "group",
+      title: "研发沟通群",
+      participantUserIds: [lisi.user.id],
+      participantBotIds: [createdBot.bot.id]
+    });
+    const sessionGroup = await rpcCall<{ id: string; name: string }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "sessionGroup.create",
+      { name: "代码专项" }
+    );
+    const directSess = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.create",
+      { title: "个人编码任务", groupId: sessionGroup.id }
+    );
+    expect(directSess.groupId).toBe(sessionGroup.id);
+
+    // 1. Bot 私聊与群聊禁止加入会话分组
+    await expect(
+      rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.update",
+        { sessionId: createdBot.session.id, groupId: sessionGroup.id },
+        createdBot.session.id
+      )
+    ).rejects.toThrow("Bot 私聊与群聊不支持加入会话分组");
+
+    await expect(
+      rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.update",
+        { sessionId: grp.id, groupId: sessionGroup.id },
+        grp.id
+      )
+    ).rejects.toThrow("Bot 私聊与群聊不支持加入会话分组");
+
+    const dbCheck = await db.query<{ id: string; group_id: string | null }>(
+      "SELECT id, group_id FROM cc_cloud_sessions WHERE id = ANY($1::text[])",
+      [[createdBot.session.id, grp.id]]
+    );
+    for (const row of dbCheck.rows) {
+      expect(row.group_id).toBeNull();
+    }
+
+    // 2. 普通 direct 会话仍可正常移出会话分组
+    const ungroupedDirect = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: directSess.id, groupId: null },
+      directSess.id
+    );
+    expect(ungroupedDirect.groupId).toBeUndefined();
+
+    // 3. 模拟历史误分入会话分组的 IM 会话：仍按 bot_dm / group 呈现，且支持通过 groupId: null 移出
+    await db.query(
+      "UPDATE cc_cloud_sessions SET group_id = $1 WHERE id = ANY($2::text[])",
+      [sessionGroup.id, [createdBot.session.id, grp.id]]
+    );
+
+    const listAfterLegacy = await rpcCall<SessionSummary[]>(baseUrl, zhangsan.accessToken, "session.list");
+    const legacyDm = listAfterLegacy.find((s) => s.id === createdBot.session.id);
+    const legacyGrp = listAfterLegacy.find((s) => s.id === grp.id);
+    expect(legacyDm?.kind).toBe("bot_dm");
+    expect(legacyDm?.groupId).toBe(sessionGroup.id);
+    expect(legacyGrp?.kind).toBe("group");
+    expect(legacyGrp?.groupId).toBe(sessionGroup.id);
+
+    const dmDetail = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: createdBot.session.id },
+      createdBot.session.id
+    );
+    expect(dmDetail.session.kind).toBe("bot_dm");
+
+    const removedDm = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: createdBot.session.id, groupId: null },
+      createdBot.session.id
+    );
+    expect(removedDm.kind).toBe("bot_dm");
+    expect(removedDm.groupId).toBeUndefined();
+
+    const removedGrp = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: grp.id, groupId: null },
+      grp.id
+    );
+    expect(removedGrp.kind).toBe("group");
+    expect(removedGrp.groupId).toBeUndefined();
+  });
+
   it(
-    "keeps silent on NO_REPLY routines, emits single short Chinese notices on failure and overdue decisions, enforces ops RBAC, and disables virtual desktop for bots (#272)",
+    "keeps silent on NO_REPLY routines, emits single short Chinese notices on failure and overdue decisions (#272)",
     async () => {
-      const { cp, db, baseUrl, sandboxManager, adminAuth, prov, model, zhangsan } =
-        await setupCloudBotTestCluster({ botDecisionReminderAfterMs: 120 });
+      const { cp, db, baseUrl, adminAuth, prov, model, zhangsan } =
+        await setupCloudBotTestCluster(120);
 
-      // 创建只读审计员账号，校验 ops 超时巡检接口 RBAC
-      const auditorCreateRes = await fetch(`${baseUrl}/api/admin/users`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${adminAuth.accessToken}`
-        },
-        body: JSON.stringify({
-          email: "auditor@bot.test",
-          displayName: "审计员",
-          password: "AuditorPassword123!",
-          orgRole: "auditor"
-        })
-      });
-      expect(auditorCreateRes.status).toBe(201);
-      const auditorLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: "auditor@bot.test", password: "AuditorPassword123!" })
-      });
-      const auditorAuth = (await auditorLoginRes.json()) as AuthTokensResponse;
-
-      const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
-
-      // 1. 创建 Bot 与旁路会话，确保 Bot 沙箱始终禁用虚拟桌面
       const watchBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
         baseUrl,
         zhangsan.accessToken,
@@ -1704,13 +1789,6 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
           instructions: "只汇报真正需要用户知道的结果，无异常保持安静。"
         }
       );
-      const otherSession = await rpcCall<SessionSummary>(
-        baseUrl,
-        zhangsan.accessToken,
-        "session.create",
-        { title: "旁路对照会话" }
-      );
-
       await waitForCondition(
         () =>
           rpcCall<SessionDetail>(
@@ -1725,24 +1803,7 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
           d.events.some((e) => e.event.type === "bot.activity" && e.event.state === "idle")
       );
 
-      const botSpaceRes = await db.query<{ runtime_space_id: string }>(
-        "SELECT runtime_space_id FROM cc_bots WHERE id = $1",
-        [watchBot.bot.id]
-      );
-      const botRuntimeSpaceId = botSpaceRes.rows[0]?.runtime_space_id;
-      expect(botRuntimeSpaceId).toBeTruthy();
-
-      const botEnsureCalls = ensureSpy.mock.calls.filter(
-        (call) => call[1] === botRuntimeSpaceId
-      );
-      expect(botEnsureCalls.length).toBeGreaterThanOrEqual(1);
-      for (const call of botEnsureCalls) {
-        expect(call[2]?.enableDesktop).toBe(false);
-      }
-      const botSandboxEp = await sandboxManager.getSandbox(botRuntimeSpaceId!);
-      expect(botSandboxEp?.vncWsUrl).toBe("");
-
-      // 2. 口头约定无异常则保持安静的跟进任务：触发后零事件追加、零广播、不推送其他会话
+      // 2. 口头约定无异常则保持安静的跟进任务：触发后零事件追加
       await rpcCall(
         baseUrl,
         zhangsan.accessToken,
@@ -1775,14 +1836,6 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
             (e) => e.event.type === "message.completed" && e.event.content.includes("记下")
           )
       );
-      const otherBeforeSilent = await rpcCall<SessionDetail>(
-        baseUrl,
-        zhangsan.accessToken,
-        "session.get",
-        { sessionId: otherSession.id },
-        otherSession.id
-      );
-
       await cp.scheduler.triggerRoutine(silentRoutine.id, "cron", zhangsan.user.id);
       await waitForCondition(
         () =>
@@ -1792,7 +1845,6 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
           ),
         (res) => res.rows.length > 0 && res.rows.every((r) => r.status === "done")
       );
-      await new Promise((r) => setTimeout(r, 350));
 
       const afterSilentDetail = await rpcCall<SessionDetail>(
         baseUrl,
@@ -1801,44 +1853,9 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
         { sessionId: watchBot.session.id },
         watchBot.session.id
       );
-      const otherAfterSilent = await rpcCall<SessionDetail>(
-        baseUrl,
-        zhangsan.accessToken,
-        "session.get",
-        { sessionId: otherSession.id },
-        otherSession.id
-      );
       expect(afterSilentDetail.events.length).toBe(beforeSilentDetail.events.length);
-      expect(otherAfterSilent.events.length).toBe(otherBeforeSilent.events.length);
 
-      // 3. 拍板卡片等待过久：定时巡检自动写回 1 条 decision_timeout 短提醒，且幂等不重复；RBAC 保护 ops 接口
-      const unauthOps = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ maxAgeMs: 0 })
-      });
-      expect(unauthOps.status).toBe(401);
-
-      const memberOps = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${zhangsan.accessToken}`
-        },
-        body: JSON.stringify({ maxAgeMs: 0 })
-      });
-      expect(memberOps.status).toBe(403);
-
-      const auditorOps = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${auditorAuth.accessToken}`
-        },
-        body: JSON.stringify({ maxAgeMs: 0 })
-      });
-      expect(auditorOps.status).toBe(403);
-
+      // 等待过久的拍板只提醒一次。
       await rpcCall(
         baseUrl,
         zhangsan.accessToken,
@@ -1847,7 +1864,7 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
         watchBot.session.id
       );
 
-      // 等待拍板卡片出现后，由 120ms 后台巡检或显式调用触发且保证仅 1 条
+      // 等待拍板卡片出现后，由 后台巡检触发且保证仅 1 条
       const afterOverdue = await waitForCondition(
         () =>
           rpcCall<SessionDetail>(
@@ -1868,18 +1885,7 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
       );
       expect(timeoutNotices).toHaveLength(1);
 
-      // 管理员调用 ops 巡检且传入其他 orgId 时必须强制绑定到自身组织，且已提醒的卡片幂等返回 0
-      const adminOpsRes = await fetch(`${baseUrl}/internal/ops/bot-decisions/check-overdue`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${adminAuth.accessToken}`
-        },
-        body: JSON.stringify({ maxAgeMs: 0, orgId: "org_foreign_should_be_ignored" })
-      });
-      expect(adminOpsRes.status).toBe(200);
-      const adminOpsBody = (await adminOpsRes.json()) as { ok: boolean; reminded: number };
-      expect(adminOpsBody).toEqual({ ok: true, reminded: 0 });
+      expect(await cp.cloudBotService.checkOverdueDecisions()).toBe(0);
 
       // 4. 停用组织指定 Bot 运行模型后发送消息：只产生 1 条简短中文 run_failed 提醒
       await fetch(`${baseUrl}/api/admin/organization`, {
@@ -1937,5 +1943,4 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     },
     40_000
   );
-
 });

@@ -373,21 +373,41 @@ describe("control-plane web tools governance and DeepSeek adapter", () => {
     expect(deniedFetchRes.statusCode).toBe(403);
     expect(deniedFetchRes.json<{ code: string }>().code).toBe("TOOL_DENIED_BY_POLICY");
 
-    // 9. 验证调用统计汇总、审计日志无明文密钥
+    // 9. 验证调用统计汇总、服务端分页过滤、审计日志无明文密钥
     const usageRes = await cp.app.inject({
       method: "GET",
-      url: "/api/admin/web-tools/usage?range=30d",
+      url: "/api/admin/web-tools/usage?range=30d&limit=2&offset=0",
       headers: auditorAuth
     });
     expect(usageRes.statusCode).toBe(200);
     const usageBody = usageRes.json<{
       stats: { totalRequests: number; searchRequests: number; fetchRequests: number; deniedCount: number; notFoundCount: number };
       logs: Array<{ queryOrDomain: string }>;
+      total: number;
     }>();
     expect(usageBody.stats.totalRequests).toBeGreaterThanOrEqual(6);
     expect(usageBody.stats.searchRequests).toBe(2);
     expect(usageBody.stats.notFoundCount).toBe(1);
     expect(usageBody.stats.deniedCount).toBe(3);
+    expect(usageBody.total).toBe(usageBody.stats.totalRequests);
+    expect(usageBody.logs).toHaveLength(2);
+
+    const usagePage2Res = await cp.app.inject({
+      method: "GET",
+      url: "/api/admin/web-tools/usage?range=30d&toolName=web_search&status=ok&limit=1&offset=1",
+      headers: auditorAuth
+    });
+    expect(usagePage2Res.statusCode).toBe(200);
+    const usagePage2Body = usagePage2Res.json<{
+      stats: { totalRequests: number };
+      logs: Array<{ queryOrDomain: string; toolName: string; status: string }>;
+      total: number;
+    }>();
+    expect(usagePage2Body.stats.totalRequests).toBe(usageBody.stats.totalRequests);
+    expect(usagePage2Body.total).toBe(2);
+    expect(usagePage2Body.logs).toHaveLength(1);
+    expect(usagePage2Body.logs[0]?.toolName).toBe("web_search");
+    expect(usagePage2Body.logs[0]?.status).toBe("ok");
 
     const auditRes = await cp.app.inject({
       method: "GET",
