@@ -635,15 +635,8 @@ export class BotDirectoryService {
 
     await this.hooks?.onBotDeleted?.(row.id, dmSessionIds, routineIds);
 
-    await this.sandboxManager.removeSandbox?.(row.runtime_space_id).catch(() => {});
-    if (!this.sandboxManager.removeSandbox) {
-      await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
-    }
-
     await this.db.transaction(async (tx) => {
-      if (routineIds.length > 0) {
-        await tx.query("DELETE FROM cc_routines WHERE id = ANY($1::text[])", [routineIds]);
-      }
+      await tx.query("DELETE FROM cc_routines WHERE org_id = $1 AND bot_id = $2", [orgId, row.id]);
       await tx.query(
         "DELETE FROM cc_session_participants WHERE participant_type = 'bot' AND participant_id = $1",
         [row.id]
@@ -657,8 +650,18 @@ export class BotDirectoryService {
         );
         await tx.query("DELETE FROM cc_cloud_sessions WHERE id = ANY($1::text[])", [dmSessionIds]);
       }
+      await tx.query(
+        "DELETE FROM cc_cloud_sessions WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2",
+        [orgId, row.id]
+      );
+      await tx.query("DELETE FROM cc_bot_avatars WHERE bot_id = $1", [row.id]);
       await tx.query("DELETE FROM cc_bots WHERE id = $1 AND org_id = $2", [row.id, orgId]);
     });
+
+    await this.sandboxManager.removeSandbox?.(row.runtime_space_id).catch(() => {});
+    if (!this.sandboxManager.removeSandbox) {
+      await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
+    }
 
     await this.audit.record({
       orgId,

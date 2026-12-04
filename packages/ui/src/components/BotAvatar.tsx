@@ -98,7 +98,13 @@ const COLOR_META_MAP = new Map<BotAvatarColor, BotAvatarColorMeta>(
   BOT_AVATAR_COLOR_META.map((item) => [item.id, item])
 );
 
-const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif"
+]);
 const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
 
 export function normalizeBotAvatarError(err: unknown, fallback: string): string {
@@ -148,9 +154,11 @@ export const BotAvatarView: React.FC<BotAvatarViewProps> = ({
   testId
 }) => {
   const controlCenterClient = useHarnessStore((s) => s.controlCenterClient);
+  const controlCenterUrl = useHarnessStore((s) => s.controlCenterUrl);
+  const authStatus = useHarnessStore((s) => s.authStatus);
   const resolved: BotAvatar = avatar ?? DEFAULT_BOT_AVATAR;
   const uploadUrl = resolved.kind === "upload" ? resolved.url : "";
-  const baseUrl = controlCenterClient.getBaseUrl();
+  const baseUrl = controlCenterClient.getBaseUrl() || controlCenterUrl;
 
   const [loaded, setLoaded] = useState<{ url: string; baseUrl: string; src: string } | null>(null);
   const resolvedSrc = getCachedBotAvatarUrl(baseUrl, uploadUrl) ??
@@ -169,7 +177,7 @@ export const BotAvatarView: React.FC<BotAvatarViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [controlCenterClient, baseUrl, uploadUrl]);
+  }, [controlCenterClient, baseUrl, authStatus, uploadUrl]);
 
   const sizeStyle = SIZE_CLASSES[size];
 
@@ -232,7 +240,15 @@ export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
 }) => {
   const uploadBotAvatar = useHarnessStore((s) => s.uploadBotAvatar);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  onUploadingChangeRef.current = onUploadingChange;
   const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      onUploadingChangeRef.current?.(false);
+    };
+  }, []);
 
   const activePreset: BotAvatarPresetId =
     value.kind === "preset" ? value.presetId : DEFAULT_BOT_AVATAR.presetId;

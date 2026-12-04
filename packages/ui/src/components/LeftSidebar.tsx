@@ -377,6 +377,15 @@ export const LeftSidebar: React.FC = () => {
     return map;
   }, [bots]);
 
+  const liveBotIdSet = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
+
+  useEffect(() => {
+    setSelectedGroupBotIds((prev) => {
+      const next = prev.filter((id) => liveBotIdSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [liveBotIdSet]);
+
   const groupChatCandidates = useMemo<
     Array<{ key: string; kind: "bot" | "user"; id: string; name: string; avatar?: BotAvatar }>
   >(() => {
@@ -2100,7 +2109,7 @@ export const LeftSidebar: React.FC = () => {
                 data-testid="create-bot-avatar-trigger"
                 aria-label="头像"
                 aria-expanded={botAvatarPickerOpen}
-                disabled={botCreateSubmitting}
+                disabled={botCreateSubmitting || botAvatarUploading}
                 onClick={() => setBotAvatarPickerOpen((prev) => !prev)}
                 className={`mt-5 shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   botAvatarPickerOpen ? "ring-2 ring-accent" : ""
@@ -2210,7 +2219,8 @@ export const LeftSidebar: React.FC = () => {
             onSubmit={(e) => {
               e.preventDefault();
               if (groupChatSubmitting) return;
-              if (selectedGroupUserIds.length === 0 && selectedGroupBotIds.length === 0) {
+              const activeBotIds = selectedGroupBotIds.filter((id) => liveBotIdSet.has(id));
+              if (selectedGroupUserIds.length === 0 && activeBotIds.length === 0) {
                 setGroupChatError("请至少选择一位成员");
                 return;
               }
@@ -2221,7 +2231,7 @@ export const LeftSidebar: React.FC = () => {
                   await createCloudGroupSession({
                     title: groupChatTitleDraft.trim() || undefined,
                     participantUserIds: selectedGroupUserIds,
-                    participantBotIds: selectedGroupBotIds
+                    participantBotIds: activeBotIds
                   });
                   setGroupChatDialogOpen(false);
                 } catch (err) {

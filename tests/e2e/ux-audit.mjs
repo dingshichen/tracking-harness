@@ -21371,6 +21371,150 @@ async function main() {
           throw new Error(`27 未登录读取 Bot 上传头像应返回 401 (status=${unauthAvatarRes27.status})`);
         }
 
+        // 6c) 回归 #340/#342：带非默认预置头像创建新 Bot、自定义内切 Bot 保存保留已保存状态及切回预置头像、删 Bot 后发起群聊/现有群添加成员即时与刷新后均剔除
+        await wPage27.locator('[data-testid="sidebar-bots-section-add-btn"]').click();
+        const createForm340 = wPage27.locator('[data-testid="create-bot-dialog-form"]');
+        await createForm340.waitFor({ state: "visible", timeout: 5_000 });
+        await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
+        await wPage27.locator('[data-testid="bot-avatar-preset-compass"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-color-ocean"]').click();
+        await wPage27.waitForFunction(
+          () => {
+            const p = document.querySelector('[data-testid="create-bot-avatar-preview"]');
+            return (
+              p?.getAttribute("data-bot-avatar-kind") === "preset" &&
+              p?.getAttribute("data-bot-avatar-preset") === "compass" &&
+              p?.getAttribute("data-bot-avatar-color") === "ocean"
+            );
+          },
+          undefined,
+          { timeout: 5_000 }
+        );
+        await wPage27.locator('[data-testid="create-bot-name-input"]').fill("预置头像临时助手");
+        await wPage27.locator('[data-testid="create-bot-instructions-input"]').fill("验证新建预置头像与删除剔除。");
+        await wPage27.locator('[data-testid="create-bot-submit-btn"]').click();
+
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "预置头像临时助手",
+          undefined,
+          { timeout: 15_000 }
+        );
+        const botsAfterTempCreate27 = await rpcCloud27("bot.list", {}, "27-list-temp-bot");
+        const tempBot27 = botsAfterTempCreate27.find((b) => b.name === "预置头像临时助手");
+        if (!tempBot27) throw new Error("27 创建预置头像临时助手失败 (#340)");
+        createdBotIds27.push(tempBot27.id);
+        createdSessionIds27.push(tempBot27.dmSessionId);
+
+        const tempPresetCheck = await wPage27.evaluate((dmSessionId) => {
+          const header = document.querySelector('[data-testid="header-im-bot-avatar"]');
+          const detail = document.querySelector('[data-testid="im-detail-bot-avatar"]');
+          const side = document.querySelector(`[data-testid="sidebar-bot-avatar-${dmSessionId}"]`);
+          const pick = (el) => ({
+            kind: el?.getAttribute("data-bot-avatar-kind"),
+            preset: el?.getAttribute("data-bot-avatar-preset"),
+            color: el?.getAttribute("data-bot-avatar-color")
+          });
+          return { header: pick(header), detail: pick(detail), side: pick(side) };
+        }, tempBot27.dmSessionId);
+        for (const [locName, val] of Object.entries(tempPresetCheck)) {
+          if (val.kind !== "preset" || val.preset !== "compass" || val.color !== "ocean") {
+            throw new Error(`27 创建非默认预置头像未同步至 ${locName} (#340): ${JSON.stringify(tempPresetCheck)}`);
+          }
+        }
+
+        // 在「自定义」中跨 Bot 切换：上传图切回预置头像并保存，必须停留在目标 Bot 且持续展示「已保存」
+        await wPage27.locator('aside[aria-label="左侧导航栏"] button:has-text("自定义")').first().click();
+        await wPage27.locator('[data-testid="customize-bot-name-input"]').waitFor({ state: "visible", timeout: 10_000 });
+        await wPage27.locator(`[data-testid="customize-select-bot-${createdBot.id}"]`).click();
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-name-input"]')?.value || "") === "发布总管",
+          undefined,
+          { timeout: 5_000 }
+        );
+        await wPage27.locator('[data-testid="customize-bot-avatar-trigger"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-preset-feather"]').click();
+        await wPage27.locator('[data-testid="bot-avatar-color-sage"]').click();
+        await wPage27.locator('[data-testid="customize-bot-save-btn"]').click();
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-feedback"]')?.textContent || "").trim() === "已保存",
+          undefined,
+          { timeout: 10_000 }
+        );
+        await wPage27.waitForTimeout(250);
+        const afterPresetSaveCheck = await wPage27.evaluate(() => {
+          const preview = document.querySelector('[data-testid="customize-bot-avatar-preview"]');
+          return {
+            name: document.querySelector('[data-testid="customize-bot-name-input"]')?.value || "",
+            feedback: (document.querySelector('[data-testid="customize-bot-feedback"]')?.textContent || "").trim(),
+            kind: preview?.getAttribute("data-bot-avatar-kind"),
+            preset: preview?.getAttribute("data-bot-avatar-preset"),
+            color: preview?.getAttribute("data-bot-avatar-color"),
+            hasImg: Boolean(preview?.querySelector("img"))
+          };
+        });
+        if (
+          afterPresetSaveCheck.name !== "发布总管" ||
+          afterPresetSaveCheck.feedback !== "已保存" ||
+          afterPresetSaveCheck.kind !== "preset" ||
+          afterPresetSaveCheck.preset !== "feather" ||
+          afterPresetSaveCheck.color !== "sage" ||
+          afterPresetSaveCheck.hasImg
+        ) {
+          throw new Error(`27 切回预置头像并保存后选中状态或反馈丢失 (#340): ${JSON.stringify(afterPresetSaveCheck)}`);
+        }
+
+        // 在「自定义」中选择临时助手并删除，随后立即打开「发起群聊」与现有群「添加成员」检验剔除 (#342)
+        await wPage27.locator(`[data-testid="customize-select-bot-${tempBot27.id}"]`).click();
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="customize-bot-name-input"]')?.value || "") === "预置头像临时助手",
+          undefined,
+          { timeout: 5_000 }
+        );
+        await wPage27.locator('[data-testid="customize-bot-delete-btn"]').click();
+        await wPage27.locator('[data-testid="customize-bot-delete-confirm-btn"]').click();
+        await wPage27.waitForFunction(
+          (deletedId) => !document.querySelector(`[data-testid="customize-select-bot-${deletedId}"]`),
+          tempBot27.id,
+          { timeout: 10_000 }
+        );
+        await wPage27.locator('button[aria-label="关闭弹窗"]').click();
+        await wPage27.locator(`[data-session-id="${tempBot27.dmSessionId}"]`).waitFor({ state: "detached", timeout: 10_000 });
+
+        await wPage27.locator('[data-testid="sidebar-group-chats-section-add-btn"]').click();
+        const groupDialog342 = wPage27.locator('[data-testid="create-group-dialog-form"]');
+        await groupDialog342.waitFor({ state: "visible", timeout: 5_000 });
+        const groupDialogTextImmediate = (await groupDialog342.textContent()) || "";
+        if (groupDialogTextImmediate.includes("预置头像临时助手") || !groupDialogTextImmediate.includes("发布总管")) {
+          throw new Error(`27 删除 Bot 后「发起群聊」候选名单仍残留已删 Bot (#342): ${groupDialogTextImmediate}`);
+        }
+        const screenshotGroupNoDeletedBot = await snap(wPage27, "27h-cloud-bot-deleted-group-candidates.png");
+        await groupDialog342.getByRole("button", { name: "取消", exact: true }).click();
+
+        if (grp27) {
+          await wPage27.locator(`[data-session-id="${grp27.id}"]`).click();
+          await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+          await wPage27.locator('[data-testid="im-right-panel-members"]').waitFor({ state: "visible", timeout: 5_000 });
+          const addToggle342 = wPage27.locator('[data-testid="group-members-add-toggle-btn"]');
+          if ((await addToggle342.count()) > 0) {
+            await addToggle342.click();
+            await wPage27.waitForTimeout(150);
+            if ((await wPage27.locator(`[data-testid="group-add-bot-${tempBot27.id}"]`).count()) !== 0) {
+              throw new Error(`27 现有群聊「添加成员」候选仍残留已删 Bot (#342): ${tempBot27.id}`);
+            }
+          }
+        }
+
+        await wPage27.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        await wPage27.locator('[data-testid="sidebar-group-chats-section-add-btn"]').click();
+        await wPage27.locator('[data-testid="create-group-dialog-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        const groupDialogTextReload = (await wPage27.locator('[data-testid="create-group-dialog-form"]').textContent()) || "";
+        if (groupDialogTextReload.includes("预置头像临时助手")) {
+          throw new Error(`27 刷新页面后「发起群聊」候选仍残留已删 Bot (#342): ${groupDialogTextReload}`);
+        }
+        await wPage27.locator('[data-testid="create-group-dialog-form"]').getByRole("button", { name: "取消", exact: true }).click();
+
         // 7) 从群聊/Bot 对话切回新建普通对话，确认右侧工作台检查器正常恢复 (#264)
         await wPage27.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -21382,6 +21526,7 @@ async function main() {
             screenshotCreateAvatar,
             screenshotCustomizeAvatar,
             screenshotAvatarSynced,
+            screenshotGroupNoDeletedBot,
             stopBotScreenshot,
             createGroupDialogShot,
             screenshotGroup,
@@ -21394,6 +21539,7 @@ async function main() {
           screenshotCreateAvatar,
           screenshotCustomizeAvatar,
           screenshotAvatarSynced,
+          screenshotGroupNoDeletedBot,
           sidebarSectionsScreenshot,
           telemetry,
           botId: createdBot.id,

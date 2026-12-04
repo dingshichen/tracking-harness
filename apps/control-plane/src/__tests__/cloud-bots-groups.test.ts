@@ -213,6 +213,7 @@ async function setupSuperagentCluster(options?: { botDecisionReminderAfterMs?: n
   return {
     cp,
     db,
+    sandboxManager,
     baseUrl,
     adminAuth,
     org,
@@ -1216,4 +1217,91 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     );
     expect(routerAbort.aborted).toBe(true);
   }, 45_000);
+
+  it("supports preset/upload/preset avatar switching (#340) and commits bot.delete DB cleanup before slow sandbox teardown (#342)", async () => {
+    const { baseUrl, sandboxManager, alice } = await setupSuperagentCluster();
+
+    // #340: 上传 PNG -> 创建上传头像 Bot -> 切回预置头像后旧头像资源被回收 -> 再创建预置头像 Bot
+    const avatarRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: SAMPLE_PNG_BASE64,
+        mimeType: "image/png"
+      })
+    });
+    expect(avatarRes.status).toBe(200);
+    const uploadedAvatar = (await avatarRes.json()) as BotAvatarUploadResponse;
+
+    const uploadBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      {
+        name: "头像切换助手",
+        instructions: "测试头像往返切换",
+        avatar: { kind: "upload", avatarId: uploadedAvatar.avatarId }
+      }
+    );
+    expect(uploadBot.bot.avatar).toEqual({
+      kind: "upload",
+      avatarId: uploadedAvatar.avatarId,
+      url: uploadedAvatar.url
+    });
+
+    const revertedBot = await rpcCall<BotDetail>(baseUrl, alice.accessToken, "bot.update", {
+      botId: uploadBot.bot.id,
+      avatar: { kind: "preset", presetId: "feather", color: "sage" }
+    });
+    expect(revertedBot.avatar).toEqual({
+      kind: "preset",
+      presetId: "feather",
+      color: "sage"
+    });
+    const staleAvatarRes = await fetch(`${baseUrl}${uploadedAvatar.url}`, {
+      headers: { Authorization: `Bearer ${alice.accessToken}` }
+    });
+    expect(staleAvatarRes.status).toBe(404);
+
+    // #342: 模拟沙箱清理尚未完成，bot.delete 已先提交数据库删除，并发 bot.list 与建群立即不可见且拒收已删 Bot
+    const origRemoveSandbox = sandboxManager.removeSandbox.bind(sandboxManager);
+    let releaseTeardown!: () => void;
+    const teardownGate = new Promise<void>((resolve) => {
+      releaseTeardown = resolve;
+    });
+    sandboxManager.removeSandbox = async (spaceId: string, purgeVolumes?: boolean) => {
+      await teardownGate;
+      return origRemoveSandbox(spaceId, purgeVolumes);
+    };
+
+    const deletePromise = rpcCall<{ deleted: boolean }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.delete",
+      { botId: uploadBot.bot.id }
+    );
+
+    const botsDuringTeardown = await waitForCondition(
+      () => rpcCall<BotSummary[]>(baseUrl, alice.accessToken, "bot.list"),
+      (list) => !list.some((b) => b.id === uploadBot.bot.id),
+      5_000
+    );
+    expect(botsDuringTeardown.some((b) => b.id === uploadBot.bot.id)).toBe(false);
+
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.create", {
+        kind: "group",
+        title: "已删 Bot 拦截群",
+        participantUserIds: [],
+        participantBotIds: [uploadBot.bot.id]
+      })
+    ).rejects.toThrow();
+
+    releaseTeardown();
+    const deleteRes = await deletePromise;
+    expect(deleteRes.deleted).toBe(true);
+  }, 30_000);
 });
