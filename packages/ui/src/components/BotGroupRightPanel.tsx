@@ -600,14 +600,6 @@ export const BotGroupRightPanel: React.FC<{
                       {dmBotInstructions}
                     </p>
                   )}
-                  {matchedBot?.shareScope && matchedBot.shareScope !== "private" && (
-                    <p
-                      data-testid="im-detail-shared-privacy-note"
-                      className="w-full rounded-lg bg-hover/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-muted"
-                    >
-                      此 Bot 已共享给团队成员，各对话历史彼此隔离。
-                    </p>
-                  )}
                 </div>
               </div>
             )}

@@ -16,7 +16,6 @@ import {
   GitBranch,
   Laptop,
   LogOut,
-  Moon,
   MoreHorizontal,
   PanelLeftClose,
   Pin,
@@ -26,7 +25,6 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
-  Sun,
   Trash2,
   WifiOff
 } from "lucide-react";
@@ -47,6 +45,7 @@ import {
   SessionListSkeleton,
   SKELETON_SHOW_DELAY_MS,
   Textarea,
+  ThemePreferenceMenuGroup,
   useDelayedVisible
 } from "../primitives/index.js";
 import {
@@ -238,8 +237,8 @@ export const LeftSidebar: React.FC = () => {
     openSettings,
     openWorktreeCleanupModal,
     settings,
-    theme,
-    toggleTheme,
+    themePreference,
+    setThemePreference,
     toggleRightInspector,
     setServerUrl,
     currentUser,
@@ -267,6 +266,7 @@ export const LeftSidebar: React.FC = () => {
     orgMembers,
     refreshCloudBotsAndMembers,
     createCloudBot,
+    deleteCloudBot,
     createCloudGroupSession
   } = useHarnessStore();
 
@@ -305,7 +305,11 @@ export const LeftSidebar: React.FC = () => {
   const [groupChatSubmitting, setGroupChatSubmitting] = useState(false);
   const [groupChatError, setGroupChatError] = useState<string | null>(null);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<SessionSummary | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: "session"; session: SessionSummary }
+    | { kind: "bot"; botId: string; title: string }
+    | null
+  >(null);
   const [deletingSession, setDeletingSession] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
@@ -466,14 +470,34 @@ export const LeftSidebar: React.FC = () => {
     setGroupRefPathDraft("");
   };
 
+  const resolveBotDeleteTarget = (
+    item: SessionSummary
+  ): { botId: string; title: string } | null => {
+    if (item.kind !== "bot_dm" || !item.botId) return null;
+    const matchedBot = bots.find((b) => b.id === item.botId);
+    if (!matchedBot || matchedBot.isOwner === false) return null;
+    return {
+      botId: matchedBot.id,
+      title: matchedBot.name || item.title
+    };
+  };
+
   const requestDeleteSession = (item: SessionSummary) => {
+    if (item.kind === "bot_dm") {
+      const botTarget = resolveBotDeleteTarget(item);
+      if (!botTarget) return;
+      setDeleteError(null);
+      setDeletingSession(false);
+      setDeleteTarget({ kind: "bot", botId: botTarget.botId, title: botTarget.title });
+      return;
+    }
     if (item.worktree) {
       openWorktreeCleanupModal(item, "delete");
       return;
     }
     setDeleteError(null);
     setDeletingSession(false);
-    setDeleteTarget(item);
+    setDeleteTarget({ kind: "session", session: item });
   };
 
   const requestArchiveToggle = (item: SessionSummary) => {
@@ -623,16 +647,33 @@ export const LeftSidebar: React.FC = () => {
           requestArchiveToggle(item);
         }
       },
-      {
-        id: "session-delete",
-        label: "删除",
-        shortcut: "D",
-        shortcutKey: "d",
-        danger: true,
-        onSelect: () => {
-          requestDeleteSession(item);
-        }
-      }
+      ...(item.kind === "bot_dm"
+        ? resolveBotDeleteTarget(item)
+          ? [
+              {
+                id: "session-delete",
+                label: "删除 Bot",
+                shortcut: "D",
+                shortcutKey: "d",
+                danger: true,
+                onSelect: () => {
+                  requestDeleteSession(item);
+                }
+              }
+            ]
+          : []
+        : [
+            {
+              id: "session-delete",
+              label: "删除",
+              shortcut: "D",
+              shortcutKey: "d",
+              danger: true,
+              onSelect: () => {
+                requestDeleteSession(item);
+              }
+            }
+          ])
     ];
   };
 
@@ -724,6 +765,7 @@ export const LeftSidebar: React.FC = () => {
                   e.preventDefault();
                   requestArchiveToggle(item);
                 } else if (k === "d" || e.key === "Delete") {
+                  if (item.kind === "bot_dm" && !resolveBotDeleteTarget(item)) return;
                   e.preventDefault();
                   requestDeleteSession(item);
                 }
@@ -1710,9 +1752,14 @@ export const LeftSidebar: React.FC = () => {
                     {currentUser.displayName}
                   </div>
                   <div className="truncate text-[11px] text-fg-muted">
-                    {currentUser.email} · {activeOrg?.name}
+                    {currentUser.email}{activeOrg?.name ? ` · ${activeOrg.name}` : ""}
                   </div>
                 </div>
+
+                <ThemePreferenceMenuGroup
+                  value={themePreference}
+                  onChange={setThemePreference}
+                />
 
                 <div className="space-y-0.5">
                   {executionMode === "cloud" && platformBridge?.localDaemonUrl && (
@@ -1766,29 +1813,33 @@ export const LeftSidebar: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <>
-                <div
-                  className="px-2 py-1 text-[11px] font-medium uppercase text-fg-muted"
-                >
-                  切换网关
+              <div className="space-y-2 text-xs">
+                <ThemePreferenceMenuGroup
+                  value={themePreference}
+                  onChange={setThemePreference}
+                />
+                <div className="border-t border-subtle pt-1">
+                  <div className="px-2 py-1 text-[11px] font-medium uppercase text-fg-muted">
+                    切换网关
+                  </div>
+                  {(settings?.gateways ?? []).map((gw) => (
+                    <button
+                      key={gw.id}
+                      type="button"
+                      onClick={() => {
+                        close();
+                        if (gw.url) void setServerUrl(gw.url);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-hover"
+                    >
+                      <span className="text-fg">{gw.label}</span>
+                      <span className="font-code text-[11px] text-fg-muted">
+                        {gw.type}
+                      </span>
+                    </button>
+                  ))}
                 </div>
-                {(settings?.gateways ?? []).map((gw) => (
-                  <button
-                    key={gw.id}
-                    type="button"
-                    onClick={() => {
-                      close();
-                      if (gw.url) void setServerUrl(gw.url);
-                    }}
-                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-hover"
-                  >
-                    <span className="text-fg">{gw.label}</span>
-                    <span className="font-code text-[11px] text-fg-muted">
-                      {gw.type}
-                    </span>
-                  </button>
-                ))}
-              </>
+              </div>
             )
           }
         >
@@ -1803,14 +1854,6 @@ export const LeftSidebar: React.FC = () => {
         </DropdownButton>
 
         <div className="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            title={theme === "light" ? "切换到深色主题" : "切换到浅色主题"}
-            onClick={toggleTheme}
-          >
-            {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-          </Button>
           <Button
             variant="ghost"
             size="icon"
@@ -2286,10 +2329,10 @@ export const LeftSidebar: React.FC = () => {
         </ModalBackdrop>
       )}
 
-      {/* 删除对话二次确认弹窗 */}
+      {/* 删除对话 / 删除 Bot 二次确认弹窗 */}
       {deleteTarget && (
         <ModalBackdrop
-          title="删除对话"
+          title={deleteTarget.kind === "bot" ? "删除 Bot" : "删除对话"}
           maxWidthClass="max-w-sm"
           onClose={() => {
             if (deletingSession) return;
@@ -2299,7 +2342,15 @@ export const LeftSidebar: React.FC = () => {
         >
           <div className="space-y-4">
             <p className="leading-relaxed text-fg-secondary">
-              确定要永久删除对话「<strong className="text-fg">{deleteTarget.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
+              {deleteTarget.kind === "bot" ? (
+                <>
+                  确定要永久删除 Bot「<strong className="text-fg">{deleteTarget.title}</strong>」吗？删除后不可恢复，与它的一对一对话会一并删除；若它还在群聊中，也会一并移出。
+                </>
+              ) : (
+                <>
+                  确定要永久删除对话「<strong className="text-fg">{deleteTarget.session.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
+                </>
+              )}
             </p>
             {deleteError && (
               <p role="alert" className="text-xs text-danger">
@@ -2322,14 +2373,24 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 autoFocus
                 disabled={deletingSession}
+                data-testid={
+                  deleteTarget.kind === "bot"
+                    ? "sidebar-delete-bot-confirm-btn"
+                    : "sidebar-delete-session-confirm-btn"
+                }
                 onClick={() => {
                   if (deletingSession) return;
-                  const targetId = deleteTarget.id;
+                  const target = deleteTarget;
                   setDeletingSession(true);
                   setDeleteError(null);
                   void (async () => {
                     try {
-                      const res = await deleteSession(targetId);
+                      if (target.kind === "bot") {
+                        await deleteCloudBot(target.botId);
+                        setDeleteTarget(null);
+                        return;
+                      }
+                      const res = await deleteSession(target.session.id);
                       if (res === false) {
                         setDeleteError(
                           useHarnessStore.getState().toastMessage?.text ??
@@ -2339,7 +2400,13 @@ export const LeftSidebar: React.FC = () => {
                       }
                       setDeleteTarget(null);
                     } catch (err) {
-                      setDeleteError(err instanceof Error ? err.message : String(err));
+                      setDeleteError(
+                        err instanceof Error
+                          ? err.message
+                          : target.kind === "bot"
+                            ? "删除 Bot 失败，请稍后重试。"
+                            : "删除对话失败，请稍后重试。"
+                      );
                     } finally {
                       setDeletingSession(false);
                     }

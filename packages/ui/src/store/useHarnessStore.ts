@@ -1172,7 +1172,11 @@ export interface HarnessUiState {
   clearSessionLoadError: () => void;
   clearMcpWarnings: () => void;
   steerRun: (content: string) => Promise<void>;
-  abortRun: (options?: { botId?: string; invocationId?: string }) => Promise<void>;
+  abortRun: (options?: {
+    botId?: string;
+    ticketId?: string;
+    invocationId?: string;
+  }) => Promise<void>;
 
   submitClarification: (answers: Record<string, string | string[]>) => Promise<void>;
   submitApproval: (decision: "approve" | "edit" | "reject") => Promise<void>;
@@ -8565,7 +8569,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     await client.call("session.steer", { sessionId: activeSessionId, content });
   },
 
-  abortRun: async (options?: { botId?: string; invocationId?: string }) => {
+  abortRun: async (options?: { botId?: string; ticketId?: string; invocationId?: string }) => {
     const state = get();
     const { client, activeSessionId } = state;
     if (!activeSessionId) return;
@@ -8574,11 +8578,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const isCloudImSession =
       state.executionMode === "cloud" &&
       (activeSess?.kind === "bot_dm" || activeSess?.kind === "group");
-    const params: { sessionId: string; botId?: string; invocationId?: string } = {
+    const params: { sessionId: string; botId?: string; ticketId?: string; invocationId?: string } = {
       sessionId: activeSessionId
     };
     if (options?.botId) {
       params.botId = options.botId;
+    }
+    if (options?.ticketId) {
+      params.ticketId = options.ticketId;
     }
     if (options?.invocationId && options.invocationId !== "__optimistic__") {
       params.invocationId = options.invocationId;
@@ -10056,8 +10063,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                 )
               }
             : sess
-        )
+        ),
+      botRouterStates: s.botRouterStates.filter((r) => r.botId !== botId),
+      sessionTickets: s.sessionTickets.filter((t) => t.botId !== botId),
+      pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.botId !== botId),
+      activeThreadTickets: s.activeThreadTickets.filter((t) => t.botId !== botId),
+      ...(s.selectedTicketDetail?.botId === botId ? { selectedTicketDetail: null } : {}),
+      ...(s.activeSessionBotProfile && removedDmIds.has(s.activeSessionBotProfile.sessionId)
+        ? { activeSessionBotProfile: null }
+        : {})
     }));
+    clearCloudSessionBuckets();
     if (activeSessionId && removedDmIds.has(activeSessionId)) {
       const remaining = get().sessions.filter((sess) => !sess.isArchived);
       if (remaining[0]) {
@@ -11175,6 +11191,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         }
       }
 
+      let nextDismissedAttentionIds = s.dismissedAttentionIds;
+      if (ev.type === "bot.ticket.updated") {
+        const prevTicket = s.sessionTickets.find((t) => t.ticketId === ev.ticket.ticketId);
+        if (prevTicket && (prevTicket.state !== ev.ticket.state || ev.ticket.ended)) {
+          const prefix = `ticket:${ev.ticket.ticketId}:`;
+          if (Object.keys(s.dismissedAttentionIds).some((k) => k.startsWith(prefix))) {
+            nextDismissedAttentionIds = { ...s.dismissedAttentionIds };
+            for (const k of Object.keys(nextDismissedAttentionIds)) {
+              if (k.startsWith(prefix)) delete nextDismissedAttentionIds[k];
+            }
+          }
+        }
+      }
+
       return {
         lastSeenSeq: env.seq,
         activeEvents: [...s.activeEvents, env],
@@ -11210,6 +11240,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sessionControlTakenOverBy: nextTakenOverBy,
         sessionTickets: nextSaSlice.tickets,
         pendingBotAttentions: nextSaSlice.pendingAttentions,
+        ...(nextDismissedAttentionIds !== s.dismissedAttentionIds
+          ? { dismissedAttentionIds: nextDismissedAttentionIds }
+          : {}),
         ...(nextSaSlice.routerStates !== s.botRouterStates
           ? { botRouterStates: nextSaSlice.routerStates }
           : {}),

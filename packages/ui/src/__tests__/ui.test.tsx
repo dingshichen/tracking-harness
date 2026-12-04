@@ -11935,9 +11935,11 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(saved.fontSizePreset).toBe("lg");
     expect(saved.viewDensity).toBe("verbose");
 
-    // 保留左侧栏快捷切换主题按钮并可切回浅色
+    // 侧栏账户菜单内包含三档主题切换且与设置页双向同步 (#345)
     fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
-    fireEvent.click(screen.getByTitle("切换到浅色主题"));
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+    expect(screen.getByTestId("sidebar-theme-option-system").getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByTestId("sidebar-theme-option-light"));
     expect(useHarnessStore.getState().theme).toBe("light");
     expect(useHarnessStore.getState().themePreference).toBe("light");
   });
@@ -23503,7 +23505,7 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     expect(useHarnessStore.getState().openPanels).toContain("browser");
   });
 
-  it("RightInspector 在健康态隐藏控制权徽章与策略旁白，异常态统一使用「设备」文案 (#204)", () => {
+  it("RightInspector 在云端默认隐藏重复执行位置与保存预设，异常态保留设备状态；本机模式保留保存与预设 (#204/#344)", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const baseControl = {
       controllerClientId: "client-self-204",
@@ -23515,11 +23517,23 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
 
     useHarnessStore.setState({
       clientId: "client-self-204",
+      executionMode: "cloud",
+      authStatus: "authenticated",
       activeSessionId: "sess-ux-204",
       activeSessionStatus: "idle",
       rightInspectorOpen: true,
+      presets: [
+        {
+          id: "preset-cloud-should-hide",
+          name: "旧预设",
+          workspaceRoots: ["/workspace"],
+          permissionMode: "auto",
+          connectorIds: [],
+          createdAt: "2026-12-04T00:00:00.000Z"
+        }
+      ],
       environment: {
-        hostLabel: "Cloud Sandbox",
+        hostLabel: "云端 Super-agent",
         mode: "sandbox",
         platform: "linux-container",
         workspaceRoots: ["/workspace"],
@@ -23529,11 +23543,13 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     });
 
     const { rerender } = render(<RightInspector platformBridge={bridge} />);
-    const locBox = screen.getByTestId("environment-execution-location");
+    expect(screen.getByTestId("environment-host-label").textContent).toBe("云端沙箱");
+    expect(document.body.textContent).not.toContain("Super-agent");
+    // 云端默认态去掉保存入口、预设列表与重复的执行位置卡片 (#344)
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+    expect(screen.queryByText("环境预设")).toBeNull();
+    expect(screen.queryByTestId("environment-execution-location")).toBeNull();
     expect(screen.queryByTestId("environment-control-holder")).toBeNull();
-    expect(locBox.textContent).toContain("云端沙箱");
-    expect(locBox.textContent).not.toContain("本窗口");
-    expect(locBox.textContent).not.toContain("允许远程接管");
 
     // 本设备运行中：仍属于健康态，不出现「本窗口控制中」和策略旁白
     act(() => {
@@ -23544,10 +23560,9 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     });
     rerender(<RightInspector platformBridge={bridge} />);
     expect(screen.queryByTestId("environment-control-holder")).toBeNull();
-    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("本窗口控制中");
-    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("允许远程接管");
+    expect(screen.queryByTestId("environment-execution-location")).toBeNull();
 
-    // 观察者态：展示「正在其他设备运行」，不含「窗口」
+    // 观察者态：展示「正在其他设备运行」，不含「窗口」和重复「云端沙箱」
     act(() => {
       useHarnessStore.setState({
         activeSessionControl: {
@@ -23562,6 +23577,7 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     expect(observerHolder.textContent).toBe("正在其他设备运行");
     expect(observerHolder.getAttribute("title")).toContain("MacBook Pro");
     expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("窗口");
+    expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("云端沙箱");
 
     // 被接管态：展示「已在其他设备被接管」，不含「窗口」
     act(() => {
@@ -23578,6 +23594,29 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     expect(takenOverHolder.textContent).toBe("已在其他设备被接管");
     expect(takenOverHolder.getAttribute("title")).toContain("iPad Safari");
     expect(screen.getByTestId("environment-execution-location").textContent).not.toContain("窗口");
+
+    // 切回本机模式：保留「保存」、环境预设列表与执行位置卡片
+    act(() => {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        sessionControlTakenOverBy: null,
+        activeSessionControl: null,
+        environment: {
+          hostLabel: "本机",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: ["/repo/app"],
+          activeRoot: "/repo/app",
+          vncAvailable: false
+        }
+      });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    expect(screen.getByTestId("environment-host-label").textContent).toBe("本机");
+    expect(screen.getByRole("button", { name: "保存" })).toBeTruthy();
+    expect(screen.getByText("环境预设")).toBeTruthy();
+    expect(screen.getByTestId("environment-execution-location").textContent).toContain("本地守护进程");
   });
 
   it("设置与分组表单精简已能从控件看出的说明文案 (#203)", () => {
@@ -27435,5 +27474,97 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
     expect(document.body.textContent).not.toContain("在工作区根目录创建");
     expect(document.body.textContent).not.toContain(".tracking-harness/skills · .agents/skills");
     expect(document.body.textContent).not.toContain("~/.tracking-harness/skills · ~/.agents/skills");
+  });
+
+  it("#345 LeftSidebar 账户菜单内置浅色/深色/跟随系统三档主题且移除底栏两态切换按钮", () => {
+    const originalMatchMedia = window.matchMedia;
+    let darkMatches = true;
+    const listeners: Array<() => void> = [];
+    window.matchMedia = vi.fn(() => ({
+      matches: darkMatches,
+      media: "(prefers-color-scheme: dark)",
+      onchange: null,
+      addEventListener: (_ev: string, fn: () => void) => {
+        listeners.push(fn);
+      },
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn()
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      useHarnessStore.setState({
+        leftSidebarOpen: true,
+        themePreference: "light",
+        theme: "light",
+        currentUser: {
+          id: "u-345",
+          email: "ux345@example.com",
+          displayName: "韩大哥",
+          platformRole: "user",
+          status: "active",
+          createdAt: "2026-12-04T00:00:00.000Z"
+        },
+        activeOrg: {
+          id: "org-345",
+          name: "研发效能",
+          slug: "rd-eff",
+          status: "active",
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "auto", "plan", "code"],
+          maxSandboxes: 5,
+          maxRunningSandboxes: 3,
+          maxRunningSessionSpaces: 3,
+          maxRetainedSessionSpaces: 5,
+          sessionSpaceRetentionDays: 14,
+          sandboxImage: "tracking-harness/sandbox:latest",
+          systemInstructionsPrefix: "",
+          createdAt: "2026-12-04T00:00:00.000Z",
+          updatedAt: "2026-12-04T00:00:00.000Z"
+        }
+      });
+
+      render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+          <SettingsModal />
+        </ContextMenuProvider>
+      );
+
+      // 底栏不再出现两态太阳/月亮按钮
+      expect(screen.queryByTitle("切换到深色主题")).toBeNull();
+      expect(screen.queryByTitle("切换到浅色主题")).toBeNull();
+
+      // 打开左下角账户菜单并选「跟随系统」
+      fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+      const systemBtn = screen.getByTestId("sidebar-theme-option-system");
+      expect(systemBtn.textContent).toBe("跟随系统");
+      fireEvent.click(systemBtn);
+
+      expect(useHarnessStore.getState().themePreference).toBe("system");
+      expect(useHarnessStore.getState().theme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(systemBtn.getAttribute("aria-pressed")).toBe("true");
+
+      // 关闭菜单后切回浅色系统偏好，仍保持跟随系统
+      fireEvent.keyDown(window, { key: "Escape" });
+      darkMatches = false;
+      act(() => {
+        useHarnessStore.getState().setThemePreference("system");
+      });
+      expect(useHarnessStore.getState().themePreference).toBe("system");
+      expect(useHarnessStore.getState().theme).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+      // 与设置页双向同步
+      fireEvent.click(screen.getByTitle("设置"));
+      const appearanceSection = screen.getByTestId("settings-appearance-section");
+      expect(
+        within(appearanceSection).getByRole("radio", { name: "跟随系统" }).getAttribute("aria-checked")
+      ).toBe("true");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

@@ -622,6 +622,17 @@ export class BotDirectoryService {
     const dmSessionIds = dmRes.rows.map((r) => r.id);
     const routineIds = routineRes.rows.map((r) => r.id);
 
+    if (dmSessionIds.length > 0) {
+      const dmPartRes = await this.db.query<{ session_id: string; participant_id: string }>(
+        `SELECT session_id, participant_id FROM cc_session_participants
+         WHERE session_id = ANY($1::text[]) AND participant_type = 'user'`,
+        [dmSessionIds]
+      );
+      for (const p of dmPartRes.rows) {
+        this.eventStore.revokeSessionSubscriber(p.session_id, p.participant_id);
+      }
+    }
+
     await this.hooks?.onBotDeleted?.(row.id, dmSessionIds, routineIds);
 
     await this.sandboxManager.removeSandbox?.(row.runtime_space_id).catch(() => {});

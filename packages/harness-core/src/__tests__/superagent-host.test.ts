@@ -296,4 +296,81 @@ describe("SuperagentAgentHost", () => {
     expect(facts.some((f) => f.fact === "turn.ended" && f.ticketId === "tkt_A" && f.hadReport)).toBe(true);
     expect(vi.fn()).toBeDefined();
   });
+
+  it("stops an in-flight thinking Router turn via stopRouter and returns router.state idle (#339)", async () => {
+    const facts: SuperagentFactEvent[] = [];
+    const mailbox = new SteeringMailbox();
+    const driver = createFakeDriver();
+
+    let abortSignalSeen = false;
+    let modelEntered = false;
+    class SlowRouterMockModel extends DeterministicMockChatModel {
+      override bindTools() {
+        return this;
+      }
+      override _generate(
+        _messages: unknown[],
+        options: this["ParsedCallOptions"]
+      ): Promise<never> {
+        modelEntered = true;
+        const sig = (options as { signal?: AbortSignal } | undefined)?.signal;
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => {
+            abortSignalSeen = true;
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (sig?.aborted) {
+            onAbort();
+            return;
+          }
+          sig?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+    }
+    const slowModel = new SlowRouterMockModel({ modelName: "mock-router" });
+
+    const host = new SuperagentAgentHost({
+      driver,
+      mailbox,
+      callbackClient: {
+        callTool: async () => ({ ok: true }),
+        emitFact: async (_cfg, fact) => {
+          facts.push(fact);
+        }
+      },
+      resolveModelForSession: async () => ({
+        model: slowModel,
+        contextWindowTokens: 128_000
+      }),
+      buildWorkerAgent: async () => ({ invoke: async () => ({ messages: [] }) })
+    });
+
+    await host.deliverToRouter({
+      botId: "bot_test",
+      sessionId: "sa-router",
+      messageId: "candidate:eval_slow_1",
+      mode: "steer",
+      text: JSON.stringify({
+        kind: "candidate",
+        trigger_id: "trg_slow",
+        text: "帮我查一下",
+        conversation: { id: "sess_slow", kind: "bot_dm", label: "私聊" }
+      }),
+      callback: baseCallback
+    });
+
+    await waitUntil(() => modelEntered && facts.some((f) => f.fact === "router.state" && f.state === "thinking"));
+    const stopRes = await host.stopRouter({
+      botId: "bot_test",
+      sessionId: "sa-router",
+      evalIds: ["eval_slow_1"],
+      chatSessionId: "sess_slow"
+    });
+    expect(stopRes.stopped).toBe(true);
+    expect(abortSignalSeen).toBe(true);
+    expect(host.getActiveCount()).toBe(0);
+    expect(facts.some((f) => f.fact === "router.state" && f.state === "idle")).toBe(true);
+  });
 });

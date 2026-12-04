@@ -377,6 +377,7 @@ export const RpcMethodSchemas = {
     params: z.object({
       sessionId: z.string(),
       botId: z.string().min(1).optional(),
+      ticketId: z.string().min(1).optional(),
       invocationId: z.string().min(1).optional(),
       clientId: z.string().min(1).optional(),
       deviceLabel: z.string().max(120).optional()

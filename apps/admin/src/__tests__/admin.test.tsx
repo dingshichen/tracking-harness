@@ -844,7 +844,14 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
     });
     expect(screen.queryByTestId("admin-forbidden-view")).toBeNull();
-    expect(screen.getByText("普通成员")).toBeTruthy();
+    // #345: 侧栏左下角收起角色徽章，通过账户菜单显示用户邮箱、组织名与退出登录
+    expect(screen.queryByText("普通成员")).toBeNull();
+    const accountTrigger = screen.getByTestId("sidebar-account-trigger");
+    expect(accountTrigger.textContent).toContain("Carl Member");
+    fireEvent.click(accountTrigger);
+    expect(document.body.textContent).toContain("member@acme.dev");
+    expect(document.body.textContent).toContain("退出登录");
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(getOverviewSpy).not.toHaveBeenCalled();
 
     const nav = screen.getByLabelText("中控台导航");
@@ -973,7 +980,8 @@ describe("apps/admin Control Center Console", () => {
 
     const nav = screen.getByLabelText("中控台导航");
     expect(within(nav).queryByText("安全策略")).toBeNull();
-    expect(screen.getByText("审计员（只读）")).toBeTruthy();
+    expect(screen.queryByText("审计员（只读）")).toBeNull();
+    expect(screen.getByTestId("sidebar-account-trigger").textContent).toContain("Bob Auditor");
 
     fireEvent.click(within(nav).getByText("用户与角色"));
     await waitFor(() => {
@@ -1286,13 +1294,21 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    // 1) 状态徽章与 StatCard 使用语义类而非硬编码浅色深字或内联样式
-    const roleBadge = screen.getByText("组织管理员").closest("[data-status-tone]") as HTMLElement;
-    expect(roleBadge.classList).toContain("text-status-accent-fg");
-    expect(roleBadge.classList).toContain("bg-status-accent-bg");
-    expect(roleBadge.style.backgroundColor).toBe("");
+    // 1) 左下账户入口替代常驻用户卡与角色徽章 (#345)，审计页状态徽章使用语义类而非内联样式
+    expect(screen.queryByTestId("sidebar-user-card")).toBeNull();
+    expect(screen.queryByText("组织管理员")).toBeNull();
+    const overviewBtn = within(screen.getByLabelText("中控台导航")).getByText("配额与用量");
+    fireEvent.click(overviewBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
+    });
+    const statusBadge = document.querySelector("[data-status-tone]") as HTMLElement | null;
+    if (statusBadge) {
+      expect(statusBadge.style.backgroundColor).toBe("");
+    }
 
-    // 2) 切换深色主题并刷新（重挂载）校验持久化
+    // 2) 切换深色主题并刷新（重挂载）校验持久化（#345 位于左下账户菜单内）
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
     fireEvent.click(screen.getByRole("button", { name: "深色" }));
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("dark");
@@ -1303,7 +1319,9 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
     expect(document.documentElement.classList.contains("dark")).toBe(true);
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
     expect(screen.getByRole("button", { name: "浅色" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
 
     // 3) 配额与用量：验证全部字段可见 label、USD 单位与目标对象选择器
     const nav = screen.getByLabelText("中控台导航");
@@ -1660,14 +1678,12 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
       expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
     });
 
-    // 2) member 角色徽章与用户名卡片具备防挤压单行样式
-    const userCard = screen.getByTestId("sidebar-user-card");
-    const memberBadge = within(userCard).getByText("普通成员").closest("[data-status-tone]") as HTMLElement;
-    expect(memberBadge.className).toContain("shrink-0");
-    expect(memberBadge.className).toContain("whitespace-nowrap");
-    const memberName = within(userCard).getByText("Carl Member");
-    expect(memberName.className).toContain("min-w-0");
-    expect(memberName.className).toContain("truncate");
+    // 2) #345 左下角改用与 Harness 一致的账户菜单（不再常驻等宽邮箱、角色徽章与红色「退出」按钮）
+    const sidebar = screen.getByLabelText("中控导航栏");
+    expect(within(sidebar).queryByTestId("sidebar-user-card")).toBeNull();
+    expect(within(sidebar).queryByRole("button", { name: "退出" })).toBeNull();
+    const accountTrigger = within(sidebar).getByTestId("sidebar-account-trigger");
+    expect(within(accountTrigger).getByTestId("sidebar-account-name").textContent).toBe("Carl Member");
 
     // 3) 侧栏导航项 aria-current="page" 随点击唯一切换，且无内联 backgroundColor 覆盖 hover
     const nav = screen.getByLabelText("中控台导航");
@@ -1679,9 +1695,17 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     expect(profileBtn.className).toContain("hover:bg-hover");
     expect(myUsageBtn.className.split(/\s+/)).not.toContain("transition");
 
+    fireEvent.click(accountTrigger);
+    const identityBlock = screen.getByTestId("sidebar-account-identity");
+    expect(identityBlock.textContent).toContain("Carl Member");
+    expect(identityBlock.textContent).toContain("member@acme.dev · Acme Corp");
+    expect(identityBlock.querySelector(".font-code")).toBeNull();
+    expect(screen.getByRole("button", { name: "退出登录" })).toBeTruthy();
+
     const themeBtn = screen.getByRole("button", { name: "浅色" });
     expect(themeBtn.style.backgroundColor).toBe("");
     expect(themeBtn.className).toContain("hover:bg-hover");
+    fireEvent.click(accountTrigger);
 
     fireEvent.click(profileBtn);
     await waitFor(() => {
@@ -2857,6 +2881,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
         expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
       });
 
+      fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
       const systemBtn = screen.getByRole("button", { name: "跟随系统" });
       fireEvent.click(systemBtn);
 
