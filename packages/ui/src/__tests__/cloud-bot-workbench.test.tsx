@@ -2904,4 +2904,30 @@ describe("cloud bot & group chat workbench UI", () => {
       });
     }
   });
+
+  it.each(["bot_dm", "group", "direct"] as const)("shows workbench cards only in direct sessions (%s)", (kind) => {
+    const now = new Date().toISOString();
+    const id = "session_cards";
+    const previous = useHarnessStore.getState();
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        activeSessionId: id,
+        sessions: [{ id, kind, title: "测试对话", status: "idle", permissionMode: "auto", workspaceRoot: "", lastSeq: 1, createdAt: now, updatedAt: now }],
+        messages: [{ id: "msg", role: "user", text: "你好", toolCalls: [], diffs: [], artifacts: [], createdAt: now, isStreaming: false }],
+        sessionError: { code: "TEST", message: "执行失败", recoverable: true, timestamp: now },
+        mcpWarnings: [{ serverId: "mcp", serverName: "MCP", error: "连接失败" }],
+        pendingInterrupt: { kind: "approval", interruptId: "approval", toolName: "execute", args: {}, description: "确认操作" },
+        init: vi.fn(async () => {}),
+        bootstrapControlCenter: vi.fn(async () => {})
+      });
+      render(<ContextMenuProvider><WorkbenchLayout platformBridge={defaultBridge} /></ContextMenuProvider>);
+      for (const testId of ["session-error-card", "mcp-runtime-warning-card", "chat-approval-card"]) {
+        expect(Boolean(screen.queryByTestId(testId))).toBe(kind === "direct");
+      }
+    } finally {
+      cleanup();
+      useHarnessStore.setState(previous);
+    }
+  });
 });

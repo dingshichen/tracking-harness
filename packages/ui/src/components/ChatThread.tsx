@@ -1822,7 +1822,6 @@ const AssistantMessageRow: React.FC = () => {
 
 export const LiveTodoStrip: React.FC = () => {
   const todos = useHarnessStore((s) => s.todos);
-  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const [expanded, setExpanded] = useState(true);
   const contentId = React.useId();
   if (isImSession || todos.length === 0) return null;
@@ -2110,6 +2109,7 @@ const ClarificationCard: React.FC<{
 
   return (
     <div
+      data-testid="chat-clarification-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-strong shadow-popover"
     >
       <div className="flex items-start justify-between gap-2">
@@ -2264,6 +2264,7 @@ const ApprovalCard: React.FC<{
 
   return (
     <div
+      data-testid="chat-approval-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
       <div className="flex items-center gap-2 text-sm font-semibold">
@@ -2764,6 +2765,7 @@ export const SessionErrorCard: React.FC = () => {
  * @author ding.shichen
  */
 export const McpRuntimeWarningCard: React.FC = () => {
+  const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const mcpWarnings = useHarnessStore((s) => s.mcpWarnings);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearMcpWarnings = useHarnessStore((s) => s.clearMcpWarnings);
@@ -3473,7 +3475,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
             </div>
             <BotActivityStatusBar />
             <BotDecisionShortCards />
-            <SessionErrorCard />
+            {!isImSession && <SessionErrorCard />}
           </div>
         ) : (
           <div className="mx-auto max-w-[740px]">
@@ -3503,10 +3505,14 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 </span>
               </div>
             )}
-            <McpRuntimeWarningCard />
-            <PendingInterruptCard platformBridge={platformBridge} />
+            {!isImSession && (
+              <>
+                <McpRuntimeWarningCard />
+                <PendingInterruptCard platformBridge={platformBridge} />
+              </>
+            )}
             <BotDecisionShortCards />
-            <SessionErrorCard />
+            {!isImSession && <SessionErrorCard />}
           </div>
         )}
       </ThreadPrimitive.Viewport>
