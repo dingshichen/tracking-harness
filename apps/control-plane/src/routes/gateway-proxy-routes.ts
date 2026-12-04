@@ -1357,6 +1357,28 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           });
         }
 
+        if (method === "workspace.previewFile") {
+          try {
+            const preview = await deps.cloudBotService.previewChatSessionFile(
+              ctx.activeOrg.id,
+              ctx.user.id,
+              targetSessionId,
+              String(params.path ?? ""),
+              {
+                maxLines: typeof params.maxLines === "number" ? params.maxLines : undefined,
+                maxBytes: typeof params.maxBytes === "number" ? params.maxBytes : undefined,
+                isAdmin
+              }
+            );
+            return sendJsonRpcResult(reply, rpcId, preview);
+          } catch (err) {
+            if (err instanceof HttpError) {
+              return sendJsonRpcError(reply, rpcId, -32000, err.message);
+            }
+            throw err;
+          }
+        }
+
         if (READONLY_EMPTY_LIST_METHODS.has(method)) {
           return sendJsonRpcResult(reply, rpcId, []);
         }

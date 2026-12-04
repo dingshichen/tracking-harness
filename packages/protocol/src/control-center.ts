@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ArtifactRecordSchema } from "./events.js";
+import { SessionLibraryFileRecordSchema } from "./library.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   ActiveBotRoutineSummarySchema,
@@ -1446,7 +1447,9 @@ export const InternalBotInvokeResponseSchema = z.object({
     .optional(),
   scheduledRoutines: z.array(ScheduledBotRoutineSpecSchema).default([]),
   cancelledRoutineIds: z.array(z.string().min(1)).optional(),
-  updatedMemoryContent: z.string().optional()
+  updatedMemoryContent: z.string().optional(),
+  artifacts: z.array(ArtifactRecordSchema).optional(),
+  producedFiles: z.array(SessionLibraryFileRecordSchema).optional()
 });
 export type InternalBotInvokeResponse = z.infer<typeof InternalBotInvokeResponseSchema>;
 

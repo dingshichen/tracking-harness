@@ -14397,11 +14397,14 @@ async function main() {
         await policyList.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await policyList.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.getByRole("button", { name: "保存组织策略" }).click();
-        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "visible", timeout: 8_000 });
+        const policySavedToast = adminPage
+          .locator('[data-testid="admin-toast-item"][data-toast-tone="success"]')
+          .getByText("已保存组织安全策略并同步生效", { exact: true });
+        await policySavedToast.waitFor({ state: "visible", timeout: 8_000 });
+        await adminPage.getByTestId("policy-unsaved-notice").waitFor({ state: "hidden", timeout: 5_000 });
         await assertAdminViewTelemetry("Policy");
         await snap(adminPage, "16h-admin-policy-denied-tools.png");
         await adminPage.getByRole("button", { name: "+ browser_*" }).click();
-        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
@@ -15034,7 +15037,10 @@ async function main() {
       await assertRbacActiveNav(memberNav, "个人资料与安全");
       await rbacPage.locator('input[aria-label="个人显示名称"]').fill("E2E Member Updated");
       await rbacPage.locator('button:has-text("保存资料")').click();
-      await rbacPage.getByText("个人资料已更新。").waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage
+        .locator('[data-testid="admin-toast-item"][data-toast-tone="success"]')
+        .getByText("个人资料已更新", { exact: true })
+        .waitFor({ state: "visible", timeout: 10_000 });
 
       await memberNav.getByText("我的模型与策略").click();
       await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -20371,7 +20377,7 @@ async function main() {
           { timeout: 15_000 }
         );
 
-        const assertNoWorkbenchChromeInIm = async (label) => {
+        const assertNoWorkbenchChromeInIm = async (label, expectedKind) => {
           const check = await wPage27.evaluate(() => ({
             rightInspectorCount: document.querySelectorAll('aside[aria-label="右侧检查器"]').length,
             expandInspectorCount: document.querySelectorAll('button[aria-label="展开右侧检查器"]').length,
@@ -20386,10 +20392,29 @@ async function main() {
             mcpWarningCardCount: document.querySelectorAll('[data-testid="mcp-runtime-warning-card"]').length,
             clarificationCardCount: document.querySelectorAll('[data-testid="chat-clarification-card"]').length,
             approvalCardCount: document.querySelectorAll('[data-testid="chat-approval-card"]').length,
-            takeoverCardCount: document.querySelectorAll('[data-testid="chat-takeover-card"]').length
+            takeoverCardCount: document.querySelectorAll('[data-testid="chat-takeover-card"]').length,
+            popoverCount: document.querySelectorAll('[data-testid="group-members-popover"]').length
           }));
           if (Object.values(check).some((count) => count !== 0)) {
-            throw new Error(`27 ${label} 不应展示工作台检查器、过程条或工作台错误/中断卡 (#264/#274): ${JSON.stringify(check)}`);
+            throw new Error(`27 ${label} 不应展示工作台检查器、过程条、旧弹出层或工作台错误/中断卡 (#264/#274/#287): ${JSON.stringify(check)}`);
+          }
+          const imPanel = wPage27.locator('[data-testid="im-right-panel"]');
+          await imPanel.waitFor({ state: "visible", timeout: 5_000 });
+          const panelAudit = await imPanel.evaluate((el) => ({
+            kind: el.getAttribute("data-im-kind"),
+            detailsSelected: el.querySelector('[data-testid="im-right-tab-details"]')?.getAttribute("aria-selected"),
+            hasLibraryTab: Boolean(el.querySelector('[data-testid="im-right-tab-library"]')),
+            hasMembersTab: Boolean(el.querySelector('[data-testid="im-right-tab-members"]')),
+            text: el.textContent || ""
+          }));
+          if (
+            panelAudit.kind !== expectedKind ||
+            panelAudit.detailsSelected !== "true" ||
+            !panelAudit.hasLibraryTab ||
+            panelAudit.hasMembersTab !== (expectedKind === "group") ||
+            /在线|运行中|收件箱|条记忆|例行任务|动态/.test(panelAudit.text)
+          ) {
+            throw new Error(`27 ${label} 右侧栏结构或文案异常 (#287): ${JSON.stringify(panelAudit)}`);
           }
           await wPage27.keyboard.press("Control+Backquote");
           const terminalPaneCount = await wPage27.locator('section[aria-label="终端"]').count();
@@ -20398,7 +20423,51 @@ async function main() {
           }
         };
 
-        await assertNoWorkbenchChromeInIm("Bot 私聊");
+        await assertNoWorkbenchChromeInIm("Bot 私聊", "bot_dm");
+
+        // 2.5) 验证 Bot 私聊右侧「详情」与「资料库」空态，及产物和文件写入资料库 (#287)
+        const dmDetailCheck27 = await wPage27.evaluate(() => ({
+          name: document.querySelector('[data-testid="im-detail-name"]')?.textContent?.trim(),
+          instructions: document.querySelector('[data-testid="im-detail-instructions"]')?.textContent?.trim(),
+          hasAvatar: Boolean(document.querySelector('[data-testid="im-detail-bot-avatar"]'))
+        }));
+        if (
+          dmDetailCheck27.name !== "周报助手" ||
+          !dmDetailCheck27.instructions?.includes("负责汇总每周进展并跟进发布事项") ||
+          !dmDetailCheck27.hasAvatar
+        ) {
+          throw new Error(`27 Bot 私聊「详情」展示异常 (#287): ${JSON.stringify(dmDetailCheck27)}`);
+        }
+        await wPage27.locator('[data-testid="im-detail-bot-avatar"]').click();
+        if ((await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0) {
+          throw new Error("27 点击右侧详情里的 Bot 头像不应进入自定义 (#287)");
+        }
+        await wPage27.locator('[data-testid="im-right-tab-library"]').click();
+        const emptyLibText27 = (await wPage27.locator('[data-testid="im-library-list"]').textContent()) || "";
+        if (emptyLibText27.trim() !== "") {
+          throw new Error(`27 空资料库应保持干净留白，不应写说明文案 (#287): ${emptyLibText27}`);
+        }
+        await sendPrompt(wPage27, "[bot-artifact:html:周报看板]");
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="im-library-list"]')?.textContent || "").includes("周报看板"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        await sendPrompt(wPage27, "[bot-write:/weekly-brief.md]");
+        await wPage27.waitForFunction(
+          () => (document.querySelector('[data-testid="im-library-list"]')?.textContent || "").includes("weekly-brief.md"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        const dmLibText27 = (await wPage27.locator('[data-testid="im-library-list"]').textContent()) || "";
+        if (/MEMORY|AGENTS/i.test(dmLibText27)) {
+          throw new Error(`27 Bot 资料库不应暴露长期记忆或指令文件 (#287): ${dmLibText27}`);
+        }
+        const screenshotDmLibrary = await snap(wPage27, "27h-cloud-bot-dm-library.png");
+        await wPage27.locator('[data-testid="im-right-library-item-weekly"], [data-testid="im-library-item"]').filter({ hasText: "weekly-brief.md" }).first().click();
+        await wPage27.locator('[data-testid="file-preview-modal"]').waitFor({ state: "visible", timeout: 10_000 });
+        await closeAnyModal(wPage27);
+        await wPage27.locator('[data-testid="im-right-tab-details"]').click();
 
         const assertImComposerChrome = async (label) => {
           const forbiddenCounts = await wPage27.evaluate(() => ({
@@ -20620,16 +20689,21 @@ async function main() {
           { timeout: 12_000 }
         );
         await wPage27.waitForTimeout(2_000);
-        const stopAuditCheck = await wPage27.evaluate(() => {
-          const allText = Array.from(document.querySelectorAll('[data-message-role="assistant"]'))
+        const stopAuditCheck = await wPage27.evaluate((startIdx) => {
+          const allEls = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+          const postStopText = allEls
+            .slice(startIdx)
             .map((el) => el.textContent || "")
             .join("\n");
           return {
-            hasStopAck: allText.includes("好的，先停下了。"),
-            hasLateResult: allText.includes("已写入") || allText.includes("已完成任务处理"),
-            hasResidentStatus: allText.includes("已唤醒") || allText.includes("已停止")
+            hasStopAck: postStopText.includes("好的，先停下了。"),
+            hasLateResult:
+              postStopText.includes("已写入") ||
+              postStopText.includes("已完成任务处理") ||
+              postStopText.includes("e2e-should-not-exist"),
+            hasResidentStatus: postStopText.includes("已唤醒") || postStopText.includes("已停止")
           };
-        });
+        }, countBeforeStop1);
         if (!stopAuditCheck.hasStopAck || stopAuditCheck.hasLateResult || stopAuditCheck.hasResidentStatus) {
           throw new Error(`27 Bot 对话叫停断言失败: ${JSON.stringify(stopAuditCheck)}`);
         }
@@ -20667,16 +20741,40 @@ async function main() {
           undefined,
           { timeout: 15_000 }
         );
-        await assertNoWorkbenchChromeInIm("群聊");
+        await assertNoWorkbenchChromeInIm("群聊", "group");
         await assertImComposerChrome("群聊");
+        const grpDetailCheck27 = await wPage27.evaluate(() => ({
+          name: document.querySelector('[data-testid="im-detail-name"]')?.textContent?.trim(),
+          hasGroupAvatar: Boolean(document.querySelector('[data-testid="im-detail-group-avatar"]')),
+          instructionsCount: document.querySelectorAll('[data-testid="im-detail-instructions"]').length,
+          panelText: document.querySelector('[data-testid="im-right-panel"]')?.textContent || ""
+        }));
+        if (
+          grpDetailCheck27.name !== "版本发布协同群" ||
+          !grpDetailCheck27.hasGroupAvatar ||
+          grpDetailCheck27.instructionsCount !== 0 ||
+          grpDetailCheck27.panelText.includes("负责汇总每周进展")
+        ) {
+          throw new Error(`27 群聊「详情」应仅展示群头像和群名称，不得贴上 Bot 职责 (#287): ${JSON.stringify(grpDetailCheck27)}`);
+        }
+        // 切入群聊「资料库」不得串用私聊已生成的产物或文件
+        await wPage27.locator('[data-testid="im-right-tab-library"]').click();
+        const grpEmptyLibText27 = (await wPage27.locator('[data-testid="im-library-list"]').textContent()) || "";
+        if (grpEmptyLibText27.includes("周报看板") || grpEmptyLibText27.includes("weekly-brief.md")) {
+          throw new Error(`27 群聊「资料库」不得串入 Bot 私聊资料 (#287): ${grpEmptyLibText27}`);
+        }
+        await wPage27.locator('[data-testid="im-right-tab-details"]').click();
         const sessionsList27 = await rpcCloud27("session.list");
         const grp27 = sessionsList27.find((s) => s.kind === "group" && s.title === "版本发布协同群");
         if (grp27) createdSessionIds27.push(grp27.id);
 
-        // 验证按需打开的成员名单只显示名字与头像
+        // 点击群顶栏头像按钮打开右侧「成员」页（无旧弹出层，只显示头像与名字，底部放添加成员，请出/退出按需出现）
         await wPage27.locator('[data-testid="header-group-members-btn"]').click();
-        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "visible", timeout: 5_000 });
-        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
+        await wPage27.locator('[data-testid="im-right-panel-members"]').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await wPage27.locator('[data-testid="group-members-popover"]').count()) !== 0) {
+          throw new Error("27 群成员已迁入右侧「成员」页，顶栏不应再打开弹出层名单 (#287)");
+        }
+        await wPage27.locator('[data-testid="im-right-tab-details"]').click();
 
         // 验证输入 @ 弹出跟聊天一样的成员名单
         const composerInput27 = wPage27.locator('[data-testid="composer-input"]');
@@ -20859,14 +20957,16 @@ async function main() {
           ).catch(() => {});
         }
 
-        // 6b) Bot 头像与改名：点击群成员按钮仅开成员列表，仅对话消息头像进入自定义，上传图片与改名同步到全界面 (#281)
+        // 6b) Bot 头像与改名：点击群顶栏头像只开右侧「成员」页（不进自定义、无旧弹出层），仅对话消息头像进入自定义，上传图片与改名同步到全界面 (#281/#287)
         await wPage27.locator('[data-testid="header-group-members-btn"]').click();
-        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "visible", timeout: 5_000 });
-        if ((await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0) {
-          throw new Error("27 点击群顶栏成员头像不应打开自定义 (#281)");
+        await wPage27.locator('[data-testid="im-right-panel-members"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (
+          (await wPage27.locator('[data-testid="customize-bot-name-input"]').count()) !== 0 ||
+          (await wPage27.locator('[data-testid="group-members-popover"]').count()) !== 0
+        ) {
+          throw new Error("27 点击群顶栏成员头像应只打开右侧「成员」页，不应打开自定义或弹出层 (#281/#287)");
         }
-        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
-        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+        await wPage27.locator('[data-testid="im-right-tab-details"]').click();
 
         const msgAvatarBtn27 = wPage27.locator('[data-testid^="msg-bot-avatar-btn-"]').first();
         await msgAvatarBtn27.waitFor({ state: "visible", timeout: 5_000 });
@@ -20919,9 +21019,9 @@ async function main() {
         );
         await wPage27.locator('button[aria-label="关闭弹窗"]').click();
 
-        // 不刷新页面：验证侧栏名单、群消息归属、群顶栏与群成员弹窗立即显示新名字与新上传头像
+        // 不刷新页面：验证侧栏名单、群消息归属、群顶栏与右侧「成员」页立即显示新名字与新上传头像
         await wPage27.locator('[data-testid="header-group-members-btn"]').click();
-        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "visible", timeout: 5_000 });
+        await wPage27.locator('[data-testid="im-right-panel-members"]').waitFor({ state: "visible", timeout: 5_000 });
         await wPage27.waitForFunction(
           ({ dmSessionId, botId }) => {
             const sideRow = document.querySelector(`[data-session-id="${dmSessionId}"]`);
@@ -20944,8 +21044,7 @@ async function main() {
           { timeout: 10_000 }
         );
         const screenshotAvatarSynced = await snap(wPage27, "27g-cloud-bot-avatar-synced.png");
-        await wPage27.locator('[data-testid="header-group-members-btn"]').click();
-        await wPage27.locator('[data-testid="group-members-popover"]').waitFor({ state: "detached", timeout: 3_000 }).catch(() => {});
+        await wPage27.locator('[data-testid="im-right-tab-details"]').click();
 
         // 点侧栏 Bot 头像仅切至私聊（不进自定义），且私聊消息归属与刷新后持久保持最新头像与名字
         await wPage27.locator(`[data-testid="sidebar-bot-avatar-${createdBot.dmSessionId}"]`).click();
@@ -21018,6 +21117,7 @@ async function main() {
         return {
           screenshots: [
             screenshotDm,
+            screenshotDmLibrary,
             screenshotCreateAvatar,
             screenshotCustomizeAvatar,
             screenshotAvatarSynced,
@@ -21027,6 +21127,7 @@ async function main() {
             screenshotCancel,
             ...(sidebarSectionsScreenshot ? [sidebarSectionsScreenshot] : [])
           ],
+          screenshotDmLibrary,
           stopBotScreenshot,
           createGroupDialogShot,
           screenshotCreateAvatar,
@@ -21954,6 +22055,37 @@ async function main() {
         if (!grp31) throw new Error("31 未找到创建的群聊「多Bot协同群276」");
         createdSessionIds31.push(grp31.id);
 
+        // 0) 验右侧「成员」页（替代顶栏弹出层）：仅显示头像和名字，添加成员放底部，请出/退出按需出现不常驻 (#276/#287)
+        await page31.locator('[data-testid="header-group-members-btn"]').click();
+        const membersPanel31 = page31.locator('[data-testid="im-right-panel-members"]');
+        await membersPanel31.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await page31.locator('[data-testid="group-members-popover"]').count()) !== 0) {
+          throw new Error("31 不应再使用顶栏弹出层成员名单 (#287)");
+        }
+        const memberPanelAudit31 = await membersPanel31.evaluate((el) => {
+          const rows = Array.from(el.querySelectorAll('[data-testid^="group-member-row-"]'));
+          return {
+            rowTexts: rows.map((r) => (r.textContent || "").trim()),
+            visibleRemoveBtnCount: el.querySelectorAll('[data-testid^="group-remove-member-"]').length,
+            visibleLeaveBtnCount: el.querySelectorAll('[data-testid="group-leave-btn"]').length,
+            hasAddBtn: Boolean(el.querySelector('[data-testid="group-members-add-toggle-btn"]'))
+          };
+        });
+        if (
+          memberPanelAudit31.rowTexts.length !== 4 ||
+          !memberPanelAudit31.rowTexts.some((t) => t.includes("协作同事276")) ||
+          !memberPanelAudit31.rowTexts.some((t) => t.includes("研发值班助手")) ||
+          !memberPanelAudit31.rowTexts.some((t) => t.includes("法务合规助手")) ||
+          memberPanelAudit31.rowTexts.some((t) => /群主|运行中|负责人|排查|审核/.test(t)) ||
+          memberPanelAudit31.visibleRemoveBtnCount !== 0 ||
+          memberPanelAudit31.visibleLeaveBtnCount !== 0 ||
+          !memberPanelAudit31.hasAddBtn
+        ) {
+          throw new Error(`31 右侧「成员」页校验失败 (#276/#287): ${JSON.stringify(memberPanelAudit31)}`);
+        }
+        const groupMembersPanelScreenshot = await snap(page31, "31c-group-right-members-panel.png");
+        await page31.locator('[data-testid="im-right-tab-details"]').click();
+
         // 1) AC 1：输入 @ 弹出与聊天相同的成员名单（仅名字与头像，不弹任务分派框，不带职责/状态）
         const composer31 = page31.locator('[data-testid="composer-input"]');
         await composer31.click();
@@ -22079,6 +22211,7 @@ async function main() {
         return {
           mentionMenuScreenshot,
           multiBotAttributionScreenshot,
+          groupMembersPanelScreenshot,
           devBotId: devBot.id,
           legalBotId: legalBot.id,
           groupSessionId: grp31.id
