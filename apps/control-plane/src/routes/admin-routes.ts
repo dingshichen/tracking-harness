@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { AuditService } from "../services/audit-service.js";
@@ -108,6 +109,27 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.get("/api/admin/users", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const q = (req.query ?? {}) as {
+      query?: string;
+      role?: string;
+      status?: string;
+      limit?: string;
+      offset?: string;
+      paginated?: string;
+    };
+    if (hasPaginatedQuery(q, ["query", "role", "status", "limit", "offset"])) {
+      const role =
+        q.role === "org_admin" || q.role === "auditor" || q.role === "member" ? q.role : undefined;
+      const status = q.status === "active" || q.status === "disabled" ? q.status : undefined;
+      const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
+      return deps.orgUserService.listMembersPaginated(ctx.activeOrg.id, {
+        query: q.query,
+        role,
+        status,
+        limit,
+        offset
+      });
+    }
     return deps.orgUserService.listMembers(ctx.activeOrg.id);
   });
 
@@ -146,9 +168,26 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
     const { userId } = req.params as { userId: string };
-    const members = await deps.orgUserService.listMembers(ctx.activeOrg.id);
-    if (!members.some((m) => m.userId === userId)) {
+    const isMember = await deps.orgUserService.hasMember(ctx.activeOrg.id, userId);
+    if (!isMember) {
       throw new HttpError(404, "MEMBER_NOT_FOUND", "User does not belong to this organization.");
+    }
+    const q = (req.query ?? {}) as {
+      query?: string;
+      status?: string;
+      limit?: string;
+      offset?: string;
+      paginated?: string;
+    };
+    if (hasPaginatedQuery(q, ["query", "status", "limit", "offset"])) {
+      const status = q.status === "active" || q.status === "revoked" ? q.status : undefined;
+      const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
+      return deps.authService.listUserSessionsPaginated(userId, {
+        query: q.query,
+        status,
+        limit,
+        offset
+      });
     }
     return deps.authService.listUserSessions(userId);
   });
@@ -557,17 +596,25 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const q = (req.query ?? {}) as {
       userId?: string;
       workspaceId?: string;
-      billingSource?: "org" | "personal_byok";
+      billingSource?: string;
+      status?: string;
+      query?: string;
       limit?: string;
       offset?: string;
     };
+    const billingSource =
+      q.billingSource === "org" || q.billingSource === "personal_byok" ? q.billingSource : undefined;
+    const status =
+      q.status === "ok" || q.status === "error" || q.status === "quota_rejected" ? q.status : undefined;
     return deps.quotaUsageService.listUsageLogs({
       orgId: ctx.activeOrg.id,
       userId: q.userId,
       workspaceId: q.workspaceId,
-      billingSource: q.billingSource,
-      limit: q.limit ? Number(q.limit) : undefined,
-      offset: q.offset ? Number(q.offset) : undefined
+      billingSource,
+      status,
+      query: q.query,
+      limit: q.limit !== undefined ? Number(q.limit) : undefined,
+      offset: q.offset !== undefined ? Number(q.offset) : undefined
     });
   });
 
@@ -862,9 +909,28 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.get("/api/admin/web-tools/usage", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
-    const q = (req.query ?? {}) as { range?: "today" | "7d" | "30d"; limit?: string };
+    const q = (req.query ?? {}) as {
+      range?: "today" | "7d" | "30d";
+      query?: string;
+      toolName?: string;
+      status?: string;
+      limit?: string;
+      offset?: string;
+    };
     const range = q.range === "today" || q.range === "7d" || q.range === "30d" ? q.range : "30d";
-    const limit = q.limit ? Number(q.limit) : 50;
-    return deps.webToolsService.getUsageSummary(ctx.activeOrg.id, range, limit);
+    const toolName =
+      q.toolName === "web_search" || q.toolName === "web_fetch" ? q.toolName : undefined;
+    const status =
+      q.status === "ok" || q.status === "not_found" || q.status === "denied" || q.status === "error"
+        ? q.status
+        : undefined;
+    return deps.webToolsService.getUsageSummary(ctx.activeOrg.id, {
+      range,
+      query: q.query,
+      toolName,
+      status,
+      limit: q.limit !== undefined ? Number(q.limit) : 50,
+      offset: q.offset !== undefined ? Number(q.offset) : 0
+    });
   });
 }

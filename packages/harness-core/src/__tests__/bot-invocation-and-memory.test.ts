@@ -789,4 +789,118 @@ describe("group-router & cloud bot invocation runner", () => {
     expect(emptyRes.cancelledRoutineIds).toBeUndefined();
     expect(emptyRes.replyContent).toContain("没有待执行的定时或跟进约定");
   });
+
+  it("keeps quiet with NO_REPLY on routine_due when nothing to report, delivers useful result on routine_due without re-scheduling, and omits desktop/browser tools", async () => {
+    const { driver } = createInMemorySandboxDriver();
+    const model = new DeterministicMockChatModel({ modelName: "mock-echo-agent" });
+
+    // 1. 口头约定「30分钟后巡检服务状态，无异常则保持安静」在 message 阶段应先落库 routine，不被误静音
+    const scheduleSilentRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_schedule_silent_272",
+        sessionId: "sess_dm_272",
+        sessionKind: "bot_dm",
+        botId: "bot_watch_272",
+        botName: "巡检助手",
+        instructions: "只汇报真正需要用户知道的结果，无事保持安静。",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "30分钟后巡检服务状态，无异常则保持安静"
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(scheduleSilentRes.status).toBe("completed");
+    expect(scheduleSilentRes.scheduledRoutines).toHaveLength(1);
+    const silentRoutineSpec = scheduleSilentRes.scheduledRoutines[0]!;
+
+    // 2. 到点唤醒执行该 routine_due 时，因无事可报必须以 status: "silent" 安静收尾，不发任何结果也不重复调度
+    const dueSilentRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_due_silent_272",
+        sessionId: "sess_dm_272",
+        sessionKind: "bot_dm",
+        botId: "bot_watch_272",
+        botName: "巡检助手",
+        instructions: "只汇报真正需要用户知道的结果，无事保持安静。",
+        memoryContent: "",
+        triggerKind: "routine_due",
+        history: [],
+        incomingText: silentRoutineSpec.prompt
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(dueSilentRes.status).toBe("silent");
+    expect(dueSilentRes.replyContent).toBeUndefined();
+    expect(dueSilentRes.scheduledRoutines).toEqual([]);
+
+    // 3. 有结果可报的定时任务（如「每天早上 9 点帮我查一下版本构建结果」）在 routine_due 时必须产出结果且绝不重调度
+    const scheduleResultRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_schedule_res_272",
+        sessionId: "sess_grp_272",
+        sessionKind: "group",
+        botId: "bot_watch_272",
+        botName: "巡检助手",
+        instructions: "汇报构建与发布进展。",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "[张三]: @巡检助手 每天早上 9 点帮我查一下版本构建结果"
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(scheduleResultRes.status).toBe("completed");
+    expect(scheduleResultRes.scheduledRoutines).toHaveLength(1);
+    const resultRoutineSpec = scheduleResultRes.scheduledRoutines[0]!;
+
+    const dueResultRes = await runCloudBotInvocation(
+      {
+        invocationId: "inv_due_result_272",
+        sessionId: "sess_grp_272",
+        sessionKind: "group",
+        botId: "bot_watch_272",
+        botName: "巡检助手",
+        instructions: "汇报构建与发布进展。",
+        memoryContent: "",
+        triggerKind: "routine_due",
+        history: [],
+        incomingText: resultRoutineSpec.prompt
+      },
+      { driver, resolveChatModel: async () => model }
+    );
+    expect(dueResultRes.status).toBe("completed");
+    expect(dueResultRes.scheduledRoutines).toEqual([]);
+    expect(dueResultRes.replyContent).toContain("巡检助手已完成任务处理");
+    expect(dueResultRes.replyContent).not.toContain("已唤醒");
+    expect(dueResultRes.replyContent).not.toContain("正在整理记忆");
+
+    // 4. 确认挂载给云端 Bot 的工具集不包含任何虚拟桌面/浏览器工具
+    const boundToolNames: string[] = [];
+    const inspectModel = new DeterministicMockChatModel({ modelName: "mock-echo-agent" });
+    const origBind = inspectModel.bindTools.bind(inspectModel);
+    inspectModel.bindTools = (tools) => {
+      for (const t of tools) {
+        const name = (t as { name?: string }).name;
+        if (name) boundToolNames.push(name);
+      }
+      return origBind(tools);
+    };
+    await runCloudBotInvocation(
+      {
+        invocationId: "inv_tool_audit_272",
+        sessionId: "sess_dm_272",
+        sessionKind: "bot_dm",
+        botId: "bot_watch_272",
+        botName: "巡检助手",
+        instructions: "巡检",
+        memoryContent: "",
+        triggerKind: "message",
+        history: [],
+        incomingText: "帮我查一下版本"
+      },
+      { driver, resolveChatModel: async () => inspectModel }
+    );
+    expect(boundToolNames.some((n) => n.startsWith("browser_") || n.includes("desktop"))).toBe(false);
+  });
 });

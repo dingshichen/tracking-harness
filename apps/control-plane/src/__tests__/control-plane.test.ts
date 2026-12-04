@@ -6222,4 +6222,261 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const missingRpcJson = (await missingRpcRes.json()) as JsonRpcResponse;
     expect(missingRpcJson.error?.code).toBe(-32000);
   }, 25_000);
+
+  it("supports server-side pagination, filtering, and newest-first ordering across control-plane list endpoints (#283)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-pagination-"));
+    const manager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    // 1. 初始化管理员并创建多名成员、多个会话
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Pagination Org",
+        email: "owner@pag.test",
+        displayName: "Owner",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const ownerBoot = (await bootRes.json()) as { accessToken: string; activeOrg: { id: string } };
+    const adminAuth = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${ownerBoot.accessToken}`
+    };
+
+    const aliceCreateRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: adminAuth,
+      body: JSON.stringify({
+        email: "alice.alpha@pag.test",
+        displayName: "Alice Alpha",
+        password: "Password123!",
+        orgRole: "auditor"
+      })
+    });
+    expect(aliceCreateRes.status).toBe(201);
+    const aliceMember = (await aliceCreateRes.json()) as { userId: string };
+
+    const bobCreateRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: adminAuth,
+      body: JSON.stringify({
+        email: "bob.beta@pag.test",
+        displayName: "Bob Beta",
+        password: "Password123!",
+        orgRole: "member"
+      })
+    });
+    expect(bobCreateRes.status).toBe(201);
+    const bobMember = (await bobCreateRes.json()) as { userId: string };
+
+    // 2. 验证 /api/admin/users 服务端分页（按最新倒序）、搜索、角色与状态过滤，以及普通成员 403 拦截
+    const usersPage1Res = await fetch(`${baseUrl}/api/admin/users?limit=2&offset=0`, {
+      headers: adminAuth
+    });
+    expect(usersPage1Res.status).toBe(200);
+    const usersPage1 = (await usersPage1Res.json()) as {
+      items: Array<{ email: string; userId: string }>;
+      total: number;
+    };
+    expect(usersPage1.total).toBe(3);
+    expect(usersPage1.items).toHaveLength(2);
+    expect(usersPage1.items[0]?.email).toBe("bob.beta@pag.test");
+    expect(usersPage1.items[1]?.email).toBe("alice.alpha@pag.test");
+
+    const usersPage2Res = await fetch(`${baseUrl}/api/admin/users?limit=2&offset=2`, {
+      headers: adminAuth
+    });
+    const usersPage2 = (await usersPage2Res.json()) as {
+      items: Array<{ email: string }>;
+      total: number;
+    };
+    expect(usersPage2.total).toBe(3);
+    expect(usersPage2.items).toHaveLength(1);
+    expect(usersPage2.items[0]?.email).toBe("owner@pag.test");
+
+    const usersFilteredRes = await fetch(
+      `${baseUrl}/api/admin/users?query=alice&role=auditor&status=active&limit=10&offset=0`,
+      { headers: adminAuth }
+    );
+    const usersFiltered = (await usersFilteredRes.json()) as {
+      items: Array<{ email: string }>;
+      total: number;
+    };
+    expect(usersFiltered.total).toBe(1);
+    expect(usersFiltered.items[0]?.email).toBe("alice.alpha@pag.test");
+
+    // 无参调用仍向下兼容数组格式
+    const usersLegacyRes = await fetch(`${baseUrl}/api/admin/users`, { headers: adminAuth });
+    expect(Array.isArray(await usersLegacyRes.json())).toBe(true);
+
+    // 3. 为 Bob 登录 3 个设备会话并测试 /api/auth/sessions 与 /api/admin/users/:userId/sessions 分页与吊销
+    let bobLatestToken = "";
+    for (const label of ["Device One", "Device Two", "Device Three"]) {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "bob.beta@pag.test",
+          password: "Password123!",
+          deviceLabel: label
+        })
+      });
+      expect(loginRes.status).toBe(200);
+      bobLatestToken = ((await loginRes.json()) as { accessToken: string }).accessToken;
+    }
+
+    // 普通成员不可访问 /api/admin/users
+    const memberForbiddenRes = await fetch(`${baseUrl}/api/admin/users?limit=10&offset=0`, {
+      headers: { Authorization: `Bearer ${bobLatestToken}` }
+    });
+    expect(memberForbiddenRes.status).toBe(403);
+
+    const mySessPage1Res = await fetch(`${baseUrl}/api/auth/sessions?limit=2&offset=0`, {
+      headers: { Authorization: `Bearer ${bobLatestToken}` }
+    });
+    const mySessPage1 = (await mySessPage1Res.json()) as {
+      items: Array<{ id: string; deviceLabel: string }>;
+      total: number;
+    };
+    expect(mySessPage1.total).toBe(3);
+    expect(mySessPage1.items.map((s) => s.deviceLabel)).toEqual(["Device Three", "Device Two"]);
+
+    const mySessPage2Res = await fetch(`${baseUrl}/api/auth/sessions?limit=2&offset=2`, {
+      headers: { Authorization: `Bearer ${bobLatestToken}` }
+    });
+    const mySessPage2 = (await mySessPage2Res.json()) as {
+      items: Array<{ id: string; deviceLabel: string }>;
+      total: number;
+    };
+    expect(mySessPage2.total).toBe(3);
+    expect(mySessPage2.items.map((s) => s.deviceLabel)).toEqual(["Device One"]);
+
+    // 吊销第 2 页中的旧会话，并验证 status=revoked 筛选生效
+    const revokeOldRes = await fetch(`${baseUrl}/api/auth/sessions/${mySessPage2.items[0]!.id}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${bobLatestToken}` }
+    });
+    expect(revokeOldRes.status).toBe(200);
+
+    const adminUserSessFilteredRes = await fetch(
+      `${baseUrl}/api/admin/users/${bobMember.userId}/sessions?query=One&status=revoked&limit=10&offset=0`,
+      { headers: adminAuth }
+    );
+    expect(adminUserSessFilteredRes.status).toBe(200);
+    const adminUserSessFiltered = (await adminUserSessFilteredRes.json()) as {
+      items: Array<{ deviceLabel: string; revokedAt: string | null }>;
+      total: number;
+    };
+    expect(adminUserSessFiltered.total).toBe(1);
+    expect(adminUserSessFiltered.items[0]?.deviceLabel).toBe("Device One");
+    expect(adminUserSessFiltered.items[0]?.revokedAt).toBeTruthy();
+
+    // 4. 审计日志模糊动作筛选与翻页
+    const auditPage1Res = await fetch(`${baseUrl}/api/admin/audit-logs?action=user&limit=1&offset=0`, {
+      headers: adminAuth
+    });
+    const auditPage1 = (await auditPage1Res.json()) as {
+      items: Array<{ id: string; action: string }>;
+      total: number;
+    };
+    expect(auditPage1.total).toBe(2);
+    expect(auditPage1.items).toHaveLength(1);
+    expect(auditPage1.items[0]?.action).toBe("user.create");
+
+    const auditPage2Res = await fetch(`${baseUrl}/api/admin/audit-logs?action=user&limit=1&offset=1`, {
+      headers: adminAuth
+    });
+    const auditPage2 = (await auditPage2Res.json()) as {
+      items: Array<{ id: string; action: string }>;
+      total: number;
+    };
+    expect(auditPage2.total).toBe(2);
+    expect(auditPage2.items).toHaveLength(1);
+    expect(auditPage2.items[0]?.id).not.toBe(auditPage1.items[0]?.id);
+
+    // 5. 网关调用流水按关键词、计费来源与状态服务端分页过滤
+    await cp.quotaUsageService.recordUsage({
+      requestId: "req-pag-1",
+      orgId: ownerBoot.activeOrg.id,
+      userId: bobMember.userId,
+      workspaceId: "ws-pag-1",
+      providerId: "prov-1",
+      modelId: "mod-1",
+      providerType: "openai",
+      modelKey: "gpt-4o-mini",
+      billingSource: "org",
+      callSource: "interactive",
+      inputTokens: 100,
+      outputTokens: 50,
+      latencyMs: 120,
+      httpStatus: 200,
+      status: "ok"
+    });
+    await cp.quotaUsageService.recordUsage({
+      requestId: "req-pag-2",
+      orgId: ownerBoot.activeOrg.id,
+      userId: aliceMember.userId,
+      workspaceId: "ws-pag-1",
+      providerId: "prov-2",
+      modelId: "mod-2",
+      providerType: "anthropic",
+      modelKey: "claude-sonnet",
+      billingSource: "personal_byok",
+      callSource: "interactive",
+      inputTokens: 200,
+      outputTokens: 80,
+      latencyMs: 140,
+      httpStatus: 500,
+      status: "error",
+      errorCode: "UPSTREAM_FAIL"
+    });
+    await cp.quotaUsageService.recordUsage({
+      requestId: "req-pag-3",
+      orgId: ownerBoot.activeOrg.id,
+      userId: bobMember.userId,
+      workspaceId: "ws-pag-1",
+      providerId: "prov-1",
+      modelId: "mod-1",
+      providerType: "openai",
+      modelKey: "gpt-4o",
+      billingSource: "org",
+      callSource: "interactive",
+      inputTokens: 0,
+      outputTokens: 0,
+      latencyMs: 10,
+      httpStatus: 402,
+      status: "quota_rejected",
+      errorCode: "QUOTA_EXCEEDED"
+    });
+
+    const usageFilteredRes = await fetch(
+      `${baseUrl}/api/admin/usage/logs?query=bob&billingSource=org&status=quota_rejected&limit=10&offset=0`,
+      { headers: adminAuth }
+    );
+    expect(usageFilteredRes.status).toBe(200);
+    const usageFiltered = (await usageFilteredRes.json()) as {
+      items: Array<{ requestId: string; modelKey: string }>;
+      total: number;
+    };
+    expect(usageFiltered.total).toBe(1);
+    expect(usageFiltered.items[0]?.requestId).toBe("req-pag-3");
+
+    const usagePagedRes = await fetch(`${baseUrl}/api/admin/usage/logs?limit=2&offset=1`, {
+      headers: adminAuth
+    });
+    const usagePaged = (await usagePagedRes.json()) as {
+      items: Array<{ requestId: string }>;
+      total: number;
+    };
+    expect(usagePaged.total).toBe(3);
+    expect(usagePaged.items).toHaveLength(2);
+  }, 25_000);
 });

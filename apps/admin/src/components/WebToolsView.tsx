@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Globe,
@@ -20,6 +20,8 @@ import {
   type ControlProviderSummary,
   type OrgWebToolsSettings,
   type WebToolCredentialSource,
+  type WebToolLogStatus,
+  type WebToolName,
   type WebToolProviderCheckResult,
   type WebToolProviderSummary,
   type WebToolUsageLogRecord,
@@ -36,14 +38,19 @@ import {
 } from "../utils/labels.js";
 import {
   formatDateTime,
+  formatPaginatedTitle,
   formatUsd,
   InlineConfirmAction,
   PanelCard,
   StatCard,
   StatusBadge,
+  TableEmptyState,
+  TablePagination,
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+
+const USAGE_PAGE_SIZE = 20;
 
 function parseLineOrCommaList(raw: string): string[] {
   return Array.from(
@@ -91,7 +98,13 @@ export const WebToolsView: React.FC<{
   const [llmProviders, setLlmProviders] = useState<ControlProviderSummary[]>([]);
   const [usageStats, setUsageStats] = useState<WebToolUsageStats | null>(null);
   const [usageLogs, setUsageLogs] = useState<WebToolUsageLogRecord[]>([]);
+  const [usageTotal, setUsageTotal] = useState<number | null>(null);
   const [usageRange, setUsageRange] = useState<"today" | "7d" | "30d">("30d");
+  const [usagePage, setUsagePage] = useState(1);
+  const [usageQuery, setUsageQuery] = useState("");
+  const [usageToolFilter, setUsageToolFilter] = useState<"" | WebToolName>("");
+  const [usageStatusFilter, setUsageStatusFilter] = useState<"" | WebToolLogStatus>("");
+  const [usageLoading, setUsageLoading] = useState(false);
 
   const [allowDomainsInput, setAllowDomainsInput] = useState("");
   const [denyDomainsInput, setDenyDomainsInput] = useState("");
@@ -116,6 +129,7 @@ export const WebToolsView: React.FC<{
 
   const [checkResults, setCheckResults] = useState<Record<string, WebToolProviderCheckResult>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const usageReqSeqRef = useRef(0);
   const { isBusy, run } = useBusyGuard();
 
   const applyConfigToForm = (cfg: OrgWebToolsSettings) => {
@@ -125,7 +139,26 @@ export const WebToolsView: React.FC<{
     setDenyDomainsInput(cfg.denyDomainPatterns.join(", "));
   };
 
-  const loadAll = async (rangeOverride = usageRange) => {
+  const applyUsageResult = (usage: {
+    stats: WebToolUsageStats;
+    logs: WebToolUsageLogRecord[];
+    total?: number;
+  }) => {
+    setUsageStats(usage.stats);
+    setUsageLogs(usage.logs ?? []);
+    setUsageTotal(
+      typeof usage.total === "number" && Number.isFinite(usage.total) ? usage.total : null
+    );
+  };
+
+  const loadAll = async (
+    rangeOverride = usageRange,
+    pageOverride = usagePage,
+    queryOverride = usageQuery,
+    toolOverride = usageToolFilter,
+    statusOverride = usageStatusFilter
+  ) => {
+    const seq = ++usageReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -133,13 +166,21 @@ export const WebToolsView: React.FC<{
         client.getWebToolsConfig(),
         client.listWebToolProviders(),
         client.listProviders().catch(() => [] as ControlProviderSummary[]),
-        client.getWebToolUsage({ range: rangeOverride, limit: 30 })
+        client.getWebToolUsage({
+          range: rangeOverride,
+          limit: USAGE_PAGE_SIZE,
+          offset: (pageOverride - 1) * USAGE_PAGE_SIZE,
+          ...(queryOverride.trim() ? { query: queryOverride.trim() } : {}),
+          ...(toolOverride ? { toolName: toolOverride } : {}),
+          ...(statusOverride ? { status: statusOverride } : {})
+        })
       ]);
       applyConfigToForm(cfg);
       setProviders(provs);
       setLlmProviders(llmProvs);
-      setUsageStats(usage.stats);
-      setUsageLogs(usage.logs);
+      if (seq === usageReqSeqRef.current) {
+        applyUsageResult(usage);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -165,15 +206,41 @@ export const WebToolsView: React.FC<{
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [formOpen, canWrite, submittingProvider]);
 
+  const loadUsage = async (
+    nextRange: "today" | "7d" | "30d" = usageRange,
+    nextPage = usagePage,
+    nextQuery = usageQuery,
+    nextTool = usageToolFilter,
+    nextStatus = usageStatusFilter
+  ) => {
+    const seq = ++usageReqSeqRef.current;
+    setUsageLoading(true);
+    setError(null);
+    try {
+      const usage = await client.getWebToolUsage({
+        range: nextRange,
+        limit: USAGE_PAGE_SIZE,
+        offset: (nextPage - 1) * USAGE_PAGE_SIZE,
+        ...(nextQuery.trim() ? { query: nextQuery.trim() } : {}),
+        ...(nextTool ? { toolName: nextTool } : {}),
+        ...(nextStatus ? { status: nextStatus } : {})
+      });
+      if (seq !== usageReqSeqRef.current) return;
+      applyUsageResult(usage);
+    } catch (err) {
+      if (seq !== usageReqSeqRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === usageReqSeqRef.current) {
+        setUsageLoading(false);
+      }
+    }
+  };
+
   const handleRangeChange = async (nextRange: "today" | "7d" | "30d") => {
     setUsageRange(nextRange);
-    try {
-      const usage = await client.getWebToolUsage({ range: nextRange, limit: 30 });
-      setUsageStats(usage.stats);
-      setUsageLogs(usage.logs);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    setUsagePage(1);
+    await loadUsage(nextRange, 1, usageQuery, usageToolFilter, usageStatusFilter);
   };
 
   const draftConfig = useMemo<OrgWebToolsSettings>(
@@ -1205,7 +1272,7 @@ export const WebToolsView: React.FC<{
 
       {/* 3. 调用统计与审计流水 */}
       <PanelCard
-        title="联网调用统计与近期明细"
+        title={formatPaginatedTitle("联网调用统计与近期明细", usageTotal)}
         actions={
           <div className="flex items-center gap-1">
             {(
@@ -1249,10 +1316,86 @@ export const WebToolsView: React.FC<{
           </div>
         )}
 
-        {usageLogs.length === 0 ? (
-          <div className="rounded-xl py-6 text-center text-xs text-fg-muted">
-            所选时间范围内暂无联网调用记录。
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setUsagePage(1);
+            void loadUsage(usageRange, 1, usageQuery, usageToolFilter, usageStatusFilter);
+          }}
+          className="mb-3 flex flex-wrap items-center gap-2"
+        >
+          <div className="relative w-64 max-w-full sm:w-72">
+            <Input
+              type="text"
+              aria-label="搜索联网调用关键词或成员"
+              placeholder="搜索关键词、域名或成员"
+              value={usageQuery}
+              onChange={(e) => setUsageQuery(e.target.value)}
+              surface="composer"
+              controlSize="md"
+              fullWidth
+              className={`pl-3 ${usageQuery ? "pr-7" : "pr-3"}`}
+            />
+            {usageQuery && (
+              <button
+                type="button"
+                aria-label="清空联网明细搜索"
+                onClick={() => {
+                  setUsageQuery("");
+                  setUsagePage(1);
+                  void loadUsage(usageRange, 1, "", usageToolFilter, usageStatusFilter);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
+          <Select
+            aria-label="按联网工具筛选"
+            surface="composer"
+            controlSize="md"
+            alignWidth="content"
+            value={usageToolFilter}
+            onValueChange={(val) => {
+              const next = val as "" | WebToolName;
+              setUsageToolFilter(next);
+              setUsagePage(1);
+              void loadUsage(usageRange, 1, usageQuery, next, usageStatusFilter);
+            }}
+            options={[
+              { value: "", label: "全部工具" },
+              { value: "web_search", label: "网页搜索" },
+              { value: "web_fetch", label: "网页抓取" }
+            ]}
+          />
+          <Select
+            aria-label="按联网调用状态筛选"
+            surface="composer"
+            controlSize="md"
+            alignWidth="content"
+            value={usageStatusFilter}
+            onValueChange={(val) => {
+              const next = val as "" | WebToolLogStatus;
+              setUsageStatusFilter(next);
+              setUsagePage(1);
+              void loadUsage(usageRange, 1, usageQuery, usageToolFilter, next);
+            }}
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "ok", label: "成功" },
+              { value: "not_found", label: "未找到" },
+              { value: "denied", label: "已拦截" },
+              { value: "error", label: "失败" }
+            ]}
+          />
+          <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+            查询
+          </Button>
+        </form>
+
+        {usageLogs.length === 0 ? (
+          <TableEmptyState />
         ) : (
           <div className="slim-scroll overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -1305,6 +1448,18 @@ export const WebToolsView: React.FC<{
             </table>
           </div>
         )}
+        <TablePagination
+          testId="web-tools-usage-pagination"
+          page={usagePage}
+          pageSize={USAGE_PAGE_SIZE}
+          total={usageTotal}
+          itemCount={usageLogs.length}
+          loading={loading || usageLoading}
+          onPageChange={(nextPage) => {
+            setUsagePage(nextPage);
+            void loadUsage(usageRange, nextPage, usageQuery, usageToolFilter, usageStatusFilter);
+          }}
+        />
       </PanelCard>
     </div>
   );

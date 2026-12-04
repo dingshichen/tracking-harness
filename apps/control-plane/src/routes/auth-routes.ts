@@ -9,6 +9,7 @@ import {
 } from "@tracking-harness/protocol";
 import { extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
@@ -111,14 +112,31 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
 
   app.get("/api/auth/sessions", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
+    const q = (req.query ?? {}) as {
+      query?: string;
+      status?: string;
+      limit?: string;
+      offset?: string;
+      paginated?: string;
+    };
+    if (hasPaginatedQuery(q, ["query", "status", "limit", "offset"])) {
+      const status = q.status === "active" || q.status === "revoked" ? q.status : undefined;
+      const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
+      return deps.authService.listUserSessionsPaginated(ctx.user.id, {
+        query: q.query,
+        status,
+        limit,
+        offset
+      });
+    }
     return deps.authService.listUserSessions(ctx.user.id);
   });
 
   app.delete("/api/auth/sessions/:sessionId", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     const { sessionId } = req.params as { sessionId: string };
-    const sessions = await deps.authService.listUserSessions(ctx.user.id);
-    if (!sessions.some((s) => s.id === sessionId)) {
+    const owned = await deps.authService.hasUserSession(ctx.user.id, sessionId);
+    if (!owned) {
       throw new HttpError(404, "SESSION_NOT_FOUND", "Auth session not found.");
     }
     const revoked = await deps.authService.revokeSession(sessionId, {

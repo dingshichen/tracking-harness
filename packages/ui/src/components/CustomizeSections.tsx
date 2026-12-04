@@ -1,14 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, Upload, X } from "lucide-react";
-import type {
-  AssetScope,
-  BotShareScope,
-  MemoryFileSummary,
-  SkillImportFileEntry,
-  SkillSummary
+import {
+  DEFAULT_BOT_AVATAR,
+  type AssetScope,
+  type BotAvatar,
+  type BotShareScope,
+  type MemoryFileSummary,
+  type SkillImportFileEntry,
+  type SkillSummary
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Switch } from "../primitives/index.js";
+import {
+  BotAvatarPicker,
+  BotAvatarView,
+  normalizeBotAvatarError,
+  toBotAvatarInput
+} from "./BotAvatar.js";
 
 function estimateDraftTokens(text: string): number {
   if (!text) return 0;
@@ -1293,6 +1301,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     currentUser,
     sessions,
     activeSessionId,
+    customizeTargetBotId,
     refreshCloudBotsAndMembers,
     getCloudBotDetail,
     updateCloudBot,
@@ -1302,6 +1311,9 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [expanded, setExpanded] = useState(false);
   const [selectedBotId, setSelectedBotId] = useState<string>("");
   const [nameDraft, setNameDraft] = useState("");
+  const [avatarDraft, setAvatarDraft] = useState<BotAvatar>(DEFAULT_BOT_AVATAR);
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
   const [instructionsDraft, setInstructionsDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
   const [isOwner, setIsOwner] = useState(true);
@@ -1314,17 +1326,36 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    if (!modalOpen || executionMode !== "cloud") return;
+    if (!modalOpen || executionMode !== "cloud") {
+      setAvatarPickerOpen(false);
+      return;
+    }
     void refreshCloudBotsAndMembers();
+    if (customizeTargetBotId) {
+      setSelectedBotId(customizeTargetBotId);
+      setExpanded(true);
+      return;
+    }
     const activeSess = sessions.find((s) => s.id === activeSessionId);
     if (activeSess?.kind === "bot_dm" && activeSess.botId) {
       setSelectedBotId(activeSess.botId);
       setExpanded(true);
     }
-  }, [modalOpen, executionMode, activeSessionId, sessions, refreshCloudBotsAndMembers]);
+  }, [
+    modalOpen,
+    executionMode,
+    customizeTargetBotId,
+    activeSessionId,
+    sessions,
+    refreshCloudBotsAndMembers
+  ]);
 
   const firstBotId = bots[0]?.id ?? "";
-  const effectiveBotId = bots.some((b) => b.id === selectedBotId) ? selectedBotId : firstBotId;
+  const effectiveBotId = bots.some((b) => b.id === selectedBotId)
+    ? selectedBotId
+    : customizeTargetBotId && bots.some((b) => b.id === customizeTargetBotId)
+      ? customizeTargetBotId
+      : firstBotId;
 
   useEffect(() => {
     if (!expanded || executionMode !== "cloud") return;
@@ -1336,11 +1367,13 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     let cancelled = false;
     setLoadingDetail(true);
     setConfirmingDelete(false);
+    setAvatarPickerOpen(false);
     setFeedback(null);
     void getCloudBotDetail(effectiveBotId)
       .then((detail) => {
         if (cancelled) return;
         setNameDraft(detail.name);
+        setAvatarDraft(detail.avatar ?? DEFAULT_BOT_AVATAR);
         setInstructionsDraft(detail.instructions);
         setMemoryDraft(detail.memoryContent);
         setIsOwner(detail.isOwner !== false);
@@ -1351,7 +1384,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
         if (cancelled) return;
         setFeedback({
           ok: false,
-          text: err instanceof Error ? err.message : String(err)
+          text: normalizeBotAvatarError(err, "读取失败，请稍后重试")
         });
       })
       .finally(() => {
@@ -1375,7 +1408,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   };
 
   const handleSaveBot = async () => {
-    if (!selectedBotId || savingBot || deletingBot || !isOwner) return;
+    if (!selectedBotId || savingBot || deletingBot || avatarUploading || !isOwner) return;
     setSavingBot(true);
     setFeedback(null);
     try {
@@ -1384,16 +1417,21 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
         name: nameDraft.trim() || undefined,
         instructions: instructionsDraft,
         memoryContent: memoryDraft,
+        avatar: toBotAvatarInput(avatarDraft),
         shareScope: shareScopeDraft,
         sharedUserIds: shareScopeDraft === "users" ? sharedUserIdsDraft : []
       });
+      if (updated.avatar) {
+        setAvatarDraft(updated.avatar);
+      }
+      setAvatarPickerOpen(false);
       setShareScopeDraft(updated.shareScope ?? shareScopeDraft);
       setSharedUserIdsDraft(updated.sharedUserIds ?? []);
       setFeedback({ ok: true, text: "已保存" });
     } catch (err) {
       setFeedback({
         ok: false,
-        text: `保存失败：${err instanceof Error ? err.message : String(err)}`
+        text: normalizeBotAvatarError(err, "保存失败，请稍后重试")
       });
     } finally {
       setSavingBot(false);
@@ -1455,14 +1493,18 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                         key={b.id}
                         type="button"
                         data-testid={`customize-select-bot-${b.id}`}
-                        onClick={() => setSelectedBotId(b.id)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                        onClick={() => {
+                          setSelectedBotId(b.id);
+                          setAvatarPickerOpen(false);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                           isSelected
                             ? "bg-active text-fg border border-strong"
                             : "bg-sidebar text-fg-secondary border border-subtle hover:bg-hover"
                         }`}
                       >
-                        {b.name}
+                        <BotAvatarView avatar={b.avatar} name={b.name} size="xs" />
+                        <span>{b.name}</span>
                       </button>
                     );
                   })}
@@ -1473,23 +1515,66 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                 <div className="py-3 text-xs text-fg-muted">加载中...</div>
               ) : (
                 <div className="space-y-3 rounded-xl p-3 bg-sidebar border border-subtle">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-fg-secondary">
-                      名字
-                    </label>
-                    <input
-                      type="text"
-                      data-testid="customize-bot-name-input"
-                      readOnly={!isOwner}
-                      value={nameDraft}
-                      onChange={(e) => {
-                        if (!isOwner) return;
-                        setNameDraft(e.target.value);
+                  <div className="flex items-end gap-3">
+                    {isOwner ? (
+                      <button
+                        type="button"
+                        data-testid="customize-bot-avatar-trigger"
+                        aria-label="更换头像"
+                        title="更换头像"
+                        aria-expanded={avatarPickerOpen}
+                        disabled={savingBot || deletingBot || avatarUploading}
+                        onClick={() => setAvatarPickerOpen((prev) => !prev)}
+                        className={`shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                          avatarPickerOpen ? "ring-2 ring-accent" : ""
+                        }`}
+                      >
+                        <BotAvatarView
+                          avatar={avatarDraft}
+                          name={nameDraft || selectedBot?.name || "Bot"}
+                          size="lg"
+                          testId="customize-bot-avatar-preview"
+                        />
+                      </button>
+                    ) : (
+                      <BotAvatarView
+                        avatar={avatarDraft}
+                        name={nameDraft || selectedBot?.name || "Bot"}
+                        size="lg"
+                        testId="customize-bot-avatar-preview"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <label className="mb-1 block text-xs font-medium text-fg-secondary">
+                        名字
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="customize-bot-name-input"
+                        readOnly={!isOwner}
+                        value={nameDraft}
+                        onChange={(e) => {
+                          if (!isOwner) return;
+                          setNameDraft(e.target.value);
+                          setFeedback(null);
+                        }}
+                        className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                      />
+                    </div>
+                  </div>
+                  {isOwner && avatarPickerOpen && (
+                    <BotAvatarPicker
+                      value={avatarDraft}
+                      surfaceClassName="bg-composer"
+                      disabled={savingBot || deletingBot}
+                      onChange={(next) => {
+                        setAvatarDraft(next);
                         setFeedback(null);
                       }}
-                      className="w-full rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle text-fg"
+                      onUploadingChange={setAvatarUploading}
+                      onError={(msg) => setFeedback(msg ? { ok: false, text: msg } : null)}
                     />
-                  </div>
+                  )}
                   <div>
                     <label className="mb-1 block text-xs font-medium text-fg-secondary">
                       说明
@@ -1660,7 +1745,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                             <button
                               type="button"
                               data-testid="customize-bot-save-btn"
-                              disabled={savingBot || deletingBot || !nameDraft.trim()}
+                              disabled={savingBot || deletingBot || avatarUploading || !nameDraft.trim()}
                               onClick={() => void handleSaveBot()}
                               className="rounded-xl px-3 py-1.5 text-xs font-medium text-on-solid disabled:opacity-60 bg-accent"
                             >

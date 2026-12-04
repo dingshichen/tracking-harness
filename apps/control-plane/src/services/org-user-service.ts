@@ -17,6 +17,7 @@ import {
 import type { AuthService } from "../auth/auth-service.js";
 import { mapOrgRow } from "../auth/auth-service.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { hashPassword } from "../db/crypto.js";
 import { HttpError, newId, toIso, toNullableIso } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
@@ -240,10 +241,88 @@ export class OrgUserService {
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
        WHERE m.org_id = $1
-       ORDER BY m.created_at ASC`,
+       ORDER BY m.created_at DESC, m.id DESC`,
       [orgId]
     );
     return res.rows.map(mapMemberRow);
+  }
+
+  /**
+   * 校验用户是否属于指定组织成员（轻量单行查询，避免拉取全量成员列表）。
+   * @author ding.shichen
+   */
+  async hasMember(orgId: string, userId: string): Promise<boolean> {
+    const res = await this.db.query<{ ok: number }>(
+      "SELECT 1 AS ok FROM cc_org_memberships WHERE org_id = $1 AND user_id = $2 LIMIT 1",
+      [orgId, userId]
+    );
+    return res.rows.length > 0;
+  }
+
+  /**
+   * 服务端分页检索组织成员列表（默认按创建时间从新到旧排序，支持邮箱/名称模糊搜索与角色/状态过滤）。
+   * @author ding.shichen
+   */
+  async listMembersPaginated(
+    orgId: string,
+    query: {
+      query?: string;
+      role?: OrgRole;
+      status?: UserStatus;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<{ items: OrgMemberSummary[]; total: number }> {
+    const clauses = ["m.org_id = $1"];
+    const params: unknown[] = [orgId];
+
+    if (query.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
+      const p = `$${params.length}`;
+      clauses.push(`(u.email ILIKE ${p} ESCAPE '\\' OR u.display_name ILIKE ${p} ESCAPE '\\')`);
+    }
+    if (query.role) {
+      params.push(query.role);
+      clauses.push(`m.role = $${params.length}`);
+    }
+    if (query.status) {
+      params.push(query.status);
+      clauses.push(`u.status = $${params.length}`);
+    }
+
+    const whereSql = `WHERE ${clauses.join(" AND ")}`;
+    const countRes = await this.db.query<{ cnt: string | number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       ${whereSql}`,
+      params
+    );
+    const total = Number(countRes.rows[0]?.cnt ?? 0);
+
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 20, maxLimit: 100 }
+    );
+    params.push(limit, offset);
+
+    const res = await this.db.query<MemberRow>(
+      `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
+              u.platform_role, m.role AS org_role,
+              u.status AS user_status, m.status AS member_status,
+              u.last_login_at, m.created_at
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       ${whereSql}
+       ORDER BY m.created_at DESC, m.id DESC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
+    );
+
+    return {
+      items: res.rows.map(mapMemberRow),
+      total
+    };
   }
 
   /**

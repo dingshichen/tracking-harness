@@ -15,6 +15,7 @@ import type {
   UsageTotals
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableNum, toNum } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
 
@@ -435,6 +436,8 @@ export class QuotaUsageService {
     userId?: string;
     workspaceId?: string;
     billingSource?: BillingSource;
+    status?: "ok" | "error" | "quota_rejected";
+    query?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: UsageLogRecord[]; total: number }> {
@@ -453,14 +456,30 @@ export class QuotaUsageService {
       params.push(query.billingSource);
       clauses.push(`l.billing_source = $${params.length}`);
     }
+    if (query.status) {
+      params.push(query.status);
+      clauses.push(`l.status = $${params.length}`);
+    }
+    if (query.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
+      const p = `$${params.length}`;
+      clauses.push(
+        `(l.model_key ILIKE ${p} ESCAPE '\\' OR COALESCE(u.email, l.user_id) ILIKE ${p} ESCAPE '\\' OR COALESCE(l.error_code, '') ILIKE ${p} ESCAPE '\\')`
+      );
+    }
 
     const whereSql = `WHERE ${clauses.join(" AND ")}`;
     const countRes = await this.db.query<{ cnt: string | number }>(
-      `SELECT COUNT(*)::int AS cnt FROM cc_llm_usage_logs l ${whereSql}`,
+      `SELECT COUNT(*)::int AS cnt
+       FROM cc_llm_usage_logs l
+       LEFT JOIN cc_users u ON u.id = l.user_id
+       ${whereSql}`,
       params
     );
-    const limit = Math.min(Math.max(query.limit ?? 50, 1), 200);
-    const offset = Math.max(query.offset ?? 0, 0);
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 50, maxLimit: 200 }
+    );
     params.push(limit, offset);
 
     const rowsRes = await this.db.query<UsageLogRow>(
@@ -468,7 +487,7 @@ export class QuotaUsageService {
        FROM cc_llm_usage_logs l
        LEFT JOIN cc_users u ON u.id = l.user_id
        ${whereSql}
-       ORDER BY l.created_at DESC
+       ORDER BY l.created_at DESC, l.id DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );

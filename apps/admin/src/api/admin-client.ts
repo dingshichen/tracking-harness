@@ -30,6 +30,7 @@ import type {
   OrgMcpCatalogItem,
   OrgMcpCatalogUpsertInput,
   OrgMemberSummary,
+  OrgRole,
   OrgWebToolsSettings,
   OrgWebToolsSettingsPatch,
   PermissionMode,
@@ -47,6 +48,9 @@ import type {
   UsageDashboardStats,
   UsageLogRecord,
   AuthUser,
+  UserStatus,
+  WebToolLogStatus,
+  WebToolName,
   WebToolProviderCheckResult,
   WebToolProviderSummary,
   WebToolProviderUpsertInput,
@@ -55,6 +59,11 @@ import type {
   WorkspaceRuntimeDetail,
   WorkspaceSummary
 } from "@tracking-harness/protocol";
+
+export interface PaginatedListResponse<T> {
+  items: T[];
+  total: number;
+}
 
 export interface PersistedAdminSession {
   controlCenterUrl: string;
@@ -353,8 +362,31 @@ export class AdminControlCenterClient {
   }
 
   // --- 个人中心（全员可用） ---
-  listMySessions(): Promise<AuthSessionSummary[]> {
-    return this.rawRequest<AuthSessionSummary[]>("/api/auth/sessions", { method: "GET" });
+  listMySessions(): Promise<AuthSessionSummary[]>;
+  listMySessions(params: {
+    query?: string;
+    status?: "active" | "revoked";
+    limit?: number;
+    offset?: number;
+  }): Promise<PaginatedListResponse<AuthSessionSummary>>;
+  listMySessions(params?: {
+    query?: string;
+    status?: "active" | "revoked";
+    limit?: number;
+    offset?: number;
+  }): Promise<AuthSessionSummary[] | PaginatedListResponse<AuthSessionSummary>> {
+    if (!params) {
+      return this.rawRequest<AuthSessionSummary[]>("/api/auth/sessions", { method: "GET" });
+    }
+    const qs = new URLSearchParams({ paginated: "1" });
+    if (params.query?.trim()) qs.set("query", params.query.trim());
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.rawRequest<PaginatedListResponse<AuthSessionSummary>>(
+      `/api/auth/sessions?${qs.toString()}`,
+      { method: "GET" }
+    );
   }
 
   revokeMySession(sessionId: string): Promise<{ revoked: boolean }> {
@@ -483,8 +515,34 @@ export class AdminControlCenterClient {
   }
 
   // --- 用户与会话 ---
-  listUsers(): Promise<OrgMemberSummary[]> {
-    return this.rawRequest<OrgMemberSummary[]>("/api/admin/users", { method: "GET" });
+  listUsers(): Promise<OrgMemberSummary[]>;
+  listUsers(params: {
+    query?: string;
+    role?: OrgRole;
+    status?: UserStatus;
+    limit?: number;
+    offset?: number;
+  }): Promise<PaginatedListResponse<OrgMemberSummary>>;
+  listUsers(params?: {
+    query?: string;
+    role?: OrgRole;
+    status?: UserStatus;
+    limit?: number;
+    offset?: number;
+  }): Promise<OrgMemberSummary[] | PaginatedListResponse<OrgMemberSummary>> {
+    if (!params) {
+      return this.rawRequest<OrgMemberSummary[]>("/api/admin/users", { method: "GET" });
+    }
+    const qs = new URLSearchParams({ paginated: "1" });
+    if (params.query?.trim()) qs.set("query", params.query.trim());
+    if (params.role) qs.set("role", params.role);
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.rawRequest<PaginatedListResponse<OrgMemberSummary>>(
+      `/api/admin/users?${qs.toString()}`,
+      { method: "GET" }
+    );
   }
 
   createUser(input: CreateOrgUserInput): Promise<OrgMemberSummary> {
@@ -501,11 +559,37 @@ export class AdminControlCenterClient {
     });
   }
 
-  listUserSessions(userId: string): Promise<AuthSessionSummary[]> {
-    return this.rawRequest<AuthSessionSummary[]>(
-      `/api/admin/users/${encodeURIComponent(userId)}/sessions`,
-      { method: "GET" }
-    );
+  listUserSessions(userId: string): Promise<AuthSessionSummary[]>;
+  listUserSessions(
+    userId: string,
+    params: {
+      query?: string;
+      status?: "active" | "revoked";
+      limit?: number;
+      offset?: number;
+    }
+  ): Promise<PaginatedListResponse<AuthSessionSummary>>;
+  listUserSessions(
+    userId: string,
+    params?: {
+      query?: string;
+      status?: "active" | "revoked";
+      limit?: number;
+      offset?: number;
+    }
+  ): Promise<AuthSessionSummary[] | PaginatedListResponse<AuthSessionSummary>> {
+    const base = `/api/admin/users/${encodeURIComponent(userId)}/sessions`;
+    if (!params) {
+      return this.rawRequest<AuthSessionSummary[]>(base, { method: "GET" });
+    }
+    const qs = new URLSearchParams({ paginated: "1" });
+    if (params.query?.trim()) qs.set("query", params.query.trim());
+    if (params.status) qs.set("status", params.status);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.rawRequest<PaginatedListResponse<AuthSessionSummary>>(`${base}?${qs.toString()}`, {
+      method: "GET"
+    });
   }
 
   revokeSession(sessionId: string): Promise<{ revoked: boolean }> {
@@ -764,6 +848,8 @@ export class AdminControlCenterClient {
     userId?: string;
     workspaceId?: string;
     billingSource?: BillingSource;
+    status?: "ok" | "error" | "quota_rejected";
+    query?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: UsageLogRecord[]; total: number }> {
@@ -771,6 +857,8 @@ export class AdminControlCenterClient {
     if (params?.userId) qs.set("userId", params.userId);
     if (params?.workspaceId) qs.set("workspaceId", params.workspaceId);
     if (params?.billingSource) qs.set("billingSource", params.billingSource);
+    if (params?.status) qs.set("status", params.status);
+    if (params?.query?.trim()) qs.set("query", params.query.trim());
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
@@ -904,13 +992,21 @@ export class AdminControlCenterClient {
 
   getWebToolUsage(params?: {
     range?: "today" | "7d" | "30d";
+    query?: string;
+    toolName?: WebToolName;
+    status?: WebToolLogStatus;
     limit?: number;
-  }): Promise<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[] }> {
+    offset?: number;
+  }): Promise<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[]; total?: number }> {
     const qs = new URLSearchParams();
     if (params?.range) qs.set("range", params.range);
+    if (params?.query?.trim()) qs.set("query", params.query.trim());
+    if (params?.toolName) qs.set("toolName", params.toolName);
+    if (params?.status) qs.set("status", params.status);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return this.rawRequest<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[] }>(
+    return this.rawRequest<{ stats: WebToolUsageStats; logs: WebToolUsageLogRecord[]; total?: number }>(
       `/api/admin/web-tools/usage${suffix}`,
       { method: "GET" }
     );

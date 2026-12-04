@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { KeyRound, Laptop, Loader2, LogOut, RefreshCw, Save } from "lucide-react";
+import { KeyRound, Laptop, Loader2, LogOut, RefreshCw, Save, X } from "lucide-react";
 import type {
   AuthSessionSummary,
   AuthUser,
@@ -10,8 +10,19 @@ import type {
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
-import { PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
+import {
+  PanelCard,
+  StatusBadge,
+  TableEmptyState,
+  TablePagination,
+  formatDateTime,
+  formatPaginatedTitle,
+  normalizePaginatedResult,
+  useBusyGuard
+} from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+
+const SESSION_PAGE_SIZE = 10;
 
 /**
  * 面向所有登录用户的个人资料编辑、修改密码、组织切换与全端登录设备管理视图。
@@ -46,26 +57,59 @@ export const MyProfileView: React.FC<{
   const [savingPassword, setSavingPassword] = useState(false);
 
   const [sessions, setSessions] = useState<AuthSessionSummary[]>([]);
+  const [sessionsTotal, setSessionsTotal] = useState<number | null>(null);
+  const [sessionPage, setSessionPage] = useState(1);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<"" | "active" | "revoked">("");
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [switchingOrg, setSwitchingOrg] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
   const switchingOrgRef = useRef(false);
+  const sessionReqSeqRef = useRef(0);
   const sessionBusy = useBusyGuard();
 
   useEffect(() => {
     setDisplayName(user.displayName);
   }, [user.displayName]);
 
-  const loadSessions = async () => {
+  const loadSessions = async (
+    nextPage = sessionPage,
+    nextQuery = sessionQuery,
+    nextStatus = sessionStatusFilter
+  ) => {
+    const seq = ++sessionReqSeqRef.current;
     setLoadingSessions(true);
     try {
-      const list = await client.listMySessions();
-      setSessions(list);
+      const res = await client.listMySessions({
+        query: nextQuery.trim() || undefined,
+        status: nextStatus || undefined,
+        limit: SESSION_PAGE_SIZE,
+        offset: (nextPage - 1) * SESSION_PAGE_SIZE
+      });
+      if (seq !== sessionReqSeqRef.current) return;
+      const normalized = normalizePaginatedResult(res);
+      if (
+        normalized.items.length === 0 &&
+        nextPage > 1 &&
+        normalized.total !== null &&
+        normalized.total > 0
+      ) {
+        const fallbackPage = Math.max(1, Math.ceil(normalized.total / SESSION_PAGE_SIZE));
+        setSessionPage(fallbackPage);
+        void loadSessions(fallbackPage, nextQuery, nextStatus);
+        return;
+      }
+      setSessions(normalized.items);
+      setSessionsTotal(normalized.total);
     } catch {
+      if (seq !== sessionReqSeqRef.current) return;
       setSessions([]);
+      setSessionsTotal(null);
     } finally {
-      setLoadingSessions(false);
+      if (seq === sessionReqSeqRef.current) {
+        setLoadingSessions(false);
+      }
     }
   };
 
@@ -370,18 +414,79 @@ export const MyProfileView: React.FC<{
 
       {/* 登录设备与活跃会话 */}
       <PanelCard
-        title={`登录设备与会话 (${sessions.length})`}
+        title={formatPaginatedTitle("登录设备与会话", sessionsTotal)}
         actions={
-          <Button variant="secondary" size="md" onClick={() => void loadSessions()} className="gap-1 bg-sidebar border-0 px-3 py-1.5 font-normal">
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => void loadSessions(sessionPage, sessionQuery, sessionStatusFilter)}
+            className="gap-1 bg-sidebar border-0 px-3 py-1.5 font-normal"
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />
             <span>刷新</span>
           </Button>
         }
       >
-        {sessions.length === 0 ? (
-          <div className="py-6 text-center text-xs text-fg-muted">
-            暂无登录会话记录
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setSessionPage(1);
+            void loadSessions(1, sessionQuery, sessionStatusFilter);
+          }}
+          className="mb-3 flex flex-wrap items-center gap-2"
+        >
+          <div className="relative w-64 max-w-full sm:w-72">
+            <Input
+              type="text"
+              aria-label="搜索登录设备或 IP"
+              placeholder="搜索设备或 IP"
+              value={sessionQuery}
+              onChange={(e) => setSessionQuery(e.target.value)}
+              surface="composer"
+              controlSize="md"
+              fullWidth
+              className={`pl-3 ${sessionQuery ? "pr-7" : "pr-3"}`}
+            />
+            {sessionQuery && (
+              <button
+                type="button"
+                aria-label="清空设备搜索"
+                onClick={() => {
+                  setSessionQuery("");
+                  setSessionPage(1);
+                  void loadSessions(1, "", sessionStatusFilter);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
           </div>
+          <Select
+            aria-label="按会话状态筛选"
+            surface="composer"
+            controlSize="md"
+            alignWidth="content"
+            value={sessionStatusFilter}
+            onValueChange={(val) => {
+              const next = val as "" | "active" | "revoked";
+              setSessionStatusFilter(next);
+              setSessionPage(1);
+              void loadSessions(1, sessionQuery, next);
+            }}
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "active", label: "活跃" },
+              { value: "revoked", label: "已注销" }
+            ]}
+          />
+          <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+            查询
+          </Button>
+        </form>
+
+        {sessions.length === 0 ? (
+          <TableEmptyState />
         ) : (
           <div className="space-y-2">
             {sessions.map((s) => {
@@ -425,6 +530,18 @@ export const MyProfileView: React.FC<{
             })}
           </div>
         )}
+        <TablePagination
+          testId="my-sessions-pagination"
+          page={sessionPage}
+          pageSize={SESSION_PAGE_SIZE}
+          total={sessionsTotal}
+          itemCount={sessions.length}
+          loading={loadingSessions}
+          onPageChange={(nextPage) => {
+            setSessionPage(nextPage);
+            void loadSessions(nextPage, sessionQuery, sessionStatusFilter);
+          }}
+        />
       </PanelCard>
     </div>
   );

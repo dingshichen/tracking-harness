@@ -31,9 +31,12 @@ import {
 import { App } from "../App.js";
 import { AdminToastProvider, useAdminToast } from "../components/AdminToast.js";
 import { AuditLogsView } from "../components/AuditLogsView.js";
+import { MyProfileView } from "../components/MyProfileView.js";
 import { MyUsageView } from "../components/MyUsageView.js";
 import { QuotasUsageView } from "../components/QuotasUsageView.js";
 import { RuntimeView } from "../components/RuntimeView.js";
+import { UsersView } from "../components/UsersView.js";
+import { WebToolsView } from "../components/WebToolsView.js";
 
 function getCustomSelectListbox(trigger: HTMLElement): HTMLElement {
   const listboxId = trigger.getAttribute("aria-controls");
@@ -416,7 +419,9 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
     })),
     getOverview: vi.fn(async () => overview),
     getOrganization: vi.fn(async () => makeOrg()),
-    listUsers: vi.fn(async () => members),
+    listUsers: vi.fn(async (params?: Record<string, unknown>) =>
+      params ? { items: members, total: members.length } : members
+    ),
     listSessionSpaces: vi.fn(async () => sessionSpaces),
     getSandboxRolloutStatus: vi.fn(async () => ({
       rollout: {
@@ -603,7 +608,8 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
         avgLatencyMs: 0,
         estimatedCostUsd: 0
       },
-      logs: []
+      logs: [],
+      total: 0
     })),
     logout: vi.fn(async () => ({ ok: true })),
     ...overrides
@@ -699,28 +705,31 @@ describe("apps/admin Control Center Console", () => {
       displayName
     }));
     const revokeMySessionSpy = vi.fn(async () => ({ revoked: true }));
-    const listMySessionsSpy = vi.fn(async () => [
-      {
-        id: "sess-portal",
-        userId: "u-member",
-        activeOrgId: "org-1",
-        deviceLabel: "Control Center Portal",
-        ipAddress: "127.0.0.1",
-        createdAt: now,
-        lastSeenAt: now,
-        expiresAt: now
-      },
-      {
-        id: "sess-desktop",
-        userId: "u-member",
-        activeOrgId: "org-1",
-        deviceLabel: "Desktop (windows)",
-        ipAddress: "127.0.0.1",
-        createdAt: now,
-        lastSeenAt: now,
-        expiresAt: now
-      }
-    ]);
+    const listMySessionsSpy = vi.fn(async () => ({
+      items: [
+        {
+          id: "sess-portal",
+          userId: "u-member",
+          activeOrgId: "org-1",
+          deviceLabel: "Control Center Portal",
+          ipAddress: "127.0.0.1",
+          createdAt: now,
+          lastSeenAt: now,
+          expiresAt: now
+        },
+        {
+          id: "sess-desktop",
+          userId: "u-member",
+          activeOrgId: "org-1",
+          deviceLabel: "Desktop (windows)",
+          ipAddress: "127.0.0.1",
+          createdAt: now,
+          lastSeenAt: now,
+          expiresAt: now
+        }
+      ],
+      total: 2
+    })) as unknown as AdminControlCenterClient["listMySessions"];
 
     const mockClient = makeMockAdminClient({
       getAuthStatus: vi.fn(async () => ({
@@ -1785,7 +1794,10 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
       deleteModel: deleteModelSpy,
       deleteQuota: deleteQuotaSpy,
       updateMember: updateMemberSpy,
-      listUserSessions: vi.fn(async () => userSessions),
+      listUserSessions: vi.fn(async () => ({
+        items: userSessions,
+        total: userSessions.length
+      })) as unknown as AdminControlCenterClient["listUserSessions"],
       revokeSession: revokeSessionSpy
     });
 
@@ -2044,28 +2056,31 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
         logs: []
       })),
       getMyQuotas: vi.fn(async () => []),
-      listMySessions: vi.fn(async () => [
-        {
-          id: "sess-portal",
-          userId: "u-member",
-          activeOrgId: "org-1",
-          deviceLabel: "Control Center Portal",
-          ipAddress: "127.0.0.1",
-          createdAt: now,
-          lastSeenAt: now,
-          expiresAt: now
-        },
-        {
-          id: "sess-desktop",
-          userId: "u-member",
-          activeOrgId: "org-1",
-          deviceLabel: "Desktop (Windows)",
-          ipAddress: "127.0.0.1",
-          createdAt: now,
-          lastSeenAt: now,
-          expiresAt: now
-        }
-      ]),
+      listMySessions: vi.fn(async () => ({
+        items: [
+          {
+            id: "sess-portal",
+            userId: "u-member",
+            activeOrgId: "org-1",
+            deviceLabel: "Control Center Portal",
+            ipAddress: "127.0.0.1",
+            createdAt: now,
+            lastSeenAt: now,
+            expiresAt: now
+          },
+          {
+            id: "sess-desktop",
+            userId: "u-member",
+            activeOrgId: "org-1",
+            deviceLabel: "Desktop (Windows)",
+            ipAddress: "127.0.0.1",
+            createdAt: now,
+            lastSeenAt: now,
+            expiresAt: now
+          }
+        ],
+        total: 2
+      })) as unknown as AdminControlCenterClient["listMySessions"],
       revokeMySession: revokeMySessionSpy
     });
 
@@ -2120,18 +2135,21 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     });
     const mockClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("auditor")),
-      listUserSessions: vi.fn(async () => [
-        {
-          id: "sess-u-1",
-          userId: "u-member",
-          activeOrgId: "org-1",
-          deviceLabel: "Desktop (macOS)",
-          ipAddress: "10.0.0.12",
-          createdAt: now,
-          lastSeenAt: now,
-          expiresAt: now
-        }
-      ])
+      listUserSessions: vi.fn(async () => ({
+        items: [
+          {
+            id: "sess-u-1",
+            userId: "u-member",
+            activeOrgId: "org-1",
+            deviceLabel: "Desktop (macOS)",
+            ipAddress: "10.0.0.12",
+            createdAt: now,
+            lastSeenAt: now,
+            expiresAt: now
+          }
+        ],
+        total: 1
+      })) as unknown as AdminControlCenterClient["listUserSessions"]
     });
 
     render(<App initialClient={mockClient} />);
@@ -2859,7 +2877,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
         action: "auth",
         result: undefined,
-        limit: 100
+        limit: 20,
+        offset: 0
       });
     });
 
@@ -2869,7 +2888,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
         action: undefined,
         result: undefined,
-        limit: 100
+        limit: 20,
+        offset: 0
       });
     });
     auditView.unmount();
@@ -3750,5 +3770,332 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
         })
       );
     });
+  });
+
+  it("renders unified server-side pagination, search/filter retention, page reset on filter change, empty state, and omitted count when total unknown (#283)", async () => {
+    const now = new Date().toISOString();
+
+    // 1. AuditLogsView：标题「共 N 条」、无示例占位、保留条件翻页、改条件回第一页、精简分页器
+    const listAuditLogsSpy = vi.fn(async (params?: { offset?: number; action?: string; result?: string }) => {
+      if (params?.action === "empty") {
+        return { items: [], total: 0 };
+      }
+      return {
+        items: [
+          {
+            id: `aud-${params?.offset ?? 0}`,
+            orgId: "org-1",
+            actorUserId: "u-1",
+            actorEmail: "admin@acme.dev",
+            action: params?.action || "auth.login",
+            targetType: "auth_session",
+            targetId: "s-1",
+            sourceIp: "127.0.0.1",
+            result: (params?.result as "success" | "denied" | "failed") || "success",
+            detailJson: {},
+            createdAt: now
+          }
+        ],
+        total: 45
+      };
+    });
+    const auditView = render(
+      <AuditLogsView
+        client={makeMockAdminClient({
+          listAuditLogs: listAuditLogsSpy as AdminControlCenterClient["listAuditLogs"]
+        })}
+      />
+    );
+    await screen.findByText("审计事件流 · 共 45 条");
+    const auditActionInput = screen.getByLabelText("按动作过滤审计日志") as HTMLInputElement;
+    expect(auditActionInput.placeholder).not.toContain("user / provider");
+
+    const auditPagination = screen.getByTestId("audit-logs-pagination");
+    expect(auditPagination.textContent).toContain("1 / 3");
+    expect(auditPagination.textContent).not.toContain("共 45 条");
+    expect(auditPagination.textContent).not.toContain("每页");
+
+    fireEvent.change(auditActionInput, { target: { value: "provider" } });
+    fireEvent.submit(auditActionInput.closest("form")!);
+    await waitFor(() => {
+      expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
+        action: "provider",
+        result: undefined,
+        limit: 20,
+        offset: 0
+      });
+    });
+
+    fireEvent.click(within(auditPagination).getByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
+        action: "provider",
+        result: undefined,
+        limit: 20,
+        offset: 20
+      });
+    });
+    expect(screen.getByTestId("audit-logs-pagination").textContent).toContain("2 / 3");
+
+    // 改条件自动回到第一页
+    selectCustomSelectOption(screen.getByLabelText("按结果过滤审计日志"), "denied");
+    await waitFor(() => {
+      expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
+        action: "provider",
+        result: "denied",
+        limit: 20,
+        offset: 0
+      });
+    });
+
+    // 空结果一行「没有匹配的结果」
+    fireEvent.change(auditActionInput, { target: { value: "empty" } });
+    fireEvent.submit(auditActionInput.closest("form")!);
+    await screen.findByText("没有匹配的结果");
+    expect(screen.queryByTestId("audit-logs-pagination")).toBeNull();
+    auditView.unmount();
+
+    // 2. MyProfileView：未知 total 时不把本页条数写进标题，有 total 时正常翻页
+    const listMySessionsLegacySpy = vi.fn(async () => [
+      {
+        id: "sess-legacy-1",
+        userId: "u-1",
+        activeOrgId: "org-1",
+        deviceLabel: "Desktop",
+        ipAddress: "127.0.0.1",
+        createdAt: now,
+        lastSeenAt: now,
+        expiresAt: now,
+        revokedAt: null
+      }
+    ]);
+    const profileLegacyView = render(
+      <MyProfileView
+        client={makeMockAdminClient({
+          listMySessions: listMySessionsLegacySpy as unknown as AdminControlCenterClient["listMySessions"]
+        })}
+        user={{
+          id: "u-1",
+          email: "admin@acme.dev",
+          displayName: "Admin",
+          platformRole: "user",
+          status: "active",
+          createdAt: now
+        }}
+        activeOrg={{
+          id: "org-1",
+          slug: "acme",
+          name: "Acme",
+          status: "active",
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto"],
+          maxRunningSessionSpaces: 2,
+          maxRetainedSessionSpaces: 4,
+          sessionSpaceRetentionDays: 7,
+          sandboxImage: "local-process",
+          systemInstructionsPrefix: "",
+          createdAt: now,
+          updatedAt: now
+        }}
+        orgRole="org_admin"
+        organizations={[]}
+        onUserUpdated={() => {}}
+        onSwitchOrganization={async () => {}}
+      />
+    );
+    await waitFor(() => {
+      expect(listMySessionsLegacySpy).toHaveBeenCalled();
+    });
+    expect(screen.getByText("登录设备与会话")).toBeTruthy();
+    expect(screen.queryByText(/登录设备与会话 \(1\)|登录设备与会话 · 共 1 条/)).toBeNull();
+    profileLegacyView.unmount();
+
+    // 3. UsersView：成员列表与成员登录会话均有服务端分页与过滤
+    const listUsersSpy = vi.fn(async () => ({
+      items: [
+        {
+          id: "m-1",
+          orgId: "org-1",
+          userId: "u-1",
+          email: "alice@acme.dev",
+          displayName: "Alice",
+          platformRole: "user" as const,
+          orgRole: "member" as const,
+          userStatus: "active" as const,
+          memberStatus: "active" as const,
+          lastLoginAt: now,
+          createdAt: now
+        }
+      ],
+      total: 25
+    }));
+    const listUserSessionsSpy = vi.fn(async () => ({
+      items: [],
+      total: 0
+    }));
+    const usersView = render(
+      <UsersView
+        client={makeMockAdminClient({
+          listUsers: listUsersSpy as unknown as AdminControlCenterClient["listUsers"],
+          listUserSessions: listUserSessionsSpy as unknown as AdminControlCenterClient["listUserSessions"]
+        })}
+        canWrite={true}
+      />
+    );
+    await screen.findByText("成员列表 · 共 25 条");
+    fireEvent.click(within(screen.getByTestId("users-pagination")).getByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(listUsersSpy).toHaveBeenLastCalledWith({
+        query: undefined,
+        role: undefined,
+        status: undefined,
+        limit: 20,
+        offset: 20
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "在线会话" }));
+    await screen.findByText("没有匹配的结果");
+    expect(listUserSessionsSpy).toHaveBeenCalledWith("u-1", {
+      query: undefined,
+      status: undefined,
+      limit: 10,
+      offset: 0
+    });
+    usersView.unmount();
+
+    // 4. QuotasUsageView：配额规则不套用分页，近期网关调用流水支持搜索与分页
+    const listUsageLogsSpy = vi.fn(async () => ({
+      items: [
+        {
+          id: "ul-1",
+          requestId: "req-1",
+          orgId: "org-1",
+          userId: "u-1",
+          userEmail: "alice@acme.dev",
+          workspaceId: "ws-1",
+          sessionId: null,
+          providerId: "p-1",
+          modelId: "m-1",
+          providerType: "openai" as const,
+          modelKey: "gpt-4o",
+          billingSource: "org" as const,
+          callSource: "interactive" as const,
+          inputTokens: 10,
+          outputTokens: 5,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 15,
+          costUsd: 0.01,
+          latencyMs: 100,
+          httpStatus: 200,
+          status: "ok" as const,
+          errorCode: null,
+          createdAt: now
+        }
+      ],
+      total: 35
+    }));
+    const quotasView = render(
+      <QuotasUsageView
+        client={makeMockAdminClient({
+          listUsageLogs: listUsageLogsSpy as AdminControlCenterClient["listUsageLogs"]
+        })}
+        canWrite={true}
+        orgId="org-1"
+        orgName="Acme"
+      />
+    );
+    await screen.findByText("近期网关调用流水 · 共 35 条");
+    const quotaPagination = screen.getByTestId("usage-logs-pagination");
+    fireEvent.click(within(quotaPagination).getByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(listUsageLogsSpy).toHaveBeenLastCalledWith({
+        limit: 20,
+        offset: 20
+      });
+    });
+    const logsQueryInput = screen.getByLabelText("搜索网关调用模型或用户") as HTMLInputElement;
+    fireEvent.change(logsQueryInput, { target: { value: "gpt-4o" } });
+    fireEvent.submit(logsQueryInput.closest("form")!);
+    await waitFor(() => {
+      expect(listUsageLogsSpy).toHaveBeenLastCalledWith({
+        limit: 20,
+        offset: 0,
+        query: "gpt-4o"
+      });
+    });
+    quotasView.unmount();
+
+    // 5. WebToolsView：联网调用统计与近期明细支持服务端分页与搜索过滤
+    const getWebToolUsageSpy = vi.fn(async () => ({
+      stats: {
+        range: "30d" as const,
+        totalRequests: 24,
+        searchRequests: 20,
+        fetchRequests: 4,
+        successCount: 24,
+        notFoundCount: 0,
+        deniedCount: 0,
+        errorCount: 0,
+        successRate: 1,
+        avgLatencyMs: 90,
+        estimatedCostUsd: 0.02
+      },
+      logs: [
+        {
+          id: "wtl-1",
+          requestId: "req-w-1",
+          orgId: "org-1",
+          userId: "u-1",
+          userEmail: "alice@acme.dev",
+          workspaceId: "ws-1",
+          sessionId: null,
+          toolName: "web_search" as const,
+          providerId: "wtp-1",
+          providerType: "deepseek",
+          queryOrDomain: "tracking harness",
+          resultCount: 5,
+          latencyMs: 90,
+          httpStatus: 200,
+          status: "ok" as const,
+          errorCode: null,
+          estimatedCostUsd: 0.001,
+          callSource: "interactive" as const,
+          createdAt: now
+        }
+      ],
+      total: 24
+    }));
+    const webToolsView = render(
+      <WebToolsView
+        client={makeMockAdminClient({
+          getWebToolUsage: getWebToolUsageSpy as AdminControlCenterClient["getWebToolUsage"]
+        })}
+        canWrite={true}
+      />
+    );
+    await screen.findByText("联网调用统计与近期明细 · 共 24 条");
+    fireEvent.click(
+      within(screen.getByTestId("web-tools-usage-pagination")).getByRole("button", { name: "下一页" })
+    );
+    await waitFor(() => {
+      expect(getWebToolUsageSpy).toHaveBeenLastCalledWith({
+        range: "30d",
+        limit: 20,
+        offset: 20
+      });
+    });
+    const webQueryInput = screen.getByLabelText("搜索联网调用关键词或成员") as HTMLInputElement;
+    fireEvent.change(webQueryInput, { target: { value: "tracking" } });
+    fireEvent.submit(webQueryInput.closest("form")!);
+    await waitFor(() => {
+      expect(getWebToolUsageSpy).toHaveBeenLastCalledWith({
+        range: "30d",
+        limit: 20,
+        offset: 0,
+        query: "tracking"
+      });
+    });
+    webToolsView.unmount();
   });
 });

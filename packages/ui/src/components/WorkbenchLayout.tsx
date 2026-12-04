@@ -34,6 +34,7 @@ import {
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
+import { BotAvatarView } from "./BotAvatar.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
 import { ChatThread } from "./ChatThread.js";
 import { ComposerDock, type ComposerAttachmentIngress } from "./ComposerDock.js";
@@ -360,15 +361,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
           }
         },
-        {
-          id: "fb-side-sel",
-          label: "在侧边对话中追问",
-          shortcut: "Ctrl+;",
-          onSelect: () => {
-            setModalOpen("sideChat", true);
-            void sendSideChat(`请解释以下内容：\n\n${selected}`);
-          }
-        }
+        ...(isBotOrGroupSession(resolveActiveSession(useHarnessStore.getState()))
+          ? []
+          : [
+              {
+                id: "fb-side-sel",
+                label: "在侧边对话中追问",
+                shortcut: "Ctrl+;",
+                onSelect: () => {
+                  setModalOpen("sideChat", true);
+                  void sendSideChat(`请解释以下内容：\n\n${selected}`);
+                }
+              }
+            ])
       ]);
       return;
     }
@@ -427,11 +432,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isEphemeralActive = Boolean(
     activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
   );
+  const resolvedSessionTitle = activeSession
+    ? activeSession.kind === "bot_dm" && activeSession.botId
+      ? (bots.find((b) => b.id === activeSession.botId)?.name || activeSession.title)
+      : activeSession.title
+    : "";
   const headerTitle =
     isEphemeralActive && !activeSession
       ? "临时会话"
       : activeSession
-        ? formatSessionTitleForDisplay(activeSession.title)
+        ? formatSessionTitleForDisplay(resolvedSessionTitle)
         : "新对话";
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
@@ -955,7 +965,34 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   }}
                   className="px-2.5 py-1 font-normal"
                 >
-                  <Users className="h-3.5 w-3.5" />
+                  {activeSession.participants && activeSession.participants.length > 0 ? (
+                    <span className="flex items-center -space-x-1.5" aria-hidden="true">
+                      {activeSession.participants.slice(0, 3).map((part) => {
+                        const liveBot =
+                          part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
+                        const partName = liveBot?.name || part.name;
+                        const partAvatar = liveBot?.avatar ?? part.avatar;
+                        return part.type === "bot" ? (
+                          <BotAvatarView
+                            key={`${part.type}:${part.id}`}
+                            avatar={partAvatar}
+                            name={partName}
+                            size="xs"
+                            className="ring-1 ring-canvas"
+                          />
+                        ) : (
+                          <span
+                            key={`${part.type}:${part.id}`}
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-subtle bg-sidebar text-[9px] font-medium text-fg-secondary ring-1 ring-canvas"
+                          >
+                            {partName.trim()[0] ?? "U"}
+                          </span>
+                        );
+                      })}
+                    </span>
+                  ) : (
+                    <Users className="h-3.5 w-3.5" />
+                  )}
                   <span>成员{activeSession.participants ? ` · ${activeSession.participants.length}` : ""}</span>
                 </Button>
 
@@ -976,41 +1013,47 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                       </button>
                     </div>
                     <div className="max-h-52 space-y-1 overflow-y-auto">
-                      {(activeSession.participants ?? []).map((part) => (
-                        <div
-                          key={`${part.type}:${part.id}`}
-                          data-testid={`group-member-row-${part.type}-${part.id}`}
-                          className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg"
-                        >
-                          <span
-                            aria-hidden="true"
-                            className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
-                              part.type === "bot"
-                                ? "bg-accent-soft text-accent"
-                                : "bg-sidebar border border-subtle text-fg-secondary"
-                            }`}
+                      {(activeSession.participants ?? []).map((part) => {
+                        const liveBot =
+                          part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
+                        const partName = liveBot?.name || part.name;
+                        const partAvatar = liveBot?.avatar ?? part.avatar;
+                        return (
+                          <div
+                            key={`${part.type}:${part.id}`}
+                            data-testid={`group-member-row-${part.type}-${part.id}`}
+                            className="group flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg"
                           >
-                            {part.name.trim()[0] ?? "?"}
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">{part.name}</span>
-                          {part.canRemove && (
-                            <button
-                              type="button"
-                              data-testid={`group-remove-member-${part.type}-${part.id}`}
-                              aria-label={`请出 ${part.name}`}
-                              onClick={() =>
-                                void updateCloudGroupParticipants({
-                                  sessionId: activeSession.id,
-                                  removeParticipant: { type: part.type, id: part.id }
-                                })
-                              }
-                              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-danger hover:bg-hover"
-                            >
-                              请出
-                            </button>
-                          )}
-                        </div>
-                      ))}
+                            {part.type === "bot" ? (
+                              <BotAvatarView avatar={partAvatar} name={partName} size="sm" />
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-sidebar border border-subtle text-fg-secondary"
+                              >
+                                {partName.trim()[0] ?? "?"}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{partName}</span>
+                            {part.canRemove && (
+                              <button
+                                type="button"
+                                data-testid={`group-remove-member-${part.type}-${part.id}`}
+                                aria-label={`请出 ${partName}`}
+                                onClick={() =>
+                                  void updateCloudGroupParticipants({
+                                    sessionId: activeSession.id,
+                                    removeParticipant: { type: part.type, id: part.id }
+                                  })
+                                }
+                                className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-fg-muted hover:text-danger hover:bg-hover"
+                              >
+                                请出
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {(() => {
@@ -1061,9 +1104,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                                     }
                                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left hover:bg-hover text-fg"
                                   >
-                                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent">
-                                      {b.name.trim()[0] ?? "B"}
-                                    </span>
+                                    <BotAvatarView avatar={b.avatar} name={b.name} size="sm" />
                                     <span className="truncate">{b.name}</span>
                                   </button>
                                 ))}

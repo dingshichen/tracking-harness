@@ -411,6 +411,7 @@ async function main() {
           CONTROL_PLANE_HOST: "127.0.0.1",
           CONTROL_PLANE_PORT: String(ports.controlPlane),
           CONTROL_PLANE_DB_MODE: "pglite",
+          CONTROL_PLANE_BOT_DECISION_REMINDER_MS: "3000",
           CONTROL_PLANE_PGLITE_DIR: path.join(tempRoot, "control-center-pg"),
           CONTROL_PLANE_JWT_SECRET: "e2e-verify-jwt-secret-must-be-at-least-32-chars",
           CONTROL_PLANE_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

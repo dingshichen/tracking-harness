@@ -15,7 +15,6 @@ import {
   GitBranch,
   Laptop,
   LogOut,
-  MessageSquarePlus,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
@@ -31,11 +30,13 @@ import {
   Users,
   WifiOff
 } from "lucide-react";
-import type {
-  SessionGroup,
-  SessionGroupReference,
-  SessionSummary,
-  WorkspaceTreeNode
+import {
+  DEFAULT_BOT_AVATAR,
+  type BotAvatar,
+  type SessionGroup,
+  type SessionGroupReference,
+  type SessionSummary,
+  type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
 import {
@@ -49,6 +50,7 @@ import {
   useDelayedVisible
 } from "../primitives/index.js";
 import {
+  isBotOrGroupSession,
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
   useHarnessStore
@@ -65,6 +67,12 @@ import {
   formatSessionSyncStatusLabel,
   resolveSessionSyncMeta
 } from "../utils/cloud-session-sync.js";
+import {
+  BotAvatarPicker,
+  BotAvatarView,
+  normalizeBotAvatarError,
+  toBotAvatarInput
+} from "./BotAvatar.js";
 import {
   buildEditableContextMenuItems,
   copyTextToClipboard,
@@ -271,10 +279,13 @@ export const LeftSidebar: React.FC = () => {
   const [cloudChatsExpanded, setCloudChatsExpanded] = useState(false);
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [newPresetMenuOpen, setNewPresetMenuOpen] = useState(false);
-  const [cloudImMenuOpen, setCloudImMenuOpen] = useState(false);
   const [botCreateDialogOpen, setBotCreateDialogOpen] = useState(false);
   const [botNameDraft, setBotNameDraft] = useState("");
   const [botInstructionsDraft, setBotInstructionsDraft] = useState("");
+  const [botAvatarDraft, setBotAvatarDraft] = useState<BotAvatar>(DEFAULT_BOT_AVATAR);
+  const [botAvatarTouched, setBotAvatarTouched] = useState(false);
+  const [botAvatarPickerOpen, setBotAvatarPickerOpen] = useState(false);
+  const [botAvatarUploading, setBotAvatarUploading] = useState(false);
   const [botCreateSubmitting, setBotCreateSubmitting] = useState(false);
   const [botCreateError, setBotCreateError] = useState<string | null>(null);
   const [groupChatDialogOpen, setGroupChatDialogOpen] = useState(false);
@@ -315,14 +326,16 @@ export const LeftSidebar: React.FC = () => {
     () => activeSessions.filter((s) => Boolean(s.isPinned)),
     [activeSessions]
   );
+  const isCloudGroupedMode = executionMode === "cloud";
   const ungroupedSessions = useMemo(
     () =>
       activeSessions.filter(
-        (s) => !s.isPinned && (!s.groupId || !validGroupIds.has(s.groupId))
+        (s) => !s.isPinned && (
+          !s.groupId || !validGroupIds.has(s.groupId) || (isCloudGroupedMode && isBotOrGroupSession(s))
+        )
       ),
-    [activeSessions, validGroupIds]
+    [activeSessions, isCloudGroupedMode, validGroupIds]
   );
-  const isCloudGroupedMode = executionMode === "cloud";
   const cloudBotSessions = useMemo(
     () => (isCloudGroupedMode ? ungroupedSessions.filter((s) => s.kind === "bot_dm") : []),
     [isCloudGroupedMode, ungroupedSessions]
@@ -342,6 +355,26 @@ export const LeftSidebar: React.FC = () => {
     () => (isCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
     [isCloudGroupedMode, ungroupedSessions]
   );
+  const groupChatCandidates = useMemo<
+    Array<{ key: string; kind: "bot" | "user"; id: string; name: string; avatar?: BotAvatar }>
+  >(() => {
+    const botItems = bots.map((b) => ({
+      key: `bot:${b.id}`,
+      kind: "bot" as const,
+      id: b.id,
+      name: b.name,
+      avatar: b.avatar
+    }));
+    const userItems = orgMembers
+      .filter((m) => m.userId !== currentUser?.id)
+      .map((m) => ({
+        key: `user:${m.userId}`,
+        kind: "user" as const,
+        id: m.userId,
+        name: m.displayName
+      }));
+    return [...botItems, ...userItems];
+  }, [bots, orgMembers, currentUser?.id]);
 
   if (!leftSidebarOpen) return null;
 
@@ -370,6 +403,10 @@ export const LeftSidebar: React.FC = () => {
   const openCreateBotDialog = () => {
     setBotNameDraft("");
     setBotInstructionsDraft("");
+    setBotAvatarDraft(DEFAULT_BOT_AVATAR);
+    setBotAvatarTouched(false);
+    setBotAvatarPickerOpen(false);
+    setBotAvatarUploading(false);
     setBotCreateError(null);
     setBotCreateDialogOpen(true);
   };
@@ -433,38 +470,44 @@ export const LeftSidebar: React.FC = () => {
    * @author ding.shichen
    */
   const buildSessionContextMenu = (item: SessionSummary): ContextMenuItem[] => {
-    const groupChildren: ContextMenuItem[] = sessionGroups.map((grp) => ({
-      id: `move-grp-${grp.id}`,
-      label: grp.name,
-      checked: item.groupId === grp.id,
-      onSelect: () => {
-        void moveSessionToGroup(item.id, grp.id);
+    const isImSession = isBotOrGroupSession(item);
+    const groupChildren: ContextMenuItem[] = [];
+    if (!isImSession) {
+      for (const grp of sessionGroups) {
+        groupChildren.push({
+          id: `move-grp-${grp.id}`,
+          label: grp.name,
+          checked: item.groupId === grp.id,
+          onSelect: () => {
+            void moveSessionToGroup(item.id, grp.id);
+          }
+        });
       }
-    }));
 
-    if (item.groupId) {
+      if (item.groupId) {
+        if (groupChildren.length > 0) {
+          groupChildren.push({ id: "move-grp-div-1", type: "divider" });
+        }
+        groupChildren.push({
+          id: "move-grp-clear",
+          label: "移出分组",
+          onSelect: () => {
+            void moveSessionToGroup(item.id, null);
+          }
+        });
+      }
+
       if (groupChildren.length > 0) {
-        groupChildren.push({ id: "move-grp-div-1", type: "divider" });
+        groupChildren.push({ id: "move-grp-div-2", type: "divider" });
       }
       groupChildren.push({
-        id: "move-grp-clear",
-        label: "移出分组",
+        id: "move-grp-new",
+        label: "+ 新建分组...",
         onSelect: () => {
-          void moveSessionToGroup(item.id, null);
+          openGroupPrompt({ kind: "create", assignSessionId: item.id });
         }
       });
     }
-
-    if (groupChildren.length > 0) {
-      groupChildren.push({ id: "move-grp-div-2", type: "divider" });
-    }
-    groupChildren.push({
-      id: "move-grp-new",
-      label: "+ 新建分组...",
-      onSelect: () => {
-        openGroupPrompt({ kind: "create", assignSessionId: item.id });
-      }
-    });
 
     return [
       {
@@ -495,11 +538,25 @@ export const LeftSidebar: React.FC = () => {
           setRenamingSessionId(item.id);
         }
       },
-      {
-        id: "session-group",
-        label: "移动到分组",
-        children: groupChildren
-      },
+      ...(isImSession
+        ? item.groupId
+          ? [
+              {
+                id: "session-group-clear",
+                label: "移出分组",
+                onSelect: () => {
+                  void moveSessionToGroup(item.id, null);
+                }
+              }
+            ]
+          : []
+        : [
+            {
+              id: "session-group",
+              label: "移动到分组",
+              children: groupChildren
+            }
+          ]),
       {
         id: "session-export",
         label: "导出对话",
@@ -560,7 +617,15 @@ export const LeftSidebar: React.FC = () => {
     const active = item.id === effectiveSelectedSessionId;
     const isRenaming = renamingSessionId === item.id;
     const isImSession = item.kind === "bot_dm" || item.kind === "group";
-    const displayTitle = formatSessionTitleForDisplay(item.title);
+    const liveBotForRow =
+      item.kind === "bot_dm" && item.botId
+        ? bots.find((b) => b.id === item.botId)
+        : undefined;
+    const botRowAvatar =
+      item.kind === "bot_dm"
+        ? (liveBotForRow?.avatar ?? item.participants?.find((p) => p.type === "bot")?.avatar)
+        : undefined;
+    const displayTitle = formatSessionTitleForDisplay(liveBotForRow?.name || item.title);
     const shouldShowSyncMeta =
       !isImSession &&
       !item.isEphemeral &&
@@ -651,21 +716,23 @@ export const LeftSidebar: React.FC = () => {
                   className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                 />
               )}
-              {isImSession && (
+              {item.kind === "group" ? (
                 <span
                   aria-hidden="true"
-                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
-                    item.kind === "group"
-                      ? "bg-elevated border border-subtle text-fg-secondary"
-                      : "bg-accent-soft text-accent"
-                  }`}
+                  className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
                 >
-                  {item.kind === "group" ? (
-                    <Users className="h-3 w-3" />
-                  ) : (
-                    (displayTitle.trim()[0] ?? "B")
-                  )}
+                  <Users className="h-3 w-3" />
                 </span>
+              ) : (
+                item.kind === "bot_dm" && (
+                  <BotAvatarView
+                    avatar={botRowAvatar}
+                    name={displayTitle}
+                    size="sm"
+                    className="mt-0.5"
+                    testId={`sidebar-bot-avatar-${item.id}`}
+                  />
+                )
               )}
               {!isImSession && item.worktree && (
                 <span
@@ -764,6 +831,149 @@ export const LeftSidebar: React.FC = () => {
     );
   };
 
+  const renderSessionGroup = (
+    grp: SessionGroup,
+    { inCloudChatSection }: { inCloudChatSection: boolean }
+  ) => {
+    const groupKey = `__group_${grp.id}`;
+    const isCollapsed = collapsedGroups[groupKey] ?? false;
+    const groupItems = activeSessions.filter(
+      (s) => !s.isPinned && s.groupId === grp.id && (!inCloudChatSection || !isBotOrGroupSession(s))
+    );
+    const hasInstructions = Boolean(grp.systemInstructions?.trim());
+    const refCount = grp.references?.length ?? 0;
+    const hasProjectConfig = hasInstructions || refCount > 0;
+    const projectTitleParts = [
+      grp.description?.trim(),
+      hasInstructions ? "已配置专属指令" : "",
+      refCount > 0 ? `${refCount} 份参考资料` : ""
+    ].filter(Boolean);
+    const openGroupSettings = () =>
+      openGroupPrompt({
+        kind: "settings",
+        groupId: grp.id,
+        group: grp
+      });
+
+    return (
+      <div
+        key={grp.id}
+        data-testid={`sidebar-session-group-${grp.id}`}
+        className={inCloudChatSection ? "mb-1.5" : "mb-3"}
+      >
+        <div
+          onContextMenu={(e) => {
+            openContextMenu(e, [
+              {
+                id: "grp-new-chat",
+                label: "在此分组中新建对话",
+                onSelect: () => {
+                  void createNewSession({ groupId: grp.id });
+                }
+              },
+              ...(presets.length > 0
+                ? [
+                    {
+                      id: "grp-new-chat-preset",
+                      label: "使用环境预设在此分组新建",
+                      children: presets.map((preset) => ({
+                        id: `grp-new-preset-${preset.id}`,
+                        label: preset.name,
+                        onSelect: () => startSessionWithPreset(preset.id, grp.id)
+                      }))
+                    }
+                  ]
+                : []),
+              {
+                id: "grp-settings",
+                label: "分组设置（指令与参考资料）",
+                onSelect: openGroupSettings
+              },
+              {
+                id: "grp-rename",
+                label: "重命名分组",
+                onSelect: () => {
+                  openGroupPrompt({
+                    kind: "rename",
+                    groupId: grp.id,
+                    initialName: grp.name
+                  });
+                }
+              },
+              { id: "grp-div-1", type: "divider" },
+              {
+                id: "grp-delete",
+                label: "解散分组",
+                danger: true,
+                onSelect: () => {
+                  void deleteSessionGroup(grp.id);
+                }
+              }
+            ]);
+          }}
+          className="group/grp mb-1 flex items-center justify-between gap-1 px-1 py-0.5"
+        >
+          <button
+            type="button"
+            onClick={() =>
+              setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
+            }
+            title={projectTitleParts.length > 0 ? projectTitleParts.join(" · ") : grp.name}
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
+          >
+            <Folder className="h-3 w-3 shrink-0" />
+            <span className="truncate">{grp.name}</span>
+            {hasProjectConfig && (
+              <BookOpen
+                data-testid={`group-project-badge-${grp.id}`}
+                className="h-3 w-3 shrink-0 text-accent"
+                aria-label="已配置分组指令或参考资料"
+              />
+            )}
+            <ChevronDown
+              className={`h-3 w-3 shrink-0 transition-transform ${
+                isCollapsed ? "-rotate-90" : ""
+              }`}
+            />
+          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-label={`分组设置：${grp.name}`}
+              title="分组设置（专属指令与参考资料）"
+              onClick={openGroupSettings}
+              className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover"
+            >
+              <SlidersHorizontal className="h-3 w-3" />
+            </button>
+            <span className="font-code px-1 text-[10px] text-fg-muted">
+              {groupItems.length}
+            </span>
+          </div>
+        </div>
+
+        {!isCollapsed &&
+          (inCloudChatSection ? (
+            groupItems.length > 0 && (
+              <div className="space-y-0.5 pl-2">
+                {groupItems.map(renderSessionRow)}
+              </div>
+            )
+          ) : (
+            <div className="space-y-0.5">
+              {groupItems.length === 0 ? (
+                <div className="px-2.5 py-1 text-[11px] text-fg-muted">
+                  暂无对话
+                </div>
+              ) : (
+                groupItems.map(renderSessionRow)
+              )}
+            </div>
+          ))}
+      </div>
+    );
+  };
+
   const renderCloudSection = ({
     testId,
     groupKey,
@@ -777,7 +987,8 @@ export const LeftSidebar: React.FC = () => {
     collapseAriaLabel,
     expandButtonIndentClass,
     hasTopDivider,
-    addAction
+    addAction,
+    childrenBeforeItems
   }: {
     testId: string;
     groupKey: string;
@@ -796,18 +1007,22 @@ export const LeftSidebar: React.FC = () => {
       ariaLabel: string;
       onClick: () => void;
     };
+    childrenBeforeItems?: React.ReactNode;
   }) => {
-    if (items.length === 0) return null;
     const isCollapsed = collapsedGroups[groupKey] ?? false;
     const hasOverflow = items.length > previewLimit;
     const visibleItems = expanded || !hasOverflow ? items : items.slice(0, previewLimit);
+    const hasBody =
+      Boolean(childrenBeforeItems) || visibleItems.length > 0 || hasOverflow;
 
     return (
       <div
         data-testid={testId}
-        className={`mb-3 ${hasTopDivider ? "pt-2.5 border-t border-subtle" : ""}`}
+        className={`${hasBody ? "mb-3" : "mb-2.5"} ${hasTopDivider ? "pt-2.5 border-t border-subtle" : ""}`}
       >
-        <div className="group/grp mb-1 flex items-center justify-between gap-1 px-1 py-0.5">
+        <div
+          className={`group/grp ${!isCollapsed && hasBody ? "mb-1" : ""} flex items-center justify-between gap-1 px-1 py-0.5`}
+        >
           <button
             type="button"
             onClick={() =>
@@ -829,15 +1044,16 @@ export const LeftSidebar: React.FC = () => {
               aria-label={addAction.ariaLabel}
               title={addAction.ariaLabel}
               onClick={addAction.onClick}
-              className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover hover:text-fg"
+              className="rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
 
-        {!isCollapsed && (
+        {!isCollapsed && hasBody && (
           <div className="space-y-0.5">
+            {childrenBeforeItems}
             {visibleItems.map(renderSessionRow)}
             {hasOverflow && (
               <button
@@ -988,51 +1204,12 @@ export const LeftSidebar: React.FC = () => {
             title="新建临时会话"
             onClick={() => {
               setNewPresetMenuOpen(false);
-              setCloudImMenuOpen(false);
               void createNewSession({ isEphemeral: true });
             }}
             className="shrink-0"
           >
             <EyeOff className="h-3.5 w-3.5" />
           </Button>
-          {executionMode === "cloud" && (
-            <DropdownButton
-              data-testid="sidebar-cloud-im-create-btn"
-              menuTestId="sidebar-cloud-im-create-menu"
-              aria-label="创建 Bot 或发起群聊"
-              menuAriaLabel="创建 Bot 或发起群聊"
-              title="创建或建群"
-              variant="ghost"
-              size="icon"
-              hideChevron
-              open={cloudImMenuOpen}
-              onOpenChange={(next) => {
-                setCloudImMenuOpen(next);
-                if (next) {
-                  setNewPresetMenuOpen(false);
-                  void refreshCloudBotsAndMembers();
-                }
-              }}
-              placement="bottom-end"
-              triggerClassName="shrink-0"
-              menuClassName="w-40"
-              icon={<MessageSquarePlus className="h-3.5 w-3.5" />}
-              items={[
-                {
-                  id: "create-bot",
-                  label: "创建 Bot",
-                  testId: "sidebar-create-bot-item",
-                  onSelect: openCreateBotDialog
-                },
-                {
-                  id: "create-group",
-                  label: "发起群聊",
-                  testId: "sidebar-create-group-item",
-                  onSelect: openCreateGroupDialog
-                }
-              ]}
-            />
-          )}
           {presets.length > 0 && (
             <DropdownButton
               aria-label="从环境预设新建对话"
@@ -1317,6 +1494,7 @@ export const LeftSidebar: React.FC = () => {
             </div>
           )
         ) : (
+          !isCloudGroupedMode &&
           sessions.length === 0 &&
           (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
             <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
@@ -1351,233 +1529,108 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
 
-        {isCloudGroupedMode &&
-          renderCloudSection({
-            testId: "sidebar-cloud-bots-section",
-            groupKey: "__cloud_bots__",
-            title: "Bot",
-            items: cloudBotSessions,
-            previewLimit: CLOUD_BOT_PREVIEW_LIMIT,
-            expanded: cloudBotsExpanded,
-            onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
-            expandBtnTestId: "sidebar-bots-expand-btn",
-            expandAriaLabel: "展开全部 Bot",
-            collapseAriaLabel: "收起 Bot 列表",
-            expandButtonIndentClass: "pl-9 pr-2.5",
-            hasTopDivider: pinnedSessions.length > 0,
-            addAction: {
-              testId: "sidebar-bots-section-add-btn",
-              ariaLabel: "新建 Bot",
-              onClick: openCreateBotDialog
-            }
-          })}
-
-        {isCloudGroupedMode &&
-          renderCloudSection({
-            testId: "sidebar-cloud-groups-section",
-            groupKey: "__cloud_groups__",
-            title: "群聊",
-            items: cloudGroupSessions,
-            previewLimit: CLOUD_GROUP_CHAT_PREVIEW_LIMIT,
-            expanded: cloudGroupChatsExpanded,
-            onToggleExpanded: () => setCloudGroupChatsExpanded((v) => !v),
-            expandBtnTestId: "sidebar-group-chats-expand-btn",
-            expandAriaLabel: "展开全部群聊",
-            collapseAriaLabel: "收起群聊列表",
-            expandButtonIndentClass: "pl-9 pr-2.5",
-            hasTopDivider: pinnedSessions.length > 0 || cloudBotSessions.length > 0,
-            addAction: {
-              testId: "sidebar-group-chats-section-add-btn",
-              ariaLabel: "发起群聊",
-              onClick: openCreateGroupDialog
-            }
-          })}
-
-        <div
-          className={
-            isCloudGroupedMode &&
-            sessionGroups.length > 0 &&
-            (cloudBotSessions.length > 0 || cloudGroupSessions.length > 0)
-              ? "pt-2.5 border-t border-subtle"
-              : undefined
-          }
-        >
-        {sessionGroups.map((grp) => {
-          const groupKey = `__group_${grp.id}`;
-          const isCollapsed = collapsedGroups[groupKey] ?? false;
-          const groupItems = activeSessions.filter(
-            (s) => !s.isPinned && s.groupId === grp.id
-          );
-          const hasInstructions = Boolean(grp.systemInstructions?.trim());
-          const refCount = grp.references?.length ?? 0;
-          const hasProjectConfig = hasInstructions || refCount > 0;
-          const projectTitleParts = [
-            grp.description?.trim(),
-            hasInstructions ? "已配置专属指令" : "",
-            refCount > 0 ? `${refCount} 份参考资料` : ""
-          ].filter(Boolean);
-          const openGroupSettings = () =>
-            openGroupPrompt({
-              kind: "settings",
-              groupId: grp.id,
-              group: grp
-            });
-
-          return (
-            <div key={grp.id} className="mb-3">
-              <div
-                onContextMenu={(e) => {
-                  openContextMenu(e, [
-                    {
-                      id: "grp-new-chat",
-                      label: "在此分组中新建对话",
-                      onSelect: () => {
-                        void createNewSession({ groupId: grp.id });
-                      }
-                    },
-                    ...(presets.length > 0
-                      ? [
-                          {
-                            id: "grp-new-chat-preset",
-                            label: "使用环境预设在此分组新建",
-                            children: presets.map((preset) => ({
-                              id: `grp-new-preset-${preset.id}`,
-                              label: preset.name,
-                              onSelect: () => startSessionWithPreset(preset.id, grp.id)
-                            }))
-                          }
-                        ]
-                      : []),
-                    {
-                      id: "grp-settings",
-                      label: "分组设置（指令与参考资料）",
-                      onSelect: openGroupSettings
-                    },
-                    {
-                      id: "grp-rename",
-                      label: "重命名分组",
-                      onSelect: () => {
-                        openGroupPrompt({
-                          kind: "rename",
-                          groupId: grp.id,
-                          initialName: grp.name
-                        });
-                      }
-                    },
-                    { id: "grp-div-1", type: "divider" },
-                    {
-                      id: "grp-delete",
-                      label: "解散分组",
-                      danger: true,
-                      onSelect: () => {
-                        void deleteSessionGroup(grp.id);
-                      }
-                    }
-                  ]);
-                }}
-                className="group/grp mb-1 flex items-center justify-between gap-1 px-1 py-0.5"
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCollapsedGroups((p) => ({ ...p, [groupKey]: !isCollapsed }))
-                  }
-                  title={projectTitleParts.length > 0 ? projectTitleParts.join(" · ") : grp.name}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium tracking-wide text-fg-muted hover:bg-hover"
-                >
-                  <Folder className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{grp.name}</span>
-                  {hasProjectConfig && (
-                    <BookOpen
-                      data-testid={`group-project-badge-${grp.id}`}
-                      className="h-3 w-3 shrink-0 text-accent"
-                      aria-label="已配置分组指令或参考资料"
-                    />
-                  )}
-                  <ChevronDown
-                    className={`h-3 w-3 shrink-0 transition-transform ${
-                      isCollapsed ? "-rotate-90" : ""
-                    }`}
-                  />
-                </button>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    aria-label={`分组设置：${grp.name}`}
-                    title="分组设置（专属指令与参考资料）"
-                    onClick={openGroupSettings}
-                    className="rounded p-0.5 text-fg-muted opacity-0 transition group-hover/grp:opacity-100 focus:opacity-100 hover:bg-hover"
-                  >
-                    <SlidersHorizontal className="h-3 w-3" />
-                  </button>
-                  <span className="font-code px-1 text-[10px] text-fg-muted">
-                    {groupItems.length}
-                  </span>
-                </div>
-              </div>
-
-              {!isCollapsed && (
-                <div className="space-y-0.5">
-                  {groupItems.length === 0 ? (
-                    <div
-                      className="px-2.5 py-1 text-[11px] text-fg-muted"
-                    >
-                      暂无对话
-                    </div>
-                  ) : (
-                    groupItems.map(renderSessionRow)
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
-        </div>
-
-        {isCloudGroupedMode
-          ? renderCloudSection({
-              testId: "sidebar-cloud-chats-section",
-              groupKey: "__cloud_chats__",
-              title: "聊天",
-              items: cloudDirectSessions,
-              previewLimit: CLOUD_CHAT_PREVIEW_LIMIT,
-              expanded: cloudChatsExpanded,
-              onToggleExpanded: () => setCloudChatsExpanded((v) => !v),
-              expandBtnTestId: "sidebar-chats-expand-btn",
-              expandAriaLabel: "展开全部聊天",
-              collapseAriaLabel: "收起聊天列表",
-              expandButtonIndentClass: "px-2.5",
-              hasTopDivider:
-                pinnedSessions.length > 0 ||
-                cloudBotSessions.length > 0 ||
-                cloudGroupSessions.length > 0 ||
-                sessionGroups.length > 0
-            })
-          : grouped.map((group) => {
-          const isCollapsed = collapsedGroups[group.label] ?? false;
-          return (
-            <div key={group.label} className="mb-3">
-              <button
-                type="button"
-                onClick={() =>
-                  setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
+        {!isListLoading &&
+          (isCloudGroupedMode ? (
+            <>
+              {renderCloudSection({
+                testId: "sidebar-cloud-bots-section",
+                groupKey: "__cloud_bots__",
+                title: "Bot",
+                items: cloudBotSessions,
+                previewLimit: CLOUD_BOT_PREVIEW_LIMIT,
+                expanded: cloudBotsExpanded,
+                onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
+                expandBtnTestId: "sidebar-bots-expand-btn",
+                expandAriaLabel: "展开全部 Bot",
+                collapseAriaLabel: "收起 Bot 列表",
+                expandButtonIndentClass: "pl-9 pr-2.5",
+                hasTopDivider: pinnedSessions.length > 0,
+                addAction: {
+                  testId: "sidebar-bots-section-add-btn",
+                  ariaLabel: "创建 Bot",
+                  onClick: openCreateBotDialog
                 }
-                className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide uppercase text-fg-muted"
-              >
-                <span>{group.label}</span>
-                <ChevronDown
-                  className={`h-3 w-3 transition-transform ${
-                    isCollapsed ? "-rotate-90" : ""
-                  }`}
-                />
-              </button>
+              })}
 
-              {!isCollapsed && (
-                <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
+              {renderCloudSection({
+                testId: "sidebar-cloud-groups-section",
+                groupKey: "__cloud_groups__",
+                title: "群聊",
+                items: cloudGroupSessions,
+                previewLimit: CLOUD_GROUP_CHAT_PREVIEW_LIMIT,
+                expanded: cloudGroupChatsExpanded,
+                onToggleExpanded: () => setCloudGroupChatsExpanded((v) => !v),
+                expandBtnTestId: "sidebar-group-chats-expand-btn",
+                expandAriaLabel: "展开全部群聊",
+                collapseAriaLabel: "收起群聊列表",
+                expandButtonIndentClass: "pl-9 pr-2.5",
+                hasTopDivider: true,
+                addAction: {
+                  testId: "sidebar-group-chats-section-add-btn",
+                  ariaLabel: "发起群聊",
+                  onClick: openCreateGroupDialog
+                }
+              })}
+
+              {renderCloudSection({
+                testId: "sidebar-cloud-chats-section",
+                groupKey: "__cloud_chats__",
+                title: "聊天",
+                items: cloudDirectSessions,
+                previewLimit: CLOUD_CHAT_PREVIEW_LIMIT,
+                expanded: cloudChatsExpanded,
+                onToggleExpanded: () => setCloudChatsExpanded((v) => !v),
+                expandBtnTestId: "sidebar-chats-expand-btn",
+                expandAriaLabel: "展开全部聊天",
+                collapseAriaLabel: "收起聊天列表",
+                expandButtonIndentClass: "px-2.5",
+                hasTopDivider: true,
+                childrenBeforeItems:
+                  sessionGroups.length > 0 ? (
+                    <div
+                      data-testid="sidebar-cloud-chat-session-groups"
+                      className={cloudDirectSessions.length > 0 ? "mb-1.5 pl-1.5" : "pl-1.5"}
+                    >
+                      {sessionGroups.map((grp) =>
+                        renderSessionGroup(grp, { inCloudChatSection: true })
+                      )}
+                    </div>
+                  ) : undefined
+              })}
+            </>
+          ) : (
+            <>
+              {sessionGroups.map((grp) =>
+                renderSessionGroup(grp, { inCloudChatSection: false })
               )}
-            </div>
-          );
-        })}
+
+              {grouped.map((group) => {
+                const isCollapsed = collapsedGroups[group.label] ?? false;
+                return (
+                  <div key={group.label} className="mb-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
+                      }
+                      className="mb-1 flex w-full items-center gap-1 px-2 py-1 text-[11px] font-medium tracking-wide uppercase text-fg-muted"
+                    >
+                      <span>{group.label}</span>
+                      <ChevronDown
+                        className={`h-3 w-3 transition-transform ${
+                          isCollapsed ? "-rotate-90" : ""
+                        }`}
+                      />
+                    </button>
+
+                    {!isCollapsed && (
+                      <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ))}
 
         {archivedSessions.length > 0 && (
           <div className="mt-4 pt-2 border-t border-subtle">
@@ -1940,7 +1993,7 @@ export const LeftSidebar: React.FC = () => {
           title="创建 Bot"
           maxWidthClass="max-w-md"
           onClose={() => {
-            if (botCreateSubmitting) return;
+            if (botCreateSubmitting || botAvatarUploading) return;
             setBotCreateDialogOpen(false);
           }}
         >
@@ -1949,7 +2002,7 @@ export const LeftSidebar: React.FC = () => {
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              if (botCreateSubmitting) return;
+              if (botCreateSubmitting || botAvatarUploading) return;
               const trimmedName = botNameDraft.trim();
               if (!trimmedName) {
                 setBotCreateError("请填写名字");
@@ -1961,30 +2014,65 @@ export const LeftSidebar: React.FC = () => {
                 try {
                   await createCloudBot({
                     name: trimmedName,
-                    instructions: botInstructionsDraft
+                    instructions: botInstructionsDraft,
+                    ...(botAvatarTouched ? { avatar: toBotAvatarInput(botAvatarDraft) } : {})
                   });
                   setBotCreateDialogOpen(false);
                 } catch (err) {
-                  setBotCreateError(err instanceof Error ? err.message : String(err));
+                  setBotCreateError(normalizeBotAvatarError(err, "创建失败，请稍后重试"));
                 } finally {
                   setBotCreateSubmitting(false);
                 }
               })();
             }}
           >
-            <div>
-              <label className="mb-1 block text-xs font-medium text-fg-secondary">名字</label>
-              <Input
-                autoFocus
-                data-testid="create-bot-name-input"
-                value={botNameDraft}
-                onChange={(e) => {
-                  setBotNameDraft(e.target.value);
+            <div className="flex items-end gap-3">
+              <button
+                type="button"
+                data-testid="create-bot-avatar-trigger"
+                aria-label="选择头像"
+                title="选择头像"
+                aria-expanded={botAvatarPickerOpen}
+                disabled={botCreateSubmitting}
+                onClick={() => setBotAvatarPickerOpen((prev) => !prev)}
+                className={`shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  botAvatarPickerOpen ? "ring-2 ring-accent" : ""
+                }`}
+              >
+                <BotAvatarView
+                  avatar={botAvatarDraft}
+                  name={botNameDraft || "Bot"}
+                  size="lg"
+                  testId="create-bot-avatar-preview"
+                />
+              </button>
+              <div className="min-w-0 flex-1">
+                <label className="mb-1 block text-xs font-medium text-fg-secondary">名字</label>
+                <Input
+                  autoFocus
+                  data-testid="create-bot-name-input"
+                  value={botNameDraft}
+                  onChange={(e) => {
+                    setBotNameDraft(e.target.value);
+                    setBotCreateError(null);
+                  }}
+                  placeholder="例如：周报助手"
+                />
+              </div>
+            </div>
+            {botAvatarPickerOpen && (
+              <BotAvatarPicker
+                value={botAvatarDraft}
+                disabled={botCreateSubmitting}
+                onChange={(next) => {
+                  setBotAvatarDraft(next);
+                  setBotAvatarTouched(true);
                   setBotCreateError(null);
                 }}
-                placeholder="例如：周报助手"
+                onUploadingChange={setBotAvatarUploading}
+                onError={setBotCreateError}
               />
-            </div>
+            )}
             <div>
               <label className="mb-1 block text-xs font-medium text-fg-secondary">职责</label>
               <Textarea
@@ -2005,7 +2093,7 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={botCreateSubmitting}
+                disabled={botCreateSubmitting || botAvatarUploading}
                 onClick={() => setBotCreateDialogOpen(false)}
               >
                 取消
@@ -2015,7 +2103,7 @@ export const LeftSidebar: React.FC = () => {
                 variant="primary"
                 size="sm"
                 data-testid="create-bot-submit-btn"
-                disabled={botCreateSubmitting || !botNameDraft.trim()}
+                disabled={botCreateSubmitting || botAvatarUploading || !botNameDraft.trim()}
               >
                 {botCreateSubmitting ? "创建中..." : "创建"}
               </Button>
@@ -2041,7 +2129,7 @@ export const LeftSidebar: React.FC = () => {
               e.preventDefault();
               if (groupChatSubmitting) return;
               if (selectedGroupUserIds.length === 0 && selectedGroupBotIds.length === 0) {
-                setGroupChatError("请至少选择一位成员或一个 Bot");
+                setGroupChatError("请至少选择一位成员");
                 return;
               }
               setGroupChatSubmitting(true);
@@ -2063,90 +2151,67 @@ export const LeftSidebar: React.FC = () => {
             }}
           >
             <div>
-              <label className="mb-1 block text-xs font-medium text-fg-secondary">
-                群名称（可选）
+              <label
+                htmlFor="create-group-title-input"
+                className="mb-1 block text-xs font-medium text-fg-secondary"
+              >
+                群名称
               </label>
               <Input
+                id="create-group-title-input"
                 data-testid="create-group-title-input"
                 value={groupChatTitleDraft}
                 onChange={(e) => setGroupChatTitleDraft(e.target.value)}
-                placeholder="留空则按成员名称生成"
               />
             </div>
 
-            <div>
-              <div className="mb-1 text-xs font-medium text-fg-secondary">选择 Bot</div>
-              {bots.length === 0 ? (
-                <div className="rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle text-fg-muted">
-                  还没有 Bot
-                </div>
-              ) : (
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle">
-                  {bots.map((b) => {
-                    const checked = selectedGroupBotIds.includes(b.id);
-                    return (
-                      <label
-                        key={b.id}
-                        className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
+            <div
+              data-testid="create-group-candidates-list"
+              className="slim-scroll max-h-56 min-h-12 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle"
+            >
+              {groupChatCandidates.map((cand) => {
+                const checked =
+                  cand.kind === "bot"
+                    ? selectedGroupBotIds.includes(cand.id)
+                    : selectedGroupUserIds.includes(cand.id);
+                return (
+                  <label
+                    key={cand.key}
+                    data-testid={`create-group-candidate-${cand.kind}-${cand.id}`}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        setGroupChatError(null);
+                        if (cand.kind === "bot") {
+                          setSelectedGroupBotIds((prev) =>
+                            checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
+                          );
+                        } else {
+                          setSelectedGroupUserIds((prev) =>
+                            checked ? prev.filter((id) => id !== cand.id) : [...prev, cand.id]
+                          );
+                        }
+                      }}
+                      className="accent-accent"
+                    />
+                    {cand.kind === "bot" ? (
+                      <BotAvatarView avatar={cand.avatar} name={cand.name} size="sm" />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => {
-                            setGroupChatError(null);
-                            setSelectedGroupBotIds((prev) =>
-                              checked ? prev.filter((id) => id !== b.id) : [...prev, b.id]
-                            );
-                          }}
-                          className="accent-accent"
-                        />
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-accent-soft text-accent">
-                          {b.name.trim()[0] ?? "B"}
-                        </span>
-                        <span className="truncate">{b.name}</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
+                        {cand.name.trim()[0] ?? "?"}
+                      </span>
+                    )}
+                    <span className="truncate">{cand.name}</span>
+                  </label>
+                );
+              })}
             </div>
-
-            {orgMembers.filter((m) => m.userId !== currentUser?.id).length > 0 && (
-              <div>
-                <div className="mb-1 text-xs font-medium text-fg-secondary">选择成员</div>
-                <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl p-1.5 bg-sidebar border border-subtle">
-                  {orgMembers
-                    .filter((m) => m.userId !== currentUser?.id)
-                    .map((m) => {
-                      const checked = selectedGroupUserIds.includes(m.userId);
-                      return (
-                        <label
-                          key={m.userId}
-                          className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-hover text-fg"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              setGroupChatError(null);
-                              setSelectedGroupUserIds((prev) =>
-                                checked
-                                  ? prev.filter((id) => id !== m.userId)
-                                  : [...prev, m.userId]
-                              );
-                            }}
-                            className="accent-accent"
-                          />
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary">
-                            {m.displayName.trim()[0] ?? "U"}
-                          </span>
-                          <span className="truncate">{m.displayName}</span>
-                        </label>
-                      );
-                    })}
-                </div>
-              </div>
-            )}
 
             {groupChatError && (
               <p role="alert" className="text-xs text-danger">

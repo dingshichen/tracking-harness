@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AuthTokensResponse,
+  BotAvatarUploadResponse,
   BotDetail,
   BotSummary,
   ControlProviderSummary,
@@ -81,7 +82,7 @@ async function waitForCondition<T>(
   return last;
 }
 
-async function setupCloudBotTestCluster() {
+async function setupCloudBotTestCluster(botDecisionReminderAfterMs?: number) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-bots-"));
   const db = await createPgliteDatabase();
   await runControlPlaneMigrations(db);
@@ -92,7 +93,8 @@ async function setupCloudBotTestCluster() {
     sandboxManager,
     jwtSecret: "test-jwt-secret-cloud-bots-32-chars!!",
     encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    autoSyncModelCatalog: false
+    autoSyncModelCatalog: false,
+    botDecisionReminderAfterMs
   });
   const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -178,7 +180,8 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
       "0011_bots_groups_and_inbox.sql",
       "0012_org_bot_model.sql",
       "0013_bot_sharing_and_memory_isolation.sql",
-      "0015_model_media_gen_max_effort_and_bot_effort.sql"
+      "0015_model_media_gen_max_effort_and_bot_effort.sql",
+      "0016_bot_avatars.sql"
     ]) {
       const migrationPath = fileURLToPath(new URL(`../../migrations/${file}`, import.meta.url));
       const sql = await fs.readFile(migrationPath, "utf8");
@@ -1666,4 +1669,535 @@ describe("cloud bots, long-term memory, group chat, inbox & decisions", () => {
     40_000
   );
 
+  it("blocks moving bot_dm and group sessions into session groups while preserving direct grouping and allowing removal of legacy misgrouped IM sessions (#270)", async () => {
+    const { db, baseUrl, zhangsan, lisi } = await setupCloudBotTestCluster();
+
+    const createdBot = await rpcCall<{ bot: BotSummary; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "研发助手", instructions: "协助跟进研发任务" }
+    );
+    const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+      kind: "group",
+      title: "研发沟通群",
+      participantUserIds: [lisi.user.id],
+      participantBotIds: [createdBot.bot.id]
+    });
+    const sessionGroup = await rpcCall<{ id: string; name: string }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "sessionGroup.create",
+      { name: "代码专项" }
+    );
+    const directSess = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.create",
+      { title: "个人编码任务", groupId: sessionGroup.id }
+    );
+    expect(directSess.groupId).toBe(sessionGroup.id);
+
+    // 1. Bot 私聊与群聊禁止加入会话分组
+    await expect(
+      rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.update",
+        { sessionId: createdBot.session.id, groupId: sessionGroup.id },
+        createdBot.session.id
+      )
+    ).rejects.toThrow("Bot 私聊与群聊不支持加入会话分组");
+
+    await expect(
+      rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.update",
+        { sessionId: grp.id, groupId: sessionGroup.id },
+        grp.id
+      )
+    ).rejects.toThrow("Bot 私聊与群聊不支持加入会话分组");
+
+    const dbCheck = await db.query<{ id: string; group_id: string | null }>(
+      "SELECT id, group_id FROM cc_cloud_sessions WHERE id = ANY($1::text[])",
+      [[createdBot.session.id, grp.id]]
+    );
+    for (const row of dbCheck.rows) {
+      expect(row.group_id).toBeNull();
+    }
+
+    // 2. 普通 direct 会话仍可正常移出会话分组
+    const ungroupedDirect = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: directSess.id, groupId: null },
+      directSess.id
+    );
+    expect(ungroupedDirect.groupId).toBeUndefined();
+
+    // 3. 模拟历史误分入会话分组的 IM 会话：仍按 bot_dm / group 呈现，且支持通过 groupId: null 移出
+    await db.query(
+      "UPDATE cc_cloud_sessions SET group_id = $1 WHERE id = ANY($2::text[])",
+      [sessionGroup.id, [createdBot.session.id, grp.id]]
+    );
+
+    const listAfterLegacy = await rpcCall<SessionSummary[]>(baseUrl, zhangsan.accessToken, "session.list");
+    const legacyDm = listAfterLegacy.find((s) => s.id === createdBot.session.id);
+    const legacyGrp = listAfterLegacy.find((s) => s.id === grp.id);
+    expect(legacyDm?.kind).toBe("bot_dm");
+    expect(legacyDm?.groupId).toBe(sessionGroup.id);
+    expect(legacyGrp?.kind).toBe("group");
+    expect(legacyGrp?.groupId).toBe(sessionGroup.id);
+
+    const dmDetail = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: createdBot.session.id },
+      createdBot.session.id
+    );
+    expect(dmDetail.session.kind).toBe("bot_dm");
+
+    const removedDm = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: createdBot.session.id, groupId: null },
+      createdBot.session.id
+    );
+    expect(removedDm.kind).toBe("bot_dm");
+    expect(removedDm.groupId).toBeUndefined();
+
+    const removedGrp = await rpcCall<SessionSummary>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.update",
+      { sessionId: grp.id, groupId: null },
+      grp.id
+    );
+    expect(removedGrp.kind).toBe("group");
+    expect(removedGrp.groupId).toBeUndefined();
+  });
+
+  it(
+    "keeps silent on NO_REPLY routines, emits single short Chinese notices on failure and overdue decisions (#272)",
+    async () => {
+      const { cp, db, baseUrl, adminAuth, prov, model, zhangsan } =
+        await setupCloudBotTestCluster(120);
+
+      const watchBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        zhangsan.accessToken,
+        "bot.create",
+        {
+          name: "巡检助手",
+          instructions: "只汇报真正需要用户知道的结果，无异常保持安静。"
+        }
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some((e) => e.event.type === "message.completed") &&
+          d.events.some((e) => e.event.type === "bot.activity" && e.event.state === "idle")
+      );
+
+      // 2. 口头约定无异常则保持安静的跟进任务：触发后零事件追加
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        {
+          sessionId: watchBot.session.id,
+          content: "30分钟后巡检服务状态，无异常则保持安静"
+        },
+        watchBot.session.id
+      );
+
+      const routinesAfterSchedule = await waitForCondition(
+        () => rpcCall<RoutineDefinition[]>(baseUrl, zhangsan.accessToken, "routine.list"),
+        (list) => list.some((r) => r.botId === watchBot.bot.id)
+      );
+      const silentRoutine = routinesAfterSchedule.find((r) => r.botId === watchBot.bot.id)!;
+      expect(silentRoutine).toBeDefined();
+
+      const beforeSilentDetail = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "message.completed" && e.event.content.includes("记下")
+          )
+      );
+      await cp.scheduler.triggerRoutine(silentRoutine.id, "cron", zhangsan.user.id);
+      await waitForCondition(
+        () =>
+          db.query<{ status: string }>(
+            "SELECT status FROM cc_bot_inbox WHERE session_id = $1 AND kind = 'routine_due'",
+            [watchBot.session.id]
+          ),
+        (res) => res.rows.length > 0 && res.rows.every((r) => r.status === "done")
+      );
+
+      const afterSilentDetail = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: watchBot.session.id },
+        watchBot.session.id
+      );
+      expect(afterSilentDetail.events.length).toBe(beforeSilentDetail.events.length);
+
+      // 等待过久的拍板只提醒一次。
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: watchBot.session.id, content: "[need-decision] 清理过期构建产物" },
+        watchBot.session.id
+      );
+
+      // 等待拍板卡片出现后，由 后台巡检触发且保证仅 1 条
+      const afterOverdue = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "bot.notice" && e.event.reason === "decision_timeout"
+          ),
+        8_000
+      );
+      const timeoutNotices = afterOverdue.events.filter(
+        (e) => e.event.type === "bot.notice" && e.event.reason === "decision_timeout"
+      );
+      expect(timeoutNotices).toHaveLength(1);
+
+      expect(await cp.cloudBotService.checkOverdueDecisions()).toBe(0);
+
+      // 4. 停用组织指定 Bot 运行模型后发送消息：只产生 1 条简短中文 run_failed 提醒
+      await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ botModelId: model.id })
+      });
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          id: model.id,
+          providerId: prov.id,
+          modelKey: "mock-echo-agent",
+          label: "Mock Echo",
+          enabled: false
+        })
+      });
+
+      await rpcCall(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.send",
+        { sessionId: watchBot.session.id, content: "帮我检查一下当前服务状态" },
+        watchBot.session.id
+      );
+
+      const afterRunFailed = await waitForCondition(
+        () =>
+          rpcCall<SessionDetail>(
+            baseUrl,
+            zhangsan.accessToken,
+            "session.get",
+            { sessionId: watchBot.session.id },
+            watchBot.session.id
+          ),
+        (d) =>
+          d.events.some(
+            (e) => e.event.type === "bot.notice" && e.event.reason === "run_failed"
+          )
+      );
+      const runFailedNotices = afterRunFailed.events.filter(
+        (e) => e.event.type === "bot.notice" && e.event.reason === "run_failed"
+      );
+      expect(runFailedNotices).toHaveLength(1);
+      if (runFailedNotices[0]!.event.type === "bot.notice") {
+        expect(runFailedNotices[0]!.event.content).toContain("Bot 运行模型已停用");
+      }
+    },
+    40_000
+  );
+
+  it("supports preset and uploaded bot avatars with permission boundaries, history hydration, and asset cleanup (#281)", async () => {
+    const { db, baseUrl, adminAuth, zhangsan, lisi } = await setupCloudBotTestCluster();
+    const createWangwuRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "wangwu-avatar@bot.test",
+        displayName: "王五",
+        password: "Password123!",
+        orgRole: "member"
+      })
+    });
+    expect(createWangwuRes.status).toBe(201);
+    const wangwuLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "wangwu-avatar@bot.test", password: "Password123!" })
+    });
+    expect(wangwuLoginRes.status).toBe(200);
+    const wangwuLogin = (await wangwuLoginRes.json()) as AuthTokensResponse;
+
+    const tinyPngBytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+
+    // 1. 不传 avatar 创建 Bot -> 落库默认预置头像，并在 bot.list / session.participants 中携带
+    const defaultCreated = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      { name: "默认头像助手", instructions: "整理日常事项" }
+    );
+    expect(defaultCreated.bot.avatar).toEqual({
+      kind: "preset",
+      presetId: "spark",
+      color: "terracotta"
+    });
+    expect(
+      defaultCreated.session.participants?.find((p) => p.type === "bot")?.avatar
+    ).toEqual(defaultCreated.bot.avatar);
+
+    // 等待首次 onboarding 欢迎消息落库，验证 message.completed 事件包含头像标识且不含位图
+    let onboardingEvents: SessionDetail["events"] = [];
+    for (let i = 0; i < 40; i += 1) {
+      const detail = await rpcCall<SessionDetail>(
+        baseUrl,
+        zhangsan.accessToken,
+        "session.get",
+        { sessionId: defaultCreated.session.id },
+        defaultCreated.session.id
+      );
+      if (detail.events.some((ev) => ev.event.type === "message.completed")) {
+        onboardingEvents = detail.events;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const onboardingMsg = onboardingEvents.find((ev) => ev.event.type === "message.completed");
+    expect(onboardingMsg).toBeDefined();
+    if (onboardingMsg && onboardingMsg.event.type === "message.completed") {
+      expect(onboardingMsg.event.sender?.avatar).toEqual({
+        kind: "preset",
+        presetId: "spark",
+        color: "terracotta"
+      });
+    }
+
+    // 2. 传自定义预置形象与颜色创建 Bot
+    const presetCreated = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      zhangsan.accessToken,
+      "bot.create",
+      {
+        name: "巡检向导",
+        instructions: "跟进值班发布",
+        avatar: { kind: "preset", presetId: "compass", color: "ocean" }
+      }
+    );
+    expect(presetCreated.bot.avatar).toEqual({
+      kind: "preset",
+      presetId: "compass",
+      color: "ocean"
+    });
+
+    // 3. 上传校验：拒绝 SVG、伪造魔数与超 2MB 图片，仅接收合法 PNG/JPG/WebP/GIF
+    const svgUploadRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>").toString("base64"),
+        mimeType: "image/svg+xml"
+      })
+    });
+    expect(svgUploadRes.status).toBe(400);
+    const svgErr = (await svgUploadRes.json()) as { error: string };
+    expect(svgErr.error).toContain("仅支持 PNG、JPG、WebP 或 GIF 图片");
+
+    const spoofedRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: Buffer.from("not-a-real-png").toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    expect(spoofedRes.status).toBe(400);
+
+    const oversizedRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: Buffer.alloc(2 * 1024 * 1024 + 64, 0x41).toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    expect(oversizedRes.status).toBe(400);
+    const oversizedErr = (await oversizedRes.json()) as { error: string };
+    expect(oversizedErr.error).toContain("图片不能超过 2MB");
+
+    // 4. 张三上传合法 PNG 并通过 bot.update 更新名字与头像；非创建者李四不可修改
+    const uploadRes = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: tinyPngBytes.toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploaded = (await uploadRes.json()) as BotAvatarUploadResponse;
+    expect(uploaded.avatarId).toMatch(/^avt_/);
+    expect(uploaded.url).toBe(`/api/bot-avatars/${uploaded.avatarId}`);
+    expect(uploaded.mimeType).toBe("image/png");
+
+    await expect(
+      rpcCall(baseUrl, lisi.accessToken, "bot.update", {
+        botId: defaultCreated.bot.id,
+        name: "越权改名",
+        avatar: { kind: "preset", presetId: "bot", color: "sage" }
+      })
+    ).rejects.toThrow("仅创建者可修改该 Bot");
+
+    const updated = await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+      botId: defaultCreated.bot.id,
+      name: "发布总管",
+      avatar: { kind: "upload", avatarId: uploaded.avatarId }
+    });
+    expect(updated.name).toBe("发布总管");
+    expect(updated.avatar).toEqual({
+      kind: "upload",
+      avatarId: uploaded.avatarId,
+      url: uploaded.url
+    });
+
+    // 5. 头像读取鉴权与隔离：未登录 401；无权限成员王五 403；私密 Bot 拉入与李四的群后，同群成员李四可读取且带安全响应头
+    const unauthAssetRes = await fetch(`${baseUrl}${uploaded.url}`);
+    expect(unauthAssetRes.status).toBe(401);
+
+    const wangwuAssetRes = await fetch(`${baseUrl}${uploaded.url}`, {
+      headers: { Authorization: `Bearer ${wangwuLogin.accessToken}` }
+    });
+    expect(wangwuAssetRes.status).toBe(403);
+
+    const grp = await rpcCall<SessionSummary>(baseUrl, zhangsan.accessToken, "session.create", {
+      kind: "group",
+      title: "头像验证群",
+      participantUserIds: [lisi.user.id],
+      participantBotIds: [defaultCreated.bot.id]
+    });
+    expect(
+      grp.participants?.find((p) => p.type === "bot" && p.id === defaultCreated.bot.id)?.avatar
+    ).toEqual(updated.avatar);
+
+    const lisiAssetRes = await fetch(`${baseUrl}${uploaded.url}`, {
+      headers: { Authorization: `Bearer ${lisi.accessToken}` }
+    });
+    expect(lisiAssetRes.status).toBe(200);
+    expect(lisiAssetRes.headers.get("content-type")).toBe("image/png");
+    expect(lisiAssetRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(lisiAssetRes.headers.get("content-security-policy")).toContain("sandbox");
+    const fetchedBuf = Buffer.from(await lisiAssetRes.arrayBuffer());
+    expect(fetchedBuf.equals(tinyPngBytes)).toBe(true);
+
+    // 6. 改名与换头像后，重新读取 session.get 的历史消息与 bot.list / session.list 均立即水合最新名字与头像
+    const refreshedDm = await rpcCall<SessionDetail>(
+      baseUrl,
+      zhangsan.accessToken,
+      "session.get",
+      { sessionId: defaultCreated.session.id },
+      defaultCreated.session.id
+    );
+    const hydratedMsg = refreshedDm.events.find((ev) => ev.event.type === "message.completed");
+    if (hydratedMsg && hydratedMsg.event.type === "message.completed") {
+      expect(hydratedMsg.event.sender?.name).toBe("发布总管");
+      expect(hydratedMsg.event.sender?.avatar).toEqual(updated.avatar);
+    }
+
+    // 7. 切回预置头像时自动清理旧上传资产，且删除 Bot 时一并清理资产
+    await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+      botId: defaultCreated.bot.id,
+      avatar: { kind: "preset", presetId: "feather", color: "plum" }
+    });
+    const oldAssetCheck = await db.query<{ id: string }>(
+      "SELECT id FROM cc_bot_avatars WHERE id = $1",
+      [uploaded.avatarId]
+    );
+    expect(oldAssetCheck.rows).toHaveLength(0);
+
+    const upload2Res = await fetch(`${baseUrl}/api/bot-avatars`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${zhangsan.accessToken}`
+      },
+      body: JSON.stringify({
+        contentBase64: tinyPngBytes.toString("base64"),
+        mimeType: "image/png"
+      })
+    });
+    const uploaded2 = (await upload2Res.json()) as BotAvatarUploadResponse;
+    await rpcCall<BotDetail>(baseUrl, zhangsan.accessToken, "bot.update", {
+      botId: presetCreated.bot.id,
+      avatar: { kind: "upload", avatarId: uploaded2.avatarId }
+    });
+    await rpcCall(baseUrl, zhangsan.accessToken, "bot.delete", {
+      botId: presetCreated.bot.id
+    });
+    const deletedBotAssetCheck = await db.query<{ id: string }>(
+      "SELECT id FROM cc_bot_avatars WHERE id = $1",
+      [uploaded2.avatarId]
+    );
+    expect(deletedBotAssetCheck.rows).toHaveLength(0);
+  }, 40_000);
 });

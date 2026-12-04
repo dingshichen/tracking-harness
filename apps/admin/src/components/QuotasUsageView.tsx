@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Plus, RefreshCw, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import type {
   BillingSource,
   ControlModelSummary,
@@ -11,7 +11,7 @@ import type {
   UsageLogRecord
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import {
   formatBillingSourceLabel,
   formatLlmLogStatusLabel,
@@ -23,12 +23,18 @@ import {
   PanelCard,
   StatCard,
   StatusBadge,
+  TableEmptyState,
+  TablePagination,
   formatDateTime,
+  formatPaginatedTitle,
   formatTokens,
   formatUsd,
+  normalizePaginatedResult,
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+
+const LOGS_PAGE_SIZE = 20;
 
 /**
  * 额度规则与用量明细视图：配额规则治理（仅作用于组织模型，个人 BYOK 隔离豁免）、组织与个人 BYOK 用量拆分与流水筛选。
@@ -45,11 +51,17 @@ export const QuotasUsageView: React.FC<{
   const [models, setModels] = useState<ControlModelSummary[]>([]);
   const [range, setRange] = useState<"today" | "7d" | "30d">("7d");
   const [billingFilter, setBillingFilter] = useState<"" | BillingSource>("");
+  const [statusFilter, setStatusFilter] = useState<"" | "ok" | "error" | "quota_rejected">("");
+  const [logsQuery, setLogsQuery] = useState("");
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsTotal, setLogsTotal] = useState<number | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
   const [dashboard, setDashboard] = useState<UsageDashboardStats | null>(null);
   const [logs, setLogs] = useState<UsageLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
+  const logsReqSeqRef = useRef(0);
 
   const [targetType, setTargetType] = useState<"org" | "user" | "model">("org");
   const [targetId, setTargetId] = useState(orgId);
@@ -61,10 +73,51 @@ export const QuotasUsageView: React.FC<{
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
   const quotaBusy = useBusyGuard();
 
+  const applyUsageLogsResult = (
+    res: { items?: UsageLogRecord[]; total?: number } | UsageLogRecord[]
+  ) => {
+    const normalized = normalizePaginatedResult(res);
+    setLogs(normalized.items);
+    setLogsTotal(normalized.total);
+  };
+
+  const loadLogs = async (
+    nextPage = logsPage,
+    nextQuery = logsQuery,
+    nextBilling = billingFilter,
+    nextStatus = statusFilter
+  ) => {
+    const seq = ++logsReqSeqRef.current;
+    setLogsLoading(true);
+    setError(null);
+    try {
+      const logRows = await client.listUsageLogs({
+        limit: LOGS_PAGE_SIZE,
+        offset: (nextPage - 1) * LOGS_PAGE_SIZE,
+        ...(nextBilling ? { billingSource: nextBilling } : {}),
+        ...(nextStatus ? { status: nextStatus } : {}),
+        ...(nextQuery.trim() ? { query: nextQuery.trim() } : {})
+      });
+      if (seq !== logsReqSeqRef.current) return;
+      applyUsageLogsResult(logRows);
+    } catch (err) {
+      if (seq !== logsReqSeqRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === logsReqSeqRef.current) {
+        setLogsLoading(false);
+      }
+    }
+  };
+
   const load = async (
     nextRange: "today" | "7d" | "30d" = range,
-    nextBilling: "" | BillingSource = billingFilter
+    nextBilling: "" | BillingSource = billingFilter,
+    nextPage = logsPage,
+    nextQuery = logsQuery,
+    nextStatus = statusFilter
   ) => {
+    const seq = ++logsReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -72,15 +125,20 @@ export const QuotasUsageView: React.FC<{
         client.listQuotas(),
         client.getUsageDashboard({ range: nextRange }),
         client.listUsageLogs({
-          limit: 50,
-          ...(nextBilling ? { billingSource: nextBilling } : {})
+          limit: LOGS_PAGE_SIZE,
+          offset: (nextPage - 1) * LOGS_PAGE_SIZE,
+          ...(nextBilling ? { billingSource: nextBilling } : {}),
+          ...(nextStatus ? { status: nextStatus } : {}),
+          ...(nextQuery.trim() ? { query: nextQuery.trim() } : {})
         }),
         client.listUsers().catch(() => [] as OrgMemberSummary[]),
         client.listModels().catch(() => [] as ControlModelSummary[])
       ]);
       setQuotas(qList);
       setDashboard(dash);
-      setLogs(Array.isArray(logRows) ? logRows : (logRows.items ?? []));
+      if (seq === logsReqSeqRef.current) {
+        applyUsageLogsResult(logRows);
+      }
       setUsers(Array.isArray(userList) ? userList : []);
       setModels(Array.isArray(modelList) ? modelList : []);
     } catch (err) {
@@ -492,33 +550,86 @@ export const QuotasUsageView: React.FC<{
         </div>
       </PanelCard>
 
-      <PanelCard
-        title={`近期网关调用流水 (${logs.length})`}
-        actions={
+      <PanelCard title={formatPaginatedTitle("近期网关调用流水", logsTotal)}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setLogsPage(1);
+            void loadLogs(1, logsQuery, billingFilter, statusFilter);
+          }}
+          className="mb-3 flex flex-wrap items-center gap-2"
+        >
+          <div className="relative w-64 max-w-full sm:w-72">
+            <Input
+              type="text"
+              aria-label="搜索网关调用模型或用户"
+              placeholder="搜索模型或用户"
+              value={logsQuery}
+              onChange={(e) => setLogsQuery(e.target.value)}
+              surface="composer"
+              controlSize="md"
+              fullWidth
+              className={`pl-3 ${logsQuery ? "pr-7" : "pr-3"}`}
+            />
+            {logsQuery && (
+              <button
+                type="button"
+                aria-label="清空网关流水搜索"
+                onClick={() => {
+                  setLogsQuery("");
+                  setLogsPage(1);
+                  void loadLogs(1, "", billingFilter, statusFilter);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
           <Select
             aria-label="按计费来源筛选"
-            surface="sidebar"
-            controlSize="sm"
+            surface="composer"
+            controlSize="md"
             alignWidth="content"
             value={billingFilter}
             onValueChange={(val) => {
               const next = val as "" | BillingSource;
               setBillingFilter(next);
-              void load(range, next);
+              setLogsPage(1);
+              void loadLogs(1, logsQuery, next, statusFilter);
             }}
-            className="py-1"
             options={[
               { value: "", label: "全部计费来源" },
               { value: "org", label: "仅组织模型" },
               { value: "personal_byok", label: "仅个人 BYOK" }
             ]}
           />
-        }
-      >
+          <Select
+            aria-label="按调用状态筛选"
+            surface="composer"
+            controlSize="md"
+            alignWidth="content"
+            value={statusFilter}
+            onValueChange={(val) => {
+              const next = val as "" | "ok" | "error" | "quota_rejected";
+              setStatusFilter(next);
+              setLogsPage(1);
+              void loadLogs(1, logsQuery, billingFilter, next);
+            }}
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "ok", label: "成功" },
+              { value: "quota_rejected", label: "配额超限" },
+              { value: "error", label: "失败" }
+            ]}
+          />
+          <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+            查询
+          </Button>
+        </form>
+
         {logs.length === 0 ? (
-          <div className="py-6 text-center text-xs text-fg-muted">
-            暂无用量明细日志
-          </div>
+          <TableEmptyState />
         ) : (
           <div className="slim-scroll overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -568,6 +679,18 @@ export const QuotasUsageView: React.FC<{
             </table>
           </div>
         )}
+        <TablePagination
+          testId="usage-logs-pagination"
+          page={logsPage}
+          pageSize={LOGS_PAGE_SIZE}
+          total={logsTotal}
+          itemCount={logs.length}
+          loading={loading || logsLoading}
+          onPageChange={(nextPage) => {
+            setLogsPage(nextPage);
+            void loadLogs(nextPage, logsQuery, billingFilter, statusFilter);
+          }}
+        />
       </PanelCard>
     </div>
   );

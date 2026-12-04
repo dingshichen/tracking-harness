@@ -573,7 +573,7 @@ describe("driver-sandbox", () => {
 
     const shell = new SandboxShellDriver(base);
     const markerPath = path.join(base, "late-sandbox-marker.txt");
-    const cmd = `node -e "setTimeout(()=>require('fs').writeFileSync(${JSON.stringify(markerPath)},'late'),800)"`;
+    const cmd = `node -e "setTimeout(()=>require('fs').writeFileSync('late-sandbox-marker.txt','late'),800)"`;
 
     const ac = new AbortController();
     const execPromise = shell.execute(cmd, { signal: ac.signal, timeoutMs: 10_000 });

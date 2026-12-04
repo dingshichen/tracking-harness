@@ -503,6 +503,7 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("bot.notice"),
     noticeId: z.string().min(1),
+    recipientUserId: z.string().min(1).optional(),
     botId: z.string().optional(),
     botName: z.string().optional(),
     content: z.string().min(1),
