@@ -11,8 +11,11 @@ import type { BotTicketCard, BotTicketDetail } from "@tracking-harness/protocol"
 import { Button } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
+  formatAssignmentEndedReason,
   formatAssignmentReportStateLabel,
   formatAssignmentStateLabel,
+  formatDeliveryFailureMessage,
+  formatRequestedByDisplayName,
   formatTicketGroupLabel,
   getTicketStateDisplay,
   isTicketLive,
@@ -40,6 +43,7 @@ const TicketDetailView: React.FC<{
   const [busy, setBusy] = useState(false);
   const stateInfo = getTicketStateDisplay(detail.state);
   const live = isTicketLive(detail);
+  const requesterName = formatRequestedByDisplayName(detail.requestedBy);
 
   const runAction = async (fn: () => Promise<void>) => {
     if (busy) return;
@@ -74,7 +78,7 @@ const TicketDetailView: React.FC<{
       <div className="space-y-1.5 rounded-xl border border-subtle bg-elevated p-2.5 text-xs">
         <div className="flex items-center justify-between gap-2 text-[11px] text-fg-muted">
           <span>{detail.botName}</span>
-          <span>发起人：{detail.requestedBy}</span>
+          {requesterName && <span>发起人：{requesterName}</span>}
         </div>
         {detail.scope && <div className="leading-relaxed text-fg-secondary">{detail.scope}</div>}
         {detail.attention && (
@@ -85,7 +89,7 @@ const TicketDetailView: React.FC<{
         )}
         {detail.deliveryError && (
           <div className="rounded-lg bg-status-danger-bg px-2.5 py-2 text-status-danger-fg">
-            投递失败：{detail.deliveryError.error}
+            投递失败：{formatDeliveryFailureMessage(detail.deliveryError.error)}
           </div>
         )}
       </div>
@@ -135,65 +139,93 @@ const TicketDetailView: React.FC<{
         <div className="space-y-1.5">
           <div className="text-[11px] font-medium text-fg-muted">关注话题</div>
           <div className="space-y-1">
-            {detail.threads.map((th) => (
-              <div
-                key={th.thread}
-                className="flex items-center justify-between gap-2 rounded-lg bg-hover/60 px-2.5 py-1.5 text-[11px]"
-              >
-                <span className="min-w-0 truncate font-code text-fg-secondary">{th.thread}</span>
-                {live && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void runAction(() => onUnsubscribe(detail.botId, th.thread))}
-                    className="shrink-0 text-fg-muted hover:text-fg"
-                  >
-                    取消关注
-                  </button>
-                )}
-              </div>
-            ))}
+            {detail.threads.map((th) => {
+              const targetRootId =
+                th.threadRootId ??
+                (detail.threadRootId && th.thread.endsWith(`:${detail.threadRootId}`)
+                  ? detail.threadRootId
+                  : undefined);
+              const readableLabel =
+                th.label?.trim() ||
+                (th.thread.startsWith("routine:")
+                  ? "定时任务"
+                  : targetRootId
+                    ? "当前话题"
+                    : th.thread.startsWith("chat:")
+                      ? "对话话题"
+                      : "关联话题");
+              return (
+                <div
+                  key={th.thread}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-hover/60 px-2.5 py-1.5 text-[11px]"
+                >
+                  <span className="min-w-0 flex-1 truncate text-fg-secondary">
+                    {readableLabel}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {targetRootId && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenThread(targetRootId)}
+                        className="text-accent hover:opacity-85"
+                      >
+                        打开话题
+                      </button>
+                    )}
+                    {live && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void runAction(() => onUnsubscribe(detail.botId, th.thread))}
+                        className="text-fg-muted hover:text-fg"
+                      >
+                        取消关注
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      <div className="space-y-1.5">
-        <div className="text-[11px] font-medium text-fg-muted">
-          执行记录（{detail.assignments.length}）
-        </div>
-        {detail.assignments.length === 0 ? (
-          <div className="rounded-lg bg-hover/50 px-2.5 py-2 text-[11px] text-fg-muted">
-            尚无执行记录
+      {detail.assignments.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-fg-muted">
+            执行记录（{detail.assignments.length}）
           </div>
-        ) : (
           <div className="space-y-1.5">
-            {detail.assignments.map((asg, idx) => (
-              <div
-                key={asg.id}
-                className="space-y-1 rounded-xl border border-subtle bg-elevated p-2.5 text-[11px]"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-fg">
-                    第 {idx + 1} 次执行 · {formatAssignmentStateLabel(asg.state)}
-                  </span>
-                  <span className="text-fg-muted">{formatShortTime(asg.startedAt ?? asg.createdAt)}</span>
-                </div>
-                {asg.report && (
-                  <div className="text-fg-secondary">
+            {detail.assignments.map((asg, idx) => {
+              const endedLabel = formatAssignmentEndedReason(asg.endedReason);
+              return (
+                <div
+                  key={asg.id}
+                  className="space-y-1 rounded-xl border border-subtle bg-elevated p-2.5 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-fg">
-                      {formatAssignmentReportStateLabel(asg.report.state)}：
+                      第 {idx + 1} 次执行 · {formatAssignmentStateLabel(asg.state)}
                     </span>
-                    {asg.report.summary}
+                    <span className="text-fg-muted">{formatShortTime(asg.startedAt ?? asg.createdAt)}</span>
                   </div>
-                )}
-                {asg.endedReason && (
-                  <div className="text-fg-muted">结束原因：{asg.endedReason}</div>
-                )}
-              </div>
-            ))}
+                  {asg.report && (
+                    <div className="text-fg-secondary">
+                      <span className="font-medium text-fg">
+                        {formatAssignmentReportStateLabel(asg.report.state)}：
+                      </span>
+                      {asg.report.summary}
+                    </div>
+                  )}
+                  {endedLabel && (
+                    <div className="text-fg-muted">结束原因：{endedLabel}</div>
+                  )}
+                </div>
+              );
+            })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -267,8 +299,7 @@ export const BotTasksPanel: React.FC = () => {
 
   return (
     <div data-testid="im-right-panel-tasks" className="space-y-3">
-      <div className="flex items-center justify-between gap-2 px-0.5">
-        <span className="text-[11px] text-fg-muted">共 {sessionTickets.length} 项任务</span>
+      <div className="flex items-center justify-end px-0.5">
         <button
           type="button"
           data-testid="bot-tasks-refresh-btn"
@@ -283,14 +314,7 @@ export const BotTasksPanel: React.FC = () => {
         </button>
       </div>
 
-      {sessionTickets.length === 0 ? (
-        <div
-          data-testid="bot-tasks-empty"
-          className="rounded-xl border border-subtle bg-elevated px-3 py-6 text-center text-xs text-fg-muted"
-        >
-          当前对话暂无任务记录
-        </div>
-      ) : (
+      {sessionTickets.length > 0 &&
         GROUP_ORDER.map((groupKey) => {
           const items = grouped[groupKey];
           if (items.length === 0) return null;
@@ -378,8 +402,7 @@ export const BotTasksPanel: React.FC = () => {
               </div>
             </div>
           );
-        })
-      )}
+        })}
     </div>
   );
 };

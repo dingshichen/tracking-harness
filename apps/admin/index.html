@@ -11,7 +11,13 @@
     <title>Tracking Harness 中控台</title>
     <script>
       try {
-        if (window.localStorage.getItem("tracking-harness:admin-theme") === "dark") {
+        var adminPref = window.localStorage.getItem("tracking-harness:admin-theme");
+        if (
+          adminPref === "dark" ||
+          (adminPref === "system" &&
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches)
+        ) {
           document.documentElement.classList.add("dark");
         }
       } catch (e) {

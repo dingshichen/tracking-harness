@@ -1289,7 +1289,8 @@ describe("cloud bot & group chat workbench UI", () => {
 
     fireEvent.click(screen.getByTestId("customize-bot-delete-btn"));
     const confirmBox = screen.getByTestId("customize-bot-delete-confirm");
-    expect(confirmBox.textContent).toContain("确认删除「待删助理」？");
+    expect(confirmBox.textContent).toContain("待删助理");
+    expect(confirmBox.textContent).toContain("群聊");
     fireEvent.click(screen.getByTestId("customize-bot-delete-cancel-btn"));
     expect(screen.queryByTestId("customize-bot-delete-confirm")).toBeNull();
 
@@ -5234,5 +5235,588 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(screen.getByTestId("im-thread-panel")).toBeTruthy();
     expect(useHarnessStore.getState().activeThreadRootId).toBe("msg_root_330");
     expect(useHarnessStore.getState().imRightPanelTab).toBe("tasks");
+  });
+
+  it("keeps empty BotTasksPanel quiet without count header or empty box (#333)", () => {
+    const prevState = useHarnessStore.getState();
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      sessionTickets: [],
+      selectedTicketDetail: null,
+      refreshSessionTickets: vi.fn(async () => {})
+    });
+
+    try {
+      const { container } = render(<BotTasksPanel />);
+      expect(screen.getByTestId("im-right-panel-tasks")).toBeTruthy();
+      expect(container.textContent).not.toContain("暂无任务记录");
+      expect(container.textContent).not.toContain("共 0 项任务");
+      expect(screen.getByRole("button", { name: "刷新任务" })).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({ refreshSessionTickets: prevState.refreshSessionTickets });
+    }
+  });
+
+  it("hides engine keys, raw IDs, empty assignments, and unknown reasons in BotTasksPanel detail (#333, #334)", async () => {
+    const prevState = useHarnessStore.getState();
+    const openThreadSpy = vi.fn(async () => {});
+    const detail: BotTicketDetail = {
+      botId: "bot_1",
+      botName: "运维助理",
+      ticketId: "tick_334",
+      shortName: "check-timeout",
+      title: "排查线上接口超时",
+      scope: "检查网关超时指标并给出结论",
+      strength: "explicit",
+      preview: "请检查网关指标",
+      originTriggerId: "trg_334",
+      state: "person/delivery",
+      requestedBy: "usr_raw_123456",
+      canRetry: true,
+      threadRootId: "msg_root_99",
+      deliveryError: {
+        error: "CHAT_MESSAGE_FAILED: gateway timeout",
+        at: "2026-12-04T10:00:00.000Z"
+      },
+      threads: [
+        {
+          thread: "chat:sess_1:msg_root_99",
+          label: "网关超时排查",
+          threadRootId: "msg_root_99"
+        },
+        {
+          thread: "routine:rt_nightly"
+        }
+      ],
+      assignments: [],
+      createdAt: "2026-12-04T09:50:00.000Z",
+      updatedAt: "2026-12-04T10:00:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      selectedTicketDetail: detail,
+      openThread: openThreadSpy,
+      closeTicketDetail: vi.fn(),
+      stopBotTicket: vi.fn(async () => {}),
+      retryBotTicket: vi.fn(async () => {}),
+      unsubscribeBotThread: vi.fn(async () => {})
+    });
+
+    try {
+      const { container, rerender } = render(<BotTasksPanel />);
+      const detailEl = screen.getByTestId("bot-ticket-detail-view");
+      expect(detailEl.textContent).toContain("排查线上接口超时");
+      expect(detailEl.textContent).toContain("网关超时排查");
+      expect(detailEl.textContent).toContain("定时任务");
+      expect(detailEl.textContent).not.toContain("chat:sess_1:msg_root_99");
+      expect(detailEl.textContent).not.toContain("routine:rt_nightly");
+      expect(detailEl.textContent).not.toContain("usr_raw_123456");
+      expect(detailEl.textContent).not.toContain("发起人");
+      expect(detailEl.textContent).not.toContain("执行记录");
+      expect(detailEl.querySelector(".font-code")).toBeNull();
+
+      const openButtons = screen.getAllByRole("button", { name: "打开话题" });
+      expect(openButtons.length).toBeGreaterThanOrEqual(2);
+      fireEvent.click(openButtons[openButtons.length - 1]!);
+      expect(openThreadSpy).toHaveBeenCalledWith("msg_root_99");
+
+      // 验证有姓名和已知/未知结束原因时的呈现
+      useHarnessStore.setState({
+        selectedTicketDetail: {
+          ...detail,
+          requestedBy: "张工",
+          deliveryError: undefined,
+          assignments: [
+            {
+              id: "asg_1",
+              state: "ended",
+              endedReason: "humanStop",
+              createdAt: "2026-12-04T09:51:00.000Z"
+            },
+            {
+              id: "asg_2",
+              state: "ended",
+              endedReason: "internalUnknownEngineCode",
+              createdAt: "2026-12-04T09:55:00.000Z"
+            }
+          ]
+        }
+      });
+      rerender(<BotTasksPanel />);
+      expect(container.textContent).toContain("发起人：张工");
+      expect(container.textContent).toContain("执行记录（2）");
+      expect(container.textContent).toContain("结束原因：已由用户停止");
+      expect(container.textContent).not.toContain("internalUnknownEngineCode");
+    } finally {
+      useHarnessStore.setState({
+        openThread: prevState.openThread,
+        closeTicketDetail: prevState.closeTicketDetail,
+        stopBotTicket: prevState.stopBotTicket,
+        retryBotTicket: prevState.retryBotTicket,
+        unsubscribeBotThread: prevState.unsubscribeBotThread
+      });
+    }
+  });
+
+  it("omits redundant shared isolation explanation in BotGroupRightPanel (#335)", () => {
+    const prevState = useHarnessStore.getState();
+    const dmSession: SessionSummary = {
+      id: "sess_dm_shared",
+      title: "团队研发助理",
+      kind: "bot_dm",
+      botId: "bot_shared_1",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-04T09:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z"
+    };
+    const sharedDetail: BotDetail = {
+      id: "bot_shared_1",
+      name: "团队研发助理",
+      dmSessionId: dmSession.id,
+      instructions: "简明回答问题",
+      memoryContent: "",
+      isOwner: false,
+      shareScope: "org",
+      avatar: { kind: "preset", presetId: "spark", color: "ocean" },
+      createdAt: "2026-12-04T09:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z"
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      rightInspectorOpen: true,
+      imRightPanelTab: "details",
+      sessions: [dmSession],
+      activeSessionId: dmSession.id,
+      bots: [sharedDetail],
+      activeSessionBotProfile: { ...sharedDetail, sessionId: dmSession.id },
+      refreshSessionTickets: vi.fn(async () => {})
+    });
+
+    try {
+      const { container } = render(<BotGroupRightPanel platformBridge={defaultBridge} />);
+      expect(screen.getByTestId("im-right-panel")).toBeTruthy();
+      expect(screen.queryByTestId("im-detail-shared-privacy-note")).toBeNull();
+      expect(container.textContent).not.toContain("此 Bot 已共享给团队成员");
+      expect(container.textContent).not.toContain("各对话历史彼此隔离");
+    } finally {
+      useHarnessStore.setState({
+        refreshSessionTickets: prevState.refreshSessionTickets
+      });
+    }
+  });
+
+  it("shows non-blocking short cards in chat for review, blocked, failed, and delivery tickets (#338)", async () => {
+    const openThreadSpy = vi.fn(async () => {});
+    const retrySpy = vi.fn(async () => {});
+    const stopSpy = vi.fn(async () => {});
+    const openTicketDetailSpy = vi.fn(async () => {});
+    const prevState = useHarnessStore.getState();
+    const dmSession: SessionSummary = {
+      id: "sess_dm_338",
+      title: "发布助手",
+      kind: "bot_dm",
+      botId: "bot_338",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-04T09:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z"
+    };
+    const tickets: BotTicketCard[] = [
+      {
+        botId: "bot_338",
+        botName: "发布助手",
+        ticketId: "tk_review",
+        shortName: "weekly-report",
+        title: "整理每周变更报告",
+        strength: "explicit",
+        preview: "请确认格式",
+        state: "person/review",
+        canRetry: false,
+        threadRootId: "msg_r_1",
+        createdAt: "2026-12-04T09:01:00.000Z",
+        updatedAt: "2026-12-04T09:05:00.000Z"
+      },
+      {
+        botId: "bot_338",
+        botName: "发布助手",
+        ticketId: "tk_blocked",
+        shortName: "fetch-logs",
+        title: "拉取生产日志",
+        strength: "explicit",
+        preview: "缺少网关读取权限",
+        state: "person/blocked",
+        canRetry: true,
+        threadRootId: "msg_r_2",
+        createdAt: "2026-12-04T09:02:00.000Z",
+        updatedAt: "2026-12-04T09:06:00.000Z"
+      },
+      {
+        botId: "bot_338",
+        botName: "发布助手",
+        ticketId: "tk_failed",
+        shortName: "run-build",
+        title: "执行回归编译",
+        strength: "explicit",
+        preview: "构建命令退出码为 1",
+        state: "person/failed",
+        canRetry: true,
+        createdAt: "2026-12-04T09:03:00.000Z",
+        updatedAt: "2026-12-04T09:07:00.000Z"
+      },
+      {
+        botId: "bot_338",
+        botName: "发布助手",
+        ticketId: "tk_delivery",
+        shortName: "send-chart",
+        title: "回传图表附件",
+        strength: "explicit",
+        preview: "CHAT_MESSAGE_FAILED: timeout",
+        state: "person/delivery",
+        canRetry: true,
+        createdAt: "2026-12-04T09:04:00.000Z",
+        updatedAt: "2026-12-04T09:08:00.000Z"
+      }
+    ];
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      sessions: [dmSession],
+      activeSessionId: dmSession.id,
+      sessionTickets: tickets,
+      pendingBotAttentions: [],
+      dismissedAttentionIds: {},
+      openThread: openThreadSpy,
+      retryBotTicket: retrySpy,
+      stopBotTicket: stopSpy,
+      openTicketDetail: openTicketDetailSpy
+    });
+
+    try {
+      const { container } = render(<BotAttentionCards />);
+      expect(container.textContent).toContain("待验收");
+      expect(container.textContent).toContain("受阻");
+      expect(container.textContent).toContain("执行回归编译");
+      expect(container.textContent).toContain("回传图表附件");
+      expect(container.textContent).toContain("整理每周变更报告");
+      expect(container.textContent).toContain("拉取生产日志");
+
+      fireEvent.click(screen.getAllByRole("button", { name: "打开话题" })[0]!);
+      expect(openThreadSpy).toHaveBeenCalledWith("msg_r_1");
+
+      fireEvent.click(screen.getAllByRole("button", { name: "查看任务" })[0]!);
+      expect(openTicketDetailSpy).toHaveBeenCalledWith("bot_338", "tk_review");
+
+      fireEvent.click(screen.getAllByRole("button", { name: "重试" })[0]!);
+      await waitFor(() => {
+        expect(retrySpy).toHaveBeenCalledWith("bot_338", "tk_blocked");
+      });
+
+      // 关闭本地收起仅隐藏该短卡片并显示折叠栏，不调用停止后台接口
+      const dismissBtn = screen.getByTestId("bot-ticket-attention-dismiss-tk_review");
+      fireEvent.click(dismissBtn);
+      expect(stopSpy).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain("整理每周变更报告");
+      expect(container.textContent).toContain("还有 1 项需要处理");
+      fireEvent.click(screen.getByTestId("bot-attention-reopen-btn"));
+      expect(container.textContent).toContain("整理每周变更报告");
+    } finally {
+      useHarnessStore.setState({
+        openThread: prevState.openThread,
+        retryBotTicket: prevState.retryBotTicket,
+        stopBotTicket: prevState.stopBotTicket,
+        openTicketDetail: prevState.openTicketDetail
+      });
+    }
+  });
+
+  it("opens selective stop menu in ComposerDock when multiple tasks run and keeps waiting tasks untouched (#339)", async () => {
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.abort") {
+        return { aborted: true, abortedBotIds: ["bot_a"] };
+      }
+      if (method === "bot.ticket.stop") {
+        return {
+          botId: params?.botId ?? "bot_a",
+          botName: "前端助手",
+          ticketId: params?.ticketId ?? "tk_run_1",
+          title: "修复按钮样式",
+          state: "stopped",
+          canRetry: false,
+          createdAt: "2026-12-04T09:00:00.000Z",
+          updatedAt: "2026-12-04T09:02:00.000Z"
+        };
+      }
+      return {};
+    });
+    const grpSession: SessionSummary = {
+      id: "sess_grp_339",
+      title: "协同群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "usr_1", name: "张三" },
+        { type: "bot", id: "bot_a", name: "前端助手" },
+        { type: "bot", id: "bot_b", name: "后端助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-04T09:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z"
+    };
+    const tickets: BotTicketCard[] = [
+      {
+        botId: "bot_a",
+        botName: "前端助手",
+        ticketId: "tk_run_1",
+        shortName: "fix-btn",
+        title: "修复按钮样式",
+        strength: "explicit",
+        preview: "调整按钮语义变量",
+        state: "working",
+        canRetry: false,
+        createdAt: "2026-12-04T09:00:00.000Z",
+        updatedAt: "2026-12-04T09:01:00.000Z"
+      },
+      {
+        botId: "bot_b",
+        botName: "后端助手",
+        ticketId: "tk_run_2",
+        shortName: "add-test",
+        title: "补充接口单测",
+        strength: "explicit",
+        preview: "补充 Vitest 集成用例",
+        state: "working/queued",
+        canRetry: false,
+        createdAt: "2026-12-04T09:00:00.000Z",
+        updatedAt: "2026-12-04T09:01:00.000Z"
+      },
+      {
+        botId: "bot_a",
+        botName: "前端助手",
+        ticketId: "tk_wait_3",
+        shortName: "review-task",
+        title: "已完成的待验收任务",
+        strength: "explicit",
+        preview: "请确认输出结果",
+        state: "person/review",
+        canRetry: false,
+        createdAt: "2026-12-04T08:50:00.000Z",
+        updatedAt: "2026-12-04T08:55:00.000Z"
+      }
+    ];
+
+    const prevState = useHarnessStore.getState();
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      bootstrapControlCenter: vi.fn(async () => {}),
+      settings: baseSettings,
+      sessions: [grpSession],
+      activeSessionId: grpSession.id,
+      sessionTickets: tickets,
+      botRouterStates: [],
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+      const stopBtn = await screen.findByTestId("composer-stop-btn");
+      fireEvent.click(stopBtn);
+
+      // 多个运行中任务弹出逐项选择菜单，不列出等待验收的任务
+      const menu = await screen.findByTestId("composer-stop-menu");
+      expect(callSpy).not.toHaveBeenCalledWith("session.abort", expect.anything());
+      expect(menu.textContent).toContain("修复按钮样式");
+      expect(menu.textContent).toContain("补充接口单测");
+      expect(menu.textContent).not.toContain("已完成的待验收任务");
+
+      // 停止单个任务仅调用 bot.ticket.stop 停该工单，且 tk_run_1 变为已停止、仅剩 tk_run_2 运行中
+      fireEvent.click(screen.getByTestId("composer-stop-ticket-tk_run_1"));
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("bot.ticket.stop", {
+          botId: "bot_a",
+          ticketId: "tk_run_1"
+        });
+      });
+
+      // 只剩 1 个运行中任务时，再次点停止直接定向停止 tk_run_2（不弹窗，不动 waiting 任务）
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(callSpy).toHaveBeenCalledWith("session.abort", {
+          sessionId: grpSession.id,
+          botId: "bot_b",
+          ticketId: "tk_run_2"
+        });
+      });
+    } finally {
+      useHarnessStore.setState({
+        bootstrapControlCenter: prevState.bootstrapControlCenter,
+        client: prevState.client
+      });
+    }
+  });
+
+  it("shows 删除 Bot with permanent confirmation for creator bot_dm in LeftSidebar and hides delete for shared bot_dm (#343)", async () => {
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.delete") {
+        return { deleted: true, botId: params?.botId };
+      }
+      if (method === "session.delete") {
+        return { deleted: true };
+      }
+      return {};
+    });
+
+    const ownBot: BotDetail = {
+      id: "bot_own_343",
+      name: "我的测试助手",
+      dmSessionId: "sess_dm_own_343",
+      instructions: "",
+      memoryContent: "",
+      isOwner: true,
+      shareScope: "org",
+      avatar: { kind: "preset", presetId: "compass", color: "terracotta" },
+      createdAt: "2026-12-04T09:00:00.000Z",
+      updatedAt: "2026-12-04T09:00:00.000Z"
+    };
+    const otherBot: BotDetail = {
+      ...ownBot,
+      id: "bot_other_343",
+      name: "他人共享助手",
+      dmSessionId: "sess_dm_other_343",
+      isOwner: false,
+      shareScope: "org"
+    };
+    const sessions: SessionSummary[] = [
+      {
+        id: "sess_dm_own_343",
+        title: "我的测试助手",
+        kind: "bot_dm",
+        botId: ownBot.id,
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: "2026-12-04T09:00:00.000Z",
+        updatedAt: "2026-12-04T09:00:00.000Z"
+      },
+      {
+        id: "sess_dm_other_343",
+        title: "他人共享助手",
+        kind: "bot_dm",
+        botId: otherBot.id,
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: "2026-12-04T09:00:00.000Z",
+        updatedAt: "2026-12-04T09:00:00.000Z"
+      },
+      {
+        id: "sess_grp_343",
+        title: "研发同步群",
+        kind: "group",
+        participants: [
+          { type: "user", id: "usr_1", name: "我" },
+          { type: "bot", id: ownBot.id, name: ownBot.name },
+          { type: "bot", id: otherBot.id, name: otherBot.name }
+        ],
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: "2026-12-04T09:00:00.000Z",
+        updatedAt: "2026-12-04T09:00:00.000Z"
+      },
+      {
+        id: "sess_direct_343",
+        title: "普通对话",
+        kind: "direct",
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: "2026-12-04T09:00:00.000Z",
+        updatedAt: "2026-12-04T09:00:00.000Z"
+      }
+    ];
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      sessions,
+      bots: [ownBot, otherBot],
+      activeSessionId: "sess_dm_other_343",
+      selectSession: vi.fn(async () => {}),
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+
+    // 1. 他人共享 Bot：右键菜单不显示删除项
+    const otherRow = document.querySelector('[data-session-id="sess_dm_other_343"]') as HTMLElement;
+    expect(otherRow).toBeTruthy();
+    fireEvent.contextMenu(otherRow, { clientX: 120, clientY: 220 });
+    const otherMenu = await screen.findByRole("menu", { name: "上下文菜单" });
+    expect(within(otherMenu).queryByText("删除 Bot")).toBeNull();
+    expect(within(otherMenu).queryByText("删除对话")).toBeNull();
+    expect(within(otherMenu).queryByText("删除")).toBeNull();
+    expect(within(otherMenu).getByText("归档")).toBeTruthy();
+
+    // 按 Delete 键也不能删除他人 Bot
+    fireEvent.keyDown(document, { key: "Delete" });
+    expect(screen.queryByText(/确认永久删除 Bot/)).toBeNull();
+
+    // 2. 普通对话保留「删除」
+    const directRow = document.querySelector('[data-session-id="sess_direct_343"]') as HTMLElement;
+    expect(directRow).toBeTruthy();
+    fireEvent.contextMenu(directRow, { clientX: 120, clientY: 260 });
+    const directMenu = await screen.findByRole("menu", { name: "上下文菜单" });
+    expect(within(directMenu).getByText(/删除/)).toBeTruthy();
+
+    // 3. 自己创建的 Bot：右键显示「删除 Bot」，二次确认后调用 bot.delete 并从群聊移除
+    const ownRow = document.querySelector('[data-session-id="sess_dm_own_343"]') as HTMLElement;
+    expect(ownRow).toBeTruthy();
+    fireEvent.contextMenu(ownRow, { clientX: 120, clientY: 180 });
+    const ownMenu = await screen.findByRole("menu", { name: "上下文菜单" });
+    fireEvent.click(within(ownMenu).getByText("删除 Bot"));
+
+    const dialogText = document.body.textContent ?? "";
+    expect(dialogText).toContain("永久");
+    expect(dialogText).toContain("群聊");
+
+    const confirmBtn = await screen.findByTestId("sidebar-delete-bot-confirm-btn");
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("bot.delete", { botId: ownBot.id });
+    });
+    expect(callSpy).not.toHaveBeenCalledWith("session.delete", { sessionId: "sess_dm_own_343" });
+    const nextState = useHarnessStore.getState();
+    expect(nextState.bots.some((b) => b.id === ownBot.id)).toBe(false);
+    expect(nextState.sessions.some((s) => s.id === "sess_dm_own_343")).toBe(false);
+    const grpAfter = nextState.sessions.find((s) => s.id === "sess_grp_343");
+    expect(grpAfter?.participants?.some((p) => p.type === "bot" && p.id === ownBot.id)).toBe(false);
   });
 });

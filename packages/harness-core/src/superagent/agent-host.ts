@@ -19,6 +19,7 @@ import {
 import {
   sanitizeShortName,
   type SandboxRouterDeliverRequest,
+  type SandboxRouterStopRequest,
   type SandboxWorkerDeliverRequest,
   type SandboxWorkerLaunchRequest,
   type SandboxWorkerStopRequest,
@@ -92,10 +93,33 @@ interface RouterSessionState {
   reasoningEffort?: ReasoningEffort;
   managedContext?: ManagedRuntimeContext;
   deliveredIds: Set<string>;
+  steerChatSessionMap: Map<string, string | undefined>;
+  activeTurnSteerIds: Set<string>;
+  activeTurnChatSessionIds: Set<string>;
   pendingInjects: string[];
   running: boolean;
   controller?: AbortController;
   loopPromise?: Promise<void>;
+}
+
+function extractRouterChatSessionId(text: string): string | undefined {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const conv = parsed.conversation as { id?: unknown } | undefined;
+    if (conv && typeof conv.id === "string" && conv.id) return conv.id;
+    if (typeof parsed.thread === "string" && parsed.thread.startsWith("chat:")) {
+      const sid = parsed.thread.slice("chat:".length).split(":")[0];
+      if (sid) return sid;
+    }
+    if (Array.isArray(parsed.triggers) && parsed.triggers[0] && typeof parsed.triggers[0] === "object") {
+      const tConv = (parsed.triggers[0] as { conversation?: { id?: unknown } }).conversation;
+      if (tConv && typeof tConv.id === "string" && tConv.id) return tConv.id;
+    }
+  } catch {
+    // 非 JSON 消息无需解析
+  }
+  return undefined;
 }
 
 interface WorkerSessionState {
@@ -219,6 +243,9 @@ export class SuperagentAgentHost {
         reasoningEffort: req.reasoningEffort,
         managedContext,
         deliveredIds: new Set(),
+        steerChatSessionMap: new Map(),
+        activeTurnSteerIds: new Set(),
+        activeTurnChatSessionIds: new Set(),
         pendingInjects: [],
         running: false
       };
@@ -234,6 +261,7 @@ export class SuperagentAgentHost {
       return { accepted: true, deduplicated: true };
     }
     state.deliveredIds.add(req.messageId);
+    state.steerChatSessionMap.set(req.messageId, extractRouterChatSessionId(req.text));
 
     if (req.mode === "inject") {
       state.pendingInjects.push(req.text);
@@ -383,6 +411,68 @@ export class SuperagentAgentHost {
     return { accepted: true, deliveredInputIds };
   }
 
+  /**
+   * 停止或打断正在「思考中」的 Router 回合及排队评估项，避免仅思考无工单时无法打断 (#339)。
+   * @author ding.shichen
+   */
+  async stopRouter(req: SandboxRouterStopRequest): Promise<{ stopped: boolean }> {
+    const state = this.routers.get(req.sessionId);
+    if (!state || state.botId !== req.botId) return { stopped: false };
+
+    const targetEvalSteerIds = new Set((req.evalIds ?? []).map((id) => `candidate:${id}`));
+    let removedQueued = false;
+    if (!req.chatSessionId && targetEvalSteerIds.size === 0) {
+      if (this.hasQueuedWork(state.sessionId)) {
+        this.deps.mailbox.clear(state.sessionId);
+        removedQueued = true;
+      }
+    } else {
+      const toRemove: string[] = [];
+      for (const [steerId, chatSid] of state.steerChatSessionMap.entries()) {
+        if (
+          targetEvalSteerIds.has(steerId) ||
+          (req.chatSessionId && chatSid === req.chatSessionId)
+        ) {
+          if (this.deps.mailbox.has(state.sessionId, steerId)) {
+            toRemove.push(steerId);
+          }
+        }
+      }
+      if (toRemove.length > 0) {
+        this.deps.mailbox.remove(state.sessionId, toRemove);
+        removedQueued = true;
+      }
+    }
+
+    let abortedRunning = false;
+    if (state.running) {
+      const matchesEval = Array.from(targetEvalSteerIds).some((id) =>
+        state.activeTurnSteerIds.has(id)
+      );
+      const matchesChat = Boolean(
+        req.chatSessionId && state.activeTurnChatSessionIds.has(req.chatSessionId)
+      );
+      const untargeted = !req.chatSessionId && targetEvalSteerIds.size === 0;
+      const unattributed = state.activeTurnChatSessionIds.size === 0;
+      if (untargeted || matchesEval || matchesChat || unattributed) {
+        state.controller?.abort();
+        abortedRunning = true;
+        if (state.loopPromise) {
+          await Promise.race([
+            state.loopPromise.catch(() => {}),
+            new Promise<void>((resolve) => setTimeout(resolve, 3_000))
+          ]);
+        }
+      }
+    }
+
+    if (abortedRunning || removedQueued) {
+      this.deps.onActivityChange?.();
+      return { stopped: true };
+    }
+    return { stopped: false };
+  }
+
   async stopWorker(req: SandboxWorkerStopRequest): Promise<{ stopped: boolean }> {
     const state = this.workers.get(req.sessionId);
     if (!state) return { stopped: false };
@@ -466,6 +556,12 @@ export class SuperagentAgentHost {
 
           const controller = new AbortController();
           state.controller = controller;
+          state.activeTurnSteerIds = new Set(batch.map((item) => item.steerId));
+          state.activeTurnChatSessionIds = new Set(
+            batch
+              .map((item) => state.steerChatSessionMap.get(item.steerId))
+              .filter((sid): sid is string => Boolean(sid))
+          );
           const runId = `sa_rtr_${crypto.randomBytes(6).toString("hex")}`;
 
           try {
@@ -494,7 +590,16 @@ export class SuperagentAgentHost {
             const steeringMiddleware = createSteeringMiddleware(
               state.sessionId,
               this.deps.mailbox,
-              () => {}
+              () => {},
+              {
+                onConsumed: (items) => {
+                  for (const item of items) {
+                    state.activeTurnSteerIds.add(item.steerId);
+                    const sid = state.steerChatSessionMap.get(item.steerId);
+                    if (sid) state.activeTurnChatSessionIds.add(sid);
+                  }
+                }
+              }
             );
 
             const compactionMiddleware = createAutoCompactionMiddleware({
@@ -524,6 +629,8 @@ export class SuperagentAgentHost {
             if (isAbortErr(err)) break;
             console.error(`[SuperagentHost] Router turn failed (${state.botId}):`, err);
           } finally {
+            state.activeTurnSteerIds.clear();
+            state.activeTurnChatSessionIds.clear();
             if (state.controller === controller) {
               state.controller = undefined;
             }

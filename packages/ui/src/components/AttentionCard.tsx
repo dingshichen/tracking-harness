@@ -1,14 +1,26 @@
 import React, { useState } from "react";
-import { MessageSquare, Send, X } from "lucide-react";
+import { MessageSquare, RotateCcw, Send, Square, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import type { BotTicketAttention } from "@tracking-harness/protocol";
+import type { BotTicketAttention, BotTicketCard } from "@tracking-harness/protocol";
 import { Button, Input } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  formatDeliveryFailureMessage,
+  getTicketStateDisplay,
+  isAttentionTicketState,
+  isTicketLive,
+  ticketToneBadgeClass
+} from "../utils/superagent-labels.js";
+
+function buildTicketDismissKey(ticket: Pick<BotTicketCard, "ticketId" | "state">): string {
+  return `ticket:${ticket.ticketId}:${ticket.state}`;
+}
 
 /**
- * Super-agent 非阻塞待回答提问卡片：
- * 对应 Worker 提出的 human_action 问题，人类可直接点选快捷答复、输入自定义答复或打开话题追问；
- * 关掉卡片仅在本地临时收起，不等于回复，也不锁定对话输入栏。
+ * Super-agent 非阻塞待处理卡片组：
+ * 1) 渲染 Worker 提出的 human_action「待你回答」卡片（支持快捷答复、输入回复或打开话题）；
+ * 2) 渲染「待验收」「受阻」「失败」「投递异常」任务短卡片（支持查看任务详情、打开话题、重试、停止）；
+ * 关掉卡片仅在本地临时收起，不等于处理完毕，也不锁定对话输入栏。
  * @author ding.shichen
  */
 export const BotAttentionCards: React.FC = () => {
@@ -18,30 +30,47 @@ export const BotAttentionCards: React.FC = () => {
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
   const pendingBotAttentions = useHarnessStore((s) => s.pendingBotAttentions);
+  const sessionTickets = useHarnessStore((s) => s.sessionTickets);
   const dismissedAttentionIds = useHarnessStore((s) => s.dismissedAttentionIds);
   const replyBotAttention = useHarnessStore((s) => s.replyBotAttention);
   const dismissBotAttentionCard = useHarnessStore((s) => s.dismissBotAttentionCard);
   const reopenDismissedBotAttentions = useHarnessStore((s) => s.reopenDismissedBotAttentions);
   const openThread = useHarnessStore((s) => s.openThread);
+  const openImRightPanelTab = useHarnessStore((s) => s.openImRightPanelTab);
+  const openTicketDetail = useHarnessStore((s) => s.openTicketDetail);
+  const retryBotTicket = useHarnessStore((s) => s.retryBotTicket);
+  const stopBotTicket = useHarnessStore((s) => s.stopBotTicket);
 
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [busyTicketId, setBusyTicketId] = useState<string | null>(null);
   const [draftById, setDraftById] = useState<Record<string, string>>({});
 
   const ownAttentions = pendingBotAttentions.filter(
     (a) => !a.recipientUserId || !currentUser?.id || a.recipientUserId === currentUser.id
+  );
+  const ownAttentionTicketIds = new Set(ownAttentions.map((a) => a.ticketId));
+  const attentionTickets = sessionTickets.filter(
+    (t) => !t.ended && isAttentionTicketState(t.state) && !ownAttentionTicketIds.has(t.ticketId)
   );
 
   if (
     executionMode !== "cloud" ||
     !activeSession ||
     (activeSession.kind !== "bot_dm" && activeSession.kind !== "group") ||
-    ownAttentions.length === 0
+    (ownAttentions.length === 0 && attentionTickets.length === 0)
   ) {
     return null;
   }
 
   const visibleCards = ownAttentions.filter((a) => !dismissedAttentionIds[a.id]);
-  const hiddenCount = ownAttentions.filter((a) => Boolean(dismissedAttentionIds[a.id])).length;
+  const hiddenQuestions = ownAttentions.filter((a) => Boolean(dismissedAttentionIds[a.id]));
+  const visibleTickets = attentionTickets.filter(
+    (t) => !dismissedAttentionIds[buildTicketDismissKey(t)]
+  );
+  const hiddenTickets = attentionTickets.filter((t) =>
+    Boolean(dismissedAttentionIds[buildTicketDismissKey(t)])
+  );
+  const totalHiddenCount = hiddenQuestions.length + hiddenTickets.length;
 
   const handleReply = async (attention: BotTicketAttention, text: string) => {
     const trimmed = text.trim();
@@ -58,6 +87,21 @@ export const BotAttentionCards: React.FC = () => {
       }
     } finally {
       setSubmittingId(null);
+    }
+  };
+
+  const handleOpenTaskEntry = (ticket: BotTicketCard) => {
+    openImRightPanelTab("tasks");
+    void openTicketDetail(ticket.botId, ticket.ticketId);
+  };
+
+  const runTicketAction = async (ticketId: string, fn: () => Promise<void>) => {
+    if (busyTicketId) return;
+    setBusyTicketId(ticketId);
+    try {
+      await fn();
+    } finally {
+      setBusyTicketId(null);
     }
   };
 
@@ -174,20 +218,158 @@ export const BotAttentionCards: React.FC = () => {
         );
       })}
 
-      {hiddenCount > 0 && (
+      {visibleTickets.map((ticket) => {
+        const stateInfo = getTicketStateDisplay(ticket.state);
+        const live = isTicketLive(ticket);
+        const isBusy = busyTicketId === ticket.ticketId;
+        const dismissKey = buildTicketDismissKey(ticket);
+        const summaryText =
+          ticket.state === "person/delivery"
+            ? formatDeliveryFailureMessage(ticket.preview)
+            : ticket.preview?.trim() || "";
+
+        return (
+          <div
+            key={ticket.ticketId}
+            data-testid={`bot-ticket-attention-card-${ticket.ticketId}`}
+            className="rounded-2xl border border-strong bg-elevated p-3.5 text-xs"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${ticketToneBadgeClass(stateInfo.tone)}`}
+                  >
+                    {stateInfo.label}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`bot-ticket-attention-title-${ticket.ticketId}`}
+                    onClick={() => handleOpenTaskEntry(ticket)}
+                    className="min-w-0 truncate text-left font-medium text-fg hover:text-accent"
+                  >
+                    {ticket.botName} · {ticket.title}
+                  </button>
+                </div>
+                {summaryText && (
+                  <p className="line-clamp-2 leading-relaxed text-fg-secondary">{summaryText}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid={`bot-ticket-attention-dismiss-${ticket.ticketId}`}
+                aria-label="暂时收起"
+                disabled={isBusy}
+                onClick={() => dismissBotAttentionCard(dismissKey)}
+                className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                {ticket.threadRootId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    data-testid={`bot-ticket-attention-thread-${ticket.ticketId}`}
+                    disabled={isBusy}
+                    onClick={() => void openThread(ticket.threadRootId!)}
+                  >
+                    <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                    <span>打开话题</span>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid={`bot-ticket-attention-detail-${ticket.ticketId}`}
+                  disabled={isBusy}
+                  onClick={() => handleOpenTaskEntry(ticket)}
+                >
+                  <span>查看任务</span>
+                </Button>
+              </div>
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                {ticket.canRetry && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    data-testid={`bot-ticket-attention-retry-${ticket.ticketId}`}
+                    disabled={isBusy}
+                    onClick={() =>
+                      void runTicketAction(ticket.ticketId, () =>
+                        retryBotTicket(ticket.botId, ticket.ticketId)
+                      )
+                    }
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    <span>重试</span>
+                  </Button>
+                )}
+                {live && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    data-testid={`bot-ticket-attention-stop-${ticket.ticketId}`}
+                    disabled={isBusy}
+                    onClick={() =>
+                      void runTicketAction(ticket.ticketId, () =>
+                        stopBotTicket(ticket.botId, ticket.ticketId)
+                      )
+                    }
+                  >
+                    <Square className="h-3 w-3" aria-hidden="true" />
+                    <span>停止</span>
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+
+      {totalHiddenCount > 0 && (
         <div
           data-testid="bot-attention-dismissed-bar"
-          className="flex items-center justify-between rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
+          className="flex items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
         >
-          <span>还有 {hiddenCount} 项待你回答</span>
-          <button
-            type="button"
-            data-testid="bot-attention-reopen-btn"
-            onClick={reopenDismissedBotAttentions}
-            className="font-medium text-accent hover:opacity-85"
-          >
-            查看
-          </button>
+          <span>
+            {hiddenTickets.length === 0
+              ? `还有 ${hiddenQuestions.length} 项待你回答`
+              : `还有 ${totalHiddenCount} 项需要处理`}
+          </span>
+          <div className="flex shrink-0 items-center gap-2.5">
+            {hiddenTickets.length > 0 && (
+              <button
+                type="button"
+                data-testid="bot-attention-open-tasks-btn"
+                onClick={() => {
+                  if (hiddenTickets.length === 1 && hiddenQuestions.length === 0) {
+                    handleOpenTaskEntry(hiddenTickets[0]!);
+                  } else {
+                    openImRightPanelTab("tasks");
+                  }
+                }}
+                className="font-medium text-fg-secondary hover:text-fg"
+              >
+                查看任务
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="bot-attention-reopen-btn"
+              onClick={reopenDismissedBotAttentions}
+              className="font-medium text-accent hover:opacity-85"
+            >
+              查看
+            </button>
+          </div>
         </div>
       )}
     </div>

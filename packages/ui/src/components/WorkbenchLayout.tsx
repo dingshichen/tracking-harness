@@ -213,8 +213,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     connected,
     connectionError,
     client,
-    theme,
-    toggleTheme,
+    setThemePreference,
     setPlatformBridge,
     createNewSession,
     closeEphemeralSession,
@@ -424,9 +423,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           ]),
       { id: "ws-div-1", type: "divider" },
       {
-        id: "ws-theme",
-        label: theme === "light" ? "切换到深色主题" : "切换到浅色主题",
-        onSelect: toggleTheme
+        id: "ws-theme-light",
+        label: "切换主题：浅色",
+        onSelect: () => setThemePreference("light")
+      },
+      {
+        id: "ws-theme-dark",
+        label: "切换主题：深色",
+        onSelect: () => setThemePreference("dark")
+      },
+      {
+        id: "ws-theme-system",
+        label: "切换主题：跟随系统",
+        onSelect: () => setThemePreference("system")
       },
       {
         id: "ws-settings",

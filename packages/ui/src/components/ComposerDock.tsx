@@ -73,6 +73,10 @@ import {
   formatReasoningEffortLabel
 } from "../utils/labels.js";
 import {
+  getTicketStateDisplay,
+  isTicketActivelyRunning
+} from "../utils/superagent-labels.js";
+import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
 } from "./ContextMenu.js";
@@ -412,6 +416,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     compactSession,
     steerRun,
     abortRun,
+    stopBotTicket,
+    openImRightPanelTab,
     botRouterStates,
     sessionTickets,
     bots,
@@ -474,10 +480,46 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const isRemoteReadOnly = controlRole !== "controller";
   const remoteTakeoverClosed = activeSessionControl?.allowRemoteControl === false;
   const [takeoverConfirmOpen, setTakeoverConfirmOpen] = useState(false);
+  const [stopMenuOpen, setStopMenuOpen] = useState(false);
+  const stopMenuRootRef = useRef<HTMLDivElement>(null);
+  const activeRunningTickets = useMemo(
+    () => sessionTickets.filter(isTicketActivelyRunning),
+    [sessionTickets]
+  );
   const { showBrowser } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const hasText = inputValue.trim().length > 0;
   const hasPendingAttachments = pendingAttachments.length > 0;
   const hasImageAttachment = pendingAttachments.some((a) => a.kind === "image");
+
+  useEffect(() => {
+    if (!stopMenuOpen) return;
+    if (activeRunningTickets.length <= 1 || hasText || hasPendingAttachments) {
+      setStopMenuOpen(false);
+      return;
+    }
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (stopMenuRootRef.current && target && !stopMenuRootRef.current.contains(target)) {
+        setStopMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setStopMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeRunningTickets.length, hasPendingAttachments, hasText, stopMenuOpen]);
+
+  useEffect(() => {
+    setStopMenuOpen(false);
+  }, [activeSessionId]);
   const activeSession = resolveActiveSession({
     sessions,
     activeSessionId,
@@ -2576,45 +2618,110 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none text-fg"
           />
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div ref={stopMenuRootRef} className="relative flex shrink-0 items-center gap-2">
             {isCloudImSession &&
-            (botRouterStates.length > 0 ||
-              sessionTickets.some(
-                (t) => !t.ended && (t.state === "working" || t.state === "working/queued")
-              )) &&
+            (botRouterStates.length > 0 || activeRunningTickets.length > 0) &&
             !isRemoteReadOnly &&
             !isCloudOfflineReadOnly &&
             !hasText &&
             !hasPendingAttachments ? (
-              <Button
-                variant="primary"
-                size="xs"
-                pill
-                data-testid="composer-stop-btn"
-                aria-label="停止"
-                title="停止"
-                onClick={() => {
-                  const activeBotIds = Array.from(
-                    new Set([
-                      ...botRouterStates.map((item) => item.botId),
-                      ...sessionTickets
-                        .filter(
-                          (t) =>
-                            !t.ended && (t.state === "working" || t.state === "working/queued")
-                        )
-                        .map((t) => t.botId)
-                    ])
-                  );
-                  if (activeBotIds.length === 1) {
-                    void abortRun({ botId: activeBotIds[0]! });
-                  } else {
-                    void abortRun();
-                  }
-                }}
-                className="h-8 w-8 shrink-0 p-0"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-              </Button>
+              <>
+                {stopMenuOpen && activeRunningTickets.length > 1 && (
+                  <div
+                    role="menu"
+                    aria-label="选择要停止的任务"
+                    data-testid="composer-stop-menu"
+                    className="absolute bottom-10 right-0 z-40 w-72 rounded-xl border border-strong bg-elevated p-2 text-xs shadow-popover"
+                  >
+                    <div className="flex items-center justify-between px-1.5 pb-1.5 text-[11px] font-medium text-fg-muted border-b border-subtle">
+                      <span>当前有 {activeRunningTickets.length} 项执行中任务</span>
+                      <button
+                        type="button"
+                        data-testid="composer-stop-open-tasks-btn"
+                        onClick={() => {
+                          setStopMenuOpen(false);
+                          openImRightPanelTab("tasks");
+                        }}
+                        className="text-accent hover:opacity-85"
+                      >
+                        前往任务页
+                      </button>
+                    </div>
+                    <div className="slim-scroll mt-1.5 max-h-48 space-y-1 overflow-y-auto">
+                      {activeRunningTickets.map((ticket) => (
+                        <div
+                          key={ticket.ticketId}
+                          className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-hover"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-fg">{ticket.title}</div>
+                            <div className="truncate text-[10.5px] text-fg-muted">
+                              {ticket.botName} · {getTicketStateDisplay(ticket.state).label}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid={`composer-stop-ticket-${ticket.ticketId}`}
+                            onClick={() => {
+                              void stopBotTicket(ticket.botId, ticket.ticketId);
+                              if (activeRunningTickets.length <= 2) {
+                                setStopMenuOpen(false);
+                              }
+                            }}
+                            className="shrink-0 rounded-md border border-subtle bg-sidebar px-2 py-0.5 text-[11px] font-medium text-fg hover:bg-active"
+                          >
+                            停止
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="mt-1.5 border-t border-subtle pt-1.5">
+                      <button
+                        type="button"
+                        data-testid="composer-stop-all-btn"
+                        onClick={() => {
+                          setStopMenuOpen(false);
+                          void abortRun();
+                        }}
+                        className="flex w-full items-center justify-center rounded-lg px-2 py-1.5 text-[11px] font-medium text-danger transition hover:bg-danger/10"
+                      >
+                        全部停止（{activeRunningTickets.length}）
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <Button
+                  variant="primary"
+                  size="xs"
+                  pill
+                  data-testid="composer-stop-btn"
+                  aria-label="停止"
+                  aria-expanded={activeRunningTickets.length > 1 ? stopMenuOpen : undefined}
+                  title="停止"
+                  onClick={() => {
+                    if (activeRunningTickets.length > 1) {
+                      setStopMenuOpen((v) => !v);
+                      return;
+                    }
+                    if (activeRunningTickets.length === 1) {
+                      const only = activeRunningTickets[0]!;
+                      void abortRun({ botId: only.botId, ticketId: only.ticketId });
+                      return;
+                    }
+                    const thinkingBotIds = Array.from(
+                      new Set(botRouterStates.map((item) => item.botId))
+                    );
+                    if (thinkingBotIds.length === 1) {
+                      void abortRun({ botId: thinkingBotIds[0]! });
+                    } else {
+                      void abortRun();
+                    }
+                  }}
+                  className="h-8 w-8 shrink-0 p-0"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                </Button>
+              </>
             ) : (
               <Button
                 variant="primary"

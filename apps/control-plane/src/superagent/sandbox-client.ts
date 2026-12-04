@@ -1,6 +1,7 @@
 import type { ReasoningEffort } from "@tracking-harness/protocol";
 import type {
   SandboxRouterDeliverRequest,
+  SandboxRouterStopRequest,
   SandboxWorkerDeliverRequest,
   SandboxWorkerLaunchRequest,
   SandboxWorkerStopRequest
@@ -180,6 +181,36 @@ export class SuperagentSandboxClient {
       "/internal/superagent/worker/deliver",
       body
     );
+  }
+
+  async stopRouter(
+    bot: BotRow,
+    input: Omit<SandboxRouterStopRequest, "botId" | "sessionId"> & { sessionId?: string }
+  ): Promise<{ stopped: boolean }> {
+    const endpoint = await this.deps.sandboxManager.getSandbox?.(bot.runtime_space_id).catch(() => null);
+    if (!endpoint) {
+      return { stopped: false };
+    }
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    try {
+      const res = await fetch(`${endpoint.serverUrl}/internal/superagent/router/stop`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          ...input,
+          botId: bot.id,
+          sessionId: input.sessionId ?? "sa-router"
+        }),
+        signal: AbortSignal.timeout(10_000)
+      });
+      const json = (await res.json().catch(() => null)) as { stopped?: boolean } | null;
+      return { stopped: json?.stopped === true };
+    } catch {
+      return { stopped: false };
+    }
   }
 
   async stopWorker(bot: BotRow, input: Omit<SandboxWorkerStopRequest, "botId">): Promise<void> {

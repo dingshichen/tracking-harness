@@ -667,7 +667,7 @@ export class ChatSessionService {
     }
 
     const environment: EnvironmentInfo = {
-      hostLabel: "云端 Super-agent",
+      hostLabel: "云端沙箱",
       mode: "sandbox",
       platform: "linux",
       workspaceRoots: [],

@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   Box,
+  ChevronDown,
   Cpu,
   FileSearch,
   FolderGit2,
@@ -11,13 +12,11 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
-  Monitor,
-  Moon,
   Plug,
   Shield,
   ShieldAlert,
   Sliders,
-  Sun,
+  Sparkles,
   UserCircle2,
   Users
 } from "lucide-react";
@@ -39,12 +38,14 @@ import {
   parseThemePreference,
   resolveEffectiveTheme,
   subscribeSystemTheme,
-  THEME_PREFERENCE_OPTIONS,
   type ThemePreference
 } from "@tracking-harness/ui/theme";
-import { Button } from "@tracking-harness/ui/primitives";
+import {
+  Button,
+  DropdownButton,
+  ThemePreferenceMenuGroup
+} from "@tracking-harness/ui/primitives";
 import { AdminLoginView } from "./components/AdminLoginView.js";
-import { StatusBadge } from "./components/AdminPrimitives.js";
 import { AdminToastProvider } from "./components/AdminToast.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
 import { McpCatalogView } from "./components/McpCatalogView.js";
@@ -60,7 +61,6 @@ import { parseSsoAuthorizeParams, SsoAuthorizeView } from "./components/SsoAutho
 import { UsersView } from "./components/UsersView.js";
 import { WebToolsView } from "./components/WebToolsView.js";
 import { WorkspacesView } from "./components/WorkspacesView.js";
-import { formatOrgRoleLabel } from "./utils/labels.js";
 
 export type AdminTabId =
   | "my-usage"
@@ -166,6 +166,7 @@ const AdminPortalRoot: React.FC<{
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadPersistedAdminTheme()
   );
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [ssoAuthorizing, setSsoAuthorizing] = useState(false);
   const [ssoCompleted, setSsoCompleted] = useState(false);
@@ -465,6 +466,11 @@ const AdminPortalRoot: React.FC<{
   const currentTab: AdminTabId =
     activeTab && allVisibleItems.some((n) => n.id === activeTab) ? activeTab : defaultTab;
 
+  const accountDisplayName = user?.displayName?.trim() || user?.email || "账户";
+  const accountTriggerLabel = activeOrg?.name
+    ? `${accountDisplayName} · ${activeOrg.name}`
+    : accountDisplayName;
+
   const renderNavButton = (item: NavItem) => {
     const Icon = item.icon;
     const active = currentTab === item.id;
@@ -548,63 +554,64 @@ const AdminPortalRoot: React.FC<{
           </nav>
         </div>
 
-        <div className="space-y-2 pt-3 border-t border-subtle">
-          <div className="space-y-1 px-2" data-testid="sidebar-user-card">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="min-w-0 flex-1 truncate font-medium" title={user?.displayName}>
-                {user?.displayName}
-              </span>
-            </div>
-            <div
-              className="font-code truncate text-[11px] text-fg-muted"
-              title={user?.email}
-            >
-              {user?.email}
-            </div>
-            <div className="pt-0.5">
-              <StatusBadge
-                tone={canWrite ? "accent" : "neutral"}
-                label={formatOrgRoleLabel(effectiveRole)}
-              />
-            </div>
-          </div>
+        <div className="relative flex items-center gap-1 pt-2 border-t border-subtle">
+          <DropdownButton
+            data-testid="sidebar-account-trigger"
+            title={accountTriggerLabel}
+            aria-label={`账户菜单：${accountTriggerLabel}`}
+            menuAriaLabel="账户菜单"
+            variant="ghost"
+            size="sm"
+            hideChevron
+            open={accountMenuOpen}
+            onOpenChange={setAccountMenuOpen}
+            placement="top-start"
+            triggerClassName="min-w-0 flex-1 justify-start gap-2 px-1.5 py-1.5 text-left text-fg"
+            menuClassName="w-68 p-2"
+            renderMenu={({ close }) => (
+              <div className="space-y-2 text-xs">
+                <div
+                  data-testid="sidebar-account-identity"
+                  className="px-2 py-1 border-b border-subtle"
+                >
+                  <div className="truncate font-semibold text-fg">
+                    {user?.displayName}
+                  </div>
+                  <div className="truncate text-[11px] text-fg-muted">
+                    {user?.email}{activeOrg?.name ? ` · ${activeOrg.name}` : ""}
+                  </div>
+                </div>
 
-          <div className="flex items-center gap-1.5">
-            <div
-              role="group"
-              aria-label="主题"
-              className="flex items-center gap-0.5 rounded-xl bg-elevated p-0.5 border border-subtle"
-            >
-              {THEME_PREFERENCE_OPTIONS.map(({ id, label }) => {
-                const selected = themePreference === id;
-                const Icon = id === "light" ? Sun : id === "dark" ? Moon : Monitor;
-                return (
-                  <Button
-                    key={id}
-                    variant="ghost"
-                    size="icon"
-                    active={selected}
-                    aria-label={label}
-                    title={label}
-                    aria-pressed={selected}
-                    onClick={() => setThemePreference(id)}
-                    className={`h-7 w-7 p-0 ${selected ? "bg-active text-fg hover:bg-active" : ""}`}
+                <ThemePreferenceMenuGroup
+                  value={themePreference}
+                  onChange={setThemePreference}
+                />
+
+                <div className="border-t border-subtle pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      void handleLogout();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-danger transition hover:bg-danger/10"
                   >
-                    <Icon className="h-3.5 w-3.5" />
-                  </Button>
-                );
-              })}
-            </div>
-            <Button
-              variant="danger"
-              size="md"
-              onClick={() => void handleLogout()}
-              className="gap-1 px-3 py-1.5 font-normal"
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>退出登录</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span
+              data-testid="sidebar-account-name"
+              className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>退出</span>
-            </Button>
-          </div>
+              {accountDisplayName}
+            </span>
+            <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
+          </DropdownButton>
         </div>
       </aside>
 

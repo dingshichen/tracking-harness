@@ -1042,4 +1042,178 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
       recoveredDet.events.filter((e) => e.event.type === "message.completed").length
     ).toBeGreaterThan(astBeforeRecover);
   }, 35_000);
+
+  it("supports ticket readable labels (#334), selective session.abort & thinking router stop (#339), and permanent bot.delete group cleanup (#343)", async () => {
+    const { baseUrl, alice, bob, db } = await setupSuperagentCluster();
+
+    // #343: 张三创建两个 Bot 并共享 botA 给李四，再一起拉入群聊
+    const createdA = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "待删共享助手", instructions: "协助清理验证" }
+    );
+    const createdB = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "保留群助手", instructions: "保留在群里" }
+    );
+    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
+      botId: createdA.bot.id,
+      shareScope: "users",
+      sharedUserIds: [bob.user.id]
+    });
+    const bobViewA = await rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", {
+      botId: createdA.bot.id
+    });
+    expect(bobViewA.dmSessionId).toBeTruthy();
+
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "清理验证群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [createdA.bot.id, createdB.bot.id]
+    });
+    expect(
+      group.participants?.some((p) => p.type === "bot" && p.id === createdA.bot.id)
+    ).toBe(true);
+
+    // 非创建者李四无权删除 Bot
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "bot.delete", { botId: createdA.bot.id })
+    ).rejects.toThrow();
+
+    // 创建者张三永久删除 botA：双方私聊销毁，群成员移除 botA，botB 与群聊本身保留
+    const delRes = await rpcCall<{ deleted: boolean; botId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.delete",
+      { botId: createdA.bot.id }
+    );
+    expect(delRes.deleted).toBe(true);
+
+    const aliceBotsAfterDel = await rpcCall<BotSummary[]>(baseUrl, alice.accessToken, "bot.list");
+    expect(aliceBotsAfterDel.some((b) => b.id === createdA.bot.id)).toBe(false);
+    expect(aliceBotsAfterDel.some((b) => b.id === createdB.bot.id)).toBe(true);
+
+    const aliceSessionsAfter = await rpcCall<SessionSummary[]>(
+      baseUrl,
+      alice.accessToken,
+      "session.list"
+    );
+    expect(aliceSessionsAfter.some((s) => s.id === createdA.bot.dmSessionId)).toBe(false);
+    const updatedGroup = aliceSessionsAfter.find((s) => s.id === group.id);
+    expect(
+      updatedGroup?.participants?.some((p) => p.type === "bot" && p.id === createdA.bot.id)
+    ).toBe(false);
+    expect(
+      updatedGroup?.participants?.some((p) => p.type === "bot" && p.id === createdB.bot.id)
+    ).toBe(true);
+
+    const bobSessionsAfter = await rpcCall<SessionSummary[]>(
+      baseUrl,
+      bob.accessToken,
+      "session.list"
+    );
+    expect(bobSessionsAfter.some((s) => s.id === bobViewA.dmSessionId)).toBe(false);
+
+    // #334 & #339: 启动两个慢任务，校验详情可读标签与按 ticketId 选择性停止
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: createdB.bot.dmSessionId!,
+      content: "[sa-slow:5000] 慢任务一：检查编译耗时"
+    });
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: createdB.bot.dmSessionId!,
+      content: "[sa-slow:5000] 慢任务二：检查测试耗时"
+    });
+
+    const runningTickets = await waitForCondition(
+      () =>
+        rpcCall<BotTicketCard[]>(baseUrl, alice.accessToken, "bot.ticket.list", {
+          sessionId: createdB.bot.dmSessionId!
+        }),
+      (list) => list.filter((t) => t.state === "working" || t.state === "working/queued").length >= 2,
+      20_000
+    );
+    expect(runningTickets.length).toBeGreaterThanOrEqual(2);
+    const firstTicket = runningTickets[0]!;
+    const secondTicket = runningTickets[1]!;
+
+    // #334: bot.ticket.get 返回人类可读线程标题与 threadRootId；用户无显示名时不回落裸 ID
+    const detail = await rpcCall<BotTicketDetail>(baseUrl, alice.accessToken, "bot.ticket.get", {
+      botId: createdB.bot.id,
+      ticketId: firstTicket.ticketId
+    });
+    expect(detail.requestedBy).toBe("张三");
+    expect(detail.threads.length).toBeGreaterThan(0);
+    expect(detail.threads[0]?.label).toBeTruthy();
+    expect(detail.threads[0]?.threadRootId).toBeTruthy();
+
+    const savedMandateRes = await db.query<{ mandate: Record<string, unknown> }>(
+      "SELECT mandate FROM sa_tickets WHERE id = $1",
+      [firstTicket.ticketId]
+    );
+    const origMandate = savedMandateRes.rows[0]!.mandate;
+    await db.query(
+      "UPDATE sa_tickets SET mandate = jsonb_set(mandate, '{actor}', (mandate->'actor') - 'name') WHERE id = $1",
+      [firstTicket.ticketId]
+    );
+    await db.query("UPDATE cc_users SET display_name = '' WHERE id = $1", [alice.user.id]);
+    const detailNoName = await rpcCall<BotTicketDetail>(
+      baseUrl,
+      alice.accessToken,
+      "bot.ticket.get",
+      { botId: createdB.bot.id, ticketId: firstTicket.ticketId }
+    );
+    expect(detailNoName.requestedBy).toBe("");
+    await db.query("UPDATE sa_tickets SET mandate = $2::jsonb WHERE id = $1", [
+      firstTicket.ticketId,
+      JSON.stringify(origMandate)
+    ]);
+    await db.query("UPDATE cc_users SET display_name = '张三' WHERE id = $1", [alice.user.id]);
+
+    // #339: session.abort 传 ticketId 只停止 firstTicket，secondTicket 继续保持运行
+    const selectiveAbort = await rpcCall<{ aborted: boolean; abortedBotIds?: string[] }>(
+      baseUrl,
+      alice.accessToken,
+      "session.abort",
+      {
+        sessionId: createdB.bot.dmSessionId!,
+        botId: createdB.bot.id,
+        ticketId: firstTicket.ticketId
+      }
+    );
+    expect(selectiveAbort.aborted).toBe(true);
+
+    const afterSelective = await waitForCondition(
+      () =>
+        rpcCall<BotTicketCard[]>(baseUrl, alice.accessToken, "bot.ticket.list", {
+          sessionId: createdB.bot.dmSessionId!
+        }),
+      (list) => list.find((t) => t.ticketId === firstTicket.ticketId)?.state === "stopped"
+    );
+    expect(afterSelective.find((t) => t.ticketId === firstTicket.ticketId)?.state).toBe("stopped");
+    const secondAfter = afterSelective.find((t) => t.ticketId === secondTicket.ticketId);
+    expect(["working", "working/queued"]).toContain(secondAfter?.state);
+
+    // 停止剩余运行中任务并确认发送带思考的短消息后，session.abort 可主动打断思考中的 Router
+    await rpcCall(baseUrl, alice.accessToken, "session.abort", {
+      sessionId: createdB.bot.dmSessionId!,
+      botId: createdB.bot.id,
+      ticketId: secondTicket.ticketId
+    });
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: createdB.bot.dmSessionId!,
+      content: "[sa-slow:4000] 打断思考中的任务"
+    });
+    const routerAbort = await rpcCall<{ aborted: boolean; abortedBotIds?: string[] }>(
+      baseUrl,
+      alice.accessToken,
+      "session.abort",
+      { sessionId: createdB.bot.dmSessionId! }
+    );
+    expect(routerAbort.aborted).toBe(true);
+  }, 45_000);
 });

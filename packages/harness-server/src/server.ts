@@ -14,6 +14,7 @@ import {
 } from "@tracking-harness/protocol";
 import {
   SandboxRouterDeliverRequestSchema,
+  SandboxRouterStopRequestSchema,
   SandboxWorkerDeliverRequestSchema,
   SandboxWorkerLaunchRequestSchema,
   SandboxWorkerStopRequestSchema
@@ -285,6 +286,16 @@ export async function createHarnessServer(
     } finally {
       activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
     }
+  });
+
+  app.post("/internal/superagent/router/stop", async (request, reply) => {
+    const parsed = SandboxRouterStopRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply
+        .status(400)
+        .send({ error: "Invalid superagent router stop request", details: parsed.error.flatten() });
+    }
+    return engine.getSuperagentHost().stopRouter(parsed.data);
   });
 
   app.post("/internal/superagent/worker/launch", async (request, reply) => {
