@@ -14397,11 +14397,14 @@ async function main() {
         await policyList.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await policyList.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.getByRole("button", { name: "保存组织策略" }).click();
-        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "visible", timeout: 8_000 });
+        const policySavedToast = adminPage
+          .locator('[data-testid="admin-toast-item"][data-toast-tone="success"]')
+          .getByText("已保存组织安全策略并同步生效", { exact: true });
+        await policySavedToast.waitFor({ state: "visible", timeout: 8_000 });
+        await adminPage.getByTestId("policy-unsaved-notice").waitFor({ state: "hidden", timeout: 5_000 });
         await assertAdminViewTelemetry("Policy");
         await snap(adminPage, "16h-admin-policy-denied-tools.png");
         await adminPage.getByRole("button", { name: "+ browser_*" }).click();
-        await adminPage.locator('[data-testid="policy-saved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
@@ -15034,7 +15037,10 @@ async function main() {
       await assertRbacActiveNav(memberNav, "个人资料与安全");
       await rbacPage.locator('input[aria-label="个人显示名称"]').fill("E2E Member Updated");
       await rbacPage.locator('button:has-text("保存资料")').click();
-      await rbacPage.getByText("个人资料已更新。").waitFor({ state: "visible", timeout: 10_000 });
+      await rbacPage
+        .locator('[data-testid="admin-toast-item"][data-toast-tone="success"]')
+        .getByText("个人资料已更新", { exact: true })
+        .waitFor({ state: "visible", timeout: 10_000 });
 
       await memberNav.getByText("我的模型与策略").click();
       await rbacPage.locator('[data-testid="portal-my-resources-view"]').waitFor({ state: "visible", timeout: 10_000 });
