@@ -18,18 +18,21 @@ RUN corepack enable \
 WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/superagent-core/package.json packages/superagent-core/tsconfig.json ./packages/superagent-core/
 COPY packages/protocol/package.json packages/protocol/tsconfig.json ./packages/protocol/
 COPY packages/ui/package.json packages/ui/tsconfig.json ./packages/ui/
 COPY apps/admin/package.json apps/admin/tsconfig.json ./apps/admin/
 
 RUN pnpm --filter @tracking-harness/admin... install --frozen-lockfile --ignore-scripts
 
+COPY packages/superagent-core/src ./packages/superagent-core/src
 COPY packages/protocol/src ./packages/protocol/src
 COPY packages/ui/src ./packages/ui/src
 COPY apps/admin/index.html apps/admin/vite.config.ts ./apps/admin/
 COPY apps/admin/src ./apps/admin/src
 
-RUN pnpm --filter @tracking-harness/protocol build \
+RUN pnpm --filter @tracking-harness/superagent-core build \
+ && pnpm --filter @tracking-harness/protocol build \
  && pnpm --filter @tracking-harness/admin build
 
 FROM nginx:1.27-alpine AS runtime

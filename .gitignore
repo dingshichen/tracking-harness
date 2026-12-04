@@ -24,3 +24,4 @@ coverage
 .claude
 __pycache__/
 *.py[cod]
+infra/sandbox-image/ms-playwright/

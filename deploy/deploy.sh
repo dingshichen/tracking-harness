@@ -308,6 +308,8 @@ cmd_import_bundle() {
     git fetch "$bundle_path" "refs/heads/${BRANCH}:refs/remotes/bundle/${BRANCH}"
     git checkout "$BRANCH"
     git reset --hard "refs/remotes/bundle/${BRANCH}"
+    # 仓库以 100644 记录脚本；reset --hard 会清掉可执行位，包装脚本会 Permission denied。
+    chmod +x deploy/deploy.sh deploy/*.sh 2>/dev/null || chmod +x deploy/deploy.sh
     log "源码已更新至：$(git rev-parse --short HEAD) - $(git log -1 --pretty='%s')"
   )
 }
@@ -446,14 +448,60 @@ trigger_sandbox_rollout_api() {
   fi
 }
 
+ensure_sandbox_base() {
+  local force_rebuild="${1:-false}"
+  local base="${SANDBOX_BASE_IMAGE:-tracking-harness/sandbox-base:bookworm}"
+  if [ "$force_rebuild" != "true" ] && docker image inspect "$base" >/dev/null 2>&1; then
+    log "复用沙箱基础镜像 ${base}（系统包与 Chromium 已预装，跳过重复下载）。"
+    return 0
+  fi
+
+  # 若宿主机已有现成沙箱镜像且已含 Xvfb 与 Chromium，直接原地提炼洁净基础镜像（零网络下载）
+  if [ "$force_rebuild" != "true" ] && docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
+    if docker run --rm --entrypoint sh "$SANDBOX_IMAGE" -c \
+      'command -v Xvfb >/dev/null 2>&1 && (ls -d /ms-playwright/chromium-* >/dev/null 2>&1 || ls -d /root/.cache/ms-playwright/chromium-* >/dev/null 2>&1)' \
+      >/dev/null 2>&1; then
+      log "======== 从现有沙箱镜像 ${SANDBOX_IMAGE} 原地提炼基础镜像 ${base}（零下载复用系统包与 Chromium）========"
+      local tmp_df
+      tmp_df="$(mktemp)"
+      cat >"$tmp_df" <<EOF
+FROM ${SANDBOX_IMAGE}
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN rm -rf /app /entrypoint.sh /etc/supervisor/conf.d/tracking-harness.conf \
+ && if [ ! -d /ms-playwright ] && [ -d /root/.cache/ms-playwright ]; then \
+      mv /root/.cache/ms-playwright /ms-playwright; \
+    fi
+EOF
+      docker build -f "$tmp_df" -t "$base" "$SRC_DIR/deploy"
+      rm -f "$tmp_df"
+      return 0
+    fi
+  fi
+
+  log "======== 首次构建沙箱基础镜像 ${base}（仅此一次慢，之后发版复用）========"
+  local build_args=()
+  [ -n "${APT_MIRROR:-}" ] && build_args+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
+  [ -n "${NPM_REGISTRY:-}" ] && build_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
+  [ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ] && build_args+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}")
+  docker build -f "${SRC_DIR}/infra/sandbox-image/base.Dockerfile" \
+    "${build_args[@]}" \
+    -t "$base" \
+    "$SRC_DIR"
+}
+
 deploy_sandbox() {
-  local ts rev tag
+  local ts rev tag base
   ts="$(date '+%Y%m%d-%H%M%S')"
   rev="$(git_short_rev)"
   tag="${ts}-${rev}"
+  base="${SANDBOX_BASE_IMAGE:-tracking-harness/sandbox-base:bookworm}"
+  ensure_sandbox_base
   log "======== 开始构建新版云端沙箱镜像（${SANDBOX_IMAGE} / ${tag}）========"
+  local build_args=(--build-arg "SANDBOX_BUILD_VERSION=${tag}" --build-arg "RUNTIME_BASE=${base}")
+  [ -n "${APT_MIRROR:-}" ] && build_args+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
+  [ -n "${NPM_REGISTRY:-}" ] && build_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
   docker build -f "${SRC_DIR}/infra/sandbox-image/Dockerfile" \
-    --build-arg "SANDBOX_BUILD_VERSION=${tag}" \
+    "${build_args[@]}" \
     -t "tracking-harness/sandbox:${tag}" \
     -t "$SANDBOX_IMAGE" \
     "$SRC_DIR"
@@ -528,6 +576,7 @@ usage() {
   ./deploy.sh status                                          查看蓝绿槽位、在途任务与沙箱升级进度
   ./deploy.sh rollback <control-plane|admin|web>              零中断切回上一蓝绿槽位
   ./deploy.sh prune                                           安全清理悬空镜像
+  ./deploy.sh build-sandbox-base                              重建沙箱基础镜像（改系统包或 Playwright 版本时）
 EOF
 }
 
@@ -566,6 +615,13 @@ main() {
     prune)
       acquire_lock
       cmd_prune
+      exit 0
+      ;;
+    build-sandbox-base)
+      acquire_lock
+      load_env
+      docker rmi "${SANDBOX_BASE_IMAGE:-tracking-harness/sandbox-base:bookworm}" >/dev/null 2>&1 || true
+      ensure_sandbox_base true
       exit 0
       ;;
     init)

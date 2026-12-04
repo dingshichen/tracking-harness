@@ -17,11 +17,12 @@ RUN if [ -n "$APT_MIRROR" ]; then \
 FROM base AS builder
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
     python3 make g++ git ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/superagent-core/package.json packages/superagent-core/tsconfig.json ./packages/superagent-core/
 COPY packages/protocol/package.json packages/protocol/tsconfig.json ./packages/protocol/
 COPY packages/harness-core/package.json packages/harness-core/tsconfig.json ./packages/harness-core/
 COPY packages/driver-local/package.json packages/driver-local/tsconfig.json ./packages/driver-local/
@@ -32,6 +33,7 @@ COPY apps/control-plane/package.json apps/control-plane/tsconfig.json ./apps/con
 RUN pnpm --filter @tracking-harness/control-plane... install --frozen-lockfile --ignore-scripts \
  && npm rebuild --prefix /app/node_modules/.pnpm better-sqlite3 2>/dev/null || true
 
+COPY packages/superagent-core/src ./packages/superagent-core/src
 COPY packages/protocol/src ./packages/protocol/src
 COPY packages/harness-core/src ./packages/harness-core/src
 COPY packages/driver-local/src ./packages/driver-local/src
@@ -40,7 +42,8 @@ COPY packages/harness-server/src ./packages/harness-server/src
 COPY apps/control-plane/src ./apps/control-plane/src
 COPY apps/control-plane/migrations ./apps/control-plane/migrations
 
-RUN pnpm --filter @tracking-harness/protocol build \
+RUN pnpm --filter @tracking-harness/superagent-core build \
+ && pnpm --filter @tracking-harness/protocol build \
  && pnpm --filter @tracking-harness/harness-core build \
  && pnpm --filter @tracking-harness/driver-local build \
  && pnpm --filter @tracking-harness/driver-sandbox build \
@@ -49,6 +52,7 @@ RUN pnpm --filter @tracking-harness/protocol build \
 
 FROM node:22-bookworm-slim AS runtime
 
+ARG APT_MIRROR=""
 ARG BUILD_VERSION=dev
 LABEL org.opencontainers.image.revision="$BUILD_VERSION"
 
@@ -59,8 +63,11 @@ ENV CONTROL_PLANE_DB_MODE=postgres
 ENV CONTROL_PLANE_DRAIN_TIMEOUT_MS=600000
 ENV CONTROL_PLANE_BUILD_VERSION=$BUILD_VERSION
 
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
-  && rm -rf /var/lib/apt/lists/*
+RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+ && apt-get update && apt-get install -y --no-install-recommends -o Acquire::Retries=5 curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY --from=builder /app /app

@@ -14,6 +14,7 @@
    - 定时任务与后台升级巡检通过 `cc_control_plane_leases` 分布式租约保证单活；旧槽位进入排空后立即释放租约，新槽位接管，旧槽位等待全部在途 `/llm` 流与云端 Bot 收件箱任务自然完成后再向残余 WS 发送 `1012`（客户端静默快连并按 `afterSeq` 断点续传）优雅退出；
    - 中控退出绝不停止任何正在运行的云端沙箱容器。
 3. **云端沙箱全自动零打断滚动升级 (`sandbox`)**：
+   - 系统包与 Chromium 预装在 `tracking-harness/sandbox-base:bookworm`，日常发版复用，只重编应用层；改系统包或 Playwright 版本时执行 `./deploy.sh build-sandbox-base`；
    - 发布新版 `tracking-harness/sandbox:latest` 后，自动触发中控 `/internal/ops/sandbox-rollout`；
    - 新建与已停止再唤醒的会话自动使用最新镜像；
    - 运行中且空闲的容器经 `/internal/drain` 原子锁确认后，保留 `/workspace` 与 `/data` 持久化卷换镜重建（重建期间并发 RPC 自动排队等待）；
