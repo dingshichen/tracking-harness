@@ -21866,6 +21866,239 @@ async function main() {
       }
     });
 
+    // 31. Issue #276：群聊 @ 点名、人与人说话保持安静、点名/职责路由与多 Bot 归属清晰
+    await runScenario(scenarios, "31-cloud-group-mention-speak-attribution", async () => {
+      const rpcCloud31 = async (method, params = {}, id = `31-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`31 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx31 = null;
+      const createdBotIds31 = [];
+      const createdSessionIds31 = [];
+      const suffix31 = Date.now();
+      const humanColleague = {
+        email: `e2e-colleague-276-${suffix31}@tracking-harness.dev`,
+        displayName: "协作同事276",
+        password: "ColleaguePass276!",
+        orgRole: "member"
+      };
+
+      try {
+        const createColleagueRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(humanColleague)
+        });
+        if (!createColleagueRes.ok) {
+          throw new Error(`31 创建人类成员失败: HTTP ${createColleagueRes.status} ${await createColleagueRes.text()}`);
+        }
+        const colleaguePayload = await createColleagueRes.json();
+        const colleagueUserId = colleaguePayload?.userId || colleaguePayload?.id;
+        if (!colleagueUserId) {
+          throw new Error(`31 创建人类成员未返回 userId: ${JSON.stringify(colleaguePayload)}`);
+        }
+
+        // 登录 Web 工作台，创建两个职责不同的 Bot
+        webCtx31 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page31 = await webCtx31.newPage();
+        attachListeners(page31, "web-31-group-mention");
+        await page31.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page31.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup31] = await Promise.all([
+          webCtx31.waitForEvent("page", { timeout: 15_000 }),
+          page31.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup31.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup31.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup31.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup31.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup31.locator('button[type="submit"]').click();
+        await page31.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const createBot = async (name, instructions) => {
+          const { bot: created } = await rpcCloud31("bot.create", { name, instructions });
+          createdBotIds31.push(created.id);
+          createdSessionIds31.push(created.dmSessionId);
+          return created;
+        };
+
+        const devBot = await createBot("研发值班助手", "负责排查线上告警、缺陷与构建失败");
+        const legalBot = await createBot("法务合规助手", "负责审核合同条款、隐私合规与对外公告措辞");
+
+        // 创建包含「主账号 + 协作同事276 + 研发值班助手 + 法务合规助手」的群聊
+        await page31.getByTestId("sidebar-group-chats-section-add-btn").click();
+        await page31.locator('[data-testid="create-group-candidates-list"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page31.locator('[data-testid="create-group-title-input"]').fill("多Bot协同群276");
+        await page31.locator(`[data-testid="create-group-candidate-bot-${devBot.id}"] input[type="checkbox"]`).check();
+        await page31.locator(`[data-testid="create-group-candidate-bot-${legalBot.id}"] input[type="checkbox"]`).check();
+        await page31.locator(`[data-testid="create-group-candidate-user-${colleagueUserId}"] input[type="checkbox"]`).check();
+        await page31.locator('[data-testid="create-group-submit-btn"]').click();
+        await page31.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "多Bot协同群276",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const sessions31 = await rpcCloud31("session.list", {}, "31-session-list");
+        const grp31 = sessions31.find((s) => s.kind === "group" && s.title === "多Bot协同群276");
+        if (!grp31) throw new Error("31 未找到创建的群聊「多Bot协同群276」");
+        createdSessionIds31.push(grp31.id);
+
+        // 1) AC 1：输入 @ 弹出与聊天相同的成员名单（仅名字与头像，不弹任务分派框，不带职责/状态）
+        const composer31 = page31.locator('[data-testid="composer-input"]');
+        await composer31.click();
+        await composer31.fill("@");
+        const mentionMenu31 = page31.locator('[data-testid="group-mention-menu"]');
+        await mentionMenu31.waitFor({ state: "visible", timeout: 5_000 });
+        for (const name of ["协作同事276", "研发值班助手", "法务合规助手"]) {
+          const option = mentionMenu31.getByTestId(`group-mention-option-${name}`);
+          const text = (await option.textContent()).trim();
+          if (text !== name && text !== `${name[0]}${name}`) {
+            throw new Error(`31 点名选项不应包含职责或状态：${name}`);
+          }
+        }
+        if (await mentionMenu31.locator("input, textarea, select").count() ||
+            await mentionMenu31.locator("[data-bot-avatar-kind]").count() !== 2) {
+          throw new Error("31 点名名单应只展示头像与姓名");
+        }
+        const mentionMenuScreenshot = await snap(page31, "31a-group-mention-menu-clean.png");
+        await composer31.fill("");
+
+        // 2) AC 2：人与人日常对话或只 @ 人类成员时，两个 Bot 均保持安静不插话
+        const countBeforeHumanChat = await page31.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(page31, "大家今天中午一起去食堂吃饭吧");
+        await sendPrompt(page31, "@协作同事276 下午两点会议室见");
+        await page31.waitForTimeout(2_600);
+        const countAfterHumanChat = await page31.locator('[data-message-role="assistant"]').count();
+        const activityBarCountDuringQuiet = await page31.locator('[data-testid="bot-activity-status-bar"]').count();
+        if (countAfterHumanChat !== countBeforeHumanChat || activityBarCountDuringQuiet !== 0) {
+          throw new Error(
+            `31 人与人对话或仅 @ 人类成员时 Bot 不应插话 (#276): before=${countBeforeHumanChat}, after=${countAfterHumanChat}, bar=${activityBarCountDuringQuiet}`
+          );
+        }
+
+        // 3) AC 2 & AC 3：点名 @研发值班助手，仅研发值班助手回复，归属清晰
+        await sendPrompt(page31, "@研发值班助手 帮我看看昨天的构建失败原因");
+        await page31.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > minCount &&
+              msgs.some((el) => (el.textContent || "").includes("构建失败原因")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countAfterHumanChat,
+          { timeout: 15_000 }
+        );
+        const afterDevCheck = await page31.evaluate(() => {
+          const asts = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+          return asts.map((el) => ({
+            sender: (el.querySelector('[data-testid^="group-msg-sender-"]')?.textContent || "").trim(),
+            text: (el.textContent || "").trim()
+          }));
+        });
+        if (
+          !afterDevCheck.some((m) => m.sender.includes("研发值班助手") && m.text.includes("构建失败原因")) ||
+          afterDevCheck.some((m) => m.sender.includes("法务合规助手"))
+        ) {
+          throw new Error(`31 点名 @研发值班助手 归属或静默校验失败 (#276): ${JSON.stringify(afterDevCheck)}`);
+        }
+
+        // 4) AC 2 & AC 3：未显式 @ 但明确交代法务合规职责，仅法务合规助手接话，多 Bot 归属清楚且无多余徽章/进度条
+        const countBeforeLegal = afterDevCheck.length;
+        await sendPrompt(page31, "请审核一下这份合同条款的隐私合规风险");
+        await page31.waitForFunction(
+          (minCount) => {
+            const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+            return (
+              msgs.length > minCount &&
+              msgs.some((el) => (el.textContent || "").includes("隐私合规风险")) &&
+              !document.querySelector('[data-testid="bot-activity-status-bar"]')
+            );
+          },
+          countBeforeLegal,
+          { timeout: 15_000 }
+        );
+
+        const attributionAudit = await page31.evaluate(() => {
+          const asts = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));
+          const rows = asts.map((el) => {
+            const senderEl = el.querySelector('[data-testid^="group-msg-sender-"]');
+            return {
+              senderName: (senderEl?.textContent || "").trim(),
+              hasAvatar: Boolean(senderEl?.querySelector("[data-bot-avatar-kind]")),
+              fullText: (el.textContent || "").trim(),
+              hasActivityBar: el.querySelectorAll('[data-testid="agent-activity-bar"]').length > 0,
+              hasTracePill: el.querySelectorAll('[data-testid="msg-trace-summary-pill"]').length > 0,
+              badgeCount: el.querySelectorAll('[data-status-tone]').length
+            };
+          });
+          return rows;
+        });
+
+        const hasDevAttribution = attributionAudit.some(
+          (r) => r.senderName === "研发值班助手" && r.hasAvatar && r.fullText.includes("构建失败原因")
+        );
+        const hasLegalAttribution = attributionAudit.some(
+          (r) => r.senderName === "法务合规助手" && r.hasAvatar && r.fullText.includes("隐私合规风险")
+        );
+        const hasDecorations = attributionAudit.some(
+          (r) =>
+            r.hasActivityBar ||
+            r.hasTracePill ||
+            r.badgeCount > 0 ||
+            /已同步|运行中|在线/.test(r.senderName)
+        );
+        if (!hasDevAttribution || !hasLegalAttribution || hasDecorations ||
+            attributionAudit.some((r) => r.senderName === "研发值班助手" && r.fullText.includes("隐私合规风险"))) {
+          throw new Error(`31 多 Bot 归属或消息旁去装饰校验失败 (#276): ${JSON.stringify(attributionAudit)}`);
+        }
+
+        const multiBotAttributionScreenshot = await snap(page31, "31b-group-multi-bot-attribution.png");
+        const telemetry31 = await collectDomTelemetry(page31);
+        if (
+          telemetry31.horizontalOverflowPx > 0 ||
+          telemetry31.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry31.composerVisible ||
+          !telemetry31.composerUnobstructed
+        ) {
+          throw new Error(`31 页面遥测异常: ${JSON.stringify(telemetry31)}`);
+        }
+
+        return {
+          mentionMenuScreenshot,
+          multiBotAttributionScreenshot,
+          devBotId: devBot.id,
+          legalBotId: legalBot.id,
+          groupSessionId: grp31.id
+        };
+      } finally {
+        if (webCtx31) await webCtx31.close().catch(() => {});
+        for (const sId of createdSessionIds31) {
+          await rpcCloud31("session.delete", { sessionId: sId }, "31-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds31) {
+          await rpcCloud31("bot.delete", { botId: bId }, "31-clean-bot").catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };
