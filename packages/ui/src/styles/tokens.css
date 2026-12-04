@@ -92,6 +92,24 @@
   --ctx-memory: #6d7480;
   --ctx-buffer: #8d9bb0;
   --ctx-track: #d8d4cb;
+  --bot-avatar-terracotta-bg: rgba(201, 100, 66, 0.14);
+  --bot-avatar-terracotta-fg: #b44c2b;
+  --bot-avatar-terracotta-swatch: #c96442;
+  --bot-avatar-ocean-bg: rgba(37, 99, 235, 0.12);
+  --bot-avatar-ocean-fg: #1d4ed8;
+  --bot-avatar-ocean-swatch: #2563eb;
+  --bot-avatar-sage-bg: rgba(22, 163, 74, 0.13);
+  --bot-avatar-sage-fg: #15803d;
+  --bot-avatar-sage-swatch: #16a34a;
+  --bot-avatar-amber-bg: rgba(217, 119, 6, 0.14);
+  --bot-avatar-amber-fg: #b45309;
+  --bot-avatar-amber-swatch: #d97706;
+  --bot-avatar-plum-bg: rgba(147, 51, 234, 0.12);
+  --bot-avatar-plum-fg: #7e22ce;
+  --bot-avatar-plum-swatch: #9333ea;
+  --bot-avatar-slate-bg: rgba(71, 85, 105, 0.13);
+  --bot-avatar-slate-fg: #334155;
+  --bot-avatar-slate-swatch: #475569;
 
   --font-serif: "Newsreader", "Source Serif 4", "Georgia", "Noto Serif SC", serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
@@ -147,6 +165,68 @@
   --ctx-memory: #b0b5bc;
   --ctx-buffer: #9aabb8;
   --ctx-track: #3e3e42;
+  --bot-avatar-terracotta-bg: rgba(217, 119, 87, 0.22);
+  --bot-avatar-terracotta-fg: #f29f82;
+  --bot-avatar-terracotta-swatch: #d97757;
+  --bot-avatar-ocean-bg: rgba(96, 165, 250, 0.2);
+  --bot-avatar-ocean-fg: #93c5fd;
+  --bot-avatar-ocean-swatch: #60a5fa;
+  --bot-avatar-sage-bg: rgba(74, 222, 128, 0.18);
+  --bot-avatar-sage-fg: #86efac;
+  --bot-avatar-sage-swatch: #4ade80;
+  --bot-avatar-amber-bg: rgba(251, 191, 36, 0.18);
+  --bot-avatar-amber-fg: #fcd34d;
+  --bot-avatar-amber-swatch: #fbbf24;
+  --bot-avatar-plum-bg: rgba(192, 132, 252, 0.2);
+  --bot-avatar-plum-fg: #d8b4fe;
+  --bot-avatar-plum-swatch: #c084fc;
+  --bot-avatar-slate-bg: rgba(148, 163, 184, 0.2);
+  --bot-avatar-slate-fg: #cbd5e1;
+  --bot-avatar-slate-swatch: #94a3b8;
+}
+
+.bot-avatar-tone-terracotta {
+  background-color: var(--bot-avatar-terracotta-bg);
+  color: var(--bot-avatar-terracotta-fg);
+}
+.bot-avatar-tone-ocean {
+  background-color: var(--bot-avatar-ocean-bg);
+  color: var(--bot-avatar-ocean-fg);
+}
+.bot-avatar-tone-sage {
+  background-color: var(--bot-avatar-sage-bg);
+  color: var(--bot-avatar-sage-fg);
+}
+.bot-avatar-tone-amber {
+  background-color: var(--bot-avatar-amber-bg);
+  color: var(--bot-avatar-amber-fg);
+}
+.bot-avatar-tone-plum {
+  background-color: var(--bot-avatar-plum-bg);
+  color: var(--bot-avatar-plum-fg);
+}
+.bot-avatar-tone-slate {
+  background-color: var(--bot-avatar-slate-bg);
+  color: var(--bot-avatar-slate-fg);
+}
+
+.bot-avatar-swatch-terracotta {
+  background-color: var(--bot-avatar-terracotta-swatch);
+}
+.bot-avatar-swatch-ocean {
+  background-color: var(--bot-avatar-ocean-swatch);
+}
+.bot-avatar-swatch-sage {
+  background-color: var(--bot-avatar-sage-swatch);
+}
+.bot-avatar-swatch-amber {
+  background-color: var(--bot-avatar-amber-swatch);
+}
+.bot-avatar-swatch-plum {
+  background-color: var(--bot-avatar-plum-swatch);
+}
+.bot-avatar-swatch-slate {
+  background-color: var(--bot-avatar-slate-swatch);
 }
 
 html,

@@ -31,11 +31,13 @@ import {
   Users,
   WifiOff
 } from "lucide-react";
-import type {
-  SessionGroup,
-  SessionGroupReference,
-  SessionSummary,
-  WorkspaceTreeNode
+import {
+  DEFAULT_BOT_AVATAR,
+  type BotAvatar,
+  type SessionGroup,
+  type SessionGroupReference,
+  type SessionSummary,
+  type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
 import {
@@ -66,6 +68,12 @@ import {
   formatSessionSyncStatusLabel,
   resolveSessionSyncMeta
 } from "../utils/cloud-session-sync.js";
+import {
+  BotAvatarPicker,
+  BotAvatarView,
+  normalizeBotAvatarError,
+  toBotAvatarInput
+} from "./BotAvatar.js";
 import {
   buildEditableContextMenuItems,
   copyTextToClipboard,
@@ -276,6 +284,10 @@ export const LeftSidebar: React.FC = () => {
   const [botCreateDialogOpen, setBotCreateDialogOpen] = useState(false);
   const [botNameDraft, setBotNameDraft] = useState("");
   const [botInstructionsDraft, setBotInstructionsDraft] = useState("");
+  const [botAvatarDraft, setBotAvatarDraft] = useState<BotAvatar>(DEFAULT_BOT_AVATAR);
+  const [botAvatarTouched, setBotAvatarTouched] = useState(false);
+  const [botAvatarPickerOpen, setBotAvatarPickerOpen] = useState(false);
+  const [botAvatarUploading, setBotAvatarUploading] = useState(false);
   const [botCreateSubmitting, setBotCreateSubmitting] = useState(false);
   const [botCreateError, setBotCreateError] = useState<string | null>(null);
   const [groupChatDialogOpen, setGroupChatDialogOpen] = useState(false);
@@ -344,13 +356,14 @@ export const LeftSidebar: React.FC = () => {
     [isCloudGroupedMode, ungroupedSessions]
   );
   const groupChatCandidates = useMemo<
-    Array<{ key: string; kind: "bot" | "user"; id: string; name: string }>
+    Array<{ key: string; kind: "bot" | "user"; id: string; name: string; avatar?: BotAvatar }>
   >(() => {
     const botItems = bots.map((b) => ({
       key: `bot:${b.id}`,
       kind: "bot" as const,
       id: b.id,
-      name: b.name
+      name: b.name,
+      avatar: b.avatar
     }));
     const userItems = orgMembers
       .filter((m) => m.userId !== currentUser?.id)
@@ -390,6 +403,10 @@ export const LeftSidebar: React.FC = () => {
   const openCreateBotDialog = () => {
     setBotNameDraft("");
     setBotInstructionsDraft("");
+    setBotAvatarDraft(DEFAULT_BOT_AVATAR);
+    setBotAvatarTouched(false);
+    setBotAvatarPickerOpen(false);
+    setBotAvatarUploading(false);
     setBotCreateError(null);
     setBotCreateDialogOpen(true);
   };
@@ -600,7 +617,15 @@ export const LeftSidebar: React.FC = () => {
     const active = item.id === effectiveSelectedSessionId;
     const isRenaming = renamingSessionId === item.id;
     const isImSession = item.kind === "bot_dm" || item.kind === "group";
-    const displayTitle = formatSessionTitleForDisplay(item.title);
+    const liveBotForRow =
+      item.kind === "bot_dm" && item.botId
+        ? bots.find((b) => b.id === item.botId)
+        : undefined;
+    const botRowAvatar =
+      item.kind === "bot_dm"
+        ? (liveBotForRow?.avatar ?? item.participants?.find((p) => p.type === "bot")?.avatar)
+        : undefined;
+    const displayTitle = formatSessionTitleForDisplay(liveBotForRow?.name || item.title);
     const shouldShowSyncMeta =
       !isImSession &&
       !item.isEphemeral &&
@@ -691,21 +716,23 @@ export const LeftSidebar: React.FC = () => {
                   className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
                 />
               )}
-              {isImSession && (
+              {item.kind === "group" ? (
                 <span
                   aria-hidden="true"
-                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
-                    item.kind === "group"
-                      ? "bg-elevated border border-subtle text-fg-secondary"
-                      : "bg-accent-soft text-accent"
-                  }`}
+                  className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
                 >
-                  {item.kind === "group" ? (
-                    <Users className="h-3 w-3" />
-                  ) : (
-                    (displayTitle.trim()[0] ?? "B")
-                  )}
+                  <Users className="h-3 w-3" />
                 </span>
+              ) : (
+                item.kind === "bot_dm" && (
+                  <BotAvatarView
+                    avatar={botRowAvatar}
+                    name={displayTitle}
+                    size="sm"
+                    className="mt-0.5"
+                    testId={`sidebar-bot-avatar-${item.id}`}
+                  />
+                )
               )}
               {!isImSession && item.worktree && (
                 <span
@@ -1980,7 +2007,7 @@ export const LeftSidebar: React.FC = () => {
           title="创建 Bot"
           maxWidthClass="max-w-md"
           onClose={() => {
-            if (botCreateSubmitting) return;
+            if (botCreateSubmitting || botAvatarUploading) return;
             setBotCreateDialogOpen(false);
           }}
         >
@@ -1989,7 +2016,7 @@ export const LeftSidebar: React.FC = () => {
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              if (botCreateSubmitting) return;
+              if (botCreateSubmitting || botAvatarUploading) return;
               const trimmedName = botNameDraft.trim();
               if (!trimmedName) {
                 setBotCreateError("请填写名字");
@@ -2001,30 +2028,65 @@ export const LeftSidebar: React.FC = () => {
                 try {
                   await createCloudBot({
                     name: trimmedName,
-                    instructions: botInstructionsDraft
+                    instructions: botInstructionsDraft,
+                    ...(botAvatarTouched ? { avatar: toBotAvatarInput(botAvatarDraft) } : {})
                   });
                   setBotCreateDialogOpen(false);
                 } catch (err) {
-                  setBotCreateError(err instanceof Error ? err.message : String(err));
+                  setBotCreateError(normalizeBotAvatarError(err, "创建失败，请稍后重试"));
                 } finally {
                   setBotCreateSubmitting(false);
                 }
               })();
             }}
           >
-            <div>
-              <label className="mb-1 block text-xs font-medium text-fg-secondary">名字</label>
-              <Input
-                autoFocus
-                data-testid="create-bot-name-input"
-                value={botNameDraft}
-                onChange={(e) => {
-                  setBotNameDraft(e.target.value);
+            <div className="flex items-end gap-3">
+              <button
+                type="button"
+                data-testid="create-bot-avatar-trigger"
+                aria-label="选择头像"
+                title="选择头像"
+                aria-expanded={botAvatarPickerOpen}
+                disabled={botCreateSubmitting}
+                onClick={() => setBotAvatarPickerOpen((prev) => !prev)}
+                className={`shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                  botAvatarPickerOpen ? "ring-2 ring-accent" : ""
+                }`}
+              >
+                <BotAvatarView
+                  avatar={botAvatarDraft}
+                  name={botNameDraft || "Bot"}
+                  size="lg"
+                  testId="create-bot-avatar-preview"
+                />
+              </button>
+              <div className="min-w-0 flex-1">
+                <label className="mb-1 block text-xs font-medium text-fg-secondary">名字</label>
+                <Input
+                  autoFocus
+                  data-testid="create-bot-name-input"
+                  value={botNameDraft}
+                  onChange={(e) => {
+                    setBotNameDraft(e.target.value);
+                    setBotCreateError(null);
+                  }}
+                  placeholder="例如：周报助手"
+                />
+              </div>
+            </div>
+            {botAvatarPickerOpen && (
+              <BotAvatarPicker
+                value={botAvatarDraft}
+                disabled={botCreateSubmitting}
+                onChange={(next) => {
+                  setBotAvatarDraft(next);
+                  setBotAvatarTouched(true);
                   setBotCreateError(null);
                 }}
-                placeholder="例如：周报助手"
+                onUploadingChange={setBotAvatarUploading}
+                onError={setBotCreateError}
               />
-            </div>
+            )}
             <div>
               <label className="mb-1 block text-xs font-medium text-fg-secondary">职责</label>
               <Textarea
@@ -2045,7 +2107,7 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={botCreateSubmitting}
+                disabled={botCreateSubmitting || botAvatarUploading}
                 onClick={() => setBotCreateDialogOpen(false)}
               >
                 取消
@@ -2055,7 +2117,7 @@ export const LeftSidebar: React.FC = () => {
                 variant="primary"
                 size="sm"
                 data-testid="create-bot-submit-btn"
-                disabled={botCreateSubmitting || !botNameDraft.trim()}
+                disabled={botCreateSubmitting || botAvatarUploading || !botNameDraft.trim()}
               >
                 {botCreateSubmitting ? "创建中..." : "创建"}
               </Button>
@@ -2149,16 +2211,16 @@ export const LeftSidebar: React.FC = () => {
                       }}
                       className="accent-accent"
                     />
-                    <span
-                      aria-hidden="true"
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium ${
-                        cand.kind === "bot"
-                          ? "bg-accent-soft text-accent"
-                          : "bg-elevated border border-subtle text-fg-secondary"
-                      }`}
-                    >
-                      {cand.name.trim()[0] ?? "?"}
-                    </span>
+                    {cand.kind === "bot" ? (
+                      <BotAvatarView avatar={cand.avatar} name={cand.name} size="sm" />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-medium bg-elevated border border-subtle text-fg-secondary"
+                      >
+                        {cand.name.trim()[0] ?? "?"}
+                      </span>
+                    )}
                     <span className="truncate">{cand.name}</span>
                   </label>
                 );

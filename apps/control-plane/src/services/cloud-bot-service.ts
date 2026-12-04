@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
   extractExplicitlyAddressedBots,
@@ -6,8 +7,16 @@ import {
   routeGroupMessageToBots
 } from "@tracking-harness/harness-core";
 import {
+  BOT_AVATAR_COLORS,
+  BOT_AVATAR_PRESET_IDS,
+  DEFAULT_BOT_AVATAR,
   type ActiveBotRoutineSummary,
   type AttachmentRef,
+  type BotAvatar,
+  type BotAvatarColor,
+  type BotAvatarInput,
+  type BotAvatarPresetId,
+  type BotAvatarUploadResponse,
   type BotDecisionCard,
   type BotDetail,
   type BotShareScope,
@@ -27,7 +36,7 @@ import {
   type SessionParticipant,
   type SessionSummary
 } from "@tracking-harness/protocol";
-import type { ControlPlaneDatabase } from "../db/client.js";
+import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
 import { HttpError, newId, toIso } from "../errors.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
@@ -56,10 +65,25 @@ interface BotRow extends Record<string, unknown> {
   instructions: string;
   memory_content: string;
   share_scope: BotShareScope;
+  avatar_kind?: string | null;
+  avatar_preset_id?: string | null;
+  avatar_color?: string | null;
+  avatar_asset_id?: string | null;
   dm_session_id: string;
   runtime_space_id: string;
   created_at: unknown;
   updated_at: unknown;
+}
+
+interface BotAvatarRow extends Record<string, unknown> {
+  id: string;
+  org_id: string;
+  owner_user_id: string;
+  bot_id: string | null;
+  mime_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+  byte_size: number;
+  data_base64: string;
+  created_at: unknown;
 }
 
 interface ChatSessionRow extends Record<string, unknown> {
@@ -166,6 +190,94 @@ function formatMessagePreview(text: string, senderName?: string): string {
   return full.length > 72 ? `${full.slice(0, 72)}…` : full;
 }
 
+const BOT_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+const BOT_AVATAR_ID_RE = /^avt_[a-zA-Z0-9_-]{8,80}$/;
+const BOT_AVATAR_PRESET_SET = new Set<string>(BOT_AVATAR_PRESET_IDS);
+const BOT_AVATAR_COLOR_SET = new Set<string>(BOT_AVATAR_COLORS);
+const BOT_AVATAR_DECLARED_MIMES = new Set<string>([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif"
+]);
+
+/**
+ * 依据二进制文件头魔数嗅探 Bot 上传头像真实图片格式，拒收 SVG/HTML 等非白名单类型。
+ * @author ding.shichen
+ */
+function detectBotAvatarMime(
+  buffer: Buffer
+): "image/png" | "image/jpeg" | "image/webp" | "image/gif" | null {
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    buffer.length >= 6 &&
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38 &&
+    (buffer[4] === 0x37 || buffer[4] === 0x39) &&
+    buffer[5] === 0x61
+  ) {
+    return "image/gif";
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function buildBotAvatarUrl(avatarId: string): string {
+  return `/api/bot-avatars/${encodeURIComponent(avatarId)}`;
+}
+
+function mapBotAvatar(row: {
+  avatar_kind?: string | null;
+  avatar_preset_id?: string | null;
+  avatar_color?: string | null;
+  avatar_asset_id?: string | null;
+}): BotAvatar {
+  if (row.avatar_kind === "upload" && row.avatar_asset_id) {
+    return {
+      kind: "upload",
+      avatarId: row.avatar_asset_id,
+      url: buildBotAvatarUrl(row.avatar_asset_id)
+    };
+  }
+  const presetId =
+    row.avatar_preset_id && BOT_AVATAR_PRESET_SET.has(row.avatar_preset_id)
+      ? (row.avatar_preset_id as BotAvatarPresetId)
+      : DEFAULT_BOT_AVATAR.presetId;
+  const color =
+    row.avatar_color && BOT_AVATAR_COLOR_SET.has(row.avatar_color)
+      ? (row.avatar_color as BotAvatarColor)
+      : DEFAULT_BOT_AVATAR.color;
+  return {
+    kind: "preset",
+    presetId,
+    color
+  };
+}
+
 function mapBotSummary(
   row: BotRow,
   viewerUserId?: string,
@@ -175,6 +287,7 @@ function mapBotSummary(
   return {
     id: row.id,
     name: row.name,
+    avatar: mapBotAvatar(row),
     dmSessionId: row.dm_session_id,
     ...(isOwner !== undefined ? { isOwner } : {}),
     ...(isOwner ? { shareScope: row.share_scope ?? "private" } : {}),
@@ -366,13 +479,18 @@ export class CloudBotService {
     if (!row) return;
     const event = parseJsonValue<HarnessEvent | null>(row.event_json, null);
     if (!event) return;
-    this.bus.emit(channel, {
-      seq: Number(row.seq),
-      sessionId: row.session_id,
-      runId: row.run_id,
-      timestamp: toIso(row.timestamp),
-      event
-    } satisfies HarnessEventEnvelope);
+    const [hydrated] = await this.hydrateChatEventSenders([
+      {
+        seq: Number(row.seq),
+        sessionId: row.session_id,
+        runId: row.run_id,
+        timestamp: toIso(row.timestamp),
+        event
+      }
+    ]);
+    if (hydrated) {
+      this.bus.emit(channel, hydrated);
+    }
   }
 
   /**
@@ -696,10 +814,211 @@ export class CloudBotService {
     };
   }
 
+  /**
+   * 校验并上传云端 Bot 自定义头像图片（仅接收 PNG/JPG/WebP/GIF，最大 2MB）。
+   * @author ding.shichen
+   */
+  async uploadBotAvatar(
+    orgId: string,
+    actor: { userId: string },
+    input: { contentBase64: string; mimeType?: string }
+  ): Promise<BotAvatarUploadResponse> {
+    const declaredMime = input.mimeType?.trim().toLowerCase();
+    if (
+      declaredMime &&
+      declaredMime !== "application/octet-stream" &&
+      !BOT_AVATAR_DECLARED_MIMES.has(declaredMime)
+    ) {
+      throw new HttpError(400, "UNSUPPORTED_AVATAR_TYPE", "仅支持 PNG、JPG、WebP 或 GIF 图片");
+    }
+
+    const rawBase64 = (input.contentBase64 ?? "")
+      .trim()
+      .replace(/^data:[^;,]+;base64,/i, "")
+      .replace(/\s+/g, "");
+    if (!rawBase64) {
+      throw new HttpError(400, "INVALID_AVATAR_FILE", "请选择有效的图片文件");
+    }
+
+    const maxBase64Len = Math.ceil((BOT_AVATAR_MAX_BYTES * 4) / 3) + 16;
+    if (rawBase64.length > maxBase64Len) {
+      throw new HttpError(400, "AVATAR_TOO_LARGE", "图片不能超过 2MB");
+    }
+
+    const buffer = Buffer.from(rawBase64, "base64");
+    if (buffer.byteLength === 0) {
+      throw new HttpError(400, "INVALID_AVATAR_FILE", "请选择有效的图片文件");
+    }
+    if (buffer.byteLength > BOT_AVATAR_MAX_BYTES) {
+      throw new HttpError(400, "AVATAR_TOO_LARGE", "图片不能超过 2MB");
+    }
+
+    const detectedMime = detectBotAvatarMime(buffer);
+    if (!detectedMime) {
+      throw new HttpError(400, "UNSUPPORTED_AVATAR_TYPE", "仅支持 PNG、JPG、WebP 或 GIF 图片");
+    }
+
+    const avatarId = `avt_${crypto.randomBytes(16).toString("hex")}`;
+    const storedBase64 = buffer.toString("base64");
+
+    await this.db
+      .query(
+        `DELETE FROM cc_bot_avatars
+         WHERE owner_user_id = $1 AND bot_id IS NULL AND created_at < NOW() - INTERVAL '24 hours'`,
+        [actor.userId]
+      )
+      .catch(() => {});
+
+    await this.db.query(
+      `INSERT INTO cc_bot_avatars (
+         id, org_id, owner_user_id, bot_id, mime_type, byte_size, data_base64
+       ) VALUES ($1, $2, $3, NULL, $4, $5, $6)`,
+      [avatarId, orgId, actor.userId, detectedMime, buffer.byteLength, storedBase64]
+    );
+
+    return {
+      avatarId,
+      url: buildBotAvatarUrl(avatarId),
+      mimeType: detectedMime,
+      byteSize: buffer.byteLength
+    };
+  }
+
+  /**
+   * 按组织、分享范围与同群共处边界读取已上传的 Bot 头像资源。
+   * @author ding.shichen
+   */
+  async getBotAvatarAsset(
+    orgId: string,
+    viewerUserId: string,
+    avatarId: string
+  ): Promise<{ mimeType: string; buffer: Buffer; byteSize: number }> {
+    const cleanId = avatarId.trim();
+    if (!BOT_AVATAR_ID_RE.test(cleanId)) {
+      throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到该头像资源。");
+    }
+
+    const res = await this.db.query<BotAvatarRow>(
+      "SELECT * FROM cc_bot_avatars WHERE id = $1 AND org_id = $2 LIMIT 1",
+      [cleanId, orgId]
+    );
+    const asset = res.rows[0];
+    if (!asset) {
+      throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到该头像资源。");
+    }
+
+    if (!asset.bot_id) {
+      if (asset.owner_user_id !== viewerUserId) {
+        throw new HttpError(403, "AVATAR_ACCESS_DENIED", "无权查看该头像。");
+      }
+    } else {
+      const botRes = await this.db.query<BotRow>(
+        "SELECT * FROM cc_bots WHERE id = $1 AND org_id = $2 LIMIT 1",
+        [asset.bot_id, orgId]
+      );
+      const bot = botRes.rows[0];
+      if (!bot) {
+        throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到该头像资源。");
+      }
+      let allowed = await this.canUserAccessBot(bot, viewerUserId);
+      if (!allowed) {
+        const coGroupRes = await this.db.query<{ present: number }>(
+          `SELECT 1 AS present
+           FROM cc_session_participants p_bot
+           JOIN cc_session_participants p_user
+             ON p_user.session_id = p_bot.session_id
+           JOIN cc_cloud_sessions s
+             ON s.id = p_bot.session_id
+           WHERE s.org_id = $1
+             AND s.kind = 'group'
+             AND p_bot.participant_type = 'bot'
+             AND p_bot.participant_id = $2
+             AND p_user.participant_type = 'user'
+             AND p_user.participant_id = $3
+           LIMIT 1`,
+          [orgId, bot.id, viewerUserId]
+        );
+        allowed = Boolean(coGroupRes.rows[0]);
+      }
+      if (!allowed) {
+        throw new HttpError(403, "AVATAR_ACCESS_DENIED", "无权查看该头像。");
+      }
+    }
+
+    return {
+      mimeType: asset.mime_type,
+      buffer: Buffer.from(asset.data_base64, "base64"),
+      byteSize: Number(asset.byte_size)
+    };
+  }
+
+  private async resolveAvatarForWrite(
+    tx: PgQueryable,
+    orgId: string,
+    ownerUserId: string,
+    targetBotId: string | null,
+    avatarInput: BotAvatarInput | undefined,
+    fallbackPreset: { presetId: BotAvatarPresetId; color: BotAvatarColor } = DEFAULT_BOT_AVATAR
+  ): Promise<{
+    avatarKind: "preset" | "upload";
+    avatarPresetId: BotAvatarPresetId;
+    avatarColor: BotAvatarColor;
+    avatarAssetId: string | null;
+  }> {
+    if (!avatarInput) {
+      return {
+        avatarKind: "preset",
+        avatarPresetId: fallbackPreset.presetId,
+        avatarColor: fallbackPreset.color,
+        avatarAssetId: null
+      };
+    }
+
+    if (avatarInput.kind === "preset") {
+      if (
+        !BOT_AVATAR_PRESET_SET.has(avatarInput.presetId) ||
+        !BOT_AVATAR_COLOR_SET.has(avatarInput.color)
+      ) {
+        throw new HttpError(400, "VALIDATION_ERROR", "头像配置无效。");
+      }
+      return {
+        avatarKind: "preset",
+        avatarPresetId: avatarInput.presetId,
+        avatarColor: avatarInput.color,
+        avatarAssetId: null
+      };
+    }
+
+    const cleanAssetId = avatarInput.avatarId.trim();
+    if (!BOT_AVATAR_ID_RE.test(cleanAssetId)) {
+      throw new HttpError(400, "INVALID_AVATAR_ASSET", "上传的头像已失效，请重新选择图片");
+    }
+    const assetRes = await tx.query<BotAvatarRow>(
+      "SELECT id, org_id, owner_user_id, bot_id FROM cc_bot_avatars WHERE id = $1 AND org_id = $2 FOR UPDATE",
+      [cleanAssetId, orgId]
+    );
+    const asset = assetRes.rows[0];
+    if (!asset) {
+      throw new HttpError(400, "INVALID_AVATAR_ASSET", "上传的头像已失效，请重新选择图片");
+    }
+    const ownedUnattached = asset.bot_id === null && asset.owner_user_id === ownerUserId;
+    const sameBotAsset = targetBotId !== null && asset.bot_id === targetBotId;
+    if (!ownedUnattached && !sameBotAsset) {
+      throw new HttpError(403, "AVATAR_ACCESS_DENIED", "无权使用该头像图片");
+    }
+
+    return {
+      avatarKind: "upload",
+      avatarPresetId: fallbackPreset.presetId,
+      avatarColor: fallbackPreset.color,
+      avatarAssetId: cleanAssetId
+    };
+  }
+
   async createBot(
     orgId: string,
     owner: { userId: string; email: string; sourceIp?: string },
-    input: { name: string; instructions?: string }
+    input: { name: string; instructions?: string; avatar?: BotAvatarInput }
   ): Promise<{ bot: BotDetail; session: SessionSummary }> {
     const name = input.name.trim();
     if (!name) {
@@ -715,14 +1034,44 @@ export class CloudBotService {
     let sessionRow!: ChatSessionRow;
 
     await this.db.transaction(async (tx) => {
+      const resolvedAvatar = await this.resolveAvatarForWrite(
+        tx,
+        orgId,
+        owner.userId,
+        null,
+        input.avatar,
+        DEFAULT_BOT_AVATAR
+      );
+
       const botRes = await tx.query<BotRow>(
         `INSERT INTO cc_bots (
-           id, org_id, owner_user_id, name, instructions, memory_content, dm_session_id, runtime_space_id
-         ) VALUES ($1, $2, $3, $4, $5, '', $6, $7)
+           id, org_id, owner_user_id, name, instructions, memory_content,
+           avatar_kind, avatar_preset_id, avatar_color, avatar_asset_id,
+           dm_session_id, runtime_space_id
+         ) VALUES ($1, $2, $3, $4, $5, '', $6, $7, $8, $9, $10, $11)
          RETURNING *`,
-        [botId, orgId, owner.userId, name, instructions, dmSessionId, runtimeSpaceId]
+        [
+          botId,
+          orgId,
+          owner.userId,
+          name,
+          instructions,
+          resolvedAvatar.avatarKind,
+          resolvedAvatar.avatarPresetId,
+          resolvedAvatar.avatarColor,
+          resolvedAvatar.avatarAssetId,
+          dmSessionId,
+          runtimeSpaceId
+        ]
       );
       botRow = botRes.rows[0]!;
+
+      if (resolvedAvatar.avatarKind === "upload" && resolvedAvatar.avatarAssetId) {
+        await tx.query("UPDATE cc_bot_avatars SET bot_id = $1 WHERE id = $2", [
+          botId,
+          resolvedAvatar.avatarAssetId
+        ]);
+      }
 
       const sessRes = await tx.query<ChatSessionRow>(
         `INSERT INTO cc_cloud_sessions (
@@ -788,12 +1137,13 @@ export class CloudBotService {
 
   async updateBot(
     orgId: string,
-    actor: { userId: string; email?: string; isAdmin?: boolean },
+    actor: { userId: string; email?: string; isAdmin?: boolean; sourceIp?: string },
     patch: {
       botId: string;
       name?: string;
       instructions?: string;
       memoryContent?: string;
+      avatar?: BotAvatarInput;
       shareScope?: BotShareScope;
       sharedUserIds?: string[];
     }
@@ -862,15 +1212,71 @@ export class CloudBotService {
       values.push(nextShareScope);
       sets.push(`share_scope = $${values.length}`);
     }
-    values.push(existing.id);
+
+    const fallbackPreset = {
+      presetId:
+        existing.avatar_preset_id && BOT_AVATAR_PRESET_SET.has(existing.avatar_preset_id)
+          ? (existing.avatar_preset_id as BotAvatarPresetId)
+          : DEFAULT_BOT_AVATAR.presetId,
+      color:
+        existing.avatar_color && BOT_AVATAR_COLOR_SET.has(existing.avatar_color)
+          ? (existing.avatar_color as BotAvatarColor)
+          : DEFAULT_BOT_AVATAR.color
+    };
 
     let updated!: BotRow;
     await this.db.transaction(async (tx) => {
+      const txSets = [...sets];
+      const txValues = [...values];
+      let resolvedAvatar:
+        | {
+            avatarKind: "preset" | "upload";
+            avatarPresetId: BotAvatarPresetId;
+            avatarColor: BotAvatarColor;
+            avatarAssetId: string | null;
+          }
+        | undefined;
+
+      if (patch.avatar !== undefined) {
+        resolvedAvatar = await this.resolveAvatarForWrite(
+          tx,
+          orgId,
+          actor.userId,
+          existing.id,
+          patch.avatar,
+          fallbackPreset
+        );
+        txValues.push(resolvedAvatar.avatarKind);
+        txSets.push(`avatar_kind = $${txValues.length}`);
+        txValues.push(resolvedAvatar.avatarPresetId);
+        txSets.push(`avatar_preset_id = $${txValues.length}`);
+        txValues.push(resolvedAvatar.avatarColor);
+        txSets.push(`avatar_color = $${txValues.length}`);
+        txValues.push(resolvedAvatar.avatarAssetId);
+        txSets.push(`avatar_asset_id = $${txValues.length}`);
+      }
+
+      txValues.push(existing.id);
       const updatedRes = await tx.query<BotRow>(
-        `UPDATE cc_bots SET ${sets.join(", ")} WHERE id = $${values.length} RETURNING *`,
-        values
+        `UPDATE cc_bots SET ${txSets.join(", ")} WHERE id = $${txValues.length} RETURNING *`,
+        txValues
       );
       updated = updatedRes.rows[0]!;
+
+      if (resolvedAvatar) {
+        if (resolvedAvatar.avatarKind === "upload" && resolvedAvatar.avatarAssetId) {
+          await tx.query("UPDATE cc_bot_avatars SET bot_id = $1 WHERE id = $2", [
+            updated.id,
+            resolvedAvatar.avatarAssetId
+          ]);
+          await tx.query("DELETE FROM cc_bot_avatars WHERE bot_id = $1 AND id <> $2", [
+            updated.id,
+            resolvedAvatar.avatarAssetId
+          ]);
+        } else {
+          await tx.query("DELETE FROM cc_bot_avatars WHERE bot_id = $1", [updated.id]);
+        }
+      }
 
       if (patch.memoryContent !== undefined) {
         await tx.query(
@@ -896,6 +1302,25 @@ export class CloudBotService {
         }
       }
     });
+
+    await this.audit
+      .record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email || actor.userId,
+        action: "bot.update",
+        targetType: "bot",
+        targetId: updated.id,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: {
+          nameUpdated: patch.name !== undefined,
+          avatarUpdated: patch.avatar !== undefined,
+          avatarKind: updated.avatar_kind ?? "preset",
+          shareScope: updated.share_scope
+        }
+      })
+      .catch(() => {});
 
     if (patch.name !== undefined) {
       await this.db.query(
@@ -1038,6 +1463,8 @@ export class CloudBotService {
       await tx.query("DELETE FROM cc_cloud_sessions WHERE kind = 'bot_dm' AND bot_id = $1", [
         row.id
       ]);
+      await tx.query("UPDATE cc_bots SET avatar_asset_id = NULL WHERE id = $1", [row.id]);
+      await tx.query("DELETE FROM cc_bot_avatars WHERE bot_id = $1", [row.id]);
       await tx.query("DELETE FROM cc_bots WHERE id = $1", [row.id]);
     });
 
@@ -1370,10 +1797,18 @@ export class CloudBotService {
       added_by_user_id: string | null;
       user_name: string | null;
       bot_name: string | null;
+      avatar_kind: string | null;
+      avatar_preset_id: string | null;
+      avatar_color: string | null;
+      avatar_asset_id: string | null;
     }>(
       `SELECT p.participant_type, p.participant_id, p.added_by_user_id,
               u.display_name AS user_name,
-              b.name AS bot_name
+              b.name AS bot_name,
+              b.avatar_kind,
+              b.avatar_preset_id,
+              b.avatar_color,
+              b.avatar_asset_id
        FROM cc_session_participants p
        LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
        LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
@@ -1398,6 +1833,7 @@ export class CloudBotService {
           type: r.participant_type,
           id: r.participant_id,
           name: (r.participant_type === "user" ? r.user_name : r.bot_name) || r.participant_id,
+          ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
           ...(opts?.sessionKind === "group" ? { canRemove } : {})
         };
       });
@@ -1557,6 +1993,54 @@ export class CloudBotService {
     };
   }
 
+  private async hydrateChatEventSenders(
+    envelopes: HarnessEventEnvelope[]
+  ): Promise<HarnessEventEnvelope[]> {
+    const botIds = new Set<string>();
+    for (const env of envelopes) {
+      if ("sender" in env.event && env.event.sender?.kind === "bot" && env.event.sender.id) {
+        botIds.add(env.event.sender.id);
+      }
+    }
+    if (botIds.size === 0) {
+      return envelopes;
+    }
+    const botRes = await this.db.query<{
+      id: string;
+      name: string;
+      avatar_kind: string | null;
+      avatar_preset_id: string | null;
+      avatar_color: string | null;
+      avatar_asset_id: string | null;
+    }>(
+      `SELECT id, name, avatar_kind, avatar_preset_id, avatar_color, avatar_asset_id
+       FROM cc_bots
+       WHERE id = ANY($1::text[])`,
+      [Array.from(botIds)]
+    );
+    const botMap = new Map(botRes.rows.map((r) => [r.id, r]));
+    return envelopes.map((env) => {
+      if (!("sender" in env.event) || env.event.sender?.kind !== "bot") {
+        return env;
+      }
+      const liveBot = botMap.get(env.event.sender.id);
+      if (!liveBot) {
+        return env;
+      }
+      return {
+        ...env,
+        event: {
+          ...env.event,
+          sender: {
+            ...env.event.sender,
+            name: liveBot.name,
+            avatar: mapBotAvatar(liveBot)
+          }
+        }
+      };
+    });
+  }
+
   async readChatEventsAfter(
     sessionId: string,
     afterSeq: number,
@@ -1583,7 +2067,7 @@ export class CloudBotService {
         out.push(env);
       }
     }
-    return out;
+    return this.hydrateChatEventSenders(out);
   }
 
   private async appendChatEvent(
@@ -1935,7 +2419,10 @@ export class CloudBotService {
   private async emitBotShortReply(
     sessionId: string,
     runId: string,
-    bot: Pick<BotRow, "id" | "name">,
+    bot: Pick<
+      BotRow,
+      "id" | "name" | "avatar_kind" | "avatar_preset_id" | "avatar_color" | "avatar_asset_id"
+    >,
     content: string,
     isGroup: boolean
   ): Promise<void> {
@@ -1954,7 +2441,8 @@ export class CloudBotService {
         sender: {
           kind: "bot",
           id: bot.id,
-          name: bot.name
+          name: bot.name,
+          avatar: mapBotAvatar(bot)
         }
       },
       { previewText: preview }
@@ -2620,7 +3108,8 @@ export class CloudBotService {
           sender: {
             kind: "bot",
             id: bot.id,
-            name: bot.name
+            name: bot.name,
+            avatar: mapBotAvatar(bot)
           }
         },
         {
