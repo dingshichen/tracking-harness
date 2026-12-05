@@ -183,6 +183,14 @@ async function setAdminTheme(adminPage, preference = "dark", { onlyIfVisible = f
   return true;
 }
 
+async function findSidebarSessionButton(page, sessionId) {
+  const row = page.locator(`[data-session-id="${sessionId}"] > button:first-child`);
+  const expand = page.getByRole("button", { name: "展开全部聊天" });
+  await row.or(expand).first().waitFor({ state: "visible", timeout: 10_000 });
+  if (!(await row.isVisible())) await expand.click();
+  return row;
+}
+
 async function collectDomTelemetry(page) {
   return page.evaluate(() => {
     const doc = document.documentElement;
@@ -7116,9 +7124,9 @@ async function main() {
           throw new Error("10d 设备 A 发起后未在 /api/me/active-sessions 发现运行中会话");
         }
 
-        // 3. 设备 B 主动触发同步聚焦后在「运行中」置顶区发现该会话，点击进入实时只读跟随态
+        // 3. 设备 B 主动触发同步聚焦后在对话记录中找到该会话，点击进入实时只读跟随态
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const runningItemB = pageB.getByTestId(`sidebar-running-item-${runningSessionId}`);
+        const runningItemB = await findSidebarSessionButton(pageB, runningSessionId);
         await runningItemB.waitFor({ state: "visible", timeout: 8_000 });
         await runningItemB.click();
 
@@ -7156,7 +7164,7 @@ async function main() {
         const deviceAReadonlyShot = await snap(page, "10d-remote-takeover-device-a-readonly.png");
 
         // 5. 设备 B 在运行中直接发送补充纠偏指令，验证两端实时同步完成结果
-        const steerInputB = pageB.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        const steerInputB = pageB.locator('textarea[aria-label="向运行中的助手发送补充指令"]');
         await steerInputB.waitFor({ state: "visible", timeout: 8_000 });
         await steerInputB.fill("仅汇总跨端接管结论");
         await pageB.locator('button[aria-label="发送补充指令"]').click();
@@ -7829,7 +7837,7 @@ async function main() {
 
         // 4. 设备 B 通过侧边栏活跃区发现 awaiting_takeover 会话并点击接手
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const takeoverRowB = pageB.getByTestId(`sidebar-running-item-${takeoverSess.id}`);
+        const takeoverRowB = await findSidebarSessionButton(pageB, takeoverSess.id);
         await takeoverRowB.waitFor({ state: "visible", timeout: 10_000 });
         await takeoverRowB.click();
         await pageB
@@ -8046,14 +8054,14 @@ async function main() {
         }
 
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const abortItemB = pageB.getByTestId(`sidebar-running-item-${sAbortId}`);
+        const abortItemB = await findSidebarSessionButton(pageB, sAbortId);
         await abortItemB.waitFor({ state: "visible", timeout: 8_000 });
         await abortItemB.click();
 
         await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 8_000 });
         if (
-          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
-          (await pageB.locator('button:has-text("停止")').count()) !== 0
+          (await pageB.locator('textarea[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('[data-testid="composer-stop-btn"]').count()) !== 0
         ) {
           throw new Error("18a 观察者未接管前不应显示纠偏输入框或停止按钮");
         }
@@ -8080,7 +8088,7 @@ async function main() {
         await pageB.getByTestId("remote-control-confirm-btn").click();
         await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
 
-        const stopBtnB = pageB.locator('button:has-text("停止")');
+        const stopBtnB = pageB.locator('[data-testid="composer-stop-btn"]');
         await stopBtnB.waitFor({ state: "visible", timeout: 5_000 });
         await stopBtnB.click();
         await stopBtnB.waitFor({ state: "hidden", timeout: 10_000 });
@@ -8099,8 +8107,8 @@ async function main() {
           throw new Error(`18a 设备 A 横幅未展示「已在其他设备被接管」: ${bannerAText}`);
         }
         if (
-          (await page.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
-          (await page.locator('button:has-text("停止")').count()) !== 0
+          (await page.locator('textarea[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await page.locator('[data-testid="composer-stop-btn"]').count()) !== 0
         ) {
           throw new Error("18a 设备 A 被接管并中止后不应保留运行控制条");
         }
@@ -8145,7 +8153,7 @@ async function main() {
         createdSessionIds.push(sSteerId);
 
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const steerItemB = pageB.getByTestId(`sidebar-running-item-${sSteerId}`);
+        const steerItemB = await findSidebarSessionButton(pageB, sSteerId);
         await steerItemB.waitFor({ state: "visible", timeout: 8_000 });
         await steerItemB.click();
 
@@ -8167,7 +8175,7 @@ async function main() {
           throw new Error("18b 原设备在被接管后仍能发送 session.steer");
         }
 
-        const steerInputB = pageB.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        const steerInputB = pageB.locator('textarea[aria-label="向运行中的助手发送补充指令"]');
         await steerInputB.waitFor({ state: "visible", timeout: 8_000 });
         await steerInputB.fill("门禁173跨端纠偏生效");
         await pageB.locator('button[aria-label="发送补充指令"]').click();
@@ -8216,7 +8224,7 @@ async function main() {
         await page.locator("text=需要工具审批：write_file").waitFor({ state: "visible", timeout: 10_000 });
 
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const approvalItemB = pageB.getByTestId(`sidebar-running-item-${sApprovalId}`);
+        const approvalItemB = await findSidebarSessionButton(pageB, sApprovalId);
         await approvalItemB.waitFor({ state: "visible", timeout: 8_000 });
         await approvalItemB.click();
 
@@ -8294,7 +8302,7 @@ async function main() {
         createdSessionIds.push(sClarifyId);
 
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const clarifyItemB = pageB.getByTestId(`sidebar-running-item-${sClarifyId}`);
+        const clarifyItemB = await findSidebarSessionButton(pageB, sClarifyId);
         await clarifyItemB.waitFor({ state: "visible", timeout: 8_000 });
         await clarifyItemB.click();
 
@@ -8747,7 +8755,7 @@ async function main() {
 
         // 5. 设备 B 前端界面发现运行中会话并打开，验证显示「未开放接管」且无任何接管/操控入口
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const deniedItemB = pageB.getByTestId(`sidebar-running-item-${sDeniedId}`);
+        const deniedItemB = await findSidebarSessionButton(pageB, sDeniedId);
         await deniedItemB.waitFor({ state: "visible", timeout: 8_000 });
         const sidebarItemTextB = (await deniedItemB.textContent()) ?? "";
         if (!sidebarItemTextB.includes("未开放接管") || sidebarItemTextB.includes("可接管")) {
@@ -8764,8 +8772,8 @@ async function main() {
         if (
           (await pageB.getByTestId("remote-control-takeover-btn").count()) !== 0 ||
           (await pageB.getByTestId("remote-control-confirm-bar").count()) !== 0 ||
-          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
-          (await pageB.locator('button:has-text("停止")').count()) !== 0
+          (await pageB.locator('textarea[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('[data-testid="composer-stop-btn"]').count()) !== 0
         ) {
           throw new Error("20 未开放远程接管时设备 B 不得展示接管按钮、确认条、纠偏输入框或停止按钮");
         }
@@ -8787,7 +8795,7 @@ async function main() {
         if ((await page.getByTestId("remote-control-taken-over-banner").count()) !== 0) {
           throw new Error("20 原设备 A 不应出现被接管横幅");
         }
-        const steerInputA = page.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        const steerInputA = page.locator('textarea[aria-label="向运行中的助手发送补充指令"]');
         await steerInputA.waitFor({ state: "visible", timeout: 5_000 });
         await steerInputA.fill("原设备保持控制权210");
         await page.locator('button[aria-label="发送补充指令"]').click();
@@ -9022,7 +9030,7 @@ async function main() {
 
         // 3. 设备 B 打开该会话，校验仅展示「待接管」且无观察者抢权横幅；只关闭接管面板不得提交 resumeTakeover
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const takeoverRowB = pageB.getByTestId(`sidebar-running-item-${takeoverSessionId}`);
+        const takeoverRowB = await findSidebarSessionButton(pageB, takeoverSessionId);
         await takeoverRowB.waitFor({ state: "visible", timeout: 10_000 });
         const rowTextB = (await takeoverRowB.textContent()) ?? "";
         if (!rowTextB.includes("待接管") || rowTextB.includes("未开放接管")) {
@@ -9571,7 +9579,7 @@ async function main() {
 
         // 3. 设备 B 聚焦发现运行中会话并接管（epoch 2），设备 A 实时进入被接管只读态
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const runningItemB = pageB.getByTestId(`sidebar-running-item-${reclaimSessionId}`);
+        const runningItemB = await findSidebarSessionButton(pageB, reclaimSessionId);
         await runningItemB.waitFor({ state: "visible", timeout: 8_000 });
         await runningItemB.click();
 
@@ -9581,7 +9589,7 @@ async function main() {
         await pageB.getByTestId("remote-control-confirm-btn").click();
 
         await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "hidden", timeout: 8_000 });
-        await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
+        await pageB.locator('textarea[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
         await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "visible", timeout: 8_000 });
         await page.getByTestId("remote-control-reclaim-btn").waitFor({ state: "visible", timeout: 5_000 });
         await expandInspectorIfNeeded(page);
@@ -9616,8 +9624,8 @@ async function main() {
 
         // 5. 校验双向实时同步：设备 A 恢复唯一控制权，设备 B 实时退回「已在其他设备被接管」只读跟随
         await page.getByTestId("remote-control-taken-over-banner").waitFor({ state: "hidden", timeout: 8_000 });
-        await page.locator('input[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
-        await page.locator('button:has-text("停止")').waitFor({ state: "visible", timeout: 5_000 });
+        await page.locator('textarea[aria-label="向运行中的助手发送补充指令"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page.locator('[data-testid="composer-stop-btn"]').waitFor({ state: "visible", timeout: 5_000 });
         if ((await page.locator('[data-testid="environment-control-holder"]').count()) > 0) {
           throw new Error("22 设备 A 收回控制权后，检查器控制权异常徽章应隐藏");
         }
@@ -9630,8 +9638,8 @@ async function main() {
           throw new Error(`22 设备 B 失权检查器文本异常: ${holderBDisplaced}`);
         }
         if (
-          (await pageB.locator('input[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
-          (await pageB.locator('button:has-text("停止")').count()) !== 0
+          (await pageB.locator('textarea[aria-label="向运行中的助手发送补充指令"]').count()) !== 0 ||
+          (await pageB.locator('[data-testid="composer-stop-btn"]').count()) !== 0
         ) {
           throw new Error("22 设备 B 被收回后不得保留纠偏输入框或停止按钮");
         }
@@ -9705,7 +9713,7 @@ async function main() {
         }
 
         // 8. 原设备 A 发送合法纠偏指令，双端实时同步完成且不含非法指令
-        const steerInputA = page.locator('input[aria-label="向运行中的助手发送补充指令"]');
+        const steerInputA = page.locator('textarea[aria-label="向运行中的助手发送补充指令"]');
         await steerInputA.fill("原设备收回控制权成功212");
         await page.locator('button[aria-label="发送补充指令"]').click();
 
@@ -15650,7 +15658,7 @@ async function main() {
         await pollSessionStatus(sRunningId, "running", "running");
 
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const runningItemB = pageB.getByTestId(`sidebar-running-item-${sRunningId}`);
+        const runningItemB = await findSidebarSessionButton(pageB, sRunningId);
         await runningItemB.waitFor({ state: "visible", timeout: 10_000 });
         await runningItemB.click();
         await pageB.getByTestId("remote-control-observer-banner").waitFor({ state: "visible", timeout: 10_000 });
@@ -17006,7 +17014,7 @@ async function main() {
 
         // 设备 B 接手打开该会话并校验 #166 文案
         await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-        const rowB = pageB.getByTestId(`sidebar-running-item-${takeoverSess.id}`);
+        const rowB = await findSidebarSessionButton(pageB, takeoverSess.id);
         await rowB.waitFor({ state: "visible", timeout: 10_000 });
         await rowB.click();
         await pageB
@@ -17071,7 +17079,7 @@ async function main() {
             await pageB.locator('[data-testid="composer-reopen-takeover-btn"]').click();
           } else {
             await pageB.evaluate(() => window.dispatchEvent(new Event("focus")));
-            const reloadRowB = pageB.getByTestId(`sidebar-running-item-${takeoverSess.id}`);
+            const reloadRowB = await findSidebarSessionButton(pageB, takeoverSess.id);
             await reloadRowB.waitFor({ state: "visible", timeout: 10_000 });
             await reloadRowB.click();
           }

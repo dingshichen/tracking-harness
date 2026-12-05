@@ -1553,19 +1553,11 @@ export const LeftSidebar: React.FC = () => {
       {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
         {(() => {
-          const localRunning = activeSessions.filter(
-            (s) => !isBotOrGroupSession(s) && isSessionActiveOrAwaiting(s.status)
-          );
           const sessionsById = new Set(sessions.map((s) => s.id));
-          const cloudRunning =
-            executionMode === "local-daemon"
-              ? activeCloudSessions.filter((entry) => !isBotOrGroupSession(entry.session))
-              : activeCloudSessions.filter(
-                  (entry) =>
-                    !isBotOrGroupSession(entry.session) &&
-                    !sessionsById.has(entry.session.id)
-                );
-          if (localRunning.length === 0 && cloudRunning.length === 0) {
+          const cloudRunning = activeCloudSessions.filter(
+            ({ session }) => !isBotOrGroupSession(session) && !sessionsById.has(session.id)
+          );
+          if (cloudRunning.length === 0) {
             return null;
           }
           return (
@@ -1573,42 +1565,10 @@ export const LeftSidebar: React.FC = () => {
               <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted">
                 <span>运行中</span>
                 <span className="font-code text-[10px]">
-                  {localRunning.length + cloudRunning.length}
+                  {cloudRunning.length}
                 </span>
               </div>
               <div className="space-y-0.5">
-                {localRunning.map((item) => {
-                  const titleText = formatSessionTitleForDisplay(item.title);
-                  const isRemote = Boolean(
-                    item.control?.controllerClientId && item.control.controllerClientId !== clientId
-                  );
-                  const tagText =
-                    item.control?.allowRemoteControl === false
-                      ? item.status === "awaiting_takeover"
-                        ? formatSessionStatusLabel(item.status)
-                        : `${formatSessionStatusLabel(item.status)} · 未开放接管`
-                      : isRemote
-                        ? `${formatSessionStatusLabel(item.status)} · 可接管`
-                        : formatSessionStatusLabel(item.status);
-                  return (
-                    <SidebarListRow
-                      key={`run-${item.id}`}
-                      size="session"
-                      active={item.id === effectiveSelectedSessionId}
-                      tone={item.id === effectiveSelectedSessionId ? "primary" : "secondary"}
-                      mainTestId={`sidebar-running-item-${item.id}`}
-                      title={`${titleText} · ${tagText}`}
-                      onClick={() => void selectSession(item.id, true)}
-                      mainTrailing={
-                        <span className="ml-auto max-w-[92px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
-                          {tagText}
-                        </span>
-                      }
-                    >
-                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
-                    </SidebarListRow>
-                  );
-                })}
                 {cloudRunning.map((entry) => {
                   const titleText = formatSessionTitleForDisplay(entry.session.title);
                   const isCloudMode = executionMode === "cloud";
