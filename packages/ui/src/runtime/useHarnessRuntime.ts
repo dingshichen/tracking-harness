@@ -8,6 +8,8 @@ import {
 import { getEnabledModels, type SessionStatus } from "@tracking-harness/protocol";
 import {
   isAwaitingInterruptStatus,
+  isImChatSession,
+  resolveActiveSession,
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage
@@ -119,11 +121,22 @@ export function useHarnessRuntime() {
         .trim();
       const store = useHarnessStore.getState();
       if (!text && store.pendingAttachments.length === 0) return;
-      if (getEnabledModels(store.settings).length === 0) {
+      const isIm = isImChatSession(resolveActiveSession(store));
+      if (!isIm && getEnabledModels(store.settings).length === 0) {
         store.setModalOpen("settings", true);
         return;
       }
-      const ok = await sendMessage(text);
+      const replyTarget = isIm ? store.composerReplyTarget : null;
+      const ok = await sendMessage(
+        text,
+        replyTarget
+          ? {
+              replyToMessageId: replyTarget.messageId,
+              replyMode: "quote",
+              replyPreview: replyTarget
+            }
+          : undefined
+      );
       if (!ok) {
         const errMsg = useHarnessStore.getState().sessionError?.message || "发送消息失败";
         throw new MessageNotSentError(errMsg);

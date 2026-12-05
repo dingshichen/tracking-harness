@@ -1471,6 +1471,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               attachments: parsedSend.data.attachments as AttachmentRef[],
               ...(parsedSend.data.replyToMessageId
                 ? { replyToMessageId: parsedSend.data.replyToMessageId }
+                : {}),
+              ...(parsedSend.data.replyMode
+                ? { replyMode: parsedSend.data.replyMode }
+                : {}),
+              ...(parsedSend.data.replyPreview
+                ? { replyPreview: parsedSend.data.replyPreview }
                 : {})
             }
           );

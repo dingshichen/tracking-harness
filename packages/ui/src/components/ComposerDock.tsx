@@ -13,6 +13,7 @@ import {
   Check,
   ChevronRight,
   Clock,
+  CornerUpLeft,
   FolderPlus,
   ImagePlus,
   Loader2,
@@ -423,6 +424,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     sendSideChat,
     pendingComposerInsertion,
     clearPendingComposerInsertion,
+    composerReplyTarget,
+    composerDraftSessionId,
+    composerDraftEpoch,
+    setComposerTextDraft,
+    setComposerReplyTarget,
     openFilePreview,
     showToast,
     client
@@ -553,7 +559,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   };
   const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
   const visionUnsupported = Boolean(
-    activeSession?.kind !== "user_dm" &&
+    !isCloudImSession &&
       activeModel &&
       hasImageAttachment &&
       !activeModel.supportsVision
@@ -582,7 +588,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||
     isCloudOfflineReadOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
-    (visionUnsupported && (isCloudImSession || !isLocalSlashCommand(inputValue))) ||
+    (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
     (!hasText && !hasPendingAttachments);
   const awaitingKind =
     pendingInterrupt?.kind ??
@@ -654,9 +660,59 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const setComposerText = useCallback(
     (next: string) => {
       aui.composer.setText(next);
+      setComposerTextDraft(next);
     },
-    [aui]
+    [aui, setComposerTextDraft]
   );
+
+  // #356 按当前会话隔离未发送草稿：切换或重置会话时恢复目标会话文本，避免旧输入串入其他 Bot 或群聊
+  const draftScopeId =
+    (loadingSessionId ? composerDraftSessionId : activeSessionId) ??
+    activeSessionId ??
+    "__none__";
+  const currentDraftKey = `${draftScopeId}:${executionMode}:${composerDraftEpoch}`;
+  const syncedDraftKeyRef = useRef<string | null>(null);
+  const skipNextInputSyncKeyRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (syncedDraftKeyRef.current !== currentDraftKey) {
+      syncedDraftKeyRef.current = currentDraftKey;
+      const targetText = useHarnessStore.getState().composerText;
+      if (aui.composer.getState().text !== targetText) {
+        skipNextInputSyncKeyRef.current = currentDraftKey;
+        aui.composer.setText(targetText);
+      } else {
+        skipNextInputSyncKeyRef.current = null;
+      }
+    }
+  }, [aui, currentDraftKey]);
+
+  useEffect(() => {
+    if (syncedDraftKeyRef.current !== currentDraftKey) return;
+    if (skipNextInputSyncKeyRef.current === currentDraftKey) {
+      skipNextInputSyncKeyRef.current = null;
+      return;
+    }
+    const liveText = aui.composer.getState().text;
+    if (liveText !== inputValue) return;
+    if (useHarnessStore.getState().composerText !== inputValue) {
+      setComposerTextDraft(inputValue);
+    }
+  }, [aui, currentDraftKey, inputValue, setComposerTextDraft]);
+
+  // 当前会话主动点选「引用」时聚焦输入框；跨会话恢复草稿时不抢夺焦点
+  const prevReplyScopeRef = useRef<{ draftKey: string; messageId: string | null }>({
+    draftKey: currentDraftKey,
+    messageId: composerReplyTarget?.messageId ?? null
+  });
+  useEffect(() => {
+    const nextMsgId = composerReplyTarget?.messageId ?? null;
+    const prev = prevReplyScopeRef.current;
+    prevReplyScopeRef.current = { draftKey: currentDraftKey, messageId: nextMsgId };
+    if (prev.draftKey === currentDraftKey && nextMsgId && nextMsgId !== prev.messageId) {
+      focusComposerInput(false);
+    }
+  }, [composerReplyTarget, currentDraftKey, focusComposerInput]);
 
   // 响应外部区域（对话引用、代码块、文件树 @路径）向输入框插入文本
   useEffect(() => {
@@ -696,7 +752,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     return Array.from(groups.values());
   }, [enabledModels, settings?.providers]);
 
-  const showModelWarning = modelWarning && enabledModels.length === 0;
+  const needsWorkbenchModel = !isCloudImSession && enabledModels.length === 0;
+  const showModelWarning = modelWarning && needsWorkbenchModel;
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
   const atMatch = inputValue.match(/@([^\s@]*)$/);
@@ -1018,7 +1075,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   const getEffectiveSessionId = () => {
     const state = useHarnessStore.getState();
-    return state.loadingSessionId ?? state.activeSessionId;
+    return state.loadingSessionId
+      ? (state.composerDraftSessionId ?? state.activeSessionId)
+      : state.activeSessionId;
   };
 
   /**
@@ -1376,7 +1435,19 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     sendingAttachmentsRef.current.add(sessionKey);
     setSendingAttachmentsBySession((prev) => ({ ...prev, [sessionKey]: true }));
     try {
-      const ok = await sendMessage("");
+      const state = useHarnessStore.getState();
+      const replyTarget =
+        isBotOrGroupSession(resolveActiveSession(state)) ? state.composerReplyTarget : null;
+      const ok = await sendMessage(
+        "",
+        replyTarget
+          ? {
+              replyToMessageId: replyTarget.messageId,
+              replyMode: "quote",
+              replyPreview: replyTarget
+            }
+          : undefined
+      );
       if (!ok && rawInput && !aui.composer.getState().text) {
         setComposerText(rawInput);
       }
@@ -1423,7 +1494,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       }
       return "blocked";
     }
-    if (enabledModels.length === 0) {
+    if (needsWorkbenchModel) {
       e.preventDefault();
       setModelWarning(true);
       focusComposerInput();
@@ -2330,7 +2401,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             当前模型 <strong>{activeModel.label}</strong> 不支持读图，请切换支持读图的模型或在设置中开启读图能力。
           </span>
           <div className="flex items-center gap-1.5">
-            {visionModels[0] && !isCloudImSession && (
+            {visionModels[0] && (
               <button
                 type="button"
                 onClick={() => void setActiveModel(visionModels[0]!.id)}
@@ -2368,6 +2439,34 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-on-solid bg-accent"
           >
             前往设置
+          </button>
+        </div>
+      )}
+
+      {/* #361 Bot 与群聊引用回复条（置于输入框上方，可一键取消，不写入 > 引用符） */}
+      {isCloudImSession && composerReplyTarget && (
+        <div
+          data-testid="composer-reply-bar"
+          className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+            <span className="min-w-0 truncate">
+              <span className="font-medium text-fg">{composerReplyTarget.senderName}：</span>
+              <span>{composerReplyTarget.snippet}</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="composer-reply-cancel-btn"
+            aria-label="取消引用"
+            onClick={() => {
+              setComposerReplyTarget(null);
+              focusComposerInput();
+            }}
+            className="shrink-0 rounded-md p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -2522,6 +2621,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             addAttachmentOnPaste={false}
             placeholder={canControlRunningConversation ? "输入补充指令…" : composerPlaceholder}
             rows={1}
+            onChange={(e) => {
+              if (syncedDraftKeyRef.current === currentDraftKey) {
+                setComposerTextDraft(e.currentTarget.value);
+              }
+            }}
             onCompositionStart={() => {
               isComposingRef.current = true;
             }}

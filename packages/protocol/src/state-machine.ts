@@ -127,6 +127,7 @@ export const SessionSummarySchema = z.object({
   title: z.string(),
   kind: SessionKindSchema.optional(),
   botId: z.string().optional(),
+  ownerUserId: z.string().optional(),
   lastMessagePreview: z.string().optional(),
   participants: z.array(SessionParticipantSchema).optional(),
   status: SessionStatusSchema,

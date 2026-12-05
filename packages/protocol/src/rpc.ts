@@ -50,6 +50,7 @@ import {
   FileDiffRecordSchema,
   HarnessEventEnvelopeSchema,
   LocalUsageSummarySchema,
+  MessageReplyPreviewSchema,
   SessionUsageSummarySchema,
   TodoItemSchema,
   TurnCheckpointSchema
@@ -348,6 +349,8 @@ export const RpcMethodSchemas = {
       content: z.string(),
       attachments: z.array(AttachmentRefSchema).default([]),
       replyToMessageId: z.string().trim().min(1).optional(),
+      replyMode: z.enum(["thread", "quote"]).optional(),
+      replyPreview: MessageReplyPreviewSchema.optional(),
       modelId: z.string().optional(),
       permissionMode: PermissionModeSchema.optional(),
       reasoningEffort: ReasoningEffortSchema.nullable().optional(),

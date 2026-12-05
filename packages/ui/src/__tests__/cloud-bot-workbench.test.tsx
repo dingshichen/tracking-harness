@@ -36,6 +36,7 @@ import {
   resolveRightPaneVisibility,
   useHarnessStore
 } from "../store/useHarnessStore.js";
+import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 
 /**
  * 云端工作台手动创建 Bot、禁用 Bot/群聊切模型、思考与任务处理状态栏、非阻塞拍板短卡片及自定义说明/记忆测试。
@@ -1977,6 +1978,54 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   }, 15_000);
 
+  it.each(["bot_dm", "group", "direct"] as const)("applies workbench send gates only to direct sessions (%s, #366)", async (kind) => {
+    const previous = useHarnessStore.getState();
+    const now = new Date().toISOString();
+    const session: SessionSummary = {
+      id: "sess_model_gate_366", kind, title: "周报对话", status: "idle", permissionMode: "auto",
+      workspaceRoot: "", lastSeq: 1, createdAt: now, updatedAt: now
+    };
+    const image = { id: "img_366", name: "周报.png", kind: "image", path: "/周报.png", mimeType: "image/png" } as const;
+    const call = vi.fn(async (method: string) => method === "session.list" ? [session] : { runId: "run_366" });
+    const noModels = { ...baseSettings, models: [] };
+    const textOnlyModel = { ...baseSettings, models: baseSettings.models.map((m) => ({ ...m, supportsVision: false })) };
+    const isIm = kind !== "direct";
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud", activeSessionId: session.id, activeSessionStatus: "idle", sessions: [session],
+        settings: noModels, pendingAttachments: [], cloudSyncStatus: "synced", sessionSyncById: {},
+        init: vi.fn(async () => {}), bootstrapControlCenter: vi.fn(async () => {}),
+        client: { call, subscribe: () => () => {}, getBaseUrl: () => "http://127.0.0.1:17721" } as unknown as typeof previous.client
+      });
+      render(<ContextMenuProvider><WorkbenchLayout platformBridge={defaultBridge} /></ContextMenuProvider>);
+      const input = screen.getByTestId("composer-input");
+      fireEvent.change(input, { target: { value: "请看周报" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "发送消息" })));
+      const textRequest = ["session.send", { sessionId: session.id, content: "请看周报", attachments: [] }] as const;
+      if (isIm) {
+        expect(call).toHaveBeenCalledWith(...textRequest);
+        expect(screen.queryByText(/当前尚未分配可用组织模型/)).toBeNull();
+        expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
+      } else {
+        expect(call).not.toHaveBeenCalledWith(...textRequest);
+        expect(screen.getByText(/当前尚未分配可用组织模型/)).toBeTruthy();
+      }
+
+      act(() => useHarnessStore.setState({ settings: textOnlyModel, pendingAttachments: [image] }));
+      fireEvent.change(input, { target: { value: "请看图片" } });
+      const send = screen.getByRole<HTMLButtonElement>("button", { name: "发送消息" });
+      expect(send.disabled).toBe(!isIm);
+      expect(Boolean(screen.queryByTestId("vision-unsupported-warning"))).toBe(!isIm);
+      if (isIm) {
+        await act(async () => fireEvent.click(send));
+        expect(call).toHaveBeenCalledWith("session.send", { sessionId: session.id, content: "请看图片", attachments: [image] });
+      }
+    } finally {
+      cleanup();
+      useHarnessStore.setState(previous);
+    }
+  });
+
   it("disables slash command palette, slash context menu entry, and slash execution (including skills) in bot_dm and group while keeping them active in direct sessions (#263)", async () => {
     const sentPayloads: Array<Record<string, unknown>> = [];
     const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -2334,7 +2383,7 @@ describe("cloud bot & group chat workbench UI", () => {
         const menuPortal = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
         expect(menuPortal).toBeTruthy();
         expect(within(menuPortal).getByText("复制消息")).toBeTruthy();
-        expect(within(menuPortal).getByText("引用到输入框")).toBeTruthy();
+        expect(within(menuPortal).getByText("引用")).toBeTruthy();
         expect(within(menuPortal).queryByText("重新填入输入框")).toBeNull();
         expect(within(menuPortal).queryByText("编辑并重发")).toBeNull();
         expect(within(menuPortal).queryByText("从此消息分叉新会话")).toBeNull();
@@ -2352,7 +2401,7 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.contextMenu(grpAstRow);
       const grpAstMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
       expect(within(grpAstMenu).getByText("复制回复内容")).toBeTruthy();
-      expect(within(grpAstMenu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(grpAstMenu).getByText("引用")).toBeTruthy();
       expect(within(grpAstMenu).queryByText("重新生成回复")).toBeNull();
       expect(within(grpAstMenu).queryByText("从此处分叉新会话")).toBeNull();
       expect(within(grpAstMenu).queryByText("回退到此检查点")).toBeNull();
@@ -3017,7 +3066,7 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.contextMenu(dmAst);
       let menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
       expect(within(menu).getByText("复制回复内容")).toBeTruthy();
-      expect(within(menu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(menu).getByText("引用")).toBeTruthy();
       expect(within(menu).queryByText("在侧边对话中继续追问")).toBeNull();
       expect(within(menu).queryByText("在侧边对话中追问")).toBeNull();
       fireEvent.keyDown(window, { key: "Escape" });
@@ -3026,7 +3075,7 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.contextMenu(dmAst);
       menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
       expect(within(menu).getByText("复制选中内容")).toBeTruthy();
-      expect(within(menu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(menu).getByText("引用")).toBeTruthy();
       expect(within(menu).queryByText("在侧边对话中追问")).toBeNull();
       fireEvent.keyDown(window, { key: "Escape" });
 
@@ -3047,7 +3096,7 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.contextMenu(grpAst);
       menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
       expect(within(menu).getByText("复制回复内容")).toBeTruthy();
-      expect(within(menu).getByText("引用到输入框")).toBeTruthy();
+      expect(within(menu).getByText("引用")).toBeTruthy();
       expect(within(menu).queryByText("在侧边对话中继续追问")).toBeNull();
       fireEvent.keyDown(window, { key: "Escape" });
 
@@ -3255,7 +3304,15 @@ describe("cloud bot & group chat workbench UI", () => {
         </ContextMenuProvider>
       );
 
-      // 1) 实时推送 decision_timeout 与 run_failed 短提醒，各只显示 1 条短居中提醒且不弹 Toast、不渲染虚拟电脑入口
+      const botId = dmSession.botId!;
+      act(() => {
+        useHarnessStore.setState({
+          botRouterStates: [{ botId, botName: dmSession.title, state: "thinking", updatedAt: dmSession.updatedAt, optimistic: true }]
+        });
+      });
+      expect(screen.getByTestId("bot-activity-status-bar")).toBeTruthy();
+
+      // 实时失败提醒替换「思考中」，不弹 Toast、不渲染虚拟电脑入口。
       act(() => {
         const cb = listeners.get(dmSession.id);
         cb?.({
@@ -3266,7 +3323,6 @@ describe("cloud bot & group chat workbench UI", () => {
           event: {
             type: "bot.notice",
             noticeId: "ntc_live_timeout",
-            botId: "bot_watch_ui",
             botName: "巡检助手",
             content: "「执行清理缓存」仍在等待确认，处理后将继续执行。",
             reason: "system"
@@ -3280,9 +3336,9 @@ describe("cloud bot & group chat workbench UI", () => {
           event: {
             type: "bot.notice",
             noticeId: "ntc_live_fail",
-            botId: "bot_watch_ui",
-            botName: "巡检助手",
-            content: "巡检助手刚才处理未完成，稍后再试一次即可。",
+            botId,
+            botName: dmSession.title,
+            content: "当前尚未配置可用的 Bot 运行模型，请在中控管理台配置供应商与 Bot 运行模型。",
             reason: "run_failed"
           }
         });
@@ -3291,7 +3347,8 @@ describe("cloud bot & group chat workbench UI", () => {
       const dmNotices = await screen.findAllByTestId("bot-short-notice");
       expect(dmNotices).toHaveLength(2);
       expect(dmNotices[0]!.textContent).toContain("仍在等待确认");
-      expect(dmNotices[1]!.textContent).toContain("刚才处理未完成");
+      expect(dmNotices[1]!.textContent).toContain("尚未配置可用的 Bot 运行模型");
+      expect(screen.queryByTestId("bot-activity-status-bar")).toBeNull();
       expect(screen.queryByTestId("workbench-toast")).toBeNull();
       expect(screen.queryByTestId("takeover-card-open-desktop-btn")).toBeNull();
       expect(screen.queryByTestId("desktop-vnc-viewer")).toBeNull();
@@ -5061,6 +5118,89 @@ describe("cloud bot & group chat workbench UI", () => {
     });
   });
 
+  it("prevents stale bot.ticket.retry HTTP response from overwriting newer SSE completed state", async () => {
+    const failedAt = "2026-12-05T08:00:00.000Z";
+    const retriedWorkingAt = "2026-12-05T08:01:00.000Z";
+    const completedAt = "2026-12-05T08:01:00.000Z";
+    const baseTicket: BotTicketCard = {
+      ticketId: "tkt_race_1",
+      botId: "bot_sa",
+      botName: "运维排障助手",
+      sessionId: "sess_sa_dm",
+      title: "核验发布镜像摘要",
+      shortName: "img-digest",
+      state: "person/failed",
+      strength: "explicit",
+      canRetry: true,
+      preview: "上次执行失败",
+      createdAt: failedAt,
+      updatedAt: failedAt
+    };
+
+    let resolveRetryRpc!: (card: BotTicketCard) => void;
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.ticket.retry") {
+        return await new Promise<BotTicketCard>((resolve) => {
+          resolveRetryRpc = resolve;
+        });
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      activeSessionId: "sess_sa_dm",
+      lastSeenSeq: 1,
+      sessionTickets: [baseTicket],
+      selectedTicketDetail: {
+        ...baseTicket,
+        scope: "核验发布镜像摘要",
+        requestedBy: "张三",
+        originTriggerId: "trg_race_1",
+        assignments: [],
+        threads: []
+      },
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    const retryPromise = useHarnessStore.getState().retryBotTicket("bot_sa", "tkt_race_1");
+
+    // 模拟 SSE `completed` 事件在同毫秒内先于 HTTP RPC 返回抵达
+    useHarnessStore.getState().applyEventEnvelope({
+      sessionId: "sess_sa_dm",
+      seq: 2,
+      runId: "run_sa_race",
+      timestamp: completedAt,
+      event: {
+        type: "bot.ticket.updated",
+        ticket: {
+          ...baseTicket,
+          state: "completed",
+          canRetry: false,
+          ended: { at: completedAt, by: "executor", outcome: "completed" },
+          updatedAt: completedAt
+        }
+      }
+    });
+
+    // 迟到的 RPC 响应携带较早的 working 状态
+    resolveRetryRpc({
+      ...baseTicket,
+      state: "working",
+      canRetry: false,
+      updatedAt: retriedWorkingAt
+    });
+    await retryPromise;
+
+    const state = useHarnessStore.getState();
+    expect(state.sessionTickets.find((t) => t.ticketId === "tkt_race_1")?.state).toBe("completed");
+    expect(state.selectedTicketDetail?.state).toBe("completed");
+  });
+
   it("keeps BotGroupRightPanel 4 tabs single-line with clamped count in both Web and Desktop (#331)", () => {
     const now = "2026-12-03T10:00:00.000Z";
     const groupSession = {
@@ -6513,6 +6653,616 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
+  it("isolates per-session composer drafts and quote reply targets across sessions (#356)", async () => {
+    const origSelectSession = useHarnessStore.getState().selectSession;
+    const origSendMessage = useHarnessStore.getState().sendMessage;
+    const origClient = useHarnessStore.getState().client;
+    const botSession: SessionSummary = {
+      id: "sess_356_bot",
+      kind: "bot_dm",
+      botId: "bot_356",
+      title: "研发助手",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const groupSession: SessionSummary = {
+      id: "sess_356_group",
+      kind: "group",
+      title: "联调群",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      ownerUserId: "usr_me",
+      createdAt: "2026-12-05T08:05:00.000Z",
+      updatedAt: "2026-12-05T08:05:00.000Z",
+      lastMessagePreview: ""
+    };
+    const directSession: SessionSummary = {
+      id: "sess_356_direct",
+      kind: "direct",
+      title: "工作台会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:10:00.000Z",
+      updatedAt: "2026-12-05T08:10:00.000Z",
+      lastMessagePreview: ""
+    };
+
+    const sendMock = vi.fn(async (content: string) => {
+      if (content === "trigger-fail") {
+        throw new Error("发送失败");
+      }
+      // sendMessage 成功逻辑中清理草稿的行为由真实 store 实现或等效逻辑验证；这里测试真实 store 切换到空 mock send
+    });
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        sessions: [botSession, groupSession, directSession],
+        activeSessionId: botSession.id,
+        messages: [],
+        composerText: "",
+        composerReplyTarget: null,
+        composerDraftEpoch: 0,
+        sessionDrafts: {},
+        settings: baseSettings,
+        selectSession: async (sessionId: string) => {
+          const prev = useHarnessStore.getState();
+          const drafts = { ...prev.sessionDrafts };
+          if (prev.activeSessionId) {
+            drafts[prev.activeSessionId] = {
+              inlineComments: [...prev.inlineComments],
+              pendingAttachments: [...prev.pendingAttachments],
+              composerText: prev.composerText,
+              replyTarget: prev.composerReplyTarget
+            };
+          }
+          const nextDraft = drafts[sessionId];
+          useHarnessStore.setState({
+            sessionDrafts: drafts,
+            activeSessionId: sessionId,
+            messages: [],
+            composerText: nextDraft?.composerText ?? "",
+            composerReplyTarget: nextDraft?.replyTarget ?? null,
+            composerDraftEpoch: prev.composerDraftEpoch + 1,
+            inlineComments: [...(nextDraft?.inlineComments ?? [])],
+            pendingAttachments: [...(nextDraft?.pendingAttachments ?? [])]
+          });
+        }
+      });
+
+      const Harness: React.FC = () => {
+        const runtime = useHarnessRuntime();
+        return (
+          <AssistantRuntimeProvider runtime={runtime}>
+            <ComposerDock platformBridge={defaultBridge} />
+          </AssistantRuntimeProvider>
+        );
+      };
+      render(<Harness />);
+
+      const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      expect(input.value).toBe("");
+
+      // 1) 在 Bot 私聊输入草稿并设置引用目标
+      fireEvent.change(input, { target: { value: "给 Bot 的未发草稿" } });
+      act(() => {
+        useHarnessStore.getState().setComposerReplyTarget({
+          messageId: "m_bot_1",
+          senderName: "研发助手",
+          snippet: "请确认方案"
+        });
+      });
+      await waitFor(() => {
+        expect(input.value).toBe("给 Bot 的未发草稿");
+        expect(screen.getByTestId("composer-reply-bar")).toBeTruthy();
+      });
+
+      // 2) 切换到群聊：旧草稿与引用条绝不能串入
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(groupSession.id);
+      });
+      await waitFor(() => {
+        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
+        expect(screen.queryByTestId("composer-reply-bar")).toBeNull();
+      });
+
+      // 3) 在群聊输入独立草稿，切到普通工作台对话，再切回两个会话分别恢复各自草稿
+      fireEvent.change(screen.getByTestId("composer-input"), {
+        target: { value: "发往联调群的草稿" }
+      });
+      await waitFor(() => {
+        expect(useHarnessStore.getState().composerText).toBe("发往联调群的草稿");
+      });
+
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(directSession.id);
+      });
+      await waitFor(() => {
+        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
+      });
+
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(botSession.id);
+      });
+      await waitFor(() => {
+        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe(
+          "给 Bot 的未发草稿"
+        );
+        expect(screen.getByTestId("composer-reply-bar").textContent).toContain("请确认方案");
+      });
+
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(groupSession.id);
+      });
+      await waitFor(() => {
+        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe(
+          "发往联调群的草稿"
+        );
+        expect(screen.queryByTestId("composer-reply-bar")).toBeNull();
+      });
+
+      // 4) 使用真实 sendMessage 验证：发送失败保留草稿，发送成功清空当前会话草稿且不影响群聊草稿
+      const fakeClient = {
+        call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "session.send") {
+            await sendMock(String(params?.content ?? ""));
+            return { runId: "run_356", messageId: "u_356_ok" };
+          }
+          return null;
+        })
+      };
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(botSession.id);
+      });
+      useHarnessStore.setState({
+        client: fakeClient as never,
+        sendMessage: origSendMessage
+      });
+      let failedOk = true;
+      await act(async () => {
+        failedOk = await useHarnessStore.getState().sendMessage("trigger-fail");
+      });
+      expect(failedOk).toBe(false);
+      expect(useHarnessStore.getState().composerText).toBe("给 Bot 的未发草稿");
+      expect(useHarnessStore.getState().composerReplyTarget?.messageId).toBe("m_bot_1");
+
+      let sentOk = false;
+      await act(async () => {
+        sentOk = await useHarnessStore.getState().sendMessage("  给 Bot 的未发草稿  ", {
+          replyToMessageId: "m_bot_1",
+          replyMode: "quote"
+        });
+      });
+      expect(sentOk).toBe(true);
+      expect(useHarnessStore.getState().composerText).toBe("");
+      expect(useHarnessStore.getState().composerReplyTarget).toBeNull();
+      expect(useHarnessStore.getState().sessionDrafts[groupSession.id]?.composerText).toBe(
+        "发往联调群的草稿"
+      );
+
+      // 5) 真实 selectSession 在 session.get 加载中时用户立即输入，加载完成绝不可覆写清空刚刚输入的草稿
+      let resolveDelayedGet!: (val: unknown) => void;
+      const delayedGetPromise = new Promise((resolve) => {
+        resolveDelayedGet = resolve;
+      });
+      const asyncSelectClient = {
+        call: vi.fn((method: string) => {
+          if (method === "session.get") return delayedGetPromise;
+          return Promise.resolve(null);
+        })
+      };
+      useHarnessStore.setState({
+        client: asyncSelectClient as never,
+        selectSession: origSelectSession
+      });
+      const pendingSelect = useHarnessStore.getState().selectSession(directSession.id, false);
+      fireEvent.change(screen.getByTestId("composer-input"), {
+        target: { value: "切会话加载途中刚打的字" }
+      });
+      await waitFor(() => {
+        expect(useHarnessStore.getState().composerText).toBe("切会话加载途中刚打的字");
+      });
+      resolveDelayedGet({
+        session: directSession,
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: []
+      });
+      await act(async () => {
+        await pendingSelect;
+      });
+      expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe(
+        "切会话加载途中刚打的字"
+      );
+      expect(useHarnessStore.getState().composerText).toBe("切会话加载途中刚打的字");
+    } finally {
+      useHarnessStore.setState({
+        selectSession: origSelectSession,
+        sendMessage: origSendMessage,
+        client: origClient,
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        sessions: [],
+        activeSessionId: null,
+        composerDraftSessionId: null,
+        messages: [],
+        composerText: "",
+        composerReplyTarget: null,
+        composerDraftEpoch: 0,
+        sessionDrafts: {}
+      });
+    }
+  });
+
+  it("keeps empty thread drawer quiet without placeholder text (#357)", () => {
+    const botSession: SessionSummary = {
+      id: "sess_357_bot",
+      kind: "bot_dm",
+      botId: "bot_357",
+      title: "测试助手",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: "根消息"
+    };
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        sessions: [botSession],
+        activeSessionId: botSession.id,
+        activeThreadRootId: "msg_root_357",
+        activeThreadRootEvent: {
+          seq: 1,
+          runId: "run_357",
+          timestamp: "2026-12-05T08:01:00.000Z",
+          sessionId: botSession.id,
+          event: {
+            type: "message.user",
+            messageId: "msg_root_357",
+            content: "排查今天构造出来的单测耗时",
+            attachments: [],
+            threadRootId: "msg_root_357"
+          }
+        },
+        activeThreadEvents: [],
+        activeThreadTickets: [],
+        activeThreadLoading: false
+      });
+
+      render(<ThreadPanel />);
+      const panel = screen.getByTestId("im-thread-panel");
+      expect(within(panel).getByTestId("im-thread-root-message").textContent).toContain(
+        "排查今天构造出来的单测耗时"
+      );
+      expect(within(panel).queryByText("暂无话题回复")).toBeNull();
+      expect(within(panel).getByTestId("im-thread-reply-input")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        sessions: [],
+        activeSessionId: null,
+        activeThreadRootId: null,
+        activeThreadRootEvent: null,
+        activeThreadEvents: [],
+        activeThreadTickets: [],
+        activeThreadLoading: false
+      });
+    }
+  });
+
+  it("scopes cloud sidebar background context menu between IM sections and direct chats (#358)", () => {
+    const botDm: SessionSummary = {
+      id: "sess_358_bot",
+      kind: "bot_dm",
+      botId: "bot_358",
+      title: "发布官",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const groupChat: SessionSummary = {
+      id: "sess_358_grp",
+      kind: "group",
+      title: "发布群",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      ownerUserId: "usr_me",
+      createdAt: "2026-12-05T08:01:00.000Z",
+      updatedAt: "2026-12-05T08:01:00.000Z",
+      lastMessagePreview: ""
+    };
+    const directChat: SessionSummary = {
+      id: "sess_358_direct",
+      kind: "direct",
+      title: "通用对话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:02:00.000Z",
+      updatedAt: "2026-12-05T08:02:00.000Z",
+      lastMessagePreview: ""
+    };
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        sessions: [botDm, groupChat, directChat],
+        activeSessionId: botDm.id,
+        bots: [
+          {
+            id: "bot_358",
+            name: "发布官",
+            instructions: "",
+            dmSessionId: botDm.id,
+            isOwner: true,
+            status: "idle"
+          } as never
+        ],
+        sessionGroups: [],
+        presets: [
+          {
+            id: "preset_358",
+            name: "Docker 环境",
+            workspaceRoots: ["/workspace"],
+            connectorIds: [],
+            permissionMode: "auto",
+            createdAt: "2026-12-05T08:00:00.000Z"
+          }
+        ],
+        currentUser: { id: "usr_me", displayName: "我", role: "member", email: "me@example.com" } as never
+      });
+
+      const { container } = render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      const aside = container.querySelector("aside") as HTMLElement;
+      const botsSection = screen.getByTestId("sidebar-cloud-bots-section");
+      const groupsSection = screen.getByTestId("sidebar-cloud-groups-section");
+      const chatsSection = screen.getByTestId("sidebar-cloud-chats-section");
+
+      // 1) 当前在 Bot 私聊时，右键侧栏空白处只呈现 Bot/群聊菜单，不出现工作台菜单
+      fireEvent.contextMenu(aside);
+      let menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("创建 Bot")).toBeTruthy();
+      expect(within(menu).getByText("发起群聊")).toBeTruthy();
+      expect(within(menu).queryByText("新建临时会话")).toBeNull();
+      expect(within(menu).queryByText("使用环境预设新建对话")).toBeNull();
+      expect(within(menu).queryByText("新建分组")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // 2) 右键 Bot 分区与群聊分区同样隐藏工作台菜单
+      fireEvent.contextMenu(botsSection);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("创建 Bot")).toBeTruthy();
+      expect(within(menu).queryByText("新建临时会话")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      fireEvent.contextMenu(groupsSection);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("发起群聊")).toBeTruthy();
+      expect(within(menu).queryByText("使用环境预设新建对话")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // 3) 右键「聊天」分区时仍保留工作台临时会话与分组菜单
+      fireEvent.contextMenu(chatsSection);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("新建临时会话")).toBeTruthy();
+      expect(within(menu).getByText("使用环境预设新建对话")).toBeTruthy();
+      expect(within(menu).getByText("新建分组")).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        sessions: [],
+        activeSessionId: null,
+        bots: [],
+        sessionGroups: [],
+        presets: [],
+        currentUser: null
+      });
+    }
+  });
+
+  it("renders per-message timestamps, day dividers (#359) and preserves IM tool visibility under any viewDensity (#364)", () => {
+    const botSession: SessionSummary = {
+      id: "sess_359_bot",
+      kind: "bot_dm",
+      botId: "bot_359",
+      title: "值班助手",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-04T02:00:00.000Z",
+      updatedAt: "2026-12-05T03:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const directSession: SessionSummary = {
+      id: "sess_359_direct",
+      kind: "direct",
+      title: "工作台会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-04T02:00:00.000Z",
+      updatedAt: "2026-12-05T03:00:00.000Z",
+      lastMessagePreview: ""
+    };
+
+    const yestIso = new Date(Date.now() - 86_400_000).toISOString();
+    const today1Iso = new Date().toISOString();
+    const today2Iso = new Date(Date.now() + 1_000).toISOString();
+
+    const imMessages = [
+      {
+        id: "m_yest_u",
+        role: "user" as const,
+        text: "昨天的构建怎样？",
+        createdAt: yestIso,
+        toolCalls: [],
+        artifacts: [],
+        diffs: []
+      },
+      {
+        id: "m_today_u",
+        role: "user" as const,
+        text: "今天再跑一遍单测",
+        createdAt: today1Iso,
+        toolCalls: [],
+        artifacts: [],
+        diffs: []
+      },
+      {
+        id: "m_today_a",
+        role: "assistant" as const,
+        text: "已读取配置并执行验证。",
+        createdAt: today2Iso,
+        sender: { kind: "bot" as const, id: "bot_359", name: "值班助手" },
+        toolCalls: [
+          {
+            toolCallId: "tc_364_1",
+            toolName: "read_file",
+            category: "file",
+            args: { path: "package.json" },
+            status: "complete" as const,
+            result: "ok",
+            isError: false
+          }
+        ],
+        timelineSegments: [
+          { kind: "tool_call" as const, id: "seg_tc_364", toolCallId: "tc_364_1" },
+          { kind: "text" as const, id: "seg_txt_364", text: "已读取配置并执行验证。" }
+        ],
+        artifacts: [],
+        diffs: []
+      }
+    ];
+
+    const Harness: React.FC = () => {
+      const msgs = useHarnessStore((s) => s.messages);
+      const auiMessages = React.useMemo<ThreadMessageLike[]>(
+        () =>
+          msgs.map((m) => ({
+            id: m.id,
+            role: m.role,
+            createdAt: new Date(m.createdAt),
+            content: [{ type: "text", text: m.text }]
+          })),
+        [msgs]
+      );
+      const runtime = useExternalStoreRuntime({
+        isRunning: false,
+        messages: auiMessages,
+        convertMessage: (m) => m,
+        onNew: async () => {}
+      });
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ContextMenuProvider>
+            <ChatThread platformBridge={defaultBridge} />
+          </ContextMenuProvider>
+        </AssistantRuntimeProvider>
+      );
+    };
+
+    try {
+      // 设置工作台 viewDensity 为 summary，验证 #364 下 IM 工具过程绝不被隐藏
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        viewDensity: "summary",
+        sessions: [botSession, directSession],
+        activeSessionId: botSession.id,
+        bots: [
+          {
+            id: "bot_359",
+            name: "值班助手",
+            instructions: "",
+            dmSessionId: botSession.id,
+            isOwner: true,
+            status: "idle"
+          } as never
+        ],
+        messages: imMessages
+      });
+
+      render(<Harness />);
+
+      // #359: 昨天/今天仅各出现一次日期分隔，且每条消息都有时间展示
+      const dividers = screen.getAllByTestId("im-timeline-day-divider");
+      expect(dividers).toHaveLength(2);
+      expect(dividers[0]!.textContent).toBe("昨天");
+      expect(dividers[1]!.textContent).toBe("今天");
+      expect(screen.getByTestId("im-msg-time-m_yest_u").textContent).toBeTruthy();
+      expect(screen.getByTestId("im-msg-time-m_today_u").textContent).toBeTruthy();
+      expect(screen.getByTestId("im-msg-time-m_today_a").textContent).toBeTruthy();
+
+      // #364: 即使全局 viewDensity === "summary"，Bot 回复中的过程条及展开后的 ToolCallCapsule 仍正常渲染
+      expect(screen.getByTestId("agent-activity-bar")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("agent-activity-toggle"));
+      const capsule = document.querySelector('[data-tool-call-id="tc_364_1"]') as HTMLElement;
+      expect(capsule).toBeTruthy();
+
+      // #364: 切换为 verbose 时，IM ToolCallCapsule 保持默认收起（aria-expanded="false"），不被强制展开
+      act(() => {
+        useHarnessStore.setState({ viewDensity: "verbose" });
+      });
+      const toggleBtn = capsule.querySelector("button") as HTMLButtonElement;
+      expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // #359 & #364 对比工作台普通会话：切换到 directSession 且 viewDensity 为 summary 时，不出现 IM 时间分隔且工具胶囊被隐藏
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: directSession.id,
+          viewDensity: "summary"
+        });
+      });
+      expect(screen.queryAllByTestId("im-timeline-day-divider")).toHaveLength(0);
+      expect(screen.queryByTestId("im-msg-time-m_yest_u")).toBeNull();
+      expect(document.querySelector('[data-tool-call-id="tc_364_1"]')).toBeNull();
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        viewDensity: "normal",
+        sessions: [],
+        activeSessionId: null,
+        bots: [],
+        messages: []
+      });
+    }
+  });
+
   it("renders cloud contacts popover, separates user DMs from Bots with restrained Bot tags, and renders quiet user_dm IM chrome (#350)", async () => {
     const origOpenOrCreateUserDm = useHarnessStore.getState().openOrCreateUserDm;
     const origSelectSession = useHarnessStore.getState().selectSession;
@@ -6738,10 +7488,10 @@ describe("cloud bot & group chat workbench UI", () => {
       const popover = await screen.findByTestId("contacts-popover");
       expect(document.querySelector('[data-modal-backdrop="true"]')).toBeNull();
       expect(within(popover).getByText("通讯录")).toBeTruthy();
-      expect(within(popover).getByPlaceholderText("搜索")).toBeTruthy();
       await waitFor(() => {
         expect(within(popover).getByTestId("contacts-member-item-usr_yu")).toBeTruthy();
       });
+      expect(within(popover).getByPlaceholderText("搜索")).toBeTruthy();
       expect(within(popover).queryByTestId("contacts-member-item-usr_self_350")).toBeNull();
       expect(within(popover).queryByText("UI 设计师")).toBeNull();
       expect(popover.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
@@ -7396,6 +8146,425 @@ describe("cloud bot & group chat workbench UI", () => {
         artifacts: [],
         sessionLibraryFiles: [],
         sessionLibrarySessionId: null
+      });
+    }
+  });
+
+  it("keeps pinned/archived Bots & Groups in their own sections (#360) and differentiates group dissolve vs leave (#363)", async () => {
+    const origDeleteSession = useHarnessStore.getState().deleteSession;
+    const origUpdateGroupParticipants = useHarnessStore.getState().updateCloudGroupParticipants;
+    const origShowToast = useHarnessStore.getState().showToast;
+
+    const botPinned: SessionSummary = {
+      id: "sess_360_bot_pin",
+      kind: "bot_dm",
+      botId: "bot_360_1",
+      title: "置顶助手",
+      isPinned: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const botNormal: SessionSummary = {
+      id: "sess_360_bot_normal",
+      kind: "bot_dm",
+      botId: "bot_360_2",
+      title: "常规助手",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:10:00.000Z",
+      updatedAt: "2026-12-05T08:10:00.000Z",
+      lastMessagePreview: ""
+    };
+    const botArchived: SessionSummary = {
+      id: "sess_360_bot_arch",
+      kind: "bot_dm",
+      botId: "bot_360_3",
+      title: "归档助手",
+      isArchived: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:20:00.000Z",
+      updatedAt: "2026-12-05T08:20:00.000Z",
+      lastMessagePreview: ""
+    };
+    const groupOwnerPinned: SessionSummary = {
+      id: "sess_360_grp_owner",
+      kind: "group",
+      title: "我创建的置顶群",
+      ownerUserId: "usr_me",
+      isPinned: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const groupMemberNormal: SessionSummary = {
+      id: "sess_360_grp_member",
+      kind: "group",
+      title: "别人建的群",
+      ownerUserId: "usr_other",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:30:00.000Z",
+      updatedAt: "2026-12-05T08:30:00.000Z",
+      lastMessagePreview: ""
+    };
+    const groupArchived: SessionSummary = {
+      id: "sess_360_grp_arch",
+      kind: "group",
+      title: "归档项目群",
+      ownerUserId: "usr_me",
+      isArchived: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:05:00.000Z",
+      updatedAt: "2026-12-05T08:05:00.000Z",
+      lastMessagePreview: ""
+    };
+    const directPinned: SessionSummary = {
+      id: "sess_360_chat_pin",
+      kind: "direct",
+      title: "置顶普通对话",
+      isPinned: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const directArchived: SessionSummary = {
+      id: "sess_360_chat_arch",
+      kind: "direct",
+      title: "归档普通对话",
+      isArchived: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+
+    const deleteSessionMock = vi.fn(async () => true);
+    const updateParticipantsMock = vi.fn(async () => null);
+    const showToastMock = vi.fn();
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        currentUser: {
+          id: "usr_me",
+          displayName: "我",
+          email: "me@example.com",
+          role: "member"
+        } as never,
+        sessions: [
+          botNormal,
+          botPinned,
+          botArchived,
+          groupMemberNormal,
+          groupOwnerPinned,
+          groupArchived,
+          directPinned,
+          directArchived
+        ],
+        activeSessionId: groupOwnerPinned.id,
+        bots: [
+          { id: "bot_360_1", name: "置顶助手", instructions: "", dmSessionId: botPinned.id, isOwner: true, status: "idle" } as never,
+          { id: "bot_360_2", name: "常规助手", instructions: "", dmSessionId: botNormal.id, isOwner: true, status: "idle" } as never,
+          { id: "bot_360_3", name: "归档助手", instructions: "", dmSessionId: botArchived.id, isOwner: true, status: "idle" } as never
+        ],
+        deleteSession: deleteSessionMock,
+        updateCloudGroupParticipants: updateParticipantsMock,
+        showToast: showToastMock
+      });
+
+      render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      // 1) #360: 置顶的 Bot/群聊留在各自栏位顶部并显示置顶图标，不出现在顶部通用置顶区
+      const botsSection = screen.getByTestId("sidebar-cloud-bots-section");
+      const groupsSection = screen.getByTestId("sidebar-cloud-groups-section");
+      const chatsSection = screen.getByTestId("sidebar-cloud-chats-section");
+      const bottomArchivedSection = screen.getByTestId("sidebar-archived-chats-section");
+
+      expect(within(botsSection).getByText("置顶助手")).toBeTruthy();
+      expect(within(botsSection).getByTestId(`im-session-pinned-${botPinned.id}`)).toBeTruthy();
+      const botItems = Array.from(
+        botsSection.querySelectorAll('[data-session-id^="sess_360_bot_"]')
+      );
+      expect(botItems[0]?.getAttribute("data-session-id")).toBe(botPinned.id);
+      expect(botItems[1]?.getAttribute("data-session-id")).toBe(botNormal.id);
+
+      expect(within(groupsSection).getByText("我创建的置顶群")).toBeTruthy();
+      expect(
+        within(groupsSection).getByTestId(`im-session-pinned-${groupOwnerPinned.id}`)
+      ).toBeTruthy();
+
+      // 顶部置顶（非 IM 分区）仅保留 directPinned，底部「已归档」仅包含 directArchived
+      expect(within(chatsSection).queryByText("置顶助手")).toBeNull();
+      expect(within(chatsSection).queryByText("我创建的置顶群")).toBeNull();
+      expect(screen.getByText("置顶普通对话")).toBeTruthy();
+
+      expect(within(bottomArchivedSection).queryByText("归档助手")).toBeNull();
+      expect(within(bottomArchivedSection).queryByText("归档项目群")).toBeNull();
+      const bottomArchToggle = bottomArchivedSection.querySelector("button")!;
+      fireEvent.click(bottomArchToggle);
+      expect(within(bottomArchivedSection).getByText("归档普通对话")).toBeTruthy();
+
+      // 归档的 Bot / 群聊位于各自栏位内可折叠的「归档」子区
+      const botsArchived = screen.getByTestId("sidebar-cloud-bots-archived");
+      fireEvent.click(botsArchived.querySelector("button")!);
+      expect(within(botsArchived).getByText("归档助手")).toBeTruthy();
+
+      const groupsArchived = screen.getByTestId("sidebar-cloud-groups-archived");
+      fireEvent.click(groupsArchived.querySelector("button")!);
+      expect(within(groupsArchived).getByText("归档项目群")).toBeTruthy();
+
+      // 2) #363: 群主右键「我创建的置顶群」展示「解散群聊」，确认文案明确说明解散整群并调用 deleteSession
+      const ownerGroupItem = groupsSection.querySelector(
+        `[data-session-id="${groupOwnerPinned.id}"]`
+      ) as HTMLElement;
+      fireEvent.contextMenu(ownerGroupItem);
+      let ctxMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(ctxMenu).getByText("解散群聊")).toBeTruthy();
+      expect(within(ctxMenu).queryByText("删除")).toBeNull();
+      expect(within(ctxMenu).queryByText("退出群聊")).toBeNull();
+      fireEvent.click(within(ctxMenu).getByText("解散群聊"));
+      const dissolveConfirmBtn = await screen.findByTestId("sidebar-dissolve-group-confirm-btn");
+      expect(document.body.textContent).toContain("解散后该群会对所有成员结束");
+      fireEvent.click(dissolveConfirmBtn);
+      await waitFor(() => {
+        expect(deleteSessionMock).toHaveBeenCalledWith(groupOwnerPinned.id);
+      });
+
+      // 3) #363: 非群主右键「别人建的群」展示「退出群聊」，确认调用 updateCloudGroupParticipants 移除自己且不弹 toast
+      const memberGroupItem = groupsSection.querySelector(
+        `[data-session-id="${groupMemberNormal.id}"]`
+      ) as HTMLElement;
+      fireEvent.contextMenu(memberGroupItem);
+      ctxMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(ctxMenu).getByText("退出群聊")).toBeTruthy();
+      expect(within(ctxMenu).queryByText("解散群聊")).toBeNull();
+      expect(within(ctxMenu).queryByText("删除")).toBeNull();
+      fireEvent.click(within(ctxMenu).getByText("退出群聊"));
+      const leaveConfirmBtn = await screen.findByTestId("sidebar-leave-group-confirm-btn");
+      expect(document.body.textContent).toContain("退出后该群将从你的列表移除");
+      fireEvent.click(leaveConfirmBtn);
+      await waitFor(() => {
+        expect(updateParticipantsMock).toHaveBeenCalledWith({
+          sessionId: groupMemberNormal.id,
+          removeParticipant: { type: "user", id: "usr_me" }
+        });
+      });
+      expect(showToastMock).not.toHaveBeenCalled();
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        currentUser: null,
+        sessions: [],
+        activeSessionId: null,
+        bots: [],
+        deleteSession: origDeleteSession,
+        updateCloudGroupParticipants: origUpdateGroupParticipants,
+        showToast: origShowToast
+      });
+    }
+  });
+
+  it("uses structured reply quote bar and clickable message quote card in Bot/Group while keeping blockquote insertion in workbench (#361)", async () => {
+    const origSendMessage = useHarnessStore.getState().sendMessage;
+    const botSession: SessionSummary = {
+      id: "sess_361_bot",
+      kind: "bot_dm",
+      botId: "bot_361",
+      title: "架构助手",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+    const directSession: SessionSummary = {
+      id: "sess_361_direct",
+      kind: "direct",
+      title: "工作台会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+      lastMessagePreview: ""
+    };
+
+    const sendSpy = vi.fn(async (_content: string, _opts?: Record<string, unknown>) => {});
+    const scrollIntoViewMock = vi.fn();
+
+    const Harness: React.FC = () => {
+      const runtime = useHarnessRuntime();
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ContextMenuProvider>
+            <ChatThread platformBridge={defaultBridge} />
+            <ComposerDock platformBridge={defaultBridge} />
+          </ContextMenuProvider>
+        </AssistantRuntimeProvider>
+      );
+    };
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        settings: baseSettings,
+        sessions: [botSession, directSession],
+        activeSessionId: botSession.id,
+        bots: [
+          {
+            id: "bot_361",
+            name: "架构助手",
+            instructions: "",
+            dmSessionId: botSession.id,
+            isOwner: true,
+            status: "idle"
+          } as never
+        ],
+        messages: [
+          {
+            id: "ast_361_1",
+            role: "assistant",
+            text: "推荐采用蓝绿双槽发布方案，切换前检查健康探针。",
+            createdAt: "2026-12-05T08:01:00.000Z",
+            sender: { kind: "bot", id: "bot_361", name: "架构助手" },
+            toolCalls: [],
+            artifacts: [],
+            diffs: []
+          },
+          {
+            id: "usr_361_q",
+            role: "user",
+            text: "收到，那就先准备探针脚本。",
+            createdAt: "2026-12-05T08:02:00.000Z",
+            replyToMessageId: "ast_361_1",
+            replyMode: "quote",
+            replyPreview: {
+              messageId: "ast_361_1",
+              senderName: "架构助手",
+              snippet: "推荐采用蓝绿双槽发布方案，切换前检查健康探针。"
+            },
+            toolCalls: [],
+            artifacts: [],
+            diffs: []
+          }
+        ],
+        composerText: "",
+        composerReplyTarget: null,
+        sendMessage: sendSpy as never
+      });
+
+      render(<Harness />);
+
+      // 1) 点击悬停「引用」按钮：展示输入栏上方引用条，不往输入框注入 `> `
+      fireEvent.click(screen.getByTestId("msg-action-quote-ast_361_1"));
+      const replyBar = await screen.findByTestId("composer-reply-bar");
+      expect(replyBar.textContent).toContain("架构助手");
+      expect(replyBar.textContent).toContain("推荐采用蓝绿双槽发布方案");
+      const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      expect(input.value).toBe("");
+
+      // 点击取消按钮可撤销引用
+      fireEvent.click(screen.getByTestId("composer-reply-cancel-btn"));
+      expect(screen.queryByTestId("composer-reply-bar")).toBeNull();
+
+      // 再次通过引用条发送消息，核对结构化参数传递而不带 `> ` 前缀
+      fireEvent.click(screen.getByTestId("msg-action-quote-ast_361_1"));
+      await screen.findByTestId("composer-reply-bar");
+      fireEvent.change(input, { target: { value: "请先输出探针命令" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => {
+        expect(sendSpy).toHaveBeenCalled();
+      });
+      const [sentText, sentOpts] = sendSpy.mock.calls[0]!;
+      expect(sentText).toBe("请先输出探针命令");
+      expect(sentText.startsWith(">")).toBe(false);
+      expect(sentOpts).toMatchObject({
+        replyToMessageId: "ast_361_1",
+        replyMode: "quote",
+        replyPreview: {
+          senderName: "架构助手",
+          snippet: expect.stringContaining("推荐采用蓝绿双槽发布方案")
+        }
+      });
+
+      // 2) 时间线已发引用消息展示结构化引用条，点击可跳转并高亮原消息
+      const origAstRow = document.querySelector('[data-message-id="ast_361_1"]') as HTMLElement;
+      origAstRow.scrollIntoView = scrollIntoViewMock;
+      const quoteRefBtn = screen.getByTestId("msg-reply-ref-usr_361_q");
+      expect(quoteRefBtn.textContent).toContain("架构助手");
+      expect(quoteRefBtn.textContent).toContain("推荐采用蓝绿双槽发布方案");
+      fireEvent.click(quoteRefBtn);
+      expect(scrollIntoViewMock).toHaveBeenCalled();
+      expect(useHarnessStore.getState().highlightedMessageId).toBe("ast_361_1");
+
+      // 3) 切回普通工作台会话：划选后右键菜单仍保留「引用到输入框」并插入 `> ` 文本引用
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: directSession.id,
+          composerReplyTarget: null,
+          composerText: ""
+        });
+      });
+      const selSpy = vi
+        .spyOn(window, "getSelection")
+        .mockReturnValue({ toString: () => "蓝绿双槽发布方案" } as never);
+      try {
+        const directAstRow = document.querySelector('[data-message-id="ast_361_1"]') as HTMLElement;
+        fireEvent.contextMenu(directAstRow);
+        const ctxMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+        fireEvent.click(within(ctxMenu).getByText("引用到输入框"));
+        expect(useHarnessStore.getState().composerText).toContain("> 蓝绿双槽发布方案");
+      } finally {
+        selSpy.mockRestore();
+      }
+    } finally {
+      useHarnessStore.setState({
+        sendMessage: origSendMessage,
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        sessions: [],
+        activeSessionId: null,
+        bots: [],
+        messages: [],
+        composerText: "",
+        composerReplyTarget: null,
+        highlightedMessageId: null
       });
     }
   });

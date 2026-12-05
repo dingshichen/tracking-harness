@@ -297,6 +297,21 @@ export const LocalUsageSummarySchema = z.object({
 export type LocalUsageSummary = z.infer<typeof LocalUsageSummarySchema>;
 
 /**
+ * 消息回复引用摘要数据结构 Schema（用于主时间线引用回复显示原发送人与摘要）。
+ * @author ding.shichen
+ */
+export const MessageReplyPreviewSchema = z.object({
+  messageId: z.string(),
+  senderName: z.string(),
+  snippet: z.string()
+});
+/**
+ * 消息回复引用摘要类型。
+ * @author ding.shichen
+ */
+export type MessageReplyPreview = z.infer<typeof MessageReplyPreviewSchema>;
+
+/**
  * Harness 运行时可产生的各类事件联合 Schema（按 `type` 判别）。
  * @author ding.shichen
  */
@@ -315,7 +330,9 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     skillId: z.string().trim().min(1).optional(),
     sender: MessageSenderSchema.optional(),
     threadRootId: z.string().optional(),
-    replyToMessageId: z.string().optional()
+    replyToMessageId: z.string().optional(),
+    replyMode: z.enum(["thread", "quote"]).optional(),
+    replyPreview: MessageReplyPreviewSchema.optional()
   }),
   z.object({
     type: z.literal("token.delta"),

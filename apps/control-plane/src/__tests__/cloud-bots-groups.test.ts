@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { buildChatTriggersForMessage } from "../superagent/sources/chat-source.js";
 import type {
   AttachmentRef,
   AuthTokensResponse,
@@ -712,6 +713,42 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect((await readGroup()).libraryFiles).toEqual([]);
   }, 40_000);
 
+  it("routes unspaced Chinese mentions to the longest matching group member (#365)", async () => {
+    const { cp, baseUrl, db, org, alice, bob } = await setupSuperagentCluster();
+    const createBot = (name: string) =>
+      rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", { name, instructions: "整理周报" });
+    const { bot: short } = await createBot("周报助手");
+    const { bot: long } = await createBot("周报助手二");
+    const { bot: humanPrefix } = await createBot("李");
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "周报群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [short.id, long.id, humanPrefix.id]
+    });
+    const session = await cp.superagentOrchestrator.chatSessions.assertChatOrSpaceAccess(group.id, {
+      userId: alice.user.id,
+      orgId: org.id
+    });
+    for (const [content, expected] of [
+      ["@周报助手请看一下", [short.id]],
+      ["@周报助手，请看", [short.id]],
+      ["@周报助手的安排", [short.id]],
+      ["@周报助手 请看", [short.id]],
+      ["@周报助手二", [long.id]],
+      ["@周报助手二请看 @周报助手 也请看", [short.id, long.id]],
+      ["@李四请看 @所有人 请看 @周报助手XYZ", []]
+    ] as const) {
+      const triggers = await buildChatTriggersForMessage({
+        db, session, messageId: "msg", threadRootId: "msg", content, attachments: [],
+        sender: { userId: alice.user.id, displayName: "张三" },
+        timestamp: new Date().toISOString()
+      });
+      expect(triggers.filter(({ trigger }) => trigger.addressed === "mention").map(({ botId }) => botId).sort(), content)
+        .toEqual([...expected].sort());
+    }
+  });
+
   it("supports manual stop, routine scheduling & due dispatch, atomic concurrent event seq, and WS subscribed ack", async () => {
     const { cp, baseUrl, alice, db } = await setupSuperagentCluster();
 
@@ -1076,6 +1113,35 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     ).toBeGreaterThan(astBeforeRecover);
   }, 35_000);
 
+  it("reports unavailable organization Bot models in both private and group chats (#366)", async () => {
+    const { baseUrl, db, org, alice, bob } = await setupSuperagentCluster();
+    const { bot } = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "周报助手",
+      instructions: "整理周报"
+    });
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "周报群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+    await db.query("UPDATE cc_organizations SET bot_model_id = NULL, bot_router_model_id = NULL WHERE id = $1", [org.id]);
+    await db.query("UPDATE cc_models SET enabled = FALSE WHERE org_id = $1", [org.id]);
+
+    for (const sessionId of [bot.dmSessionId, group.id]) {
+      await rpcCall(baseUrl, alice.accessToken, "session.send", { sessionId, content: "@周报助手请看一下" });
+      const result = await waitForCondition(
+        () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId }),
+        (detail) => detail.events.some(({ event }) => event.type === "bot.notice" && event.reason === "run_failed")
+      );
+      expect(result.events.map(({ event }) => event)).toContainEqual(expect.objectContaining({
+        type: "bot.notice",
+        reason: "run_failed",
+        content: expect.stringContaining("尚未配置可用的 Bot 运行模型")
+      }));
+    }
+  }, 30_000);
+
   it("supports ticket readable labels (#334), selective session.abort & thinking router stop (#339), and permanent bot.delete group cleanup (#343)", async () => {
     const { baseUrl, alice, bob, db } = await setupSuperagentCluster();
 
@@ -1335,6 +1401,154 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     releaseTeardown();
     const deleteRes = await deletePromise;
     expect(deleteRes.deleted).toBe(true);
+  }, 30_000);
+
+  it("exposes ownerUserId on group sessions (#363) and keeps main-timeline quote replies independent from worker threads (#361)", async () => {
+    const { baseUrl, alice, bob } = await setupSuperagentCluster();
+
+    const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      {
+        name: "引用与群权限助手",
+        instructions: "验证群聊 ownerUserId 与引用回复独立时间线",
+        shareScope: "org"
+      }
+    );
+
+    const groupCreated = await rpcCall<SessionSummary>(
+      baseUrl,
+      alice.accessToken,
+      "session.create",
+      {
+        kind: "group",
+        title: "引用与群权限群",
+        participantUserIds: [bob.user.id],
+        participantBotIds: [bot.id]
+      }
+    );
+    expect(groupCreated.ownerUserId).toBe(alice.user.id);
+
+    // #363: session.list 与 session.get 对群主和普通成员均暴露 ownerUserId，前端据此区分「解散群聊」与「退出群聊」
+    const aliceList = await rpcCall<SessionSummary[]>(baseUrl, alice.accessToken, "session.list");
+    const bobList = await rpcCall<SessionSummary[]>(baseUrl, bob.accessToken, "session.list");
+    const aliceGroupRow = aliceList.find((s) => s.id === groupCreated.id);
+    const bobGroupRow = bobList.find((s) => s.id === groupCreated.id);
+    expect(aliceGroupRow?.ownerUserId).toBe(alice.user.id);
+    expect(bobGroupRow?.ownerUserId).toBe(alice.user.id);
+
+    const bobDetail = await rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+      sessionId: groupCreated.id
+    });
+    expect(bobDetail.session.ownerUserId).toBe(alice.user.id);
+
+    // #361: 在私聊发起一个 Worker 任务，产生独立话题根 threadRootId
+    const taskSend = await rpcCall<{ runId: string; messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: bot.dmSessionId,
+        content: "[sa-task] 生成季度发布说明"
+      }
+    );
+    const dmWithBotReply = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+          sessionId: bot.dmSessionId
+        }),
+      (d) =>
+        d.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.threadRootId === taskSend.threadRootId
+        )
+    );
+    const botReplyEvt = dmWithBotReply.events.find(
+      (e) =>
+        e.event.type === "message.completed" && e.event.threadRootId === taskSend.threadRootId
+    )!;
+    const botReplyMsgId =
+      botReplyEvt.event.type === "message.completed" ? botReplyEvt.event.messageId : "";
+    expect(botReplyMsgId).toBeTruthy();
+
+    // 主时间线引用回复（replyMode: "quote"）：应保留 replyToMessageId 与 replyPreview，但不串入原 Worker 话题根
+    const quotePreview = {
+      messageId: botReplyMsgId,
+      senderName: "引用与群权限助手",
+      snippet: "已完成：生成季度发布说明"
+    };
+    const quoteSend = await rpcCall<{ runId: string; messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: bot.dmSessionId,
+        content: "[sa-answer] 请把风险提示单列出来",
+        replyToMessageId: botReplyMsgId,
+        replyMode: "quote",
+        replyPreview: quotePreview
+      }
+    );
+    expect(quoteSend.threadRootId).toBe(quoteSend.messageId);
+    expect(quoteSend.threadRootId).not.toBe(taskSend.threadRootId);
+
+    const dmAfterQuote = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+          sessionId: bot.dmSessionId
+        }),
+      (d) =>
+        d.events.some(
+          (e) =>
+            e.event.type === "message.user" &&
+            e.event.messageId === quoteSend.messageId
+        ) &&
+        d.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.threadRootId === quoteSend.threadRootId
+        )
+    );
+    const persistedQuoteEvt = dmAfterQuote.events.find(
+      (e) => e.event.type === "message.user" && e.event.messageId === quoteSend.messageId
+    );
+    expect(persistedQuoteEvt?.event.type).toBe("message.user");
+    if (persistedQuoteEvt?.event.type === "message.user") {
+      expect(persistedQuoteEvt.event.replyToMessageId).toBe(botReplyMsgId);
+      expect(persistedQuoteEvt.event.replyMode).toBe("quote");
+      expect(persistedQuoteEvt.event.replyPreview).toEqual(quotePreview);
+      expect(persistedQuoteEvt.event.threadRootId).toBe(quoteSend.messageId);
+    }
+
+    // 原话题内仅存初始任务与既有 Worker 消息，不被主时间线引用污染
+    const origThread = await rpcCall<{
+      rootEvent: HarnessEventEnvelope | null;
+      events: HarnessEventEnvelope[];
+    }>(baseUrl, alice.accessToken, "session.thread.get", {
+      sessionId: bot.dmSessionId,
+      rootMessageId: taskSend.threadRootId
+    });
+    expect(
+      origThread.events.some(
+        (e) => e.event.type === "message.user" && e.event.messageId === quoteSend.messageId
+      )
+    ).toBe(false);
+
+    // 显式话题回复（replyMode: "thread"）仍正常挂入原话题根
+    const threadSend = await rpcCall<{ runId: string; messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: bot.dmSessionId,
+        content: "话题内补充验收标准",
+        replyToMessageId: botReplyMsgId,
+        replyMode: "thread"
+      }
+    );
+    expect(threadSend.threadRootId).toBe(taskSend.threadRootId);
   }, 30_000);
 
   it("supports cloud contacts paginated org directory, idempotent user_dm chat, one-sided delete history, and attachment preview (#350)", async () => {

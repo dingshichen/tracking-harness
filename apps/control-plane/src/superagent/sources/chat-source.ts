@@ -23,11 +23,20 @@ function escapesRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function isBotMentionedInText(content: string, botName: string): boolean {
-  const cleanName = botName.trim();
-  if (!cleanName) return false;
-  const re = new RegExp(`@${escapesRegex(cleanName)}(?=$|[\\s,，。！？!?:：;；)）\\]】])`, "i");
-  return re.test(content);
+function mentionedNames(content: string, participantNames: string[]): Set<string> {
+  if (!content.includes("@")) return new Set();
+  const names = [...new Set([...participantNames, "所有人"].map((name) => name.trim()).filter(Boolean))];
+  // 先取同一 @ 后匹配的最长成员名，再判断词尾，避免把长名回退为短名。
+  const alternatives = names.sort((a, b) => b.length - a.length).map(escapesRegex).join("|");
+  const mentions = new Set<string>();
+  for (const match of content.matchAll(new RegExp(`@(${alternatives})`, "gi"))) {
+    const name = match[1]!.toLowerCase();
+    const tail = content.slice(match.index + match[0].length);
+    if (/^(?:$|[\s,，。！？!?:：;；)）\]】])/.test(tail) || (name !== "所有人" && /^\p{Script=Han}/u.test(tail))) {
+      mentions.add(name);
+    }
+  }
+  return mentions;
 }
 
 export async function buildChatTriggersForMessage(params: {
@@ -44,21 +53,25 @@ export async function buildChatTriggersForMessage(params: {
 }): Promise<Array<{ botId: string; trigger: Trigger }>> {
   const { db, session, messageId, threadRootId, replyToMessageId, replyTargetBotId, sender, content, attachments, timestamp } = params;
 
-  let bots: BotRow[] = [];
+  let bots: Pick<BotRow, "id" | "name">[] = [];
+  let mentions = new Set<string>();
   if (session.kind === "bot_dm" && session.bot_id) {
-    const res = await db.query<BotRow>("SELECT * FROM cc_bots WHERE id = $1 LIMIT 1", [
-      session.bot_id
-    ]);
-    bots = res.rows;
-  } else if (session.kind === "group") {
-    const res = await db.query<BotRow>(
-      `SELECT b.*
-       FROM cc_session_participants p
-       JOIN cc_bots b ON b.id = p.participant_id
-       WHERE p.session_id = $1 AND p.participant_type = 'bot'`,
-      [session.id]
+    const res = await db.query<Pick<BotRow, "id" | "name">>(
+      "SELECT id, name FROM cc_bots WHERE id = $1 LIMIT 1",
+      [session.bot_id]
     );
     bots = res.rows;
+  } else if (session.kind === "group") {
+    const res = await db.query<{ id: string; name: string; participant_type: "user" | "bot" }>(
+      `SELECT p.participant_id AS id, p.participant_type, COALESCE(b.name, u.display_name) AS name
+       FROM cc_session_participants p
+       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
+       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
+       WHERE p.session_id = $1 AND (b.id IS NOT NULL OR u.id IS NOT NULL)`,
+      [session.id]
+    );
+    bots = res.rows.filter((p) => p.participant_type === "bot");
+    if (bots.length > 0) mentions = mentionedNames(content, res.rows.map((p) => p.name));
   }
 
   if (bots.length === 0) return [];
@@ -79,7 +92,7 @@ export async function buildChatTriggersForMessage(params: {
     if (session.kind === "bot_dm") {
       addressed = "direct";
     } else if (
-      isBotMentionedInText(content, bot.name) ||
+      mentions.has(bot.name.trim().toLowerCase()) ||
       (replyTargetBotId !== undefined && replyTargetBotId === bot.id)
     ) {
       addressed = "mention";
