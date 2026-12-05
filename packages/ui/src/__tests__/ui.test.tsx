@@ -8313,7 +8313,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
-    const sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
+    let sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
     const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
 
     // 1. 无文本且无附件时按钮禁用
@@ -8330,19 +8330,24 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     ).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
 
-    // 3. 运行态（isRunning）下即使有附件仍禁用发送按钮
+    // 3. 运行时只可停止，不触发纯附件发送
     act(() => {
       useHarnessStore.setState({
         settings: makeMockSettings(),
         activeSessionStatus: "running"
       });
     });
-    expect(sendButton.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "发送消息" })).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att1]);
 
     // 4. 恢复 idle 后点击 Send 按钮发送纯附件消息
     act(() => {
       useHarnessStore.setState({ activeSessionStatus: "idle" });
     });
+    sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
 
@@ -15667,7 +15672,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
   });
 });
 
-describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Enter 防护 (#44)", () => {
+describe("packages/ui 运行中主输入框停止与补充指令", () => {
   const realSteerRun = useHarnessStore.getState().steerRun;
 
   afterEach(() => {
@@ -15683,7 +15688,8 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
     vi.restoreAllMocks();
   });
 
-  it("running 状态渲染带 aria-label 与 title 的纠偏输入框及发送按钮，拦截 IME 组字与 Shift+Enter 误发送 (#44)", async () => {
+  it("运行中在主输入框停止和补充指令，且保留草稿及输入法保护", async () => {
+    const abortRun = vi.spyOn(useHarnessStore.getState(), "abortRun").mockResolvedValue();
     const steerRun = vi.fn(async () => {});
     useHarnessStore.setState({
       init: vi.fn(async () => {}),
@@ -15709,16 +15715,18 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 输入框与发送按钮具备规范可访问名称与 title，空输入时禁用发送按钮
-    const steerInput = screen.getByRole("textbox", { name: "向运行中的助手发送补充指令" }) as HTMLInputElement;
-    const steerSendBtn = screen.getByRole("button", { name: "发送补充指令" }) as HTMLButtonElement;
-    expect(steerInput.getAttribute("aria-label")).toBe("向运行中的助手发送补充指令");
-    expect(steerSendBtn.getAttribute("title")).toBe("发送补充指令");
-    expect(steerSendBtn.disabled).toBe(true);
+    const capsule = within(screen.getByTestId("composer-capsule"));
+    const steerInput = capsule.getByRole("textbox", { name: "向运行中的助手发送补充指令" }) as HTMLTextAreaElement;
+    expect(steerInput).toBe(screen.getByTestId("composer-input"));
+    expect(screen.getAllByRole("button", { name: "停止" })).toEqual([capsule.getByTestId("composer-stop-btn")]);
+    expect(capsule.queryByRole("button", { name: "发送消息" })).toBeNull();
+    expect(capsule.queryByRole("button", { name: "发送补充指令" })).toBeNull();
 
-    // 2. 输入文本后按钮启用，但 IME 组字态回车（isComposing / compositionStart / keyCode=229）与 Shift+Enter 均不触发发送
     fireEvent.change(steerInput, { target: { value: "zhongwen" } });
-    expect(steerSendBtn.disabled).toBe(false);
+    fireEvent.click(capsule.getByRole("button", { name: "停止" }));
+    expect(abortRun).toHaveBeenCalledExactlyOnceWith();
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
 
     fireEvent.keyDown(steerInput, { key: "Enter", isComposing: true });
     expect(steerRun).not.toHaveBeenCalled();
@@ -15744,14 +15752,28 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
     expect(steerRun).toHaveBeenLastCalledWith("Focus on unit tests");
     expect(steerInput.value).toBe("");
 
-    // 4. 再次输入并点击 Send steer message 按钮也能提交纠偏并清空输入
     fireEvent.change(steerInput, { target: { value: "Skip lint step" } });
+    const steerSendBtn = capsule.getByRole("button", { name: "发送补充指令" });
+    expect(steerSendBtn.getAttribute("title")).toBe("发送补充指令");
     fireEvent.click(steerSendBtn);
-    await waitFor(() => {
-      expect(steerRun).toHaveBeenCalledTimes(2);
-    });
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    await waitFor(() => expect(steerInput.value).toBe(""));
+    expect(steerRun).toHaveBeenCalledTimes(2);
     expect(steerRun).toHaveBeenLastCalledWith("Skip lint step");
-    expect(steerInput.value).toBe("");
+
+    act(() => useHarnessStore.setState({ sendShortcut: "ctrl_enter" }));
+    steerRun.mockRejectedValueOnce(new Error("网络不可用"));
+    fireEvent.change(steerInput, { target: { value: "保留这条补充指令" } });
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    expect(steerRun).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(steerInput, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("workbench-toast").textContent).toContain("发送补充指令失败"));
+    expect(steerRun).toHaveBeenCalledTimes(3);
+
+    act(() => useHarnessStore.setState({ activeSessionStatus: "paused" }));
+    expect(capsule.queryByRole("button", { name: "停止" })).toBeNull();
+    expect(capsule.getByRole("button", { name: "发送消息" })).toBeTruthy();
+    expect(steerInput.value).toBe("保留这条补充指令");
   });
 });
 
@@ -20098,8 +20120,11 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       expect(useHarnessStore.getState().activeSessionStatus).toBe("awaiting_takeover");
       expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
 
-      // 5) 从侧栏打开 running 远控会话，保持 running 观察者态
-      fireEvent.click(within(sidebar).getByTestId(`sidebar-running-item-${sRunning.id}`));
+      // 5) 展开聊天记录再打开 running 远控会话，保持 running 观察者态
+      expect(within(sidebar).queryByTestId("sidebar-running-sessions")).toBeNull();
+      expect(within(sidebar).queryByRole("button", { name: sRunning.title })).toBeNull();
+      fireEvent.click(within(sidebar).getByRole("button", { name: "展开全部聊天" }));
+      fireEvent.click(within(sidebar).getByRole("button", { name: sRunning.title }));
       await waitFor(() => {
         expect(useHarnessStore.getState().activeSessionId).toBe(sRunning.id);
       });
@@ -21117,6 +21142,7 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
       deviceLabel: "设备 B · Chrome",
       client: { call, subscribe: () => () => {} } as never,
       sessions: [remoteSession],
+      activeCloudSessions: [{ workspaceId: "", workspaceName: "", session: remoteSession }],
       sessionGroups: [],
       activeSessionId: "sess-remote-1",
       activeSessionStatus: "running",
@@ -21158,8 +21184,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 侧边栏「运行中」置顶区显示「运行中 · 可接管」
-    expect(screen.getByTestId("sidebar-running-sessions")).toBeTruthy();
+    // 运行状态只出现在对话记录行中，不在顶部重复展示
+    expect(screen.queryByTestId("sidebar-running-sessions")).toBeNull();
     expect(screen.getByTestId("session-status-badge-sess-remote-1").textContent).toContain("运行中 · 可接管");
 
     // 观察者横幅可见，未确认前不弹出危险控制按钮
@@ -21547,10 +21573,7 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const runningItem = screen.getByTestId(`sidebar-running-item-${closedSession.id}`);
     const statusBadge = screen.getByTestId(`session-status-badge-${closedSession.id}`);
-    expect(runningItem.textContent).toContain("运行中 · 未开放接管");
-    expect(runningItem.textContent).not.toContain("可接管");
     expect(statusBadge.textContent).toContain("运行中 · 未开放接管");
     expect(statusBadge.textContent).not.toContain("可接管");
 
@@ -22433,10 +22456,7 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
     });
 
     // 1. 侧边栏显示「待接管」（不出现「未开放接管」），隐藏观察者拦截条，输入区呈等待人工处理引导态
-    const runningItem = screen.getByTestId(`sidebar-running-item-${remoteClosedTakeoverSession.id}`);
     const statusBadge = screen.getByTestId(`session-status-badge-${remoteClosedTakeoverSession.id}`);
-    expect(runningItem.textContent).toContain("待接管");
-    expect(runningItem.textContent).not.toContain("未开放接管");
     expect(statusBadge.textContent).toContain("待接管");
     expect(statusBadge.textContent).not.toContain("未开放接管");
     expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();

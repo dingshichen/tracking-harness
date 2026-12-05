@@ -452,7 +452,6 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     left: 0,
     top: 0
   });
-  const [steerInput, setSteerInput] = useState("");
   const [folderPromptOpen, setFolderPromptOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
   const [mountingFolder, setMountingFolder] = useState(false);
@@ -573,6 +572,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const isSwitchingSessionDetail = Boolean(
     loadingSessionId && loadingSessionId !== activeSessionId
   );
+  const canControlRunningConversation =
+    isRunning &&
+    !isAwaitingInterrupt &&
+    !isCloudImSession &&
+    !isRemoteReadOnly &&
+    !isCloudOfflineReadOnly &&
+    !switchingExecutionMode &&
+    !isSwitchingSessionDetail;
   const sendDisabled =
     isRunning ||
     switchingExecutionMode ||
@@ -622,7 +629,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const isComposingRef = useRef(false);
   const blockedSubmitUntilRef = useRef(0);
-  const steerComposingRef = useRef(false);
+  const steeringSessionsRef = useRef(new Set<string>());
   const plusPortalRef = useRef<HTMLDivElement>(null);
   const mainMenuRef = useRef<HTMLDivElement>(null);
   const subMenuRef = useRef<HTMLDivElement>(null);
@@ -699,7 +706,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
   const atMatch = inputValue.match(/@([^\s@]*)$/);
-  const slashMode = !isCloudImSession && inputValue.startsWith("/");
+  const slashMode = !isCloudImSession && !canControlRunningConversation && inputValue.startsWith("/");
   const atCandidates = useMemo<
     Array<{
       key: string;
@@ -1470,6 +1477,27 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   };
 
+  const submitSteer = async () => {
+    const sessionId = activeSessionId;
+    const pending = steeringSessionsRef.current;
+    if (!sessionId || !hasText || isComposingRef.current || pending.has(sessionId)) return;
+    const draft = inputValue;
+    pending.add(sessionId);
+    try {
+      await steerRun(draft);
+      if (
+        useHarnessStore.getState().activeSessionId === sessionId &&
+        aui.composer.getState().text === draft
+      ) {
+        setComposerText("");
+      }
+    } catch (err) {
+      showToast(`发送补充指令失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      pending.delete(sessionId);
+    }
+  };
+
   // Ctrl/Cmd+U 唤起文件上传（阻止浏览器默认“查看源代码”）
   const pickFilesRef = useRef(handlePickFiles);
   pickFilesRef.current = handlePickFiles;
@@ -1638,7 +1666,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   // 捕获阶段拦截：先于输入框自身的 Enter 发送逻辑执行（+ 菜单已由 window 捕获监听器统一处理）
   const onComposerKeyDownCapture = (e: React.KeyboardEvent) => {
-    if (!activeMenu || activeMenu === "plus") return;
+    if (!activeMenu || activeMenu === "plus" || stopMenuRootRef.current?.contains(e.target as Node)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -2086,73 +2114,6 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         </div>
       )}
 
-      {/* Mid-flight Interrupt & Steer Strip */}
-      {isRunning && !isRemoteReadOnly && (
-        <div
-          className="mb-2 flex items-center gap-2 rounded-2xl px-3 py-1.5 text-xs bg-sidebar border border-strong"
-        >
-          <Button
-            variant="primary"
-            size="xs"
-            onClick={() => void abortRun()}
-            className="gap-1 text-xs"
-          >
-            <Square className="h-3 w-3 fill-current" />
-            <span>停止</span>
-          </Button>
-          <input
-            type="text"
-            aria-label="向运行中的助手发送补充指令"
-            value={steerInput}
-            onChange={(e) => setSteerInput(e.target.value)}
-            onCompositionStart={() => {
-              steerComposingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              steerComposingRef.current = false;
-            }}
-            onContextMenu={(e) => {
-              if (!ctxMenu) return;
-              ctxMenu.openContextMenu(
-                e,
-                buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
-              );
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter") return;
-              if (e.nativeEvent.isComposing || steerComposingRef.current || e.keyCode === 229) {
-                return;
-              }
-              const shouldSteer =
-                sendShortcut === "ctrl_enter"
-                  ? (e.ctrlKey || e.metaKey) && !e.shiftKey
-                  : !e.shiftKey;
-              if (shouldSteer && steerInput.trim()) {
-                e.preventDefault();
-                void steerRun(steerInput);
-                setSteerInput("");
-              }
-            }}
-            placeholder="在助手运行中直接输入补充指令，无需中止..."
-            className="flex-1 bg-transparent text-xs outline-none"
-          />
-          <button
-            type="button"
-            aria-label="发送补充指令"
-            title="发送补充指令"
-            disabled={!steerInput.trim()}
-            onClick={() => {
-              if (!steerInput.trim()) return;
-              void steerRun(steerInput);
-              setSteerInput("");
-            }}
-            className="rounded-lg p-1 disabled:opacity-30 text-accent"
-          >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
       {/* Pending Interrupt Guidance Strip */}
       {isAwaitingInterrupt && !isRunning && (!isRemoteReadOnly || awaitingKind === "takeover") && (
         <div
@@ -2561,10 +2522,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ref={inputRef}
             autoFocus
             data-testid="composer-input"
+            aria-label={canControlRunningConversation ? "向运行中的助手发送补充指令" : undefined}
             data-send-shortcut={sendShortcut}
-            submitMode={sendShortcut === "ctrl_enter" ? "ctrlEnter" : "enter"}
+            submitMode={canControlRunningConversation ? "none" : sendShortcut === "ctrl_enter" ? "ctrlEnter" : "enter"}
             addAttachmentOnPaste={false}
-            placeholder={composerPlaceholder}
+            placeholder={canControlRunningConversation ? "输入补充指令…" : composerPlaceholder}
             rows={1}
             onCompositionStart={() => {
               isComposingRef.current = true;
@@ -2581,6 +2543,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   return;
                 }
                 blockedSubmitUntilRef.current = 0;
+                if (
+                  canControlRunningConversation &&
+                  !e.shiftKey &&
+                  (sendShortcut !== "ctrl_enter" || e.ctrlKey || e.metaKey)
+                ) {
+                  e.preventDefault();
+                  if (!e.repeat) void submitSteer();
+                }
               }
             }}
             onContextMenu={(e) => {
@@ -2622,7 +2592,37 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           />
 
           <div ref={stopMenuRootRef} className="relative flex shrink-0 items-center gap-2">
-            {isCloudImSession &&
+            {canControlRunningConversation ? (
+              <>
+                {hasText && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="发送补充指令"
+                    title="发送补充指令"
+                    onClick={() => void submitSteer()}
+                  >
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  size="xs"
+                  pill
+                  data-testid="composer-stop-btn"
+                  aria-label="停止"
+                  title="停止"
+                  onClick={() => {
+                    void abortRun().catch((err) => {
+                      showToast(`停止失败：${err instanceof Error ? err.message : String(err)}`);
+                    });
+                  }}
+                  className="h-8 w-8 shrink-0 p-0"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                </Button>
+              </>
+            ) : isCloudImSession &&
             (botRouterStates.length > 0 || activeRunningTickets.length > 0) &&
             !isRemoteReadOnly &&
             !isCloudOfflineReadOnly &&
