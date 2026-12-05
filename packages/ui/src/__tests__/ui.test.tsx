@@ -1285,7 +1285,8 @@ describe("packages/ui Workbench", () => {
     expect(document.activeElement).toBe(textarea);
   });
 
-  it("renders rich Markdown in Assistant replies and Artifacts preview without raw syntax markers", async () => {
+  it("在用户消息和助手回复中内联显示网站地址，保留正文与 Markdown 格式", async () => {
+    const openExternalUrl = vi.fn(async () => {});
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -1313,7 +1314,7 @@ describe("packages/ui Workbench", () => {
         {
           id: "m-user-1",
           role: "user",
-          text: "Summarize architecture",
+          text: "**资料**：HTTP://localhost:17723/setup。",
           attachments: [],
           toolCalls: [],
           diffs: [],
@@ -1332,6 +1333,9 @@ describe("packages/ui Workbench", () => {
             "",
             "- Engine: `harness-core`",
             "- Docs: [Design Spec](https://example.com/spec)",
+            "- 网站：https://example.com/guide?q=1。另见（www.example.org/docs）。",
+            "- 参考：(https://example.com/wiki/Example_(term))、<https://example.com/faq>",
+            "- 示例：`https://example.com/code`、[**https://example.com**](https://example.com/home)",
             "",
             "```ts",
             "const ready = true;",
@@ -1357,7 +1361,7 @@ describe("packages/ui Workbench", () => {
       activeArtifactId: "art-md-1"
     });
 
-    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows", openExternalUrl });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // Chat Markdown checks
@@ -1371,6 +1375,24 @@ describe("packages/ui Workbench", () => {
     expect(within(main).getByRole("link", { name: "Design Spec" }).getAttribute("href")).toBe(
       "https://example.com/spec"
     );
+    const user = within(within(main).getByText(/\*\*资料\*\*/));
+    const localLink = user.getByRole("link", { name: "HTTP://localhost:17723/setup" });
+    expect(localLink.getAttribute("href")).toBe("HTTP://localhost:17723/setup");
+    fireEvent.click(localLink);
+    expect(openExternalUrl).toHaveBeenCalledWith("http://localhost:17723/setup");
+
+    const guide = within(main).getByRole("link", { name: "https://example.com/guide?q=1" });
+    expect(guide.getAttribute("href")).toBe("https://example.com/guide?q=1");
+    expect(guide.nextSibling?.textContent).toBe("。另见（");
+    expect(guide.getAttribute("target")).toBe("_blank");
+    expect(within(main).getByRole("link", { name: "www.example.org/docs" }).getAttribute("href")).toBe(
+      "https://www.example.org/docs"
+    );
+    expect(within(main).getByRole("link", { name: "https://example.com/wiki/Example_(term)" })).toBeTruthy();
+    expect(within(main).getByRole("link", { name: "https://example.com/faq" }).parentElement?.textContent)
+      .toBe("参考：(https://example.com/wiki/Example_(term))、https://example.com/faq");
+    expect(within(main).getByRole("link", { name: "https://example.com" }).querySelector("a")).toBeNull();
+    expect(within(main).getByText("https://example.com/code").tagName).toBe("CODE");
     expect(within(main).queryByText(/\*\*Deterministic Mock Agent\*\*/)).toBeNull();
 
     // Code block copy button

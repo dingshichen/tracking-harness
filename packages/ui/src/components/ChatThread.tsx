@@ -72,7 +72,7 @@ import { BotAttentionCards } from "./AttentionCard.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
-import { MarkdownContent } from "./MarkdownContent.js";
+import { LinkifiedText, MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import {
   Badge,
@@ -83,6 +83,10 @@ import {
 } from "../primitives/index.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
 import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
+
+const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => (
+  <p className="whitespace-pre-line"><LinkifiedText text={text} /></p>
+);
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -1335,7 +1339,7 @@ const UserMessageRow: React.FC = () => {
             </div>
           </div>
         ) : (
-          <MessagePrimitive.Parts />
+          <MessagePrimitive.Parts components={{ Text: UserMessageTextPart }} />
         )}
         {attachments.length > 0 && (
           <div
@@ -1682,7 +1686,7 @@ const AssistantMessageRow: React.FC = () => {
         className="my-2 flex items-center justify-center"
       >
         <span className="rounded-full px-3 py-1 text-xs bg-sidebar border border-subtle text-fg-muted">
-          {storeMsg.text}
+          <LinkifiedText text={storeMsg.text} />
         </span>
       </div>
     );
