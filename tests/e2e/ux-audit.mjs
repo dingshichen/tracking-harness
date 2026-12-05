@@ -12543,6 +12543,20 @@ async function main() {
           toolPermissionRules: { allow: [], ask: [], deny: [] }
         });
 
+        const fastPrompt = "Verify fast off mode prompt 103";
+        // 输入栏已不提供 off 选项，但仍须正确显示并执行已有的 off 会话。
+        const fastSession = await rpcCall("session.create", {
+          title: fastPrompt,
+          modelId: mockModelId,
+          reasoningEffort: "off",
+          useWorktree: false
+        });
+        const sessA = fastSession?.result;
+        if (!sessA?.id || sessA.reasoningEffort !== "off") {
+          throw new Error(`15i 创建关闭推理的会话失败: ${JSON.stringify(fastSession?.error)}`);
+        }
+        createdSessions.push(sessA.id);
+
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await desktopPage.waitForFunction(
           () =>
@@ -12554,22 +12568,9 @@ async function main() {
           { timeout: 15_000 }
         );
         await ensureTheme("light");
-        const activeModelSelect = desktopPage.locator('[data-select-trigger="true"][aria-label="当前模型"]');
-        await activeModelSelect.waitFor({ state: "visible", timeout: 10_000 });
-
-        // 1) 会话 A：通过 ComposerDock 底部微控栏切到 off 快速模式，全局模型设置不得被改动
-        const newBtn = desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
-        await newBtn.click();
-        await desktopPage.waitForFunction(
-          () => document.querySelectorAll('[data-message-role="user"]').length === 0,
-          undefined,
-          { timeout: 10_000 }
-        );
-
-        await selectCustomOption(desktopPage, activeModelSelect, mockModelId);
-        const reasoningSelect = desktopPage.getByTestId("session-reasoning-select");
-        await reasoningSelect.waitFor({ state: "visible", timeout: 8_000 });
-        await selectCustomOption(desktopPage, reasoningSelect, "off");
+        const sidebar = desktopPage.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar.locator(`[data-session-id="${sessA.id}"] button`).first().click();
+        const newBtn = sidebar.getByRole("button", { name: "新建对话", exact: true });
         await desktopPage.waitForFunction(
           () => document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "off",
           undefined,
@@ -12582,8 +12583,8 @@ async function main() {
           throw new Error(`会话切换 off 不应改动全局默认模型配置: ${JSON.stringify(globalModelAfterOff)}`);
         }
 
-        await sendPrompt(desktopPage, "Verify fast off mode prompt 103");
-        await desktopPage.locator('[data-message-role="assistant"]').getByText("Verify fast off mode prompt 103").first().waitFor({
+        await sendPrompt(desktopPage, fastPrompt);
+        await desktopPage.locator('[data-message-role="assistant"]').getByText(fastPrompt).first().waitFor({
           state: "visible",
           timeout: 15_000
         });
@@ -12598,16 +12599,8 @@ async function main() {
           return (await rpcCall("session.get", { sessionId }))?.result;
         };
 
-        const listAfterA = (await rpcCall("session.list"))?.result ?? [];
-        const sessA = listAfterA.find(
-          (s) => s.reasoningEffort === "off" && s.title?.includes("Verify fast off mode")
-        );
-        if (!sessA) {
-          throw new Error(`未在 session.list 找到 reasoningEffort='off' 的会话 A: ${JSON.stringify(listAfterA.slice(0, 3))}`);
-        }
-        createdSessions.push(sessA.id);
         const detailA = await waitSessionIdle(sessA.id);
-        if ((detailA?.events ?? []).some((e) => e.event?.type === "reasoning.delta")) {
+        if (detailA?.session?.reasoningEffort !== "off" || (detailA.events ?? []).some((e) => e.event?.type === "reasoning.delta")) {
           throw new Error("off 快速模式会话 A 不得发出 reasoning.delta 事件");
         }
 
@@ -12622,7 +12615,7 @@ async function main() {
         await desktopPage.waitForFunction(
           () =>
             document.querySelectorAll('[data-message-role="user"]').length === 0 &&
-            document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "",
+            document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "high",
           undefined,
           { timeout: 10_000 }
         );
@@ -22549,6 +22542,19 @@ async function main() {
         webCtx31 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page31 = await webCtx31.newPage();
         attachListeners(page31, "web-31-group-mention");
+        // 只隐藏浏览器侧的工作台模型；真实中控仍用组织 Bot 模型回复（#366）。
+        const workbenchSettings31 = await rpcCloud31("settings.get");
+        let servedEmptyModels31 = false;
+        await page31.route("**/rpc", async (route) => {
+          const request = route.request().postDataJSON();
+          if (request?.method !== "settings.get") return route.continue();
+          servedEmptyModels31 = true;
+          await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { ...workbenchSettings31, models: [] } })
+          });
+        });
         await page31.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
         await page31.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
         const [popup31] = await Promise.all([
@@ -22655,8 +22661,9 @@ async function main() {
           );
         }
 
-        // 3) AC 2 & AC 3：点名 @研发值班助手，仅研发值班助手回复，归属清晰
-        await sendPrompt(page31, "@研发值班助手 帮我看看昨天的构建失败原因");
+        // 3) 手输点名不加空格；即使工作台没有模型，也只有被点名的研发值班助手回复（#365/#366）。
+        if (!servedEmptyModels31) throw new Error("31 未模拟工作台无可用模型（#366）");
+        await sendPrompt(page31, "@研发值班助手帮我看看 昨天的构建失败原因");
         await page31.waitForFunction(
           (minCount) => {
             const msgs = Array.from(document.querySelectorAll('[data-message-role="assistant"]'));

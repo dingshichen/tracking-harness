@@ -553,7 +553,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   };
   const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
   const visionUnsupported = Boolean(
-    activeSession?.kind !== "user_dm" &&
+    !isCloudImSession &&
       activeModel &&
       hasImageAttachment &&
       !activeModel.supportsVision
@@ -582,7 +582,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     (isRemoteReadOnly && !canRunSlashWhileRemoteReadOnly) ||
     isCloudOfflineReadOnly ||
     (isAwaitingInterrupt && !canRunSlashWhileAwaiting) ||
-    (visionUnsupported && (isCloudImSession || !isLocalSlashCommand(inputValue))) ||
+    (visionUnsupported && !isLocalSlashCommand(inputValue)) ||
     (!hasText && !hasPendingAttachments);
   const awaitingKind =
     pendingInterrupt?.kind ??
@@ -696,7 +696,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     return Array.from(groups.values());
   }, [enabledModels, settings?.providers]);
 
-  const showModelWarning = modelWarning && enabledModels.length === 0;
+  const needsWorkbenchModel = !isCloudImSession && enabledModels.length === 0;
+  const showModelWarning = modelWarning && needsWorkbenchModel;
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
   const atMatch = inputValue.match(/@([^\s@]*)$/);
@@ -1423,7 +1424,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       }
       return "blocked";
     }
-    if (enabledModels.length === 0) {
+    if (needsWorkbenchModel) {
       e.preventDefault();
       setModelWarning(true);
       focusComposerInput();
@@ -2330,7 +2331,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             当前模型 <strong>{activeModel.label}</strong> 不支持读图，请切换支持读图的模型或在设置中开启读图能力。
           </span>
           <div className="flex items-center gap-1.5">
-            {visionModels[0] && !isCloudImSession && (
+            {visionModels[0] && (
               <button
                 type="button"
                 onClick={() => void setActiveModel(visionModels[0]!.id)}

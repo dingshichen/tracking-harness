@@ -8,6 +8,8 @@ import {
 import { getEnabledModels, type SessionStatus } from "@tracking-harness/protocol";
 import {
   isAwaitingInterruptStatus,
+  isImChatSession,
+  resolveActiveSession,
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage
@@ -119,7 +121,7 @@ export function useHarnessRuntime() {
         .trim();
       const store = useHarnessStore.getState();
       if (!text && store.pendingAttachments.length === 0) return;
-      if (getEnabledModels(store.settings).length === 0) {
+      if (!isImChatSession(resolveActiveSession(store)) && getEnabledModels(store.settings).length === 0) {
         store.setModalOpen("settings", true);
         return;
       }
