@@ -336,6 +336,7 @@ export class ChatEventStore {
     threadRootId: string;
     senderKind?: "user" | "bot";
     senderId?: string;
+    senderName?: string;
     content?: string;
   } | null> {
     const res = await this.db.query<ChatEventRow>(
@@ -355,6 +356,7 @@ export class ChatEventStore {
         threadRootId: ev.threadRootId || rootId,
         senderKind: ev.sender?.kind,
         senderId: ev.sender?.id,
+        senderName: ev.sender?.name,
         content: ev.content
       };
     }

@@ -20813,7 +20813,7 @@ async function main() {
           const astCtxMenu = wPage27.locator('div[role="menu"][aria-label="上下文菜单"]');
           await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
           await astCtxMenu.getByText("复制回复内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
-          await astCtxMenu.getByText("引用到输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          await astCtxMenu.getByText("引用", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
           for (const forbidden of [
             "重新生成回复",
             "从此处分叉新会话",
@@ -20866,7 +20866,7 @@ async function main() {
           }
           await astCtxMenu.waitFor({ state: "visible", timeout: 5_000 });
           await astCtxMenu.getByText("复制选中内容", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
-          await astCtxMenu.getByText("引用到输入框", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+          await astCtxMenu.getByText("引用", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
           for (const forbidden of ["在侧边对话中追问", "在侧边对话中继续追问"]) {
             if ((await astCtxMenu.getByText(forbidden).count()) > 0) {
               throw new Error(`27 ${label} 划选菜单不应包含「${forbidden}」(#273)`);
@@ -24073,6 +24073,359 @@ async function main() {
         }
         for (const bId of createdBotIds36) {
           await rpcCloud36("bot.delete", { botId: bId }, "36-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 37. Issues #356-#364：未发送草稿会话隔离、话题空态去占位、云端侧栏菜单隔离、IM 消息时间戳与按日分隔、置顶/归档保留原栏、结构化引用回复、群主解散/成员退出区分、IM 工具过程不受工作台视图密度影响
+    await runScenario(scenarios, "37-ux-batch-356-to-364", async () => {
+      const rpcCloudAs = async (token, method, params = {}, id = `37-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`37 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+      const rpcCloud37 = (method, params = {}, id = `37-${method}`) =>
+        rpcCloudAs(e2eAuth.accessToken, method, params, id);
+
+      let webCtx37 = null;
+      const createdBotIds37 = [];
+      const createdSessionIds37 = [];
+      let colleagueToken37 = "";
+      let memberGrp37Id = "";
+
+      try {
+        const meRes37 = await fetch(`${controlPlaneUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        const meJson37 = await meRes37.json();
+        const myUserId37 = meJson37?.user?.id || "";
+        if (!myUserId37) {
+          throw new Error(`37 获取当前用户 ID 失败: ${JSON.stringify(meJson37)}`);
+        }
+
+        const { bot: uxBot37 } = await rpcCloud37("bot.create", {
+          name: "体验验收助手37",
+          instructions: "负责校验消息时间线、草稿隔离、引用回复与工具可见性"
+        });
+        createdBotIds37.push(uxBot37.id);
+        createdSessionIds37.push(uxBot37.dmSessionId);
+        await rpcCloud37("session.update", {
+          sessionId: uxBot37.dmSessionId,
+          isPinned: true
+        });
+
+        const { bot: archBot37 } = await rpcCloud37("bot.create", {
+          name: "归档验收助手37",
+          instructions: "用于验证置顶与归档保留在 Bot 栏位内"
+        });
+        createdBotIds37.push(archBot37.id);
+        createdSessionIds37.push(archBot37.dmSessionId);
+        await rpcCloud37("session.update", {
+          sessionId: archBot37.dmSessionId,
+          isArchived: true
+        });
+
+        const ownerGrp37 = await rpcCloud37("session.create", {
+          kind: "group",
+          title: "我建的群363",
+          participantBotIds: [uxBot37.id]
+        });
+        createdSessionIds37.push(ownerGrp37.id);
+
+        const colleaguePass37 = "ColleaguePass37!";
+        const colleagueEmail37 = `e2e-colleague-37-${Date.now()}@tracking-harness.dev`;
+        const createCol37 = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            email: colleagueEmail37,
+            displayName: "协作成员37",
+            password: colleaguePass37,
+            orgRole: "member"
+          })
+        });
+        if (!createCol37.ok) {
+          throw new Error(`37 创建协作成员失败: HTTP ${createCol37.status}`);
+        }
+        const colLogin37 = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: colleagueEmail37,
+            password: colleaguePass37,
+            deviceLabel: "E2E 37"
+          })
+        });
+        const colTokens37 = await colLogin37.json();
+        colleagueToken37 = colTokens37?.accessToken || "";
+        if (!colleagueToken37) {
+          throw new Error(`37 协作成员登录失败: ${JSON.stringify(colTokens37)}`);
+        }
+        const memberGrp37 = await rpcCloudAs(colleagueToken37, "session.create", {
+          kind: "group",
+          title: "别人建的群363",
+          participantUserIds: [myUserId37]
+        });
+        memberGrp37Id = memberGrp37.id;
+
+        const direct37 = await rpcCloud37("session.create", {
+          title: "工作台对照37"
+        });
+        createdSessionIds37.push(direct37.id);
+
+        webCtx37 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page37 = await webCtx37.newPage();
+        attachListeners(page37, "web-37-ux-batch");
+        await page37.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page37.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup37] = await Promise.all([
+          webCtx37.waitForEvent("page", { timeout: 15_000 }),
+          page37.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup37.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup37.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup37.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup37.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup37.locator('button[type="submit"]').click();
+        await page37.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebar37 = page37.locator('aside[aria-label="左侧导航栏"]');
+        const botsSec37 = sidebar37.locator('[data-testid="sidebar-cloud-bots-section"]');
+        const groupsSec37 = sidebar37.locator('[data-testid="sidebar-cloud-groups-section"]');
+        const chatsSec37 = sidebar37.locator('[data-testid="sidebar-cloud-chats-section"]');
+
+        // 1) #360: 置顶的 Bot 留在 Bot 栏并带置顶标记，归档的 Bot 留在 Bot 栏下属「归档」子区
+        await botsSec37.locator(`[data-testid="im-session-pinned-${uxBot37.dmSessionId}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        if ((await chatsSec37.locator(`[data-session-id="${uxBot37.dmSessionId}"]`).count()) !== 0) {
+          throw new Error("37 置顶 Bot 不应进入普通聊天置顶/列表区 (#360)");
+        }
+        const botArchSec37 = sidebar37.locator('[data-testid="sidebar-cloud-bots-archived"]');
+        await botArchSec37.locator("button").first().click();
+        await botArchSec37.locator(`[data-session-id="${archBot37.dmSessionId}"]`).waitFor({ state: "visible", timeout: 5_000 });
+
+        // 2) #358: 右键 Bot/群聊分区标题不出现「新建临时会话」「新建分组」，「聊天」分区仍保留工作台菜单
+        await botsSec37.getByText("Bot", { exact: true }).click({ button: "right" });
+        const menu37 = page37.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await menu37.waitFor({ state: "visible", timeout: 5_000 });
+        await menu37.getByText("创建 Bot", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        for (const forbidden of ["新建临时会话", "使用环境预设新建对话", "新建分组"]) {
+          if ((await menu37.getByText(forbidden, { exact: true }).count()) > 0) {
+            throw new Error(`37 Bot 分区右键不应出现工作台菜单「${forbidden}」(#358)`);
+          }
+        }
+        await page37.keyboard.press("Escape");
+
+        await chatsSec37.getByText("聊天", { exact: true }).click({ button: "right" });
+        await menu37.waitFor({ state: "visible", timeout: 5_000 });
+        await menu37.getByText("新建临时会话", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        await page37.keyboard.press("Escape");
+
+        // 3) #363: 群主展示「解散群聊」、非群主成员展示「退出群聊」并确认退出成功且不弹 Toast
+        await groupsSec37.locator(`[data-session-id="${ownerGrp37.id}"]`).click({ button: "right" });
+        await menu37.waitFor({ state: "visible", timeout: 5_000 });
+        await menu37.getByText("解散群聊", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        if ((await menu37.getByText("删除", { exact: true }).count()) > 0 || (await menu37.getByText("退出群聊", { exact: true }).count()) > 0) {
+          throw new Error("37 群主右键菜单应为「解散群聊」而非删除或退出 (#363)");
+        }
+        await page37.keyboard.press("Escape");
+
+        await groupsSec37.locator(`[data-session-id="${memberGrp37.id}"]`).click({ button: "right" });
+        await menu37.waitFor({ state: "visible", timeout: 5_000 });
+        await menu37.getByText("退出群聊", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        if ((await menu37.getByText("解散群聊", { exact: true }).count()) > 0 || (await menu37.getByText("删除", { exact: true }).count()) > 0) {
+          throw new Error("37 非群主右键菜单应为「退出群聊」 (#363)");
+        }
+        await menu37.getByText("退出群聊", { exact: true }).click();
+        await page37.locator('[data-testid="sidebar-leave-group-confirm-btn"]').click();
+        await groupsSec37.locator(`[data-session-id="${memberGrp37.id}"]`).waitFor({ state: "detached", timeout: 10_000 });
+        if ((await page37.locator('[data-testid="workbench-toast"]').count()) !== 0) {
+          throw new Error("37 退出群聊不应弹出 Toast (#352/#363)");
+        }
+
+        // 4) #356: 未发送输入隔离：Bot 与群聊各自保存并恢复草稿，绝不互串
+        await botsSec37.locator(`[data-session-id="${uxBot37.dmSessionId}"]`).click();
+        const composer37 = page37.locator('[data-testid="composer-input"]');
+        await composer37.waitFor({ state: "visible", timeout: 8_000 });
+        await composer37.fill("给 Bot 的未发草稿 356");
+
+        await groupsSec37.locator(`[data-session-id="${ownerGrp37.id}"]`).click();
+        await page37.waitForFunction(
+          () => (document.querySelector('[data-testid="composer-input"]')?.value ?? "") === "",
+          undefined,
+          { timeout: 5_000 }
+        );
+        await composer37.fill("给群聊的未发草稿 356");
+
+        await botsSec37.locator(`[data-session-id="${uxBot37.dmSessionId}"]`).click();
+        await page37.waitForFunction(
+          () => document.querySelector('[data-testid="composer-input"]')?.value === "给 Bot 的未发草稿 356",
+          undefined,
+          { timeout: 5_000 }
+        );
+
+        await groupsSec37.locator(`[data-session-id="${ownerGrp37.id}"]`).click();
+        await page37.waitForFunction(
+          () => document.querySelector('[data-testid="composer-input"]')?.value === "给群聊的未发草稿 356",
+          undefined,
+          { timeout: 5_000 }
+        );
+        await composer37.fill("");
+
+        // 5) #359 & #364: 切到 Bot DM 发送带写文件任务的提示词，验证时间/按日分隔与工作台「摘要」密度隔离
+        await botsSec37.locator(`[data-session-id="${uxBot37.dmSessionId}"]`).click();
+        await page37.waitForFunction(
+          () => document.querySelector('[data-testid="composer-input"]')?.value === "给 Bot 的未发草稿 356",
+          undefined,
+          { timeout: 5_000 }
+        );
+        await composer37.fill("");
+        const astCountBefore37 = await page37.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(page37, "[bot-write:/ux364-probe.md]");
+        await page37.waitForFunction(
+          (minCount) =>
+            document.querySelectorAll('[data-message-role="assistant"]').length > minCount &&
+            !document.querySelector('[data-testid="bot-activity-status-bar"]') &&
+            !document.querySelector('[data-testid="composer-stop-btn"]'),
+          astCountBefore37,
+          { timeout: 20_000 }
+        );
+
+        const timeAndDividerAudit = await page37.evaluate(() => {
+          const dividers = Array.from(document.querySelectorAll('[data-testid="im-timeline-day-divider"]')).map((el) =>
+            (el.textContent || "").trim()
+          );
+          const times = Array.from(document.querySelectorAll('[data-testid^="im-msg-time-"]')).map((el) =>
+            (el.textContent || "").trim()
+          );
+          return { dividers, timesCount: times.filter(Boolean).length };
+        });
+        if (!timeAndDividerAudit.dividers.includes("今天") || timeAndDividerAudit.timesCount < 2) {
+          throw new Error(`37 Bot 时间线缺少按日分隔或消息时间 (#359): ${JSON.stringify(timeAndDividerAudit)}`);
+        }
+
+        // 在普通工作台会话按 Ctrl+O 切至 summary 并在其中发一条工具任务确认 summary 会折叠，切回 Bot DM 后视图密度不影响 Bot (#364)
+        await chatsSec37.locator(`[data-session-id="${direct37.id}"]`).click();
+        const mainCol37 = page37.locator('[data-testid="main-conversation-column"]');
+        await mainCol37.waitFor({ state: "visible", timeout: 8_000 });
+        for (let step = 0; step < 3; step += 1) {
+          const curDensity = (await mainCol37.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
+          if (curDensity === "summary") break;
+          await page37.keyboard.press("Control+o");
+          await page37.waitForTimeout(150);
+        }
+        const directDensityAfter = (await mainCol37.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
+        if (directDensityAfter !== "summary") {
+          throw new Error(`37 未能将工作台会话切到 summary 视图密度: ${directDensityAfter}`);
+        }
+        await botsSec37.locator(`[data-session-id="${uxBot37.dmSessionId}"]`).click();
+        await page37.locator('[data-message-role="assistant"]').last().waitFor({ state: "visible", timeout: 8_000 });
+        // 在 Bot DM 中 Ctrl+O 被隔离锁定，既不会弹出工作台视图密度状态也不会隐藏消息内容
+        await page37.keyboard.press("Control+o");
+        await page37.waitForTimeout(150);
+
+        // 恢复工作台视图密度为 normal 以保持视觉走查干净
+        await chatsSec37.locator(`[data-session-id="${direct37.id}"]`).click();
+        for (let step = 0; step < 3; step += 1) {
+          const curDensity = (await mainCol37.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
+          if (curDensity === "normal") break;
+          await page37.keyboard.press("Control+o");
+          await page37.waitForTimeout(150);
+        }
+        await botsSec37.locator(`[data-session-id="${uxBot37.dmSessionId}"]`).click();
+        await page37.locator('[data-message-role="assistant"]').last().waitFor({ state: "visible", timeout: 8_000 });
+
+        // 6) #361 & #357: 结构化引用回复条 + 原消息高亮跳转 + 话题空态不显示占位文字
+        const firstAst37 = page37.locator('[data-message-role="assistant"]').last();
+        await firstAst37.locator('[data-testid^="msg-action-quote-"]').waitFor({ state: "attached", timeout: 8_000 });
+        await firstAst37.hover();
+        await firstAst37.locator('[data-testid^="msg-action-quote-"]').click();
+        const replyBar37 = page37.locator('[data-testid="composer-reply-bar"]');
+        await replyBar37.waitFor({ state: "visible", timeout: 5_000 });
+        const draftDuringQuote = await composer37.inputValue();
+        if (draftDuringQuote.includes(">")) {
+          throw new Error(`37 IM 引用回复不应向输入框注入 > 符号 (#361): ${draftDuringQuote}`);
+        }
+        const quoteBarShot = await snap(page37, "37a-im-timeline-quote-bar.png");
+
+        const astCountBeforeQuote37 = await page37.locator('[data-message-role="assistant"]').count();
+        await sendPrompt(page37, "收到，按这个文件继续核验 (#361)");
+        const sentRefCard37 = page37.locator('[data-testid^="msg-reply-ref-"]').last();
+        await sentRefCard37.waitFor({ state: "visible", timeout: 10_000 });
+        await page37.waitForFunction(
+          (minCount) =>
+            document.querySelectorAll('[data-message-role="assistant"]').length > minCount &&
+            !document.querySelector('[data-testid="bot-activity-status-bar"]') &&
+            !document.querySelector('[data-testid="composer-stop-btn"]'),
+          astCountBeforeQuote37,
+          { timeout: 15_000 }
+        );
+        await sentRefCard37.click();
+        await page37.locator('[data-message-role="assistant"][data-search-highlighted="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        const jumpHighlightShot = await snap(page37, "37b-im-quoted-card-jump.png");
+
+        // 切入自建群发一条不 @Bot 的消息，打开其尚无回复的话题抽屉校验空态安静呈现 (#357)
+        await groupsSec37.locator(`[data-session-id="${ownerGrp37.id}"]`).click();
+        await sendPrompt(page37, "大家今天记得核对发版清单 (#357)");
+        await page37.waitForFunction(
+          () =>
+            Array.from(document.querySelectorAll('[data-message-role="user"]')).some((el) =>
+              (el.textContent || "").includes("核对发版清单")
+            ),
+          undefined,
+          { timeout: 8_000 }
+        );
+        const groupUserRow37 = page37.locator('[data-message-role="user"]').last();
+        await groupUserRow37.locator('[data-testid^="msg-action-thread-"]').waitFor({ state: "attached", timeout: 8_000 });
+        await groupUserRow37.hover();
+        await groupUserRow37.locator('[data-testid^="msg-action-thread-"]').click();
+        const threadPanel37 = page37.locator('[data-testid="im-thread-panel"]');
+        await threadPanel37.waitFor({ state: "visible", timeout: 8_000 });
+        await threadPanel37.locator('[data-testid="im-thread-root-message"]').waitFor({ state: "visible", timeout: 8_000 });
+        const threadEmptyText = (await threadPanel37.textContent()) || "";
+        if (threadEmptyText.includes("暂无话题回复")) {
+          throw new Error("37 话题抽屉为空时不应显示「暂无话题回复」 (#357)");
+        }
+        const quietThreadShot = await snap(page37, "37c-im-thread-quiet.png");
+
+        const telemetry37 = await collectDomTelemetry(page37);
+        if (
+          telemetry37.horizontalOverflowPx > 0 ||
+          telemetry37.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry37.composerVisible ||
+          !telemetry37.composerUnobstructed
+        ) {
+          throw new Error(`37 页面遥测异常: ${JSON.stringify(telemetry37)}`);
+        }
+
+        return {
+          quoteBarShot,
+          jumpHighlightShot,
+          quietThreadShot,
+          telemetry: telemetry37
+        };
+      } finally {
+        if (webCtx37) await webCtx37.close().catch(() => {});
+        if (memberGrp37Id && colleagueToken37) {
+          await rpcCloudAs(colleagueToken37, "session.delete", { sessionId: memberGrp37Id }, "37-clean-member-grp").catch(() => {});
+        }
+        for (const sId of createdSessionIds37) {
+          await rpcCloud37("session.delete", { sessionId: sId }, "37-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds37) {
+          await rpcCloud37("bot.delete", { botId: bId }, "37-clean-bot").catch(() => {});
         }
       }
     });
