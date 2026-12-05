@@ -352,6 +352,7 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     messageId: z.string(),
     content: z.string(),
     reasoning: z.string().optional(),
+    attachments: z.array(AttachmentRefSchema).optional(),
     usage: TokenUsageSummarySchema.optional(),
     sender: MessageSenderSchema.optional(),
     threadRootId: z.string().optional(),
@@ -549,7 +550,8 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("bot.file.produced"),
-    file: SessionLibraryFileRecordSchema
+    file: SessionLibraryFileRecordSchema,
+    ticketId: z.string().optional()
   }),
   z.object({
     type: z.literal("error"),

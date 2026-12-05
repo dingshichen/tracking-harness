@@ -751,20 +751,30 @@ describe("packages/ui Workbench", () => {
     const artifactRow = document.querySelector('[data-message-id="ast-artifact"]')!;
     const fileRow = document.querySelector('[data-message-id="ast-file"]')!;
     expect(rows).toHaveLength(3);
-    expect(within(todoRow as HTMLElement).queryByRole("button", { name: "Architecture Summary (v1)" })).toBeNull();
+    expect(within(todoRow as HTMLElement).queryByRole("button", { name: /预览 Architecture Summary/ })).toBeNull();
     expect(within(todoRow as HTMLElement).queryByText("/autopilot-e2e-note.md")).toBeNull();
-    expect(within(artifactRow as HTMLElement).getByRole("button", { name: "Architecture Summary (v1)" })).toBeTruthy();
+    const artifactCardBtn = within(artifactRow as HTMLElement).getByRole("button", {
+      name: "预览 Architecture Summary"
+    });
+    expect(within(artifactCardBtn).getByTestId("chat-artifact-card-title").textContent).toBe(
+      "Architecture Summary"
+    );
     expect(within(artifactRow as HTMLElement).queryByText("/autopilot-e2e-note.md")).toBeNull();
     expect(within(fileRow as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
-    expect(within(fileRow as HTMLElement).queryByRole("button", { name: "Architecture Summary (v1)" })).toBeNull();
+    expect(within(fileRow as HTMLElement).queryByRole("button", { name: /预览 Architecture Summary/ })).toBeNull();
 
     await act(async () => {
       await useHarnessStore.getState().selectSession(session.id, false);
     });
     expect(useHarnessStore.getState().messages.find((m) => m.id === "ast-artifact")?.artifacts).toEqual([artifact]);
     expect(useHarnessStore.getState().messages.find((m) => m.id === "ast-file")?.diffs).toEqual([diff]);
-    expect(within(document.querySelector('[data-message-id="ast-todo"]') as HTMLElement).queryByRole("button", { name: "Architecture Summary (v1)" })).toBeNull();
-    expect(within(document.querySelector('[data-message-id="ast-artifact"]') as HTMLElement).getByRole("button", { name: "Architecture Summary (v1)" })).toBeTruthy();
+    expect(within(document.querySelector('[data-message-id="ast-todo"]') as HTMLElement).queryByRole("button", { name: /预览 Architecture Summary/ })).toBeNull();
+    const reloadedArtifactBtn = within(document.querySelector('[data-message-id="ast-artifact"]') as HTMLElement).getByRole("button", {
+      name: "预览 Architecture Summary"
+    });
+    expect(within(reloadedArtifactBtn).getByTestId("chat-artifact-card-title").textContent).toBe(
+      "Architecture Summary"
+    );
     expect(within(document.querySelector('[data-message-id="ast-file"]') as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
 
     // 执行清单不属于消息滚动视口，滚到底部仍固定保留，可一键收起再展开。
@@ -10697,11 +10707,15 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 对话流中两条消息徽章分别精确显示 (v1) 与 (v2)
-    const pills = screen
-      .getAllByRole("button", { name: /Architecture Summary \(v\d+\)/ })
-      .map((el) => el.textContent?.trim());
-    expect(pills).toEqual(["Architecture Summary (v1)", "Architecture Summary (v2)"]);
+    // 1. 对话流中两条产物卡片主标题均不带 (vN)，二级标题分别展示版本 v1 与 v2
+    const pillButtons = screen.getAllByRole("button", { name: "预览 Architecture Summary" });
+    expect(pillButtons).toHaveLength(2);
+    expect(
+      pillButtons.map((el) => within(el).getByTestId("chat-artifact-card-title").textContent?.trim())
+    ).toEqual(["Architecture Summary", "Architecture Summary"]);
+    expect(
+      pillButtons.map((el) => within(el).getByTestId("chat-artifact-card-subtitle").textContent?.trim())
+    ).toEqual(["文档 · v1", "文档 · v2"]);
 
     // 2. Artifacts 顶栏下拉框默认选中最新版本 v2，且选项互不重复
     const versionSelect = screen.getByLabelText("产物版本") as HTMLButtonElement;
@@ -24749,34 +24763,43 @@ describe("对话图片缩略图与附件及文件树点击预览 (#179)", () => 
       expect(brokenCard).toBeTruthy();
     });
 
-    // 2. 点击缩略图打开大图预览弹窗，复用缓存不重复发 RPC
+    // 2. 点击缩略图在右侧 ArtifactsPane 展开预览，复用缓存不重复发 RPC，且不弹 FilePreviewModal
     const callsBeforeModal = previewCallSpy.mock.calls.filter(
       (c) => c[0] === "workspace.previewFile" && (c[1] as { path?: string })?.path === imgAtt.path
     ).length;
-    fireEvent.click(container.querySelector(`[data-attachment-id="${imgAtt.id}"]`)!);
-    const modal = await screen.findByTestId("file-preview-modal");
-    const previewImage = within(modal).getByTestId("file-preview-image") as HTMLImageElement;
+    fireEvent.click(
+      container.querySelector(`[data-attachment-id="${imgAtt.id}"] [data-testid="chat-image-attachment"]`)!
+    );
+    expect(screen.queryByTestId("file-preview-modal")).toBeNull();
+    const rightPaneImg = await screen.findByTestId("artifacts-file-pane");
+    const previewImage = within(rightPaneImg).getByTestId("file-preview-image") as HTMLImageElement;
     expect(previewImage.getAttribute("src")).toBe(`data:image/png;base64,${pngBase64}`);
     const callsAfterModal = previewCallSpy.mock.calls.filter(
       (c) => c[0] === "workspace.previewFile" && (c[1] as { path?: string })?.path === imgAtt.path
     ).length;
     expect(callsAfterModal).toBe(callsBeforeModal);
-    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭产物面板" }));
 
-    // 3. 点击 Markdown 附件打开预览并支持切换源码
-    fireEvent.click(container.querySelector(`[data-attachment-id="${mdAtt.id}"]`)!);
+    // 3. 点击 Markdown 附件卡片在右侧面板打开预览并支持切换源码
+    fireEvent.click(
+      container.querySelector(`[data-attachment-id="${mdAtt.id}"] [data-testid="chat-file-attachment"]`)!
+    );
+    expect(screen.queryByTestId("file-preview-modal")).toBeNull();
     await screen.findByTestId("file-preview-markdown");
     expect(screen.getByTestId("file-preview-markdown").textContent).toContain("Markdown");
     fireEvent.click(screen.getByTestId("file-preview-mode-source"));
     expect(screen.getByTestId("file-preview-text").textContent).toContain("# 设计说明");
-    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭产物面板" }));
 
-    // 4. 点击 PDF 附件显示「暂不支持预览」而非乱码
-    fireEvent.click(container.querySelector(`[data-attachment-id="${pdfAtt.id}"]`)!);
+    // 4. 点击 PDF 附件卡片在右侧面板显示「暂不支持预览」而非乱码
+    fireEvent.click(
+      container.querySelector(`[data-attachment-id="${pdfAtt.id}"] [data-testid="chat-file-attachment"]`)!
+    );
+    expect(screen.queryByTestId("file-preview-modal")).toBeNull();
     const unsupportedBox = await screen.findByTestId("file-preview-unsupported");
     expect(unsupportedBox.textContent).toContain("暂不支持预览");
     expect(screen.queryByTestId("file-preview-text")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭产物面板" }));
 
     // 5. Composer 待发送附件栏点击文件名也可弹出预览
     fireEvent.click(screen.getByTestId("composer-attachment-preview-btn"));

@@ -1,4 +1,5 @@
 import {
+  inferMimeTypeFromFilename,
   isMarkdownFilename,
   isPreviewableImageMimeType,
   type WorkspaceFilePreviewKind,
@@ -175,4 +176,77 @@ export function formatPreviewKindBadge(
   if (lowerName.endsWith(".pdf") || cleanMime === "application/pdf") return "PDF";
   if (kind === "text") return "文本";
   return "文件";
+}
+
+/**
+ * 触发浏览器下载指定会话文件或已加载预览载荷（优先使用文本/Base64 缓存，必要时按需拉取二进制）。
+ * @author ding.shichen
+ */
+export async function downloadWorkspaceOrChatFile(
+  client: Pick<HarnessRpcClient, "call" | "readWorkspaceFileBinary"> | null | undefined,
+  options: {
+    path: string;
+    name?: string;
+    mimeType?: string;
+    sessionId?: string;
+    preview?: WorkspaceFilePreviewResult | null;
+  }
+): Promise<void> {
+  const fileName =
+    options.name?.trim() ||
+    options.preview?.name?.trim() ||
+    options.path.replaceAll("\\", "/").split("/").filter(Boolean).pop() ||
+    "download";
+  const mime =
+    options.mimeType ||
+    options.preview?.mimeType ||
+    inferMimeTypeFromFilename(fileName) ||
+    "application/octet-stream";
+
+  let blob: Blob | null = null;
+  if (options.preview?.kind === "text" && typeof options.preview.textContent === "string" && !options.preview.truncated) {
+    blob = new Blob([options.preview.textContent], { type: `${mime};charset=utf-8` });
+  } else if (options.preview?.kind === "image" && typeof options.preview.contentBase64 === "string") {
+    const bin = atob(options.preview.contentBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    blob = new Blob([bytes], { type: mime });
+  } else if (client && typeof client.readWorkspaceFileBinary === "function") {
+    const res = await client.readWorkspaceFileBinary({
+      path: options.path,
+      ...(options.sessionId ? { sessionId: options.sessionId } : {})
+    });
+    const bin = atob(res.contentBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    blob = new Blob([bytes], { type: res.mimeType || mime });
+  } else if (client && typeof client.call === "function") {
+    const res = await client.call("workspace.readFile", {
+      path: options.path,
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      encoding: "base64"
+    });
+    if (typeof res?.contentBase64 === "string") {
+      const bin = atob(res.contentBase64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      blob = new Blob([bytes], { type: res.mimeType || mime });
+    }
+  }
+
+  if (!blob) {
+    throw new Error("暂时无法下载该文件。");
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
 }

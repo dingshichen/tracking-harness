@@ -841,6 +841,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "session.create") {
+      if (params.kind === "bot_dm" && deps.superagentOrchestrator) {
+        try {
+          const botId = typeof params.botId === "string" ? params.botId.trim() : "";
+          const dmSession = await deps.superagentOrchestrator.chatSessions.openOrCreateBotDmSession(
+            ctx.activeOrg.id,
+            { userId: ctx.user.id },
+            botId
+          );
+          return sendJsonRpcResult(reply, rpcId, dmSession);
+        } catch (err) {
+          return sendRpcException(reply, rpcId, err);
+        }
+      }
       if (params.kind === "user_dm" && deps.superagentOrchestrator) {
         try {
           const peerUserId =
@@ -1536,6 +1549,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             }
           );
           return sendJsonRpcResult(reply, rpcId, preview);
+        }
+
+        if (method === "workspace.readFile") {
+          const readRes = await orch.chatSessions.readChatSessionFile(
+            ctx.activeOrg.id,
+            ctx.user.id,
+            {
+              sessionId: targetSessionId,
+              path: String(params.path ?? ""),
+              encoding: params.encoding === "utf8" ? "utf8" : "base64"
+            }
+          );
+          return sendJsonRpcResult(reply, rpcId, readRes);
         }
 
         if (READONLY_EMPTY_LIST_METHODS.has(method)) {

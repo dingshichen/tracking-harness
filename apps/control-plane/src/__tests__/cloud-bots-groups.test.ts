@@ -1845,4 +1845,175 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(postDeleteDir.total).toBe(1);
     expect(postDeleteDir.items[0]?.userId).toBe(bob.user.id);
   }, 30_000);
+
+  it("supports idempotent bot_dm resolution, group/IM workspace.readFile & previewFile, clearedBeforeSeq isolation, and cross-session forwarding (#362)", async () => {
+    const { baseUrl, adminAuth, alice, bob } = await setupSuperagentCluster();
+
+    // 1. Alice 创建私有 Bot：Alice 通过 session.create(bot_dm) 幂等获取同一私聊会话，无权限成员被拒绝
+    const createdBot = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      {
+        name: "转发验证 Bot",
+        instructions: "验证 bot_dm 幂等与跨会话转发",
+        visibility: "private"
+      }
+    );
+    const botDm1 = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "bot_dm",
+      botId: createdBot.bot.id
+    });
+    const botDm2 = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "bot_dm",
+      botId: createdBot.bot.id
+    });
+    expect(botDm1.id).toBe(createdBot.session.id);
+    expect(botDm2.id).toBe(createdBot.session.id);
+    expect(botDm1.kind).toBe("bot_dm");
+
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", {
+        kind: "bot_dm",
+        botId: createdBot.bot.id
+      })
+    ).rejects.toThrow();
+
+    // 2. 创建含 Bob 与 Bot 的群聊；Alice 上传 PNG 附件并发送后，Bob 与 Alice 均可 previewFile 与 readFile(base64)
+    const groupSession = await rpcCall<SessionSummary>(
+      baseUrl,
+      alice.accessToken,
+      "session.create",
+      {
+        kind: "group",
+        title: "产物转发群",
+        participantUserIds: [bob.user.id],
+        participantBotIds: [createdBot.bot.id]
+      }
+    );
+
+    const uploadGroupRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: groupSession.id,
+        name: "chart-362.png",
+        mimeType: "image/png",
+        contentBase64: SAMPLE_PNG_BASE64
+      })
+    });
+    expect(uploadGroupRes.status).toBe(200);
+    const groupAtt = (await uploadGroupRes.json()) as AttachmentRef;
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: groupSession.id,
+      content: "请查收群聊截图",
+      attachments: [groupAtt]
+    });
+
+    const bobGroupPreview = await rpcCall<{ kind: string; contentBase64?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.previewFile",
+      { sessionId: groupSession.id, path: groupAtt.path }
+    );
+    expect(bobGroupPreview.kind).toBe("image");
+    expect(bobGroupPreview.contentBase64).toBe(SAMPLE_PNG_BASE64);
+
+    const bobGroupRead = await rpcCall<{
+      encoding: string;
+      content: string;
+      contentBase64?: string;
+      mimeType?: string;
+    }>(baseUrl, bob.accessToken, "workspace.readFile", {
+      sessionId: groupSession.id,
+      path: groupAtt.path,
+      encoding: "base64"
+    });
+    expect(bobGroupRead.encoding).toBe("base64");
+    expect(bobGroupRead.contentBase64).toBe(SAMPLE_PNG_BASE64);
+
+    // 非群成员（新建组织成员）不可读取该群附件
+    const outsiderRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "outsider362@test.local",
+        displayName: "外人",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+    expect(outsiderRes.status).toBe(201);
+    const outsiderLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "outsider362@test.local", password: "UserPass123!" })
+    });
+    const outsiderAuth = (await outsiderLogin.json()) as AuthTokensResponse;
+    await expect(
+      rpcCall(baseUrl, outsiderAuth.accessToken, "workspace.readFile", {
+        sessionId: groupSession.id,
+        path: groupAtt.path,
+        encoding: "base64"
+      })
+    ).rejects.toThrow();
+
+    // 3. 将群内附件通过 readFile -> /upload -> session.send 转发至与 Bob 的 user_dm 与 Bot 私聊，并校验 target previewFile
+    const userDm = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "user_dm",
+      peerUserId: bob.user.id
+    });
+    const forwardUploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: userDm.id,
+        name: groupAtt.name,
+        mimeType: bobGroupRead.mimeType ?? "image/png",
+        contentBase64: bobGroupRead.contentBase64
+      })
+    });
+    expect(forwardUploadRes.status).toBe(200);
+    const forwardedAtt = (await forwardUploadRes.json()) as AttachmentRef;
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: userDm.id,
+      content: "",
+      attachments: [forwardedAtt]
+    });
+
+    const bobDmRead = await rpcCall<{ encoding: string; contentBase64?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.readFile",
+      { sessionId: userDm.id, path: forwardedAtt.path, encoding: "base64" }
+    );
+    expect(bobDmRead.contentBase64).toBe(SAMPLE_PNG_BASE64);
+
+    // 4. Alice 单向删除 user_dm 后，不可再读取 clearedBeforeSeq 之前的历史附件；Bob 仍可读取
+    await rpcCall(baseUrl, alice.accessToken, "session.delete", { sessionId: userDm.id });
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "workspace.readFile", {
+        sessionId: userDm.id,
+        path: forwardedAtt.path,
+        encoding: "base64"
+      })
+    ).rejects.toThrow();
+    const bobStillReads = await rpcCall<{ contentBase64?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.readFile",
+      { sessionId: userDm.id, path: forwardedAtt.path, encoding: "base64" }
+    );
+    expect(bobStillReads.contentBase64).toBe(SAMPLE_PNG_BASE64);
+  }, 30_000);
 });

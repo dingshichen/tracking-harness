@@ -5,6 +5,7 @@ import {
   extractLeadingSlashSkillToken,
   formatSessionExport,
   getEnabledModels,
+  inferMimeTypeFromFilename,
   isExcludedLibraryFilePath,
   normalizeLibraryFilePath,
   type ActiveCloudSessionItem,
@@ -126,7 +127,7 @@ import {
   savePendingBrowserSso
 } from "../utils/sso-pkce.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
-import { resolveArtifactWorkspacePath } from "../utils/artifact-export.js";
+import { buildArtifactExportFileName, resolveArtifactWorkspacePath } from "../utils/artifact-export.js";
 import type {
   SessionSyncConflict,
   SessionSyncMeta,
@@ -203,6 +204,7 @@ export interface UiChatMessage {
   isNotice?: boolean;
   reasoning?: string;
   attachments?: AttachmentRef[];
+  producedFiles?: SessionLibraryFileRecord[];
   toolCalls: UiToolCallRecord[];
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
@@ -503,6 +505,28 @@ export interface RightPaneVisibility {
   showTrace: boolean;
 }
 
+export type ForwardArtifactSource =
+  | {
+      kind: "artifact";
+      artifact: ArtifactRecord;
+      sourceSessionId?: string;
+    }
+  | {
+      kind: "file";
+      path: string;
+      name: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      sessionId?: string;
+    };
+
+export type ForwardArtifactTarget =
+  | { kind: "new_chat" }
+  | { kind: "bot"; botId: string; label: string }
+  | { kind: "group"; sessionId: string; label: string }
+  | { kind: "user"; userId: string; label: string }
+  | { kind: "session"; sessionId: string; label: string };
+
 /**
  * 判断当前会话是否为即时通讯会话（Bot 一对一私聊、人与人一对一私聊或群聊）。
  *
@@ -529,9 +553,9 @@ export const isImChatSession = isBotOrGroupSession;
 export function resolveRightPaneVisibility(
   openPanels: readonly AuxPanelKind[],
   activeArtifactId: string | null,
-  options?: { disableWorkbenchPanels?: boolean }
+  options?: { disableWorkbenchPanels?: boolean; activeArtifactFile?: FilePreviewTarget | null }
 ): RightPaneVisibility {
-  const showArtifact = Boolean(activeArtifactId);
+  const showArtifact = Boolean(activeArtifactId || options?.activeArtifactFile);
   if (options?.disableWorkbenchPanels) {
     return {
       showFiles: false,
@@ -860,6 +884,7 @@ export interface HarnessUiState {
   viewDensity: ViewDensity;
   openPanels: AuxPanelKind[];
   activeArtifactId: string | null;
+  activeArtifactFile: FilePreviewTarget | null;
   activeDiffId: string | null;
   browserPaneMode: "preview" | "desktop";
   takeoverSurface: "browser" | "desktop";
@@ -1082,6 +1107,7 @@ export interface HarnessUiState {
   connectSandboxDesktopVnc: () => Promise<string | null>;
   disconnectSandboxDesktopVnc: () => void;
   openArtifact: (artifactId: string | null) => void;
+  openArtifactFile: (target: FilePreviewTarget | null) => void;
   openDiff: (diffId: string | null) => void;
   openTracePanel: (runId?: string) => Promise<void>;
   loadTraceRuns: (sessionId?: string) => Promise<void>;
@@ -1402,6 +1428,10 @@ export interface HarnessUiState {
   }) => Promise<BotDetail>;
   deleteCloudBot: (botId: string) => Promise<void>;
   openOrCreateUserDm: (peerUserId: string) => Promise<SessionSummary | null>;
+  forwardArtifact: (
+    source: ForwardArtifactSource,
+    target: ForwardArtifactTarget
+  ) => Promise<boolean>;
   createCloudGroupSession: (input: {
     title?: string;
     participantUserIds: string[];
@@ -1620,6 +1650,7 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   sessionUsage: null as SessionUsageSummary | null,
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
+  activeArtifactFile: null as FilePreviewTarget | null,
   activeDiffId: null as string | null,
   activePresetId: null as string | null,
   pendingSearchTarget: null as PendingSearchLocateState | null,
@@ -1937,6 +1968,7 @@ function buildHydrationPatchFromBucket(
             activeSessionControl: activeSnap.activeSessionControl,
             lastSeenSeq: activeSnap.lastSeenSeq,
             activeArtifactId: activeSnap.activeArtifactId,
+            activeArtifactFile: null,
             imLibraryPreviewArtifactId: null,
             imLibraryPreviewFile: null
           }
@@ -2594,12 +2626,28 @@ function buildMessagesFromEvents(
     messageId: string,
     ts: string,
     seq: number,
-    runId?: string
+    runId?: string,
+    ticketId?: string
   ): UiChatMessage => {
     let found = messages.find((m) => m.id === messageId);
     if (found) {
       if (runId && !found.runId) found.runId = runId;
       return found;
+    }
+    if (ticketId) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const candidate = messages[i]!;
+        if (
+          candidate.role === "assistant" &&
+          candidate.ticketId === ticketId &&
+          canAdoptAssistantPlaceholder(candidate)
+        ) {
+          candidate.id = messageId;
+          candidate.optimistic = false;
+          if (runId && !candidate.runId) candidate.runId = runId;
+          return candidate;
+        }
+      }
     }
     const last = messages[messages.length - 1];
     if (canAdoptAssistantPlaceholder(last)) {
@@ -2620,10 +2668,47 @@ function buildMessagesFromEvents(
       isStreaming: true,
       seq,
       turnUserMessageId: findLatestUserIdInMessages(messages),
+      ...(ticketId ? { ticketId } : {}),
       ...(runId ? { runId } : {})
     };
     messages.push(found);
     return found;
+  };
+
+  const ensureAssistantForProduced = (
+    ts: string,
+    seq: number,
+    runId?: string,
+    ticketId?: string
+  ): UiChatMessage => {
+    if (ticketId) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const candidate = messages[i]!;
+        if (candidate.role === "assistant" && candidate.ticketId === ticketId) {
+          if (runId && !candidate.runId) candidate.runId = runId;
+          return candidate;
+        }
+      }
+      const placeholder: UiChatMessage = {
+        id: `ast_implicit_${ts}_${seq}`,
+        role: "assistant",
+        text: "",
+        toolCalls: [],
+        diffs: [],
+        artifacts: [],
+        producedFiles: [],
+        segments: [],
+        createdAt: ts,
+        isStreaming: true,
+        seq,
+        turnUserMessageId: findLatestUserIdInMessages(messages),
+        ticketId,
+        ...(runId ? { runId } : {})
+      };
+      messages.push(placeholder);
+      return placeholder;
+    }
+    return ensureLatestAssistant(ts, seq, undefined, runId);
   };
 
   const ensureLatestAssistant = (
@@ -2707,9 +2792,16 @@ function buildMessagesFromEvents(
         break;
       }
       case "message.completed": {
-        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
+        const msg = ensureAssistantMsg(
+          ev.messageId,
+          env.timestamp,
+          env.seq,
+          env.runId,
+          ev.ticketId
+        );
         msg.text = ev.content;
         if (ev.sender) msg.sender = ev.sender;
+        if (ev.attachments) msg.attachments = ev.attachments;
         if (ev.reasoning) msg.reasoning = ev.reasoning;
         if (ev.threadRootId) msg.threadRootId = ev.threadRootId;
         if (ev.replyToMessageId) msg.replyToMessageId = ev.replyToMessageId;
@@ -2848,6 +2940,26 @@ function buildMessagesFromEvents(
       case "artifact.emitted": {
         const msg = ensureLatestAssistant(env.timestamp, env.seq);
         msg.artifacts.push(ev.artifact);
+        break;
+      }
+      case "bot.file.produced": {
+        const normPath = normalizeLibraryFilePath(ev.file.path);
+        if (!normPath || isExcludedLibraryFilePath(normPath)) break;
+        const nextFile: SessionLibraryFileRecord = {
+          ...ev.file,
+          path: normPath
+        };
+        const msg = ensureAssistantForProduced(
+          env.timestamp,
+          env.seq,
+          env.runId,
+          ev.ticketId ?? ev.file.ticketId
+        );
+        const prevFiles = msg.producedFiles ?? [];
+        msg.producedFiles = [
+          ...prevFiles.filter((f) => normalizeLibraryFilePath(f.path) !== normPath),
+          nextFile
+        ];
         break;
       }
       case "context.compacted": {
@@ -3729,6 +3841,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   viewDensity: initialUiPrefs.viewDensity,
   openPanels: [],
   activeArtifactId: null,
+  activeArtifactFile: null,
   imLibraryPreviewArtifactId: null,
   imLibraryPreviewFile: null,
   activeDiffId: null,
@@ -6169,10 +6282,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set((s) => {
       if (RIGHT_SPLIT_PANELS.has(panel)) {
         // 防御逻辑：即使因外部状态注入导致 activeArtifactId 与 openPanels 并存，单击也应立即清掉 Artifact 并展示目标面板
+        const hasAnyArtifact = s.activeArtifactId !== null || s.activeArtifactFile !== null;
         const isCurrentlyVisible =
-          s.activeArtifactId === null && s.openPanels.includes(panel);
+          !hasAnyArtifact && s.openPanels.includes(panel);
         const wasBrowserVisible =
-          s.activeArtifactId === null && s.openPanels.includes("browser");
+          !hasAnyArtifact && s.openPanels.includes("browser");
         const isTakeoverState =
           s.pendingInterrupt?.kind === "takeover" ||
           s.activeSessionStatus === "awaiting_takeover";
@@ -6195,6 +6309,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return {
           openPanels: nextPanels,
           activeArtifactId: null,
+          activeArtifactFile: null,
           ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
             ? clearConsumedCloudVncTicketOnHide(s)
             : {}),
@@ -6208,8 +6323,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? s.openPanels.filter((p) => p !== panel)
         : [...s.openPanels, panel];
       return {
-        openPanels: s.activeArtifactId ? stripRightSplitPanels(nextPanels) : nextPanels,
-        activeArtifactId: s.activeArtifactId
+        openPanels:
+          s.activeArtifactId || s.activeArtifactFile
+            ? stripRightSplitPanels(nextPanels)
+            : nextPanels,
+        activeArtifactId: s.activeArtifactId,
+        activeArtifactFile: s.activeArtifactFile
       };
     });
     if (shouldRefreshVncTicket) {
@@ -6227,7 +6346,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
     let shouldRefreshVncTicket = false;
     set((s) => {
-      const wasVisible = s.activeArtifactId === null && s.openPanels.includes("browser");
+      const wasVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
       const isTakeover =
         s.pendingInterrupt?.kind === "takeover" ||
         s.activeSessionStatus === "awaiting_takeover" ||
@@ -6245,6 +6367,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return {
         openPanels: [...stripRightSplitPanels(s.openPanels), "browser"],
         activeArtifactId: null,
+        activeArtifactFile: null,
         browserAutoOpenedForTakeover: isTakeover
           ? s.browserAutoOpenedForTakeover || !wasVisible
           : false,
@@ -6420,31 +6543,61 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return {};
       }
       const wasBrowserVisible =
-        s.activeArtifactId === null && s.openPanels.includes("browser");
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
       const isTakeoverState =
         s.pendingInterrupt?.kind === "takeover" ||
         s.activeSessionStatus === "awaiting_takeover";
       return {
         activeArtifactId: artifactId,
+        activeArtifactFile: null,
         openPanels: artifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
         ...(artifactId && wasBrowserVisible && isTakeoverState
           ? clearConsumedCloudVncTicketOnHide(s)
           : {})
       };
     }),
+  openArtifactFile: (target: FilePreviewTarget | null) => {
+    const curState = get();
+    if (target !== null && isBotOrGroupSession(resolveActiveSession(curState))) {
+      curState.openImLibraryFile(target);
+      return;
+    }
+    set((s) => {
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      return {
+        activeArtifactId: null,
+        activeArtifactFile: target,
+        openPanels: target ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        ...(target && wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    });
+  },
   openDiff: (diffId: string | null) =>
     set((s) => {
       if (diffId !== null && isBotOrGroupSession(resolveActiveSession(s))) {
         return {};
       }
       const wasBrowserVisible =
-        s.activeArtifactId === null && s.openPanels.includes("browser");
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
       const isTakeoverState =
         s.pendingInterrupt?.kind === "takeover" ||
         s.activeSessionStatus === "awaiting_takeover";
       return {
         activeDiffId: diffId,
         activeArtifactId: diffId ? null : s.activeArtifactId,
+        activeArtifactFile: diffId ? null : s.activeArtifactFile,
         openPanels: diffId
           ? [...stripRightSplitPanels(s.openPanels), "diff"]
           : s.openPanels.filter((p) => p !== "diff"),
@@ -6461,6 +6614,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const activeSessionId = get().activeSessionId;
     set((s) => ({
       activeArtifactId: null,
+      activeArtifactFile: null,
       openPanels: [...stripRightSplitPanels(s.openPanels), "trace"],
       ...(runId ? { selectedTraceRunId: runId } : {})
     }));
@@ -7441,6 +7595,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         sessionDrafts: nextDrafts,
         lastSeenSeq: built.lastSeq,
         activeArtifactId: resolvedNextArtifactId,
+        activeArtifactFile: !isImTarget && isSameSession && !resolvedNextArtifactId ? s.activeArtifactFile : null,
         imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
         imLibraryPreviewFile: nextImLibraryPreviewFile,
         activeDiffId: nextActiveDiffId,
@@ -8617,6 +8772,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
               ? s.activeArtifactId
               : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+          activeArtifactFile: null,
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
               ? s.activeDiffId
@@ -8691,6 +8847,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
               ? s.activeArtifactId
               : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+          activeArtifactFile: null,
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
               ? s.activeDiffId
@@ -8789,6 +8946,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
               ? s.activeArtifactId
               : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+          activeArtifactFile: null,
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
               ? s.activeDiffId
@@ -10473,6 +10631,137 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     return dmSession;
   },
 
+  forwardArtifact: async (source, target) => {
+    const { client, activeSessionId, sessions, settings, executionMode, showToast } = get();
+    try {
+      let fileName = "";
+      let contentBase64 = "";
+      let mimeType: string | undefined;
+
+      if (source.kind === "artifact") {
+        fileName = buildArtifactExportFileName(source.artifact);
+        const bytes = new TextEncoder().encode(source.artifact.content);
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        contentBase64 = arrayBufferToBase64(ab);
+        mimeType = inferMimeTypeFromFilename(fileName);
+      } else {
+        const readSessionId = source.sessionId ?? activeSessionId ?? undefined;
+        let bin: {
+          name?: string;
+          contentBase64: string;
+          mimeType?: string;
+        };
+        if (typeof client.readWorkspaceFileBinary === "function") {
+          bin = await client.readWorkspaceFileBinary({
+            path: source.path,
+            ...(readSessionId ? { sessionId: readSessionId } : {})
+          });
+        } else {
+          const rawRes = await client.call("workspace.readFile", {
+            path: source.path,
+            ...(readSessionId ? { sessionId: readSessionId } : {}),
+            encoding: "base64"
+          });
+          if (typeof rawRes?.contentBase64 !== "string") {
+            throw new Error("无法读取该文件的原始内容。");
+          }
+          bin = {
+            contentBase64: rawRes.contentBase64,
+            mimeType: rawRes.mimeType
+          };
+        }
+        fileName = source.name.trim() || bin.name || "attachment";
+        contentBase64 = bin.contentBase64;
+        mimeType = source.mimeType || bin.mimeType || inferMimeTypeFromFilename(fileName);
+      }
+
+      let targetSessionId = "";
+      let targetLabel = "";
+
+      if (target.kind === "new_chat") {
+        const enabled = getEnabledModels(settings);
+        const preferredModelId =
+          settings?.activeModelId && enabled.some((m) => m.id === settings.activeModelId)
+            ? settings.activeModelId
+            : enabled[0]?.id;
+        const created = await client.call("session.create", {
+          title: fileName.slice(0, 48) || "新对话",
+          ...(preferredModelId ? { modelId: preferredModelId } : {})
+        });
+        targetSessionId = created.id;
+        targetLabel = "新对话";
+        set((s) => ({
+          sessions: [created, ...s.sessions.filter((sess) => sess.id !== created.id)]
+        }));
+      } else if (target.kind === "bot") {
+        const existingDm = sessions.find(
+          (sess) => sess.kind === "bot_dm" && sess.botId === target.botId
+        );
+        if (existingDm) {
+          targetSessionId = existingDm.id;
+        } else {
+          const dmSession = await client.call("session.create", {
+            kind: "bot_dm",
+            botId: target.botId
+          });
+          targetSessionId = dmSession.id;
+          set((s) => ({
+            sessions: [dmSession, ...s.sessions.filter((sess) => sess.id !== dmSession.id)]
+          }));
+        }
+        targetLabel = target.label;
+      } else if (target.kind === "user") {
+        const dmSession = await client.call("session.create", {
+          kind: "user_dm",
+          peerUserId: target.userId
+        });
+        targetSessionId = dmSession.id;
+        targetLabel = target.label;
+        set((s) => ({
+          sessions: [dmSession, ...s.sessions.filter((sess) => sess.id !== dmSession.id)]
+        }));
+        clearCloudSessionBuckets();
+      } else {
+        targetSessionId = target.sessionId;
+        targetLabel = target.label;
+      }
+
+      if (!targetSessionId) {
+        throw new Error("未找到目标会话，无法完成转发。");
+      }
+
+      const uploaded = await client.uploadFile({
+        sessionId: targetSessionId,
+        name: fileName,
+        contentBase64,
+        ...(mimeType ? { mimeType } : {})
+      });
+
+      await client.call("session.send", {
+        sessionId: targetSessionId,
+        content: "",
+        attachments: [uploaded]
+      });
+
+      if (executionMode === "cloud") {
+        syncCurrentBucketMetaToCache(get());
+      }
+      void get().refreshSessions().catch(() => {});
+
+      if (target.kind === "new_chat") {
+        await get().selectSession(targetSessionId, true);
+        showToast("已转发至新对话");
+      } else {
+        showToast(`已转发至 ${targetLabel}`);
+      }
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "转发失败";
+      showToast(msg || "转发失败");
+      return false;
+    }
+  },
+
   createCloudGroupSession: async (input) => {
     const { executionMode, client } = get();
     if (executionMode !== "cloud") return null;
@@ -10740,6 +11029,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               aux.artifacts.some((a) => a.artifactId === s.activeArtifactId)
                 ? s.activeArtifactId
                 : (aux.artifacts[aux.artifacts.length - 1]?.artifactId ?? null),
+            activeArtifactFile: null,
             activeDiffId:
               s.activeDiffId && aux.diffs.some((d) => d.diffId === s.activeDiffId)
                 ? s.activeDiffId
@@ -10864,6 +11154,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             ? {}
             : {
                 activeArtifactId: ev.artifact.artifactId,
+                activeArtifactFile: null,
                 openPanels: stripRightSplitPanels(s.openPanels)
               })
         };
@@ -10884,9 +11175,54 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           const filtered = baseFiles.filter(
             (item) => normalizeLibraryFilePath(item.path) !== normPath
           );
+          const ticketId = ev.ticketId ?? ev.file.ticketId;
+          const nextMsgs = [...s.messages];
+          let targetIdx = -1;
+          if (ticketId) {
+            for (let i = nextMsgs.length - 1; i >= 0; i -= 1) {
+              if (nextMsgs[i]!.role === "assistant" && nextMsgs[i]!.ticketId === ticketId) {
+                targetIdx = i;
+                break;
+              }
+            }
+          } else {
+            const lastIdx = nextMsgs.length - 1;
+            if (lastIdx >= 0 && nextMsgs[lastIdx]!.role === "assistant") {
+              targetIdx = lastIdx;
+            }
+          }
+          if (targetIdx >= 0) {
+            const targetMsg = nextMsgs[targetIdx]!;
+            const prevProduced = targetMsg.producedFiles ?? [];
+            nextMsgs[targetIdx] = {
+              ...targetMsg,
+              producedFiles: [
+                ...prevProduced.filter((item) => normalizeLibraryFilePath(item.path) !== normPath),
+                nextFile
+              ]
+            };
+          } else {
+            nextMsgs.push({
+              id: `ast_implicit_${env.timestamp}_${env.seq}`,
+              role: "assistant",
+              text: "",
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              producedFiles: [nextFile],
+              segments: [],
+              createdAt: env.timestamp,
+              isStreaming: true,
+              seq: env.seq,
+              turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
+              ...(ticketId ? { ticketId } : {}),
+              ...(env.runId ? { runId: env.runId } : {})
+            });
+          }
           return {
             lastSeenSeq: env.seq,
             activeEvents: [...s.activeEvents, env],
+            messages: nextMsgs,
             sessionLibraryFiles: [...filtered, nextFile],
             sessionLibrarySessionId: env.sessionId
           };
@@ -10992,13 +11328,32 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const activeSessSnapshot = resolveActiveSession(s);
       const isImActiveSession = isBotOrGroupSession(activeSessSnapshot);
 
-      const ensureAst = (msgId: string): number => {
+      const ensureAst = (msgId: string, ticketId?: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
         if (idx >= 0) {
           if (env.runId && !nextMsgs[idx]!.runId) {
             nextMsgs[idx] = { ...nextMsgs[idx]!, runId: env.runId };
           }
           return idx;
+        }
+        if (ticketId) {
+          for (let i = nextMsgs.length - 1; i >= 0; i -= 1) {
+            const candidate = nextMsgs[i]!;
+            if (
+              candidate.role === "assistant" &&
+              candidate.ticketId === ticketId &&
+              canAdoptAssistantPlaceholder(candidate)
+            ) {
+              nextMsgs[i] = {
+                ...candidate,
+                id: msgId,
+                optimistic: false,
+                seq: candidate.seq ?? env.seq,
+                ...(env.runId ? { runId: candidate.runId ?? env.runId } : {})
+              };
+              return i;
+            }
+          }
         }
         const lastIdx = nextMsgs.length - 1;
         if (lastIdx >= 0 && canAdoptAssistantPlaceholder(nextMsgs[lastIdx])) {
@@ -11023,6 +11378,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           isStreaming: true,
           seq: env.seq,
           turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
+          ...(ticketId ? { ticketId } : {}),
           ...(env.runId ? { runId: env.runId } : {})
         });
         return nextMsgs.length - 1;
@@ -11233,7 +11589,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         }
         case "message.completed": {
-          const i = ensureAst(ev.messageId);
+          const i = ensureAst(ev.messageId, ev.ticketId);
           const cur = nextMsgs[i]!;
           const mergedUsage = ev.usage
             ? mergeMessageUsage(cur.usage, ev.usage)
@@ -11243,6 +11599,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             ...cur,
             text: ev.content,
             ...(ev.sender ? { sender: ev.sender } : {}),
+            ...(ev.attachments ? { attachments: ev.attachments } : {}),
             ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
             ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
             ...(ev.ticketId ? { ticketId: ev.ticketId } : {}),

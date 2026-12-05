@@ -178,6 +178,51 @@ export class ChatSessionService {
   }
 
   /**
+   * 幂等打开或创建同组织内用户与可见 Bot 的一对一会话（bot_dm）。
+   * @author ding.shichen
+   */
+  async openOrCreateBotDmSession(
+    orgId: string,
+    actor: { userId: string },
+    botId: string
+  ): Promise<SessionSummary> {
+    const cleanBotId = botId.trim();
+    if (!cleanBotId) {
+      throw new HttpError(400, "INVALID_BOT_ID", "缺少 Bot 标识。");
+    }
+    const bot = await this.botDirectory.getBotRow(cleanBotId);
+    if (!bot || bot.org_id !== orgId) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
+    }
+    let allowed = await this.botDirectory.canUserAccessBot(bot, actor.userId);
+    if (!allowed) {
+      const coGroup = await this.db.query<{ present: number }>(
+        `SELECT 1 AS present
+         FROM cc_session_participants pu
+         JOIN cc_session_participants pb
+           ON pb.session_id = pu.session_id AND pb.participant_type = 'bot' AND pb.participant_id = $2
+         WHERE pu.participant_type = 'user' AND pu.participant_id = $1
+         LIMIT 1`,
+        [actor.userId, cleanBotId]
+      );
+      allowed = Boolean(coGroup.rows[0]);
+    }
+    if (!allowed) {
+      throw new HttpError(403, "FORBIDDEN", "无权访问该 Bot。");
+    }
+    const dmSessionId = await this.botDirectory.ensureUserBotDmSession(orgId, actor.userId, bot);
+    const dmRowRes = await this.db.query<ChatSessionRow>(
+      "SELECT * FROM cc_cloud_sessions WHERE id = $1 AND org_id = $2 LIMIT 1",
+      [dmSessionId, orgId]
+    );
+    const dmRow = dmRowRes.rows[0];
+    if (!dmRow) {
+      throw new HttpError(404, "SESSION_NOT_FOUND", "未找到对应的 Bot 私聊会话。");
+    }
+    return this.buildChatSessionSummary(dmRow, actor.userId);
+  }
+
+  /**
    * 幂等打开或创建同组织内两位活跃成员的一对一即时通讯会话（user_dm）。
    * 首次新建尚未发送消息前，仅对发起方可见；对方将在收到首条消息或主动打开时显现。
    * @author ding.shichen
@@ -1177,7 +1222,10 @@ export class ChatSessionService {
         });
         if (uploadRes.ok) {
           const uploaded = (await uploadRes.json()) as AttachmentRef;
-          return uploaded;
+          return {
+            ...uploaded,
+            name: safeName
+          };
         }
       } catch {
         // 沙箱暂不可达时退化为元数据返回
@@ -1220,6 +1268,171 @@ export class ChatSessionService {
     };
   }
 
+  private async loadAuthorizedChatAttachment(
+    orgId: string,
+    userId: string,
+    sessionId: string,
+    attId: string,
+    normPath: string,
+    clearedBeforeSeq: number
+  ): Promise<{
+    id: string;
+    uploader_user_id: string;
+    name: string;
+    mime_type: string;
+    kind: "image" | "file";
+    byte_size: number;
+    data_base64: string;
+  }> {
+    const attRes = await this.db.query<{
+      id: string;
+      uploader_user_id: string;
+      name: string;
+      mime_type: string;
+      kind: "image" | "file";
+      byte_size: number;
+      data_base64: string;
+    }>(
+      `SELECT id, uploader_user_id, name, mime_type, kind, byte_size, data_base64
+       FROM cc_chat_attachments
+       WHERE id = $1 AND org_id = $2 AND session_id = $3
+       LIMIT 1`,
+      [attId, orgId, sessionId]
+    );
+    const att = attRes.rows[0];
+    if (!att) {
+      throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+    }
+    const matchesAttachment = (attachments?: readonly AttachmentRef[]) =>
+      (attachments ?? []).some(
+        (item) => item.id === att.id || normalizeLibraryFilePath(item.path) === normPath
+      );
+    if (clearedBeforeSeq > 0) {
+      const visibleEvents = await this.eventStore.readAfter(
+        sessionId,
+        0,
+        userId,
+        1000,
+        clearedBeforeSeq
+      );
+      const isInVisibleEvents = visibleEvents.some(
+        (env) =>
+          (env.event.type === "message.user" || env.event.type === "message.completed") &&
+          matchesAttachment(env.event.attachments)
+      );
+      if (!isInVisibleEvents) {
+        const allEvents = await this.eventStore.readAfter(sessionId, 0, userId, 1000, 0);
+        const wasSentBeforeClear = allEvents.some(
+          (env) =>
+            env.seq <= clearedBeforeSeq &&
+            (env.event.type === "message.user" || env.event.type === "message.completed") &&
+            matchesAttachment(env.event.attachments)
+        );
+        if (wasSentBeforeClear || att.uploader_user_id !== userId) {
+          throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+        }
+      }
+    }
+    return att;
+  }
+
+  private async resolveCandidateBotIdsForFile(
+    row: ChatSessionRow,
+    userId: string,
+    normPath: string,
+    clearedBeforeSeq: number
+  ): Promise<string[]> {
+    const events = await this.eventStore.readAfter(row.id, 0, userId, 1000, clearedBeforeSeq);
+    const candidates: string[] = [];
+    const pushBot = (id?: string | null) => {
+      if (id && !candidates.includes(id)) {
+        candidates.push(id);
+      }
+    };
+
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const ev = events[i]?.event;
+      if (!ev) continue;
+      if (ev.type === "bot.file.produced" && normalizeLibraryFilePath(ev.file.path) === normPath) {
+        pushBot(ev.file.botId);
+      } else if (
+        (ev.type === "message.completed" || ev.type === "message.user") &&
+        (ev.attachments ?? []).some((att) => normalizeLibraryFilePath(att.path) === normPath)
+      ) {
+        if (ev.type === "message.completed" && ev.sender?.kind === "bot") {
+          pushBot(ev.sender.id);
+        }
+      }
+    }
+
+    if (row.kind === "bot_dm" && row.bot_id) {
+      pushBot(row.bot_id);
+    } else if (row.kind === "group") {
+      const hasAttachmentRef = events.some(
+        (env) =>
+          (env.event.type === "message.user" || env.event.type === "message.completed") &&
+          (env.event.attachments ?? []).some(
+            (att) => normalizeLibraryFilePath(att.path) === normPath
+          )
+      );
+      if (hasAttachmentRef || candidates.length > 0) {
+        const botRes = await this.db.query<{ participant_id: string }>(
+          `SELECT participant_id
+           FROM cc_session_participants
+           WHERE session_id = $1 AND participant_type = 'bot'
+           ORDER BY created_at ASC`,
+          [row.id]
+        );
+        for (const item of botRes.rows) {
+          pushBot(item.participant_id);
+        }
+      }
+    }
+    return candidates;
+  }
+
+  private async callBotSandboxRpc<TResult>(
+    bot: BotRow,
+    method: string,
+    params: Record<string, unknown>,
+    failureCode: string,
+    failureMessage: string
+  ): Promise<TResult> {
+    await this.hooks.waitForSpaceUpgrade?.(bot.runtime_space_id);
+    const endpoint = await this.sandboxManager.ensureSandbox(
+      bot.owner_user_id,
+      bot.runtime_space_id,
+      { enableDesktop: false }
+    );
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: newId("rpc"),
+        method,
+        params
+      }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    const payload = (await rpcRes.json()) as {
+      result?: TResult;
+      error?: { message?: string };
+    };
+    if (!rpcRes.ok || payload.error || !payload.result) {
+      throw new HttpError(
+        502,
+        failureCode,
+        payload.error?.message || failureMessage
+      );
+    }
+    return payload.result;
+  }
+
   async previewChatSessionFile(
     orgId: string,
     userId: string,
@@ -1231,56 +1444,14 @@ export class ChatSessionService {
 
     const attMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
     if (attMatch?.[1]) {
-      const attId = attMatch[1];
-      const attRes = await this.db.query<{
-        id: string;
-        uploader_user_id: string;
-        name: string;
-        mime_type: string;
-        kind: "image" | "file";
-        byte_size: number;
-        data_base64: string;
-      }>(
-        `SELECT id, uploader_user_id, name, mime_type, kind, byte_size, data_base64
-         FROM cc_chat_attachments
-         WHERE id = $1 AND org_id = $2 AND session_id = $3
-         LIMIT 1`,
-        [attId, orgId, row.id]
+      const att = await this.loadAuthorizedChatAttachment(
+        orgId,
+        userId,
+        row.id,
+        attMatch[1],
+        normPath,
+        clearedBeforeSeq
       );
-      const att = attRes.rows[0];
-      if (!att) {
-        throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
-      }
-      if (clearedBeforeSeq > 0) {
-        const visibleEvents = await this.eventStore.readAfter(
-          row.id,
-          0,
-          userId,
-          1000,
-          clearedBeforeSeq
-        );
-        const isInVisibleEvents = visibleEvents.some(
-          (env) =>
-            env.event.type === "message.user" &&
-            (env.event.attachments ?? []).some(
-              (item) => item.id === att.id || normalizeLibraryFilePath(item.path) === normPath
-            )
-        );
-        if (!isInVisibleEvents) {
-          const allEvents = await this.eventStore.readAfter(row.id, 0, userId, 1000, 0);
-          const wasSentBeforeClear = allEvents.some(
-            (env) =>
-              env.seq <= clearedBeforeSeq &&
-              env.event.type === "message.user" &&
-              (env.event.attachments ?? []).some(
-                (item) => item.id === att.id || normalizeLibraryFilePath(item.path) === normPath
-              )
-          );
-          if (wasSentBeforeClear || att.uploader_user_id !== userId) {
-            throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
-          }
-        }
-      }
       if (att.kind === "image") {
         return {
           path: normPath,
@@ -1322,65 +1493,133 @@ export class ChatSessionService {
       };
     }
 
-    const events = await this.eventStore.readAfter(row.id, 0, userId, 1000, clearedBeforeSeq);
-    let targetBotId: string | undefined;
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i]?.event;
-      if (
-        ev?.type === "bot.file.produced" &&
-        normalizeLibraryFilePath(ev.file.path) === normPath
-      ) {
-        targetBotId = ev.file.botId;
-        break;
-      }
-    }
-    if (!targetBotId && row.kind === "bot_dm" && row.bot_id) {
-      targetBotId = row.bot_id;
-    }
-    if (!targetBotId) {
+    const candidateBotIds = await this.resolveCandidateBotIdsForFile(
+      row,
+      userId,
+      normPath,
+      clearedBeforeSeq
+    );
+    if (candidateBotIds.length === 0) {
       throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
     }
-    const bot = await this.botDirectory.getBotRow(targetBotId);
-    if (!bot) {
-      throw new HttpError(404, "BOT_NOT_FOUND", "对应的 Bot 已不存在。");
+
+    let lastErr: unknown = null;
+    for (const botId of candidateBotIds) {
+      const bot = await this.botDirectory.getBotRow(botId);
+      if (!bot) continue;
+      try {
+        return await this.callBotSandboxRpc<WorkspaceFilePreviewResult>(
+          bot,
+          "workspace.previewFile",
+          {
+            path: normPath,
+            ...(input.maxLines !== undefined ? { maxLines: input.maxLines } : {}),
+            ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {})
+          },
+          "PREVIEW_FAILED",
+          "暂时无法预览该文件内容。"
+        );
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (lastErr instanceof HttpError) {
+      throw lastErr;
+    }
+    throw new HttpError(404, "BOT_NOT_FOUND", "对应的 Bot 已不存在。");
+  }
+
+  /**
+   * 读取云端 IM 会话中可见附件或 Bot 产出文件的原始内容，供跨会话转发与下载复用。
+   * @author ding.shichen
+   */
+  async readChatSessionFile(
+    orgId: string,
+    userId: string,
+    input: { sessionId: string; path: string; encoding?: "utf8" | "base64" }
+  ): Promise<{
+    path: string;
+    content: string;
+    encoding?: "utf8" | "base64";
+    contentBase64?: string;
+    mimeType?: string;
+    sizeBytes?: number;
+  }> {
+    const row = await this.assertChatOrSpaceAccess(input.sessionId, { userId, orgId });
+    const normPath = normalizeLibraryFilePath(input.path);
+    const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(row.id, userId);
+
+    const attMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
+    if (attMatch?.[1]) {
+      const att = await this.loadAuthorizedChatAttachment(
+        orgId,
+        userId,
+        row.id,
+        attMatch[1],
+        normPath,
+        clearedBeforeSeq
+      );
+      if (att.byte_size > CHAT_ATTACHMENT_MAX_BYTES) {
+        throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 10MB 上限，无法读取。");
+      }
+      if (input.encoding === "utf8") {
+        return {
+          path: normPath,
+          content: Buffer.from(att.data_base64, "base64").toString("utf8"),
+          encoding: "utf8",
+          mimeType: att.mime_type,
+          sizeBytes: att.byte_size
+        };
+      }
+      return {
+        path: normPath,
+        content: att.data_base64,
+        encoding: "base64",
+        contentBase64: att.data_base64,
+        mimeType: att.mime_type,
+        sizeBytes: att.byte_size
+      };
     }
 
-    await this.hooks.waitForSpaceUpgrade?.(bot.runtime_space_id);
-    const endpoint = await this.sandboxManager.ensureSandbox(
-      bot.owner_user_id,
-      bot.runtime_space_id,
-      { enableDesktop: false }
+    const candidateBotIds = await this.resolveCandidateBotIdsForFile(
+      row,
+      userId,
+      normPath,
+      clearedBeforeSeq
     );
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (endpoint.internalToken) {
-      headers["x-harness-internal-token"] = endpoint.internalToken;
+    if (candidateBotIds.length === 0) {
+      throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
     }
-    const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: newId("rpc"),
-        method: "workspace.previewFile",
-        params: {
-          path: normPath,
-          ...(input.maxLines !== undefined ? { maxLines: input.maxLines } : {}),
-          ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {})
-        }
-      }),
-      signal: AbortSignal.timeout(15_000)
-    });
-    const payload = (await rpcRes.json()) as {
-      result?: WorkspaceFilePreviewResult;
-      error?: { message?: string };
-    };
-    if (!rpcRes.ok || payload.error || !payload.result) {
-      throw new HttpError(
-        502,
-        "PREVIEW_FAILED",
-        payload.error?.message || "暂时无法预览该文件内容。"
-      );
+
+    let lastErr: unknown = null;
+    for (const botId of candidateBotIds) {
+      const bot = await this.botDirectory.getBotRow(botId);
+      if (!bot) continue;
+      try {
+        return await this.callBotSandboxRpc<{
+          path: string;
+          content: string;
+          encoding?: "utf8" | "base64";
+          contentBase64?: string;
+          mimeType?: string;
+          sizeBytes?: number;
+        }>(
+          bot,
+          "workspace.readFile",
+          {
+            path: normPath,
+            encoding: input.encoding ?? "base64"
+          },
+          "READ_FAILED",
+          "暂时无法读取该文件内容。"
+        );
+      } catch (err) {
+        lastErr = err;
+      }
     }
-    return payload.result;
+    if (lastErr instanceof HttpError) {
+      throw lastErr;
+    }
+    throw new HttpError(404, "BOT_NOT_FOUND", "对应的 Bot 已不存在。");
   }
 }
