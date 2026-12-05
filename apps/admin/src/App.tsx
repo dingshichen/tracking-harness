@@ -504,7 +504,7 @@ const AdminPortalRoot: React.FC<{
         <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
           <div
             data-testid="admin-sidebar-brand"
-            title="Tracking Harness 中控中心"
+            title={activeOrg?.name ?? "未命名组织"}
             className="flex items-center gap-2.5 px-2 pt-1"
           >
             <div
@@ -512,22 +512,8 @@ const AdminPortalRoot: React.FC<{
             >
               <Shield className="h-4 w-4" />
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-semibold leading-tight">Tracking Harness</div>
-              <div className="mt-0.5 flex items-center gap-1 text-[11px] leading-tight">
-                <span className="shrink-0 font-medium text-fg-secondary">
-                  中控中心
-                </span>
-                <span aria-hidden="true" className="text-fg-muted">
-                  ·
-                </span>
-                <span
-                  className="min-w-0 truncate text-fg-muted"
-                  title={activeOrg?.name ?? "未命名组织"}
-                >
-                  {activeOrg?.name ?? "未命名组织"}
-                </span>
-              </div>
+            <div className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
+              {activeOrg?.name ?? "未命名组织"}
             </div>
           </div>
 

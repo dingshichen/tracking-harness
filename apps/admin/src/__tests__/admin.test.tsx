@@ -645,7 +645,7 @@ describe("apps/admin Control Center Console", () => {
     render(<App initialClient={mockClient} />);
     await waitFor(() => {
       expect(screen.getByTestId("admin-login-view")).toBeTruthy();
-      expect(screen.getByText("Tracking Harness 中控中心")).toBeTruthy();
+      expect(screen.getByText("中控中心")).toBeTruthy();
     });
 
     expect(screen.queryByLabelText("Control Center URL")).toBeNull();
@@ -833,7 +833,7 @@ describe("apps/admin Control Center Console", () => {
 
     render(<App initialClient={mockClient} />);
     await waitFor(() => {
-      expect(screen.getByText("Tracking Harness 中控中心")).toBeTruthy();
+      expect(screen.getByText("中控中心")).toBeTruthy();
     });
 
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "member@acme.dev" } });
@@ -950,7 +950,7 @@ describe("apps/admin Control Center Console", () => {
       expect(screen.getByTestId("admin-login-sso-banner")).toBeTruthy();
     });
     const ssoBanner = screen.getByTestId("admin-login-sso-banner");
-    expect(ssoBanner.textContent).toContain("Tracking Harness 桌面端");
+    expect(ssoBanner.textContent).toContain("桌面端");
     expect(ssoBanner.textContent).not.toContain("回调地址");
     expect(ssoBanner.textContent).not.toContain("自动授权");
     fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "member@acme.dev" } });
@@ -2580,11 +2580,11 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    // 验证侧栏品牌区完整拆行展示与 title 提示，不将 Tracking Harness 与 中控中心 挤成单行截断
     const brand = screen.getByTestId("admin-sidebar-brand");
-    expect(brand.getAttribute("title")).toBe("Tracking Harness 中控中心");
-    expect(within(brand).getByText("Tracking Harness")).toBeTruthy();
-    expect(within(brand).getByText("中控中心")).toBeTruthy();
+    expect(brand.getAttribute("title")).toBe("Acme Corp");
+    expect(within(brand).getByText("Acme Corp")).toBeTruthy();
+    expect(within(brand).queryByText("Tracking Harness")).toBeNull();
+    expect(within(brand).queryByText("中控中心")).toBeNull();
 
     // 切换到「供应商与模型」验证空态引导卡片
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));

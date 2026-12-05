@@ -41,12 +41,7 @@ export const MyResourcesView: React.FC<{
   return (
     <div className="space-y-4" data-testid="portal-my-resources-view">
       <div className="flex items-center justify-between">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">我的模型与策略</h1>
-          <p className="text-xs text-fg-secondary">
-            查看当前组织为您授权的托管模型目录与安全策略基线。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">我的模型与策略</h1>
         <Button
           variant="secondary"
           size="md"

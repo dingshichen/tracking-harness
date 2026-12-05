@@ -202,7 +202,7 @@ export const SsoAuthorizeView: React.FC<{
             )}
           </div>
           <div>
-            <h1 className="font-editorial text-lg font-semibold">授权登录 Tracking Harness</h1>
+            <h1 className="font-editorial text-lg font-semibold">授权登录</h1>
             <p className="text-xs text-fg-secondary">
               {params.clientType === "desktop" ? "桌面端" : "Web 工作台"}
             </p>

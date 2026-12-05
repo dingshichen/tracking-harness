@@ -301,31 +301,31 @@ export function buildTaskNotificationPayload(input: {
   switch (input.kind) {
     case "awaiting_approval":
       return {
-        title: "需要工具审批 · Tracking Harness",
+        title: "需要工具审批",
         body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 正在等待你审批工具执行。`,
         tag
       };
     case "awaiting_clarification":
       return {
-        title: "需要你补充信息 · Tracking Harness",
+        title: "需要你补充信息",
         body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 需要你补充信息后继续。`,
         tag
       };
     case "awaiting_takeover":
       return {
-        title: "需要人工接管浏览器 · Tracking Harness",
+        title: "需要人工接管浏览器",
         body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 需要人工接管浏览器操作。`,
         tag
       };
     case "error":
       return {
-        title: "任务执行失败 · Tracking Harness",
+        title: "任务执行失败",
         body: cleanDetail ? `${sessionLabel}：${cleanDetail}` : `${sessionLabel} 执行过程中发生错误。`,
         tag
       };
     case "completed":
       return {
-        title: "任务已完成 · Tracking Harness",
+        title: "任务已完成",
         body: `${sessionLabel} 已完成运行。`,
         tag
       };

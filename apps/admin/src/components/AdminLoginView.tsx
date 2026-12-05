@@ -126,7 +126,7 @@ export const AdminLoginView: React.FC<{
             <ShieldCheck className="h-5 w-5" />
           </div>
           <h1 className="font-editorial text-lg font-semibold">
-            {initialized === false ? "初始化中控中心" : "Tracking Harness 中控中心"}
+            {initialized === false ? "初始化中控中心" : "中控中心"}
           </h1>
         </div>
 
@@ -142,7 +142,7 @@ export const AdminLoginView: React.FC<{
             )}
             <div className="min-w-0 truncate">
               继续登录{" "}
-              <strong>{ssoContext.clientType === "desktop" ? "Tracking Harness 桌面端" : "Tracking Harness Web 工作台"}</strong>
+              <strong>{ssoContext.clientType === "desktop" ? "桌面端" : "Web 工作台"}</strong>
             </div>
           </div>
         )}

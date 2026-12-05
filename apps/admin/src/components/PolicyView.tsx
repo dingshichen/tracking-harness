@@ -293,12 +293,7 @@ export const PolicyView: React.FC<{
 
   return (
     <div className="space-y-4" data-testid="admin-policy-view">
-      <div>
-        <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
-        <p className="text-xs text-fg-secondary">
-          安全策略同步下发至云端会话空间与客户端工作台，禁止使用组织未放行的权限模式，限制云沙箱 MCP 边界并自动注入全局规范前缀。
-        </p>
-      </div>
+      <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">

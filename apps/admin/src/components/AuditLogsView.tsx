@@ -71,12 +71,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
 
   return (
     <div className="space-y-4" data-testid="admin-audit-logs-view">
-      <div>
-        <h1 className="font-editorial text-xl font-semibold">审计日志</h1>
-        <p className="text-xs text-fg-secondary">
-          记录所有敏感认证、角色变更、密钥轮换、沙箱启停及跨租户拒绝行为，只读追加不可篡改。
-        </p>
-      </div>
+      <h1 className="font-editorial text-xl font-semibold">审计日志</h1>
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">

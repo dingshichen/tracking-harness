@@ -40,12 +40,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
   return (
     <div className="space-y-4" data-testid="admin-overview-view">
       <div className="flex items-center justify-between">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">平台总览</h1>
-          <p className="text-xs text-fg-secondary">
-            实时汇总组织成员、会话空间状态、模型网关健康度与额度消耗预警。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">平台总览</h1>
         <Button
           variant="secondary"
           size="md"

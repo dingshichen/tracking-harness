@@ -57,12 +57,7 @@ export const MyUsageView: React.FC<{
   return (
     <div className="space-y-4" data-testid="portal-my-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">我的用量与配额</h1>
-          <p className="text-xs text-fg-secondary">
-            查看您个人通过组织模型网关的调用次数、Token 消耗、配额使用率及近期明细流水。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">我的用量与配额</h1>
         <div className="flex items-center gap-2">
           {(["today", "7d", "30d"] as const).map((r) => (
             <Button

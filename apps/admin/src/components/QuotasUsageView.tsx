@@ -255,12 +255,7 @@ export const QuotasUsageView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-quotas-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">配额与用量看板</h1>
-          <p className="text-xs text-fg-secondary">
-            硬性限额拦截组织模型超限调用（HTTP 402 QUOTA_EXCEEDED），实时统计组织模型网关消耗。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">配额与用量看板</h1>
         <div className="flex items-center gap-2">
           {(["today", "7d", "30d"] as const).map((r) => (
             <Button

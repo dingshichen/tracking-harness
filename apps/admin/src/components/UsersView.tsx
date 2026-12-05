@@ -244,12 +244,7 @@ export const UsersView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-users-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="font-editorial text-xl font-semibold">用户与组织成员</h1>
-          <p className="text-xs text-fg-secondary">
-            禁用成员将即时吊销其所有访问与刷新会话、断开长连接并停止运行中的云端沙箱。
-          </p>
-        </div>
+        <h1 className="font-editorial text-xl font-semibold">用户与组织成员</h1>
         <div className="flex items-center gap-2">
           <Button
             variant="secondary"
