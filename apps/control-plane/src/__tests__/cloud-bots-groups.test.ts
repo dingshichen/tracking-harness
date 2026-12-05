@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { buildChatTriggersForMessage } from "../superagent/sources/chat-source.js";
 import type {
   AttachmentRef,
   AuthTokensResponse,
@@ -712,6 +713,42 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect((await readGroup()).libraryFiles).toEqual([]);
   }, 40_000);
 
+  it("routes unspaced Chinese mentions to the longest matching group member (#365)", async () => {
+    const { cp, baseUrl, db, org, alice, bob } = await setupSuperagentCluster();
+    const createBot = (name: string) =>
+      rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", { name, instructions: "整理周报" });
+    const { bot: short } = await createBot("周报助手");
+    const { bot: long } = await createBot("周报助手二");
+    const { bot: humanPrefix } = await createBot("李");
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "周报群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [short.id, long.id, humanPrefix.id]
+    });
+    const session = await cp.superagentOrchestrator.chatSessions.assertChatOrSpaceAccess(group.id, {
+      userId: alice.user.id,
+      orgId: org.id
+    });
+    for (const [content, expected] of [
+      ["@周报助手请看一下", [short.id]],
+      ["@周报助手，请看", [short.id]],
+      ["@周报助手的安排", [short.id]],
+      ["@周报助手 请看", [short.id]],
+      ["@周报助手二", [long.id]],
+      ["@周报助手二请看 @周报助手 也请看", [short.id, long.id]],
+      ["@李四请看 @所有人 请看 @周报助手XYZ", []]
+    ] as const) {
+      const triggers = await buildChatTriggersForMessage({
+        db, session, messageId: "msg", threadRootId: "msg", content, attachments: [],
+        sender: { userId: alice.user.id, displayName: "张三" },
+        timestamp: new Date().toISOString()
+      });
+      expect(triggers.filter(({ trigger }) => trigger.addressed === "mention").map(({ botId }) => botId).sort(), content)
+        .toEqual([...expected].sort());
+    }
+  });
+
   it("supports manual stop, routine scheduling & due dispatch, atomic concurrent event seq, and WS subscribed ack", async () => {
     const { cp, baseUrl, alice, db } = await setupSuperagentCluster();
 
@@ -1075,6 +1112,35 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
       recoveredDet.events.filter((e) => e.event.type === "message.completed").length
     ).toBeGreaterThan(astBeforeRecover);
   }, 35_000);
+
+  it("reports unavailable organization Bot models in both private and group chats (#366)", async () => {
+    const { baseUrl, db, org, alice, bob } = await setupSuperagentCluster();
+    const { bot } = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "周报助手",
+      instructions: "整理周报"
+    });
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "周报群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+    await db.query("UPDATE cc_organizations SET bot_model_id = NULL, bot_router_model_id = NULL WHERE id = $1", [org.id]);
+    await db.query("UPDATE cc_models SET enabled = FALSE WHERE org_id = $1", [org.id]);
+
+    for (const sessionId of [bot.dmSessionId, group.id]) {
+      await rpcCall(baseUrl, alice.accessToken, "session.send", { sessionId, content: "@周报助手请看一下" });
+      const result = await waitForCondition(
+        () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId }),
+        (detail) => detail.events.some(({ event }) => event.type === "bot.notice" && event.reason === "run_failed")
+      );
+      expect(result.events.map(({ event }) => event)).toContainEqual(expect.objectContaining({
+        type: "bot.notice",
+        reason: "run_failed",
+        content: expect.stringContaining("尚未配置可用的 Bot 运行模型")
+      }));
+    }
+  }, 30_000);
 
   it("supports ticket readable labels (#334), selective session.abort & thinking router stop (#339), and permanent bot.delete group cleanup (#343)", async () => {
     const { baseUrl, alice, bob, db } = await setupSuperagentCluster();

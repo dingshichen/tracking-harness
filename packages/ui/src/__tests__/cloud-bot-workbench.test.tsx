@@ -1978,6 +1978,54 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   }, 15_000);
 
+  it.each(["bot_dm", "group", "direct"] as const)("applies workbench send gates only to direct sessions (%s, #366)", async (kind) => {
+    const previous = useHarnessStore.getState();
+    const now = new Date().toISOString();
+    const session: SessionSummary = {
+      id: "sess_model_gate_366", kind, title: "周报对话", status: "idle", permissionMode: "auto",
+      workspaceRoot: "", lastSeq: 1, createdAt: now, updatedAt: now
+    };
+    const image = { id: "img_366", name: "周报.png", kind: "image", path: "/周报.png", mimeType: "image/png" } as const;
+    const call = vi.fn(async (method: string) => method === "session.list" ? [session] : { runId: "run_366" });
+    const noModels = { ...baseSettings, models: [] };
+    const textOnlyModel = { ...baseSettings, models: baseSettings.models.map((m) => ({ ...m, supportsVision: false })) };
+    const isIm = kind !== "direct";
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud", activeSessionId: session.id, activeSessionStatus: "idle", sessions: [session],
+        settings: noModels, pendingAttachments: [], cloudSyncStatus: "synced", sessionSyncById: {},
+        init: vi.fn(async () => {}), bootstrapControlCenter: vi.fn(async () => {}),
+        client: { call, subscribe: () => () => {}, getBaseUrl: () => "http://127.0.0.1:17721" } as unknown as typeof previous.client
+      });
+      render(<ContextMenuProvider><WorkbenchLayout platformBridge={defaultBridge} /></ContextMenuProvider>);
+      const input = screen.getByTestId("composer-input");
+      fireEvent.change(input, { target: { value: "请看周报" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "发送消息" })));
+      const textRequest = ["session.send", { sessionId: session.id, content: "请看周报", attachments: [] }] as const;
+      if (isIm) {
+        expect(call).toHaveBeenCalledWith(...textRequest);
+        expect(screen.queryByText(/当前尚未分配可用组织模型/)).toBeNull();
+        expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
+      } else {
+        expect(call).not.toHaveBeenCalledWith(...textRequest);
+        expect(screen.getByText(/当前尚未分配可用组织模型/)).toBeTruthy();
+      }
+
+      act(() => useHarnessStore.setState({ settings: textOnlyModel, pendingAttachments: [image] }));
+      fireEvent.change(input, { target: { value: "请看图片" } });
+      const send = screen.getByRole<HTMLButtonElement>("button", { name: "发送消息" });
+      expect(send.disabled).toBe(!isIm);
+      expect(Boolean(screen.queryByTestId("vision-unsupported-warning"))).toBe(!isIm);
+      if (isIm) {
+        await act(async () => fireEvent.click(send));
+        expect(call).toHaveBeenCalledWith("session.send", { sessionId: session.id, content: "请看图片", attachments: [image] });
+      }
+    } finally {
+      cleanup();
+      useHarnessStore.setState(previous);
+    }
+  });
+
   it("disables slash command palette, slash context menu entry, and slash execution (including skills) in bot_dm and group while keeping them active in direct sessions (#263)", async () => {
     const sentPayloads: Array<Record<string, unknown>> = [];
     const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -3256,7 +3304,15 @@ describe("cloud bot & group chat workbench UI", () => {
         </ContextMenuProvider>
       );
 
-      // 1) 实时推送 decision_timeout 与 run_failed 短提醒，各只显示 1 条短居中提醒且不弹 Toast、不渲染虚拟电脑入口
+      const botId = dmSession.botId!;
+      act(() => {
+        useHarnessStore.setState({
+          botRouterStates: [{ botId, botName: dmSession.title, state: "thinking", updatedAt: dmSession.updatedAt, optimistic: true }]
+        });
+      });
+      expect(screen.getByTestId("bot-activity-status-bar")).toBeTruthy();
+
+      // 实时失败提醒替换「思考中」，不弹 Toast、不渲染虚拟电脑入口。
       act(() => {
         const cb = listeners.get(dmSession.id);
         cb?.({
@@ -3267,7 +3323,6 @@ describe("cloud bot & group chat workbench UI", () => {
           event: {
             type: "bot.notice",
             noticeId: "ntc_live_timeout",
-            botId: "bot_watch_ui",
             botName: "巡检助手",
             content: "「执行清理缓存」仍在等待确认，处理后将继续执行。",
             reason: "system"
@@ -3281,9 +3336,9 @@ describe("cloud bot & group chat workbench UI", () => {
           event: {
             type: "bot.notice",
             noticeId: "ntc_live_fail",
-            botId: "bot_watch_ui",
-            botName: "巡检助手",
-            content: "巡检助手刚才处理未完成，稍后再试一次即可。",
+            botId,
+            botName: dmSession.title,
+            content: "当前尚未配置可用的 Bot 运行模型，请在中控管理台配置供应商与 Bot 运行模型。",
             reason: "run_failed"
           }
         });
@@ -3292,7 +3347,8 @@ describe("cloud bot & group chat workbench UI", () => {
       const dmNotices = await screen.findAllByTestId("bot-short-notice");
       expect(dmNotices).toHaveLength(2);
       expect(dmNotices[0]!.textContent).toContain("仍在等待确认");
-      expect(dmNotices[1]!.textContent).toContain("刚才处理未完成");
+      expect(dmNotices[1]!.textContent).toContain("尚未配置可用的 Bot 运行模型");
+      expect(screen.queryByTestId("bot-activity-status-bar")).toBeNull();
       expect(screen.queryByTestId("workbench-toast")).toBeNull();
       expect(screen.queryByTestId("takeover-card-open-desktop-btn")).toBeNull();
       expect(screen.queryByTestId("desktop-vnc-viewer")).toBeNull();

@@ -8,7 +8,7 @@ import {
 import { getEnabledModels, type SessionStatus } from "@tracking-harness/protocol";
 import {
   isAwaitingInterruptStatus,
-  isBotOrGroupSession,
+  isImChatSession,
   resolveActiveSession,
   useHarnessStore,
   type PendingInterruptState,
@@ -121,11 +121,11 @@ export function useHarnessRuntime() {
         .trim();
       const store = useHarnessStore.getState();
       if (!text && store.pendingAttachments.length === 0) return;
-      if (getEnabledModels(store.settings).length === 0) {
+      const isIm = isImChatSession(resolveActiveSession(store));
+      if (!isIm && getEnabledModels(store.settings).length === 0) {
         store.setModalOpen("settings", true);
         return;
       }
-      const isIm = isBotOrGroupSession(resolveActiveSession(store));
       const replyTarget = isIm ? store.composerReplyTarget : null;
       const ok = await sendMessage(
         text,
