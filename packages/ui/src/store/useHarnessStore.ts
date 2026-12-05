@@ -48,6 +48,7 @@ import {
   type McpServerConfig,
   type McpTestResult,
   type MemoryFileSummary,
+  type MessageReplyPreview,
   type MessageSender,
   type ModelCatalogEntry,
   type ModelCatalogMatchResult,
@@ -216,6 +217,8 @@ export interface UiChatMessage {
   runId?: string;
   threadRootId?: string;
   replyToMessageId?: string;
+  replyMode?: "thread" | "quote";
+  replyPreview?: MessageReplyPreview;
   ticketId?: string;
 }
 
@@ -234,6 +237,45 @@ interface SuperagentEventSlice {
 }
 
 /**
+ * 比较工单卡片快照的新旧顺序，防止迟到的 RPC 响应倒灌覆盖更晚的 SSE 状态
+ * （如重试极快完成时 `completed` 事件先于 `bot.ticket.retry` HTTP 响应抵达前端）。
+ * @author ding.shichen
+ */
+function shouldApplyIncomingTicketCard(
+  current: Pick<BotTicketCard, "updatedAt" | "ended"> | undefined,
+  incoming: Pick<BotTicketCard, "updatedAt" | "ended">
+): boolean {
+  if (!current) return true;
+  if (current.ended && !incoming.ended) return false;
+  const currMs = Date.parse(current.updatedAt);
+  const nextMs = Date.parse(incoming.updatedAt);
+  if (Number.isFinite(currMs) && Number.isFinite(nextMs)) {
+    if (nextMs !== currMs) return nextMs > currMs;
+  } else if (incoming.updatedAt !== current.updatedAt) {
+    return incoming.updatedAt > current.updatedAt;
+  }
+  return true;
+}
+
+/**
+ * 以单调新旧序将最新工单快照合并入列表并按更新时间倒序排列。
+ * @author ding.shichen
+ */
+function mergeTicketCardInList(
+  list: BotTicketCard[],
+  incoming: BotTicketCard
+): BotTicketCard[] {
+  const current = list.find((t) => t.ticketId === incoming.ticketId);
+  if (!shouldApplyIncomingTicketCard(current, incoming)) {
+    return list;
+  }
+  return [
+    incoming,
+    ...list.filter((t) => t.ticketId !== incoming.ticketId)
+  ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
  * Super-agent 事件的单一归约函数（回放与实时路径共享，保证双路径状态完全一致）。
  * @author ding.shichen
  */
@@ -245,10 +287,7 @@ function reduceSuperagentEvent(
   switch (ev.type) {
     case "bot.ticket.updated": {
       const nextTicket = ev.ticket;
-      const tickets = [
-        nextTicket,
-        ...slice.tickets.filter((t) => t.ticketId !== nextTicket.ticketId)
-      ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      const tickets = mergeTicketCardInList(slice.tickets, nextTicket);
       let pendingAttentions = slice.pendingAttentions;
       if (nextTicket.ended || !nextTicket.attention) {
         pendingAttentions = pendingAttentions.filter((a) => a.ticketId !== nextTicket.ticketId);
@@ -562,7 +601,7 @@ export interface PendingInlineComment extends InlineDiffComment {
 }
 
 /**
- * 按会话维度隔离的未提交草稿态（行内 Diff 批注与待发送附件），
+ * 按会话维度隔离的未提交草稿态（行内 Diff 批注、待发送附件、未发送输入文本与引用目标），
  * 切换会话时快照保存并按目标会话恢复，删除会话时同步清理。
  *
  * @author ding.shichen
@@ -570,6 +609,8 @@ export interface PendingInlineComment extends InlineDiffComment {
 export interface SessionDraftState {
   inlineComments: PendingInlineComment[];
   pendingAttachments: AttachmentRef[];
+  composerText?: string;
+  replyTarget?: MessageReplyPreview | null;
 }
 
 /**
@@ -915,6 +956,10 @@ export interface HarnessUiState {
   takingOverControl: boolean;
   activeCloudSessions: ActiveCloudSessionItem[];
   inlineComments: PendingInlineComment[];
+  composerText: string;
+  composerReplyTarget: MessageReplyPreview | null;
+  composerDraftSessionId: string | null;
+  composerDraftEpoch: number;
   sessionDrafts: Record<string, SessionDraftState>;
   terminalTabsBySession: Record<string, TerminalTabItem[]>;
   activeTerminalIdBySession: Record<string, string>;
@@ -1142,6 +1187,8 @@ export interface HarnessUiState {
   deleteSessionGroup: (groupId: string) => Promise<void>;
   insertIntoComposer: (text: string, mode?: "append" | "replace") => void;
   clearPendingComposerInsertion: () => void;
+  setComposerTextDraft: (text: string) => void;
+  setComposerReplyTarget: (target: MessageReplyPreview | null) => void;
   showToast: (text: string) => void;
   navigateBack: () => Promise<void>;
   navigateForward: () => Promise<void>;
@@ -1150,7 +1197,12 @@ export interface HarnessUiState {
   removePendingAttachment: (id: string) => void;
   sendMessage: (
     content: string,
-    options?: { skillId?: string; replyToMessageId?: string }
+    options?: {
+      skillId?: string;
+      replyToMessageId?: string;
+      replyMode?: "thread" | "quote";
+      replyPreview?: MessageReplyPreview;
+    }
   ) => Promise<boolean>;
   editAndResendMessage: (input: {
     messageId: string;
@@ -1562,6 +1614,9 @@ const EMPTY_ACTIVE_SESSION_STATE = {
   sideChatLoading: false,
   sideChatModelWarning: false,
   inlineComments: [] as PendingInlineComment[],
+  composerText: "",
+  composerReplyTarget: null as MessageReplyPreview | null,
+  composerDraftSessionId: null as string | null,
   sessionUsage: null as SessionUsageSummary | null,
   lastSeenSeq: 0,
   activeArtifactId: null as string | null,
@@ -1907,7 +1962,13 @@ function writeSessionDraft(
   draft: SessionDraftState
 ): Record<string, SessionDraftState> {
   if (!sessionId) return drafts;
-  const isEmpty = draft.inlineComments.length === 0 && draft.pendingAttachments.length === 0;
+  const composerText = draft.composerText ?? "";
+  const replyTarget = draft.replyTarget ?? null;
+  const isEmpty =
+    draft.inlineComments.length === 0 &&
+    draft.pendingAttachments.length === 0 &&
+    composerText.length === 0 &&
+    replyTarget === null;
   if (isEmpty) {
     if (!(sessionId in drafts)) return drafts;
     const next = { ...drafts };
@@ -1918,7 +1979,9 @@ function writeSessionDraft(
     ...drafts,
     [sessionId]: {
       inlineComments: draft.inlineComments,
-      pendingAttachments: draft.pendingAttachments
+      pendingAttachments: draft.pendingAttachments,
+      ...(composerText ? { composerText } : {}),
+      ...(replyTarget ? { replyTarget } : {})
     }
   };
 }
@@ -1966,6 +2029,68 @@ function omitSessionKey<T>(record: Record<string, T>, sessionId: string): Record
   return next;
 }
 
+function resolveCurrentDraftOwnerId(
+  s: Pick<HarnessUiState, "activeSessionId" | "loadingSessionId" | "composerDraftSessionId">
+): string | null {
+  return s.loadingSessionId ? (s.composerDraftSessionId ?? s.activeSessionId) : s.activeSessionId;
+}
+
+/**
+ * 在切换当前激活草稿归属会话时原子保存旧会话草稿并恢复目标会话草稿（用于点击会话瞬间与加载完成兜底，防止在途请求覆盖用户新输入）。
+ * @author ding.shichen
+ */
+function buildComposerDraftSwitchPatch(
+  s: Pick<
+    HarnessUiState,
+    | "activeSessionId"
+    | "loadingSessionId"
+    | "activeEphemeralSession"
+    | "composerDraftSessionId"
+    | "composerText"
+    | "composerReplyTarget"
+    | "composerDraftEpoch"
+    | "inlineComments"
+    | "pendingAttachments"
+    | "sessionDrafts"
+  >,
+  targetSessionId: string | null,
+  options?: { targetIsEphemeral?: boolean }
+): Partial<HarnessUiState> {
+  const outgoingOwnerId = resolveCurrentDraftOwnerId(s);
+  if (outgoingOwnerId === targetSessionId && targetSessionId !== null) {
+    return {};
+  }
+  let nextDrafts = s.sessionDrafts;
+  const prevWasEphemeral = s.activeEphemeralSession?.id === outgoingOwnerId;
+  if (outgoingOwnerId && !prevWasEphemeral) {
+    nextDrafts = writeSessionDraft(nextDrafts, outgoingOwnerId, {
+      inlineComments: s.inlineComments,
+      pendingAttachments: s.pendingAttachments,
+      composerText: s.composerText,
+      replyTarget: s.composerReplyTarget
+    });
+  }
+  const targetDraft: SessionDraftState = options?.targetIsEphemeral
+    ? { inlineComments: [], pendingAttachments: [], composerText: "", replyTarget: null }
+    : targetSessionId
+      ? (nextDrafts[targetSessionId] ?? {
+          inlineComments: [],
+          pendingAttachments: [],
+          composerText: "",
+          replyTarget: null
+        })
+      : { inlineComments: [], pendingAttachments: [], composerText: "", replyTarget: null };
+  return {
+    composerDraftSessionId: targetSessionId,
+    inlineComments: targetDraft.inlineComments,
+    pendingAttachments: targetDraft.pendingAttachments,
+    composerText: targetDraft.composerText ?? "",
+    composerReplyTarget: targetDraft.replyTarget ?? null,
+    composerDraftEpoch: s.composerDraftEpoch + 1,
+    sessionDrafts: nextDrafts
+  };
+}
+
 /**
  * 将未落库的草稿/欢迎态物化为真实服务端会话并置为当前激活会话；
  * 同 serverEpoch 内并发调用复用同一在途请求，防止重复创建空会话。
@@ -1999,7 +2124,9 @@ async function materializeDraftSession(
       pendingSessionIsEphemeral,
       activePresetId,
       pendingAttachments,
-      inlineComments
+      inlineComments,
+      composerText,
+      composerReplyTarget
     } = get();
     const enabled = getEnabledModels(settings);
     const preferred =
@@ -2031,6 +2158,8 @@ async function materializeDraftSession(
     const draftPresetId = isEphemeral ? null : activePresetId;
     const draftAttachments = pendingAttachments;
     const draftInlineComments = inlineComments;
+    const draftComposerText = composerText;
+    const draftReplyTarget = composerReplyTarget;
 
     set((s) => ({
       pendingSessionReasoningEffort: null,
@@ -2040,12 +2169,18 @@ async function materializeDraftSession(
       pendingSessionUseWorktree: false,
       pendingSessionIsEphemeral: false,
       ...(isEphemeral
-        ? { activeEphemeralSession: created }
+        ? {
+            activeEphemeralSession: created,
+            composerDraftSessionId: created.id
+          }
         : {
             sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
+            composerDraftSessionId: created.id,
             sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
               inlineComments: draftInlineComments,
-              pendingAttachments: draftAttachments
+              pendingAttachments: draftAttachments,
+              composerText: draftComposerText,
+              replyTarget: draftReplyTarget
             }),
             ...(s.executionMode === "cloud"
               ? { cloudLastActiveSessionId: created.id }
@@ -2538,6 +2673,8 @@ function buildMessagesFromEvents(
           ...(ev.sender ? { sender: ev.sender } : {}),
           ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
           ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
+          ...(ev.replyMode ? { replyMode: ev.replyMode } : {}),
+          ...(ev.replyPreview ? { replyPreview: ev.replyPreview } : {}),
           attachments: ev.attachments,
           toolCalls: [],
           diffs: [],
@@ -3687,6 +3824,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   takingOverControl: false,
   activeCloudSessions: [],
   inlineComments: [],
+  composerText: "",
+  composerReplyTarget: null,
+  composerDraftSessionId: null,
+  composerDraftEpoch: 0,
   sessionDrafts: {},
   terminalTabsBySession: {},
   activeTerminalIdBySession: {},
@@ -6776,10 +6917,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         .catch(() => {});
     }
     if (startEpoch !== serverEpoch) return;
-    set({
+    set((s) => ({
       ...EMPTY_ACTIVE_SESSION_STATE,
+      composerDraftEpoch: s.composerDraftEpoch + 1,
       pendingSessionIsEphemeral: false
-    });
+    }));
     showToast("已结束临时会话并彻底清理本地记录");
     const fallback = sessions.find((item) => !item.isArchived && !item.isEphemeral);
     if (fallback) {
@@ -6831,10 +6973,13 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         s.activeSessionId && s.activeEphemeralSession?.id !== s.activeSessionId
           ? writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
               inlineComments: s.inlineComments,
-              pendingAttachments: s.pendingAttachments
+              pendingAttachments: s.pendingAttachments,
+              composerText: s.composerText,
+              replyTarget: s.composerReplyTarget
             })
           : s.sessionDrafts,
       ...EMPTY_ACTIVE_SESSION_STATE,
+      composerDraftEpoch: s.composerDraftEpoch + 1,
       openPanels: s.browserAutoOpenedForTakeover
         ? s.openPanels.filter((p) => p !== "browser")
         : s.openPanels,
@@ -6953,7 +7098,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (shouldShowDetailLoading || (preSelectState.executionMode === "cloud" && !isBackgroundRevalidate)) {
       set((s) => ({
         ...(shouldShowDetailLoading
-          ? { loadingSessionId: sessionId, sessionLoadError: null }
+          ? {
+              loadingSessionId: sessionId,
+              sessionLoadError: null,
+              ...buildComposerDraftSwitchPatch(s, sessionId, {
+                targetIsEphemeral:
+                  s.pendingSessionIsEphemeral && s.activeEphemeralSession?.id === sessionId
+              })
+            }
           : {}),
         ...(s.executionMode === "cloud" && !isBackgroundRevalidate
           ? {
@@ -7009,6 +7161,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       set((s) => ({
         loadingSessionId: null,
         sessionLoadError: { sessionId, message: errMsg },
+        ...(s.composerDraftSessionId === sessionId && s.activeSessionId !== sessionId
+          ? buildComposerDraftSwitchPatch(s, s.activeSessionId)
+          : {}),
         ...(isCloudMode
           ? {
               cloudSyncStatus: nextSyncStatus,
@@ -7074,22 +7229,47 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     set((s) => {
       const isSameSession = s.activeSessionId === sessionId;
+      const draftAlreadySwitched = resolveCurrentDraftOwnerId(s) === sessionId;
       let nextDrafts = s.sessionDrafts;
-      const prevWasEphemeral = prevEphemeral?.id === s.activeSessionId;
-      if (!isSameSession && s.activeSessionId && !prevWasEphemeral) {
-        nextDrafts = writeSessionDraft(nextDrafts, s.activeSessionId, {
-          inlineComments: s.inlineComments,
-          pendingAttachments: s.pendingAttachments
-        });
+      if (draftAlreadySwitched) {
+        if (!isEphemeralTarget) {
+          nextDrafts = writeSessionDraft(nextDrafts, sessionId, {
+            inlineComments: s.inlineComments,
+            pendingAttachments: s.pendingAttachments,
+            composerText: s.composerText,
+            replyTarget: s.composerReplyTarget
+          });
+        }
+      } else {
+        const outgoingOwnerId = resolveCurrentDraftOwnerId(s);
+        const prevWasEphemeral = prevEphemeral?.id === outgoingOwnerId;
+        if (!isSameSession && outgoingOwnerId && !prevWasEphemeral) {
+          nextDrafts = writeSessionDraft(nextDrafts, outgoingOwnerId, {
+            inlineComments: s.inlineComments,
+            pendingAttachments: s.pendingAttachments,
+            composerText: s.composerText,
+            replyTarget: s.composerReplyTarget
+          });
+        }
       }
 
-      const targetDraft = isEphemeralTarget
-        ? { inlineComments: [], pendingAttachments: [] }
-        : isSameSession
-          ? { inlineComments: s.inlineComments, pendingAttachments: s.pendingAttachments }
-          : (nextDrafts[sessionId] ?? { inlineComments: [], pendingAttachments: [] });
+      const targetDraft: SessionDraftState = isEphemeralTarget
+        ? { inlineComments: [], pendingAttachments: [], composerText: "", replyTarget: null }
+        : draftAlreadySwitched || isSameSession
+          ? {
+              inlineComments: s.inlineComments,
+              pendingAttachments: s.pendingAttachments,
+              composerText: s.composerText,
+              replyTarget: s.composerReplyTarget
+            }
+          : (nextDrafts[sessionId] ?? {
+              inlineComments: [],
+              pendingAttachments: [],
+              composerText: "",
+              replyTarget: null
+            });
 
-      if (isSameSession && !isEphemeralTarget) {
+      if (!draftAlreadySwitched && isSameSession && !isEphemeralTarget) {
         nextDrafts = writeSessionDraft(nextDrafts, sessionId, targetDraft);
       }
 
@@ -7249,7 +7429,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeSessionControl: detail.session.control ?? built.latestControl ?? null,
         sessionControlTakenOverBy: null,
         takingOverControl: false,
-        inlineComments: targetDraft.inlineComments,
+        composerDraftSessionId: sessionId,
+        ...(draftAlreadySwitched
+          ? {}
+          : {
+              inlineComments: targetDraft.inlineComments,
+              composerText: targetDraft.composerText ?? "",
+              composerReplyTarget: targetDraft.replyTarget ?? null,
+              composerDraftEpoch: isSameSession ? s.composerDraftEpoch : s.composerDraftEpoch + 1
+            }),
         sessionDrafts: nextDrafts,
         lastSeenSeq: built.lastSeq,
         activeArtifactId: resolvedNextArtifactId,
@@ -7525,9 +7713,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         clearActiveSubscription();
         set((s) => ({
           ...EMPTY_ACTIVE_SESSION_STATE,
+          composerDraftEpoch: s.composerDraftEpoch + 1,
           sessionDrafts: writeSessionDraft(s.sessionDrafts, sessionId, {
             inlineComments: s.inlineComments,
-            pendingAttachments: s.pendingAttachments
+            pendingAttachments: s.pendingAttachments,
+            composerText: s.composerText,
+            replyTarget: s.composerReplyTarget
           })
         }));
         syncCurrentBucketMetaToCache(get());
@@ -7588,14 +7779,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      showToast(`删除对话失败：${msg}`);
+      showToast(targetSession?.kind === "group" ? `解散群聊失败：${msg}` : `删除对话失败：${msg}`);
       return false;
     }
     if (deleteRes && deleteRes.deleted === false) {
       showToast(
         deleteRes.worktreeError
           ? `删除对话失败：${deleteRes.worktreeError}`
-          : "删除对话失败"
+          : targetSession?.kind === "group"
+            ? "解散群聊失败"
+            : "删除对话失败"
       );
       return false;
     }
@@ -7637,11 +7830,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sessionDrafts: removeSessionDraft(s.sessionDrafts, sessionId),
       terminalTabsBySession: omitSessionKey(s.terminalTabsBySession, sessionId),
       activeTerminalIdBySession: omitSessionKey(s.activeTerminalIdBySession, sessionId),
-      ...(deletingActive ? EMPTY_ACTIVE_SESSION_STATE : {})
+      ...(deletingActive
+        ? {
+            ...EMPTY_ACTIVE_SESSION_STATE,
+            composerDraftEpoch: s.composerDraftEpoch + 1
+          }
+        : {})
     }));
     syncCurrentBucketMetaToCache(get());
     showToast(
-      deleteRes?.worktreeRemoved ? "已删除对话并清理独立 Git Worktree" : "已删除对话"
+      deleteRes?.worktreeRemoved
+        ? "已删除对话并清理独立 Git Worktree"
+        : targetSession?.kind === "group"
+          ? "已解散群聊"
+          : "已删除对话"
     );
 
     if (deletingActive) {
@@ -7899,6 +8101,51 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   clearPendingComposerInsertion: () => set({ pendingComposerInsertion: null }),
 
+  setComposerTextDraft: (text: string) =>
+    set((s) => {
+      const draftOwnerId = resolveCurrentDraftOwnerId(s);
+      const canPersist =
+        Boolean(draftOwnerId) && s.activeEphemeralSession?.id !== draftOwnerId;
+      if (s.composerText === text) {
+        if (!canPersist) return {};
+        const curSaved = s.sessionDrafts[draftOwnerId!]?.composerText ?? "";
+        if (curSaved === text) return {};
+      }
+      return {
+        composerText: text,
+        ...(canPersist
+          ? {
+              sessionDrafts: writeSessionDraft(s.sessionDrafts, draftOwnerId, {
+                inlineComments: s.inlineComments,
+                pendingAttachments: s.pendingAttachments,
+                composerText: text,
+                replyTarget: s.composerReplyTarget
+              })
+            }
+          : {})
+      };
+    }),
+
+  setComposerReplyTarget: (target: MessageReplyPreview | null) =>
+    set((s) => {
+      const draftOwnerId = resolveCurrentDraftOwnerId(s);
+      const canPersist =
+        Boolean(draftOwnerId) && s.activeEphemeralSession?.id !== draftOwnerId;
+      return {
+        composerReplyTarget: target,
+        ...(canPersist
+          ? {
+              sessionDrafts: writeSessionDraft(s.sessionDrafts, draftOwnerId, {
+                inlineComments: s.inlineComments,
+                pendingAttachments: s.pendingAttachments,
+                composerText: s.composerText,
+                replyTarget: target
+              })
+            }
+          : {})
+      };
+    }),
+
   showToast: (text: string) => {
     toastSeq += 1;
     const currentId = toastSeq;
@@ -7931,7 +8178,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
   addPendingAttachment: (att, targetSessionId) =>
     set((s) => {
-      if (targetSessionId !== undefined && targetSessionId !== s.activeSessionId) {
+      const currentOwnerId = resolveCurrentDraftOwnerId(s);
+      if (targetSessionId !== undefined && targetSessionId !== currentOwnerId) {
         if (!targetSessionId || !s.sessions.some((item) => item.id === targetSessionId)) {
           return {};
         }
@@ -7942,16 +8190,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return {
           sessionDrafts: writeSessionDraft(s.sessionDrafts, targetSessionId, {
             inlineComments: prevDraft.inlineComments,
-            pendingAttachments: [...prevDraft.pendingAttachments, att]
+            pendingAttachments: [...prevDraft.pendingAttachments, att],
+            composerText: prevDraft.composerText,
+            replyTarget: prevDraft.replyTarget
           })
         };
       }
       const nextAttachments = [...s.pendingAttachments, att];
       return {
         pendingAttachments: nextAttachments,
-        sessionDrafts: writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
+        sessionDrafts: writeSessionDraft(s.sessionDrafts, currentOwnerId, {
           inlineComments: s.inlineComments,
-          pendingAttachments: nextAttachments
+          pendingAttachments: nextAttachments,
+          composerText: s.composerText,
+          replyTarget: s.composerReplyTarget
         })
       };
     }),
@@ -7961,16 +8213,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const nextAttachments = s.pendingAttachments.filter((a) => a.id !== id);
       return {
         pendingAttachments: nextAttachments,
-        sessionDrafts: writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
+        sessionDrafts: writeSessionDraft(s.sessionDrafts, resolveCurrentDraftOwnerId(s), {
           inlineComments: s.inlineComments,
-          pendingAttachments: nextAttachments
+          pendingAttachments: nextAttachments,
+          composerText: s.composerText,
+          replyTarget: s.composerReplyTarget
         })
       };
     }),
 
   sendMessage: async (
     content: string,
-    options?: { skillId?: string; replyToMessageId?: string }
+    options?: {
+      skillId?: string;
+      replyToMessageId?: string;
+      replyMode?: "thread" | "quote";
+      replyPreview?: MessageReplyPreview;
+    }
   ) => {
     const preState = get();
     const offlineLocked =
@@ -8041,6 +8300,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               name: currentSender.displayName
             }
           }
+        : {}),
+      ...(options?.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
+      ...(options?.replyToMessageId && options?.replyMode ? { replyMode: options.replyMode } : {}),
+      ...(options?.replyToMessageId && options?.replyPreview
+        ? { replyPreview: options.replyPreview }
         : {}),
       ...(initialOptimisticAttachments.length > 0
         ? { attachments: initialOptimisticAttachments }
@@ -8157,37 +8421,67 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         content,
         attachments: attachmentsToSend,
         ...(matchedSkillId ? { skillId: matchedSkillId } : {}),
-        ...(options?.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {})
+        ...(options?.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
+        ...(options?.replyToMessageId && options?.replyMode
+          ? { replyMode: options.replyMode }
+          : {}),
+        ...(options?.replyToMessageId && options?.replyPreview
+          ? { replyPreview: options.replyPreview }
+          : {})
       });
       if (inFlightOptimisticTurn === optimisticHandle) {
         inFlightOptimisticTurn = null;
       }
 
-      // 仅在 session.send RPC 成功后精确清除本次发送的附件，避免失败时永久丢失待发附件
-      if (attachmentsToSend.length > 0) {
-        const sentIds = new Set(attachmentsToSend.map((a) => a.id));
-        set((s) => {
-          if (s.activeSessionId === activeSessionId) {
-            const remaining = s.pendingAttachments.filter((a) => !sentIds.has(a.id));
-            return {
-              pendingAttachments: remaining,
-              sessionDrafts: writeSessionDraft(s.sessionDrafts, activeSessionId, {
-                inlineComments: s.inlineComments,
-                pendingAttachments: remaining
-              })
-            };
-          }
-          const saved = s.sessionDrafts[activeSessionId];
-          if (!saved) return {};
-          const remaining = saved.pendingAttachments.filter((a) => !sentIds.has(a.id));
+      // 仅在 session.send RPC 成功后精确清除本次发送的附件与草稿文本/引用，避免失败时永久丢失
+      const sentIds = new Set(attachmentsToSend.map((a) => a.id));
+      set((s) => {
+        const currentDraftOwnerId = resolveCurrentDraftOwnerId(s);
+        if (currentDraftOwnerId === activeSessionId) {
+          const remaining =
+            sentIds.size > 0
+              ? s.pendingAttachments.filter((a) => !sentIds.has(a.id))
+              : s.pendingAttachments;
+          const shouldClearText =
+            !s.composerText.trim() || s.composerText.trim() === content.trim();
+          const nextComposerText = shouldClearText ? "" : s.composerText;
+          const nextReplyTarget =
+            !options?.replyToMessageId ||
+            s.composerReplyTarget?.messageId === options.replyToMessageId
+              ? null
+              : s.composerReplyTarget;
           return {
+            ...(sentIds.size > 0 ? { pendingAttachments: remaining } : {}),
+            ...(nextComposerText !== s.composerText ? { composerText: nextComposerText } : {}),
+            ...(nextReplyTarget !== s.composerReplyTarget
+              ? { composerReplyTarget: nextReplyTarget }
+              : {}),
+            ...(shouldClearText && s.composerText !== ""
+              ? { composerDraftEpoch: s.composerDraftEpoch + 1 }
+              : {}),
             sessionDrafts: writeSessionDraft(s.sessionDrafts, activeSessionId, {
-              inlineComments: saved.inlineComments,
-              pendingAttachments: remaining
+              inlineComments: s.inlineComments,
+              pendingAttachments: remaining,
+              composerText: nextComposerText,
+              replyTarget: nextReplyTarget
             })
           };
-        });
-      }
+        }
+        const saved = s.sessionDrafts[activeSessionId];
+        if (!saved) return {};
+        const remaining =
+          sentIds.size > 0
+            ? saved.pendingAttachments.filter((a) => !sentIds.has(a.id))
+            : saved.pendingAttachments;
+        return {
+          sessionDrafts: writeSessionDraft(s.sessionDrafts, activeSessionId, {
+            inlineComments: saved.inlineComments,
+            pendingAttachments: remaining,
+            composerText: "",
+            replyTarget: null
+          })
+        };
+      });
 
       const currentEphemeral = get().activeEphemeralSession;
       if (currentEphemeral && currentEphemeral.id === activeSessionId) {
@@ -8231,7 +8525,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               pendingAttachments: restored,
               sessionDrafts: writeSessionDraft(s.sessionDrafts, fallbackSessionId, {
                 inlineComments: s.inlineComments,
-                pendingAttachments: restored
+                pendingAttachments: restored,
+                composerText: s.composerText,
+                replyTarget: s.composerReplyTarget
               })
             };
           }
@@ -8247,7 +8543,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           return {
             sessionDrafts: writeSessionDraft(s.sessionDrafts, fallbackSessionId, {
               inlineComments: saved.inlineComments,
-              pendingAttachments: restored
+              pendingAttachments: restored,
+              composerText: saved.composerText,
+              replyTarget: saved.replyTarget
             })
           };
         });
@@ -8741,9 +9039,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const nextComments = [...s.inlineComments, { ...comment, id }];
       return {
         inlineComments: nextComments,
-        sessionDrafts: writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
+        sessionDrafts: writeSessionDraft(s.sessionDrafts, resolveCurrentDraftOwnerId(s), {
           inlineComments: nextComments,
-          pendingAttachments: s.pendingAttachments
+          pendingAttachments: s.pendingAttachments,
+          composerText: s.composerText,
+          replyTarget: s.composerReplyTarget
         })
       };
     });
@@ -8755,9 +9055,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const nextComments = s.inlineComments.filter((c) => c.id !== id);
       return {
         inlineComments: nextComments,
-        sessionDrafts: writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
+        sessionDrafts: writeSessionDraft(s.sessionDrafts, resolveCurrentDraftOwnerId(s), {
           inlineComments: nextComments,
-          pendingAttachments: s.pendingAttachments
+          pendingAttachments: s.pendingAttachments,
+          composerText: s.composerText,
+          replyTarget: s.composerReplyTarget
         })
       };
     }),
@@ -8778,13 +9080,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         comments: inlineComments.map(({ id: _id, ...comment }) => comment)
       });
       set((state) => {
-        if (state.activeSessionId === targetSessionId) {
+        if (resolveCurrentDraftOwnerId(state) === targetSessionId) {
           const remaining = state.inlineComments.filter((c) => !submittedIds.has(c.id));
           return {
             inlineComments: remaining,
             sessionDrafts: writeSessionDraft(state.sessionDrafts, targetSessionId, {
               inlineComments: remaining,
-              pendingAttachments: state.pendingAttachments
+              pendingAttachments: state.pendingAttachments,
+              composerText: state.composerText,
+              replyTarget: state.composerReplyTarget
             })
           };
         }
@@ -8794,7 +9098,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         return {
           sessionDrafts: writeSessionDraft(state.sessionDrafts, targetSessionId, {
             inlineComments: remaining,
-            pendingAttachments: savedDraft.pendingAttachments
+            pendingAttachments: savedDraft.pendingAttachments,
+            composerText: savedDraft.composerText,
+            replyTarget: savedDraft.replyTarget
           })
         };
       });
@@ -10196,8 +10502,16 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         clearActiveSubscription();
       }
       set((s) => ({
-        sessions: s.sessions.filter((sess) => sess.id !== input.sessionId)
+        sessions: s.sessions.filter((sess) => sess.id !== input.sessionId),
+        sessionDrafts: removeSessionDraft(s.sessionDrafts, input.sessionId),
+        ...(s.activeSessionId === input.sessionId
+          ? {
+              ...EMPTY_ACTIVE_SESSION_STATE,
+              composerDraftEpoch: s.composerDraftEpoch + 1
+            }
+          : {})
       }));
+      syncCurrentBucketMetaToCache(get());
       if (activeSessionId === input.sessionId) {
         const remaining = get().sessions.filter((sess) => !sess.isArchived);
         if (remaining[0]) {
@@ -10318,7 +10632,14 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     set({ selectedTicketLoading: true });
     try {
       const detail = await client.call("bot.ticket.get", { botId, ticketId });
-      set({ selectedTicketDetail: detail, selectedTicketLoading: false });
+      set((s) => {
+        const knownCard = s.sessionTickets.find((t) => t.ticketId === detail.ticketId);
+        const mergedDetail =
+          knownCard && !shouldApplyIncomingTicketCard(knownCard, detail)
+            ? { ...detail, ...knownCard }
+            : detail;
+        return { selectedTicketDetail: mergedDetail, selectedTicketLoading: false };
+      });
     } catch (err) {
       set({ selectedTicketLoading: false });
       get().showToast(err instanceof Error ? err.message : "获取任务详情失败");
@@ -10338,12 +10659,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ...(reason ? { reason } : {})
       });
       set((s) => ({
-        sessionTickets: [
-          updated,
-          ...s.sessionTickets.filter((t) => t.ticketId !== updated.ticketId)
-        ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        sessionTickets: mergeTicketCardInList(s.sessionTickets, updated),
         pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.ticketId !== updated.ticketId),
-        ...(s.selectedTicketDetail?.ticketId === updated.ticketId
+        ...(s.selectedTicketDetail?.ticketId === updated.ticketId &&
+        shouldApplyIncomingTicketCard(s.selectedTicketDetail, updated)
           ? { selectedTicketDetail: { ...s.selectedTicketDetail, ...updated } }
           : {})
       }));
@@ -10358,11 +10677,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     try {
       const updated = await client.call("bot.ticket.retry", { botId, ticketId });
       set((s) => ({
-        sessionTickets: [
-          updated,
-          ...s.sessionTickets.filter((t) => t.ticketId !== updated.ticketId)
-        ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-        ...(s.selectedTicketDetail?.ticketId === updated.ticketId
+        sessionTickets: mergeTicketCardInList(s.sessionTickets, updated),
+        ...(s.selectedTicketDetail?.ticketId === updated.ticketId &&
+        shouldApplyIncomingTicketCard(s.selectedTicketDetail, updated)
           ? { selectedTicketDetail: { ...s.selectedTicketDetail, ...updated } }
           : {})
       }));
@@ -10825,6 +11142,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...(ev.sender ? { sender: ev.sender } : {}),
               ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
               ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
+              ...(ev.replyMode ? { replyMode: ev.replyMode } : {}),
+              ...(ev.replyPreview ? { replyPreview: ev.replyPreview } : {}),
               attachments: ev.attachments ?? nextMsgs[optIdx]!.attachments,
               createdAt: env.timestamp,
               seq: env.seq,
@@ -10847,6 +11166,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...(ev.sender ? { sender: ev.sender } : {}),
               ...(ev.threadRootId ? { threadRootId: ev.threadRootId } : {}),
               ...(ev.replyToMessageId ? { replyToMessageId: ev.replyToMessageId } : {}),
+              ...(ev.replyMode ? { replyMode: ev.replyMode } : {}),
+              ...(ev.replyPreview ? { replyPreview: ev.replyPreview } : {}),
               attachments: ev.attachments,
               toolCalls: [],
               diffs: [],
@@ -11243,12 +11564,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             s.activeThreadRootId &&
             ev.ticket.threadRootId === s.activeThreadRootId
           ) {
-            nextActiveThreadTickets = [
-              ev.ticket,
-              ...nextActiveThreadTickets.filter((t) => t.ticketId !== ev.ticket.ticketId)
-            ];
+            nextActiveThreadTickets = mergeTicketCardInList(nextActiveThreadTickets, ev.ticket);
           }
-          if (nextSelectedTicketDetail?.ticketId === ev.ticket.ticketId) {
+          if (
+            nextSelectedTicketDetail?.ticketId === ev.ticket.ticketId &&
+            shouldApplyIncomingTicketCard(nextSelectedTicketDetail, ev.ticket)
+          ) {
             nextSelectedTicketDetail = { ...nextSelectedTicketDetail, ...ev.ticket };
           }
           break;

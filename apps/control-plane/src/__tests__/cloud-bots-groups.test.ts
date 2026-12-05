@@ -1403,6 +1403,154 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(deleteRes.deleted).toBe(true);
   }, 30_000);
 
+  it("exposes ownerUserId on group sessions (#363) and keeps main-timeline quote replies independent from worker threads (#361)", async () => {
+    const { baseUrl, alice, bob } = await setupSuperagentCluster();
+
+    const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      {
+        name: "引用与群权限助手",
+        instructions: "验证群聊 ownerUserId 与引用回复独立时间线",
+        shareScope: "org"
+      }
+    );
+
+    const groupCreated = await rpcCall<SessionSummary>(
+      baseUrl,
+      alice.accessToken,
+      "session.create",
+      {
+        kind: "group",
+        title: "引用与群权限群",
+        participantUserIds: [bob.user.id],
+        participantBotIds: [bot.id]
+      }
+    );
+    expect(groupCreated.ownerUserId).toBe(alice.user.id);
+
+    // #363: session.list 与 session.get 对群主和普通成员均暴露 ownerUserId，前端据此区分「解散群聊」与「退出群聊」
+    const aliceList = await rpcCall<SessionSummary[]>(baseUrl, alice.accessToken, "session.list");
+    const bobList = await rpcCall<SessionSummary[]>(baseUrl, bob.accessToken, "session.list");
+    const aliceGroupRow = aliceList.find((s) => s.id === groupCreated.id);
+    const bobGroupRow = bobList.find((s) => s.id === groupCreated.id);
+    expect(aliceGroupRow?.ownerUserId).toBe(alice.user.id);
+    expect(bobGroupRow?.ownerUserId).toBe(alice.user.id);
+
+    const bobDetail = await rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+      sessionId: groupCreated.id
+    });
+    expect(bobDetail.session.ownerUserId).toBe(alice.user.id);
+
+    // #361: 在私聊发起一个 Worker 任务，产生独立话题根 threadRootId
+    const taskSend = await rpcCall<{ runId: string; messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: bot.dmSessionId,
+        content: "[sa-task] 生成季度发布说明"
+      }
+    );
+    const dmWithBotReply = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+          sessionId: bot.dmSessionId
+        }),
+      (d) =>
+        d.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.threadRootId === taskSend.threadRootId
+        )
+    );
+    const botReplyEvt = dmWithBotReply.events.find(
+      (e) =>
+        e.event.type === "message.completed" && e.event.threadRootId === taskSend.threadRootId
+    )!;
+    const botReplyMsgId =
+      botReplyEvt.event.type === "message.completed" ? botReplyEvt.event.messageId : "";
+    expect(botReplyMsgId).toBeTruthy();
+
+    // 主时间线引用回复（replyMode: "quote"）：应保留 replyToMessageId 与 replyPreview，但不串入原 Worker 话题根
+    const quotePreview = {
+      messageId: botReplyMsgId,
+      senderName: "引用与群权限助手",
+      snippet: "已完成：生成季度发布说明"
+    };
+    const quoteSend = await rpcCall<{ runId: string; messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: bot.dmSessionId,
+        content: "[sa-answer] 请把风险提示单列出来",
+        replyToMessageId: botReplyMsgId,
+        replyMode: "quote",
+        replyPreview: quotePreview
+      }
+    );
+    expect(quoteSend.threadRootId).toBe(quoteSend.messageId);
+    expect(quoteSend.threadRootId).not.toBe(taskSend.threadRootId);
+
+    const dmAfterQuote = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+          sessionId: bot.dmSessionId
+        }),
+      (d) =>
+        d.events.some(
+          (e) =>
+            e.event.type === "message.user" &&
+            e.event.messageId === quoteSend.messageId
+        ) &&
+        d.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.threadRootId === quoteSend.threadRootId
+        )
+    );
+    const persistedQuoteEvt = dmAfterQuote.events.find(
+      (e) => e.event.type === "message.user" && e.event.messageId === quoteSend.messageId
+    );
+    expect(persistedQuoteEvt?.event.type).toBe("message.user");
+    if (persistedQuoteEvt?.event.type === "message.user") {
+      expect(persistedQuoteEvt.event.replyToMessageId).toBe(botReplyMsgId);
+      expect(persistedQuoteEvt.event.replyMode).toBe("quote");
+      expect(persistedQuoteEvt.event.replyPreview).toEqual(quotePreview);
+      expect(persistedQuoteEvt.event.threadRootId).toBe(quoteSend.messageId);
+    }
+
+    // 原话题内仅存初始任务与既有 Worker 消息，不被主时间线引用污染
+    const origThread = await rpcCall<{
+      rootEvent: HarnessEventEnvelope | null;
+      events: HarnessEventEnvelope[];
+    }>(baseUrl, alice.accessToken, "session.thread.get", {
+      sessionId: bot.dmSessionId,
+      rootMessageId: taskSend.threadRootId
+    });
+    expect(
+      origThread.events.some(
+        (e) => e.event.type === "message.user" && e.event.messageId === quoteSend.messageId
+      )
+    ).toBe(false);
+
+    // 显式话题回复（replyMode: "thread"）仍正常挂入原话题根
+    const threadSend = await rpcCall<{ runId: string; messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: bot.dmSessionId,
+        content: "话题内补充验收标准",
+        replyToMessageId: botReplyMsgId,
+        replyMode: "thread"
+      }
+    );
+    expect(threadSend.threadRootId).toBe(taskSend.threadRootId);
+  }, 30_000);
+
   it("supports cloud contacts paginated org directory, idempotent user_dm chat, one-sided delete history, and attachment preview (#350)", async () => {
     const { baseUrl, adminAuth, alice, bob, db } = await setupSuperagentCluster();
 

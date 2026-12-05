@@ -10,6 +10,7 @@ import {
   type BotTicketCard,
   type EnvironmentInfo,
   type HarnessEventEnvelope,
+  type MessageReplyPreview,
   type SessionBotProfile,
   type SessionDetail,
   type SessionLibraryFileRecord,
@@ -706,6 +707,7 @@ export class ChatSessionService {
       title: resolveChatSessionTitle(row, participants, viewerUserId),
       kind: row.kind,
       ...(row.bot_id ? { botId: row.bot_id } : {}),
+      ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
       ...(visiblePreview ? { lastMessagePreview: visiblePreview } : {}),
       participants,
       status: "idle",
@@ -818,6 +820,7 @@ export class ChatSessionService {
         title: resolveChatSessionTitle(row, participants, userId),
         kind: row.kind,
         ...(row.bot_id ? { botId: row.bot_id } : {}),
+        ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
         ...(visiblePreview ? { lastMessagePreview: visiblePreview } : {}),
         participants,
         status: "idle",
@@ -1000,6 +1003,8 @@ export class ChatSessionService {
       content: string;
       attachments?: AttachmentRef[];
       replyToMessageId?: string;
+      replyMode?: "thread" | "quote";
+      replyPreview?: MessageReplyPreview;
     }
   ): Promise<{ runId: string; accepted: boolean; messageId: string; threadRootId: string }> {
     const row = await this.assertChatOrSpaceAccess(input.sessionId, {
@@ -1017,14 +1022,39 @@ export class ChatSessionService {
     let threadRootId = messageId;
     let replyToMessageId: string | undefined;
     let replyTargetBotId: string | undefined;
+    let replyPreview: MessageReplyPreview | undefined;
+    const replyMode = input.replyMode;
 
     if (input.replyToMessageId?.trim()) {
       const parent = await this.eventStore.findMessageById(row.id, input.replyToMessageId.trim());
       if (parent) {
         replyToMessageId = parent.messageId;
-        threadRootId = parent.threadRootId || parent.messageId;
+        if (replyMode !== "quote") {
+          threadRootId = parent.threadRootId || parent.messageId;
+        }
         if (parent.senderKind === "bot" && parent.senderId) {
           replyTargetBotId = parent.senderId;
+        }
+        if (replyMode === "quote") {
+          const cleanSnippet = (
+            input.replyPreview?.messageId === parent.messageId
+              ? input.replyPreview.snippet
+              : parent.content || ""
+          )
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 120);
+          const resolvedSenderName =
+            (input.replyPreview?.messageId === parent.messageId
+              ? input.replyPreview.senderName
+              : undefined) ||
+            parent.senderName ||
+            (parent.senderKind === "bot" ? "Bot" : "成员");
+          replyPreview = {
+            messageId: parent.messageId,
+            senderName: resolvedSenderName,
+            snippet: cleanSnippet || "[附件]"
+          };
         }
       }
     }
@@ -1059,7 +1089,9 @@ export class ChatSessionService {
           name: sender.displayName
         },
         threadRootId,
-        ...(replyToMessageId ? { replyToMessageId } : {})
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        ...(replyToMessageId && replyMode ? { replyMode } : {}),
+        ...(replyPreview ? { replyPreview } : {})
       },
       {
         previewText,

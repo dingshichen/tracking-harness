@@ -319,9 +319,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
               </div>
             )}
 
-            {replyMsgs.length === 0 ? (
-              <div className="py-4 text-center text-[11px] text-fg-muted">暂无话题回复</div>
-            ) : (
+            {replyMsgs.length > 0 && (
               <div className="space-y-2.5" data-testid="im-thread-replies">
                 {replyMsgs.map((msg) => (
                   <div

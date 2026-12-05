@@ -16,6 +16,7 @@ import {
   Circle,
   Clock,
   Copy,
+  CornerUpLeft,
   EyeOff,
   FileDiff,
   Folder,
@@ -121,7 +122,9 @@ export type ToolCallCapsuleProps = Pick<
       ToolCallMessagePartProps,
       "toolCallId" | "toolName" | "args" | "result" | "isError" | "status" | "interrupt"
     >
-  >;
+  > & {
+    allowSummaryHide?: boolean;
+  };
 
 export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   toolCallId,
@@ -130,9 +133,11 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   result,
   isError,
   status,
-  interrupt
+  interrupt,
+  allowSummaryHide = true
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
+  const effectiveDensity = allowSummaryHide ? density : "normal";
   const [expanded, setExpanded] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
 
@@ -206,9 +211,9 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
     [isAwaitingInput, isRunning, tcRecord]
   );
 
-  // Summary 视图折叠常规工具胶囊，但保留失败与等待用户决策的工具调用以便及时排查或操作
-  if (density === "summary" && !isFailed && !isAwaitingInput) return null;
-  const isVerbose = density === "verbose" || expanded;
+  // Summary 视图折叠常规工具胶囊，但保留失败与等待用户决策的工具调用以便及时排查或操作；Bot/群聊禁用摘要隐藏 (#364)
+  if (effectiveDensity === "summary" && !isFailed && !isAwaitingInput) return null;
+  const isVerbose = effectiveDensity === "verbose" || expanded;
 
   const toolStatusAttr = isAwaitingInput
     ? "awaiting-input"
@@ -742,10 +747,103 @@ interface MessageActionsContextValue {
     userMessageId?: string;
     checkpointId?: string;
   }) => void;
+  jumpToMessage?: (targetMessageId: string) => void;
   canFork?: boolean;
 }
 
 const MessageActionsContext = createContext<MessageActionsContextValue | null>(null);
+
+function formatImMessageTime(isoOrDate?: string | Date): string {
+  const ms =
+    isoOrDate instanceof Date
+      ? isoOrDate.getTime()
+      : isoOrDate
+        ? Date.parse(isoOrDate)
+        : NaN;
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function getLocalCalendarDayKey(isoOrDate?: string | Date): string | null {
+  const ms =
+    isoOrDate instanceof Date
+      ? isoOrDate.getTime()
+      : isoOrDate
+        ? Date.parse(isoOrDate)
+        : NaN;
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatImDayDividerLabel(isoOrDate?: string | Date): string {
+  const ms =
+    isoOrDate instanceof Date
+      ? isoOrDate.getTime()
+      : isoOrDate
+        ? Date.parse(isoOrDate)
+        : NaN;
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - targetStart) / 86_400_000);
+  if (diffDays === 0) return "今天";
+  if (diffDays === 1) return "昨天";
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}月${d.getDate()}日`;
+  }
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function formatReplySnippet(rawText: string, attachments?: AttachmentRef[]): string {
+  const cleaned = rawText.replace(/\s+/g, " ").trim();
+  if (cleaned) {
+    return cleaned.length > 120 ? `${cleaned.slice(0, 120)}...` : cleaned;
+  }
+  if (attachments && attachments.length > 0) {
+    const first = attachments[0]!;
+    return first.kind === "image" ? `[图片] ${first.name}` : `[附件] ${first.name}`;
+  }
+  return "引用消息";
+}
+
+function resolveImDayDividerForMessage(
+  messages: UiChatMessage[],
+  messageId: string,
+  fallbackCreatedAt?: string | Date
+): { dayKey: string; label: string } | null {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx < 0) return null;
+  const currentCreatedAt = messages[idx]?.createdAt ?? fallbackCreatedAt;
+  const dayKey = getLocalCalendarDayKey(currentCreatedAt);
+  if (!dayKey) return null;
+  if (idx > 0) {
+    const prevDayKey = getLocalCalendarDayKey(messages[idx - 1]?.createdAt);
+    if (prevDayKey === dayKey) return null;
+  }
+  const label = formatImDayDividerLabel(currentCreatedAt);
+  return label ? { dayKey, label } : null;
+}
+
+const ImDayDivider: React.FC<{ dayKey: string; label: string }> = ({ dayKey, label }) => (
+  <div
+    data-testid="im-timeline-day-divider"
+    data-day-key={dayKey}
+    className="my-3 flex items-center gap-3 select-none"
+  >
+    <span className="h-px flex-1 bg-subtle" aria-hidden="true" />
+    <span className="text-[11px] text-fg-muted">{label}</span>
+    <span className="h-px flex-1 bg-subtle" aria-hidden="true" />
+  </div>
+);
 
 /**
  * 汇总消息切片内涉及的文件差异，统计增删行数及是否因新建文件而将在还原时删除。
@@ -1054,6 +1152,7 @@ const UserMessageRow: React.FC = () => {
   const storeMessage = useHarnessStore(
     useShallow((s) => s.messages.find((m) => m.id === message.id))
   );
+  const messages = useHarnessStore((s) => s.messages);
   const attachments = storeMessage?.attachments ?? EMPTY_ATTACHMENTS;
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
@@ -1063,11 +1162,13 @@ const UserMessageRow: React.FC = () => {
   const executionMode = useHarnessStore((s) => s.executionMode);
   const currentUser = useHarnessStore((s) => s.currentUser);
   const orgMembers = useHarnessStore((s) => s.orgMembers);
+  const bots = useHarnessStore((s) => s.bots);
   const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
   const anyStreaming = useHarnessStore((s) => s.messages.some((m) => m.isStreaming));
   const sendShortcut = useHarnessStore((s) => s.sendShortcut);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const setComposerReplyTarget = useHarnessStore((s) => s.setComposerReplyTarget);
   const openFilePreview = useHarnessStore((s) => s.openFilePreview);
   const openThread = useHarnessStore((s) => s.openThread);
   const showToast = useHarnessStore((s) => s.showToast);
@@ -1136,7 +1237,70 @@ const UserMessageRow: React.FC = () => {
         )?.avatar ?? orgMembers.find((m) => m.userId === senderUserId)?.avatar)
       : undefined);
 
+  const dayDivider = isImSession
+    ? resolveImDayDividerForMessage(messages, message.id, message.createdAt)
+    : null;
+  const imTimeText = isImSession
+    ? formatImMessageTime(storeMessage?.createdAt ?? message.createdAt)
+    : "";
+
+  const triggerQuoteReply = (selectedSnippet?: string) => {
+    const resolvedName =
+      senderDisplayName ||
+      (isOtherMember ? (isUserDmChat ? activeSession?.title || "成员" : "成员") : currentUser?.displayName || "我");
+    const snippet = formatReplySnippet(selectedSnippet || userCopyText, attachments);
+    setComposerReplyTarget({
+      messageId: message.id,
+      senderName: resolvedName,
+      snippet
+    });
+  };
+
+  const showQuotedRef = Boolean(
+    isImSession && storeMessage?.replyToMessageId && storeMessage?.replyMode === "quote"
+  );
+  const referencedMsg =
+    showQuotedRef && storeMessage?.replyToMessageId
+      ? messages.find((m) => m.id === storeMessage.replyToMessageId)
+      : undefined;
+  const refSenderName = (() => {
+    if (!showQuotedRef) return "";
+    if (referencedMsg?.role === "assistant") {
+      const refBotId =
+        referencedMsg.sender?.kind === "bot"
+          ? referencedMsg.sender.id
+          : activeSession?.kind === "bot_dm"
+            ? activeSession.botId
+            : undefined;
+      const liveRefBot = refBotId ? bots.find((b) => b.id === refBotId) : undefined;
+      return (
+        liveRefBot?.name ||
+        referencedMsg.sender?.name ||
+        (activeSession?.kind === "bot_dm" ? activeSession.title : "") ||
+        storeMessage?.replyPreview?.senderName ||
+        "Bot"
+      );
+    }
+    if (referencedMsg?.role === "user") {
+      return (
+        referencedMsg.sender?.name ||
+        storeMessage?.replyPreview?.senderName ||
+        currentUser?.displayName ||
+        "我"
+      );
+    }
+    return storeMessage?.replyPreview?.senderName || "原消息";
+  })();
+  const refSnippet = showQuotedRef
+    ? storeMessage?.replyPreview?.snippet ||
+      (referencedMsg
+        ? formatReplySnippet(referencedMsg.text, referencedMsg.attachments)
+        : "查看原消息")
+    : "";
+
   return (
+    <>
+    {dayDivider && <ImDayDivider dayKey={dayDivider.dayKey} label={dayDivider.label} />}
     <div
       className={`group flex flex-col py-2 ${isOtherMember ? "items-start" : "items-end"}`}
       data-message-role="user"
@@ -1158,9 +1322,13 @@ const UserMessageRow: React.FC = () => {
             },
             {
               id: "msg-user-quote-sel",
-              label: "引用到输入框",
+              label: isImSession ? "引用" : "引用到输入框",
               onSelect: () => {
-                insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+                if (isImSession) {
+                  triggerQuoteReply(selected);
+                } else {
+                  insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+                }
               }
             },
             { id: "msg-user-div", type: "divider" },
@@ -1186,10 +1354,14 @@ const UserMessageRow: React.FC = () => {
             },
             {
               id: "msg-user-quote",
-              label: "引用到输入框",
-              disabled: !msgText,
+              label: isImSession ? "引用" : "引用到输入框",
+              disabled: isImSession ? !msgText && attachments.length === 0 : !msgText,
               onSelect: () => {
-                insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
+                if (isImSession) {
+                  triggerQuoteReply();
+                } else {
+                  insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
+                }
               }
             }
           ]);
@@ -1244,22 +1416,47 @@ const UserMessageRow: React.FC = () => {
         ]);
       }}
     >
-      {isGroupChat && senderDisplayName && (
+      {isGroupChat && senderDisplayName ? (
         <div
-          data-testid={`group-msg-sender-${message.id}`}
-          className={`mb-1 flex items-center gap-1.5 px-1 text-xs text-fg-secondary ${
+          className={`mb-1 flex items-center gap-1.5 px-1 ${
             isOtherMember ? "" : "flex-row-reverse"
           }`}
         >
-          <ParticipantAvatarView
-            type="user"
-            seed={senderUserId}
-            avatar={senderAvatar}
-            name={senderDisplayName}
-            size="sm"
-          />
-          <span className="truncate">{senderDisplayName}</span>
+          <div
+            data-testid={`group-msg-sender-${message.id}`}
+            className={`flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary ${
+              isOtherMember ? "" : "flex-row-reverse"
+            }`}
+          >
+            <ParticipantAvatarView
+              type="user"
+              seed={senderUserId}
+              avatar={senderAvatar}
+              name={senderDisplayName}
+              size="sm"
+            />
+            <span className="truncate">{senderDisplayName}</span>
+          </div>
+          {imTimeText && (
+            <span
+              data-testid={`im-msg-time-${message.id}`}
+              className="shrink-0 text-[10px] text-fg-muted tabular-nums"
+            >
+              {imTimeText}
+            </span>
+          )}
         </div>
+      ) : (
+        isImSession &&
+        imTimeText && (
+          <div
+            className={`mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums ${
+              isOtherMember ? (isUserDmChat ? "justify-start pl-9" : "justify-start") : "justify-end"
+            }`}
+          >
+            <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
+          </div>
+        )
       )}
       <div
         className={
@@ -1288,6 +1485,19 @@ const UserMessageRow: React.FC = () => {
             highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
           }`}
         >
+        {!isEditing && showQuotedRef && storeMessage?.replyToMessageId && (
+          <button
+            type="button"
+            data-testid={`msg-reply-ref-${message.id}`}
+            data-reply-to-message-id={storeMessage.replyToMessageId}
+            aria-label={`回复 ${refSenderName}：${refSnippet}`}
+            onClick={() => actions?.jumpToMessage?.(storeMessage.replyToMessageId!)}
+            className="flex max-w-full items-center gap-1.5 border-l-2 border-strong pl-2 py-0.5 text-left text-[11px] text-fg-secondary transition hover:border-accent hover:text-fg"
+          >
+            <span className="shrink-0 font-medium">{refSenderName}：</span>
+            <span className="min-w-0 truncate text-fg-muted">{refSnippet}</span>
+          </button>
+        )}
         {isEditing ? (
           <div className="flex flex-col gap-2" data-testid="user-message-edit-box">
             <textarea
@@ -1434,16 +1644,28 @@ const UserMessageRow: React.FC = () => {
             onToast={showToast}
           />
           {isImSession && !storeMessage?.optimistic && (
-            <button
-              type="button"
-              data-testid={`msg-action-thread-${message.id}`}
-              aria-label="话题回复"
-              onClick={() => void openThread(storeMessage?.threadRootId || message.id)}
-              className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-            >
-              <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>话题</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid={`msg-action-quote-${message.id}`}
+                aria-label="引用消息"
+                onClick={() => triggerQuoteReply()}
+                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>引用</span>
+              </button>
+              <button
+                type="button"
+                data-testid={`msg-action-thread-${message.id}`}
+                aria-label="话题回复"
+                onClick={() => void openThread(storeMessage?.threadRootId || message.id)}
+                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>话题</span>
+              </button>
+            </>
           )}
           {canMutateTurn && (
             <>
@@ -1497,6 +1719,7 @@ const UserMessageRow: React.FC = () => {
         </div>
       )}
     </div>
+    </>
   );
 };
 
@@ -1529,6 +1752,7 @@ const AssistantMessageRow: React.FC = () => {
   const viewDensity = useHarnessStore((s) => s.viewDensity);
   const cycleViewDensity = useHarnessStore((s) => s.cycleViewDensity);
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
+  const setComposerReplyTarget = useHarnessStore((s) => s.setComposerReplyTarget);
   const setModalOpen = useHarnessStore((s) => s.setModalOpen);
   const sendSideChat = useHarnessStore((s) => s.sendSideChat);
   const showToast = useHarnessStore((s) => s.showToast);
@@ -1630,10 +1854,11 @@ const AssistantMessageRow: React.FC = () => {
           isError={tc.isError}
           status={toolStatus}
           interrupt={interruptProp}
+          allowSummaryHide={!isImSession}
         />
       );
     },
-    [activeSessionStatus, isAwaitingMessage, pendingInterrupt]
+    [activeSessionStatus, isAwaitingMessage, isImSession, pendingInterrupt]
   );
 
   const triggerRewind = () => {
@@ -1675,121 +1900,156 @@ const AssistantMessageRow: React.FC = () => {
   const canOpenBotCustomize = Boolean(
     isCloudImSession && botSenderId && liveBot && liveBot.isOwner === true
   );
+  const dayDivider = isImSession
+    ? resolveImDayDividerForMessage(messages, message.id, message.createdAt)
+    : null;
+  const imTimeText = isImSession
+    ? formatImMessageTime(storeMsg?.createdAt ?? message.createdAt)
+    : "";
+  const canQuoteImMessage = Boolean(
+    isImSession &&
+      !storeMsg?.optimistic &&
+      !storeMsg?.isNotice &&
+      (Boolean(assistantCopyText) || Boolean(storeMsg?.artifacts?.length))
+  );
+  const triggerQuoteReply = (selectedSnippet?: string) => {
+    const resolvedName =
+      botSenderName || (activeSession?.kind === "bot_dm" ? activeSession.title : "") || "Bot";
+    const snippet = formatReplySnippet(
+      selectedSnippet || assistantCopyText || storeMsg?.artifacts?.[0]?.title || ""
+    );
+    setComposerReplyTarget({
+      messageId: message.id,
+      senderName: resolvedName,
+      snippet
+    });
+  };
 
   if (isCloudImSession && storeMsg?.isNotice) {
     return (
-      <div
-        data-testid="bot-short-notice"
-        className="my-2 flex items-center justify-center"
-      >
-        <span className="rounded-full px-3 py-1 text-xs bg-sidebar border border-subtle text-fg-muted">
-          <LinkifiedText text={storeMsg.text} />
-        </span>
-      </div>
+      <>
+        {dayDivider && <ImDayDivider dayKey={dayDivider.dayKey} label={dayDivider.label} />}
+        <div
+          data-testid="bot-short-notice"
+          className="my-2 flex items-center justify-center"
+        >
+          <span className="rounded-full px-3 py-1 text-xs bg-sidebar border border-subtle text-fg-muted">
+            <LinkifiedText text={storeMsg.text} />
+          </span>
+        </div>
+      </>
     );
   }
 
   return (
-    <div
-      className={
-        isImSession
-          ? "group flex flex-col items-start py-2"
-          : `group rounded-2xl py-3 transition-colors duration-300 ${
-              highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
-            }`
-      }
-      data-message-id={message.id}
-      data-message-role="assistant"
-      data-checkpoint-id={resolvedCheckpointId ?? undefined}
-      data-turn-user-message-id={turnUserMsgId ?? undefined}
-      data-search-highlighted={highlighted ? "true" : undefined}
-      onContextMenu={(e) => {
-        if (!ctxMenu) return;
-        const selected = window.getSelection()?.toString().trim() ?? "";
-        const msgText = extractAuiMessageText(message);
-        if (selected) {
-          ctxMenu.openContextMenu(e, [
-            {
-              id: "msg-ast-copy-sel",
-              label: "复制选中内容",
-              shortcut: "Ctrl+C",
-              onSelect: () => {
-                void copyTextToClipboard(selected, showToast);
-              }
-            },
-            {
-              id: "msg-ast-quote",
-              label: "引用到输入框",
-              onSelect: () => {
-                insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
-              }
-            },
-            ...(isImSession
-              ? []
-              : [
-                  {
-                    id: "msg-ast-side",
-                    label: "在侧边对话中追问",
-                    shortcut: "Ctrl+;",
-                    onSelect: () => {
-                      setModalOpen("sideChat", true);
-                      void sendSideChat(`请结合上下文进一步解释：\n\n${selected}`);
-                    }
+    <>
+      {dayDivider && <ImDayDivider dayKey={dayDivider.dayKey} label={dayDivider.label} />}
+      <div
+        className={
+          isImSession
+            ? `group flex flex-col items-start rounded-2xl py-2 transition-colors duration-300 ${
+                highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
+              }`
+            : `group rounded-2xl py-3 transition-colors duration-300 ${
+                highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
+              }`
+        }
+        data-message-id={message.id}
+        data-message-role="assistant"
+        data-checkpoint-id={resolvedCheckpointId ?? undefined}
+        data-turn-user-message-id={turnUserMsgId ?? undefined}
+        data-search-highlighted={highlighted ? "true" : undefined}
+        onContextMenu={(e) => {
+          if (!ctxMenu) return;
+          const selected = window.getSelection()?.toString().trim() ?? "";
+          const msgText = extractAuiMessageText(message);
+          if (selected) {
+            ctxMenu.openContextMenu(e, [
+              {
+                id: "msg-ast-copy-sel",
+                label: "复制选中内容",
+                shortcut: "Ctrl+C",
+                onSelect: () => {
+                  void copyTextToClipboard(selected, showToast);
+                }
+              },
+              {
+                id: "msg-ast-quote",
+                label: isImSession ? "引用" : "引用到输入框",
+                onSelect: () => {
+                  if (isImSession) {
+                    triggerQuoteReply(selected);
+                  } else {
+                    insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
                   }
-                ]),
-            { id: "msg-ast-div-1", type: "divider" },
+                }
+              },
+              ...(isImSession
+                ? []
+                : [
+                    {
+                      id: "msg-ast-side",
+                      label: "在侧边对话中追问",
+                      shortcut: "Ctrl+;",
+                      onSelect: () => {
+                        setModalOpen("sideChat", true);
+                        void sendSideChat(`请结合上下文进一步解释：\n\n${selected}`);
+                      }
+                    }
+                  ]),
+              { id: "msg-ast-div-1", type: "divider" },
+              {
+                id: "msg-ast-copy-full",
+                label: "复制整条回复",
+                disabled: !msgText,
+                onSelect: () => {
+                  void copyTextToClipboard(msgText, showToast, "已复制回复内容");
+                }
+              }
+            ]);
+            return;
+          }
+
+          const menuItems: Array<
+            | { id: string; type: "divider" }
+            | {
+                id: string;
+                label: string;
+                shortcut?: string;
+                disabled?: boolean;
+                onSelect: () => void;
+              }
+          > = [
             {
-              id: "msg-ast-copy-full",
-              label: "复制整条回复",
+              id: "msg-ast-copy",
+              label: "复制回复内容",
               disabled: !msgText,
               onSelect: () => {
                 void copyTextToClipboard(msgText, showToast, "已复制回复内容");
               }
-            }
-          ]);
-          return;
-        }
-
-        const menuItems: Array<
-          | { id: string; type: "divider" }
-          | {
-              id: string;
-              label: string;
-              shortcut?: string;
-              disabled?: boolean;
-              onSelect: () => void;
-            }
-        > = [
-          {
-            id: "msg-ast-copy",
-            label: "复制回复内容",
-            disabled: !msgText,
-            onSelect: () => {
-              void copyTextToClipboard(msgText, showToast, "已复制回复内容");
-            }
-          },
-          ...(isImSession
-            ? [
-                {
-                  id: "msg-ast-quote-full",
-                  label: "引用到输入框",
-                  disabled: !msgText,
-                  onSelect: () => {
-                    insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
+            },
+            ...(isImSession
+              ? [
+                  {
+                    id: "msg-ast-quote-full",
+                    label: "引用",
+                    disabled: !canQuoteImMessage,
+                    onSelect: () => {
+                      triggerQuoteReply();
+                    }
                   }
-                }
-              ]
-            : [
-                {
-                  id: "msg-ast-side-open",
-                  label: "在侧边对话中继续追问",
-                  shortcut: "Ctrl+;",
-                  onSelect: () => {
-                    setModalOpen("sideChat", true);
+                ]
+              : [
+                  {
+                    id: "msg-ast-side-open",
+                    label: "在侧边对话中继续追问",
+                    shortcut: "Ctrl+;",
+                    onSelect: () => {
+                      setModalOpen("sideChat", true);
+                    }
                   }
-                }
-              ])
-        ];
+                ])
+          ];
 
         if (showTurnActions && turnUserMsgId) {
           menuItems.push(
@@ -1843,32 +2103,49 @@ const AssistantMessageRow: React.FC = () => {
         ctxMenu.openContextMenu(e, menuItems);
       }}
     >
-      {isCloudImSession && botSenderName && (
-        <div
-          data-testid={
-            isGroupChat
-              ? `group-msg-sender-${message.id}`
-              : `bot-msg-sender-${message.id}`
-          }
-          data-bot-sender-id={botSenderId}
-          className="mb-1 flex items-center gap-1.5 px-1 text-xs text-fg-secondary"
-        >
-          {canOpenBotCustomize ? (
-            <button
-              type="button"
-              data-testid={`msg-bot-avatar-btn-${message.id}`}
-              aria-label={`自定义 ${botSenderName}`}
-              title="自定义"
-              onClick={() => openCustomizeForBot(botSenderId!)}
-              className="inline-flex shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            >
+      {isCloudImSession && botSenderName ? (
+        <div className="mb-1 flex items-center gap-1.5 px-1">
+          <div
+            data-testid={
+              isGroupChat
+                ? `group-msg-sender-${message.id}`
+                : `bot-msg-sender-${message.id}`
+            }
+            data-bot-sender-id={botSenderId}
+            className="flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary"
+          >
+            {canOpenBotCustomize ? (
+              <button
+                type="button"
+                data-testid={`msg-bot-avatar-btn-${message.id}`}
+                aria-label={`自定义 ${botSenderName}`}
+                title="自定义"
+                onClick={() => openCustomizeForBot(botSenderId!)}
+                className="inline-flex shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
+              </button>
+            ) : (
               <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
-            </button>
-          ) : (
-            <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
+            )}
+            <span className="truncate font-medium text-fg">{botSenderName}</span>
+          </div>
+          {imTimeText && (
+            <span
+              data-testid={`im-msg-time-${message.id}`}
+              className="shrink-0 text-[10px] text-fg-muted tabular-nums"
+            >
+              {imTimeText}
+            </span>
           )}
-          <span className="truncate font-medium text-fg">{botSenderName}</span>
         </div>
+      ) : (
+        isImSession &&
+        imTimeText && (
+          <div className="mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums">
+            <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
+          </div>
+        )
       )}
 
       {isImSession ? (
@@ -2120,18 +2397,30 @@ const AssistantMessageRow: React.FC = () => {
             onToast={showToast}
           />
           {isImSession && !storeMsg?.optimistic && !storeMsg?.isNotice && (
-            <button
-              type="button"
-              data-testid={`msg-action-thread-${message.id}`}
-              aria-label="话题回复"
-              onClick={() =>
-                void useHarnessStore.getState().openThread(storeMsg?.threadRootId || message.id)
-              }
-              className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-            >
-              <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>话题</span>
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid={`msg-action-quote-${message.id}`}
+                aria-label="引用消息"
+                onClick={() => triggerQuoteReply()}
+                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>引用</span>
+              </button>
+              <button
+                type="button"
+                data-testid={`msg-action-thread-${message.id}`}
+                aria-label="话题回复"
+                onClick={() =>
+                  void useHarnessStore.getState().openThread(storeMsg?.threadRootId || message.id)
+                }
+                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>话题</span>
+              </button>
+            </>
           )}
           {!isImSession && Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
             <button
@@ -2173,6 +2462,7 @@ const AssistantMessageRow: React.FC = () => {
         </div>
       )}
     </div>
+    </>
   );
 };
 
@@ -3617,15 +3907,51 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     threadEnvironment?.mode === "sandbox" ||
     (threadAuthStatus === "authenticated" && threadExecutionMode === "cloud")
   );
+  const locateMessageElementInContainer = useCallback(
+    (container: ParentNode, targetMsgId?: string, toolCallId?: string): Element | null => {
+      if (toolCallId) {
+        const tcEl = Array.from(container.querySelectorAll("[data-tool-call-id]")).find(
+          (node) => node.getAttribute("data-tool-call-id") === toolCallId
+        );
+        if (tcEl) return tcEl;
+      }
+      if (targetMsgId) {
+        return (
+          Array.from(
+            container.querySelectorAll("[data-message-id], [data-user-message-id]")
+          ).find(
+            (node) =>
+              node.getAttribute("data-message-id") === targetMsgId ||
+              node.getAttribute("data-user-message-id") === targetMsgId
+          ) ?? null
+        );
+      }
+      return null;
+    },
+    []
+  );
+  const jumpToMessage = useCallback(
+    (targetMsgId: string) => {
+      if (!targetMsgId) return;
+      highlightMessageTemporarily(targetMsgId);
+      const container = threadRootRef.current ?? document;
+      const el = locateMessageElementInContainer(container, targetMsgId);
+      if (el instanceof HTMLElement) {
+        el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      }
+    },
+    [highlightMessageTemporarily, locateMessageElementInContainer]
+  );
   const messageActionsValue = useMemo<MessageActionsContextValue>(
     () => ({
       openEditConfirm,
       openRegenerateConfirm,
       openRewindConfirm,
       forkFromMessage,
+      jumpToMessage,
       canFork
     }),
-    [canFork, forkFromMessage, openEditConfirm, openRegenerateConfirm, openRewindConfirm]
+    [canFork, forkFromMessage, jumpToMessage, openEditConfirm, openRegenerateConfirm, openRewindConfirm]
   );
 
   useEffect(() => {
@@ -3656,28 +3982,11 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     clearPendingSearchTarget();
 
     const container = threadRootRef.current ?? document;
-    const locateElement = (): Element | null => {
-      if (pendingSearchTarget.toolCallId) {
-        const tcEl = Array.from(container.querySelectorAll("[data-tool-call-id]")).find(
-          (node) => node.getAttribute("data-tool-call-id") === pendingSearchTarget.toolCallId
-        );
-        if (tcEl) return tcEl;
-      }
-      if (targetMsgId) {
-        return (
-          Array.from(
-            container.querySelectorAll("[data-message-id], [data-user-message-id]")
-          ).find(
-            (node) =>
-              node.getAttribute("data-message-id") === targetMsgId ||
-              node.getAttribute("data-user-message-id") === targetMsgId
-          ) ?? null
-        );
-      }
-      return null;
-    };
-
-    const immediateEl = locateElement();
+    const immediateEl = locateMessageElementInContainer(
+      container,
+      targetMsgId,
+      pendingSearchTarget.toolCallId
+    );
     if (immediateEl instanceof HTMLElement) {
       immediateEl.scrollIntoView?.({ behavior: "smooth", block: "center" });
       return;
@@ -3686,7 +3995,11 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     const rafId =
       typeof requestAnimationFrame === "function"
         ? requestAnimationFrame(() => {
-            const el = locateElement();
+            const el = locateMessageElementInContainer(
+              container,
+              targetMsgId,
+              pendingSearchTarget.toolCallId
+            );
             if (el instanceof HTMLElement) {
               el.scrollIntoView?.({ behavior: "smooth", block: "center" });
             }
@@ -3702,6 +4015,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     clearPendingSearchTarget,
     highlightMessageTemporarily,
+    locateMessageElementInContainer,
     messages,
     pendingSearchTarget
   ]);
@@ -3723,15 +4037,19 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 void copyTextToClipboard(selected, useHarnessStore.getState().showToast);
               }
             },
-            {
-              id: "thread-quote-sel",
-              label: "引用到输入框",
-              onSelect: () => {
-                useHarnessStore
-                  .getState()
-                  .insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
-              }
-            }
+            ...(isImSession
+              ? []
+              : [
+                  {
+                    id: "thread-quote-sel",
+                    label: "引用到输入框",
+                    onSelect: () => {
+                      useHarnessStore
+                        .getState()
+                        .insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+                    }
+                  }
+                ])
           ]);
           return;
         }
