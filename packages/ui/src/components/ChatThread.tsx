@@ -60,9 +60,14 @@ import {
   useHarnessStore,
   type PendingInterruptState,
   type UiChatMessage,
+  type UiTimelineSegment,
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
-import { AgentActivityBar } from "./AgentActivityBar.js";
+import {
+  AgentActivityBar,
+  buildToolReadableDetailLines,
+  formatToolSingleLineAction
+} from "./AgentActivityBar.js";
 import { BotAttentionCards } from "./AttentionCard.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
@@ -99,35 +104,6 @@ const ImMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
       className="leading-relaxed text-fg text-chat-user"
     >
       <MarkdownContent content={text} />
-    </div>
-  );
-};
-
-const ReasoningPart: React.FC<{ text: string }> = ({ text }) => {
-  const density = useHarnessStore((s) => s.viewDensity);
-  const [open, setOpen] = useState(false);
-  if (density === "summary" || !text.trim()) return null;
-  const expanded = density === "verbose" || open;
-
-  return (
-    <div
-      className="mb-2 rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle"
-    >
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1.5 font-medium text-fg-secondary"
-      >
-        {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        <span>思考过程</span>
-      </button>
-      {expanded && (
-        <div
-          className="mt-1.5 whitespace-pre-wrap leading-relaxed text-fg-muted"
-        >
-          {text}
-        </div>
-      )}
     </div>
   );
 };
@@ -183,7 +159,25 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
     !isAwaitingInput &&
     (Boolean(isError) || status.type === "incomplete" || Boolean(webErrorText));
 
-  const webHeaderTitle = useMemo(() => {
+  const tcRecord = useMemo<UiToolCallRecord>(
+    () => ({
+      toolCallId,
+      toolName,
+      args: (args ?? {}) as Record<string, unknown>,
+      category: "system",
+      result:
+        result === undefined || result === null
+          ? undefined
+          : typeof result === "string"
+            ? result
+            : JSON.stringify(result),
+      isError,
+      status: isRunning ? "running" : "complete"
+    }),
+    [args, isError, isRunning, result, toolCallId, toolName]
+  );
+
+  const stepHeaderTitle = useMemo(() => {
     if (toolName === "web_search") {
       const q = typeof args?.query === "string" ? args.query.trim() : "";
       return q ? `网页搜索 · "${q}"` : "网页搜索";
@@ -200,8 +194,13 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
       }
       return "网页抓取";
     }
-    return toolName;
-  }, [toolName, args]);
+    return formatToolSingleLineAction(tcRecord, isRunning);
+  }, [toolName, args, tcRecord, isRunning]);
+
+  const readableDetailLines = useMemo(
+    () => buildToolReadableDetailLines(tcRecord, isAwaitingInput, isRunning),
+    [isAwaitingInput, isRunning, tcRecord]
+  );
 
   // Summary 视图折叠常规工具胶囊，但保留失败与等待用户决策的工具调用以便及时排查或操作
   if (density === "summary" && !isFailed && !isAwaitingInput) return null;
@@ -248,19 +247,13 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
       data-tool-call-id={toolCallId}
       data-tool-name={toolName}
       data-tool-status={toolStatusAttr}
-      className={`my-1.5 rounded-xl px-3 py-2 text-xs bg-sidebar border ${
-        isFailed
-          ? "border-diff-del-fg"
-          : isAwaitingInput
-            ? "border-accent"
-            : "border-subtle"
-      }`}
+      className="py-0.5 text-xs"
     >
       <button
         type="button"
         aria-expanded={isVerbose}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2"
+        className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-left transition-colors hover:text-fg"
       >
         <div className="flex min-w-0 items-center gap-2">
           {isAwaitingInput ? (
@@ -290,11 +283,15 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
             />
           )}
           <span
-            className={`truncate font-medium ${
-              toolName === "web_search" || toolName === "web_fetch" ? "" : "font-code"
-            } text-fg`}
+            className={`truncate ${
+              isFailed
+                ? "font-medium text-diff-del-fg"
+                : isAwaitingInput
+                  ? "font-medium text-accent"
+                  : "text-fg-secondary"
+            }`}
           >
-            {webHeaderTitle}
+            {stepHeaderTitle}
           </span>
           {webSearchResults && !isFailed && (
             <Badge data-testid="web-search-result-count" tone="soft" size="xs" pill>
@@ -318,13 +315,17 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
             </Badge>
           )}
         </div>
-        <span className={`shrink-0 ${isFailed ? "text-diff-del-fg" : "text-fg-muted"}`}>
-          {isVerbose ? "收起" : "详情"}
+        <span className="shrink-0 text-fg-muted" aria-hidden="true">
+          {isVerbose ? (
+            <ChevronDown className="h-3 w-3" />
+          ) : (
+            <ChevronRight className="h-3 w-3" />
+          )}
         </span>
       </button>
 
       {isVerbose && (
-        <div className="mt-2 space-y-1.5 pt-2 border-t border-subtle">
+        <div className="mt-1 ml-5 space-y-1.5 pb-1 text-[11px]">
           {(webSearchResults || webFetchDoc) && !showRawJson ? (
             <div className="space-y-2">
               {webSearchResults && (
@@ -417,26 +418,59 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
               <div className="flex justify-end">
                 <button
                   type="button"
+                  data-testid="tool-step-raw-toggle"
                   onClick={() => setShowRawJson(true)}
                   className="text-[10.5px] hover:underline text-fg-muted"
                 >
-                  查看原始 JSON
+                  查看原始参数
+                </button>
+              </div>
+            </div>
+          ) : !showRawJson ? (
+            <div className="space-y-1.5">
+              <div className="space-y-1 text-[11px] leading-relaxed text-fg-secondary">
+                {readableDetailLines.map((line, idx) => (
+                  <div key={`${line.label}-${idx}`} className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="shrink-0 text-fg-muted">{line.label}：</span>
+                    <span className="min-w-0 break-words text-fg-secondary">{line.value}</span>
+                  </div>
+                ))}
+              </div>
+              {isFailed && (webErrorText || result !== undefined) && (
+                <pre
+                  data-testid="tool-call-error-output"
+                  className="font-code slim-scroll max-h-40 overflow-auto rounded-lg p-2 text-[11px] bg-diff-del-bg border border-diff-del-fg text-diff-del-fg"
+                >
+                  {webErrorText
+                    ? webErrorText
+                    : typeof result === "string"
+                      ? result
+                      : JSON.stringify(result, null, 2)}
+                </pre>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-testid="tool-step-raw-toggle"
+                  onClick={() => setShowRawJson(true)}
+                  className="text-[10.5px] hover:underline text-fg-muted"
+                >
+                  查看原始参数
                 </button>
               </div>
             </div>
           ) : (
             <>
-              {(webSearchResults || webFetchDoc) && showRawJson && (
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setShowRawJson(false)}
-                    className="text-[10.5px] hover:underline text-fg-muted"
-                  >
-                    返回卡片视图
-                  </button>
-                </div>
-              )}
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-testid="tool-step-raw-toggle"
+                  onClick={() => setShowRawJson(false)}
+                  className="text-[10.5px] hover:underline text-fg-muted"
+                >
+                  {webSearchResults || webFetchDoc ? "返回卡片视图" : "返回可读摘要"}
+                </button>
+              </div>
               {/* Verbose 工具参数/结果：长行不折行但保留可见横滑（.slim-scroll），可滚到行尾（Issue #21） */}
               <pre className="font-code slim-scroll overflow-x-auto text-[11px] text-fg-secondary">
                 {JSON.stringify(args, null, 2)}
@@ -464,6 +498,57 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
     </div>
   );
 };
+
+function extractFallbackActivityAndText(
+  content: unknown
+): {
+  reasoning: string;
+  toolCalls: UiToolCallRecord[];
+  hasText: boolean;
+} {
+  if (!Array.isArray(content)) {
+    return { reasoning: "", toolCalls: [], hasText: false };
+  }
+  const reasoningChunks: string[] = [];
+  const toolCalls: UiToolCallRecord[] = [];
+  let hasText = false;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const rec = part as Record<string, unknown>;
+    if (rec.type === "reasoning" && typeof rec.text === "string" && rec.text.trim()) {
+      reasoningChunks.push(rec.text);
+    } else if (rec.type === "tool-call" && typeof rec.toolCallId === "string") {
+      const st = rec.status as { type?: string } | undefined;
+      const isPending =
+        st?.type === "running" ||
+        st?.type === "requires-action" ||
+        rec.isPreliminary === true;
+      toolCalls.push({
+        toolCallId: rec.toolCallId,
+        toolName: typeof rec.toolName === "string" ? rec.toolName : "tool",
+        args: (rec.args && typeof rec.args === "object"
+          ? rec.args
+          : {}) as Record<string, unknown>,
+        category: "system",
+        result:
+          rec.result === undefined || rec.result === null
+            ? undefined
+            : typeof rec.result === "string"
+              ? rec.result
+              : JSON.stringify(rec.result),
+        isError: Boolean(rec.isError),
+        status: isPending ? "running" : "complete"
+      });
+    } else if (rec.type === "text" && typeof rec.text === "string" && rec.text.trim()) {
+      hasText = true;
+    }
+  }
+  return {
+    reasoning: reasoningChunks.join("\n"),
+    toolCalls,
+    hasText
+  };
+}
 
 function extractAuiMessageText(msg: { id?: string; content?: ReadonlyArray<{ type?: string; text?: string }> } | undefined): string {
   if (!msg) return "";
@@ -1763,31 +1848,132 @@ const AssistantMessageRow: React.FC = () => {
       )}
 
       {isImSession ? (
-        <div
-          data-testid="im-bot-message-bubble"
-          className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-sidebar px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
-            highlighted ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
-          }`}
-        >
-          {storeMsg ? (
-            <div className="space-y-2" data-testid="assistant-timeline-segments">
-              {timelineSegments.map((seg) => {
-                if (seg.kind === "activity") return null;
-                return <ImMessageTextPart key={seg.id} text={seg.text} />;
-              })}
-            </div>
-          ) : (
-            <MessagePrimitive.Parts
-              components={{
-                Text: ImMessageTextPart,
-                Reasoning: ReasoningPart,
-                tools: {
-                  Fallback: ToolCallCapsule
+        storeMsg ? (
+          (() => {
+            const blocks: Array<
+              | {
+                  kind: "activity";
+                  seg: Extract<UiTimelineSegment, { kind: "activity" }>;
+                  segIdx: number;
                 }
-              }}
-            />
-          )}
-        </div>
+              | {
+                  kind: "textGroup";
+                  id: string;
+                  texts: Array<Extract<UiTimelineSegment, { kind: "text" }>>;
+                }
+            > = [];
+            for (let segIdx = 0; segIdx < timelineSegments.length; segIdx += 1) {
+              const seg = timelineSegments[segIdx]!;
+              if (seg.kind === "activity") {
+                blocks.push({ kind: "activity", seg, segIdx });
+              } else if (seg.text.trim()) {
+                const prev = blocks[blocks.length - 1];
+                if (prev && prev.kind === "textGroup") {
+                  prev.texts.push(seg);
+                } else {
+                  blocks.push({ kind: "textGroup", id: seg.id, texts: [seg] });
+                }
+              }
+            }
+            return (
+              <div className="flex w-full flex-col items-start gap-1.5">
+                {blocks.map((block) => {
+                  if (block.kind === "activity") {
+                    const segTools = block.seg.toolCallIds
+                      .map((id) => toolCallById.get(id))
+                      .filter((item): item is UiToolCallRecord => Boolean(item));
+                    const isLastSegment = block.segIdx === timelineSegments.length - 1;
+                    const isSegmentActive = Boolean(
+                      storeMsg.isStreaming && isLastSegment && !block.seg.completedAt
+                    );
+                    return (
+                      <div key={block.seg.id} className="max-w-[88%]">
+                        <AgentActivityBar
+                          key={`${activeSessionId ?? "draft"}:${message.id}:${block.seg.id}`}
+                          segmentId={block.seg.id}
+                          reasoning={block.seg.reasoning}
+                          toolCalls={segTools}
+                          startedAt={block.seg.startedAt}
+                          completedAt={block.seg.completedAt}
+                          isSegmentActive={isSegmentActive}
+                          isAwaitingMessage={isAwaitingMessage}
+                          pendingInterrupt={pendingInterrupt}
+                          sessionStatus={activeSessionStatus}
+                          allowSummaryHide={false}
+                          renderToolCapsule={renderCapsuleForTool}
+                        />
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={block.id}
+                      data-testid="im-bot-message-bubble"
+                      className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-sidebar px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
+                        highlighted ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
+                      }`}
+                    >
+                      <div className="space-y-2" data-testid="assistant-timeline-segments">
+                        {block.texts.map((seg) => (
+                          <ImMessageTextPart key={seg.id} text={seg.text} />
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()
+        ) : (
+          (() => {
+            const fallback = extractFallbackActivityAndText(message.content);
+            const hasActivity =
+              fallback.reasoning.trim().length > 0 || fallback.toolCalls.length > 0;
+            const showBubble = fallback.hasText || !hasActivity;
+            return (
+              <div className="flex w-full flex-col items-start gap-1.5">
+                {hasActivity && (
+                  <div className="max-w-[88%]">
+                    <AgentActivityBar
+                      segmentId={`${message.id}_fb_act`}
+                      reasoning={fallback.reasoning}
+                      toolCalls={fallback.toolCalls}
+                      startedAt={
+                        message.createdAt instanceof Date
+                          ? message.createdAt.toISOString()
+                          : new Date().toISOString()
+                      }
+                      isSegmentActive={message.status?.type === "running"}
+                      isAwaitingMessage={isAwaitingMessage}
+                      pendingInterrupt={pendingInterrupt}
+                      sessionStatus={activeSessionStatus}
+                      allowSummaryHide={false}
+                      renderToolCapsule={renderCapsuleForTool}
+                    />
+                  </div>
+                )}
+                {showBubble && (
+                  <div
+                    data-testid="im-bot-message-bubble"
+                    className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-sidebar px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
+                      highlighted ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
+                    }`}
+                  >
+                    <MessagePrimitive.Parts
+                      components={{
+                        Text: ImMessageTextPart,
+                        Reasoning: () => null,
+                        tools: {
+                          Fallback: () => null
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()
+        )
       ) : storeMsg ? (
         <div className="space-y-2" data-testid="assistant-timeline-segments">
           {timelineSegments.map((seg, segIdx) => {
@@ -1819,15 +2005,41 @@ const AssistantMessageRow: React.FC = () => {
           })}
         </div>
       ) : (
-        <MessagePrimitive.Parts
-          components={{
-            Text: EditorialTextPart,
-            Reasoning: ReasoningPart,
-            tools: {
-              Fallback: ToolCallCapsule
-            }
-          }}
-        />
+        (() => {
+          const fallback = extractFallbackActivityAndText(message.content);
+          const hasActivity =
+            fallback.reasoning.trim().length > 0 || fallback.toolCalls.length > 0;
+          return (
+            <div className="space-y-2">
+              {hasActivity && (
+                <AgentActivityBar
+                  segmentId={`${message.id}_fb_act`}
+                  reasoning={fallback.reasoning}
+                  toolCalls={fallback.toolCalls}
+                  startedAt={
+                    message.createdAt instanceof Date
+                      ? message.createdAt.toISOString()
+                      : new Date().toISOString()
+                  }
+                  isSegmentActive={message.status?.type === "running"}
+                  isAwaitingMessage={isAwaitingMessage}
+                  pendingInterrupt={pendingInterrupt}
+                  sessionStatus={activeSessionStatus}
+                  renderToolCapsule={renderCapsuleForTool}
+                />
+              )}
+              <MessagePrimitive.Parts
+                components={{
+                  Text: EditorialTextPart,
+                  Reasoning: () => null,
+                  tools: {
+                    Fallback: () => null
+                  }
+                }}
+              />
+            </div>
+          );
+        })()
       )}
 
       {/* Inline Diff & Artifact Pills */}
@@ -2629,6 +2841,7 @@ export const BotActivityStatusBar: React.FC = () => {
   const activeSession = useHarnessStore(
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
+  const messages = useHarnessStore((s) => s.messages);
   const bots = useHarnessStore((s) => s.bots);
   const botRouterStates = useHarnessStore((s) => s.botRouterStates);
   const sessionTickets = useHarnessStore((s) => s.sessionTickets);
@@ -2642,8 +2855,47 @@ export const BotActivityStatusBar: React.FC = () => {
     return null;
   }
 
-  const activeTickets = sessionTickets.filter(isTicketActivelyRunning);
-  if (botRouterStates.length === 0 && activeTickets.length === 0) {
+  // 当时间线已经在进行中并渲染了具体工具或过程行时，不再重复叠出泛化的「思考中…」（#353）
+  const activeLiveBotIds = new Set<string>();
+  const activeToolTicketIds = new Set<string>();
+  let hasAnonymousLiveActivity = false;
+  for (const m of messages) {
+    if (m.role !== "assistant") continue;
+    const hasRunningTool = m.toolCalls.some((tc) => tc.status === "running");
+    const hasLiveActivity =
+      hasRunningTool ||
+      Boolean(
+        m.isStreaming &&
+          (m.toolCalls.length > 0 ||
+            Boolean(m.reasoning?.trim()) ||
+            m.segments?.some((seg) => seg.kind === "activity" && !seg.completedAt) ||
+            !m.text.trim())
+      );
+    if (!hasLiveActivity) continue;
+    if (hasRunningTool && m.ticketId) {
+      activeToolTicketIds.add(m.ticketId);
+    }
+    const bid =
+      m.sender?.kind === "bot"
+        ? m.sender.id
+        : activeSession.kind === "bot_dm"
+          ? activeSession.botId
+          : undefined;
+    if (bid) {
+      activeLiveBotIds.add(bid);
+    } else {
+      hasAnonymousLiveActivity = true;
+    }
+  }
+
+  const activeTickets = sessionTickets.filter(
+    (t) => isTicketActivelyRunning(t) && !activeToolTicketIds.has(t.ticketId)
+  );
+  const filteredRouterStates = hasAnonymousLiveActivity
+    ? []
+    : botRouterStates.filter((r) => !activeLiveBotIds.has(r.botId));
+
+  if (filteredRouterStates.length === 0 && activeTickets.length === 0) {
     return null;
   }
 
@@ -2651,7 +2903,7 @@ export const BotActivityStatusBar: React.FC = () => {
     string,
     { botId: string; name: string; avatar?: BotAvatar }
   >();
-  for (const item of botRouterStates) {
+  for (const item of filteredRouterStates) {
     const liveBot = bots.find((b) => b.id === item.botId);
     botEntries.set(item.botId, {
       botId: item.botId,

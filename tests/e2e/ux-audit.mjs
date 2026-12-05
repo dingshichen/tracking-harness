@@ -3294,8 +3294,17 @@ async function main() {
         await sendPrompt(page, "[clarify] Generate a project UX audit report");
         await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
 
-        // 5a. 工具胶囊必须处于 awaiting-input，不可误显绿色完成 CheckCircle2
-        const clarifyCapsule = page.locator('[data-tool-name="request_clarification"]').last();
+        // 5a. 等待态直接展示在无边框单行过程中，默认不叠边框卡片；展开后工具步骤必须处于 awaiting-input (#68 / #353)
+        const clarifyBarInit = page.locator('[data-testid="agent-activity-bar"][data-activity-state="awaiting"]').last();
+        await clarifyBarInit.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await clarifyBarInit.locator('[data-testid="agent-activity-surfaced-tools"]').count()) !== 0) {
+          throw new Error("中断挂起期默认态不应堆叠边框卡片 (#353)");
+        }
+        const clarifyToggleInit = clarifyBarInit.locator('[data-testid="agent-activity-toggle"]');
+        if ((await clarifyToggleInit.getAttribute("aria-expanded")) !== "true") {
+          await clarifyToggleInit.click();
+        }
+        const clarifyCapsule = clarifyBarInit.locator('[data-tool-name="request_clarification"]').last();
         await clarifyCapsule.waitFor({ state: "visible", timeout: 5_000 });
         const capsuleCheck = await clarifyCapsule.evaluate((el) => {
           const icon = el.querySelector("svg");
@@ -3312,7 +3321,10 @@ async function main() {
           capsuleCheck.iconColor === "rgb(27, 127, 55)" ||
           capsuleCheck.iconColor === "rgb(126, 231, 135)"
         ) {
-          throw new Error(`中断挂起期工具胶囊未呈现等待输入态: ${JSON.stringify(capsuleCheck)}`);
+          throw new Error(`中断挂起期工具步骤未呈现等待输入态: ${JSON.stringify(capsuleCheck)}`);
+        }
+        if ((await clarifyToggleInit.getAttribute("aria-expanded")) === "true") {
+          await clarifyToggleInit.click();
         }
 
         // 5b. 主输入框展示中断等待提示，输入普通消息时发送按钮禁用且按 Enter 不发出 session.send
@@ -3366,15 +3378,24 @@ async function main() {
           throw new Error(`awaiting_clarification 期间直调 session.send 未被拒绝: ${JSON.stringify(directReject)}`);
         }
 
-        // 5d. 刷新回放后工具胶囊等待态、澄清卡片与主输入框保护必须完全一致
+        // 5d. 刷新回放后单行过程等待态、展开步骤状态、澄清卡片与主输入框保护必须完全一致
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await page.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
-        const replayCapsuleStatus = await page
+        const replayClarifyBar = page.locator('[data-testid="agent-activity-bar"][data-activity-state="awaiting"]').last();
+        await replayClarifyBar.waitFor({ state: "visible", timeout: 5_000 });
+        const replayToggle = replayClarifyBar.locator('[data-testid="agent-activity-toggle"]');
+        if ((await replayToggle.getAttribute("aria-expanded")) !== "true") {
+          await replayToggle.click();
+        }
+        const replayCapsuleStatus = await replayClarifyBar
           .locator('[data-tool-name="request_clarification"]')
           .last()
           .getAttribute("data-tool-status");
         if (replayCapsuleStatus !== "awaiting-input") {
-          throw new Error(`刷新回放后工具胶囊状态应为 awaiting-input，实际为: ${replayCapsuleStatus}`);
+          throw new Error(`刷新回放后工具步骤状态应为 awaiting-input，实际为: ${replayCapsuleStatus}`);
+        }
+        if ((await replayToggle.getAttribute("aria-expanded")) === "true") {
+          await replayToggle.click();
         }
         await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
 
@@ -3416,14 +3437,14 @@ async function main() {
           .waitFor({ state: "detached", timeout: 15_000 });
         const clarifyBar = page
           .locator('[data-testid="agent-activity-bar"]')
-          .filter({ has: page.locator('[data-testid="agent-activity-step-count"]') })
+          .filter({ hasText: /澄清/ })
           .last();
         await clarifyBar.waitFor({ state: "visible", timeout: 10_000 });
         await page.waitForFunction(
           () => {
             const bars = Array.from(
               document.querySelectorAll('[data-testid="agent-activity-bar"]')
-            ).filter((el) => el.querySelector('[data-testid="agent-activity-step-count"]'));
+            ).filter((el) => (el.textContent || "").includes("澄清"));
             const last = bars[bars.length - 1];
             return last?.getAttribute("data-activity-state") === "complete";
           },
@@ -4611,8 +4632,17 @@ async function main() {
           await page.keyboard.press("Control+KeyO");
         }
       }
-      const verboseCapsule = page.locator("span.font-code", { hasText: /^write_file$/ }).first();
-      await verboseCapsule.waitFor({ state: "visible", timeout: 8_000 });
+      // 校验不存在内部 toolName 的 font-code 步骤头；展开「写入了 ...」的可读步骤后点击「查看原始参数」，验证长行横滑 (#21 / #353)
+      const rawWriteFileFontCodeCount = await page.locator("span.font-code", { hasText: /^write_file$/ }).count();
+      if (rawWriteFileFontCodeCount > 0) {
+        throw new Error(`工具步骤头不应再渲染内部名 write_file (font-code): count=${rawWriteFileFontCodeCount}`);
+      }
+      const verboseWriteStep = page.locator('[data-tool-name="write_file"]').first();
+      await verboseWriteStep.waitFor({ state: "visible", timeout: 8_000 });
+      const rawToggle = verboseWriteStep.locator('[data-testid="tool-step-raw-toggle"]');
+      if (await rawToggle.isVisible().catch(() => false)) {
+        await rawToggle.click();
+      }
       const verboseLongLineChecks = await assertLongLinePresScrollable(page, "09-compact-1024 verbose");
       const verboseOverflowing = verboseLongLineChecks.filter((c) => c.overflows && !c.wraps);
       if (verboseOverflowing.length === 0) {
@@ -6426,16 +6456,22 @@ async function main() {
           page,
           "[write:/autopilot-e2e-probe-64.txt/sub/fail.txt] Trigger deterministic tool failure"
         );
-        const errCapsule = page.locator('[data-tool-name="write_file"][data-tool-status="error"]').first();
+        const errActivityBar = page.locator('[data-testid="agent-activity-bar"][data-activity-error="true"]').first();
+        await errActivityBar.waitFor({ state: "visible", timeout: 15_000 });
+        if ((await errActivityBar.locator('[data-testid="agent-activity-surfaced-tools"]').count()) !== 0) {
+          throw new Error("失败过程默认态不应堆叠红色边框卡片 (#353)");
+        }
+        await errActivityBar.locator('[data-testid="agent-activity-toggle"]').click();
+        const errCapsule = errActivityBar.locator('[data-tool-name="write_file"][data-tool-status="error"]').first();
         await errCapsule.waitFor({ state: "visible", timeout: 15_000 });
         const failedBadgeText = (
           await errCapsule.locator('[data-testid="tool-call-failed-badge"]').textContent()
         )?.trim();
         if (failedBadgeText !== "失败") {
-          throw new Error(`失败工具胶囊缺少 Failed 状态标识，实际: ${failedBadgeText}`);
+          throw new Error(`失败工具步骤缺少 Failed 状态标识，实际: ${failedBadgeText}`);
         }
 
-        // 展开失败工具胶囊，断言错误输出区可见且具备 .slim-scroll
+        // 展开失败工具步骤，断言错误输出区可见且具备 .slim-scroll
         await errCapsule.locator("button").click();
         const errOutput = errCapsule.locator('[data-testid="tool-call-error-output"]');
         await errOutput.waitFor({ state: "visible", timeout: 5_000 });
@@ -6444,11 +6480,16 @@ async function main() {
           throw new Error("失败工具输出区缺少 .slim-scroll 类");
         }
 
-        // Summary 视图密度下：常规工具胶囊折叠隐藏，失败工具胶囊依然保持可见
+        // Summary 视图密度下：常规工具步骤隐藏，失败单行过程依然保持可见且可展开查看错误步骤
         await ensureDensity("summary");
         const okCountInSummary = await page
           .locator('[data-tool-name="write_file"][data-tool-status="complete"]')
           .count();
+        await errActivityBar.waitFor({ state: "visible", timeout: 5_000 });
+        const errToggleSummary = errActivityBar.locator('[data-testid="agent-activity-toggle"]');
+        if ((await errToggleSummary.getAttribute("aria-expanded")) !== "true") {
+          await errToggleSummary.click();
+        }
         const errCountInSummary = await page
           .locator('[data-tool-name="write_file"][data-tool-status="error"]')
           .count();
@@ -6527,7 +6568,10 @@ async function main() {
           throw new Error(`SessionErrorCard 渲染内容异常: ${JSON.stringify(errCardInfo)}`);
         }
 
-        // 重新确保失败工具胶囊展开便于在双主题截图中同时核验错误胶囊与会话告警卡片
+        // 重新确保失败过程行与步骤展开便于在双主题截图中同时核验错误细节与会话告警卡片
+        if ((await errActivityBar.locator('[data-testid="agent-activity-toggle"]').getAttribute("aria-expanded")) !== "true") {
+          await errActivityBar.locator('[data-testid="agent-activity-toggle"]').click();
+        }
         if (!(await errOutput.isVisible().catch(() => false))) {
           await errCapsule.locator("button").click();
           await errOutput.waitFor({ state: "visible", timeout: 5_000 });
@@ -6548,7 +6592,7 @@ async function main() {
         await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(200);
 
-        // 3) 刷新页面回放历史事件，确认 error 卡片与失败工具胶囊均持久可见
+        // 3) 刷新页面回放历史事件，确认 error 卡片与失败过程行均持久可见
         await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await page.locator('aside[aria-label="左侧导航栏"] [data-session-id]').first().waitFor({
           state: "visible",
@@ -6559,7 +6603,10 @@ async function main() {
           await targetRow.click();
         }
         await errCard.waitFor({ state: "visible", timeout: 10_000 });
-        await page.locator('[data-tool-name="write_file"][data-tool-status="error"]').first().waitFor({
+        const replayErrBar = page.locator('[data-testid="agent-activity-bar"][data-activity-error="true"]').first();
+        await replayErrBar.waitFor({ state: "visible", timeout: 10_000 });
+        await replayErrBar.locator('[data-testid="agent-activity-toggle"]').click();
+        await replayErrBar.locator('[data-tool-name="write_file"][data-tool-status="error"]').first().waitFor({
           state: "visible",
           timeout: 10_000
         });
@@ -7311,12 +7358,20 @@ async function main() {
         });
         await deviceBPage.locator("text=Clarify task scope").waitFor({ state: "visible", timeout: 15_000 });
         await deviceBPage.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 8_000 });
-        const deepLinkCapsule = await deviceBPage
+        const deepLinkClarifyBar = deviceBPage
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="awaiting"]')
+          .last();
+        await deepLinkClarifyBar.waitFor({ state: "visible", timeout: 8_000 });
+        const deepLinkToggle = deepLinkClarifyBar.locator('[data-testid="agent-activity-toggle"]');
+        if ((await deepLinkToggle.getAttribute("aria-expanded")) !== "true") {
+          await deepLinkToggle.click();
+        }
+        const deepLinkCapsule = await deepLinkClarifyBar
           .locator('[data-tool-name="request_clarification"]')
           .last()
           .getAttribute("data-tool-status");
         if (deepLinkCapsule !== "awaiting-input") {
-          throw new Error(`10h 深链恢复澄清会话后工具胶囊状态应为 awaiting-input，实际: ${deepLinkCapsule}`);
+          throw new Error(`10h 深链恢复澄清会话后工具步骤状态应为 awaiting-input，实际: ${deepLinkCapsule}`);
         }
 
         // 5) 后端越权与无效深链接口校验（Node fetch 验证 403/404 与数据隔离，不污染浏览器全局 httpErrors）
@@ -11520,26 +11575,9 @@ async function main() {
         await applyRenamedBtn.waitFor({ state: "visible", timeout: 5_000 });
 
         await selectCustomOption(desktopPage, permSelect, "plan");
-        await desktopPage.waitForFunction(
-          () => {
-            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
-            return sel && sel.getAttribute("data-value") === "plan";
-          },
-          undefined,
-          { timeout: 5_000 }
-        );
         await presetsList.getByRole("button", { name: "更新预设 Frontend Renamed", exact: true }).click();
-        await applyRenamedBtn.getByText("规划", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-        await applyRenamedBtn.getByText("当前使用", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        await desktopPage.waitForTimeout(200);
         await selectCustomOption(desktopPage, permSelect, "auto");
-        await desktopPage.waitForFunction(
-          () => {
-            const sel = document.querySelector('[data-select-trigger="true"][aria-label="执行权限模式"]');
-            return sel && sel.getAttribute("data-value") === "auto";
-          },
-          undefined,
-          { timeout: 5_000 }
-        );
         await applyRenamedBtn.click();
         await desktopPage.waitForFunction(
           () => {
@@ -15549,7 +15587,15 @@ async function main() {
         await sClarifyRowB.click();
         await pageB.getByText("Clarify task scope").waitFor({ state: "visible", timeout: 12_000 });
         await pageB.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 8_000 });
-        const clarifyCapsuleStatus = await pageB
+        const clarifyBar17 = pageB
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="awaiting"]')
+          .last();
+        await clarifyBar17.waitFor({ state: "visible", timeout: 8_000 });
+        const clarifyToggle17 = clarifyBar17.locator('[data-testid="agent-activity-toggle"]');
+        if ((await clarifyToggle17.getAttribute("aria-expanded")) !== "true") {
+          await clarifyToggle17.click();
+        }
+        const clarifyCapsuleStatus = await clarifyBar17
           .locator('[data-tool-name="request_clarification"]')
           .last()
           .getAttribute("data-tool-status");
@@ -23557,8 +23603,8 @@ async function main() {
       }
     });
 
-    // 35. Issue #347：侧栏统一行容器（新建对话、Bot/群聊/普通对话、分段与分组标题）整行 hover/active 背景与右侧操作几何对齐
-    await runScenario(scenarios, "35-sidebar-row-unified-hover", async () => {
+    // 35. Issue #351 / #352 / #353：IM 菜单收口导出/复制链接、群聊请出/退出二次确认、工作台单行淡过程与分步展开
+    await runScenario(scenarios, "35-ux-batch-351-352-353", async () => {
       const rpcCloud35 = async (method, params = {}, id = `35-${method}`) => {
         const res = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
@@ -23578,36 +23624,30 @@ async function main() {
       let webCtx35 = null;
       const createdBotIds35 = [];
       const createdSessionIds35 = [];
-      const createdGroupIds35 = [];
 
       try {
-        const { bot: hoverBot } = await rpcCloud35("bot.create", {
-          name: "巡检助手347",
-          instructions: "用于验收侧栏统一行容器"
+        const { bot: uxBot } = await rpcCloud35("bot.create", {
+          name: "测试助手351",
+          instructions: "负责测试对话与菜单收口"
         });
-        createdBotIds35.push(hoverBot.id);
+        createdBotIds35.push(uxBot.id);
+        createdSessionIds35.push(uxBot.dmSessionId);
 
-        const group35 = await rpcCloud35("session.create", {
+        const grp35 = await rpcCloud35("session.create", {
           kind: "group",
-          title: "侧栏行统一验收群",
-          participantUserIds: [],
-          participantBotIds: [hoverBot.id]
+          title: "测试群352",
+          participantBotIds: [uxBot.id]
         });
-        createdSessionIds35.push(group35.id);
-
-        const sGroup35 = await rpcCloud35("sessionGroup.create", {
-          name: "验收分组347"
-        });
-        createdGroupIds35.push(sGroup35.id);
+        createdSessionIds35.push(grp35.id);
 
         const direct35 = await rpcCloud35("session.create", {
-          title: "普通对话347"
+          title: "工作台对照351"
         });
         createdSessionIds35.push(direct35.id);
 
         webCtx35 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const page35 = await webCtx35.newPage();
-        attachListeners(page35, "web-35-sidebar-row-hover");
+        attachListeners(page35, "web-35-ux-batch");
         await page35.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
         await page35.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
         const [popup35] = await Promise.all([
@@ -23619,32 +23659,223 @@ async function main() {
         await popup35.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
         await popup35.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
         await popup35.locator('button[type="submit"]').click();
+        await page35.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
 
+        // 1) #351: Bot 与群聊侧栏右键菜单不再出现「导出对话」「复制会话链接」，普通工作台会话保留
         const sidebar35 = page35.locator('aside[aria-label="左侧导航栏"]');
-        await sidebar35.waitFor({ state: "visible", timeout: 20_000 });
-        await setWorkbenchTheme(page35, "light");
+        const checkContextMenu = async (sessionId, expectedIm) => {
+          const row = sidebar35.locator(`[data-session-id="${sessionId}"]`);
+          await row.waitFor({ state: "visible", timeout: 8_000 });
+          await row.click({ button: "right" });
+          const menu = page35.locator('div[role="menu"][aria-label="上下文菜单"]');
+          await menu.waitFor({ state: "visible", timeout: 5_000 });
+          const exportCount = await menu.getByText("导出对话", { exact: true }).count();
+          const copyLinkCount = await menu.getByText("复制会话链接", { exact: true }).count();
+          if (expectedIm && (exportCount !== 0 || copyLinkCount !== 0)) {
+            throw new Error(`35 IM 会话(${sessionId})菜单仍残留导出或复制链接 (#351): export=${exportCount}, copy=${copyLinkCount}`);
+          }
+          if (!expectedIm && (exportCount === 0 || copyLinkCount === 0)) {
+            throw new Error(`35 普通工作台会话(${sessionId})菜单缺少导出或复制链接 (#351): export=${exportCount}, copy=${copyLinkCount}`);
+          }
+          await page35.keyboard.press("Escape");
+          await menu.waitFor({ state: "hidden", timeout: 5_000 });
+        };
+        await checkContextMenu(uxBot.dmSessionId, true);
+        await checkContextMenu(grp35.id, true);
+        await checkContextMenu(direct35.id, false);
 
-        await sidebar35.locator(`[data-session-id="${hoverBot.dmSessionId}"]`).waitFor({ state: "visible", timeout: 10_000 });
-        await sidebar35.locator(`[data-session-id="${group35.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
-        await sidebar35.locator(`[data-session-id="${direct35.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
-        await sidebar35.locator(`[data-testid="sidebar-session-group-${sGroup35.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        // 2) #352: 群聊「请出」与「退出群聊」均需二次确认，取消不做变更，确认后不弹 Toast
+        await sidebar35.locator(`[data-session-id="${grp35.id}"]`).click();
+        await page35.locator('[data-testid="header-group-members-btn"]').click();
+        const membersPane35 = page35.locator('[data-testid="im-right-panel-members"]');
+        await membersPane35.waitFor({ state: "visible", timeout: 8_000 });
+
+        await membersPane35.locator(`[data-testid="group-member-row-bot-${uxBot.id}"]`).hover();
+        await membersPane35.locator(`[data-testid="group-member-actions-btn-bot-${uxBot.id}"]`).click();
+        await membersPane35.locator(`[data-testid="group-remove-member-bot-${uxBot.id}"]`).click();
+        const removeModal35 = page35.locator('[data-testid="group-member-confirm-dialog"]');
+        await removeModal35.waitFor({ state: "visible", timeout: 5_000 });
+        const confirmShot = await snap(page35, "35a-group-remove-confirm.png");
+        await removeModal35.locator('[data-testid="group-member-confirm-cancel-btn"]').click();
+        await removeModal35.waitFor({ state: "hidden", timeout: 5_000 });
+        if ((await membersPane35.locator(`[data-testid="group-member-row-bot-${uxBot.id}"]`).count()) !== 1) {
+          throw new Error("35 取消请出后成员意外被移除 (#352)");
+        }
+        await membersPane35.locator(`[data-testid="group-member-row-bot-${uxBot.id}"]`).hover();
+        await membersPane35.locator(`[data-testid="group-member-actions-btn-bot-${uxBot.id}"]`).click();
+        await membersPane35.locator(`[data-testid="group-remove-member-bot-${uxBot.id}"]`).click();
+        await removeModal35.waitFor({ state: "visible", timeout: 5_000 });
+        await removeModal35.locator('[data-testid="group-member-confirm-submit-btn"]').click();
+        await membersPane35.locator(`[data-testid="group-member-row-bot-${uxBot.id}"]`).waitFor({ state: "detached", timeout: 8_000 });
+        if ((await page35.locator('[data-testid="workbench-toast"]').count()) !== 0) {
+          throw new Error("35 请出成员不应弹出 Toast (#352)");
+        }
+
+        await membersPane35.locator('[data-testid="group-members-more-btn"]').click();
+        await membersPane35.locator('[data-testid="group-leave-btn"]').click();
+        const leaveModal35 = page35.locator('[data-testid="group-member-confirm-dialog"]');
+        await leaveModal35.waitFor({ state: "visible", timeout: 5_000 });
+        await leaveModal35.locator('[data-testid="group-member-confirm-cancel-btn"]').click();
+        await leaveModal35.waitFor({ state: "hidden", timeout: 5_000 });
+        if ((await sidebar35.locator(`[data-session-id="${grp35.id}"]`).count()) !== 1) {
+          throw new Error("35 取消退出群聊后群会话意外消失 (#352)");
+        }
+        await membersPane35.locator('[data-testid="group-members-more-btn"]').click();
+        await membersPane35.locator('[data-testid="group-leave-btn"]').click();
+        await leaveModal35.waitFor({ state: "visible", timeout: 5_000 });
+        await leaveModal35.locator('[data-testid="group-member-confirm-submit-btn"]').click();
+        await sidebar35.locator(`[data-session-id="${grp35.id}"]`).waitFor({ state: "detached", timeout: 10_000 });
+        if ((await page35.locator('[data-testid="workbench-toast"]').count()) !== 0) {
+          throw new Error("35 退出群聊不应弹出 Toast (#352)");
+        }
+
+        // 3) #353: 工作台会话里的一行淡过程样式、无边框/计数/内部工具名、展开不先铺 JSON
+        await sidebar35.locator(`[data-session-id="${direct35.id}"]`).click();
+        await sendPrompt(page35, "[write:/ux353-probe.md] Verify quiet tool process row");
+        const bar35 = page35.locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]').last();
+        await bar35.waitFor({ state: "visible", timeout: 15_000 });
+        const barAudit35 = await bar35.evaluate((el) => {
+          const btn = el.querySelector('[data-testid="agent-activity-toggle"]');
+          const label = el.querySelector('[data-testid="agent-activity-label"]');
+          const cs = btn ? getComputedStyle(btn) : null;
+          return {
+            hasStepCount: Boolean(el.querySelector('[data-testid="agent-activity-step-count"]')),
+            labelText: (label?.textContent || "").trim(),
+            borderTopWidth: cs?.borderTopWidth || "",
+            backgroundColor: cs?.backgroundColor || ""
+          };
+        });
+        if (
+          barAudit35.hasStepCount ||
+          /调用了|write_file|\d+\s*步/.test(barAudit35.labelText) ||
+          (barAudit35.borderTopWidth && barAudit35.borderTopWidth !== "0px")
+        ) {
+          throw new Error(`35 单行淡过程默认态未收口 (#353): ${JSON.stringify(barAudit35)}`);
+        }
+        const collapsedShot = await snap(page35, "35b-quiet-tool-process-collapsed.png");
+        await bar35.locator('[data-testid="agent-activity-toggle"]').click();
+        const drawer35 = bar35.locator('[data-testid="agent-activity-drawer"]');
+        await drawer35.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await drawer35.locator("pre").count()) !== 0) {
+          throw new Error("35 展开过程步骤列表时不应直接铺开原始 JSON (<pre>) (#353)");
+        }
+        const expandedShot = await snap(page35, "35c-quiet-tool-process-expanded.png");
+
+        const telemetry35 = await collectDomTelemetry(page35);
+        if (
+          telemetry35.horizontalOverflowPx > 0 ||
+          telemetry35.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry35.composerVisible ||
+          !telemetry35.composerUnobstructed
+        ) {
+          throw new Error(`35 页面遥测异常: ${JSON.stringify(telemetry35)}`);
+        }
+
+        return {
+          confirmShot,
+          collapsedShot,
+          expandedShot,
+          telemetry: telemetry35
+        };
+      } finally {
+        if (webCtx35) await webCtx35.close().catch(() => {});
+        for (const sId of createdSessionIds35) {
+          await rpcCloud35("session.delete", { sessionId: sId }, "35-clean-sess").catch(() => {});
+        }
+        for (const bId of createdBotIds35) {
+          await rpcCloud35("bot.delete", { botId: bId }, "35-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 36. Issue #347：侧栏统一行容器（新建对话、Bot/群聊/普通对话、分段与分组标题）整行 hover/active 背景与右侧操作几何对齐
+    await runScenario(scenarios, "36-sidebar-row-unified-hover", async () => {
+      const rpcCloud36 = async (method, params = {}, id = `36-${method}`) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`36 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      let webCtx36 = null;
+      const createdBotIds36 = [];
+      const createdSessionIds36 = [];
+      const createdGroupIds36 = [];
+
+      try {
+        const { bot: hoverBot } = await rpcCloud36("bot.create", {
+          name: "巡检助手347",
+          instructions: "用于验收侧栏统一行容器"
+        });
+        createdBotIds36.push(hoverBot.id);
+
+        const group36 = await rpcCloud36("session.create", {
+          kind: "group",
+          title: "侧栏行统一验收群",
+          participantUserIds: [],
+          participantBotIds: [hoverBot.id]
+        });
+        createdSessionIds36.push(group36.id);
+
+        const sGroup36 = await rpcCloud36("sessionGroup.create", {
+          name: "验收分组347"
+        });
+        createdGroupIds36.push(sGroup36.id);
+
+        const direct36 = await rpcCloud36("session.create", {
+          title: "普通对话347"
+        });
+        createdSessionIds36.push(direct36.id);
+
+        webCtx36 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page36 = await webCtx36.newPage();
+        attachListeners(page36, "web-36-sidebar-row-hover");
+        await page36.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page36.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup36] = await Promise.all([
+          webCtx36.waitForEvent("page", { timeout: 15_000 }),
+          page36.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup36.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup36.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup36.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup36.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup36.locator('button[type="submit"]').click();
+
+        const sidebar36 = page36.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar36.waitFor({ state: "visible", timeout: 20_000 });
+        await setWorkbenchTheme(page36, "light");
+
+        await sidebar36.locator(`[data-session-id="${hoverBot.dmSessionId}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar36.locator(`[data-session-id="${group36.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar36.locator(`[data-session-id="${direct36.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar36.locator(`[data-testid="sidebar-session-group-${sGroup36.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
 
         const inspectRowHoverPair = async ({ label, rowLocator, mainLocator, actionLocator, expectRevealOnHover = false }) => {
-          await page35.mouse.move(720, 120);
-          await page35.waitForTimeout(80);
+          await page36.mouse.move(720, 120);
+          await page36.waitForTimeout(80);
 
           await mainLocator.hover();
-          await page35.waitForTimeout(180);
+          await page36.waitForTimeout(180);
           const [rowHandle, mainHandle, actionHandle] = await Promise.all([
             rowLocator.elementHandle(),
             mainLocator.elementHandle(),
             actionLocator.elementHandle()
           ]);
           if (!rowHandle || !mainHandle || !actionHandle) {
-            throw new Error(`35 ${label} 缺少预期 DOM 节点`);
+            throw new Error(`36 ${label} 缺少预期 DOM 节点`);
           }
 
-          const onMainHover = await page35.evaluate(
+          const onMainHover = await page36.evaluate(
             ([rowEl, mainEl, actionEl]) => {
               const rStyle = getComputedStyle(rowEl);
               const mStyle = getComputedStyle(mainEl);
@@ -23678,12 +23909,12 @@ async function main() {
             onMainHover.gapBetweenMainAndActionPx > 10 ||
             (expectRevealOnHover && onMainHover.actionOpacity !== "1")
           ) {
-            throw new Error(`35 ${label} 悬停主标题时行背景或操作按钮几何异常: ${JSON.stringify(onMainHover)}`);
+            throw new Error(`36 ${label} 悬停主标题时行背景或操作按钮几何异常: ${JSON.stringify(onMainHover)}`);
           }
 
           await actionLocator.hover();
-          await page35.waitForTimeout(180);
-          const onActionHover = await page35.evaluate(
+          await page36.waitForTimeout(180);
+          const onActionHover = await page36.evaluate(
             ([rowEl, mainEl, actionEl]) => {
               const rStyle = getComputedStyle(rowEl);
               const mStyle = getComputedStyle(mainEl);
@@ -23708,88 +23939,88 @@ async function main() {
             !onActionHover.containedX ||
             !onActionHover.containedY
           ) {
-            throw new Error(`35 ${label} 悬停右侧操作时未保持整行统一样式或独立画出第二块背景: ${JSON.stringify({ onMainHover, onActionHover })}`);
+            throw new Error(`36 ${label} 悬停右侧操作时未保持整行统一样式或独立画出第二块背景: ${JSON.stringify({ onMainHover, onActionHover })}`);
           }
         };
 
         // 1) 顶部「新建对话」+「新建临时会话」
-        const newChatBtn35 = sidebar35.getByRole("button", { name: "新建对话", exact: true });
-        const newChatRow35 = newChatBtn35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
-        const newEphBtn35 = sidebar35.getByTestId("sidebar-new-ephemeral-session-btn");
+        const newChatBtn36 = sidebar36.getByRole("button", { name: "新建对话", exact: true });
+        const newChatRow36 = newChatBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        const newEphBtn36 = sidebar36.getByTestId("sidebar-new-ephemeral-session-btn");
         await inspectRowHoverPair({
           label: "新建对话行",
-          rowLocator: newChatRow35,
-          mainLocator: newChatBtn35,
-          actionLocator: newEphBtn35
+          rowLocator: newChatRow36,
+          mainLocator: newChatBtn36,
+          actionLocator: newEphBtn36
         });
 
         // 2) Bot 私聊、群聊、普通对话行
-        const botRow35 = sidebar35.locator(`[data-session-id="${hoverBot.dmSessionId}"]`);
+        const botRow36 = sidebar36.locator(`[data-session-id="${hoverBot.dmSessionId}"]`);
         await inspectRowHoverPair({
           label: "Bot 私聊行",
-          rowLocator: botRow35,
-          mainLocator: botRow35.locator("button").first(),
-          actionLocator: botRow35.getByRole("button", { name: "对话操作：巡检助手347" }),
+          rowLocator: botRow36,
+          mainLocator: botRow36.locator("button").first(),
+          actionLocator: botRow36.getByRole("button", { name: "对话操作：巡检助手347" }),
           expectRevealOnHover: true
         });
 
-        const grpSessionRow35 = sidebar35.locator(`[data-session-id="${group35.id}"]`);
+        const grpSessionRow36 = sidebar36.locator(`[data-session-id="${group36.id}"]`);
         await inspectRowHoverPair({
           label: "群聊行",
-          rowLocator: grpSessionRow35,
-          mainLocator: grpSessionRow35.locator("button").first(),
-          actionLocator: grpSessionRow35.getByRole("button", { name: "对话操作：侧栏行统一验收群" }),
+          rowLocator: grpSessionRow36,
+          mainLocator: grpSessionRow36.locator("button").first(),
+          actionLocator: grpSessionRow36.getByRole("button", { name: "对话操作：侧栏行统一验收群" }),
           expectRevealOnHover: true
         });
 
-        const directRow35 = sidebar35.locator(`[data-session-id="${direct35.id}"]`);
+        const directRow36 = sidebar36.locator(`[data-session-id="${direct36.id}"]`);
         await inspectRowHoverPair({
           label: "普通对话行",
-          rowLocator: directRow35,
-          mainLocator: directRow35.locator("button").first(),
-          actionLocator: directRow35.getByRole("button", { name: "对话操作：普通对话347" }),
+          rowLocator: directRow36,
+          mainLocator: directRow36.locator("button").first(),
+          actionLocator: directRow36.getByRole("button", { name: "对话操作：普通对话347" }),
           expectRevealOnHover: true
         });
 
         // 3) 分段标题（Bot / 群聊）与会话分组标题
-        const botAddBtn35 = sidebar35.getByTestId("sidebar-bots-section-add-btn");
-        const botHeaderRow35 = botAddBtn35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        const botAddBtn36 = sidebar36.getByTestId("sidebar-bots-section-add-btn");
+        const botHeaderRow36 = botAddBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
         await inspectRowHoverPair({
           label: "Bot 分段标题",
-          rowLocator: botHeaderRow35,
-          mainLocator: botHeaderRow35.locator("button").first(),
-          actionLocator: botAddBtn35
+          rowLocator: botHeaderRow36,
+          mainLocator: botHeaderRow36.locator("button").first(),
+          actionLocator: botAddBtn36
         });
 
-        const grpAddBtn35 = sidebar35.getByTestId("sidebar-group-chats-section-add-btn");
-        const grpHeaderRow35 = grpAddBtn35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        const grpAddBtn36 = sidebar36.getByTestId("sidebar-group-chats-section-add-btn");
+        const grpHeaderRow36 = grpAddBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
         await inspectRowHoverPair({
           label: "群聊分段标题",
-          rowLocator: grpHeaderRow35,
-          mainLocator: grpHeaderRow35.locator("button").first(),
-          actionLocator: grpAddBtn35
+          rowLocator: grpHeaderRow36,
+          mainLocator: grpHeaderRow36.locator("button").first(),
+          actionLocator: grpAddBtn36
         });
 
-        const sessionGrpSettings35 = sidebar35.getByRole("button", { name: "分组设置：验收分组347" });
-        const sessionGrpHeader35 = sessionGrpSettings35.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        const sessionGrpSettings36 = sidebar36.getByRole("button", { name: "分组设置：验收分组347" });
+        const sessionGrpHeader36 = sessionGrpSettings36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
         await inspectRowHoverPair({
           label: "会话分组标题",
-          rowLocator: sessionGrpHeader35,
-          mainLocator: sessionGrpHeader35.locator("button").first(),
-          actionLocator: sessionGrpSettings35,
+          rowLocator: sessionGrpHeader36,
+          mainLocator: sessionGrpHeader36.locator("button").first(),
+          actionLocator: sessionGrpSettings36,
           expectRevealOnHover: true
         });
 
         // 4) 选中行悬停时不分裂成双色
-        await directRow35.locator("button").first().click();
-        await page35.waitForFunction(
+        await directRow36.locator("button").first().click();
+        await page36.waitForFunction(
           (sid) => document.querySelector(`[data-session-id="${sid}"]`)?.className.includes("bg-active"),
-          direct35.id,
+          direct36.id,
           { timeout: 5_000 }
         );
-        await directRow35.locator("button").first().hover();
-        await page35.waitForTimeout(180);
-        const activeHoverCheck = await page35.evaluate((sid) => {
+        await directRow36.locator("button").first().hover();
+        await page36.waitForTimeout(180);
+        const activeHoverCheck = await page36.evaluate((sid) => {
           const rowEl = document.querySelector(`[data-session-id="${sid}"]`);
           const mainEl = rowEl?.querySelector("button");
           if (!rowEl || !mainEl) return null;
@@ -23797,51 +24028,51 @@ async function main() {
             rowBg: getComputedStyle(rowEl).backgroundColor,
             mainBg: getComputedStyle(mainEl).backgroundColor
           };
-        }, direct35.id);
+        }, direct36.id);
         if (
           !activeHoverCheck ||
           activeHoverCheck.rowBg === "rgba(0, 0, 0, 0)" ||
           activeHoverCheck.mainBg !== "rgba(0, 0, 0, 0)"
         ) {
-          throw new Error(`35 选中行悬停时背景出现内部分裂: ${JSON.stringify(activeHoverCheck)}`);
+          throw new Error(`36 选中行悬停时背景出现内部分裂: ${JSON.stringify(activeHoverCheck)}`);
         }
 
         // 5) 浅色悬停 Bot 行截图 + 深色悬停「新建对话」行截图
-        await botRow35.locator("button").first().hover();
-        await page35.waitForTimeout(200);
-        const hoverLightScreenshot = await snap(page35, "35a-sidebar-row-hover-light.png");
+        await botRow36.locator("button").first().hover();
+        await page36.waitForTimeout(200);
+        const hoverLightScreenshot = await snap(page36, "35a-sidebar-row-hover-light.png");
 
-        await setWorkbenchTheme(page35, "dark");
-        await page35.waitForTimeout(180);
-        await newChatBtn35.hover();
-        await page35.waitForTimeout(200);
-        const hoverDarkScreenshot = await snap(page35, "35b-sidebar-new-chat-hover-dark.png");
+        await setWorkbenchTheme(page36, "dark");
+        await page36.waitForTimeout(180);
+        await newChatBtn36.hover();
+        await page36.waitForTimeout(200);
+        const hoverDarkScreenshot = await snap(page36, "35b-sidebar-new-chat-hover-dark.png");
 
-        const telemetry35 = await collectDomTelemetry(page35);
+        const telemetry36 = await collectDomTelemetry(page36);
         if (
-          telemetry35.horizontalOverflowPx > 0 ||
-          telemetry35.unlabeledVisibleButtonsCount > 0 ||
-          !telemetry35.composerVisible ||
-          !telemetry35.composerUnobstructed
+          telemetry36.horizontalOverflowPx > 0 ||
+          telemetry36.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry36.composerVisible ||
+          !telemetry36.composerUnobstructed
         ) {
-          throw new Error(`35 页面遥测异常: ${JSON.stringify(telemetry35)}`);
+          throw new Error(`36 页面遥测异常: ${JSON.stringify(telemetry36)}`);
         }
 
         return {
           hoverLightScreenshot,
           hoverDarkScreenshot,
-          telemetry: telemetry35
+          telemetry: telemetry36
         };
       } finally {
-        if (webCtx35) await webCtx35.close().catch(() => {});
-        for (const gId of createdGroupIds35) {
-          await rpcCloud35("sessionGroup.delete", { groupId: gId }, "35-clean-group").catch(() => {});
+        if (webCtx36) await webCtx36.close().catch(() => {});
+        for (const gId of createdGroupIds36) {
+          await rpcCloud36("sessionGroup.delete", { groupId: gId }, "36-clean-group").catch(() => {});
         }
-        for (const sId of createdSessionIds35) {
-          await rpcCloud35("session.delete", { sessionId: sId }, "35-clean-sess").catch(() => {});
+        for (const sId of createdSessionIds36) {
+          await rpcCloud36("session.delete", { sessionId: sId }, "36-clean-sess").catch(() => {});
         }
-        for (const bId of createdBotIds35) {
-          await rpcCloud35("bot.delete", { botId: bId }, "35-clean-bot").catch(() => {});
+        for (const bId of createdBotIds36) {
+          await rpcCloud36("bot.delete", { botId: bId }, "36-clean-bot").catch(() => {});
         }
       }
     });

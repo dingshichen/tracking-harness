@@ -3,6 +3,11 @@ import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AssistantRuntimeProvider,
+  useExternalStoreRuntime,
+  type ThreadMessageLike
+} from "@assistant-ui/react";
+import {
   HarnessSettingsSchema,
   type BotDetail,
   type BotTicketAttention,
@@ -24,7 +29,7 @@ import { BotAttentionCards } from "../components/AttentionCard.js";
 import { BotGroupRightPanel } from "../components/BotGroupRightPanel.js";
 import { BotTasksPanel } from "../components/BotTasksPanel.js";
 import { ThreadPanel } from "../components/ThreadPanel.js";
-import { BotActivityStatusBar, LiveTodoStrip } from "../components/ChatThread.js";
+import { BotActivityStatusBar, ChatThread, LiveTodoStrip } from "../components/ChatThread.js";
 import { ComposerDock } from "../components/ComposerDock.js";
 import {
   isBotOrGroupSession,
@@ -1091,9 +1096,27 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(membersPane).queryByTestId("group-remove-member-bot-bot_1")).toBeNull();
       expect(within(membersPane).queryByTestId("group-leave-btn")).toBeNull();
 
-      // 点击成员行更多操作再请出 Bot：名单同步移除，且不弹 Toast
+      // 点击成员行更多操作再请出 Bot：先弹出克制的二次确认，取消则不做变更，确认后才移除且不弹 Toast (#352)
       fireEvent.click(within(membersPane).getByTestId("group-member-actions-btn-bot-bot_1"));
       fireEvent.click(within(membersPane).getByTestId("group-remove-member-bot-bot_1"));
+      const removeDialog = await screen.findByTestId("group-member-confirm-dialog");
+      expect(removeDialog.textContent).toContain("周报助手");
+      expect(
+        callSpy.mock.calls.some(([method]) => method === "session.updateParticipants")
+      ).toBe(false);
+      fireEvent.click(within(removeDialog).getByTestId("group-member-confirm-cancel-btn"));
+      expect(screen.queryByTestId("group-member-confirm-dialog")).toBeNull();
+      expect(
+        useHarnessStore
+          .getState()
+          .sessions.find((s) => s.id === grpSession.id)
+          ?.participants?.some((p) => p.id === "bot_1")
+      ).toBe(true);
+
+      fireEvent.click(within(membersPane).getByTestId("group-member-actions-btn-bot-bot_1"));
+      fireEvent.click(within(membersPane).getByTestId("group-remove-member-bot-bot_1"));
+      const removeDialogConfirm = await screen.findByTestId("group-member-confirm-dialog");
+      fireEvent.click(within(removeDialogConfirm).getByTestId("group-member-confirm-submit-btn"));
       await waitFor(() => {
         expect(
           useHarnessStore
@@ -1104,9 +1127,19 @@ describe("cloud bot & group chat workbench UI", () => {
       });
       expect(showToastSpy).not.toHaveBeenCalled();
 
-      // 从底部更多菜单按需点击「退出群聊」：该群从会话列表消失并切走，且不弹 Toast
+      // 从底部更多菜单按需点击「退出群聊」：先弹出二次确认，取消保留群聊，确认后移除且不弹 Toast (#352)
       fireEvent.click(within(membersPane).getByTestId("group-members-more-btn"));
       fireEvent.click(within(membersPane).getByTestId("group-leave-btn"));
+      const leaveDialog = await screen.findByTestId("group-member-confirm-dialog");
+      expect(leaveDialog.textContent).toContain("联调协同群");
+      fireEvent.click(within(leaveDialog).getByTestId("group-member-confirm-cancel-btn"));
+      expect(screen.queryByTestId("group-member-confirm-dialog")).toBeNull();
+      expect(useHarnessStore.getState().sessions.some((s) => s.id === grpSession.id)).toBe(true);
+
+      fireEvent.click(within(membersPane).getByTestId("group-members-more-btn"));
+      fireEvent.click(within(membersPane).getByTestId("group-leave-btn"));
+      const leaveDialogConfirm = await screen.findByTestId("group-member-confirm-dialog");
+      fireEvent.click(within(leaveDialogConfirm).getByTestId("group-member-confirm-submit-btn"));
       await waitFor(() => {
         expect(useHarnessStore.getState().sessions.some((s) => s.id === grpSession.id)).toBe(false);
       });
@@ -6120,5 +6153,322 @@ describe("cloud bot & group chat workbench UI", () => {
     });
     expect(screen.queryByTestId(`group-add-bot-${deletedBot.id}`)).toBeNull();
     expect(screen.getByTestId(`group-add-bot-${keepBot.id}`)).toBeTruthy();
+  });
+
+  it("omits export and copy-link items from bot_dm and group session menus while keeping them on direct sessions (#351)", async () => {
+    const nowIso = "2026-12-04T12:00:00.000Z";
+    const dmSession: SessionSummary = {
+      id: "sess_dm_351",
+      title: "测试助手",
+      kind: "bot_dm",
+      botId: "bot_351",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const groupSession: SessionSummary = {
+      id: "sess_grp_351",
+      title: "测试群",
+      kind: "group",
+      participants: [{ type: "user", id: "usr_1", name: "张三" }],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    const directSession: SessionSummary = {
+      id: "sess_dir_351",
+      title: "普通工作台对话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      leftSidebarOpen: true,
+      sessions: [dmSession, groupSession, directSession],
+      activeSessionId: directSession.id,
+      bots: [
+        {
+          id: "bot_351",
+          name: "测试助手",
+          dmSessionId: dmSession.id,
+          isOwner: true,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ],
+      selectSession: vi.fn(async () => {})
+    });
+
+    render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+
+    const dmRow = document.querySelector(`[data-session-id="${dmSession.id}"]`) as HTMLElement;
+    fireEvent.contextMenu(dmRow);
+    const dmMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+    expect(within(dmMenu).queryByText("导出对话")).toBeNull();
+    expect(within(dmMenu).queryByText("复制会话链接")).toBeNull();
+    expect(within(dmMenu).getByText("归档")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    const grpRow = document.querySelector(`[data-session-id="${groupSession.id}"]`) as HTMLElement;
+    fireEvent.contextMenu(grpRow);
+    const grpMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+    expect(within(grpMenu).queryByText("导出对话")).toBeNull();
+    expect(within(grpMenu).queryByText("复制会话链接")).toBeNull();
+    expect(within(grpMenu).getByText("重命名")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    const dirRow = document.querySelector(`[data-session-id="${directSession.id}"]`) as HTMLElement;
+    fireEvent.contextMenu(dirRow);
+    const dirMenu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+    expect(within(dirMenu).getByText("导出对话")).toBeTruthy();
+    expect(within(dirMenu).getByText("复制会话链接")).toBeTruthy();
+  });
+
+  it("renders unified quiet activity line outside IM bubbles, hides generic thinking bar during live tool calls, and handles fallback parts (#353)", async () => {
+    const nowIso = "2026-12-04T12:00:00.000Z";
+    const dmSession: SessionSummary = {
+      id: "sess_dm_353",
+      title: "协议助手",
+      kind: "bot_dm",
+      botId: "bot_353",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const origSelectSession = useHarnessStore.getState().selectSession;
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      viewDensity: "summary",
+      sessions: [dmSession],
+      activeSessionId: dmSession.id,
+      bots: [
+        {
+          id: "bot_353",
+          name: "协议助手",
+          dmSessionId: dmSession.id,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ],
+      botRouterStates: [
+        {
+          botId: "bot_353",
+          botName: "协议助手",
+          state: "thinking",
+          updatedAt: nowIso
+        }
+      ],
+      messages: [
+        {
+          id: "usr_353_1",
+          role: "user",
+          text: "请核对协议并搜索资料",
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          createdAt: nowIso
+        },
+        {
+          id: "ast_353_1",
+          role: "assistant",
+          text: "",
+          sender: { kind: "bot", id: "bot_353", name: "协议助手" },
+          toolCalls: [
+            {
+              toolCallId: "tc_353_1",
+              toolName: "read_file",
+              args: { file_path: "packages/protocol/events.ts" },
+              category: "filesystem",
+              status: "running"
+            }
+          ],
+          diffs: [],
+          artifacts: [],
+          segments: [
+            {
+              id: "seg_353_0",
+              kind: "activity",
+              reasoning: "",
+              toolCallIds: ["tc_353_1"],
+              startedAt: nowIso
+            }
+          ],
+          createdAt: nowIso,
+          isStreaming: true
+        }
+      ],
+      selectSession: vi.fn(async () => {})
+    });
+
+    try {
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      // 进行中：有具体工具动作时只保留单行过程，不重复出现「思考中…」状态栏，且过程在气泡外不生成空气泡
+      const runningLabel = screen.getByTestId("agent-activity-label");
+      expect(runningLabel.textContent).toBe("正在读取 protocol/events.ts");
+      expect(screen.queryByTestId("bot-activity-status-bar")).toBeNull();
+      expect(screen.queryByTestId("im-bot-message-bubble")).toBeNull();
+      expect(screen.queryByTestId("agent-activity-step-count")).toBeNull();
+
+      // 完成后：即使工作台曾处于 summary 密度，IM 会话仍保留这一行淡过程，且位于名称下方、气泡上方
+      act(() => {
+        useHarnessStore.setState({
+          botRouterStates: [],
+          messages: [
+            useHarnessStore.getState().messages[0]!,
+            {
+              id: "ast_353_1",
+              role: "assistant",
+              text: "已经核对完成。",
+              sender: { kind: "bot", id: "bot_353", name: "协议助手" },
+              toolCalls: [
+                {
+                  toolCallId: "tc_353_1",
+                  toolName: "read_file",
+                  args: { file_path: "packages/protocol/events.ts" },
+                  category: "filesystem",
+                  result: "export const HarnessEventSchema = ...",
+                  status: "complete"
+                },
+                {
+                  toolCallId: "tc_353_2",
+                  toolName: "web_search",
+                  args: { query: "DeepSeek API" },
+                  category: "web",
+                  result: JSON.stringify({ query: "DeepSeek API", results: [] }),
+                  status: "complete"
+                }
+              ],
+              diffs: [],
+              artifacts: [],
+              segments: [
+                {
+                  id: "seg_353_0",
+                  kind: "activity",
+                  reasoning: "",
+                  toolCallIds: ["tc_353_1", "tc_353_2"],
+                  startedAt: nowIso,
+                  completedAt: nowIso
+                },
+                {
+                  id: "seg_353_1",
+                  kind: "text",
+                  text: "已经核对完成。"
+                }
+              ],
+              createdAt: nowIso,
+              isStreaming: false
+            }
+          ]
+        });
+      });
+
+      const doneBar = screen.getByTestId("agent-activity-bar");
+      const doneToggle = screen.getByTestId("agent-activity-toggle");
+      const botBubble = screen.getByTestId("im-bot-message-bubble");
+      const senderHeader = screen.getByTestId("bot-msg-sender-ast_353_1");
+      expect(doneToggle.className).not.toContain("border");
+      expect(doneToggle.className).not.toContain("bg-sidebar");
+      expect(screen.getByTestId("agent-activity-label").textContent).toBe(
+        "读取了 protocol/events.ts · 搜索了网页"
+      );
+      expect(within(botBubble).queryByTestId("agent-activity-bar")).toBeNull();
+      expect(within(botBubble).queryByText(/read_file|web_search/)).toBeNull();
+      // DOM 顺序：senderHeader -> doneBar -> botBubble
+      expect(
+        senderHeader.compareDocumentPosition(doneBar) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(
+        doneBar.compareDocumentPosition(botBubble) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+
+      // 回退路径（storeMsg 为空，直接通过 MessagePrimitive.Parts 渲染）：工具过程仍放在气泡外，绝不塞进气泡
+      cleanup();
+      useHarnessStore.setState({
+        viewDensity: "normal",
+        messages: [
+          {
+            id: "unrelated_msg_id",
+            role: "user",
+            text: "占位",
+            toolCalls: [],
+            diffs: [],
+            artifacts: [],
+            createdAt: nowIso
+          }
+        ]
+      });
+      const FallbackHarness: React.FC = () => {
+        const runtime = useExternalStoreRuntime({
+          messages: [
+            {
+              id: "fb_ast_353",
+              role: "assistant",
+              createdAt: new Date(nowIso),
+              status: { type: "complete", reason: "stop" },
+              content: [
+                {
+                  type: "tool-call",
+                  toolCallId: "tc_fb_1",
+                  toolName: "read_file",
+                  args: { file_path: "packages/protocol/events.ts" },
+                  result: "ok"
+                },
+                {
+                  type: "text",
+                  text: "回退路径回复正文"
+                }
+              ]
+            } satisfies ThreadMessageLike
+          ],
+          convertMessage: (m) => m,
+          onNew: async () => {}
+        });
+        return (
+          <AssistantRuntimeProvider runtime={runtime}>
+            <ContextMenuProvider>
+              <ChatThread platformBridge={defaultBridge} />
+            </ContextMenuProvider>
+          </AssistantRuntimeProvider>
+        );
+      };
+      render(<FallbackHarness />);
+
+      const fbBar = screen.getByTestId("agent-activity-bar");
+      const fbBubble = screen.getByTestId("im-bot-message-bubble");
+      expect(fbBar.textContent).toContain("读取了 protocol/events.ts");
+      expect(within(fbBubble).queryByTestId("agent-activity-bar")).toBeNull();
+      expect(fbBubble.querySelector("[data-tool-call-id]")).toBeNull();
+      expect(fbBubble.textContent).toContain("回退路径回复正文");
+    } finally {
+      useHarnessStore.setState({
+        selectSession: origSelectSession,
+        viewDensity: "normal",
+        botRouterStates: [],
+        messages: []
+      });
+    }
   });
 });

@@ -1,12 +1,10 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
-  Loader2,
-  Sparkles
+  Loader2
 } from "lucide-react";
 import type { SessionStatus } from "@tracking-harness/protocol";
 import {
@@ -26,6 +24,7 @@ export interface AgentActivityBarProps {
   isAwaitingMessage: boolean;
   pendingInterrupt: PendingInterruptState | null;
   sessionStatus: SessionStatus;
+  allowSummaryHide?: boolean;
   renderToolCapsule: (tc: UiToolCallRecord) => React.ReactNode;
 }
 
@@ -84,22 +83,98 @@ function extractUrlHost(raw: unknown): string {
   }
 }
 
-/**
- * 将底层工具名称与参数映射为紧凑单行中文动态描述（如「正在读取 src/App.tsx」「执行了命令 pnpm test」）。
- *
- * @author ding.shichen
- */
-export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean): string {
+function extractToolTargetFields(tc: UiToolCallRecord) {
   const args = tc.args ?? {};
-  const fileTarget = compactFilePath(
-    args.file_path ?? args.path ?? args.target_file ?? args.filePath
-  );
+  const rawFilePath =
+    typeof args.file_path === "string"
+      ? args.file_path.trim()
+      : typeof args.path === "string"
+        ? args.path.trim()
+        : typeof args.target_file === "string"
+          ? args.target_file.trim()
+          : typeof args.filePath === "string"
+            ? args.filePath.trim()
+            : "";
+  const fileTarget = compactFilePath(rawFilePath);
   const patternTarget =
     typeof args.pattern === "string" && args.pattern.trim()
       ? args.pattern.trim()
       : typeof args.glob === "string" && args.glob.trim()
         ? args.glob.trim()
         : "";
+  const cmd = typeof args.command === "string" ? args.command.trim() : "";
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+  const host = extractUrlHost(rawUrl);
+  const title = typeof args.title === "string" ? args.title.trim() : "";
+  const description = typeof args.description === "string" ? args.description.trim() : "";
+  const subagentType = typeof args.subagent_type === "string" ? args.subagent_type.trim() : "";
+  const subagentLabel =
+    subagentType === "explore"
+      ? "代码探索"
+      : subagentType === "plan"
+        ? "方案规划"
+        : description || "";
+  return {
+    rawFilePath,
+    fileTarget,
+    patternTarget,
+    cmd,
+    query,
+    rawUrl,
+    host,
+    title,
+    description,
+    subTarget: description || subagentLabel
+  };
+}
+
+function formatSuperagentToolAction(toolName: string, active: boolean): string | null {
+  switch (toolName) {
+    case "sa_read":
+      return active ? "正在查看上下文" : "查看了上下文";
+    case "sa_route":
+      return active ? "正在分派处理" : "分派了处理";
+    case "sa_reply":
+      return active ? "正在整理回复" : "整理了回复";
+    case "sa_ticket_note":
+      return active ? "正在记录任务备注" : "记录了任务备注";
+    case "sa_ticket_request_status":
+      return active ? "正在查询任务进度" : "查询了任务进度";
+    case "sa_thread_unsubscribe":
+    case "sa_thread_unrelated":
+    case "sa_thread_follow":
+      return active ? "正在同步话题状态" : "同步了话题状态";
+    case "sa_routine_schedule":
+      return active ? "正在安排定时任务" : "安排了定时任务";
+    case "sa_routine_cancel":
+      return active ? "正在取消定时任务" : "取消了定时任务";
+    case "sa_memory_update":
+      return active ? "正在更新长期记忆" : "更新了长期记忆";
+    case "sa_ack":
+      return active ? "正在发送确认" : "发送了确认";
+    case "sa_report":
+      return active ? "正在汇总结果" : "汇总了结果";
+    case "sa_handback":
+      return active ? "正在转交处理" : "转交了处理";
+    case "bg_start":
+    case "bg_stop":
+    case "bg_list":
+      return active ? "正在处理后台任务" : "处理了后台任务";
+    default:
+      return null;
+  }
+}
+
+/**
+ * 将底层工具名称与参数映射为紧凑单行中文动态描述（如「正在读取 src/App.tsx」「执行了命令 pnpm test」），
+ * 绝不暴露底层内部工具名。
+ *
+ * @author ding.shichen
+ */
+export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean): string {
+  const { fileTarget, patternTarget, cmd, query, host, title, subTarget } =
+    extractToolTargetFields(tc);
 
   switch (tc.toolName) {
     case "read_file":
@@ -139,8 +214,7 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : patternTarget
           ? `搜索了代码 "${truncateInline(patternTarget, 28)}"`
           : "搜索了代码";
-    case "execute": {
-      const cmd = typeof args.command === "string" ? args.command.trim() : "";
+    case "execute":
       return active
         ? cmd
           ? `正在执行命令 ${truncateInline(cmd, 36)}`
@@ -148,9 +222,7 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : cmd
           ? `执行了命令 ${truncateInline(cmd, 36)}`
           : "执行了命令";
-    }
-    case "web_search": {
-      const query = typeof args.query === "string" ? args.query.trim() : "";
+    case "web_search":
       return active
         ? query
           ? `正在搜索网页 "${truncateInline(query, 28)}"`
@@ -158,9 +230,7 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : query
           ? `搜索了网页 "${truncateInline(query, 28)}"`
           : "搜索了网页";
-    }
-    case "web_fetch": {
-      const host = extractUrlHost(args.url);
+    case "web_fetch":
       return active
         ? host
           ? `正在抓取网页 ${host}`
@@ -168,15 +238,13 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : host
           ? `抓取了网页 ${host}`
           : "抓取了网页";
-    }
     case "write_todos":
       return active ? "正在更新执行计划" : "更新了执行计划";
     case "request_clarification":
       return active ? "正在请求需求澄清" : "已完成需求澄清";
     case "browser_request_takeover":
       return active ? "等待人工接管" : "已完成人工接管";
-    case "browser_navigate": {
-      const host = extractUrlHost(args.url);
+    case "browser_navigate":
       return active
         ? host
           ? `正在访问网页 ${host}`
@@ -184,9 +252,13 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : host
           ? `访问了网页 ${host}`
           : "访问了网页";
-    }
-    case "emit_artifact": {
-      const title = typeof args.title === "string" ? args.title.trim() : "";
+    case "browser_click":
+      return active ? "正在点击网页元素" : "点击了网页元素";
+    case "browser_type":
+      return active ? "正在输入网页内容" : "输入了网页内容";
+    case "browser_snapshot":
+      return active ? "正在查看网页画面" : "查看了网页画面";
+    case "emit_artifact":
       return active
         ? title
           ? `正在生成产物「${truncateInline(title, 24)}」`
@@ -194,34 +266,218 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : title
           ? `生成了产物「${truncateInline(title, 24)}」`
           : "生成了产物";
-    }
-    case "task": {
-      const subTarget =
-        typeof args.description === "string" && args.description.trim()
-          ? args.description.trim()
-          : typeof args.subagent_type === "string" && args.subagent_type.trim()
-            ? args.subagent_type.trim()
-            : "";
+    case "task":
       return active
         ? subTarget
-          ? `正在运行子代理 · ${truncateInline(subTarget, 28)}`
-          : "正在运行子代理"
+          ? `正在运行子任务 · ${truncateInline(subTarget, 28)}`
+          : "正在运行子任务"
         : subTarget
-          ? `运行了子代理 · ${truncateInline(subTarget, 28)}`
-          : "运行了子代理";
-    }
+          ? `运行了子任务 · ${truncateInline(subTarget, 28)}`
+          : "运行了子任务";
     default: {
+      const saLabel = formatSuperagentToolAction(tc.toolName, active);
+      if (saLabel) return saLabel;
       if (tc.toolName.startsWith("browser_")) {
         return active ? "正在操作浏览器" : "操作了浏览器";
       }
       if (tc.toolName.includes("__")) {
-        const [srv, fn] = tc.toolName.split("__");
-        const label = fn ? `${srv} · ${fn}` : tc.toolName;
-        return active ? `正在调用 ${label}` : `调用了 ${label}`;
+        const [srv] = tc.toolName.split("__");
+        return active ? `正在使用 ${srv || "外部"} 工具` : `使用了 ${srv || "外部"} 工具`;
       }
-      return active ? `正在调用 ${tc.toolName}` : `调用了 ${tc.toolName}`;
+      return active ? "正在执行步骤" : "执行了步骤";
     }
   }
+}
+
+/**
+ * 为默认收起的多步骤一行摘要生成简洁可读动作短语（如「读取了 events.ts」「搜索了网页」）。
+ *
+ * @author ding.shichen
+ */
+export function formatToolCompactCompletedAction(tc: UiToolCallRecord): string {
+  const { fileTarget, host } = extractToolTargetFields(tc);
+  switch (tc.toolName) {
+    case "read_file":
+      return fileTarget ? `读取了 ${fileTarget}` : "读取了文件";
+    case "write_file":
+      return fileTarget ? `写入了 ${fileTarget}` : "写入了文件";
+    case "edit_file":
+      return fileTarget ? `编辑了 ${fileTarget}` : "编辑了文件";
+    case "delete":
+    case "delete_file":
+      return fileTarget ? `删除了 ${fileTarget}` : "删除了文件";
+    case "ls":
+      return "浏览了目录";
+    case "glob":
+      return "匹配了文件";
+    case "grep":
+      return "搜索了代码";
+    case "execute":
+      return "执行了命令";
+    case "web_search":
+      return "搜索了网页";
+    case "web_fetch":
+      return host ? `抓取了 ${host}` : "抓取了网页";
+    case "write_todos":
+      return "更新了执行计划";
+    case "request_clarification":
+      return "已完成需求澄清";
+    case "browser_request_takeover":
+      return "已完成人工接管";
+    case "browser_navigate":
+      return host ? `访问了 ${host}` : "访问了网页";
+    case "emit_artifact":
+      return "生成了产物";
+    case "task":
+      return "运行了子任务";
+    default: {
+      const saLabel = formatSuperagentToolAction(tc.toolName, false);
+      if (saLabel) return saLabel;
+      if (tc.toolName.startsWith("browser_")) return "操作了浏览器";
+      if (tc.toolName.includes("__")) {
+        const [srv] = tc.toolName.split("__");
+        return `使用了 ${srv || "外部"} 工具`;
+      }
+      return "执行了步骤";
+    }
+  }
+}
+
+function formatToolFailedSummary(tc: UiToolCallRecord): string {
+  const { fileTarget, host } = extractToolTargetFields(tc);
+  switch (tc.toolName) {
+    case "write_file":
+      return fileTarget ? `写入 ${fileTarget} 失败` : "写入文件失败";
+    case "edit_file":
+      return fileTarget ? `编辑 ${fileTarget} 失败` : "编辑文件失败";
+    case "read_file":
+      return fileTarget ? `读取 ${fileTarget} 失败` : "读取文件失败";
+    case "delete":
+    case "delete_file":
+      return fileTarget ? `删除 ${fileTarget} 失败` : "删除文件失败";
+    case "execute":
+      return "执行命令失败";
+    case "web_search":
+      return "搜索网页失败";
+    case "web_fetch":
+      return host ? `抓取 ${host} 失败` : "抓取网页失败";
+    case "browser_navigate":
+      return host ? `访问 ${host} 失败` : "访问网页失败";
+    default:
+      if (tc.toolName.startsWith("browser_")) return "操作浏览器失败";
+      if (tc.toolName.includes("__")) {
+        const [srv] = tc.toolName.split("__");
+        return `${srv || "外部"} 工具执行失败`;
+      }
+      return "步骤执行失败";
+  }
+}
+
+function formatToolPendingSummary(tc: UiToolCallRecord): string {
+  const { fileTarget, host } = extractToolTargetFields(tc);
+  switch (tc.toolName) {
+    case "write_file":
+      return fileTarget ? `写入 ${fileTarget}` : "写入文件";
+    case "edit_file":
+      return fileTarget ? `编辑 ${fileTarget}` : "编辑文件";
+    case "read_file":
+      return fileTarget ? `读取 ${fileTarget}` : "读取文件";
+    case "delete":
+    case "delete_file":
+      return fileTarget ? `删除 ${fileTarget}` : "删除文件";
+    case "execute":
+      return "执行命令";
+    case "web_fetch":
+      return host ? `抓取 ${host}` : "抓取网页";
+    case "browser_navigate":
+      return host ? `访问 ${host}` : "访问网页";
+    default:
+      if (tc.toolName.startsWith("browser_")) return "操作浏览器";
+      if (tc.toolName.includes("__")) {
+        const [srv] = tc.toolName.split("__");
+        return `使用 ${srv || "外部"} 工具`;
+      }
+      return "执行步骤";
+  }
+}
+
+function isJsonLikeText(raw: string): boolean {
+  const trimmed = raw.trim();
+  return (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]"))
+  );
+}
+
+/**
+ * 为展开后的单步详情构建人类可读摘要行，避免直接向用户抛出一整块 JSON 参数与原始响应。
+ *
+ * @author ding.shichen
+ */
+export function buildToolReadableDetailLines(
+  tc: UiToolCallRecord,
+  isAwaitingInput: boolean,
+  isRunning: boolean
+): Array<{ label: string; value: string }> {
+  const { rawFilePath, patternTarget, cmd, query, rawUrl, title, description } =
+    extractToolTargetFields(tc);
+  const args = tc.args ?? {};
+  const lines: Array<{ label: string; value: string }> = [];
+
+  if (rawFilePath) {
+    lines.push({ label: tc.toolName === "ls" ? "目录" : "文件", value: rawFilePath });
+  }
+  if (patternTarget) {
+    lines.push({ label: tc.toolName === "glob" ? "匹配规则" : "搜索词", value: patternTarget });
+  }
+  if (cmd) {
+    lines.push({ label: "命令", value: cmd });
+  }
+  if (query) {
+    lines.push({ label: "搜索词", value: query });
+  }
+  if (rawUrl) {
+    lines.push({ label: "网址", value: rawUrl });
+  }
+  if (title) {
+    lines.push({ label: "标题", value: title });
+  }
+  if (description) {
+    lines.push({ label: "任务说明", value: description });
+  }
+  if (tc.toolName === "write_todos" && Array.isArray(args.todos)) {
+    const count = args.todos.length;
+    lines.push({ label: "计划项", value: `共 ${count} 项待办` });
+  }
+  if (tc.toolName === "request_clarification") {
+    lines.push({
+      label: "状态",
+      value: isAwaitingInput ? "等待你的确认" : isRunning ? "正在等待确认" : "已提交确认"
+    });
+  } else if (tc.toolName === "browser_request_takeover") {
+    lines.push({
+      label: "状态",
+      value: isAwaitingInput ? "等待人工接管" : isRunning ? "接管处理中" : "已完成接管"
+    });
+  }
+
+  if (typeof tc.result === "string" && tc.result.trim()) {
+    const trimmedResult = tc.result.trim();
+    if (!isJsonLikeText(trimmedResult)) {
+      lines.push({ label: "结果", value: truncateInline(trimmedResult, 180) });
+    } else if (lines.length === 0) {
+      lines.push({ label: "状态", value: "已返回结构化结果" });
+    }
+  }
+
+  if (lines.length === 0) {
+    lines.push({
+      label: "状态",
+      value: isAwaitingInput ? "等待你操作" : isRunning ? "执行中" : "已完成"
+    });
+  }
+
+  return lines;
 }
 
 /**
@@ -259,11 +515,28 @@ function formatSegmentDuration(startedAt: string, completedAt?: string): string 
   return `${Math.round(diffMs / 1000)}s`;
 }
 
+function summarizeCompletedTools(toolCalls: UiToolCallRecord[]): string {
+  if (toolCalls.length === 1) {
+    return formatToolSingleLineAction(toolCalls[0]!, false);
+  }
+  const unique: string[] = [];
+  for (const tc of toolCalls) {
+    const phrase = formatToolCompactCompletedAction(tc);
+    if (!unique.includes(phrase)) {
+      unique.push(phrase);
+    }
+  }
+  if (unique.length <= 3) {
+    return unique.join(" · ");
+  }
+  return `${unique.slice(0, 3).join(" · ")} 等`;
+}
+
 /**
- * 对齐 Claude Desktop / OpenAI Codex / Antigravity 的单行动态执行状态栏：
- * - 运行期间始终只占一行高度，随思考推进与工具切换实时滚动更新状态摘要；
- * - 完成后收敛为一行过程摘要，点击可展开带最大高度约束（`max-h-72`）的滚动明细抽屉；
- * - 失败（`error`）与待人工确认（`awaiting-input`）工具胶囊在折叠态下自动外露，绝不隐藏关键异常。
+ * 轻量低对比单行过程组件：
+ * - 工作台普通对话与 Bot / 群聊即时通讯共享同一套展示逻辑；
+ * - 默认呈现一行无边框、低对比度的可读动作摘要（如「读取了 events.ts · 搜索了网页」），绝不暴露内部工具名或计数条；
+ * - 失败与待人工确认在单行本身即可感知并可点开展开，不在默认态堆叠边框卡片。
  *
  * @author ding.shichen
  */
@@ -276,9 +549,11 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   isSegmentActive,
   isAwaitingMessage,
   pendingInterrupt,
+  allowSummaryHide = true,
   renderToolCapsule
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
+  const effectiveDensity = allowSummaryHide ? density : "normal";
   const pendingSearchToolCallId = useHarnessStore((s) => s.pendingSearchTarget?.toolCallId);
   const [expanded, setExpanded] = useState(() =>
     Boolean(
@@ -306,14 +581,16 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     [isAwaitingMessage, toolCalls]
   );
 
-  const hasAnyError = useMemo(
+  const failedToolCalls = useMemo(
     () =>
-      toolCalls.some((tc) => {
+      toolCalls.filter((tc) => {
         const isAwaiting = isAwaitingMessage && tc.status === "running";
         return isUiToolCallFailed(tc, isAwaiting);
       }),
     [isAwaitingMessage, toolCalls]
   );
+
+  const hasAnyError = failedToolCalls.length > 0;
 
   const activeRunningTool = useMemo(() => {
     for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
@@ -327,174 +604,157 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   const isAwaitingBar = Boolean(isAwaitingMessage && activeRunningTool);
   const isLive = Boolean((isSegmentActive || activeRunningTool) && !isAwaitingBar);
   const hasDetails = reasoning.trim().length > 0 || toolCalls.length > 0;
-  const isExpanded = density === "verbose" || expanded;
+  const isExpanded = effectiveDensity === "verbose" || expanded;
+  const pendingInterruptKind = pendingInterrupt?.kind;
+  const pendingInterruptReason =
+    pendingInterrupt?.kind === "takeover" ? pendingInterrupt.reason : undefined;
 
   const statusText = useMemo(() => {
     if (activeRunningTool) {
       if (isAwaitingMessage) {
-        if (pendingInterrupt?.kind === "approval") {
-          return `等待工具执行审批 · ${activeRunningTool.toolName}`;
+        if (pendingInterruptKind === "approval") {
+          return `等待审批 · ${formatToolPendingSummary(activeRunningTool)}`;
         }
-        if (pendingInterrupt?.kind === "clarification") {
+        if (pendingInterruptKind === "clarification") {
           return "等待需求澄清确认";
         }
-        if (pendingInterrupt?.kind === "takeover") {
-          return `等待人工接管 · ${formatTakeoverReasonLabel(pendingInterrupt.reason)}`;
+        if (pendingInterruptKind === "takeover" && pendingInterruptReason) {
+          return `等待人工接管 · ${formatTakeoverReasonLabel(pendingInterruptReason)}`;
         }
-        return `等待确认 · ${formatToolSingleLineAction(activeRunningTool, true)}`;
+        return `等待确认 · ${formatToolPendingSummary(activeRunningTool)}`;
       }
       return formatToolSingleLineAction(activeRunningTool, true);
     }
 
     if (isSegmentActive) {
+      if (toolCalls.length > 0) {
+        return hasAnyError
+          ? failedToolCalls.length === 1
+            ? formatToolFailedSummary(failedToolCalls[0]!)
+            : `${formatToolFailedSummary(failedToolCalls[0]!)} 等 ${failedToolCalls.length} 项异常`
+          : summarizeCompletedTools(toolCalls);
+      }
       const thinkingLine = extractLatestThinkingPreview(reasoning);
       if (thinkingLine) {
         return `正在思考 · ${thinkingLine}`;
       }
-      if (toolCalls.length > 0) {
-        const lastTool = toolCalls[toolCalls.length - 1]!;
-        return `正在分析结果 · ${formatToolSingleLineAction(lastTool, false)}`;
-      }
       return "正在思考…";
     }
 
-    const hasReasoning = reasoning.trim().length > 0;
-    const toolCount = toolCalls.length;
-    const durationLabel = formatSegmentDuration(startedAt, completedAt);
-
-    if (hasReasoning && toolCount > 0) {
-      return `已思考${durationLabel ? ` ${durationLabel}` : ""} · 调用了 ${toolCount} 个工具`;
+    if (hasAnyError) {
+      return failedToolCalls.length === 1
+        ? formatToolFailedSummary(failedToolCalls[0]!)
+        : `${formatToolFailedSummary(failedToolCalls[0]!)} 等 ${failedToolCalls.length} 项异常`;
     }
-    if (hasReasoning) {
+
+    if (toolCalls.length > 0) {
+      return summarizeCompletedTools(toolCalls);
+    }
+
+    if (reasoning.trim().length > 0) {
+      const durationLabel = formatSegmentDuration(startedAt, completedAt);
       return `已思考${durationLabel ? ` ${durationLabel}` : ""}`;
     }
-    if (toolCount === 1) {
-      return formatToolSingleLineAction(toolCalls[0]!, false);
-    }
-    if (toolCount > 1) {
-      const lastTool = toolCalls[toolCount - 1]!;
-      return `已调用 ${toolCount} 个工具 · ${formatToolSingleLineAction(lastTool, false)}`;
-    }
+
     return "处理完成";
   }, [
     activeRunningTool,
     completedAt,
+    failedToolCalls,
+    hasAnyError,
     isAwaitingMessage,
     isSegmentActive,
-    pendingInterrupt?.kind,
+    pendingInterruptKind,
+    pendingInterruptReason,
     reasoning,
     startedAt,
     toolCalls
   ]);
 
-  if (density === "summary") {
-    if (surfacedToolCalls.length === 0) return null;
-    return (
-      <div className="my-1.5" data-activity-segment-id={segmentId}>
-        {surfacedToolCalls.map((tc) => renderToolCapsule(tc))}
-      </div>
-    );
+  if (effectiveDensity === "summary" && surfacedToolCalls.length === 0) {
+    return null;
   }
 
-  const completedToolCount = toolCalls.filter((tc) => tc.status === "complete").length;
+  const displayedTools = effectiveDensity === "summary" ? surfacedToolCalls : toolCalls;
+  const displayedDetails =
+    effectiveDensity === "summary"
+      ? displayedTools.length > 0
+      : hasDetails;
 
   return (
     <div
-      className="my-1.5"
+      className="my-1"
       data-testid="agent-activity-bar"
       data-activity-segment-id={segmentId}
       data-activity-state={isAwaitingBar ? "awaiting" : isLive ? "running" : "complete"}
+      data-activity-error={hasAnyError ? "true" : undefined}
     >
       <button
         type="button"
         data-testid="agent-activity-toggle"
-        disabled={!hasDetails}
-        aria-expanded={hasDetails ? isExpanded : undefined}
+        disabled={!displayedDetails}
+        aria-expanded={displayedDetails ? isExpanded : undefined}
         aria-label={
-          hasDetails
+          displayedDetails
             ? isExpanded
               ? `收起执行过程：${statusText}`
               : `展开执行过程：${statusText}`
             : statusText
         }
         onClick={() => {
-          if (hasDetails) {
+          if (displayedDetails) {
             setExpanded((prev) => !prev);
           }
         }}
-        className={`flex h-8 w-full max-w-full items-center gap-2 overflow-hidden rounded-lg px-2.5 text-xs transition border ${
+        className={`inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-xs transition-colors ${
           hasAnyError
-            ? "bg-sidebar border-diff-del-fg text-fg"
+            ? "text-diff-del-fg hover:opacity-85"
             : isAwaitingBar
-              ? "bg-sidebar border-accent text-fg"
-              : "bg-sidebar border-subtle text-fg-secondary"
-        } ${hasDetails ? "cursor-pointer hover:bg-hover" : "cursor-default"}`}
+              ? "text-accent hover:opacity-85"
+              : isLive
+                ? "text-fg-secondary"
+                : "text-fg-muted hover:text-fg-secondary"
+        } ${displayedDetails ? "cursor-pointer" : "cursor-default"}`}
       >
         {isAwaitingBar ? (
           <Clock className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
         ) : isLive ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-accent" aria-hidden="true" />
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-fg-muted" aria-hidden="true" />
         ) : hasAnyError ? (
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-diff-del-fg" aria-hidden="true" />
-        ) : toolCalls.length > 0 ? (
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-diff-add-fg" aria-hidden="true" />
-        ) : (
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-        )}
+        ) : null}
 
-        <span
-          data-testid="agent-activity-label"
-          className={`min-w-0 flex-1 truncate text-left ${
-            isLive || isAwaitingBar ? "font-medium text-fg" : ""
-          }`}
-        >
+        <span data-testid="agent-activity-label" className="min-w-0 truncate">
           {statusText}
         </span>
 
-        {toolCalls.length > 0 && (
-          <span
-            data-testid="agent-activity-step-count"
-            className="font-code shrink-0 text-[11px] text-fg-muted"
-          >
-            {isLive || isAwaitingBar
-              ? `${completedToolCount}/${toolCalls.length} 步`
-              : `${toolCalls.length} 步`}
-          </span>
-        )}
-
-        {hasDetails && (
-          <span className="shrink-0 text-fg-muted" aria-hidden="true">
+        {displayedDetails && (
+          <span className="shrink-0 opacity-65" aria-hidden="true">
             {isExpanded ? (
-              <ChevronDown className="h-3.5 w-3.5" />
+              <ChevronDown className="h-3 w-3" />
             ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-3 w-3" />
             )}
           </span>
         )}
       </button>
 
-      {!isExpanded && surfacedToolCalls.length > 0 && (
-        <div className="mt-1" data-testid="agent-activity-surfaced-tools">
-          {surfacedToolCalls.map((tc) => renderToolCapsule(tc))}
-        </div>
-      )}
-
-      {isExpanded && hasDetails && (
+      {isExpanded && displayedDetails && (
         <div
           data-testid="agent-activity-drawer"
-          className="slim-scroll mt-1.5 max-h-72 space-y-2 overflow-y-auto rounded-xl border border-subtle bg-elevated p-2.5 text-xs"
+          className="slim-scroll mt-1 max-h-72 space-y-1 overflow-y-auto border-l border-subtle pl-3 text-xs"
         >
-          {reasoning.trim().length > 0 && (
+          {effectiveDensity !== "summary" && reasoning.trim().length > 0 && (
             <div
               data-testid="agent-reasoning-content"
-              className="whitespace-pre-wrap border-l-2 border-strong py-0.5 pl-2.5 leading-relaxed text-fg-secondary"
+              className="whitespace-pre-wrap py-0.5 leading-relaxed text-fg-muted"
             >
               {reasoning}
             </div>
           )}
-          {toolCalls.length > 0 && (
-            <div className="space-y-1.5">
-              {toolCalls.map((tc) => renderToolCapsule(tc))}
+          {displayedTools.length > 0 && (
+            <div className="space-y-0.5">
+              {displayedTools.map((tc) => renderToolCapsule(tc))}
             </div>
           )}
         </div>
