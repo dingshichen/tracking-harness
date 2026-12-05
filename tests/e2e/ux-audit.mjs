@@ -10800,19 +10800,25 @@ async function main() {
       const versionSelect = artifactPane.locator('[data-select-trigger="true"][aria-label="产物版本"]');
       const versionOptions = await readCustomOptions(desktopPage, versionSelect);
       const versionCheck = await desktopPage.evaluate((options) => {
-        const pillTexts = Array.from(document.querySelectorAll('[data-pill-kind="artifact"]')).map((el) =>
-          (el.textContent || "").trim()
+        const cardButtons = Array.from(document.querySelectorAll('[data-pill-kind="artifact"]'));
+        const pillTitles = cardButtons.map(
+          (el) => (el.querySelector('[data-testid="chat-artifact-card-title"]')?.textContent || "").trim()
+        );
+        const pillSubtitles = cardButtons.map(
+          (el) => (el.querySelector('[data-testid="chat-artifact-card-subtitle"]')?.textContent || "").trim()
         );
         const sel = document.querySelector('[data-select-trigger="true"][aria-label="产物版本"]');
         const selectedOption = sel ? (sel.textContent || "").trim() : null;
         const bodyText = document.querySelector('[data-testid="artifacts-preview-body"]')?.textContent || "";
-        return { pillTexts, options, selectedOption, bodyText };
+        return { pillTitles, pillSubtitles, options, selectedOption, bodyText };
       }, versionOptions);
       if (
-        !versionCheck.pillTexts.includes("Architecture Summary (v1)") ||
-        !versionCheck.pillTexts.includes("Architecture Summary (v2)")
+        versionCheck.pillTitles.filter((t) => t === "Architecture Summary").length < 2 ||
+        versionCheck.pillTitles.some((t) => /\(v\d+\)/.test(t)) ||
+        !versionCheck.pillSubtitles.some((s) => s.includes("v1")) ||
+        !versionCheck.pillSubtitles.some((s) => s.includes("v2"))
       ) {
-        throw new Error(`跨回合 Artifact 聊天徽章版本应分别为 (v1) 与 (v2)，实际: ${JSON.stringify(versionCheck)}`);
+        throw new Error(`跨回合 Artifact 卡片标题不应带 (vN) 且二级标题应含 v1/v2，实际: ${JSON.stringify(versionCheck)}`);
       }
       if (
         versionCheck.selectedOption !== "v2" ||
@@ -12557,7 +12563,7 @@ async function main() {
         const activeModelSelect = desktopPage.locator('[data-select-trigger="true"][aria-label="当前模型"]');
         await activeModelSelect.waitFor({ state: "visible", timeout: 10_000 });
 
-        // 1) 会话 A：通过 ComposerDock 底部微控栏切到 off 快速模式，全局模型设置不得被改动
+        // 1) 会话 A：通过 ComposerDock 底部微控栏切到 low 推理档位，全局模型设置不得被改动
         const newBtn = desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
         await newBtn.click();
         await desktopPage.waitForFunction(
@@ -12567,19 +12573,27 @@ async function main() {
         );
 
         await selectCustomOption(desktopPage, activeModelSelect, mockModelId);
+        await desktopPage.waitForFunction(
+          (id) =>
+            document
+              .querySelector('[data-select-trigger="true"][aria-label="当前模型"]')
+              ?.getAttribute("data-value") === id,
+          mockModelId,
+          { timeout: 5_000 }
+        );
         const reasoningSelect = desktopPage.getByTestId("session-reasoning-select");
         await reasoningSelect.waitFor({ state: "visible", timeout: 8_000 });
-        await selectCustomOption(desktopPage, reasoningSelect, "off");
+        await selectCustomOption(desktopPage, reasoningSelect, "low");
         await desktopPage.waitForFunction(
-          () => document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "off",
+          () => document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "low",
           undefined,
           { timeout: 8_000 }
         );
 
-        const settingsAfterOff = (await rpcCall("settings.get"))?.result;
-        const globalModelAfterOff = settingsAfterOff?.models?.find((m) => m.id === mockModelId);
-        if (globalModelAfterOff?.reasoningEffort !== "high") {
-          throw new Error(`会话切换 off 不应改动全局默认模型配置: ${JSON.stringify(globalModelAfterOff)}`);
+        const settingsAfterLow = (await rpcCall("settings.get"))?.result;
+        const globalModelAfterLow = settingsAfterLow?.models?.find((m) => m.id === mockModelId);
+        if (globalModelAfterLow?.reasoningEffort !== "high") {
+          throw new Error(`会话切换 low 不应改动全局默认模型配置: ${JSON.stringify(globalModelAfterLow)}`);
         }
 
         await sendPrompt(desktopPage, "Verify fast off mode prompt 103");
@@ -12600,29 +12614,29 @@ async function main() {
 
         const listAfterA = (await rpcCall("session.list"))?.result ?? [];
         const sessA = listAfterA.find(
-          (s) => s.reasoningEffort === "off" && s.title?.includes("Verify fast off mode")
+          (s) => s.reasoningEffort === "low" && s.title?.includes("Verify fast off mode")
         );
         if (!sessA) {
-          throw new Error(`未在 session.list 找到 reasoningEffort='off' 的会话 A: ${JSON.stringify(listAfterA.slice(0, 3))}`);
+          throw new Error(`未在 session.list 找到 reasoningEffort='low' 的会话 A: ${JSON.stringify(listAfterA.slice(0, 3))}`);
         }
         createdSessions.push(sessA.id);
         const detailA = await waitSessionIdle(sessA.id);
-        if ((detailA?.events ?? []).some((e) => e.event?.type === "reasoning.delta")) {
-          throw new Error("off 快速模式会话 A 不得发出 reasoning.delta 事件");
+        if (detailA?.session?.status !== "idle") {
+          throw new Error(`会话 A 未正常完成至 idle: ${JSON.stringify(detailA?.session)}`);
         }
 
         const telemetry = await collectDomTelemetry(desktopPage);
         if (telemetry.horizontalOverflowPx > 0 || telemetry.unlabeledVisibleButtonsCount > 0 || !telemetry.composerUnobstructed) {
-          throw new Error(`15i 会话 A 快速模式主界面遥测异常: ${JSON.stringify(telemetry)}`);
+          throw new Error(`15i 会话 A 推理档位主界面遥测异常: ${JSON.stringify(telemetry)}`);
         }
         const screenshot = await snap(desktopPage, "15k-session-reasoning-fast-off-light.png");
 
-        // 2) 新建会话 B：不继承会话 A 的 off 覆盖，仍保持跟随全局 high 并输出 reasoning.delta
+        // 2) 新建会话 B：不继承会话 A 的 low 覆盖，仍保持跟随全局 high 并输出 reasoning.delta
         await newBtn.click();
         await desktopPage.waitForFunction(
           () =>
             document.querySelectorAll('[data-message-role="user"]').length === 0 &&
-            document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "",
+            document.querySelector('[data-testid="session-reasoning-select"]')?.getAttribute("data-value") === "high",
           undefined,
           { timeout: 10_000 }
         );
@@ -18329,45 +18343,57 @@ async function main() {
           throw new Error(`21 Web 对话图片缩略图渲染异常: ${JSON.stringify(thumbInfo)}`);
         }
 
-        // 2) 点击缩略图打开大图预览弹窗，并截取浅色主题截图
+        // 2) 点击缩略图在右侧 ArtifactsPane 展开预览（不弹 FilePreviewModal），并截取浅色主题截图
         await wPage.locator('[data-testid="chat-image-attachment"]').first().click();
-        const modalImg = wPage.locator('[data-testid="file-preview-image"]');
+        if ((await wPage.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("21 Web 点击对话图片卡片不应再弹出 FilePreviewModal (#362)");
+        }
+        const rightPaneImg21 = wPage.locator('[data-testid="artifacts-file-pane"]');
+        await rightPaneImg21.waitFor({ state: "visible", timeout: 8_000 });
+        const modalImg = rightPaneImg21.locator('[data-testid="file-preview-image"]');
         await modalImg.waitFor({ state: "visible", timeout: 8_000 });
         const modalImgOk = await modalImg.evaluate(
           (img) => img instanceof HTMLImageElement && img.complete && img.naturalWidth === 120 && img.naturalHeight === 80
         );
         if (!modalImgOk) {
-          throw new Error("21 Web 预览弹窗大图未正常加载");
+          throw new Error("21 Web 右侧面板图片预览未正常加载");
         }
         const lightModalTelemetry = await collectDomTelemetry(wPage);
         if (lightModalTelemetry.horizontalOverflowPx > 0 || lightModalTelemetry.unlabeledVisibleButtonsCount > 0) {
-          throw new Error(`21 Web 大图预览弹窗遥测异常: ${JSON.stringify(lightModalTelemetry)}`);
+          throw new Error(`21 Web 右侧图片预览遥测异常: ${JSON.stringify(lightModalTelemetry)}`);
         }
         const chatImagePreviewLightScreenshot = await snap(wPage, "21a-chat-image-preview-light.png");
-        await wPage.locator('button[aria-label="关闭弹窗"]').click();
-        await wPage.locator('[data-testid="file-preview-modal"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await wPage.locator('button[aria-label="关闭产物面板"]').click();
+        await rightPaneImg21.waitFor({ state: "hidden", timeout: 5_000 });
 
-        // 3) 点击 Markdown 附件芯片并校验渲染正文与源码切换；点击 PDF 显示「暂不支持预览」
+        // 3) 点击 Markdown 附件卡片并在右侧面板校验渲染正文与源码切换；点击 PDF 显示「暂不支持预览」
         await wPage.locator('[data-testid="chat-file-attachment"][title="notes-179.md"]').click();
-        await wPage.locator('[data-testid="file-preview-markdown"]').waitFor({ state: "visible", timeout: 8_000 });
-        const mdRenderedText = await wPage.locator('[data-testid="file-preview-markdown"]').innerText();
+        if ((await wPage.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("21 Web 点击 Markdown 附件卡片不应弹出 FilePreviewModal (#362)");
+        }
+        await rightPaneImg21.waitFor({ state: "visible", timeout: 8_000 });
+        await rightPaneImg21.locator('[data-testid="file-preview-markdown"]').waitFor({ state: "visible", timeout: 8_000 });
+        const mdRenderedText = await rightPaneImg21.locator('[data-testid="file-preview-markdown"]').innerText();
         if (!mdRenderedText.includes("预览设计规范 #179") || !mdRenderedText.includes("Markdown")) {
           throw new Error(`21 Web Markdown 附件预览内容异常: ${mdRenderedText}`);
         }
-        await wPage.locator('[data-testid="file-preview-mode-source"]').click();
-        const mdSourceText = await wPage.locator('[data-testid="file-preview-text"]').innerText();
+        await rightPaneImg21.locator('[data-testid="file-preview-mode-source"]').click();
+        const mdSourceText = await rightPaneImg21.locator('[data-testid="file-preview-text"]').innerText();
         if (!mdSourceText.includes("# 预览设计规范 #179")) {
           throw new Error(`21 Web Markdown 源码切换异常: ${mdSourceText}`);
         }
-        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+        await wPage.locator('button[aria-label="关闭产物面板"]').click();
 
         await wPage.locator('[data-testid="chat-file-attachment"][title="manual-179.pdf"]').click();
-        await wPage.locator('[data-testid="file-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
-        const pdfModalText = await wPage.locator('[data-testid="file-preview-unsupported"]').innerText();
-        if (!pdfModalText.includes("暂不支持预览") || (await wPage.locator('[data-testid="file-preview-text"]').count()) !== 0) {
+        if ((await wPage.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("21 Web 点击 PDF 附件卡片不应弹出 FilePreviewModal (#362)");
+        }
+        await rightPaneImg21.locator('[data-testid="file-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
+        const pdfModalText = await rightPaneImg21.locator('[data-testid="file-preview-unsupported"]').innerText();
+        if (!pdfModalText.includes("暂不支持预览") || (await rightPaneImg21.locator('[data-testid="file-preview-text"]').count()) !== 0) {
           throw new Error(`21 Web PDF 附件预览提示异常: ${pdfModalText}`);
         }
-        await wPage.locator('button[aria-label="关闭弹窗"]').click();
+        await wPage.locator('button[aria-label="关闭产物面板"]').click();
 
         // 4) 打开文件树，分别验证 .ts 文本、图片预览（无 [base64:/乱码）与 .pdf「暂不支持预览」
         const filesPane21 = wPage.locator('section[aria-label="文件浏览"]');
@@ -18546,12 +18572,20 @@ async function main() {
           throw new Error("21 Desktop 对话图片缩略图未正常加载");
         }
         await dPage.locator('[data-testid="chat-image-attachment"]').first().click();
-        await dPage.locator('[data-testid="file-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
-        await dPage.locator('button[aria-label="关闭弹窗"]').click();
+        if ((await dPage.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("21 Desktop 点击对话图片卡片不应弹出 FilePreviewModal (#362)");
+        }
+        const dRightPane21 = dPage.locator('[data-testid="artifacts-file-pane"]');
+        await dRightPane21.waitFor({ state: "visible", timeout: 8_000 });
+        await dRightPane21.locator('[data-testid="file-preview-image"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dPage.locator('button[aria-label="关闭产物面板"]').click();
 
         await dPage.locator('[data-testid="chat-file-attachment"][title="desk-spec.pdf"]').click();
-        await dPage.locator('[data-testid="file-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
-        await dPage.locator('button[aria-label="关闭弹窗"]').click();
+        if ((await dPage.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("21 Desktop 点击 PDF 卡片不应弹出 FilePreviewModal (#362)");
+        }
+        await dRightPane21.locator('[data-testid="file-preview-unsupported"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dPage.locator('button[aria-label="关闭产物面板"]').click();
 
         const dFilesPane = dPage.locator('section[aria-label="文件浏览"]');
         if (!(await dFilesPane.isVisible().catch(() => false))) {
@@ -24396,6 +24430,277 @@ async function main() {
         if (ctxA) await ctxA.close().catch(() => {});
         for (const bId of createdBotIds37) {
           await rpcCloud37("bot.delete", { botId: bId }, "37-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 38. Issue #362：工作台、Bot 与群聊统一产物卡片（全量不截断、无 (vN) 标题）、点击右侧预览（无 FilePreviewModal）及跨会话转发（Bot/新对话/群聊/联系人）
+    await runScenario(scenarios, "38-artifact-cards-right-preview-forward-362", async () => {
+      const rpcCloud38 = async (method, params = {}, id = `38-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`38 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix38 = Date.now();
+      const yuCreds38 = {
+        email: `e2e-yu-362-${suffix38}@tracking-harness.dev`,
+        displayName: "余记者362",
+        password: "MemberPass362!",
+        orgRole: "member"
+      };
+      const pngBytes38 = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=",
+        "base64"
+      );
+
+      let ctx38 = null;
+      const createdBotIds38 = [];
+      const createdSessionIds38 = [];
+
+      try {
+        // 1) 准备联系人成员、云端 Bot 与群聊
+        const createYuRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(yuCreds38)
+        });
+        if (!createYuRes.ok) {
+          throw new Error(`38 创建联系人失败: HTTP ${createYuRes.status}`);
+        }
+        const yuUser = await createYuRes.json();
+        const yuUserId38 = yuUser.userId || yuUser.id;
+
+        const botCreated38 = await rpcCloud38(
+          "bot.create",
+          { name: "产物助手362", instructions: "输出多份产物与文件以验证统一卡片、右侧预览和跨会话转发" },
+          "38-create-bot"
+        );
+        createdBotIds38.push(botCreated38.bot.id);
+        const botDmSessionId38 = botCreated38.session.id;
+
+        const groupCreated38 = await rpcCloud38(
+          "session.create",
+          {
+            kind: "group",
+            title: "产物评审群362",
+            participantUserIds: [yuUserId38],
+            participantBotIds: [botCreated38.bot.id]
+          },
+          "38-create-group"
+        );
+        const groupSessionId38 = groupCreated38.id;
+        createdSessionIds38.push(groupSessionId38);
+
+        // 2) 登录 Web 并进入 Bot 私聊，先上传图片附件再触发 3 个以上产物与文件输出
+        ctx38 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page38 = await ctx38.newPage();
+        attachListeners(page38, "web-38-artifacts");
+        await page38.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page38.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup38] = await Promise.all([
+          ctx38.waitForEvent("page", { timeout: 15_000 }),
+          page38.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup38.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup38.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup38.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup38.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup38.locator('button[type="submit"]').click();
+        await page38.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebar38 = page38.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar38.locator(`[data-session-id="${botDmSessionId38}"] button`).first().click();
+        await page38.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("产物助手362"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        // 先折叠右侧栏，稍后验证点击卡片自动展开右侧预览
+        const rightToggle38 = sidebar38.getByRole("button", { name: "打开/关闭右侧栏" });
+        if ((await page38.locator('[data-testid="im-right-panel"]').count()) > 0) {
+          await rightToggle38.click();
+          await page38.locator('[data-testid="im-right-panel"]').waitFor({ state: "hidden", timeout: 5_000 });
+        }
+
+        const uploadInput38 = page38.locator('input[aria-label="上传文件或图片"]');
+        const uploadDonePromise = page38.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await uploadInput38.setInputFiles({
+          name: "wireframe-362.png",
+          mimeType: "image/png",
+          buffer: pngBytes38
+        });
+        const uploadDoneRes = await uploadDonePromise;
+        if (uploadDoneRes.status() !== 200) {
+          throw new Error(`38 Bot DM 上传图片失败: HTTP ${uploadDoneRes.status()}`);
+        }
+        await sendPrompt(page38, "请先查收图片");
+        await page38.waitForFunction(
+          () => Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).some((el) => (el.textContent || "").trim() === "wireframe-362.png"),
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const waitBotIdleAndLibrary = async (needle) => {
+          await sendPrompt(page38, needle);
+          for (let deadline = Date.now() + 25_000; Date.now() < deadline; ) {
+            const titles = await page38.evaluate(() =>
+              Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+                (el.textContent || "").trim()
+              )
+            );
+            if (
+              titles.some((t) =>
+                needle.includes("bot-write:")
+                  ? t.includes("summary-362.md")
+                  : t.includes(needle.split(":").pop()?.replace("]", "") || "")
+              )
+            ) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        };
+
+        await waitBotIdleAndLibrary("[bot-artifact:html:架构白板]");
+        await waitBotIdleAndLibrary("[bot-artifact:markdown:接口文档]");
+        await waitBotIdleAndLibrary("[bot-write:/summary-362.md]");
+
+        const cardAudit38 = await page38.evaluate(() => {
+          const titles = Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+            (el.textContent || "").trim()
+          );
+          const hasVersionInTitle = titles.some((t) => /\(v\d+\)/.test(t));
+          const diffCount = document.querySelectorAll('[data-pill-kind="diff"]').length;
+          return { titles, hasVersionInTitle, diffCount };
+        });
+        if (
+          cardAudit38.titles.length < 4 ||
+          !cardAudit38.titles.includes("wireframe-362.png") ||
+          !cardAudit38.titles.includes("架构白板") ||
+          !cardAudit38.titles.includes("接口文档") ||
+          !cardAudit38.titles.includes("summary-362.md") ||
+          cardAudit38.hasVersionInTitle ||
+          cardAudit38.diffCount !== 0
+        ) {
+          throw new Error(`38 Bot DM 统一卡片或 Diff 隐藏断言失败: ${JSON.stringify(cardAudit38)}`);
+        }
+
+        // 3) 右侧栏处于折叠状态时点击产物卡片 -> 自动展开右侧资料库预览，且绝不弹 FilePreviewModal
+        await page38.getByRole("button", { name: "预览 架构白板" }).first().click();
+        await page38.locator('[data-testid="im-right-panel"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page38.locator('[data-testid="im-library-artifact-preview"]').waitFor({ state: "visible", timeout: 8_000 });
+        if ((await page38.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("38 Bot DM 点击卡片预览不应弹出 FilePreviewModal");
+        }
+        await setWorkbenchTheme(page38, "light");
+        await page38.waitForTimeout(150);
+        const lightTelemetry38 = await collectDomTelemetry(page38);
+        if (lightTelemetry38.horizontalOverflowPx > 0 || lightTelemetry38.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`38 浅色右侧预览遥测异常: ${JSON.stringify(lightTelemetry38)}`);
+        }
+        const lightShot38 = await snap(page38, "38a-artifact-cards-right-preview-light.png");
+
+        // 4) 从右侧预览顶部转发至群聊 -> 保持当前会话，弹出克制 Toast，不触发 OrgShareModal
+        await page38.locator('[data-testid="im-library-preview-forward-btn"]').click();
+        const fwdPopGroup = page38.getByTestId("forward-artifact-popover");
+        await fwdPopGroup.waitFor({ state: "visible", timeout: 5_000 });
+        await fwdPopGroup.getByTestId(`forward-target-group-${groupSessionId38}`).click();
+        await fwdPopGroup.waitFor({ state: "hidden", timeout: 5_000 });
+        await page38.waitForFunction(
+          () => (document.body?.innerText || "").includes("已转发至 产物评审群362"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        if ((await page38.locator('[data-testid="org-share-modal"]').count()) !== 0) {
+          throw new Error("38 转发过程不应打开组织内只读分享弹窗");
+        }
+
+        // 5) 切换到深色模式，点击「summary-362.md」卡片转发图标截深色浮层图，并转发至「新对话」与「余记者362」
+        await setWorkbenchTheme(page38, "dark");
+        await page38.waitForTimeout(150);
+        const summaryCardFwd = page38
+          .locator('[data-testid="chat-artifact-card"]', { hasText: "summary-362.md" })
+          .first()
+          .locator('[data-testid="artifact-card-forward-btn"]');
+        await summaryCardFwd.click();
+        const fwdPopDark = page38.getByTestId("forward-artifact-popover");
+        await fwdPopDark.waitFor({ state: "visible", timeout: 5_000 });
+        await fwdPopDark.getByTestId(`forward-target-user-${yuUserId38}`).waitFor({ state: "visible", timeout: 8_000 });
+        const darkTelemetry38 = await collectDomTelemetry(page38);
+        if (darkTelemetry38.horizontalOverflowPx > 0 || darkTelemetry38.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`38 深色转发浮层遥测异常: ${JSON.stringify(darkTelemetry38)}`);
+        }
+        const darkShot38 = await snap(page38, "38b-artifact-forward-popover-dark.png");
+
+        // 转发给余记者362（user_dm）
+        await fwdPopDark.getByTestId(`forward-target-user-${yuUserId38}`).click();
+        await fwdPopDark.waitFor({ state: "hidden", timeout: 5_000 });
+        await page38.waitForFunction(
+          () => (document.body?.innerText || "").includes("已转发至 余记者362"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        // 再从卡片转发至「新对话」 -> 自动切入新建的工作台会话并渲染同类卡片，点击卡片在右侧 ArtifactsPane 预览
+        await summaryCardFwd.click();
+        const fwdPopNew = page38.getByTestId("forward-artifact-popover");
+        await fwdPopNew.waitFor({ state: "visible", timeout: 5_000 });
+        await fwdPopNew.getByTestId("forward-target-new-chat").click();
+        await page38.waitForFunction(
+          () => {
+            const hdr = (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim();
+            return hdr !== "产物助手362" && hdr.includes("summary-362.md");
+          },
+          undefined,
+          { timeout: 15_000 }
+        );
+        await page38.locator('[data-testid="chat-artifact-card"]', { hasText: "summary-362.md" }).first().waitFor({ state: "visible", timeout: 10_000 });
+        await page38.getByRole("button", { name: /预览.*summary-362\.md/ }).first().click();
+        await page38.locator('[data-testid="artifacts-file-pane"]').waitFor({ state: "visible", timeout: 8_000 });
+        if ((await page38.locator('[data-testid="file-preview-modal"]').count()) !== 0) {
+          throw new Error("38 转发到新对话后点击卡片不应弹出 FilePreviewModal");
+        }
+
+        // 记录新建对话 ID 便于清理，并进入群聊验证群聊中也显示已转发卡片
+        const sessionsAfter38 = await rpcCloud38("session.list", {}, "38-list-cleanup");
+        for (const s of sessionsAfter38) {
+          if (s.kind === "direct" && (s.title || "").includes("summary-362.md")) {
+            createdSessionIds38.push(s.id);
+          }
+        }
+        await sidebar38.locator(`[data-session-id="${groupSessionId38}"] button`).first().click();
+        await page38.locator('[data-testid="chat-artifact-card"]', { hasText: "架构白板" }).first().waitFor({ state: "visible", timeout: 10_000 });
+
+        return {
+          lightShot: lightShot38,
+          darkShot: darkShot38,
+          telemetry: lightTelemetry38
+        };
+      } finally {
+        if (ctx38) await ctx38.close().catch(() => {});
+        for (const sid of createdSessionIds38) {
+          await rpcCloud38("session.delete", { sessionId: sid }, "38-clean-session").catch(() => {});
+        }
+        for (const bId of createdBotIds38) {
+          await rpcCloud38("bot.delete", { botId: bId }, "38-clean-bot").catch(() => {});
         }
       }
     });

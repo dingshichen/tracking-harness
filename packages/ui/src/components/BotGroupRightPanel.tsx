@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Eye,
+  Forward,
   Loader2,
   MoreHorizontal,
   PanelRightClose,
@@ -27,16 +28,22 @@ import {
   isBotOrGroupSession,
   resolveActiveSession,
   useHarnessStore,
+  type ForwardArtifactSource,
   type ImRightPanelTab
 } from "../store/useHarnessStore.js";
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
-import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
+import {
+  buildImagePreviewDataUrl,
+  downloadWorkspaceOrChatFile,
+  loadWorkspaceFilePreview
+} from "../utils/file-preview.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { BotTasksPanel } from "./BotTasksPanel.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
+import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ModalBackdrop } from "./Modals.js";
 import { Button } from "../primitives/index.js";
 
@@ -54,6 +61,7 @@ interface LibraryEntryItem {
   iconName: string;
   mimeType?: string;
   createdAtMs: number;
+  forwardSource: ForwardArtifactSource;
   onOpen: () => void;
 }
 
@@ -131,6 +139,11 @@ export const BotGroupRightPanel: React.FC<{
   const [fileImgFailed, setFileImgFailed] = useState(false);
   const [fileViewMode, setFileViewMode] = useState<"preview" | "code">("preview");
   const [fileReloadNonce, setFileReloadNonce] = useState(0);
+  const [forwardPopoverState, setForwardPopoverState] = useState<{
+    key: string;
+    source: ForwardArtifactSource;
+  } | null>(null);
+  const forwardAnchorRef = useRef<HTMLElement | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
 
@@ -166,6 +179,7 @@ export const BotGroupRightPanel: React.FC<{
     setConfirmTarget(null);
     setConfirmSubmitting(false);
     setConfirmError(null);
+    setForwardPopoverState(null);
   }, [activeSession?.id, activeTab]);
 
   useEffect(() => {
@@ -392,6 +406,11 @@ export const BotGroupRightPanel: React.FC<{
         iconName: buildArtifactExportFileName(art),
         category: classifyLibraryCategoryFromArtifactKind(art.kind),
         createdAtMs: Date.parse(art.createdAt) || 0,
+        forwardSource: {
+          kind: "artifact",
+          artifact: art,
+          sourceSessionId: activeSession.id
+        },
         onOpen: () => {
           openImLibraryArtifact(art.artifactId);
         }
@@ -415,6 +434,14 @@ export const BotGroupRightPanel: React.FC<{
         subtitle: normPath !== `/${file.name}` ? normPath : undefined,
         category: file.category,
         createdAtMs: Date.parse(file.createdAt) || 0,
+        forwardSource: {
+          kind: "file",
+          path: normPath,
+          name: file.name,
+          mimeType: file.mimeType,
+          sizeBytes: file.sizeBytes,
+          sessionId: activeSession.id
+        },
         onOpen: () => {
           openImLibraryFile({
             path: normPath,
@@ -455,15 +482,49 @@ export const BotGroupRightPanel: React.FC<{
     previewArtifact.kind !== "json";
 
   const previewFileDisplayName = previewFileTarget
-    ? filePreview?.name ||
-      previewFileTarget.name ||
+    ? previewFileTarget.name ||
+      filePreview?.name ||
       extractLibraryFileName(previewFileTarget.path)
     : "";
   const previewFileMime = filePreview?.mimeType || previewFileTarget?.mimeType;
   const isPreviewFileMarkdown =
     filePreview?.kind === "text" &&
     isMarkdownFilename(previewFileDisplayName, previewFileMime);
+  const isPreviewFileHtmlOrSvg =
+    filePreview?.kind === "text" &&
+    (/\.(?:html?|xhtml|svg)$/i.test(previewFileDisplayName) ||
+      previewFileMime === "text/html" ||
+      previewFileMime === "image/svg+xml");
+  const canToggleFilePreviewMode = isPreviewFileMarkdown || isPreviewFileHtmlOrSvg;
   const previewFileImageDataUrl = buildImagePreviewDataUrl(filePreview);
+
+  const openForwardForButton = (
+    key: string,
+    source: ForwardArtifactSource,
+    buttonEl: HTMLElement
+  ) => {
+    if (forwardPopoverState?.key === key) {
+      setForwardPopoverState(null);
+      return;
+    }
+    forwardAnchorRef.current = buttonEl;
+    setForwardPopoverState({ key, source });
+  };
+
+  const handleDownloadPreviewFile = async () => {
+    if (!previewFileTarget) return;
+    try {
+      await downloadWorkspaceOrChatFile(client, {
+        path: previewFileTarget.path,
+        name: previewFileDisplayName,
+        mimeType: previewFileMime,
+        sessionId: previewFileTarget.sessionId ?? activeSession.id,
+        preview: filePreview
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "下载失败");
+    }
+  };
 
   const handleCopyPreviewText = async (text: string) => {
     await copyTextToClipboard(text, showToast);
@@ -787,6 +848,26 @@ export const BotGroupRightPanel: React.FC<{
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
+                  <button
+                    type="button"
+                    data-testid="im-library-preview-forward-btn"
+                    aria-label="转发"
+                    title="转发"
+                    onClick={(e) =>
+                      openForwardForButton(
+                        `preview-artifact:${previewArtifact.artifactId}`,
+                        {
+                          kind: "artifact",
+                          artifact: previewArtifact,
+                          sourceSessionId: activeSession.id
+                        },
+                        e.currentTarget
+                      )
+                    }
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
                 </div>
 
                 <div
@@ -846,7 +927,7 @@ export const BotGroupRightPanel: React.FC<{
                   >
                     {previewFileDisplayName}
                   </span>
-                  {isPreviewFileMarkdown && (
+                  {canToggleFilePreviewMode && (
                     <div className="flex shrink-0 items-center rounded-lg bg-hover p-0.5 text-[11px]">
                       <button
                         type="button"
@@ -890,6 +971,38 @@ export const BotGroupRightPanel: React.FC<{
                       )}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    aria-label="下载"
+                    title="下载"
+                    onClick={() => void handleDownloadPreviewFile()}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="im-library-preview-forward-btn"
+                    aria-label="转发"
+                    title="转发"
+                    onClick={(e) =>
+                      openForwardForButton(
+                        `preview-file:${previewFileTarget.path}`,
+                        {
+                          kind: "file",
+                          path: previewFileTarget.path,
+                          name: previewFileDisplayName,
+                          mimeType: previewFileMime,
+                          sizeBytes: filePreview?.sizeBytes ?? previewFileTarget.sizeBytes,
+                          sessionId: previewFileTarget.sessionId ?? activeSession.id
+                        },
+                        e.currentTarget
+                      )
+                    }
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
                 </div>
 
                 <div
@@ -931,7 +1044,15 @@ export const BotGroupRightPanel: React.FC<{
                       </div>
                     )
                   ) : filePreview?.kind === "text" ? (
-                    isPreviewFileMarkdown && fileViewMode === "preview" ? (
+                    isPreviewFileHtmlOrSvg && fileViewMode === "preview" ? (
+                      <iframe
+                        title={previewFileDisplayName}
+                        sandbox="allow-scripts"
+                        srcDoc={filePreview.textContent ?? ""}
+                        className="min-h-[360px] w-full flex-1 rounded-lg border border-subtle bg-canvas"
+                        style={{ colorScheme: theme }}
+                      />
+                    ) : isPreviewFileMarkdown && fileViewMode === "preview" ? (
                       <article className="font-editorial min-w-0 break-words leading-6 text-fg text-artifact-prose">
                         <MarkdownContent content={filePreview.textContent ?? ""} />
                       </article>
@@ -954,26 +1075,43 @@ export const BotGroupRightPanel: React.FC<{
             ) : (
               <div data-testid="im-library-list" className="space-y-0.5">
                 {libraryItems.map((item) => (
-                  <button
+                  <div
                     key={item.key}
-                    type="button"
-                    data-testid="im-library-item"
-                    data-library-category={item.category}
-                    onClick={item.onOpen}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover"
+                    className="group/lib flex items-center gap-1 rounded-lg pr-1 transition hover:bg-hover"
                   >
-                    <FileTypeIcon name={item.iconName} mimeType={item.mimeType} />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium text-fg">
-                        {item.title}
-                      </span>
-                      {item.subtitle && (
-                        <span className="mt-0.5 block truncate font-code text-[10.5px] text-fg-muted">
-                          {item.subtitle}
+                    <button
+                      type="button"
+                      data-testid="im-library-item"
+                      data-library-category={item.category}
+                      onClick={item.onOpen}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+                    >
+                      <FileTypeIcon name={item.iconName} mimeType={item.mimeType} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium text-fg">
+                          {item.title}
                         </span>
-                      )}
-                    </span>
-                  </button>
+                        {item.subtitle && (
+                          <span className="mt-0.5 block truncate font-code text-[10.5px] text-fg-muted">
+                            {item.subtitle}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="im-library-item-forward-btn"
+                      aria-label="转发"
+                      title="转发"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openForwardForButton(item.key, item.forwardSource, e.currentTarget);
+                      }}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted opacity-0 transition hover:bg-elevated hover:text-fg group-hover/lib:opacity-100 focus:opacity-100"
+                    >
+                      <Forward className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -1282,6 +1420,12 @@ export const BotGroupRightPanel: React.FC<{
           </div>
         </ModalBackdrop>
       )}
+      <ForwardArtifactPopover
+        open={Boolean(forwardPopoverState)}
+        anchorRef={forwardAnchorRef}
+        source={forwardPopoverState?.source ?? null}
+        onClose={() => setForwardPopoverState(null)}
+      />
     </aside>
   );
 };

@@ -1163,13 +1163,15 @@ export class SuperagentOrchestrator {
               newId("run"),
               {
                 type: "bot.file.produced",
+                ticketId: fact.ticketId,
                 file: {
                   ...fact.file,
                   category:
                     fact.file.category === "page" || fact.file.category === "app"
                       ? fact.file.category
                       : "file",
-                  botId: bot.id
+                  botId: bot.id,
+                  ticketId: fact.ticketId
                 }
               },
               { markUnreadForUsers: false }

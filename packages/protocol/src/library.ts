@@ -23,6 +23,7 @@ export const SessionLibraryFileRecordSchema = z.object({
   name: z.string().min(1),
   category: SessionLibraryCategorySchema.default("file"),
   botId: z.string().min(1).optional(),
+  ticketId: z.string().min(1).optional(),
   mimeType: z.string().optional(),
   sizeBytes: z.number().int().nonnegative().optional(),
   createdAt: z.string()

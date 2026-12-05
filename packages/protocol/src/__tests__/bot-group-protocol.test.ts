@@ -281,5 +281,42 @@ describe("superagent bot & group chat protocol contracts", () => {
     expect(classifyLibraryCategoryFromPath("/report.md")).toBe("page");
     expect(classifyLibraryCategoryFromArtifactKind("html")).toBe("page");
     expect(isExcludedLibraryFilePath("/.tracking-harness/bots/b1/MEMORY.md")).toBe(true);
+
+    // #362 协议扩展校验：message.completed.attachments 与 bot.file.produced.ticketId
+    const completedEv = HarnessEventSchema.parse({
+      type: "message.completed",
+      messageId: "msg_ast_362",
+      content: "请查看附带报告。",
+      attachments: [
+        {
+          id: "att_362_1",
+          kind: "file",
+          name: "report.md",
+          path: "/work/t1/report.md",
+          mimeType: "text/markdown",
+          sizeBytes: 256
+        }
+      ],
+      ticketId: "tkt_362"
+    });
+    expect(completedEv.type === "message.completed" && completedEv.attachments).toHaveLength(1);
+
+    const producedEv = HarnessEventSchema.parse({
+      type: "bot.file.produced",
+      ticketId: "tkt_362",
+      file: {
+        fileId: "file_362_1",
+        path: "/work/t1/chart.svg",
+        name: "chart.svg",
+        category: "page",
+        botId: "bot_1",
+        ticketId: "tkt_362",
+        mimeType: "image/svg+xml",
+        sizeBytes: 512,
+        createdAt: "2026-12-05T00:00:00.000Z"
+      }
+    });
+    expect(producedEv.type === "bot.file.produced" && producedEv.ticketId).toBe("tkt_362");
+    expect(producedEv.type === "bot.file.produced" && producedEv.file.ticketId).toBe("tkt_362");
   });
 });

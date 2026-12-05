@@ -5,7 +5,7 @@ import {
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import { Badge, Button } from "../primitives/index.js";
-import { resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
+import { resolveActiveSession, isBotOrGroupSession, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   buildImagePreviewDataUrl,
   formatPreviewFileSize,
@@ -40,6 +40,7 @@ export const FilePreviewModal: React.FC = () => {
     activeSessionId,
     activeEphemeralSession
   });
+  const isImSession = isBotOrGroupSession(activeSession);
   const effectiveSessionId =
     filePreviewTarget?.sessionId ?? activeSession?.id ?? activeSessionId ?? undefined;
 
@@ -117,7 +118,7 @@ export const FilePreviewModal: React.FC = () => {
     };
   }, [client, effectiveSessionId, filePreviewTarget, reloadNonce]);
 
-  if (!filePreviewTarget) return null;
+  if (!filePreviewTarget || isImSession) return null;
 
   const displayName =
     preview?.name || filePreviewTarget.name || extractBaseName(filePreviewTarget.path);

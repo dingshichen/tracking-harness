@@ -21,7 +21,6 @@ import {
   Folder,
   GitBranch,
   Globe,
-  Image as ImageIcon,
   Loader2,
   MessageSquare,
   Monitor,
@@ -38,10 +37,14 @@ import type {
   AttachmentRef,
   BotAvatar,
   ClarifyingQuestion,
-  FileDiffRecord,
-  WorkspaceFilePreviewResult
+  FileDiffRecord
 } from "@tracking-harness/protocol";
-import { getEnabledModels } from "@tracking-harness/protocol";
+import {
+  getEnabledModels,
+  inferMimeTypeFromFilename,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath
+} from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   formatDurationCompact,
@@ -71,6 +74,11 @@ import { BotAttentionCards } from "./AttentionCard.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import {
+  buildArtifactCardSubtitle,
+  buildFileCardSubtitle,
+  ChatArtifactCard
+} from "./ChatArtifactCard.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { LinkifiedText, MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -81,12 +89,13 @@ import {
   SKELETON_SHOW_DELAY_MS,
   useDelayedVisible
 } from "../primitives/index.js";
+import { buildArtifactExportFileName } from "../utils/artifact-export.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
-import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
 
-const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => (
-  <p className="whitespace-pre-line"><LinkifiedText text={text} /></p>
-);
+const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
+  if (!text.trim()) return null;
+  return <p className="whitespace-pre-line"><LinkifiedText text={text} /></p>;
+};
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -608,98 +617,6 @@ function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
   return <FileTypeIcon name={att.name} mimeType={att.mimeType ?? (att.kind === "image" ? "image/*" : undefined)} className="h-3.5 w-3.5" />;
 }
 
-/**
- * 用户消息中的图片附件缩略图卡片：按原始字节异步拉取缩略图并支持点击放大预览，加载异常时优雅回退为图标占位。
- *
- * @author ding.shichen
- */
-const UserImageAttachmentCard: React.FC<{
-  attachment: AttachmentRef;
-  sessionId?: string;
-  onOpenPreview: (initialData?: WorkspaceFilePreviewResult | null) => void;
-}> = ({ attachment, sessionId, onOpenPreview }) => {
-  const client = useHarnessStore((s) => s.client);
-  const [preview, setPreview] = useState<WorkspaceFilePreviewResult | null>(null);
-  const [loading, setLoading] = useState(Boolean(attachment.path));
-  const [imgError, setImgError] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    setImgError(false);
-    if (!attachment.path) {
-      setPreview(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    void loadWorkspaceFilePreview(client, {
-      path: attachment.path,
-      sessionId
-    })
-      .then((res) => {
-        if (!cancelled) {
-          setPreview(res);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setPreview(null);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [attachment.path, client, sessionId]);
-
-  const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
-  const dataUrl = buildImagePreviewDataUrl(preview);
-
-  return (
-    <button
-      type="button"
-      title={attachment.name}
-      aria-label={`预览图片 ${attachment.name}`}
-      data-testid="chat-image-attachment"
-      data-attachment-id={attachment.id}
-      data-attachment-kind={attachment.kind}
-      onClick={() => onOpenPreview(preview)}
-      className="group/att flex w-44 max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-strong bg-sidebar text-left text-xs text-fg transition hover:border-accent"
-    >
-      <span className="relative flex h-24 w-full items-center justify-center overflow-hidden border-b border-subtle bg-canvas">
-        {dataUrl && !imgError ? (
-          <img
-            data-testid="chat-image-thumbnail"
-            src={dataUrl}
-            alt={attachment.name}
-            onError={() => setImgError(true)}
-            className="h-full w-full object-cover transition-transform duration-200 group-hover/att:scale-[1.03]"
-          />
-        ) : (
-          <span
-            data-testid="chat-image-fallback"
-            className="flex flex-col items-center justify-center gap-1 text-fg-muted"
-          >
-            <ImageIcon className="h-5 w-5 text-accent" aria-hidden="true" />
-            <span className="text-[10px]">{loading ? "加载中..." : "图片"}</span>
-          </span>
-        )}
-      </span>
-      <span className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-1.5">
-        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate font-medium">{attachment.name}</span>
-        {sizeLabel && (
-          <span className="shrink-0 text-[10px] text-fg-muted">{sizeLabel}</span>
-        )}
-      </span>
-    </button>
-  );
-};
-
 interface AffectedFileSummary {
   filePath: string;
   additions: number;
@@ -1068,7 +985,8 @@ const UserMessageRow: React.FC = () => {
   const sendShortcut = useHarnessStore((s) => s.sendShortcut);
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
-  const openFilePreview = useHarnessStore((s) => s.openFilePreview);
+  const openArtifactFile = useHarnessStore((s) => s.openArtifactFile);
+  const openImLibraryFile = useHarnessStore((s) => s.openImLibraryFile);
   const openThread = useHarnessStore((s) => s.openThread);
   const showToast = useHarnessStore((s) => s.showToast);
   const actions = useContext(MessageActionsContext);
@@ -1281,109 +1199,133 @@ const UserMessageRow: React.FC = () => {
             testId={`dm-msg-sender-avatar-${message.id}`}
           />
         )}
-        <div
-          className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
-            isOtherMember ? "bg-sidebar" : "bg-composer"
-          } border text-fg text-chat-user ${
-            highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
-          }`}
-        >
-        {isEditing ? (
-          <div className="flex flex-col gap-2" data-testid="user-message-edit-box">
-            <textarea
-              ref={editTextareaRef}
-              data-testid="user-message-edit-input"
-              aria-label="编辑用户消息"
-              rows={3}
-              value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setIsEditing(false);
-                  return;
-                }
-                const isEnterSend =
-                  sendShortcut === "enter"
-                    ? e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey
-                    : e.key === "Enter" && (e.ctrlKey || e.metaKey);
-                if (isEnterSend) {
-                  e.preventDefault();
-                  submitEdit();
-                }
-              }}
-              className="w-full resize-y rounded-xl px-3 py-2 text-sm outline-none bg-canvas border border-strong text-fg"
-            />
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                data-testid="user-message-edit-cancel"
-                onClick={() => setIsEditing(false)}
-                className="rounded-lg px-2.5 py-1 text-xs transition hover:opacity-85 bg-sidebar border border-subtle text-fg-secondary"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="user-message-edit-submit"
-                disabled={isMutationBlocked}
-                onClick={submitEdit}
-                className="rounded-lg px-3 py-1 text-xs font-medium transition hover:opacity-90 disabled:opacity-50 bg-accent text-on-solid"
-              >
-                保存并重发
-              </button>
+        <div className={`flex min-w-0 flex-col gap-2 ${isOtherMember ? "items-start" : "items-end"}`}>
+          {(isEditing || Boolean(userCopyText.trim())) && (
+            <div
+              className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
+                isOtherMember ? "bg-sidebar" : "bg-composer"
+              } border text-fg text-chat-user ${
+                highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
+              }`}
+            >
+              {isEditing ? (
+                <div className="flex flex-col gap-2" data-testid="user-message-edit-box">
+                  <textarea
+                    ref={editTextareaRef}
+                    data-testid="user-message-edit-input"
+                    aria-label="编辑用户消息"
+                    rows={3}
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing) return;
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setIsEditing(false);
+                        return;
+                      }
+                      const isEnterSend =
+                        sendShortcut === "enter"
+                          ? e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey
+                          : e.key === "Enter" && (e.ctrlKey || e.metaKey);
+                      if (isEnterSend) {
+                        e.preventDefault();
+                        submitEdit();
+                      }
+                    }}
+                    className="w-full resize-y rounded-xl px-3 py-2 text-sm outline-none bg-canvas border border-strong text-fg"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      data-testid="user-message-edit-cancel"
+                      onClick={() => setIsEditing(false)}
+                      className="rounded-lg px-2.5 py-1 text-xs transition hover:opacity-85 bg-sidebar border border-subtle text-fg-secondary"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="user-message-edit-submit"
+                      disabled={isMutationBlocked}
+                      onClick={submitEdit}
+                      className="rounded-lg px-3 py-1 text-xs font-medium transition hover:opacity-90 disabled:opacity-50 bg-accent text-on-solid"
+                    >
+                      保存并重发
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <MessagePrimitive.Parts components={{ Text: UserMessageTextPart }} />
+              )}
             </div>
-          </div>
-        ) : (
-          <MessagePrimitive.Parts components={{ Text: UserMessageTextPart }} />
-        )}
-        {attachments.length > 0 && (
-          <div
-            data-testid="user-message-attachments"
-            className="flex min-w-0 flex-wrap items-start gap-1.5"
-          >
-            {attachments.map((att) => {
-              const sizeLabel = formatAttachmentSize(att.sizeBytes);
-              if (isImageAttachment(att)) {
-                return (
-                  <UserImageAttachmentCard
-                    key={att.id}
-                    attachment={att}
-                    sessionId={activeSessionId ?? undefined}
-                    onOpenPreview={(initialData) =>
-                      openFilePreview({
-                        path: att.path,
-                        name: att.name,
+          )}
+
+          {attachments.length > 0 && (
+            <div
+              data-testid="user-message-attachments"
+              className={`flex min-w-0 flex-wrap items-start gap-2 ${
+                isOtherMember ? "justify-start" : "justify-end"
+              }`}
+            >
+              {attachments.map((att) => {
+                const sizeLabel = formatAttachmentSize(att.sizeBytes);
+                const imgAtt = isImageAttachment(att);
+                if (imgAtt || att.kind === "file") {
+                  const openTarget = (initialData?: import("@tracking-harness/protocol").WorkspaceFilePreviewResult | null) => {
+                    const target = {
+                      path: att.path,
+                      name: att.name,
+                      mimeType: att.mimeType,
+                      sizeBytes: att.sizeBytes,
+                      sessionId: activeSessionId ?? undefined,
+                      ...(initialData ? { initialData } : {})
+                    };
+                    if (isImSession) {
+                      openImLibraryFile(target);
+                    } else {
+                      openArtifactFile(target);
+                    }
+                  };
+                  return (
+                    <ChatArtifactCard
+                      key={att.id}
+                      sourceKind="attachment"
+                      title={att.name}
+                      subtitle={buildFileCardSubtitle(att.name, {
                         mimeType: att.mimeType,
                         sizeBytes: att.sizeBytes,
-                        sessionId: activeSessionId ?? undefined,
-                        ...(initialData ? { initialData } : {})
-                      })
-                    }
-                  />
-                );
-              }
-              if (att.kind === "file") {
-                return (
-                  <button
-                    key={att.id}
-                    type="button"
-                    title={att.name}
-                    aria-label={`预览附件 ${att.name}`}
-                    data-testid="chat-file-attachment"
-                    data-attachment-id={att.id}
-                    data-attachment-kind={att.kind}
-                    onClick={() =>
-                      openFilePreview({
+                        path: att.path
+                      })}
+                      iconName={att.name}
+                      mimeType={att.mimeType ?? (imgAtt ? "image/*" : undefined)}
+                      isImage={imgAtt}
+                      imagePath={imgAtt ? att.path : undefined}
+                      previewSessionId={activeSessionId ?? undefined}
+                      attachmentId={att.id}
+                      attachmentKind={att.kind}
+                      primaryTestId={imgAtt ? "chat-image-attachment" : "chat-file-attachment"}
+                      primaryTitle={att.name}
+                      primaryAriaLabel={imgAtt ? `预览图片 ${att.name}` : `预览附件 ${att.name}`}
+                      forwardSource={{
+                        kind: "file",
                         path: att.path,
                         name: att.name,
                         mimeType: att.mimeType,
                         sizeBytes: att.sizeBytes,
                         sessionId: activeSessionId ?? undefined
-                      })
-                    }
-                    className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-strong bg-sidebar px-2.5 py-1 text-xs text-fg transition hover:border-accent hover:bg-hover"
+                      }}
+                      onOpenPreview={(initialData) => openTarget(initialData)}
+                    />
+                  );
+                }
+                return (
+                  <span
+                    key={att.id}
+                    title={att.name}
+                    data-attachment-id={att.id}
+                    data-attachment-kind={att.kind}
+                    className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs bg-sidebar border border-strong text-fg"
                   >
                     {renderAttachmentIcon(att)}
                     <span className="min-w-0 truncate font-medium">{att.name}</span>
@@ -1392,31 +1334,11 @@ const UserMessageRow: React.FC = () => {
                         {sizeLabel}
                       </span>
                     )}
-                  </button>
+                  </span>
                 );
-              }
-              return (
-                <span
-                  key={att.id}
-                  title={att.name}
-                  data-attachment-id={att.id}
-                  data-attachment-kind={att.kind}
-                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs bg-sidebar border border-strong text-fg"
-                >
-                  {renderAttachmentIcon(att)}
-                  <span className="min-w-0 truncate font-medium">{att.name}</span>
-                  {sizeLabel && (
-                    <span
-                      className="shrink-0 text-[10px] text-fg-muted"
-                    >
-                      {sizeLabel}
-                    </span>
-                  )}
-                </span>
-              );
-            })}
-          </div>
-        )}
+              })}
+            </div>
+          )}
         </div>
       </div>
 
@@ -1520,10 +1442,15 @@ const AssistantMessageRow: React.FC = () => {
   const pendingInterrupt = useHarnessStore((s) => s.pendingInterrupt);
   const diffs = storeMsg?.diffs ?? [];
   const artifacts = storeMsg?.artifacts ?? [];
+  const assistantAttachments = storeMsg?.attachments ?? EMPTY_ATTACHMENTS;
+  const producedFiles = storeMsg?.producedFiles ?? [];
+  const sessionArtifacts = useHarnessStore((s) => s.artifacts);
   const highlighted = useHarnessStore((s) => s.highlightedMessageId === message.id);
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
+  const openArtifactFile = useHarnessStore((s) => s.openArtifactFile);
   const openImLibraryArtifact = useHarnessStore((s) => s.openImLibraryArtifact);
+  const openImLibraryFile = useHarnessStore((s) => s.openImLibraryFile);
   const openTracePanel = useHarnessStore((s) => s.openTracePanel);
   const traceRuns = useHarnessStore((s) => s.traceRuns);
   const viewDensity = useHarnessStore((s) => s.viewDensity);
@@ -2066,47 +1993,232 @@ const AssistantMessageRow: React.FC = () => {
         })()
       )}
 
-      {/* Inline Diff & Artifact Pills */}
-      {(visibleDiffs.length > 0 || artifacts.length > 0) && (
-        <div className="mt-2.5 flex flex-wrap gap-2" data-message-pills>
-          {visibleDiffs.slice(-3).map((d) => (
-            <button
-              key={d.diffId}
-              type="button"
-              data-pill-kind="diff"
-              onClick={() => openDiff(d.diffId)}
-              className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85 bg-sidebar border border-subtle"
-            >
-              <FileDiff className="h-3.5 w-3.5 text-fg-secondary" />
-              <span className="font-code">{d.filePath}</span>
-              <span className="font-code text-diff-add-fg">
-                +{d.additions}
-              </span>
-              <span className="font-code text-diff-del-fg">
-                -{d.deletions}
-              </span>
-            </button>
-          ))}
-          {artifacts.slice(-2).map((a) => (
-            <button
-              key={a.artifactId}
-              type="button"
-              data-pill-kind="artifact"
-              onClick={() =>
-                isImSession
-                  ? openImLibraryArtifact(a.artifactId)
-                  : openArtifact(a.artifactId)
-              }
-              className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85 bg-accent-soft text-accent"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>
-                {a.title} (v{a.version})
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
+      {/* Inline Diff Pills & Unified Artifact Cards */}
+      {(() => {
+        const artifactCountByTitle = new Map<string, number>();
+        for (const art of sessionArtifacts) {
+          artifactCountByTitle.set(art.title, (artifactCountByTitle.get(art.title) ?? 0) + 1);
+        }
+        const coveredPaths = new Set<string>();
+        for (const art of artifacts) {
+          if (art.filePath) {
+            const norm = normalizeLibraryFilePath(art.filePath);
+            if (norm) coveredPaths.add(norm);
+          }
+        }
+        const openableAssistantAttachments = assistantAttachments.filter((att) => {
+          const isOpenable = att.kind === "file" || att.kind === "image" || isImageAttachment(att);
+          if (!isOpenable) return false;
+          const norm = normalizeLibraryFilePath(att.path);
+          if (norm) coveredPaths.add(norm);
+          return true;
+        });
+
+        const writableFileCards: Array<{
+          key: string;
+          path: string;
+          name: string;
+          mimeType?: string;
+          sizeBytes?: number;
+        }> = [];
+        const seenWrittenPaths = new Set<string>();
+
+        if (isImSession) {
+          for (const pf of producedFiles) {
+            const norm = normalizeLibraryFilePath(pf.path);
+            if (!norm || isExcludedLibraryFilePath(norm)) continue;
+            if (coveredPaths.has(norm) || seenWrittenPaths.has(norm)) continue;
+            seenWrittenPaths.add(norm);
+            writableFileCards.push({
+              key: `produced:${pf.fileId}:${norm}`,
+              path: norm,
+              name: pf.name,
+              mimeType: pf.mimeType,
+              sizeBytes: pf.sizeBytes
+            });
+          }
+        } else {
+          for (const tc of storeMsg?.toolCalls ?? []) {
+            if (tc.toolName !== "write_file" || tc.status !== "complete" || tc.isError) continue;
+            const args = tc.args ?? {};
+            const rawPath =
+              typeof args.file_path === "string"
+                ? args.file_path
+                : typeof args.path === "string"
+                  ? args.path
+                  : typeof args.target_file === "string"
+                    ? args.target_file
+                    : typeof args.filePath === "string"
+                      ? args.filePath
+                      : "";
+            const norm = normalizeLibraryFilePath(rawPath);
+            if (!norm || isExcludedLibraryFilePath(norm)) continue;
+            if (coveredPaths.has(norm) || seenWrittenPaths.has(norm)) continue;
+            seenWrittenPaths.add(norm);
+            const baseName = norm.split("/").filter(Boolean).pop() || norm;
+            writableFileCards.push({
+              key: `written:${tc.toolCallId}:${norm}`,
+              path: norm,
+              name: baseName,
+              mimeType: inferMimeTypeFromFilename(baseName)
+            });
+          }
+        }
+
+        const hasCards =
+          artifacts.length > 0 ||
+          openableAssistantAttachments.length > 0 ||
+          writableFileCards.length > 0;
+        if (visibleDiffs.length === 0 && !hasCards) return null;
+
+        return (
+          <div className="mt-2.5 flex w-full flex-col items-start gap-2" data-message-pills>
+            {visibleDiffs.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {visibleDiffs.slice(-3).map((d) => (
+                  <button
+                    key={d.diffId}
+                    type="button"
+                    data-pill-kind="diff"
+                    onClick={() => openDiff(d.diffId)}
+                    className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition hover:opacity-85 bg-sidebar border border-subtle"
+                  >
+                    <FileDiff className="h-3.5 w-3.5 text-fg-secondary" />
+                    <span className="font-code">{d.filePath}</span>
+                    <span className="font-code text-diff-add-fg">+{d.additions}</span>
+                    <span className="font-code text-diff-del-fg">-{d.deletions}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {hasCards && (
+              <div
+                data-testid="assistant-message-artifacts"
+                className="flex w-full flex-wrap items-start gap-2"
+              >
+                {artifacts.map((a) => {
+                  const showVer = a.version > 1 || (artifactCountByTitle.get(a.title) ?? 0) > 1;
+                  return (
+                    <ChatArtifactCard
+                      key={a.artifactId}
+                      sourceKind="artifact"
+                      pillKind="artifact"
+                      title={a.title}
+                      subtitle={buildArtifactCardSubtitle(a, { showVersion: showVer })}
+                      iconName={buildArtifactExportFileName(a)}
+                      forwardSource={{
+                        kind: "artifact",
+                        artifact: a,
+                        sourceSessionId: activeSessionId ?? undefined
+                      }}
+                      onOpenPreview={() =>
+                        isImSession
+                          ? openImLibraryArtifact(a.artifactId)
+                          : openArtifact(a.artifactId)
+                      }
+                    />
+                  );
+                })}
+                {openableAssistantAttachments.map((att) => {
+                  const imgAtt = isImageAttachment(att);
+                  const openTarget = (initialData?: import("@tracking-harness/protocol").WorkspaceFilePreviewResult | null) => {
+                    const target = {
+                      path: att.path,
+                      name: att.name,
+                      mimeType: att.mimeType,
+                      sizeBytes: att.sizeBytes,
+                      sessionId: activeSessionId ?? undefined,
+                      ...(initialData ? { initialData } : {})
+                    };
+                    if (isImSession) {
+                      openImLibraryFile(target);
+                    } else {
+                      openArtifactFile(target);
+                    }
+                  };
+                  return (
+                    <ChatArtifactCard
+                      key={att.id}
+                      sourceKind="attachment"
+                      title={att.name}
+                      subtitle={buildFileCardSubtitle(att.name, {
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                        path: att.path
+                      })}
+                      iconName={att.name}
+                      mimeType={att.mimeType ?? (imgAtt ? "image/*" : undefined)}
+                      isImage={imgAtt}
+                      imagePath={imgAtt ? att.path : undefined}
+                      previewSessionId={activeSessionId ?? undefined}
+                      attachmentId={att.id}
+                      attachmentKind={att.kind}
+                      primaryTestId={imgAtt ? "chat-image-attachment" : "chat-file-attachment"}
+                      primaryTitle={att.name}
+                      primaryAriaLabel={imgAtt ? `预览图片 ${att.name}` : `预览附件 ${att.name}`}
+                      forwardSource={{
+                        kind: "file",
+                        path: att.path,
+                        name: att.name,
+                        mimeType: att.mimeType,
+                        sizeBytes: att.sizeBytes,
+                        sessionId: activeSessionId ?? undefined
+                      }}
+                      onOpenPreview={(initialData) => openTarget(initialData)}
+                    />
+                  );
+                })}
+                {writableFileCards.map((wf) => {
+                  const isImg = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(wf.name) ||
+                    (wf.mimeType ?? "").toLowerCase().startsWith("image/");
+                  const openTarget = (initialData?: import("@tracking-harness/protocol").WorkspaceFilePreviewResult | null) => {
+                    const target = {
+                      path: wf.path,
+                      name: wf.name,
+                      mimeType: wf.mimeType,
+                      sizeBytes: wf.sizeBytes,
+                      sessionId: activeSessionId ?? undefined,
+                      ...(initialData ? { initialData } : {})
+                    };
+                    if (isImSession) {
+                      openImLibraryFile(target);
+                    } else {
+                      openArtifactFile(target);
+                    }
+                  };
+                  return (
+                    <ChatArtifactCard
+                      key={wf.key}
+                      sourceKind="produced-file"
+                      title={wf.name}
+                      subtitle={buildFileCardSubtitle(wf.name, {
+                        mimeType: wf.mimeType,
+                        sizeBytes: wf.sizeBytes,
+                        path: wf.path
+                      })}
+                      iconName={wf.name}
+                      mimeType={wf.mimeType}
+                      isImage={isImg}
+                      imagePath={isImg ? wf.path : undefined}
+                      previewSessionId={activeSessionId ?? undefined}
+                      primaryTitle={wf.name}
+                      forwardSource={{
+                        kind: "file",
+                        path: wf.path,
+                        name: wf.name,
+                        mimeType: wf.mimeType,
+                        sizeBytes: wf.sizeBytes,
+                        sessionId: activeSessionId ?? undefined
+                      }}
+                      onOpenPreview={(initialData) => openTarget(initialData)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {showAssistantActions && (
         <div

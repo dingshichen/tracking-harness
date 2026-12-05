@@ -8,6 +8,8 @@ export * from "./components/LoginView.js";
 export * from "./components/DesktopWindowControls.js";
 export * from "./components/LeftSidebar.js";
 export * from "./components/ContactsPopover.js";
+export * from "./components/ChatArtifactCard.js";
+export * from "./components/ForwardArtifactPopover.js";
 export * from "./components/SidebarListRow.js";
 export * from "./components/RightInspector.js";
 export * from "./components/BotGroupRightPanel.js";

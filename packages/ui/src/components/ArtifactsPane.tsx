@@ -1,16 +1,57 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, Code, Copy, Download, Eye, FolderDown, Loader2, MoreHorizontal, Share2, X } from "lucide-react";
+import {
+  AlertCircle,
+  Check,
+  Code,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  FolderDown,
+  Forward,
+  Loader2,
+  MoreHorizontal,
+  RotateCcw,
+  Share2,
+  X
+} from "lucide-react";
+import {
+  isMarkdownFilename,
+  type WorkspaceFilePreviewResult
+} from "@tracking-harness/protocol";
 import { Button, DropdownButton, Select } from "../primitives/index.js";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import {
+  resolveActiveSession,
+  useHarnessStore,
+  type ForwardArtifactSource
+} from "../store/useHarnessStore.js";
 import { buildArtifactExportFileName } from "../utils/artifact-export.js";
+import {
+  buildImagePreviewDataUrl,
+  downloadWorkspaceOrChatFile,
+  formatPreviewFileSize,
+  loadWorkspaceFilePreview
+} from "../utils/file-preview.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+
+function extractBaseName(filePath: string): string {
+  const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? filePath;
+}
 
 export const ArtifactsPane: React.FC = () => {
   const {
     authStatus,
     artifacts,
     activeArtifactId,
+    activeArtifactFile,
+    sessions,
+    activeSessionId,
+    activeEphemeralSession,
+    client,
     openArtifact,
     openShareModal,
     insertIntoComposer,
@@ -24,17 +65,36 @@ export const ArtifactsPane: React.FC = () => {
   const [savedWorkspace, setSavedWorkspace] = useState(false);
   const [paneWidth, setPaneWidth] = useState<number | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [filePreview, setFilePreview] = useState<WorkspaceFilePreviewResult | null>(
+    activeArtifactFile?.initialData ?? null
+  );
+  const [fileLoading, setFileLoading] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [fileImgFailed, setFileImgFailed] = useState(false);
+  const [fileReloadNonce, setFileReloadNonce] = useState(0);
   const ctxMenu = useOptionalContextMenu();
   const paneRef = useRef<HTMLElement>(null);
+  const forwardBtnRef = useRef<HTMLButtonElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+
+  const activeSession = resolveActiveSession({
+    sessions,
+    activeSessionId,
+    activeEphemeralSession
+  });
+  const effectiveSessionId =
+    activeArtifactFile?.sessionId ?? activeSession?.id ?? activeSessionId ?? undefined;
 
   const active =
     artifacts.find((a) => a.artifactId === activeArtifactId) ??
     artifacts[artifacts.length - 1];
-  const hasActive = Boolean(active && activeArtifactId);
+  const isArtifactMode = Boolean(active && activeArtifactId);
+  const isFileMode = !isArtifactMode && Boolean(activeArtifactFile);
+  const hasActive = isArtifactMode || isFileMode;
 
-  const versions = active
+  const versions = isArtifactMode && active
     ? artifacts
         .filter((a) => a.title === active.title)
         .slice()
@@ -51,6 +111,73 @@ export const ArtifactsPane: React.FC = () => {
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setForwardOpen(false);
+    setTab("preview");
+    if (!activeArtifactFile) {
+      setFilePreview(null);
+      setFileLoading(false);
+      setFileError(null);
+      setFileImgFailed(false);
+      return;
+    }
+
+    let cancelled = false;
+    const initial = activeArtifactFile.initialData ?? null;
+    setFileImgFailed(false);
+    setFileError(null);
+
+    if (initial) {
+      setFilePreview(initial);
+      setFileLoading(false);
+      if (initial.kind !== "text" || !initial.truncated) {
+        return;
+      }
+    } else {
+      setFilePreview(null);
+      setFileLoading(true);
+    }
+
+    void loadWorkspaceFilePreview(client, {
+      path: activeArtifactFile.path,
+      sessionId: effectiveSessionId,
+      maxLines: 1000,
+      bypassCache: fileReloadNonce > 0
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res) {
+          setFilePreview(res);
+          return;
+        }
+        if (!initial) {
+          const fallbackName =
+            activeArtifactFile.name ?? extractBaseName(activeArtifactFile.path);
+          setFilePreview({
+            path: activeArtifactFile.path,
+            name: fallbackName,
+            kind: "unsupported",
+            mimeType: activeArtifactFile.mimeType ?? "application/octet-stream",
+            sizeBytes: activeArtifactFile.sizeBytes ?? 0,
+            reason: "暂不支持预览此文件类型。"
+          });
+        }
+      })
+      .catch((err) => {
+        if (cancelled || initial) return;
+        setFileError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setFileLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeArtifactFile, client, effectiveSessionId, fileReloadNonce]);
 
   useLayoutEffect(() => {
     if (!hasActive) {
@@ -83,9 +210,285 @@ export const ArtifactsPane: React.FC = () => {
 
   useEffect(() => {
     setMoreMenuOpen(false);
-  }, [active?.artifactId, isCompactHeader]);
+  }, [active?.artifactId, activeArtifactFile?.path, isCompactHeader]);
+
+  if (!hasActive) return null;
+
+  if (isFileMode && activeArtifactFile) {
+    const displayName =
+      activeArtifactFile.name || filePreview?.name || extractBaseName(activeArtifactFile.path);
+    const displayPath = filePreview?.path || activeArtifactFile.path;
+    const displayMime = filePreview?.mimeType || activeArtifactFile.mimeType;
+    const displaySize = formatPreviewFileSize(
+      filePreview?.sizeBytes ?? activeArtifactFile.sizeBytes
+    );
+    const isMarkdown = filePreview?.kind === "text" && isMarkdownFilename(displayName, displayMime);
+    const isHtmlOrSvg =
+      filePreview?.kind === "text" &&
+      (/\.(?:html?|xhtml|svg)$/i.test(displayName) ||
+        displayMime === "text/html" ||
+        displayMime === "image/svg+xml");
+    const canTogglePreview = isMarkdown || isHtmlOrSvg;
+    const imageDataUrl = buildImagePreviewDataUrl(filePreview);
+
+    const fileForwardSource: ForwardArtifactSource = {
+      kind: "file",
+      path: displayPath,
+      name: displayName,
+      mimeType: displayMime,
+      sizeBytes: filePreview?.sizeBytes ?? activeArtifactFile.sizeBytes,
+      sessionId: effectiveSessionId
+    };
+
+    const handleCopyFileText = async () => {
+      if (filePreview?.kind !== "text" || typeof filePreview.textContent !== "string") return;
+      await copyTextToClipboard(filePreview.textContent, showToast, "已复制文件内容");
+      setCopied(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
+    };
+
+    const handleDownloadFile = async () => {
+      try {
+        await downloadWorkspaceOrChatFile(client, {
+          path: displayPath,
+          name: displayName,
+          mimeType: displayMime,
+          sessionId: effectiveSessionId,
+          preview: filePreview
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "下载失败");
+      }
+    };
+
+    return (
+      <section
+        ref={paneRef}
+        aria-label="产物预览"
+        data-testid="artifacts-file-pane"
+        className="@container flex h-full w-[44%] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+      >
+        <header
+          data-testid="artifact-pane-header"
+          className="flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1.5 px-2.5 border-b border-subtle"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span
+              role="heading"
+              aria-level={2}
+              aria-label={displayName}
+              title={displayName}
+              data-testid="artifact-header-title"
+              className="min-w-0 flex-1 truncate text-[13px] font-medium"
+            >
+              {displayName}
+            </span>
+            {displaySize && (
+              <span className="shrink-0 text-[11px] text-fg-muted">{displaySize}</span>
+            )}
+          </div>
+
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            {canTogglePreview && (
+              <div className="mr-0.5 flex shrink-0 rounded-lg p-0.5 text-[11px] bg-hover">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  data-testid="file-preview-mode-rendered"
+                  aria-pressed={tab === "preview"}
+                  onClick={() => setTab("preview")}
+                  className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
+                    tab === "preview" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
+                  }`}
+                >
+                  <Eye className="hidden h-3 w-3 2xl:inline" />
+                  <span>预览</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  data-testid="file-preview-mode-source"
+                  aria-pressed={tab === "code"}
+                  onClick={() => setTab("code")}
+                  className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
+                    tab === "code" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
+                  }`}
+                >
+                  <Code className="hidden h-3 w-3 2xl:inline" />
+                  <span>源码</span>
+                </Button>
+              </div>
+            )}
+            {filePreview?.kind === "text" && typeof filePreview.textContent === "string" && (
+              <Button
+                variant="ghost"
+                size="iconXs"
+                title="复制内容"
+                aria-label="复制内容"
+                onClick={() => void handleCopyFileText()}
+                className="text-fg"
+              >
+                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              </Button>
+            )}
+            <Button
+              ref={forwardBtnRef}
+              variant="ghost"
+              size="iconXs"
+              data-testid="artifact-forward-btn"
+              title="转发"
+              aria-label="转发"
+              aria-expanded={forwardOpen}
+              onClick={() => setForwardOpen((v) => !v)}
+              className="text-fg"
+            >
+              <Forward className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="iconXs"
+              title="下载文件"
+              aria-label="下载文件"
+              onClick={() => void handleDownloadFile()}
+              className="text-fg"
+            >
+              <Download className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="iconXs"
+              title="关闭产物面板"
+              aria-label="关闭产物面板"
+              onClick={() => openArtifact(null)}
+              className="text-fg"
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </header>
+
+        <div
+          data-testid="artifacts-preview-body"
+          data-preview-kind={fileLoading ? "loading" : fileError ? "error" : (filePreview?.kind ?? "unknown")}
+          className="slim-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-4"
+        >
+          {fileLoading ? (
+            <div
+              data-testid="file-preview-loading"
+              className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-2 text-xs text-fg-secondary"
+            >
+              <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+              <span>正在加载预览...</span>
+            </div>
+          ) : fileError ? (
+            <div
+              data-testid="file-preview-error"
+              className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-3 px-4 py-8 text-center"
+            >
+              <AlertCircle className="h-6 w-6 text-danger" aria-hidden="true" />
+              <div className="space-y-1">
+                <div className="text-sm font-medium text-fg">文件预览失败</div>
+                <div className="text-xs text-fg-secondary">{fileError}</div>
+              </div>
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => setFileReloadNonce((n) => n + 1)}
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>重试</span>
+              </Button>
+            </div>
+          ) : filePreview?.kind === "image" ? (
+            imageDataUrl && !fileImgFailed ? (
+              <div className="flex flex-1 items-center justify-center overflow-auto rounded-xl border border-subtle bg-sidebar p-4">
+                <img
+                  data-testid="file-preview-image"
+                  src={imageDataUrl}
+                  alt={displayName}
+                  onError={() => setFileImgFailed(true)}
+                  className="max-h-full max-w-full rounded-lg object-contain"
+                />
+              </div>
+            ) : (
+              <div
+                data-testid="file-preview-image-error"
+                className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-2 px-4 py-8 text-center"
+              >
+                <AlertCircle className="h-6 w-6 text-fg-muted" aria-hidden="true" />
+                <div className="text-sm font-medium text-fg">暂不支持预览</div>
+                <div className="text-xs text-fg-secondary">图片内容异常，暂不支持预览。</div>
+              </div>
+            )
+          ) : filePreview?.kind === "text" ? (
+            <div className="flex min-h-0 flex-1 flex-col gap-2">
+              {isHtmlOrSvg && tab === "preview" ? (
+                <iframe
+                  title={displayName}
+                  sandbox="allow-scripts"
+                  srcDoc={filePreview.textContent ?? ""}
+                  className="h-full min-h-[320px] w-full flex-1 rounded-lg border border-subtle bg-canvas"
+                  style={{ colorScheme: theme }}
+                />
+              ) : isMarkdown && tab === "preview" ? (
+                <article
+                  data-testid="file-preview-markdown"
+                  className="font-editorial min-w-0 break-words leading-7 text-fg text-artifact-prose"
+                >
+                  <MarkdownContent content={filePreview.textContent ?? ""} />
+                </article>
+              ) : (
+                <pre
+                  data-testid="file-preview-text"
+                  className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed text-fg"
+                >
+                  {filePreview.textContent ?? ""}
+                </pre>
+              )}
+              {filePreview.truncated && (
+                <div className="text-[11px] text-fg-muted">
+                  内容较长，当前仅展示前部分内容。
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              data-testid="file-preview-unsupported"
+              className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-3 px-4 py-8 text-center"
+            >
+              <FileText className="h-8 w-8 text-fg-muted" aria-hidden="true" />
+              <div className="space-y-1">
+                <div className="text-sm font-medium text-fg">暂不支持预览</div>
+                <div className="text-xs text-fg-secondary">
+                  {filePreview?.reason || "暂不支持预览此文件类型。"}
+                </div>
+                <div className="font-code break-all pt-1 text-[11px] text-fg-muted">
+                  {displayPath}
+                  {displaySize ? ` · ${displaySize}` : ""}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <ForwardArtifactPopover
+          open={forwardOpen}
+          anchorRef={forwardBtnRef}
+          source={fileForwardSource}
+          onClose={() => setForwardOpen(false)}
+        />
+      </section>
+    );
+  }
 
   if (!active || !activeArtifactId) return null;
+
+  const artifactForwardSource: ForwardArtifactSource = {
+    kind: "artifact",
+    artifact: active,
+    sourceSessionId: activeSessionId ?? undefined
+  };
 
   const versionCounts = new Map<number, number>();
   for (const item of versions) {
@@ -202,9 +605,9 @@ export const ArtifactsPane: React.FC = () => {
     >
       <header
         data-testid="artifact-pane-header"
-        className={`flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1.5 ${isCompactHeader ? "px-2" : "px-2.5"} border-b border-subtle`}
+        className="flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1 px-2 border-b border-subtle"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <span
             role="heading"
             aria-level={2}
@@ -232,9 +635,9 @@ export const ArtifactsPane: React.FC = () => {
           )}
         </div>
 
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center">
           <div
-            className="mr-0.5 flex shrink-0 rounded-lg p-0.5 text-[11px] bg-hover"
+            className="flex shrink-0 rounded-lg p-0.5 text-[11px] bg-hover"
           >
             <Button
               variant="ghost"
@@ -272,57 +675,82 @@ export const ArtifactsPane: React.FC = () => {
             {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           </Button>
           {isCompactHeader ? (
-            <DropdownButton
-              data-testid="artifact-more-actions-btn"
-              menuTestId="artifact-more-actions-menu"
-              menuAriaLabel="更多产物操作"
-              title="更多产物操作"
-              aria-label="更多产物操作"
-              variant="ghost"
-              size="iconXs"
-              hideChevron
-              open={moreMenuOpen}
-              onOpenChange={setMoreMenuOpen}
-              placement="bottom-end"
-              triggerClassName="text-fg"
-              icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-              items={[
-                {
-                  id: "artifact-save-workspace",
-                  label: savingWorkspace ? "保存中..." : "保存到工作区",
-                  testId: "artifact-menu-save-workspace-btn",
-                  disabled: savingWorkspace,
-                  icon: savingWorkspace ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : savedWorkspace ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <FolderDown className="h-3.5 w-3.5" />
-                  ),
-                  onSelect: () => void handleSaveToWorkspace()
-                },
-                ...(authStatus === "authenticated"
-                  ? [
-                      {
-                        id: "artifact-share",
-                        label: "组织内只读分享",
-                        testId: "artifact-menu-share-btn",
-                        icon: <Share2 className="h-3.5 w-3.5" />,
-                        onSelect: () => openShareModal("artifact", active.artifactId)
-                      }
-                    ]
-                  : []),
-                {
-                  id: "artifact-export",
-                  label: "导出产物",
-                  testId: "artifact-menu-export-btn",
-                  icon: <Download className="h-3.5 w-3.5" />,
-                  onSelect: handleDownload
-                }
-              ]}
-            />
+            <span ref={forwardBtnRef} className="inline-flex">
+              <DropdownButton
+                data-testid="artifact-more-actions-btn"
+                menuTestId="artifact-more-actions-menu"
+                menuAriaLabel="更多产物操作"
+                title="更多产物操作"
+                aria-label="更多产物操作"
+                variant="ghost"
+                size="iconXs"
+                hideChevron
+                open={moreMenuOpen}
+                onOpenChange={setMoreMenuOpen}
+                placement="bottom-end"
+                triggerClassName="text-fg"
+                icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                items={[
+                  {
+                    id: "artifact-forward",
+                    label: "转发",
+                    testId: "artifact-menu-forward-btn",
+                    icon: <Forward className="h-3.5 w-3.5" />,
+                    onSelect: () => {
+                      setMoreMenuOpen(false);
+                      setForwardOpen(true);
+                    }
+                  },
+                  {
+                    id: "artifact-save-workspace",
+                    label: savingWorkspace ? "保存中..." : "保存到工作区",
+                    testId: "artifact-menu-save-workspace-btn",
+                    disabled: savingWorkspace,
+                    icon: savingWorkspace ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : savedWorkspace ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <FolderDown className="h-3.5 w-3.5" />
+                    ),
+                    onSelect: () => void handleSaveToWorkspace()
+                  },
+                  ...(authStatus === "authenticated"
+                    ? [
+                        {
+                          id: "artifact-share",
+                          label: "组织内只读分享",
+                          testId: "artifact-menu-share-btn",
+                          icon: <Share2 className="h-3.5 w-3.5" />,
+                          onSelect: () => openShareModal("artifact", active.artifactId)
+                        }
+                      ]
+                    : []),
+                  {
+                    id: "artifact-export",
+                    label: "导出产物",
+                    testId: "artifact-menu-export-btn",
+                    icon: <Download className="h-3.5 w-3.5" />,
+                    onSelect: handleDownload
+                  }
+                ]}
+              />
+            </span>
           ) : (
             <>
+              <Button
+                ref={forwardBtnRef}
+                variant="ghost"
+                size="iconXs"
+                data-testid="artifact-forward-btn"
+                title="转发"
+                aria-label="转发"
+                aria-expanded={forwardOpen}
+                onClick={() => setForwardOpen((v) => !v)}
+                className="text-fg"
+              >
+                <Forward className="h-3.5 w-3.5" />
+              </Button>
               <Button
                 variant="ghost"
                 size="iconXs"
@@ -404,6 +832,13 @@ export const ArtifactsPane: React.FC = () => {
           </article>
         )}
       </div>
+
+      <ForwardArtifactPopover
+        open={forwardOpen}
+        anchorRef={forwardBtnRef}
+        source={artifactForwardSource}
+        onClose={() => setForwardOpen(false)}
+      />
     </section>
   );
 };

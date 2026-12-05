@@ -411,6 +411,7 @@ export async function createHarnessServer(
     if (!rawBaseName || rawBaseName === "." || rawBaseName === "..") {
       return reply.status(400).send({ error: "文件名无效，无法上传附件。" });
     }
+    const displayName = rawBaseName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "attachment";
     const safeName = rawBaseName.replace(/[^a-zA-Z0-9._-]/g, "_");
     if (!safeName || safeName === "." || safeName === "..") {
       return reply.status(400).send({ error: "文件名无效，无法上传附件。" });
@@ -447,7 +448,7 @@ export async function createHarnessServer(
     const attachment: AttachmentRef = {
       id: createId("att"),
       kind: resolved.kind,
-      name: safeName,
+      name: displayName,
       path: writeRes.path ?? relPath,
       mimeType: effectiveMimeType,
       sizeBytes: decoded.byteLength

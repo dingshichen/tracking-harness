@@ -210,11 +210,14 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     filePreviewTarget,
     setModalOpen,
     activeArtifactId,
+    activeArtifactFile,
     sessions,
     activeEphemeralSession,
     pendingSessionIsEphemeral,
     activeSessionId,
     artifacts,
+    imLibraryPreviewArtifactId,
+    imLibraryPreviewFile,
     connected,
     connectionError,
     client,
@@ -458,7 +461,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isImSession = isBotOrGroupSession(activeSession);
   const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace } =
     resolveRightPaneVisibility(openPanels, activeArtifactId, {
-      disableWorkbenchPanels: isImSession
+      disableWorkbenchPanels: isImSession,
+      activeArtifactFile
     });
   const isEphemeralActive = Boolean(
     activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
@@ -549,7 +553,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const rightInspectorVisible = effectiveRightInspectorOpen && !effectiveSideChatOpen;
   const hasRightSplit =
     !isImSession &&
-    ((showArtifact && artifacts.length > 0) || showDiff || showBrowser || showTrace);
+    ((showArtifact && (artifacts.length > 0 || Boolean(activeArtifactFile))) ||
+      showDiff ||
+      showBrowser ||
+      showTrace);
   const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
     viewportWidth,
     compactWorkspace,
@@ -572,6 +579,11 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       setTopCompactDrawer("inspector");
     }
   }, [effectiveRightInspectorOpen, activeThreadRootId]);
+  useEffect(() => {
+    if (imLibraryPreviewArtifactId || imLibraryPreviewFile) {
+      setTopCompactDrawer("inspector");
+    }
+  }, [imLibraryPreviewArtifactId, imLibraryPreviewFile]);
   const leftSidebarDeferredByWidth =
     !compactWorkspace && leftSidebarOpen && !renderLeftSidebarInline;
   const [deferredLeftOverlayOpen, setDeferredLeftOverlayOpen] = useState(false);
@@ -700,6 +712,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     hasOpenModal,
     showArtifact,
     activeArtifactId,
+    activeArtifactFile,
     showDiff,
     showBrowser,
     showTrace,
