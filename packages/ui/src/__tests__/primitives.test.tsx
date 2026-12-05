@@ -47,6 +47,24 @@ describe("UI primitives", () => {
     expect(activeIconBtn.className).toContain("p-1");
 
     rerender(
+      <Button variant="rowAction" size="iconXs">
+        行内操作
+      </Button>
+    );
+    const rowActionBtn = screen.getByRole("button", { name: "行内操作" });
+    expect(rowActionBtn.className).toContain("hover:bg-status-neutral-bg");
+    expect(rowActionBtn.className).not.toContain("hover:bg-hover");
+    expect(rowActionBtn.className).toContain("rounded-md");
+
+    rerender(
+      <Button variant="rowAction" size="iconXs" active>
+        行内操作
+      </Button>
+    );
+    expect(screen.getByRole("button", { name: "行内操作" }).className).toContain("bg-status-neutral-bg");
+    expect(screen.getByRole("button", { name: "行内操作" }).className).not.toContain("bg-hover");
+
+    rerender(
       <Button variant="danger" loading onClick={onClick}>
         删除中
       </Button>

@@ -45,6 +45,7 @@ import { AccountUsageSection } from "../components/AccountUsageSection.js";
 import { AppearancePreferencesSection } from "../components/AppearancePreferencesSection.js";
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
+import { SidebarListRow, SidebarRowActionButton } from "../components/SidebarListRow.js";
 import { RightInspector } from "../components/RightInspector.js";
 import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
@@ -27620,6 +27621,278 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       ).toBe("true");
     } finally {
       window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("#347 SidebarListRow 统一封装侧栏整行悬停/选中背景并将右侧操作收入同一容器内", () => {
+    const onMainClick = vi.fn();
+    const onActionClick = vi.fn();
+    const { rerender } = render(
+      <SidebarListRow
+        data-testid="unit-sidebar-row"
+        onClick={onMainClick}
+        actions={
+          <SidebarRowActionButton
+            revealOnHover
+            aria-label="行操作"
+            onClick={onActionClick}
+          >
+            <span>操作</span>
+          </SidebarRowActionButton>
+        }
+      >
+        <span>行标题</span>
+      </SidebarListRow>
+    );
+
+    const row = screen.getByTestId("unit-sidebar-row");
+    const mainBtn = screen.getByRole("button", { name: "行标题" });
+    const actionBtn = screen.getByRole("button", { name: "行操作" });
+    expect(row.className).toContain("rounded-lg");
+    expect(row.className).toContain("hover:bg-hover");
+    expect(row.contains(mainBtn)).toBe(true);
+    expect(row.contains(actionBtn)).toBe(true);
+    expect(mainBtn.className).not.toContain("hover:bg-hover");
+    expect(actionBtn.className).not.toContain("hover:bg-hover");
+    expect(actionBtn.className).toContain("hover:bg-status-neutral-bg");
+    expect(actionBtn.className).toContain("group-hover/row:opacity-100");
+
+    fireEvent.click(mainBtn);
+    fireEvent.click(actionBtn);
+    expect(onMainClick).toHaveBeenCalledTimes(1);
+    expect(onActionClick).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SidebarListRow
+        data-testid="unit-sidebar-row"
+        active
+        onClick={onMainClick}
+      >
+        <span>行标题</span>
+      </SidebarListRow>
+    );
+    expect(screen.getByTestId("unit-sidebar-row").className).toContain("bg-active");
+    expect(screen.getByRole("button", { name: "行标题" }).className).not.toContain("hover:bg-hover");
+  });
+
+  it("#347 LeftSidebar 新建对话、Bot、群聊、普通对话（含置顶/归档）及分组/分段标题共用统一行容器且保留全部操作", async () => {
+    const now = "2026-12-04T12:00:00.000Z";
+    const realCreateNewSession = useHarnessStore.getState().createNewSession;
+    const createNewSessionSpy = vi.fn(async () => undefined);
+
+    const botSession: SessionSummary = {
+      id: "sess-bot-347",
+      title: "巡检 Bot",
+      kind: "bot_dm",
+      botId: "bot-347",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      isUnread: false,
+      isPinned: false,
+      isArchived: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    const groupSession: SessionSummary = {
+      id: "sess-grp-347",
+      title: "研发协同群",
+      kind: "group",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      isUnread: false,
+      isPinned: false,
+      isArchived: false,
+      participants: [{ type: "bot", id: "bot-347", name: "巡检 Bot" }],
+      createdAt: now,
+      updatedAt: now
+    };
+    const pinnedSession: SessionSummary = {
+      id: "sess-pin-347",
+      title: "置顶任务347",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      isUnread: false,
+      isPinned: true,
+      isArchived: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    const chatSession: SessionSummary = {
+      id: "sess-chat-347",
+      title: "普通对话347",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      isUnread: false,
+      isPinned: false,
+      isArchived: false,
+      createdAt: now,
+      updatedAt: now
+    };
+    const archivedSession: SessionSummary = {
+      id: "sess-arch-347",
+      title: "已归档对话347",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 1,
+      isUnread: false,
+      isPinned: false,
+      isArchived: true,
+      createdAt: now,
+      updatedAt: now
+    };
+    const customGroup: SessionGroup = {
+      id: "sgrp-347",
+      name: "架构研究347",
+      sortOrder: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const preset347: EnvironmentPreset = {
+      id: "preset-347",
+      name: "测试预设347",
+      workspaceRoots: ["/repo"],
+      connectorIds: [],
+      permissionMode: "auto",
+      createdAt: now
+    };
+
+    try {
+      useHarnessStore.setState({
+        leftSidebarOpen: true,
+        executionMode: "cloud",
+        sessionsLoading: false,
+        activeSessionId: chatSession.id,
+        loadingSessionId: null,
+        sessions: [botSession, groupSession, pinnedSession, chatSession, archivedSession],
+        sessionGroups: [customGroup],
+        presets: [preset347],
+        bots: [
+          {
+            id: "bot-347",
+            name: "巡检 Bot",
+            instructions: "",
+            shareScope: "private",
+            sharedUserIds: [],
+            dmSessionId: botSession.id,
+            isOwner: true,
+            createdAt: now,
+            updatedAt: now
+          }
+        ],
+        environment: {
+          hostLabel: "云端沙箱",
+          mode: "sandbox",
+          platform: "linux",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: true,
+          gitRepoRoot: "/repo",
+          gitBranch: "main",
+          vncAvailable: false
+        },
+        createNewSession: createNewSessionSpy as never
+      });
+
+      render(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+
+      const sidebar = screen.getByLabelText("左侧导航栏");
+
+      // 1) 顶部「新建对话」行：主按钮与新建临时会话、预设下拉、新建 Worktree 按钮共处同一圆角容器
+      const newChatBtn = within(sidebar).getByRole("button", { name: /^新建对话$/ });
+      const newChatRow = newChatBtn.closest(".group\\/row") as HTMLElement;
+      expect(newChatRow).toBeTruthy();
+      expect(newChatRow.className).toContain("rounded-lg");
+      expect(newChatRow.className).toContain("hover:bg-hover");
+
+      const ephemeralBtn = within(sidebar).getByTestId("sidebar-new-ephemeral-session-btn");
+      const presetBtn = within(sidebar).getByRole("button", { name: "从环境预设新建对话" });
+      const worktreeBtn = within(sidebar).getByTestId("sidebar-new-worktree-session-btn");
+      for (const btn of [newChatBtn, ephemeralBtn, presetBtn, worktreeBtn]) {
+        expect(newChatRow.contains(btn)).toBe(true);
+        expect(btn.className).not.toContain("hover:bg-hover");
+      }
+
+      // 打开预设下拉时整行保持高亮，子按钮使用 rowAction 轻反馈而非 bg-hover
+      fireEvent.click(presetBtn);
+      expect(newChatRow.className).toContain("bg-hover");
+      expect(presetBtn.className).toContain("bg-status-neutral-bg");
+      expect(presetBtn.className).not.toContain("bg-hover");
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      fireEvent.click(newChatBtn);
+      fireEvent.click(ephemeralBtn);
+      fireEvent.click(worktreeBtn);
+      expect(createNewSessionSpy).toHaveBeenCalledTimes(3);
+
+      // 2) Bot、群聊、置顶、普通对话、已归档全部走统一 SidebarListRow
+      fireEvent.click(within(sidebar).getByText("已归档"));
+      for (const [sid, title, isActive] of [
+        [botSession.id, "巡检 Bot", false],
+        [groupSession.id, "研发协同群", false],
+        [pinnedSession.id, "置顶任务347", false],
+        [chatSession.id, "普通对话347", true],
+        [archivedSession.id, "已归档对话347", false]
+      ] as const) {
+        const row = sidebar.querySelector(`[data-session-id="${sid}"]`) as HTMLElement;
+        expect(row).toBeTruthy();
+        expect(row.className).toContain("rounded-lg");
+        if (isActive) {
+          expect(row.className).toContain("bg-active");
+        } else {
+          expect(row.className).toContain("hover:bg-hover");
+        }
+        const mainBtn = within(row).getByRole("button", { name: title });
+        const moreBtn = within(row).getByRole("button", { name: `对话操作：${title}` });
+        expect(mainBtn.className).not.toContain("hover:bg-hover");
+        expect(moreBtn.className).not.toContain("hover:bg-hover");
+        expect(moreBtn.className).not.toContain("mr-1");
+        expect(moreBtn.className).toContain("hover:bg-status-neutral-bg");
+      }
+
+      // 3) Bot / 群聊分段标题与会话分组标题：标题与右侧 + / 设置按钮同属一个圆角悬停容器
+      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
+      const botAddBtn = within(botsSection).getByTestId("sidebar-bots-section-add-btn");
+      const botHeaderRow = botAddBtn.closest(".group\\/row") as HTMLElement;
+      const botTitleBtn = within(botHeaderRow).getByRole("button", { name: "Bot" });
+      expect(botHeaderRow.className).toContain("rounded-lg");
+      expect(botHeaderRow.className).toContain("hover:bg-hover");
+      expect(botTitleBtn.className).not.toContain("hover:bg-hover");
+      expect(botAddBtn.className).not.toContain("hover:bg-hover");
+      expect(botAddBtn.className).not.toContain("opacity-0");
+
+      const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
+      const groupAddBtn = within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn");
+      const groupHeaderRow = groupAddBtn.closest(".group\\/row") as HTMLElement;
+      const groupTitleBtn = within(groupHeaderRow).getByRole("button", { name: "群聊" });
+      expect(groupHeaderRow.className).toContain("rounded-lg");
+      expect(groupHeaderRow.className).toContain("hover:bg-hover");
+      expect(groupTitleBtn.className).not.toContain("hover:bg-hover");
+      expect(groupAddBtn.className).not.toContain("hover:bg-hover");
+
+      const sessionGroupWrap = within(sidebar).getByTestId(`sidebar-session-group-${customGroup.id}`);
+      const grpSettingsBtn = within(sessionGroupWrap).getByRole("button", { name: "分组设置：架构研究347" });
+      const grpHeaderRow = grpSettingsBtn.closest(".group\\/row") as HTMLElement;
+      const grpToggleBtn = within(grpHeaderRow).getByRole("button", { name: "架构研究347" });
+      expect(grpHeaderRow.className).toContain("rounded-lg");
+      expect(grpHeaderRow.className).toContain("hover:bg-hover");
+      expect(grpToggleBtn.className).not.toContain("hover:bg-hover");
+      expect(grpSettingsBtn.className).not.toContain("hover:bg-hover");
+      expect(grpSettingsBtn.className).toContain("hover:bg-status-neutral-bg");
+    } finally {
+      useHarnessStore.setState({ createNewSession: realCreateNewSession });
     }
   });
 });

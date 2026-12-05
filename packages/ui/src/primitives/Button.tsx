@@ -6,7 +6,8 @@ export type ButtonVariant =
   | "ghost"
   | "soft"
   | "danger"
-  | "dangerSolid";
+  | "dangerSolid"
+  | "rowAction";
 
 export type ButtonSize = "xs" | "sm" | "md" | "icon" | "iconXs";
 
@@ -26,7 +27,8 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost: "bg-transparent text-fg-secondary hover:bg-hover hover:text-fg",
   soft: "bg-accent-soft text-accent hover:opacity-90",
   danger: "bg-danger/10 text-danger hover:bg-danger/20",
-  dangerSolid: "bg-danger-solid text-on-solid hover:bg-danger-solid-hover"
+  dangerSolid: "bg-danger-solid text-on-solid hover:bg-danger-solid-hover",
+  rowAction: "bg-transparent text-fg-secondary hover:bg-status-neutral-bg hover:text-fg"
 };
 
 const ACTIVE_VARIANT_CLASSES: Record<ButtonVariant, string> = {
@@ -35,7 +37,8 @@ const ACTIVE_VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost: "bg-hover text-fg",
   soft: "bg-accent-soft text-accent",
   danger: "bg-danger/20 text-danger",
-  dangerSolid: "bg-danger-solid-hover text-on-solid"
+  dangerSolid: "bg-danger-solid-hover text-on-solid",
+  rowAction: "bg-status-neutral-bg text-fg"
 };
 
 const SIZE_PADDING_CLASSES: Record<ButtonSize, string> = {
@@ -77,7 +80,11 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     ref
   ) => {
     const variantCls = active ? ACTIVE_VARIANT_CLASSES[variant] : VARIANT_CLASSES[variant];
-    const radiusCls = pill ? "rounded-full" : SIZE_RADIUS_CLASSES[size];
+    const radiusCls = pill
+      ? "rounded-full"
+      : variant === "rowAction"
+        ? "rounded-md"
+        : SIZE_RADIUS_CLASSES[size];
     return (
       <button
         ref={ref}
