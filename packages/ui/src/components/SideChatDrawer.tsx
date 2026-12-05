@@ -10,7 +10,7 @@ import {
   useOptionalContextMenu
 } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
-import { MarkdownContent } from "./MarkdownContent.js";
+import { LinkifiedText, MarkdownContent } from "./MarkdownContent.js";
 
 const NEAR_BOTTOM_THRESHOLD_PX = 32;
 
@@ -291,7 +291,7 @@ export const SideChatDrawer: React.FC<{
               {m.role === "assistant" && m.text ? (
                 <MarkdownContent content={m.text} compact />
               ) : (
-                m.text || (sideChatLoading ? "思考中..." : "")
+                <LinkifiedText text={m.text || (sideChatLoading ? "思考中..." : "")} />
               )}
             </div>
           ))

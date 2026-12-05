@@ -1,5 +1,7 @@
 import path from "node:path";
 import {
+  classifyLibraryCategoryFromPath,
+  isExcludedLibraryFilePath,
   normalizeLibraryFilePath,
   resolveAttachmentMimeAndKind,
   type ArtifactRecord,
@@ -24,11 +26,48 @@ import type { CloudSessionSpaceService } from "../services/cloud-session-space-s
 import type { BotDirectoryService } from "./bot-directory-service.js";
 import type { ChatEventStore } from "./chat-event-store.js";
 import {
+  buildUserDmPairKey,
   formatMessagePreview,
   mapBotAvatar,
   type BotRow,
   type ChatSessionRow
 } from "./types.js";
+
+const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+const CHAT_ATTACHMENT_PATH_RE = /^\/chat-attachments\/(att_[a-zA-Z0-9_-]+)\//;
+const TEXT_PREVIEW_EXT_RE =
+  /\.(?:txt|md|markdown|mdx|json|jsonl|yaml|yml|toml|ini|env|csv|tsv|xml|html|htm|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|cc|cpp|h|hpp|sh|bash|zsh|ps1|sql|log|svg)$/i;
+
+function isTextPreviewableAttachment(name: string, mimeType: string): boolean {
+  const cleanMime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (
+    cleanMime.startsWith("text/") ||
+    cleanMime === "application/json" ||
+    cleanMime === "application/xml" ||
+    cleanMime === "application/javascript" ||
+    cleanMime === "application/typescript" ||
+    cleanMime === "application/x-yaml" ||
+    cleanMime === "application/yaml" ||
+    cleanMime === "image/svg+xml"
+  ) {
+    return true;
+  }
+  return TEXT_PREVIEW_EXT_RE.test(name);
+}
+
+function resolveChatSessionTitle(
+  row: ChatSessionRow,
+  participants: readonly SessionParticipant[],
+  viewerUserId: string
+): string {
+  if (row.kind === "user_dm") {
+    const peer = participants.find((p) => p.type === "user" && p.id !== viewerUserId);
+    if (peer?.name) {
+      return peer.name;
+    }
+  }
+  return row.title;
+}
 
 /**
  * 私聊（bot_dm）与群聊（group）会话管理、成员权责、话题读取与资料库预览服务。
@@ -84,7 +123,18 @@ export class ChatSessionService {
       [cleanId]
     );
     const kind = res.rows[0]?.kind;
-    return kind === "bot_dm" || kind === "group";
+    return kind === "bot_dm" || kind === "user_dm" || kind === "group";
+  }
+
+  async getParticipantClearedBeforeSeq(sessionId: string, userId: string): Promise<number> {
+    const res = await this.db.query<{ cleared_before_seq: number | null }>(
+      `SELECT cleared_before_seq
+       FROM cc_session_participants
+       WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2
+       LIMIT 1`,
+      [sessionId, userId]
+    );
+    return Math.max(0, Number(res.rows[0]?.cleared_before_seq ?? 0));
   }
 
   async assertChatOrSpaceAccess(
@@ -96,7 +146,7 @@ export class ChatSessionService {
       [sessionId, actor.orgId]
     );
     const row = res.rows[0];
-    if (!row || (row.kind !== "bot_dm" && row.kind !== "group")) {
+    if (!row || (row.kind !== "bot_dm" && row.kind !== "user_dm" && row.kind !== "group")) {
       throw new HttpError(404, "SESSION_NOT_FOUND", "未找到对应的云端对话。");
     }
     if (row.kind === "bot_dm") {
@@ -118,9 +168,120 @@ export class ChatSessionService {
       [sessionId, actor.userId]
     );
     if (!memberRes.rows[0]) {
-      throw new HttpError(403, "FORBIDDEN", "你不是该群聊的成员。");
+      throw new HttpError(
+        403,
+        "FORBIDDEN",
+        row.kind === "user_dm" ? "无权访问该私聊对话。" : "你不是该群聊的成员。"
+      );
     }
     return row;
+  }
+
+  /**
+   * 幂等打开或创建同组织内两位活跃成员的一对一即时通讯会话（user_dm）。
+   * 首次新建尚未发送消息前，仅对发起方可见；对方将在收到首条消息或主动打开时显现。
+   * @author ding.shichen
+   */
+  async openOrCreateUserDmSession(
+    orgId: string,
+    actor: { userId: string; email: string; displayName: string },
+    peerUserId: string
+  ): Promise<SessionSummary> {
+    const cleanPeerId = peerUserId.trim();
+    if (!cleanPeerId) {
+      throw new HttpError(400, "INVALID_PARTICIPANTS", "缺少对话成员标识。");
+    }
+    if (cleanPeerId === actor.userId) {
+      throw new HttpError(400, "INVALID_PARTICIPANTS", "不能与自己发起一对一对话。");
+    }
+
+    const peerRes = await this.db.query<{ user_id: string; display_name: string }>(
+      `SELECT m.user_id, u.display_name
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       WHERE m.org_id = $1
+         AND m.user_id = $2
+         AND m.status = 'active'
+         AND u.status = 'active'
+       LIMIT 1`,
+      [orgId, cleanPeerId]
+    );
+    const peer = peerRes.rows[0];
+    if (!peer) {
+      throw new HttpError(404, "MEMBER_NOT_FOUND", "未找到可对话的组织成员。");
+    }
+
+    const pairKey = buildUserDmPairKey(actor.userId, cleanPeerId);
+    const peerName = peer.display_name || peer.user_id;
+
+    const { row, created } = await this.db.transaction(async (tx) => {
+      const existingRes = await tx.query<ChatSessionRow>(
+        `SELECT * FROM cc_cloud_sessions
+         WHERE org_id = $1 AND kind = 'user_dm' AND dm_pair_key = $2
+         LIMIT 1`,
+        [orgId, pairKey]
+      );
+      let sessionRow = existingRes.rows[0];
+      let isNew = false;
+
+      if (!sessionRow) {
+        const newSessionId = newId("sess");
+        const insertedRes = await tx.query<ChatSessionRow>(
+          `INSERT INTO cc_cloud_sessions (
+             id, org_id, owner_user_id, title, kind, dm_pair_key, session_status, space_status
+           ) VALUES ($1, $2, $3, $4, 'user_dm', $5, 'idle', 'stopped')
+           ON CONFLICT (org_id, dm_pair_key) WHERE kind = 'user_dm' AND dm_pair_key IS NOT NULL DO NOTHING
+           RETURNING *`,
+          [newSessionId, orgId, actor.userId, peerName, pairKey]
+        );
+        if (insertedRes.rows[0]) {
+          sessionRow = insertedRes.rows[0];
+          isNew = true;
+        } else {
+          const fallbackRes = await tx.query<ChatSessionRow>(
+            `SELECT * FROM cc_cloud_sessions
+             WHERE org_id = $1 AND kind = 'user_dm' AND dm_pair_key = $2
+             LIMIT 1`,
+            [orgId, pairKey]
+          );
+          sessionRow = fallbackRes.rows[0]!;
+        }
+      }
+
+      await tx.query(
+        `INSERT INTO cc_session_participants (
+           session_id, participant_type, participant_id, added_by_user_id, is_hidden, is_archived
+         ) VALUES ($1, 'user', $2, $3, FALSE, FALSE)
+         ON CONFLICT (session_id, participant_type, participant_id)
+         DO UPDATE SET is_hidden = FALSE, is_archived = FALSE`,
+        [sessionRow.id, actor.userId, actor.userId]
+      );
+
+      await tx.query(
+        `INSERT INTO cc_session_participants (
+           session_id, participant_type, participant_id, added_by_user_id, is_hidden
+         ) VALUES ($1, 'user', $2, $3, $4)
+         ON CONFLICT (session_id, participant_type, participant_id) DO NOTHING`,
+        [sessionRow.id, cleanPeerId, actor.userId, isNew]
+      );
+
+      return { row: sessionRow, created: isNew };
+    });
+
+    if (created) {
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "user_dm.create",
+        targetType: "session",
+        targetId: row.id,
+        result: "success",
+        detail: { peerUserId: cleanPeerId }
+      });
+    }
+
+    return this.buildChatSessionSummary(row, actor.userId);
   }
 
   async createGroupSession(
@@ -343,6 +504,9 @@ export class ChatSessionService {
   ): Promise<SessionSummary> {
     const row = await this.assertChatOrSpaceAccess(sessionId, { userId: actor.userId, orgId });
     if (patch.title !== undefined) {
+      if (row.kind === "bot_dm" || row.kind === "user_dm") {
+        throw new HttpError(400, "INVALID_TITLE", "一对一私聊不支持重命名。");
+      }
       if (row.kind === "group" && row.owner_user_id !== actor.userId) {
         throw new HttpError(403, "FORBIDDEN", "只有群主可以修改群名称。");
       }
@@ -398,6 +562,39 @@ export class ChatSessionService {
     const row = await this.assertChatOrSpaceAccess(sessionId, { userId: actor.userId, orgId });
     if (row.kind === "bot_dm") {
       throw new HttpError(400, "CANNOT_DELETE_BOT_DM", "Bot 私聊会话不可单独删除，如需清理请直接删除对应 Bot。");
+    }
+    if (row.kind === "user_dm") {
+      const currentSeq = Math.max(0, Number(row.last_seq ?? 0));
+      this.eventStore.revokeSessionSubscriber(row.id, actor.userId);
+      await this.db.transaction(async (tx) => {
+        await tx.query(
+          `UPDATE cc_session_participants
+           SET is_hidden = TRUE,
+               cleared_before_seq = GREATEST(cleared_before_seq, $3),
+               is_unread = FALSE,
+               is_pinned = FALSE,
+               is_archived = FALSE
+           WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+          [row.id, actor.userId, currentSeq]
+        );
+        await tx.query(
+          `UPDATE cc_user_cloud_preferences
+           SET last_active_session_id = NULL, updated_at = NOW()
+           WHERE org_id = $1 AND user_id = $2 AND last_active_session_id = $3`,
+          [orgId, actor.userId, row.id]
+        );
+      });
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "user_dm.delete_history",
+        targetType: "session",
+        targetId: row.id,
+        result: "success",
+        detail: { clearedBeforeSeq: currentSeq }
+      });
+      return { deleted: true };
     }
     if (row.owner_user_id !== actor.userId) {
       throw new HttpError(403, "FORBIDDEN", "只有群主可以解散群聊，普通成员可选择退出群聊。");
@@ -466,6 +663,7 @@ export class ChatSessionService {
       .filter((r) => (r.participant_type === "user" ? Boolean(r.user_name) : Boolean(r.bot_name)))
       .map((r) => {
         const canRemove =
+          Boolean(opts?.groupOwnerUserId) &&
           Boolean(opts?.viewerUserId) &&
           !(r.participant_type === "user" && r.participant_id === opts?.viewerUserId) &&
           (opts?.groupOwnerUserId === opts?.viewerUserId ||
@@ -486,8 +684,13 @@ export class ChatSessionService {
         viewerUserId,
         groupOwnerUserId: row.kind === "group" ? row.owner_user_id : undefined
       }),
-      this.db.query<{ is_unread: boolean; is_pinned: boolean; is_archived: boolean }>(
-        `SELECT is_unread, is_pinned, is_archived
+      this.db.query<{
+        is_unread: boolean;
+        is_pinned: boolean;
+        is_archived: boolean;
+        cleared_before_seq: number | null;
+      }>(
+        `SELECT is_unread, is_pinned, is_archived, cleared_before_seq
          FROM cc_session_participants
          WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2
          LIMIT 1`,
@@ -495,18 +698,22 @@ export class ChatSessionService {
       )
     ]);
     const mine = myStateRes.rows[0];
+    const lastSeq = Number(row.last_seq ?? 0);
+    const clearedBeforeSeq = Math.max(0, Number(mine?.cleared_before_seq ?? 0));
+    const visiblePreview =
+      lastSeq > clearedBeforeSeq && row.last_message_preview ? row.last_message_preview : undefined;
     return {
       id: row.id,
-      title: row.title,
+      title: resolveChatSessionTitle(row, participants, viewerUserId),
       kind: row.kind,
       ...(row.bot_id ? { botId: row.bot_id } : {}),
       ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
-      ...(row.last_message_preview ? { lastMessagePreview: row.last_message_preview } : {}),
+      ...(visiblePreview ? { lastMessagePreview: visiblePreview } : {}),
       participants,
       status: "idle",
       permissionMode: "auto",
       workspaceRoot: "",
-      lastSeq: Number(row.last_seq ?? 0),
+      lastSeq,
       isUnread: Boolean(mine?.is_unread ?? false),
       isPinned: Boolean(mine?.is_pinned ?? false),
       isArchived: Boolean(mine?.is_archived ?? false),
@@ -522,17 +729,20 @@ export class ChatSessionService {
         my_unread: boolean;
         my_pinned: boolean;
         my_archived: boolean;
+        my_cleared_before_seq: number | null;
       }
     >(
-      `SELECT s.*, p.is_unread AS my_unread, p.is_pinned AS my_pinned, p.is_archived AS my_archived
+      `SELECT s.*, p.is_unread AS my_unread, p.is_pinned AS my_pinned,
+              p.is_archived AS my_archived, p.cleared_before_seq AS my_cleared_before_seq
        FROM cc_cloud_sessions s
        JOIN cc_session_participants p
          ON p.session_id = s.id AND p.participant_type = 'user' AND p.participant_id = $2
        LEFT JOIN cc_bots b ON s.kind = 'bot_dm' AND b.id = s.bot_id
        WHERE s.org_id = $1
-         AND s.kind IN ('bot_dm', 'group')
+         AND s.kind IN ('bot_dm', 'user_dm', 'group')
+         AND p.is_hidden = FALSE
          AND (
-           s.kind = 'group'
+           s.kind IN ('group', 'user_dm')
            OR (
              b.id IS NOT NULL
              AND (
@@ -586,6 +796,7 @@ export class ChatSessionService {
       const list = partBySession.get(r.session_id) ?? [];
       const groupOwner = ownerBySession.get(r.session_id);
       const canRemove =
+        Boolean(groupOwner) &&
         !(r.participant_type === "user" && r.participant_id === userId) &&
         (groupOwner === userId || r.added_by_user_id === userId);
       list.push({
@@ -598,24 +809,75 @@ export class ChatSessionService {
       partBySession.set(r.session_id, list);
     }
 
-    return res.rows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      kind: row.kind,
-      ...(row.bot_id ? { botId: row.bot_id } : {}),
-      ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
-      ...(row.last_message_preview ? { lastMessagePreview: row.last_message_preview } : {}),
-      participants: partBySession.get(row.id) ?? [],
-      status: "idle",
-      permissionMode: "auto",
-      workspaceRoot: "",
-      lastSeq: Number(row.last_seq ?? 0),
-      isUnread: Boolean(row.my_unread),
-      isPinned: Boolean(row.my_pinned),
-      isArchived: Boolean(row.my_archived),
-      createdAt: toIso(row.created_at),
-      updatedAt: toIso(row.updated_at)
+    return res.rows.map((row) => {
+      const participants = partBySession.get(row.id) ?? [];
+      const lastSeq = Number(row.last_seq ?? 0);
+      const clearedBeforeSeq = Math.max(0, Number(row.my_cleared_before_seq ?? 0));
+      const visiblePreview =
+        lastSeq > clearedBeforeSeq && row.last_message_preview ? row.last_message_preview : undefined;
+      return {
+        id: row.id,
+        title: resolveChatSessionTitle(row, participants, userId),
+        kind: row.kind,
+        ...(row.bot_id ? { botId: row.bot_id } : {}),
+        ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
+        ...(visiblePreview ? { lastMessagePreview: visiblePreview } : {}),
+        participants,
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq,
+        isUnread: Boolean(row.my_unread),
+        isPinned: Boolean(row.my_pinned),
+        isArchived: Boolean(row.my_archived),
+        createdAt: toIso(row.created_at),
+        updatedAt: toIso(row.updated_at)
+      };
+    });
+  }
+
+  private async filterMissingBotFiles(
+    row: ChatSessionRow,
+    files: SessionLibraryFileRecord[]
+  ): Promise<SessionLibraryFileRecord[]> {
+    const pathsByBot = new Map<string, string[]>();
+    for (const file of files) {
+      const botId = file.botId ?? row.bot_id;
+      if (!botId) continue;
+      const paths = pathsByBot.get(botId) ?? [];
+      paths.push(file.path);
+      pathsByBot.set(botId, paths);
+    }
+
+    const missingByBot = new Map<string, Set<string>>();
+    await Promise.all(Array.from(pathsByBot, async ([botId, paths]) => {
+      try {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) {
+          missingByBot.set(botId, new Set(paths));
+          return;
+        }
+        // 查询资料库不唤醒已停止的沙箱；只在明确不存在时移除条目。
+        const endpoint = await this.sandboxManager.getSandbox(bot.runtime_space_id);
+        if (endpoint?.status !== "running") return;
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (endpoint.internalToken) headers["x-harness-internal-token"] = endpoint.internalToken;
+        const response = await fetch(`${endpoint.serverUrl}/internal/superagent/files/check`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(paths),
+          signal: AbortSignal.timeout(2_000)
+        });
+        if (!response.ok) return;
+        const payload = (await response.json()) as { missingPaths?: string[] };
+        if (Array.isArray(payload.missingPaths)) {
+          missingByBot.set(botId, new Set(payload.missingPaths));
+        }
+      } catch {
+        // 沙箱暂不可达或正在升级时，保留历史记录。
+      }
     }));
+    return files.filter((file) => !missingByBot.get(file.botId ?? row.bot_id ?? "")?.has(file.path));
   }
 
   async getChatSessionDetail(
@@ -626,6 +888,7 @@ export class ChatSessionService {
     limit = 300
   ): Promise<SessionDetail> {
     const row = await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
+    const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(sessionId, userId);
     await this.db
       .query(
         `UPDATE cc_session_participants
@@ -639,10 +902,10 @@ export class ChatSessionService {
       this.buildChatSessionSummary(row, userId),
       afterSeq > 0
         ? this.eventStore
-            .readAfter(sessionId, afterSeq, userId, limit)
+            .readAfter(sessionId, afterSeq, userId, limit, clearedBeforeSeq)
             .then((events) => ({ events, hasMore: false }))
-        : this.eventStore.readRecent(sessionId, limit, userId),
-      this.hooks.listSessionTickets
+        : this.eventStore.readRecent(sessionId, limit, userId, clearedBeforeSeq),
+      row.kind !== "user_dm" && this.hooks.listSessionTickets
         ? this.hooks.listSessionTickets(sessionId, userId)
         : Promise.resolve({ tickets: [] as BotTicketCard[], pendingAttentions: [] as BotTicketAttention[] }),
       row.kind === "bot_dm" && row.bot_id
@@ -665,9 +928,27 @@ export class ChatSessionService {
       if (env.event.type === "artifact.emitted") {
         artifacts.push(env.event.artifact);
       } else if (env.event.type === "bot.file.produced") {
-        libraryFileMap.set(normalizeLibraryFilePath(env.event.file.path), env.event.file);
+        const normPath = normalizeLibraryFilePath(env.event.file.path);
+        if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+        libraryFileMap.set(normPath, { ...env.event.file, path: normPath });
+      } else if (row.kind === "user_dm" && env.event.type === "message.user") {
+        for (const att of env.event.attachments ?? []) {
+          const normPath = normalizeLibraryFilePath(att.path);
+          if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+          libraryFileMap.set(normPath, {
+            fileId: att.id,
+            path: normPath,
+            name: att.name,
+            category: classifyLibraryCategoryFromPath(att.name, att.mimeType),
+            ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+            ...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {}),
+            createdAt: env.timestamp
+          });
+        }
       }
     }
+
+    const libraryFiles = Array.from(libraryFileMap.values());
 
     const environment: EnvironmentInfo = {
       hostLabel: "云端沙箱",
@@ -688,7 +969,7 @@ export class ChatSessionService {
       tickets: ticketBundle.tickets,
       pendingAttentions: ticketBundle.pendingAttentions,
       ...(botProfile ? { botProfile } : {}),
-      libraryFiles: Array.from(libraryFileMap.values()),
+      libraryFiles: row.kind === "user_dm" ? libraryFiles : await this.filterMissingBotFiles(row, libraryFiles),
       hasMoreEvents: eventResult.hasMore
     };
   }
@@ -703,10 +984,11 @@ export class ChatSessionService {
     events: HarnessEventEnvelope[];
     tickets: BotTicketCard[];
   }> {
-    await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
+    const row = await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
+    const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(sessionId, userId);
     const [{ rootEvent, events }, tickets] = await Promise.all([
-      this.eventStore.readThread(sessionId, rootMessageId, userId),
-      this.hooks.listThreadTickets
+      this.eventStore.readThread(sessionId, rootMessageId, userId, clearedBeforeSeq),
+      row.kind !== "user_dm" && this.hooks.listThreadTickets
         ? this.hooks.listThreadTickets(sessionId, rootMessageId)
         : Promise.resolve([])
     ]);
@@ -777,6 +1059,17 @@ export class ChatSessionService {
       }
     }
 
+    if (row.kind === "user_dm") {
+      await this.db
+        .query(
+          `UPDATE cc_session_participants
+           SET is_hidden = FALSE
+           WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+          [row.id, sender.userId]
+        )
+        .catch(() => {});
+    }
+
     const previewText =
       row.kind === "group"
         ? formatMessagePreview(text || "[附件]", sender.displayName)
@@ -808,18 +1101,20 @@ export class ChatSessionService {
       }
     );
 
-    await this.hooks.onChatMessageAppended?.({
-      orgId,
-      session: row,
-      messageId,
-      threadRootId,
-      replyToMessageId,
-      replyTargetBotId,
-      sender,
-      content: input.content,
-      attachments,
-      timestamp: env.timestamp
-    });
+    if (row.kind !== "user_dm") {
+      await this.hooks.onChatMessageAppended?.({
+        orgId,
+        session: row,
+        messageId,
+        threadRootId,
+        replyToMessageId,
+        replyTargetBotId,
+        sender,
+        content: input.content,
+        attachments,
+        timestamp: env.timestamp
+      });
+    }
 
     await this.cloudSessionSpaceService
       .recordLastActiveSessionId(orgId, sender.userId, row.id)
@@ -889,10 +1184,36 @@ export class ChatSessionService {
       }
     }
 
+    if (buffer.length === 0) {
+      throw new HttpError(400, "INVALID_UPLOAD", "附件内容不能为空。");
+    }
+    if (buffer.length > CHAT_ATTACHMENT_MAX_BYTES) {
+      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "附件大小不能超过 10MB。");
+    }
+
+    const attId = newId("att");
+    const storagePath = `/chat-attachments/${attId}/${safeName}`;
+    await this.db.query(
+      `INSERT INTO cc_chat_attachments (
+         id, org_id, session_id, uploader_user_id, name, mime_type, kind, byte_size, data_base64
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [
+        attId,
+        orgId,
+        row.id,
+        actor.userId,
+        safeName,
+        meta.mimeType,
+        meta.kind,
+        buffer.length,
+        input.contentBase64
+      ]
+    );
+
     return {
-      id: newId("att"),
+      id: attId,
       name: safeName,
-      path: `/uploads/${safeName}`,
+      path: storagePath,
       mimeType: meta.mimeType,
       kind: meta.kind,
       sizeBytes: buffer.length
@@ -906,7 +1227,102 @@ export class ChatSessionService {
   ): Promise<WorkspaceFilePreviewResult> {
     const row = await this.assertChatOrSpaceAccess(input.sessionId, { userId, orgId });
     const normPath = normalizeLibraryFilePath(input.path);
-    const events = await this.eventStore.readAfter(row.id, 0, userId, 1000);
+    const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(row.id, userId);
+
+    const attMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
+    if (attMatch?.[1]) {
+      const attId = attMatch[1];
+      const attRes = await this.db.query<{
+        id: string;
+        uploader_user_id: string;
+        name: string;
+        mime_type: string;
+        kind: "image" | "file";
+        byte_size: number;
+        data_base64: string;
+      }>(
+        `SELECT id, uploader_user_id, name, mime_type, kind, byte_size, data_base64
+         FROM cc_chat_attachments
+         WHERE id = $1 AND org_id = $2 AND session_id = $3
+         LIMIT 1`,
+        [attId, orgId, row.id]
+      );
+      const att = attRes.rows[0];
+      if (!att) {
+        throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+      }
+      if (clearedBeforeSeq > 0) {
+        const visibleEvents = await this.eventStore.readAfter(
+          row.id,
+          0,
+          userId,
+          1000,
+          clearedBeforeSeq
+        );
+        const isInVisibleEvents = visibleEvents.some(
+          (env) =>
+            env.event.type === "message.user" &&
+            (env.event.attachments ?? []).some(
+              (item) => item.id === att.id || normalizeLibraryFilePath(item.path) === normPath
+            )
+        );
+        if (!isInVisibleEvents) {
+          const allEvents = await this.eventStore.readAfter(row.id, 0, userId, 1000, 0);
+          const wasSentBeforeClear = allEvents.some(
+            (env) =>
+              env.seq <= clearedBeforeSeq &&
+              env.event.type === "message.user" &&
+              (env.event.attachments ?? []).some(
+                (item) => item.id === att.id || normalizeLibraryFilePath(item.path) === normPath
+              )
+          );
+          if (wasSentBeforeClear || att.uploader_user_id !== userId) {
+            throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+          }
+        }
+      }
+      if (att.kind === "image") {
+        return {
+          path: normPath,
+          name: att.name,
+          kind: "image",
+          mimeType: att.mime_type,
+          sizeBytes: att.byte_size,
+          contentBase64: att.data_base64
+        };
+      }
+      if (isTextPreviewableAttachment(att.name, att.mime_type)) {
+        const buf = Buffer.from(att.data_base64, "base64");
+        const maxBytes = Math.min(2 * 1024 * 1024, Math.max(1024, input.maxBytes ?? 512 * 1024));
+        const maxLines = Math.min(5000, Math.max(1, input.maxLines ?? 1000));
+        let truncated = buf.length > maxBytes;
+        let text = buf.subarray(0, maxBytes).toString("utf8");
+        const lines = text.split(/\r?\n/);
+        if (lines.length > maxLines) {
+          text = lines.slice(0, maxLines).join("\n");
+          truncated = true;
+        }
+        return {
+          path: normPath,
+          name: att.name,
+          kind: "text",
+          mimeType: att.mime_type,
+          sizeBytes: att.byte_size,
+          textContent: text,
+          truncated
+        };
+      }
+      return {
+        path: normPath,
+        name: att.name,
+        kind: "unsupported",
+        mimeType: att.mime_type,
+        sizeBytes: att.byte_size,
+        reason: "暂不支持预览此文件类型。"
+      };
+    }
+
+    const events = await this.eventStore.readAfter(row.id, 0, userId, 1000, clearedBeforeSeq);
     let targetBotId: string | undefined;
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const ev = events[i]?.event;

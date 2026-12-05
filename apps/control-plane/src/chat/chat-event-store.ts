@@ -187,7 +187,7 @@ export class ChatEventStore {
         if (options?.senderUserId) {
           await tx.query(
             `UPDATE cc_session_participants
-             SET is_unread = TRUE
+             SET is_unread = TRUE, is_hidden = FALSE
              WHERE session_id = $1 AND participant_type = 'user' AND participant_id <> $2`,
             [sessionId, options.senderUserId]
           );
@@ -253,16 +253,18 @@ export class ChatEventStore {
     sessionId: string,
     afterSeq: number,
     viewerUserId?: string,
-    limit = 500
+    limit = 500,
+    minExclusiveSeq = 0
   ): Promise<HarnessEventEnvelope[]> {
     const safeLimit = Math.min(1000, Math.max(1, limit));
+    const effectiveAfter = Math.max(0, afterSeq, minExclusiveSeq);
     const res = await this.db.query<ChatEventRow>(
       `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
        FROM cc_chat_events
        WHERE session_id = $1 AND seq > $2
        ORDER BY seq ASC
        LIMIT $3`,
-      [sessionId, Math.max(0, afterSeq), safeLimit]
+      [sessionId, effectiveAfter, safeLimit]
     );
     const raw = res.rows
       .map((r) => this.rowToEnvelope(r))
@@ -274,16 +276,18 @@ export class ChatEventStore {
   async readRecent(
     sessionId: string,
     limit = 200,
-    viewerUserId?: string
+    viewerUserId?: string,
+    minExclusiveSeq = 0
   ): Promise<{ events: HarnessEventEnvelope[]; hasMore: boolean }> {
     const safeLimit = Math.min(1000, Math.max(1, limit));
+    const effectiveMin = Math.max(0, minExclusiveSeq);
     const res = await this.db.query<ChatEventRow>(
       `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
        FROM cc_chat_events
-       WHERE session_id = $1
+       WHERE session_id = $1 AND seq > $2
        ORDER BY seq DESC
-       LIMIT $2`,
-      [sessionId, safeLimit + 1]
+       LIMIT $3`,
+      [sessionId, effectiveMin, safeLimit + 1]
     );
     const hasMore = res.rows.length > safeLimit;
     const rows = res.rows.slice(0, safeLimit).reverse();
@@ -297,23 +301,25 @@ export class ChatEventStore {
   async readThread(
     sessionId: string,
     rootMessageId: string,
-    viewerUserId?: string
+    viewerUserId?: string,
+    minExclusiveSeq = 0
   ): Promise<{ rootEvent: HarnessEventEnvelope | null; events: HarnessEventEnvelope[] }> {
+    const effectiveMin = Math.max(0, minExclusiveSeq);
     const [rootRes, threadRes] = await Promise.all([
       this.db.query<ChatEventRow>(
         `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
          FROM cc_chat_events
-         WHERE session_id = $1 AND message_id = $2
+         WHERE session_id = $1 AND message_id = $2 AND seq > $3
          LIMIT 1`,
-        [sessionId, rootMessageId]
+        [sessionId, rootMessageId, effectiveMin]
       ),
       this.db.query<ChatEventRow>(
         `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
          FROM cc_chat_events
-         WHERE session_id = $1 AND (thread_root_id = $2 OR message_id = $2)
+         WHERE session_id = $1 AND (thread_root_id = $2 OR message_id = $2) AND seq > $3
          ORDER BY seq ASC
          LIMIT 500`,
-        [sessionId, rootMessageId]
+        [sessionId, rootMessageId, effectiveMin]
       )
     ]);
     const rootRaw = rootRes.rows[0] ? this.rowToEnvelope(rootRes.rows[0]) : null;

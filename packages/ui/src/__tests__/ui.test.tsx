@@ -1103,7 +1103,9 @@ describe("packages/ui Workbench", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("当前模型")).toBeTruthy();
     });
-    fireEvent.click(screen.getByLabelText("当前模型"));
+    const modelSelect = screen.getByLabelText("当前模型");
+    expect(modelSelect.textContent).toBe("GPT-4o");
+    fireEvent.click(modelSelect);
     const modelMenu = screen.getByRole("listbox", { name: "当前模型列表" });
     expect(modelMenu.className).toContain("rounded-2xl");
     expect(modelMenu.className).toContain("bg-elevated");
@@ -1113,7 +1115,7 @@ describe("packages/ui Workbench", () => {
       within(modelMenu)
         .getAllByRole("option")
         .map((o) => o.textContent?.trim())
-    ).toEqual(["GPT-4o · 极高"]);
+    ).toEqual(["GPT-4o"]);
 
     // 5. 禁用 provider 后，其已启用模型会从聊天选择器中移除
     fireEvent.click(within(dialog).getByLabelText("启用供应商 My OpenAI"));
@@ -1285,7 +1287,8 @@ describe("packages/ui Workbench", () => {
     expect(document.activeElement).toBe(textarea);
   });
 
-  it("renders rich Markdown in Assistant replies and Artifacts preview without raw syntax markers", async () => {
+  it("在用户消息和助手回复中内联显示网站地址，保留正文与 Markdown 格式", async () => {
+    const openExternalUrl = vi.fn(async () => {});
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -1313,7 +1316,7 @@ describe("packages/ui Workbench", () => {
         {
           id: "m-user-1",
           role: "user",
-          text: "Summarize architecture",
+          text: "**资料**：HTTP://localhost:17723/setup。",
           attachments: [],
           toolCalls: [],
           diffs: [],
@@ -1332,6 +1335,9 @@ describe("packages/ui Workbench", () => {
             "",
             "- Engine: `harness-core`",
             "- Docs: [Design Spec](https://example.com/spec)",
+            "- 网站：https://example.com/guide?q=1。另见（www.example.org/docs）。",
+            "- 参考：(https://example.com/wiki/Example_(term))、<https://example.com/faq>",
+            "- 示例：`https://example.com/code`、[**https://example.com**](https://example.com/home)",
             "",
             "```ts",
             "const ready = true;",
@@ -1357,7 +1363,7 @@ describe("packages/ui Workbench", () => {
       activeArtifactId: "art-md-1"
     });
 
-    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows", openExternalUrl });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     // Chat Markdown checks
@@ -1371,6 +1377,24 @@ describe("packages/ui Workbench", () => {
     expect(within(main).getByRole("link", { name: "Design Spec" }).getAttribute("href")).toBe(
       "https://example.com/spec"
     );
+    const user = within(within(main).getByText(/\*\*资料\*\*/));
+    const localLink = user.getByRole("link", { name: "HTTP://localhost:17723/setup" });
+    expect(localLink.getAttribute("href")).toBe("HTTP://localhost:17723/setup");
+    fireEvent.click(localLink);
+    expect(openExternalUrl).toHaveBeenCalledWith("http://localhost:17723/setup");
+
+    const guide = within(main).getByRole("link", { name: "https://example.com/guide?q=1" });
+    expect(guide.getAttribute("href")).toBe("https://example.com/guide?q=1");
+    expect(guide.nextSibling?.textContent).toBe("。另见（");
+    expect(guide.getAttribute("target")).toBe("_blank");
+    expect(within(main).getByRole("link", { name: "www.example.org/docs" }).getAttribute("href")).toBe(
+      "https://www.example.org/docs"
+    );
+    expect(within(main).getByRole("link", { name: "https://example.com/wiki/Example_(term)" })).toBeTruthy();
+    expect(within(main).getByRole("link", { name: "https://example.com/faq" }).parentElement?.textContent)
+      .toBe("参考：(https://example.com/wiki/Example_(term))、https://example.com/faq");
+    expect(within(main).getByRole("link", { name: "https://example.com" }).querySelector("a")).toBeNull();
+    expect(within(main).getByText("https://example.com/code").tagName).toBe("CODE");
     expect(within(main).queryByText(/\*\*Deterministic Mock Agent\*\*/)).toBeNull();
 
     // Code block copy button
@@ -8291,7 +8315,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
-    const sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
+    let sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
     const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
 
     // 1. 无文本且无附件时按钮禁用
@@ -8308,19 +8332,24 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     ).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
 
-    // 3. 运行态（isRunning）下即使有附件仍禁用发送按钮
+    // 3. 运行时只可停止，不触发纯附件发送
     act(() => {
       useHarnessStore.setState({
         settings: makeMockSettings(),
         activeSessionStatus: "running"
       });
     });
-    expect(sendButton.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "发送消息" })).toBeNull();
+    expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
+    expect(useHarnessStore.getState().pendingAttachments).toEqual([att1]);
 
     // 4. 恢复 idle 后点击 Send 按钮发送纯附件消息
     act(() => {
       useHarnessStore.setState({ activeSessionStatus: "idle" });
     });
+    sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
 
@@ -13216,7 +13245,7 @@ describe("Customize Skills & Memory (#98)", () => {
     }
   });
 
-  it("#103 ComposerDock toggles session reasoningEffort='off' per-session without mutating global settings, and carries pending effort into new session", async () => {
+  it("ComposerDock selects the model default reasoning level and applies overrides only to the session", async () => {
     const now = "2026-11-26T00:00:00.000Z";
     const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "session.updateMode") {
@@ -13282,8 +13311,8 @@ describe("Customize Skills & Memory (#98)", () => {
       label: "Reasoning Pro",
       enabled: true,
       supportsReasoning: true,
-      supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] as Array<
-        "low" | "medium" | "high" | "xhigh"
+      supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"] as Array<
+        "off" | "low" | "medium" | "high" | "xhigh"
       >,
       reasoningEffort: "high" as const,
       contextWindowTokens: 128_000,
@@ -13314,6 +13343,7 @@ describe("Customize Skills & Memory (#98)", () => {
           status: "idle",
           permissionMode: "auto",
           modelId: "m-reason",
+          reasoningEffort: "off",
           workspaceRoot: "/workspace",
           lastSeq: 1,
           createdAt: now,
@@ -13345,32 +13375,49 @@ describe("Customize Skills & Memory (#98)", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const select = screen.getByTestId("session-reasoning-select");
-    expect(select.getAttribute("data-value")).toBe("");
-
-    // 切换当前会话到 off 快速模式：只调用 session.updateMode，不得改动 settings.update
+    expect(select.textContent).toBe("高");
     fireEvent.click(select);
-    fireEvent.click(screen.getByRole("option", { name: "关闭（快速）" }));
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.updateMode", {
-        sessionId: "sess-103-a",
-        reasoningEffort: "off"
-      });
+    const menu = within(screen.getByRole("listbox", { name: "会话推理深度列表" }));
+    expect(menu.getAllByRole("option").map((option) => option.textContent)).toEqual(["低", "中", "高", "极高"]);
+    expect(menu.getByRole("option", { selected: true }).textContent).toBe("高");
+    expect(call).not.toHaveBeenCalledWith("session.updateMode", expect.anything());
+
+    fireEvent.click(menu.getByRole("option", { name: "低" }));
+    await waitFor(() => expect(select.textContent).toBe("低"));
+    expect(call).toHaveBeenCalledWith("session.updateMode", {
+      sessionId: "sess-103-a",
+      reasoningEffort: "low"
     });
     expect(call).not.toHaveBeenCalledWith("settings.update", expect.anything());
     expect(useHarnessStore.getState().settings?.models[0]?.reasoningEffort).toBe("high");
-    expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBeUndefined();
+    expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBe("off");
 
-    // 在欢迎态（activeSessionId = null）预设 off 后新建会话并发送消息，应透传至 session.create
-    useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
-    fireEvent.click(screen.getByTestId("session-reasoning-select"));
-    fireEvent.click(screen.getByRole("option", { name: "关闭（快速）" }));
-    expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("off");
-    await useHarnessStore.getState().sendMessage("Fast mode initial prompt");
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "高" }));
+    await waitFor(() => expect(select.textContent).toBe("高"));
+    expect(call).toHaveBeenCalledWith("session.updateMode", {
+      sessionId: "sess-103-a",
+      reasoningEffort: null
+    });
+
+    await act(async () => {
+      useHarnessStore.setState({ activeSessionId: "sess-103-b" });
+    });
+    expect(select.textContent).toBe("关闭");
+    fireEvent.click(select);
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    expect(screen.queryByRole("option", { name: /关闭/ })).toBeNull();
+
+    await act(async () => {
+      useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
+    });
+    if (select.getAttribute("aria-expanded") !== "true") fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "中" }));
+    expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("medium");
+    await useHarnessStore.getState().sendMessage("Initial prompt");
     expect(call).toHaveBeenCalledWith(
       "session.create",
-      expect.objectContaining({
-        reasoningEffort: "off"
-      })
+      expect.objectContaining({ reasoningEffort: "medium" })
     );
   });
 
@@ -15645,7 +15692,7 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
   });
 });
 
-describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Enter 防护 (#44)", () => {
+describe("packages/ui 运行中主输入框停止与补充指令", () => {
   const realSteerRun = useHarnessStore.getState().steerRun;
 
   afterEach(() => {
@@ -15661,7 +15708,8 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
     vi.restoreAllMocks();
   });
 
-  it("running 状态渲染带 aria-label 与 title 的纠偏输入框及发送按钮，拦截 IME 组字与 Shift+Enter 误发送 (#44)", async () => {
+  it("运行中在主输入框停止和补充指令，且保留草稿及输入法保护", async () => {
+    const abortRun = vi.spyOn(useHarnessStore.getState(), "abortRun").mockResolvedValue();
     const steerRun = vi.fn(async () => {});
     useHarnessStore.setState({
       init: vi.fn(async () => {}),
@@ -15687,16 +15735,18 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 输入框与发送按钮具备规范可访问名称与 title，空输入时禁用发送按钮
-    const steerInput = screen.getByRole("textbox", { name: "向运行中的助手发送补充指令" }) as HTMLInputElement;
-    const steerSendBtn = screen.getByRole("button", { name: "发送补充指令" }) as HTMLButtonElement;
-    expect(steerInput.getAttribute("aria-label")).toBe("向运行中的助手发送补充指令");
-    expect(steerSendBtn.getAttribute("title")).toBe("发送补充指令");
-    expect(steerSendBtn.disabled).toBe(true);
+    const capsule = within(screen.getByTestId("composer-capsule"));
+    const steerInput = capsule.getByRole("textbox", { name: "向运行中的助手发送补充指令" }) as HTMLTextAreaElement;
+    expect(steerInput).toBe(screen.getByTestId("composer-input"));
+    expect(screen.getAllByRole("button", { name: "停止" })).toEqual([capsule.getByTestId("composer-stop-btn")]);
+    expect(capsule.queryByRole("button", { name: "发送消息" })).toBeNull();
+    expect(capsule.queryByRole("button", { name: "发送补充指令" })).toBeNull();
 
-    // 2. 输入文本后按钮启用，但 IME 组字态回车（isComposing / compositionStart / keyCode=229）与 Shift+Enter 均不触发发送
     fireEvent.change(steerInput, { target: { value: "zhongwen" } });
-    expect(steerSendBtn.disabled).toBe(false);
+    fireEvent.click(capsule.getByRole("button", { name: "停止" }));
+    expect(abortRun).toHaveBeenCalledExactlyOnceWith();
+    expect(steerRun).not.toHaveBeenCalled();
+    expect(steerInput.value).toBe("zhongwen");
 
     fireEvent.keyDown(steerInput, { key: "Enter", isComposing: true });
     expect(steerRun).not.toHaveBeenCalled();
@@ -15722,14 +15772,28 @@ describe("packages/ui 执行中纠偏输入条无障碍标签与 IME / Shift+Ent
     expect(steerRun).toHaveBeenLastCalledWith("Focus on unit tests");
     expect(steerInput.value).toBe("");
 
-    // 4. 再次输入并点击 Send steer message 按钮也能提交纠偏并清空输入
     fireEvent.change(steerInput, { target: { value: "Skip lint step" } });
+    const steerSendBtn = capsule.getByRole("button", { name: "发送补充指令" });
+    expect(steerSendBtn.getAttribute("title")).toBe("发送补充指令");
     fireEvent.click(steerSendBtn);
-    await waitFor(() => {
-      expect(steerRun).toHaveBeenCalledTimes(2);
-    });
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    await waitFor(() => expect(steerInput.value).toBe(""));
+    expect(steerRun).toHaveBeenCalledTimes(2);
     expect(steerRun).toHaveBeenLastCalledWith("Skip lint step");
-    expect(steerInput.value).toBe("");
+
+    act(() => useHarnessStore.setState({ sendShortcut: "ctrl_enter" }));
+    steerRun.mockRejectedValueOnce(new Error("网络不可用"));
+    fireEvent.change(steerInput, { target: { value: "保留这条补充指令" } });
+    fireEvent.keyDown(steerInput, { key: "Enter" });
+    expect(steerRun).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(steerInput, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(screen.getByTestId("workbench-toast").textContent).toContain("发送补充指令失败"));
+    expect(steerRun).toHaveBeenCalledTimes(3);
+
+    act(() => useHarnessStore.setState({ activeSessionStatus: "paused" }));
+    expect(capsule.queryByRole("button", { name: "停止" })).toBeNull();
+    expect(capsule.getByRole("button", { name: "发送消息" })).toBeTruthy();
+    expect(steerInput.value).toBe("保留这条补充指令");
   });
 });
 
@@ -20076,8 +20140,11 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       expect(useHarnessStore.getState().activeSessionStatus).toBe("awaiting_takeover");
       expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
 
-      // 5) 从侧栏打开 running 远控会话，保持 running 观察者态
-      fireEvent.click(within(sidebar).getByTestId(`sidebar-running-item-${sRunning.id}`));
+      // 5) 展开聊天记录再打开 running 远控会话，保持 running 观察者态
+      expect(within(sidebar).queryByTestId("sidebar-running-sessions")).toBeNull();
+      expect(within(sidebar).queryByRole("button", { name: sRunning.title })).toBeNull();
+      fireEvent.click(within(sidebar).getByRole("button", { name: "展开全部聊天" }));
+      fireEvent.click(within(sidebar).getByRole("button", { name: sRunning.title }));
       await waitFor(() => {
         expect(useHarnessStore.getState().activeSessionId).toBe(sRunning.id);
       });
@@ -20417,7 +20484,7 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       const offlineAfterRetry = await screen.findByTestId("session-sync-banner");
       expect(offlineAfterRetry.getAttribute("data-sync-kind")).toBe("offline");
 
-      // #282：恢复在线且无云端会话时，常驻「Bot」「群聊」「聊天」三段标题且不渲染空态文案
+      // #282/#350：恢复在线且无云端会话时，常驻通讯录、「新建 Bot」与「群聊」「聊天」分段且不渲染空态文案
       act(() => {
         useHarnessStore.setState({
           sessions: [],
@@ -20430,7 +20497,8 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       });
       expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
       expect(within(sidebar).queryByText("暂无对话")).toBeNull();
-      expect(within(sidebar).getByTestId("sidebar-cloud-bots-section")).toBeTruthy();
+      expect(within(sidebar).getByTestId("sidebar-contacts-btn")).toBeTruthy();
+      expect(within(sidebar).getByTestId("sidebar-new-bot-btn")).toBeTruthy();
       expect(within(sidebar).getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
       expect(within(sidebar).getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
       expect(within(sidebar).queryByTestId("sidebar-cloud-empty-hint")).toBeNull();
@@ -21094,6 +21162,7 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
       deviceLabel: "设备 B · Chrome",
       client: { call, subscribe: () => () => {} } as never,
       sessions: [remoteSession],
+      activeCloudSessions: [{ workspaceId: "", workspaceName: "", session: remoteSession }],
       sessionGroups: [],
       activeSessionId: "sess-remote-1",
       activeSessionStatus: "running",
@@ -21135,8 +21204,8 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 侧边栏「运行中」置顶区显示「运行中 · 可接管」
-    expect(screen.getByTestId("sidebar-running-sessions")).toBeTruthy();
+    // 运行状态只出现在对话记录行中，不在顶部重复展示
+    expect(screen.queryByTestId("sidebar-running-sessions")).toBeNull();
     expect(screen.getByTestId("session-status-badge-sess-remote-1").textContent).toContain("运行中 · 可接管");
 
     // 观察者横幅可见，未确认前不弹出危险控制按钮
@@ -21524,10 +21593,7 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const runningItem = screen.getByTestId(`sidebar-running-item-${closedSession.id}`);
     const statusBadge = screen.getByTestId(`session-status-badge-${closedSession.id}`);
-    expect(runningItem.textContent).toContain("运行中 · 未开放接管");
-    expect(runningItem.textContent).not.toContain("可接管");
     expect(statusBadge.textContent).toContain("运行中 · 未开放接管");
     expect(statusBadge.textContent).not.toContain("可接管");
 
@@ -22410,10 +22476,7 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
     });
 
     // 1. 侧边栏显示「待接管」（不出现「未开放接管」），隐藏观察者拦截条，输入区呈等待人工处理引导态
-    const runningItem = screen.getByTestId(`sidebar-running-item-${remoteClosedTakeoverSession.id}`);
     const statusBadge = screen.getByTestId(`session-status-badge-${remoteClosedTakeoverSession.id}`);
-    expect(runningItem.textContent).toContain("待接管");
-    expect(runningItem.textContent).not.toContain("未开放接管");
     expect(statusBadge.textContent).toContain("待接管");
     expect(statusBadge.textContent).not.toContain("未开放接管");
     expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
@@ -25223,7 +25286,7 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       expect(screen.getByTestId("sidebar-sessions-loading-pending").getAttribute("aria-busy")).toBe(
         "true"
       );
-      expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
       expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
       expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
       expect(screen.queryByText("暂无对话记录")).toBeNull();
@@ -25238,7 +25301,8 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       if (mode === "cloud") {
         expect(screen.queryByText("暂无对话记录")).toBeNull();
         expect(screen.queryByText("暂无对话")).toBeNull();
-        expect(screen.getByTestId("sidebar-cloud-bots-section")).toBeTruthy();
+        expect(screen.getByTestId("sidebar-contacts-btn")).toBeTruthy();
+        expect(screen.getByTestId("sidebar-new-bot-btn")).toBeTruthy();
         expect(screen.getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
         expect(screen.getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
       } else {
@@ -25258,7 +25322,7 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       const skeleton = screen.getByTestId("sidebar-sessions-skeleton");
       expect(skeleton.getAttribute("aria-busy")).toBe("true");
       expect(skeleton.querySelectorAll("[data-session-id]").length).toBe(0);
-      expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
       expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
       expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
       expect(screen.queryByText("暂无对话记录")).toBeNull();
@@ -27862,16 +27926,13 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
         expect(moreBtn.className).toContain("hover:bg-status-neutral-bg");
       }
 
-      // 3) Bot / 群聊分段标题与会话分组标题：标题与右侧 + / 设置按钮同属一个圆角悬停容器
-      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
-      const botAddBtn = within(botsSection).getByTestId("sidebar-bots-section-add-btn");
-      const botHeaderRow = botAddBtn.closest(".group\\/row") as HTMLElement;
-      const botTitleBtn = within(botHeaderRow).getByRole("button", { name: "Bot" });
-      expect(botHeaderRow.className).toContain("rounded-lg");
-      expect(botHeaderRow.className).toContain("hover:bg-hover");
-      expect(botTitleBtn.className).not.toContain("hover:bg-hover");
-      expect(botAddBtn.className).not.toContain("hover:bg-hover");
-      expect(botAddBtn.className).not.toContain("opacity-0");
+      // 3) 「新建 Bot」与「新建对话」同属一个圆角悬停容器，群聊分段标题与会话分组标题亦同属一块容器 (#347/#350)
+      const newBotBtn = within(sidebar).getByTestId("sidebar-new-bot-btn");
+      const newBotRow = newBotBtn.closest(".group\\/row") as HTMLElement;
+      expect(newBotRow).toBe(newChatRow);
+      expect(newBotBtn.className).not.toContain("hover:bg-hover");
+      expect(newBotBtn.className).not.toContain("opacity-0");
+      expect(newBotBtn.className).toContain("hover:bg-status-neutral-bg");
 
       const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
       const groupAddBtn = within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn");

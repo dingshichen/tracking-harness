@@ -135,15 +135,18 @@ describe("cloud bot & group chat workbench UI", () => {
       </ContextMenuProvider>
     );
 
-    // 本机模式下不出现创建 Bot / 建群入口及云端分段
+    // 本机模式下不出现通讯录 / 新建 Bot / 建群入口及云端分段
     expect(screen.queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-contacts-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-new-bot-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
     expect(screen.queryByTestId("sidebar-group-chats-section-add-btn")).toBeNull();
 
-    // 切换至云端模式后，新建对话旁不再保留合并入口，创建/建群入口分别常驻于 Bot 与群聊分段标题旁；设置弹窗与普通对话头部均不堆放创建入口
+    // 云端模式下保留独立的新建 Bot 与发起群聊入口，设置弹窗与普通对话头部不放创建入口
     useHarnessStore.setState({
       executionMode: "cloud",
       settingsModalOpen: true,
@@ -185,9 +188,12 @@ describe("cloud bot & group chat workbench UI", () => {
     );
 
     expect(screen.queryByTestId("sidebar-cloud-im-create-btn")).toBeNull();
-    const botAddBtn = screen.getByTestId("sidebar-bots-section-add-btn");
+    expect(screen.queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
+    expect(screen.getByTestId("sidebar-contacts-btn")).toBeTruthy();
+    const botAddBtn = screen.getByTestId("sidebar-new-bot-btn");
     const groupAddBtn = screen.getByTestId("sidebar-group-chats-section-add-btn");
     expect(botAddBtn).toBeTruthy();
+    expect(botAddBtn.textContent?.trim()).toBe("新建 Bot");
     expect(groupAddBtn).toBeTruthy();
     expect(botAddBtn.className).not.toContain("opacity-0");
     expect(groupAddBtn.className).not.toContain("opacity-0");
@@ -655,7 +661,7 @@ describe("cloud bot & group chat workbench UI", () => {
     });
   });
 
-  it("groups cloud sessions into Bot, 群聊, and 聊天 sections with preview limits, expand/collapse toggles, quick create buttons, and preserves date groups in local mode", () => {
+  it("groups cloud sessions into Bots, 群聊, and 聊天 sections with preview limits, expand/collapse toggles, quick create buttons, and preserves date groups in local mode", () => {
     const nowIso = new Date().toISOString();
     const makeBotSession = (idx: number, isUnread = false): SessionSummary => ({
       id: `sess_bot_${idx}`,
@@ -700,7 +706,9 @@ describe("cloud bot & group chat workbench UI", () => {
       makeBotSession(1, true),
       makeBotSession(2),
       makeBotSession(3),
-      makeBotSession(4)
+      makeBotSession(4),
+      makeBotSession(5),
+      makeBotSession(6)
     ];
     const groupSessions = [
       makeGroupSession(1),
@@ -741,19 +749,20 @@ describe("cloud bot & group chat workbench UI", () => {
     const groupsSection = screen.getByTestId("sidebar-cloud-groups-section");
     const chatsSection = screen.getByTestId("sidebar-cloud-chats-section");
 
-    // 1) 云端模式下不再按日期标题（今天）分组，分别归入 Bot / 群聊 / 聊天，用户会话分组归属到聊天段下，且保留未读标记
+    // 1) 云端模式下不再按日期标题（今天）分组，Bots、群聊和聊天独立分段，自定义会话分组归入聊天段，Bot 未读标记保留
     expect(screen.queryByText("今天")).toBeNull();
+    expect(screen.queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
     expect(within(botsSection).getByLabelText("未读")).toBeTruthy();
     expect(within(chatsSection).getByTestId("sidebar-session-group-grp_custom_1")).toBeTruthy();
     expect(within(chatsSection).getByText("架构专项")).toBeTruthy();
     expect(within(chatsSection).queryByText("暂无对话")).toBeNull();
-    expect(within(botsSection).getByTestId("sidebar-bots-section-add-btn").className).not.toContain("opacity-0");
+    expect(screen.getByTestId("sidebar-new-bot-btn").className).not.toContain("opacity-0");
     expect(within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn").className).not.toContain("opacity-0");
 
-    // 2) 默认预览截断：Bot 3 条、群聊 3 条、聊天 5 条
+    // 2) 默认预览截断：Bots 5 条、群聊 3 条、聊天 5 条
     expect(within(botsSection).getByText("机器人-1")).toBeTruthy();
-    expect(within(botsSection).getByText("机器人-3")).toBeTruthy();
-    expect(within(botsSection).queryByText("机器人-4")).toBeNull();
+    expect(within(botsSection).getByText("机器人-5")).toBeTruthy();
+    expect(within(botsSection).queryByText("机器人-6")).toBeNull();
     expect(within(groupsSection).getByText("协作群-1")).toBeTruthy();
     expect(within(groupsSection).getByText("协作群-3")).toBeTruthy();
     expect(within(groupsSection).queryByText("协作群-4")).toBeNull();
@@ -765,10 +774,19 @@ describe("cloud bot & group chat workbench UI", () => {
     const botsExpandBtn = screen.getByTestId("sidebar-bots-expand-btn");
     expect(botsExpandBtn.textContent).toBe("展开");
     fireEvent.click(botsExpandBtn);
-    expect(within(botsSection).getByText("机器人-4")).toBeTruthy();
+    expect(within(botsSection).getByText("机器人-6")).toBeTruthy();
     expect(botsExpandBtn.textContent).toBe("收起");
     fireEvent.click(botsExpandBtn);
-    expect(within(botsSection).queryByText("机器人-4")).toBeNull();
+    expect(within(botsSection).queryByText("机器人-6")).toBeNull();
+
+    const botsToggle = within(botsSection).getByRole("button", { name: "Bots" });
+    expect(botsToggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(botsToggle);
+    expect(botsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(botsSection).queryByText("机器人-1")).toBeNull();
+    expect(within(groupsSection).getByText("协作群-1")).toBeTruthy();
+    fireEvent.click(botsToggle);
+    expect(within(botsSection).getByText("机器人-1")).toBeTruthy();
 
     const groupsExpandBtn = screen.getByTestId("sidebar-group-chats-expand-btn");
     fireEvent.click(groupsExpandBtn);
@@ -784,8 +802,8 @@ describe("cloud bot & group chat workbench UI", () => {
     fireEvent.click(chatsExpandBtn);
     expect(within(chatsSection).queryByText("普通聊天-6")).toBeNull();
 
-    // 4) 分区标题栏 + 按钮可直接打开创建 Bot / 发起群聊弹窗
-    fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+    // 4) 「新建 Bot」按钮与群聊 + 按钮可直接打开创建 Bot / 发起群聊弹窗
+    fireEvent.click(screen.getByTestId("sidebar-new-bot-btn"));
     expect(screen.getByTestId("create-bot-dialog-form")).toBeTruthy();
     fireEvent.click(within(screen.getByTestId("create-bot-dialog-form")).getByText("取消"));
     expect(screen.queryByTestId("create-bot-dialog-form")).toBeNull();
@@ -795,7 +813,7 @@ describe("cloud bot & group chat workbench UI", () => {
     fireEvent.click(within(screen.getByTestId("create-group-dialog-form")).getByText("取消"));
     expect(screen.queryByTestId("create-group-dialog-form")).toBeNull();
 
-    // 5) 切回本机模式时恢复时间轴分组，不再显示云端分组容器
+    // 5) 切回本机模式时恢复时间轴分组，不再显示云端分组容器与通讯录/新建 Bot 入口
     useHarnessStore.setState({
       executionMode: "local-daemon",
       sessions: [makeDirectSession(1), makeDirectSession(6)]
@@ -805,6 +823,9 @@ describe("cloud bot & group chat workbench UI", () => {
         <LeftSidebar />
       </ContextMenuProvider>
     );
+    expect(screen.queryByTestId("sidebar-contacts-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-new-bot-btn")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
@@ -2736,17 +2757,19 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
       expect(within(sidebar).queryByText("暂无对话")).toBeNull();
 
-      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
       const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
       const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
 
-      expect(within(botsSection).getByText("Bot")).toBeTruthy();
+      expect(within(sidebar).getByRole("button", { name: "Bots" })).toBeTruthy();
+      expect(within(sidebar).queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
+      expect(within(sidebar).getByTestId("sidebar-contacts-btn")).toBeTruthy();
       expect(within(groupsSection).getByText("群聊")).toBeTruthy();
       expect(within(chatsSection).getByText("聊天")).toBeTruthy();
 
-      // Bot 与群聊旁的 + 无需悬停直接可见；聊天段无 + 按钮
-      const botAddBtn = within(botsSection).getByTestId("sidebar-bots-section-add-btn");
+      // 「新建 Bot」与群聊旁 + 无需悬停直接可见；聊天段无 + 按钮 (#282/#350)
+      const botAddBtn = within(sidebar).getByTestId("sidebar-new-bot-btn");
       const groupAddBtn = within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn");
+      expect(botAddBtn.textContent?.trim()).toBe("新建 Bot");
       expect(botAddBtn.className).not.toContain("opacity-0");
       expect(botAddBtn.className).not.toContain("group-hover");
       expect(groupAddBtn.className).not.toContain("opacity-0");
@@ -2758,7 +2781,7 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(createNewSessionSpy).toHaveBeenCalledTimes(1);
       expect(createNewSessionSpy).toHaveBeenCalledWith();
 
-      // 从 Bot 与群聊分段标题旁 + 分别直接打开弹窗，建群仍保持 #271 单一名单收口
+      // 从「新建 Bot」与群聊分段标题旁 + 分别直接打开弹窗，建群仍保持 #271 单一名单收口
       fireEvent.click(botAddBtn);
       expect(screen.getByTestId("create-bot-dialog-form")).toBeTruthy();
       fireEvent.click(within(screen.getByTestId("create-bot-dialog-form")).getByText("取消"));
@@ -2772,14 +2795,16 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.click(within(groupDialog).getByText("取消"));
       expect(screen.queryByTestId("create-group-dialog-form")).toBeNull();
 
-      // 切回本机模式时恢复本机空态，不展示云端三段
+      // 切回本机模式时恢复本机空态，不展示云端入口与分段
       useHarnessStore.setState({ executionMode: "local-daemon" });
       rerender(
         <ContextMenuProvider>
           <LeftSidebar />
         </ContextMenuProvider>
       );
-      expect(within(sidebar).queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(within(sidebar).queryByTestId("sidebar-contacts-btn")).toBeNull();
+      expect(within(sidebar).queryByTestId("sidebar-new-bot-btn")).toBeNull();
+      expect(within(sidebar).queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
       expect(within(sidebar).queryByTestId("sidebar-cloud-groups-section")).toBeNull();
       expect(within(sidebar).queryByTestId("sidebar-cloud-chats-section")).toBeNull();
       expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
@@ -2852,7 +2877,7 @@ describe("cloud bot & group chat workbench UI", () => {
     const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
     const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
 
-    // Bot 仍在 Bot 分段，群聊常驻空标题，两个会话分组均归到「聊天」段下且各有标题
+    // Bot 在 Bots 分组，群聊常驻空标题，两个自定义分组均归到「聊天」下
     expect(within(botsSection).getByText("值班助理")).toBeTruthy();
     expect(within(groupsSection).getByText("群聊")).toBeTruthy();
     const emptyGrp = within(chatsSection).getByTestId("sidebar-session-group-grp_empty_282");
@@ -3439,7 +3464,7 @@ describe("cloud bot & group chat workbench UI", () => {
       );
 
       // 1) 打开创建弹窗：默认聚焦名字与职责，头像选择器收起，不含裁剪向导或说明文案
-      fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+      fireEvent.click(screen.getByTestId("sidebar-new-bot-btn"));
       const form1 = screen.getByTestId("create-bot-dialog-form");
       expect(within(form1).queryByTestId("bot-avatar-picker")).toBeNull();
       expect(within(form1).queryByText(/裁剪/)).toBeNull();
@@ -3461,7 +3486,7 @@ describe("cloud bot & group chat workbench UI", () => {
       });
 
       // 2) 再次打开创建弹窗：展开紧凑选择器，切换预置形象与颜色，验证非法文件提示，然后上传 PNG 即用
-      fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+      fireEvent.click(screen.getByTestId("sidebar-new-bot-btn"));
       const form2 = screen.getByTestId("create-bot-dialog-form");
       fireEvent.click(within(form2).getByTestId("create-bot-avatar-trigger"));
       expect(within(form2).getByTestId("bot-avatar-picker")).toBeTruthy();
@@ -4033,6 +4058,7 @@ describe("cloud bot & group chat workbench UI", () => {
       const libA = within(panelA).getByTestId("im-library-list");
       expect(libA.textContent).toContain("研发发布看板");
       expect(libA.textContent).toContain("dm-weekly.md");
+      expect(within(libA).getByText("dm-weekly.md").closest("button")?.querySelector('[data-file-kind="markdown"]')).toBeTruthy();
       expect(libA.textContent).not.toContain("MEMORY.md");
 
       fireEvent.click(within(libA).getByText("研发发布看板"));
@@ -4051,6 +4077,19 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(panelA).getByTestId("im-library-preview-title").textContent).toBe("dm-weekly.md");
       fireEvent.click(within(panelA).getByTestId("im-library-preview-back-btn"));
       expect(within(panelA).queryByTestId("im-library-file-preview")).toBeNull();
+
+      const dmDetail = detailsMap[dmSessionA.id]!;
+      dmDetail.events.push({
+        seq: 3,
+        sessionId: dmSessionA.id,
+        runId: "run_a1",
+        timestamp: "2026-12-03T09:02:00.000Z",
+        event: { type: "bot.file.produced", file: dmDetail.libraryFiles![0]! }
+      });
+      dmDetail.libraryFiles = [];
+      fireEvent(window, new Event("focus"));
+      await waitFor(() => expect(within(panelA).queryByText("dm-weekly.md")).toBeNull());
+      expect(within(panelA).getByText("研发发布看板")).toBeTruthy();
 
       // 3) 切换到 Bot B 私聊：详情与资料库立即切换且重置回「详情」，不串用 Bot A，且空资料库不出现说明文案
       await act(async () => {
@@ -4290,7 +4329,7 @@ describe("cloud bot & group chat workbench UI", () => {
       const { rerender } = render(<WorkbenchLayout platformBridge={defaultBridge} />);
 
       // #304 创建 Bot 与发起群聊弹窗：fullWidth、禁止 textarea resize、无教学占位
-      fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
+      fireEvent.click(screen.getByTestId("sidebar-new-bot-btn"));
       const nameInput = screen.getByTestId("create-bot-name-input");
       const instInput = screen.getByTestId("create-bot-instructions-input");
       const avatarTrigger = screen.getByTestId("create-bot-avatar-trigger");
@@ -5019,6 +5058,89 @@ describe("cloud bot & group chat workbench UI", () => {
         replyToMessageId: "msg_root_sa"
       });
     });
+  });
+
+  it("prevents stale bot.ticket.retry HTTP response from overwriting newer SSE completed state", async () => {
+    const failedAt = "2026-12-05T08:00:00.000Z";
+    const retriedWorkingAt = "2026-12-05T08:01:00.000Z";
+    const completedAt = "2026-12-05T08:01:00.000Z";
+    const baseTicket: BotTicketCard = {
+      ticketId: "tkt_race_1",
+      botId: "bot_sa",
+      botName: "运维排障助手",
+      sessionId: "sess_sa_dm",
+      title: "核验发布镜像摘要",
+      shortName: "img-digest",
+      state: "person/failed",
+      strength: "explicit",
+      canRetry: true,
+      preview: "上次执行失败",
+      createdAt: failedAt,
+      updatedAt: failedAt
+    };
+
+    let resolveRetryRpc!: (card: BotTicketCard) => void;
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "bot.ticket.retry") {
+        return await new Promise<BotTicketCard>((resolve) => {
+          resolveRetryRpc = resolve;
+        });
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      activeSessionId: "sess_sa_dm",
+      lastSeenSeq: 1,
+      sessionTickets: [baseTicket],
+      selectedTicketDetail: {
+        ...baseTicket,
+        scope: "核验发布镜像摘要",
+        requestedBy: "张三",
+        originTriggerId: "trg_race_1",
+        assignments: [],
+        threads: []
+      },
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    const retryPromise = useHarnessStore.getState().retryBotTicket("bot_sa", "tkt_race_1");
+
+    // 模拟 SSE `completed` 事件在同毫秒内先于 HTTP RPC 返回抵达
+    useHarnessStore.getState().applyEventEnvelope({
+      sessionId: "sess_sa_dm",
+      seq: 2,
+      runId: "run_sa_race",
+      timestamp: completedAt,
+      event: {
+        type: "bot.ticket.updated",
+        ticket: {
+          ...baseTicket,
+          state: "completed",
+          canRetry: false,
+          ended: { at: completedAt, by: "executor", outcome: "completed" },
+          updatedAt: completedAt
+        }
+      }
+    });
+
+    // 迟到的 RPC 响应携带较早的 working 状态
+    resolveRetryRpc({
+      ...baseTicket,
+      state: "working",
+      canRetry: false,
+      updatedAt: retriedWorkingAt
+    });
+    await retryPromise;
+
+    const state = useHarnessStore.getState();
+    expect(state.sessionTickets.find((t) => t.ticketId === "tkt_race_1")?.state).toBe("completed");
+    expect(state.selectedTicketDetail?.state).toBe("completed");
   });
 
   it("keeps BotGroupRightPanel 4 tabs single-line with clamped count in both Web and Desktop (#331)", () => {
@@ -7078,6 +7200,319 @@ describe("cloud bot & group chat workbench UI", () => {
         sessions: [],
         activeSessionId: null,
         bots: [],
+        messages: []
+      });
+    }
+  });
+
+  it("renders cloud contacts popover, separates user DMs from Bots with restrained Bot tags, and renders quiet user_dm IM chrome (#350)", async () => {
+    const origOpenOrCreateUserDm = useHarnessStore.getState().openOrCreateUserDm;
+    const origSelectSession = useHarnessStore.getState().selectSession;
+    const origDeleteSession = useHarnessStore.getState().deleteSession;
+    const origCcClient = useHarnessStore.getState().controlCenterClient;
+
+    const listOrgMembersPaginatedSpy = vi.fn(
+      async (params?: { query?: string; limit?: number; offset?: number; excludeSelf?: boolean }) => {
+        const all = [
+          { userId: "usr_yu", displayName: "余记者" },
+          { userId: "usr_lin", displayName: "林清和" },
+          { userId: "usr_zhao", displayName: "赵予安" }
+        ];
+        const q = (params?.query ?? "").trim();
+        const filtered = q ? all.filter((m) => m.displayName.includes(q)) : all;
+        const offset = params?.offset ?? 0;
+        const limit = params?.limit ?? 30;
+        return {
+          items: filtered.slice(offset, offset + limit),
+          total: filtered.length
+        };
+      }
+    );
+
+    const botUi: SessionSummary = {
+      id: "sess_bot_ui_350",
+      title: "UI 设计师",
+      kind: "bot_dm",
+      botId: "bot_ui_350",
+      lastMessagePreview: "你是谁?",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T10:00:00.000Z"
+    };
+    const userYu: SessionSummary = {
+      id: "sess_user_yu_350",
+      title: "余记者",
+      kind: "user_dm",
+      participants: [
+        { type: "user", id: "usr_self_350", name: "丁先生" },
+        { type: "user", id: "usr_yu", name: "余记者" }
+      ],
+      lastMessagePreview: "下午把那份纪要发我就行",
+      isUnread: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-05T08:30:00.000Z",
+      updatedAt: "2026-12-05T09:30:00.000Z"
+    };
+    const botUx: SessionSummary = {
+      id: "sess_bot_ux_350",
+      title: "UX 产品经理",
+      kind: "bot_dm",
+      botId: "bot_ux_350",
+      lastMessagePreview: "你是谁?",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-05T08:00:00.000Z",
+      updatedAt: "2026-12-05T09:00:00.000Z"
+    };
+    const directChat: SessionSummary = {
+      id: "sess_direct_350",
+      title: "普通工作台对话",
+      kind: "direct",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-05T07:00:00.000Z",
+      updatedAt: "2026-12-05T07:00:00.000Z"
+    };
+
+    const deleteSessionSpy = vi.fn(async () => true);
+    const openOrCreateUserDmSpy = vi.fn(async (peerUserId: string) => {
+      const target =
+        peerUserId === "usr_yu"
+          ? { ...userYu, isUnread: false, updatedAt: "2026-12-05T10:30:00.000Z" }
+          : {
+              id: `sess_dm_${peerUserId}`,
+              title: peerUserId === "usr_lin" ? "林清和" : "赵予安",
+              kind: "user_dm" as const,
+              participants: [
+                { type: "user" as const, id: "usr_self_350", name: "丁先生" },
+                {
+                  type: "user" as const,
+                  id: peerUserId,
+                  name: peerUserId === "usr_lin" ? "林清和" : "赵予安"
+                }
+              ],
+              status: "idle" as const,
+              permissionMode: "auto" as const,
+              workspaceRoot: "",
+              lastSeq: 0,
+              createdAt: "2026-12-05T10:30:00.000Z",
+              updatedAt: "2026-12-05T10:30:00.000Z"
+            };
+      useHarnessStore.setState((s) => ({
+        sessions: [target, ...s.sessions.filter((item) => item.id !== target.id)],
+        activeSessionId: target.id,
+        rightInspectorOpen: true,
+        imRightPanelTab: "details",
+        messages:
+          peerUserId === "usr_yu"
+            ? [
+                {
+                  id: "msg_self_350",
+                  role: "user",
+                  text: "纪要你那边方便看一下吗？",
+                  sender: { kind: "user", id: "usr_self_350", name: "丁先生" },
+                  toolCalls: [],
+                  diffs: [],
+                  artifacts: [],
+                  createdAt: "2026-12-05T09:20:00.000Z",
+                  isStreaming: false
+                },
+                {
+                  id: "msg_yu_350",
+                  role: "user",
+                  text: "下午把那份纪要发我就行",
+                  sender: { kind: "user", id: "usr_yu", name: "余记者" },
+                  toolCalls: [],
+                  diffs: [],
+                  artifacts: [],
+                  createdAt: "2026-12-05T09:30:00.000Z",
+                  isStreaming: false
+                }
+              ]
+            : []
+      }));
+      return target;
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "usr_self_350",
+        email: "ding@test.local",
+        displayName: "丁先生",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-01T00:00:00.000Z"
+      },
+      sessions: [botUi, userYu, botUx, directChat],
+      activeSessionId: botUi.id,
+      rightInspectorOpen: true,
+      imRightPanelTab: "tasks",
+      bots: [
+        {
+          id: "bot_ui_350",
+          name: "UI 设计师",
+          dmSessionId: botUi.id,
+          isOwner: true,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z"
+        },
+        {
+          id: "bot_ux_350",
+          name: "UX 产品经理",
+          dmSessionId: botUx.id,
+          isOwner: true,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z"
+        }
+      ],
+      orgMembers: [
+        { userId: "usr_self_350", displayName: "丁先生" },
+        { userId: "usr_yu", displayName: "余记者" },
+        { userId: "usr_lin", displayName: "林清和" },
+        { userId: "usr_zhao", displayName: "赵予安" }
+      ],
+      settings: baseSettings,
+      controlCenterClient: {
+        ...origCcClient,
+        listOrgMembersPaginated: listOrgMembersPaginatedSpy
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["controlCenterClient"],
+      openOrCreateUserDm: openOrCreateUserDmSpy,
+      selectSession: vi.fn(async () => {}),
+      deleteSession: deleteSessionSpy
+    });
+
+    try {
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      const sidebar = screen.getByLabelText("左侧导航栏");
+
+      // 1) 通讯录按钮仅图标、无未读数字；「新建 Bot」位于「新建对话」同行且带可见名称；Bots 分组不重复提供创建入口
+      const contactsBtn = within(sidebar).getByTestId("sidebar-contacts-btn");
+      expect(contactsBtn.getAttribute("aria-label")).toBe("通讯录");
+      expect(contactsBtn.textContent?.trim()).toBe("");
+      const newBotBtn = within(sidebar).getByTestId("sidebar-new-bot-btn");
+      expect(newBotBtn.textContent?.trim()).toBe("新建 Bot");
+      expect(newBotBtn.closest(".group\\/row")).toBe(
+        within(sidebar).getByRole("button", { name: "新建对话" }).closest(".group\\/row")
+      );
+      expect(within(sidebar).queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
+      // 2) 人员私聊独立展示，Bot 在分组内按最近活动排序，Bot 行与顶栏保留标签
+      const directImSection = within(sidebar).getByTestId("sidebar-cloud-direct-im-section");
+      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
+      const rowIds = (section: HTMLElement) => Array.from(
+        section.querySelectorAll("[data-session-id]"), (el) => el.getAttribute("data-session-id")
+      );
+      expect(rowIds(directImSection)).toEqual([userYu.id]);
+      expect(rowIds(botsSection)).toEqual([botUi.id, botUx.id]);
+      expect(within(botsSection).getByTestId(`sidebar-bot-badge-${botUi.id}`).textContent).toBe("Bot");
+      expect(within(botsSection).getByTestId(`sidebar-bot-badge-${botUx.id}`).textContent).toBe("Bot");
+      expect(within(directImSection).queryByTestId(`sidebar-bot-badge-${userYu.id}`)).toBeNull();
+      expect(screen.getByTestId("header-im-bot-badge").textContent).toBe("Bot");
+
+      // 普通工作台对话仍在「聊天」段
+      const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
+      expect(within(chatsSection).getByText("普通工作台对话")).toBeTruthy();
+
+      // 3) 点开通讯录浮动层：无整页遮罩（无 data-modal-backdrop），有安静搜索框，只列组织其他成员（无自己、无 Bot）
+      fireEvent.click(contactsBtn);
+      const popover = await screen.findByTestId("contacts-popover");
+      expect(document.querySelector('[data-modal-backdrop="true"]')).toBeNull();
+      expect(within(popover).getByText("通讯录")).toBeTruthy();
+      await waitFor(() => {
+        expect(within(popover).getByTestId("contacts-member-item-usr_yu")).toBeTruthy();
+      });
+      expect(within(popover).getByPlaceholderText("搜索")).toBeTruthy();
+      expect(within(popover).queryByTestId("contacts-member-item-usr_self_350")).toBeNull();
+      expect(within(popover).queryByText("UI 设计师")).toBeNull();
+      expect(popover.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+
+      // 按 Esc 关闭，再打开支持键盘筛选与 Enter 直接进入一对一并关闭浮动层
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByTestId("contacts-popover")).toBeNull();
+
+      fireEvent.click(contactsBtn);
+      const popover2 = await screen.findByTestId("contacts-popover");
+      await waitFor(() => {
+        expect(within(popover2).getByTestId("contacts-member-item-usr_yu")).toBeTruthy();
+      });
+      const searchInput = within(popover2).getByTestId("contacts-search-input");
+      fireEvent.keyDown(searchInput, { key: "Enter" });
+
+      await waitFor(() => {
+        expect(openOrCreateUserDmSpy).toHaveBeenCalledWith("usr_yu");
+      });
+      expect(screen.queryByTestId("contacts-popover")).toBeNull();
+
+      // 4) 进入与余记者的一对一：顶栏无 Bot 标签、有用户头像；右侧仅「详情」「资料库」（无任务、无成员），详情仅头像与姓名
+      await waitFor(() => {
+        expect(screen.getByTestId("workbench-header-title").textContent).toBe("余记者");
+      });
+      expect(screen.queryByTestId("header-im-bot-badge")).toBeNull();
+      expect(screen.getByTestId("header-im-user-avatar")).toBeTruthy();
+
+      const rightPanel = screen.getByTestId("im-right-panel");
+      expect(within(rightPanel).getByTestId("im-right-tab-details")).toBeTruthy();
+      expect(within(rightPanel).getByTestId("im-right-tab-library")).toBeTruthy();
+      expect(within(rightPanel).queryByTestId("im-right-tab-tasks")).toBeNull();
+      expect(within(rightPanel).queryByTestId("im-right-tab-members")).toBeNull();
+      expect(within(rightPanel).getByTestId("im-detail-user-avatar")).toBeTruthy();
+      expect(within(rightPanel).getByTestId("im-detail-name").textContent).toBe("余记者");
+      expect(within(rightPanel).queryByText("发消息")).toBeNull();
+      expect(within(rightPanel).queryByText("邀请进群")).toBeNull();
+      expect(screen.queryByRole("complementary", { name: "右侧检查器" })).toBeNull();
+
+      // 对方发的消息靠左带头像气泡，己方发的消息靠右无头像
+      const selfMsgRow = document.querySelector('[data-user-message-id="msg_self_350"]') as HTMLElement;
+      const peerMsgRow = document.querySelector('[data-user-message-id="msg_yu_350"]') as HTMLElement;
+      expect(selfMsgRow.className).toContain("items-end");
+      expect(peerMsgRow.className).toContain("items-start");
+      expect(screen.getByTestId("dm-msg-sender-avatar-msg_yu_350")).toBeTruthy();
+
+      // 5) 删除人的一对一：右键菜单为「删除」（非「删除 Bot」，无重命名），确认框仅删除记录
+      const yuRow = sidebar.querySelector(`[data-session-id="${userYu.id}"]`) as HTMLElement;
+      fireEvent.contextMenu(yuRow);
+      const menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).queryByText("删除 Bot")).toBeNull();
+      expect(within(menu).queryByText("重命名")).toBeNull();
+      expect(within(menu).queryByText("移动到分组")).toBeNull();
+      fireEvent.click(within(menu).getByText("删除"));
+
+      const confirmDialog = document.querySelector('[data-modal-backdrop="true"]') as HTMLElement;
+      expect(confirmDialog.textContent).toContain("删除对话");
+      expect(confirmDialog.textContent).toContain("对话记录");
+      expect(confirmDialog.textContent).not.toContain("删除 Bot");
+      fireEvent.click(within(confirmDialog).getByTestId("sidebar-delete-session-confirm-btn"));
+      await waitFor(() => {
+        expect(deleteSessionSpy).toHaveBeenCalledWith(userYu.id);
+      });
+
+      // 6) 空通讯录不写说明文案
+      listOrgMembersPaginatedSpy.mockResolvedValueOnce({ items: [], total: 0 });
+      fireEvent.click(contactsBtn);
+      const emptyPopover = await screen.findByTestId("contacts-popover");
+      await waitFor(() => {
+        expect(listOrgMembersPaginatedSpy).toHaveBeenCalled();
+      });
+      expect(within(emptyPopover).getByTestId("contacts-member-list").textContent?.trim()).toBe("");
+      expect(within(emptyPopover).queryByText(/暂无|还没有|查看组织成员/)).toBeNull();
+    } finally {
+      useHarnessStore.setState({
+        openOrCreateUserDm: origOpenOrCreateUserDm,
+        selectSession: origSelectSession,
+        deleteSession: origDeleteSession,
+        controlCenterClient: origCcClient,
         messages: []
       });
     }

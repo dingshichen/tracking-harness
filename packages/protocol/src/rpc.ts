@@ -234,6 +234,7 @@ export const RpcMethodSchemas = {
       title: z.string().optional(),
       kind: SessionKindSchema.optional(),
       botId: z.string().trim().min(1).optional(),
+      peerUserId: z.string().trim().min(1).optional(),
       participantUserIds: z.array(z.string().trim().min(1)).optional(),
       participantBotIds: z.array(z.string().trim().min(1)).optional(),
       workspaceRoot: z.string().optional(),

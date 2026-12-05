@@ -402,23 +402,57 @@ export function toBotAvatarInput(avatar: BotAvatar): BotAvatarInput {
   return { kind: "preset", presetId: avatar.presetId, color: avatar.color };
 }
 
+const USER_INITIAL_AVATAR_TONES = [
+  "bot-avatar-tone-ocean",
+  "bot-avatar-tone-sage",
+  "bot-avatar-tone-plum",
+  "bot-avatar-tone-amber",
+  "bot-avatar-tone-slate"
+] as const;
+
+function resolveUserInitialToneClass(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return USER_INITIAL_AVATAR_TONES[hash % USER_INITIAL_AVATAR_TONES.length]!;
+}
+
+/**
+ * Bot 姓名旁的克制低对比标签（用于侧栏人与 Bot 混排列表与对话顶栏）。
+ * @author ding.shichen
+ */
+export const BotIdentityTag: React.FC<{
+  className?: string;
+  testId?: string;
+}> = ({ className = "", testId }) => (
+  <span
+    data-testid={testId}
+    className={`inline-flex shrink-0 items-center rounded px-1 py-0.5 text-[10px] font-medium leading-none bg-status-neutral-bg text-fg-muted ${className}`.trim()}
+  >
+    Bot
+  </span>
+);
+
 export interface ParticipantAvatarViewProps {
   type: "user" | "bot";
   avatar?: BotAvatar | null;
   name: string;
+  seed?: string;
   size?: BotAvatarSize;
   className?: string;
   testId?: string;
 }
 
 /**
- * 统一成员圆形头像组件：Bot 与携带头像的成员均使用 BotAvatarView，无头像人类成员退回等尺寸首字圆标。
+ * 统一成员圆形头像组件：Bot 与携带头像的成员均使用 BotAvatarView，无头像人类成员退回柔和区分色调的首字圆标。
  * @author ding.shichen
  */
 export const ParticipantAvatarView: React.FC<ParticipantAvatarViewProps> = ({
   type,
   avatar,
   name,
+  seed,
   size = "sm",
   className = "",
   testId
@@ -435,12 +469,13 @@ export const ParticipantAvatarView: React.FC<ParticipantAvatarViewProps> = ({
     );
   }
   const sizeStyle = SIZE_CLASSES[size];
+  const toneClass = resolveUserInitialToneClass((seed || name || "?").trim());
   return (
     <span
       aria-hidden="true"
       data-testid={testId}
       data-participant-avatar-kind="initial"
-      className={`inline-flex shrink-0 items-center justify-center rounded-full border border-subtle bg-elevated font-medium leading-none text-fg-secondary ${sizeStyle.box} ${sizeStyle.initialText} ${className}`.trim()}
+      className={`inline-flex shrink-0 items-center justify-center rounded-full font-medium leading-none ${toneClass} ${sizeStyle.box} ${sizeStyle.initialText} ${className}`.trim()}
     >
       {name.trim()[0] ?? "?"}
     </span>

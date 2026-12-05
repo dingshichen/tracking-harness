@@ -1,7 +1,7 @@
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
-import { ChatOpenAI } from "@langchain/openai";
+import { ChatOpenAI, type ChatOpenAIFields } from "@langchain/openai";
 import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseMessage } from "@langchain/core/messages";
@@ -13,6 +13,7 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
+import { GlmChatCompletions } from "./glm-tool-names.js";
 import {
   createResilientGatewayFetch,
   isRetryableGatewayError,
@@ -287,7 +288,7 @@ export function createChatModel(
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
-      return new ChatOpenAI({
+      const fields: ChatOpenAIFields = {
         model: config.model,
         apiKey: apiKey || "EMPTY",
         temperature:
@@ -304,7 +305,11 @@ export function createChatModel(
               }
             : offReasoning,
         configuration
-      }) as unknown as BaseChatModel;
+      };
+      if (/(?:^|\/)glm-/i.test(config.model)) {
+        fields.completions = new GlmChatCompletions(fields);
+      }
+      return new ChatOpenAI(fields) as unknown as BaseChatModel;
     }
 
     case "google-genai": {

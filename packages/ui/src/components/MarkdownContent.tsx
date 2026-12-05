@@ -153,6 +153,62 @@ function sanitizeHref(rawUrl: string): string | null {
   return null;
 }
 
+const WEBSITE_START_RE = /https?:\/\/|www\./gi;
+const WEBSITE_RE = /(?:https?:\/\/|www\.(?=[\p{L}\p{N}]))[^\s<>"'`\\{}|，。！？；：、（）《》〈〉【】「」『』“”‘’]+/iyu;
+
+function parseWebsiteAt(text: string, start: number) {
+  if (start > 0 && /[\w@./\\-]/.test(text[start - 1]!)) return null;
+  WEBSITE_RE.lastIndex = start;
+  const candidate = WEBSITE_RE.exec(text)?.[0];
+  if (!candidate) return null;
+
+  // 保留 URL 中成对的括号（包括 IPv6 地址），不吞掉正文的右括号。
+  let parens = 0;
+  let brackets = 0;
+  let end = 0;
+  for (; end < candidate.length; end += 1) {
+    const ch = candidate[end];
+    if (ch === "(") parens += 1;
+    else if (ch === "[") brackets += 1;
+    else if ((ch === ")" && --parens < 0) || (ch === "]" && --brackets < 0)) break;
+  }
+  const label = candidate.slice(0, end).replace(/[.,!?;:]+$/, "");
+  const href = sanitizeHref(/^www\./i.test(label) ? `https://${label}` : label);
+  return href ? { label, href, endIdx: start + label.length } : null;
+}
+
+function InlineLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="wrap-anywhere underline underline-offset-2 transition hover:opacity-80 text-accent decoration-accent"
+      onClick={(event) => {
+        const { platformBridge, showToast } = useHarnessStore.getState();
+        if (!platformBridge?.isDesktop || !platformBridge.openExternalUrl || !/^https?:\/\//i.test(href)) return;
+        event.preventDefault();
+        void platformBridge.openExternalUrl(new URL(href).href).catch(() => showToast("无法打开链接"));
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+export function LinkifiedText({ text }: { text: string }) {
+  const parts: React.ReactNode[] = [];
+  let end = 0;
+  for (const { index } of text.matchAll(WEBSITE_START_RE)) {
+    if (index < end) continue;
+    const link = parseWebsiteAt(text, index);
+    if (!link) continue;
+    parts.push(text.slice(end, index), <InlineLink key={index} href={link.href}>{link.label}</InlineLink>);
+    end = link.endIdx;
+  }
+  return <>{parts}{text.slice(end)}</>;
+}
+
 function findClosingDelimiter(
   text: string,
   startIdx: number,
@@ -257,7 +313,7 @@ function parseLinkAt(
  * Parses inline Markdown (inline code, links, bold, italic, strikethrough, escapes, line breaks)
  * into React nodes without using innerHTML.
  */
-function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
+function renderInline(text: string, keyPrefix: string, allowLinks = true): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   let plain = "";
   let i = 0;
@@ -316,27 +372,28 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
     }
 
     // Link [label](url)
-    if (ch === "[") {
+    if (allowLinks && ch === "[") {
       const link = parseLinkAt(text, i);
       if (link) {
         const safeHref = sanitizeHref(link.url);
         if (safeHref) {
           flushPlain();
           const k = `${keyPrefix}-a-${nodeKey++}`;
-          out.push(
-            <a
-              key={k}
-              href={safeHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline underline-offset-2 transition hover:opacity-80 text-accent decoration-accent"
-            >
-              {renderInline(link.label, k)}
-            </a>
-          );
+          out.push(<InlineLink key={k} href={safeHref}>{renderInline(link.label, k, false)}</InlineLink>);
           i = link.endIdx;
           continue;
         }
+      }
+    }
+
+    if (allowLinks && /[hHwW<]/.test(ch)) {
+      const angled = ch === "<";
+      const link = parseWebsiteAt(text, angled ? i + 1 : i);
+      if (link && (!angled || text[link.endIdx] === ">")) {
+        flushPlain();
+        out.push(<InlineLink key={`${keyPrefix}-a-${nodeKey++}`} href={link.href}>{link.label}</InlineLink>);
+        i = link.endIdx + Number(angled);
+        continue;
       }
     }
 
@@ -346,7 +403,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
       if (closeIdx >= 0) {
         flushPlain();
         const k = `${keyPrefix}-del-${nodeKey++}`;
-        out.push(<del key={k}>{renderInline(text.slice(i + 2, closeIdx), k)}</del>);
+        out.push(<del key={k}>{renderInline(text.slice(i + 2, closeIdx), k, allowLinks)}</del>);
         i = closeIdx + 2;
         continue;
       }
@@ -360,7 +417,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const k = `${keyPrefix}-bi-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            <em>{renderInline(text.slice(i + 3, closeIdx), k)}</em>
+            <em>{renderInline(text.slice(i + 3, closeIdx), k, allowLinks)}</em>
           </strong>
         );
         i = closeIdx + 3;
@@ -379,7 +436,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const k = `${keyPrefix}-bi-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            <em>{renderInline(text.slice(i + 3, closeIdx), k)}</em>
+            <em>{renderInline(text.slice(i + 3, closeIdx), k, allowLinks)}</em>
           </strong>
         );
         i = closeIdx + 3;
@@ -395,7 +452,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const k = `${keyPrefix}-b-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            {renderInline(text.slice(i + 2, closeIdx), k)}
+            {renderInline(text.slice(i + 2, closeIdx), k, allowLinks)}
           </strong>
         );
         i = closeIdx + 2;
@@ -414,7 +471,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const k = `${keyPrefix}-b-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            {renderInline(text.slice(i + 2, closeIdx), k)}
+            {renderInline(text.slice(i + 2, closeIdx), k, allowLinks)}
           </strong>
         );
         i = closeIdx + 2;
@@ -430,7 +487,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const k = `${keyPrefix}-i-${nodeKey++}`;
         out.push(
           <em key={k} className="italic">
-            {renderInline(text.slice(i + 1, closeIdx), k)}
+            {renderInline(text.slice(i + 1, closeIdx), k, allowLinks)}
           </em>
         );
         i = closeIdx + 1;
@@ -450,7 +507,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const k = `${keyPrefix}-i-${nodeKey++}`;
         out.push(
           <em key={k} className="italic">
-            {renderInline(text.slice(i + 1, closeIdx), k)}
+            {renderInline(text.slice(i + 1, closeIdx), k, allowLinks)}
           </em>
         );
         i = closeIdx + 1;

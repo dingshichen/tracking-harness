@@ -26,6 +26,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Users,
   WifiOff
 } from "lucide-react";
 import {
@@ -70,11 +71,13 @@ import {
 import {
   BotAvatarPicker,
   BotAvatarView,
+  BotIdentityTag,
   GroupAvatarView,
   normalizeBotAvatarError,
   ParticipantAvatarView,
   toBotAvatarInput
 } from "./BotAvatar.js";
+import { ContactsPopover } from "./ContactsPopover.js";
 import {
   buildEditableContextMenuItems,
   copyTextToClipboard,
@@ -85,10 +88,10 @@ import { ModalBackdrop } from "./Modals.js";
 import { SidebarListRow, SidebarRowActionButton } from "./SidebarListRow.js";
 
 /**
- * 云端模式下 Bot 分组默认预览条数。
+ * 云端模式下 Bot 分组和人员私聊区各自的默认预览条数。
  * @author ding.shichen
  */
-const CLOUD_BOT_PREVIEW_LIMIT = 3;
+const CLOUD_DIRECT_IM_PREVIEW_LIMIT = 5;
 /**
  * 云端模式下群聊分组默认预览条数。
  * @author ding.shichen
@@ -268,6 +271,7 @@ export const LeftSidebar: React.FC = () => {
     refreshCloudBotsAndMembers,
     createCloudBot,
     deleteCloudBot,
+    openOrCreateUserDm,
     createCloudGroupSession,
     updateCloudGroupParticipants
   } = useHarnessStore();
@@ -287,8 +291,11 @@ export const LeftSidebar: React.FC = () => {
     __archived__: true
   });
   const [cloudBotsExpanded, setCloudBotsExpanded] = useState(false);
+  const [cloudDirectImExpanded, setCloudDirectImExpanded] = useState(false);
   const [cloudGroupChatsExpanded, setCloudGroupChatsExpanded] = useState(false);
   const [cloudChatsExpanded, setCloudChatsExpanded] = useState(false);
+  const [contactsOpen, setContactsOpen] = useState(false);
+  const contactsBtnRef = useRef<HTMLButtonElement>(null);
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [newPresetMenuOpen, setNewPresetMenuOpen] = useState(false);
   const [botCreateDialogOpen, setBotCreateDialogOpen] = useState(false);
@@ -363,15 +370,35 @@ export const LeftSidebar: React.FC = () => {
       ),
     [activeSessions, isCloudGroupedMode, validGroupIds]
   );
-  const cloudBotSessions = useMemo(() => {
-    if (!isCloudGroupedMode) return [];
-    const list = activeSessions.filter((s) => s.kind === "bot_dm");
-    return [...list].sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
+  const { cloudBotSessions, cloudUserDmSessions } = useMemo(() => {
+    if (!isCloudGroupedMode) {
+      return { cloudBotSessions: [], cloudUserDmSessions: [] };
+    }
+    const sortImSessions = (list: SessionSummary[]) =>
+      [...list].sort((a, b) => {
+        const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+        if (pinDiff !== 0) return pinDiff;
+        return (
+          (Date.parse(b.updatedAt || b.createdAt) || 0) -
+          (Date.parse(a.updatedAt || a.createdAt) || 0)
+        );
+      });
+    return {
+      cloudBotSessions: sortImSessions(activeSessions.filter((s) => s.kind === "bot_dm")),
+      cloudUserDmSessions: sortImSessions(activeSessions.filter((s) => s.kind === "user_dm"))
+    };
   }, [isCloudGroupedMode, activeSessions]);
   const cloudBotArchivedSessions = useMemo(
     () =>
       isCloudGroupedMode
         ? sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived) && s.kind === "bot_dm")
+        : [],
+    [isCloudGroupedMode, sessions]
+  );
+  const cloudUserDmArchivedSessions = useMemo(
+    () =>
+      isCloudGroupedMode
+        ? sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived) && s.kind === "user_dm")
         : [],
     [isCloudGroupedMode, sessions]
   );
@@ -390,7 +417,7 @@ export const LeftSidebar: React.FC = () => {
   const cloudDirectSessions = useMemo(
     () =>
       isCloudGroupedMode
-        ? ungroupedSessions.filter((s) => s.kind !== "bot_dm" && s.kind !== "group")
+        ? ungroupedSessions.filter((s) => !isBotOrGroupSession(s))
         : [],
     [isCloudGroupedMode, ungroupedSessions]
   );
@@ -405,6 +432,19 @@ export const LeftSidebar: React.FC = () => {
     }
     return map;
   }, [bots]);
+  const orgMembersById = useMemo(() => {
+    const map = new Map<string, (typeof orgMembers)[number]>();
+    for (const member of orgMembers) {
+      map.set(member.userId, member);
+    }
+    return map;
+  }, [orgMembers]);
+
+  useEffect(() => {
+    if (executionMode !== "cloud") {
+      setContactsOpen(false);
+    }
+  }, [executionMode]);
 
   const liveBotIdSet = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
 
@@ -632,7 +672,7 @@ export const LeftSidebar: React.FC = () => {
           void toggleSessionPin(item.id);
         }
       },
-      ...(item.kind === "bot_dm"
+      ...(item.kind === "bot_dm" || item.kind === "user_dm"
         ? []
         : [
             {
@@ -760,8 +800,9 @@ export const LeftSidebar: React.FC = () => {
 
   const renderSessionRow = (item: SessionSummary) => {
     const active = item.id === effectiveSelectedSessionId;
-    const isRenaming = renamingSessionId === item.id && item.kind !== "bot_dm";
-    const isImSession = item.kind === "bot_dm" || item.kind === "group";
+    const isRenaming =
+      renamingSessionId === item.id && item.kind !== "bot_dm" && item.kind !== "user_dm";
+    const isImSession = isBotOrGroupSession(item);
     const liveBotForRow =
       item.kind === "bot_dm" && item.botId
         ? bots.find((b) => b.id === item.botId)
@@ -770,7 +811,18 @@ export const LeftSidebar: React.FC = () => {
       item.kind === "bot_dm"
         ? (liveBotForRow?.avatar ?? item.participants?.find((p) => p.type === "bot")?.avatar)
         : undefined;
-    const displayTitle = formatSessionTitleForDisplay(liveBotForRow?.name || item.title);
+    const peerUserForRow =
+      item.kind === "user_dm"
+        ? item.participants?.find((p) => p.type === "user" && p.id !== currentUser?.id)
+        : undefined;
+    const peerOrgMemberForRow = peerUserForRow ? orgMembersById.get(peerUserForRow.id) : undefined;
+    const displayTitle = formatSessionTitleForDisplay(
+      item.kind === "bot_dm"
+        ? (liveBotForRow?.name || item.title)
+        : item.kind === "user_dm"
+          ? (peerOrgMemberForRow?.displayName || peerUserForRow?.name || item.title)
+          : item.title
+    );
     const shouldShowSyncMeta =
       !isImSession &&
       !item.isEphemeral &&
@@ -828,7 +880,7 @@ export const LeftSidebar: React.FC = () => {
           } else if (k === "p") {
             e.preventDefault();
             void toggleSessionPin(item.id);
-          } else if (k === "r" && item.kind !== "bot_dm") {
+          } else if (k === "r" && item.kind !== "bot_dm" && item.kind !== "user_dm") {
             e.preventDefault();
             setRenamingSessionId(item.id);
           } else if (k === "a") {
@@ -869,14 +921,24 @@ export const LeftSidebar: React.FC = () => {
                 className="mt-0.5"
                 testId={`sidebar-group-avatar-${item.id}`}
               />
+            ) : item.kind === "bot_dm" ? (
+              <BotAvatarView
+                avatar={botRowAvatar}
+                name={displayTitle}
+                size="sm"
+                className="mt-0.5"
+                testId={`sidebar-bot-avatar-${item.id}`}
+              />
             ) : (
-              item.kind === "bot_dm" && (
-                <BotAvatarView
-                  avatar={botRowAvatar}
+              item.kind === "user_dm" && (
+                <ParticipantAvatarView
+                  type="user"
+                  seed={peerUserForRow?.id || item.id}
+                  avatar={peerOrgMemberForRow?.avatar ?? peerUserForRow?.avatar}
                   name={displayTitle}
                   size="sm"
                   className="mt-0.5"
-                  testId={`sidebar-bot-avatar-${item.id}`}
+                  testId={`sidebar-user-avatar-${item.id}`}
                 />
               )
             )}
@@ -959,7 +1021,14 @@ export const LeftSidebar: React.FC = () => {
         }
       >
         <span className="min-w-0 flex-1 flex flex-col">
-          <span className="truncate">{displayTitle}</span>
+          {item.kind === "bot_dm" ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{displayTitle}</span>
+              <BotIdentityTag testId={`sidebar-bot-badge-${item.id}`} />
+            </span>
+          ) : (
+            <span className="truncate">{displayTitle}</span>
+          )}
           {isImSession && item.lastMessagePreview && (
             <span
               data-testid={`im-session-preview-${item.id}`}
@@ -1281,6 +1350,9 @@ export const LeftSidebar: React.FC = () => {
 
   const handleSidebarBackgroundContextMenu = (e: React.MouseEvent) => {
     const targetEl = e.target instanceof Element ? e.target : null;
+    const inDirectImSection = Boolean(
+      targetEl?.closest('[data-testid="sidebar-cloud-direct-im-section"]')
+    );
     const inBotsSection = Boolean(
       targetEl?.closest('[data-testid="sidebar-cloud-bots-section"]')
     );
@@ -1295,7 +1367,8 @@ export const LeftSidebar: React.FC = () => {
     );
     const isImContextClick =
       isCloudGroupedMode &&
-      (inBotsSection ||
+      (inDirectImSection ||
+        inBotsSection ||
         inGroupsSection ||
         (!inChatsSection && !inBottomArchived && isCloudImActive));
 
@@ -1452,6 +1525,21 @@ export const LeftSidebar: React.FC = () => {
             <ChevronRight className="h-4 w-4" />
           </Button>
         </div>
+        {executionMode === "cloud" && (
+          <Button
+            ref={contactsBtnRef}
+            variant="ghost"
+            size="icon"
+            active={contactsOpen}
+            data-testid="sidebar-contacts-btn"
+            aria-label="通讯录"
+            aria-expanded={contactsOpen}
+            title="通讯录"
+            onClick={() => setContactsOpen((v) => !v)}
+          >
+            <Users className="h-4 w-4" aria-hidden="true" />
+          </Button>
+        )}
       </div>
 
       {/* 2. Primary Actions */}
@@ -1467,6 +1555,21 @@ export const LeftSidebar: React.FC = () => {
           leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
           actions={
             <>
+              {executionMode === "cloud" && (
+                <SidebarRowActionButton
+                  tone="secondary"
+                  data-testid="sidebar-new-bot-btn"
+                  aria-label="新建 Bot"
+                  title="新建 Bot"
+                  onClick={() => {
+                    setNewPresetMenuOpen(false);
+                    openCreateBotDialog();
+                  }}
+                  className="px-1.5 py-0.5 text-xs font-medium whitespace-nowrap"
+                >
+                  <span>新建 Bot</span>
+                </SidebarRowActionButton>
+              )}
               <SidebarRowActionButton
                 tone="secondary"
                 data-testid="sidebar-new-ephemeral-session-btn"
@@ -1656,26 +1759,11 @@ export const LeftSidebar: React.FC = () => {
       {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
       <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
         {(() => {
-          const localRunning = activeSessions.filter(
-            (s) =>
-              s.kind !== "bot_dm" &&
-              s.kind !== "group" &&
-              isSessionActiveOrAwaiting(s.status)
-          );
           const sessionsById = new Set(sessions.map((s) => s.id));
-          const cloudRunning =
-            executionMode === "local-daemon"
-              ? activeCloudSessions.filter(
-                  (entry) =>
-                    entry.session.kind !== "bot_dm" && entry.session.kind !== "group"
-                )
-              : activeCloudSessions.filter(
-                  (entry) =>
-                    entry.session.kind !== "bot_dm" &&
-                    entry.session.kind !== "group" &&
-                    !sessionsById.has(entry.session.id)
-                );
-          if (localRunning.length === 0 && cloudRunning.length === 0) {
+          const cloudRunning = activeCloudSessions.filter(
+            ({ session }) => !isBotOrGroupSession(session) && !sessionsById.has(session.id)
+          );
+          if (cloudRunning.length === 0) {
             return null;
           }
           return (
@@ -1683,42 +1771,10 @@ export const LeftSidebar: React.FC = () => {
               <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted">
                 <span>运行中</span>
                 <span className="font-code text-[10px]">
-                  {localRunning.length + cloudRunning.length}
+                  {cloudRunning.length}
                 </span>
               </div>
               <div className="space-y-0.5">
-                {localRunning.map((item) => {
-                  const titleText = formatSessionTitleForDisplay(item.title);
-                  const isRemote = Boolean(
-                    item.control?.controllerClientId && item.control.controllerClientId !== clientId
-                  );
-                  const tagText =
-                    item.control?.allowRemoteControl === false
-                      ? item.status === "awaiting_takeover"
-                        ? formatSessionStatusLabel(item.status)
-                        : `${formatSessionStatusLabel(item.status)} · 未开放接管`
-                      : isRemote
-                        ? `${formatSessionStatusLabel(item.status)} · 可接管`
-                        : formatSessionStatusLabel(item.status);
-                  return (
-                    <SidebarListRow
-                      key={`run-${item.id}`}
-                      size="session"
-                      active={item.id === effectiveSelectedSessionId}
-                      tone={item.id === effectiveSelectedSessionId ? "primary" : "secondary"}
-                      mainTestId={`sidebar-running-item-${item.id}`}
-                      title={`${titleText} · ${tagText}`}
-                      onClick={() => void selectSession(item.id, true)}
-                      mainTrailing={
-                        <span className="ml-auto max-w-[92px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
-                          {tagText}
-                        </span>
-                      }
-                    >
-                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
-                    </SidebarListRow>
-                  );
-                })}
                 {cloudRunning.map((entry) => {
                   const titleText = formatSessionTitleForDisplay(entry.session.title);
                   const isCloudMode = executionMode === "cloud";
@@ -1806,27 +1862,83 @@ export const LeftSidebar: React.FC = () => {
         {!isListLoading &&
           (isCloudGroupedMode ? (
             <>
+              {(cloudUserDmSessions.length > 0 || cloudUserDmArchivedSessions.length > 0) && (() => {
+                const hasOverflow = cloudUserDmSessions.length > CLOUD_DIRECT_IM_PREVIEW_LIMIT;
+                const visibleDirectIm = cloudDirectImExpanded || !hasOverflow
+                  ? cloudUserDmSessions
+                  : cloudUserDmSessions.slice(0, CLOUD_DIRECT_IM_PREVIEW_LIMIT);
+                return (
+                  <div
+                    data-testid="sidebar-cloud-direct-im-section"
+                    className={`mb-3 space-y-0.5 ${
+                      pinnedSessions.length > 0 ? "pt-2.5 border-t border-subtle" : ""
+                    }`}
+                  >
+                    {visibleDirectIm.map(renderSessionRow)}
+                    {hasOverflow && (
+                      <button
+                        type="button"
+                        data-testid="sidebar-direct-im-expand-btn"
+                        aria-label={
+                          cloudDirectImExpanded ? "收起私聊列表" : "展开全部私聊"
+                        }
+                        onClick={() => setCloudDirectImExpanded((v) => !v)}
+                        className="w-full rounded-lg pl-9 pr-2.5 py-1.5 text-left text-xs text-fg-muted transition hover:bg-hover hover:text-fg"
+                      >
+                        {cloudDirectImExpanded ? "收起" : "展开"}
+                      </button>
+                    )}
+                    {cloudUserDmArchivedSessions.length > 0 && (
+                      <div data-testid="sidebar-cloud-direct-im-archived" className="pt-1">
+                        <SidebarListRow
+                          tone="muted"
+                          ariaExpanded={!collapsedGroups.__cloud_user_dm_archived__}
+                          onClick={() =>
+                            setCollapsedGroups((p) => ({
+                              ...p,
+                              __cloud_user_dm_archived__: !(p.__cloud_user_dm_archived__ ?? true)
+                            }))
+                          }
+                          mainGapClassName="gap-1.5"
+                          leading={<Archive className="h-3 w-3 shrink-0" />}
+                        >
+                          <span>归档</span>
+                          <ChevronDown
+                            className={`h-3 w-3 shrink-0 transition-transform ${
+                              (collapsedGroups.__cloud_user_dm_archived__ ?? true) ? "-rotate-90" : ""
+                            }`}
+                          />
+                          <span className="ml-auto text-[11px] opacity-60">
+                            {cloudUserDmArchivedSessions.length}
+                          </span>
+                        </SidebarListRow>
+                        {!(collapsedGroups.__cloud_user_dm_archived__ ?? true) && (
+                          <div className="space-y-0.5">
+                            {cloudUserDmArchivedSessions.map(renderSessionRow)}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {renderCloudSection({
                 testId: "sidebar-cloud-bots-section",
                 groupKey: "__cloud_bots__",
-                title: "Bot",
+                title: "Bots",
                 items: cloudBotSessions,
                 archivedItems: cloudBotArchivedSessions,
                 archivedGroupKey: "__cloud_bots_archived__",
                 archivedTestId: "sidebar-cloud-bots-archived",
-                previewLimit: CLOUD_BOT_PREVIEW_LIMIT,
+                previewLimit: CLOUD_DIRECT_IM_PREVIEW_LIMIT,
                 expanded: cloudBotsExpanded,
                 onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
                 expandBtnTestId: "sidebar-bots-expand-btn",
                 expandAriaLabel: "展开全部 Bot",
                 collapseAriaLabel: "收起 Bot 列表",
                 expandButtonIndentClass: "pl-9 pr-2.5",
-                hasTopDivider: pinnedSessions.length > 0,
-                addAction: {
-                  testId: "sidebar-bots-section-add-btn",
-                  ariaLabel: "创建 Bot",
-                  onClick: openCreateBotDialog
-                }
+                hasTopDivider: pinnedSessions.length > 0 || cloudUserDmSessions.length > 0
               })}
 
               {renderCloudSection({
@@ -2586,6 +2698,10 @@ export const LeftSidebar: React.FC = () => {
                 <>
                   确定要退出群聊「<strong className="text-fg">{deleteTarget.session.title}</strong>」吗？退出后该群将从你的列表移除，且无法再在群内发言。
                 </>
+              ) : deleteTarget.session.kind === "user_dm" ? (
+                <>
+                  确定要删除与「<strong className="text-fg">{deleteTarget.session.title}</strong>」的对话记录吗？删除后聊天记录将无法恢复。
+                </>
               ) : (
                 <>
                   确定要永久删除对话「<strong className="text-fg">{deleteTarget.session.title}</strong>」吗？删除后聊天记录与检查点将无法恢复。
@@ -2690,6 +2806,17 @@ export const LeftSidebar: React.FC = () => {
             </div>
           </div>
         </ModalBackdrop>
+      )}
+
+      {executionMode === "cloud" && (
+        <ContactsPopover
+          open={contactsOpen}
+          anchorRef={contactsBtnRef}
+          onClose={() => setContactsOpen(false)}
+          onSelectMember={async (member) => {
+            await openOrCreateUserDm(member.userId);
+          }}
+        />
       )}
     </aside>
   );

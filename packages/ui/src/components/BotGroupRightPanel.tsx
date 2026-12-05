@@ -7,9 +7,6 @@ import {
   Copy,
   Download,
   Eye,
-  FileText,
-  Globe,
-  LayoutGrid,
   Loader2,
   MoreHorizontal,
   PanelRightClose,
@@ -27,6 +24,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
+  isBotOrGroupSession,
   resolveActiveSession,
   useHarnessStore,
   type ImRightPanelTab
@@ -38,6 +36,7 @@ import { BotTasksPanel } from "./BotTasksPanel.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+import { FileTypeIcon } from "./FileTypeIcon.js";
 import { ModalBackdrop } from "./Modals.js";
 import { Button } from "../primitives/index.js";
 
@@ -47,21 +46,13 @@ function extractLibraryFileName(filePath: string): string {
   return parts[parts.length - 1] ?? filePath;
 }
 
-function LibraryCategoryIcon({ category }: { category: SessionLibraryCategory }) {
-  if (category === "page") {
-    return <Globe className="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />;
-  }
-  if (category === "app") {
-    return <LayoutGrid className="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />;
-  }
-  return <FileText className="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />;
-}
-
 interface LibraryEntryItem {
   key: string;
   title: string;
   subtitle?: string;
   category: SessionLibraryCategory;
+  iconName: string;
+  mimeType?: string;
   createdAtMs: number;
   onOpen: () => void;
 }
@@ -156,12 +147,16 @@ export const BotGroupRightPanel: React.FC<{
     activeSessionId,
     activeEphemeralSession
   });
-  const isImSession =
-    executionMode === "cloud" &&
-    (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
+  const isImSession = executionMode === "cloud" && isBotOrGroupSession(activeSession);
   const isGroupSession = activeSession?.kind === "group";
-  const activeTab: ImRightPanelTab =
-    !isGroupSession && imRightPanelTab === "members" ? "details" : imRightPanelTab;
+  const isUserDmSession = activeSession?.kind === "user_dm";
+  const activeTab: ImRightPanelTab = isUserDmSession
+    ? imRightPanelTab === "details" || imRightPanelTab === "library"
+      ? imRightPanelTab
+      : "details"
+    : !isGroupSession && imRightPanelTab === "members"
+      ? "details"
+      : imRightPanelTab;
 
   // 切换会话或标签页时立即卸载弹出菜单与待添状态，避免跨会话残影
   useEffect(() => {
@@ -244,6 +239,54 @@ export const BotGroupRightPanel: React.FC<{
       cancelled = true;
     };
   }, [activeSession?.id, activeTab, client, fileReloadNonce, imLibraryPreviewFile]);
+
+  const librarySessionId =
+    rightInspectorOpen && activeTab === "library" && isImSession && !isUserDmSession
+      ? activeSession?.id
+      : undefined;
+  const latestFinishedTicket = sessionTickets.reduce(
+    (latest, ticket) => (ticket.ended && ticket.updatedAt > latest ? ticket.updatedAt : latest),
+    ""
+  );
+  useEffect(() => {
+    if (!librarySessionId) return;
+    let cancelled = false;
+    let requestId = 0;
+    const refresh = () => {
+      const id = ++requestId;
+      void client.call("session.get", { sessionId: librarySessionId, limit: 1000 }).then((detail) => {
+        if (cancelled || id !== requestId || !Array.isArray(detail.libraryFiles)) return;
+        const livePaths = new Set(detail.libraryFiles.map((file) => normalizeLibraryFilePath(file.path)));
+        // 只移除这次快照中有产出事件、却未通过服务端核验的文件。
+        const missingIds = new Set<string>();
+        for (const { event } of detail.events) {
+          if (event.type === "bot.file.produced" && !livePaths.has(normalizeLibraryFilePath(event.file.path))) {
+            missingIds.add(event.file.fileId);
+          }
+        }
+        if (!missingIds.size) return;
+        useHarnessStore.setState((state) => {
+          if (state.client !== client || state.sessionLibrarySessionId !== librarySessionId) return state;
+          const files = state.sessionLibraryFiles.filter((file) => !missingIds.has(file.fileId));
+          if (files.length === state.sessionLibraryFiles.length) return state;
+          const preview = state.imLibraryPreviewFile;
+          const previewRemoved = preview && state.sessionLibraryFiles.some(
+            (file) => file.path === preview.path && missingIds.has(file.fileId)
+          );
+          return {
+            sessionLibraryFiles: files,
+            ...(previewRemoved ? { imLibraryPreviewFile: null } : {})
+          };
+        });
+      }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [client, librarySessionId, latestFinishedTicket]);
 
   // 切换到群聊「成员」页时刷新可用成员名单
   useEffect(() => {
@@ -346,6 +389,7 @@ export const BotGroupRightPanel: React.FC<{
       items.push({
         key: `artifact:${art.artifactId}`,
         title: art.title,
+        iconName: buildArtifactExportFileName(art),
         category: classifyLibraryCategoryFromArtifactKind(art.kind),
         createdAtMs: Date.parse(art.createdAt) || 0,
         onOpen: () => {
@@ -366,6 +410,8 @@ export const BotGroupRightPanel: React.FC<{
       items.push({
         key: `file:${file.fileId}:${normPath}`,
         title: file.name,
+        iconName: file.name,
+        mimeType: file.mimeType,
         subtitle: normPath !== `/${file.name}` ? normPath : undefined,
         category: file.category,
         createdAtMs: Date.parse(file.createdAt) || 0,
@@ -477,6 +523,13 @@ export const BotGroupRightPanel: React.FC<{
   const canShowAdd = candidateBots.length > 0 || candidateUsers.length > 0;
   const canLeaveGroup = isGroupSession && Boolean(currentUser?.id);
 
+  const dmPeerUser = isUserDmSession
+    ? participants.find((p) => p.type === "user" && p.id !== currentUser?.id)
+    : undefined;
+  const dmPeerMember = dmPeerUser ? orgMembersById.get(dmPeerUser.id) : undefined;
+  const dmPeerName = dmPeerMember?.displayName || dmPeerUser?.name || activeSession.title;
+  const dmPeerAvatar = dmPeerMember?.avatar ?? dmPeerUser?.avatar;
+
   const liveTicketCount = sessionTickets.filter((t) => !t.ended).length;
   const tabs: Array<{ id: ImRightPanelTab; label: string; count?: number }> = isGroupSession
     ? [
@@ -485,11 +538,16 @@ export const BotGroupRightPanel: React.FC<{
         { id: "library", label: "资料库" },
         { id: "members", label: "成员" }
       ]
-    : [
-        { id: "details", label: "详情" },
-        { id: "tasks", label: "任务", count: liveTicketCount },
-        { id: "library", label: "资料库" }
-      ];
+    : isUserDmSession
+      ? [
+          { id: "details", label: "详情" },
+          { id: "library", label: "资料库" }
+        ]
+      : [
+          { id: "details", label: "详情" },
+          { id: "tasks", label: "任务", count: liveTicketCount },
+          { id: "library", label: "资料库" }
+        ];
 
   const collapseButton = (
     <button
@@ -598,6 +656,23 @@ export const BotGroupRightPanel: React.FC<{
                   className="w-full break-words text-base font-semibold leading-snug text-fg"
                 >
                   {activeSession.title || "群聊"}
+                </div>
+              </div>
+            ) : isUserDmSession ? (
+              <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
+                <ParticipantAvatarView
+                  type="user"
+                  seed={dmPeerUser?.id || activeSession.id}
+                  avatar={dmPeerAvatar}
+                  name={dmPeerName}
+                  size="xl"
+                  testId="im-detail-user-avatar"
+                />
+                <div
+                  data-testid="im-detail-name"
+                  className="w-full break-words text-base font-semibold leading-snug text-fg"
+                >
+                  {dmPeerName}
                 </div>
               </div>
             ) : (
@@ -867,7 +942,7 @@ export const BotGroupRightPanel: React.FC<{
                     )
                   ) : (
                     <div className="flex min-h-[160px] flex-col items-center justify-center gap-1.5 px-3 py-6 text-center text-fg-secondary">
-                      <FileText className="h-6 w-6 text-fg-muted" aria-hidden="true" />
+                      <FileTypeIcon name={previewFileDisplayName} mimeType={previewFileMime} className="h-6 w-6" />
                       <span className="font-medium text-fg">暂不支持预览</span>
                       {filePreview?.reason && (
                         <span className="text-[11px] text-fg-muted">{filePreview.reason}</span>
@@ -887,7 +962,7 @@ export const BotGroupRightPanel: React.FC<{
                     onClick={item.onOpen}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover"
                   >
-                    <LibraryCategoryIcon category={item.category} />
+                    <FileTypeIcon name={item.iconName} mimeType={item.mimeType} />
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-xs font-medium text-fg">
                         {item.title}

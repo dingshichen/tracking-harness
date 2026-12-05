@@ -19,7 +19,6 @@ import {
   CornerUpLeft,
   EyeOff,
   FileDiff,
-  FileText,
   Folder,
   GitBranch,
   Globe,
@@ -73,7 +72,8 @@ import { BotAttentionCards } from "./AttentionCard.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
-import { MarkdownContent } from "./MarkdownContent.js";
+import { FileTypeIcon } from "./FileTypeIcon.js";
+import { LinkifiedText, MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import {
   Badge,
@@ -84,6 +84,10 @@ import {
 } from "../primitives/index.js";
 import { formatCompactTokens } from "../utils/context-metrics.js";
 import { buildImagePreviewDataUrl, loadWorkspaceFilePreview } from "../utils/file-preview.js";
+
+const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => (
+  <p className="whitespace-pre-line"><LinkifiedText text={text} /></p>
+);
 
 const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -600,16 +604,13 @@ function isImageAttachment(att: AttachmentRef): boolean {
  * @author ding.shichen
  */
 function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
-  if (isImageAttachment(att)) {
-    return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />;
-  }
   if (att.kind === "folder") {
     return <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
   }
   if (att.kind === "connector") {
     return <Plug className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
   }
-  return <FileText className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
+  return <FileTypeIcon name={att.name} mimeType={att.mimeType ?? (att.kind === "image" ? "image/*" : undefined)} className="h-3.5 w-3.5" />;
 }
 
 /**
@@ -1183,13 +1184,14 @@ const UserMessageRow: React.FC = () => {
 
   const isImSession = isBotOrGroupSession(activeSession);
   const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
-  const isOtherGroupMember = Boolean(
-    isGroupChat &&
+  const isUserDmChat = executionMode === "cloud" && activeSession?.kind === "user_dm";
+  const isOtherMember = Boolean(
+    (isGroupChat || isUserDmChat) &&
       storeMessage?.sender &&
       currentUser?.id &&
       storeMessage.sender.id !== currentUser.id
   );
-  const canMutateTurn = !isImSession && !isOtherGroupMember;
+  const canMutateTurn = !isImSession && !isOtherMember;
 
   useEffect(() => {
     setIsEditing(false);
@@ -1244,7 +1246,8 @@ const UserMessageRow: React.FC = () => {
 
   const triggerQuoteReply = (selectedSnippet?: string) => {
     const resolvedName =
-      senderDisplayName || (isOtherGroupMember ? "成员" : currentUser?.displayName || "我");
+      senderDisplayName ||
+      (isOtherMember ? (isUserDmChat ? activeSession?.title || "成员" : "成员") : currentUser?.displayName || "我");
     const snippet = formatReplySnippet(selectedSnippet || userCopyText, attachments);
     setComposerReplyTarget({
       messageId: message.id,
@@ -1299,7 +1302,7 @@ const UserMessageRow: React.FC = () => {
     <>
     {dayDivider && <ImDayDivider dayKey={dayDivider.dayKey} label={dayDivider.label} />}
     <div
-      className={`group flex flex-col py-2 ${isOtherGroupMember ? "items-start" : "items-end"}`}
+      className={`group flex flex-col py-2 ${isOtherMember ? "items-start" : "items-end"}`}
       data-message-role="user"
       data-user-message-id={message.id}
       data-search-highlighted={highlighted ? "true" : undefined}
@@ -1416,17 +1419,18 @@ const UserMessageRow: React.FC = () => {
       {isGroupChat && senderDisplayName ? (
         <div
           className={`mb-1 flex items-center gap-1.5 px-1 ${
-            isOtherGroupMember ? "" : "flex-row-reverse"
+            isOtherMember ? "" : "flex-row-reverse"
           }`}
         >
           <div
             data-testid={`group-msg-sender-${message.id}`}
             className={`flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary ${
-              isOtherGroupMember ? "" : "flex-row-reverse"
+              isOtherMember ? "" : "flex-row-reverse"
             }`}
           >
             <ParticipantAvatarView
               type="user"
+              seed={senderUserId}
               avatar={senderAvatar}
               name={senderDisplayName}
               size="sm"
@@ -1447,7 +1451,7 @@ const UserMessageRow: React.FC = () => {
         imTimeText && (
           <div
             className={`mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums ${
-              isOtherGroupMember ? "justify-start" : "justify-end"
+              isOtherMember ? (isUserDmChat ? "justify-start pl-9" : "justify-start") : "justify-end"
             }`}
           >
             <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
@@ -1455,12 +1459,32 @@ const UserMessageRow: React.FC = () => {
         )
       )}
       <div
-        className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
-          isEditing ? "w-full max-w-[82%]" : "max-w-[82%]"
-        } ${isOtherGroupMember ? "bg-sidebar" : "bg-composer"} border text-fg text-chat-user ${
-          highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
-        }`}
+        className={
+          isUserDmChat && isOtherMember
+            ? "flex max-w-[85%] items-start gap-2.5"
+            : isEditing
+              ? "flex w-full max-w-[82%] flex-col"
+              : "flex max-w-[82%] flex-col"
+        }
       >
+        {isUserDmChat && isOtherMember && (
+          <ParticipantAvatarView
+            type="user"
+            seed={senderUserId}
+            avatar={senderAvatar}
+            name={senderDisplayName || activeSession?.title || "?"}
+            size="md"
+            className="mt-1"
+            testId={`dm-msg-sender-avatar-${message.id}`}
+          />
+        )}
+        <div
+          className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
+            isOtherMember ? "bg-sidebar" : "bg-composer"
+          } border text-fg text-chat-user ${
+            highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
+          }`}
+        >
         {!isEditing && showQuotedRef && storeMessage?.replyToMessageId && (
           <button
             type="button"
@@ -1522,7 +1546,7 @@ const UserMessageRow: React.FC = () => {
             </div>
           </div>
         ) : (
-          <MessagePrimitive.Parts />
+          <MessagePrimitive.Parts components={{ Text: UserMessageTextPart }} />
         )}
         {attachments.length > 0 && (
           <div
@@ -1603,12 +1627,13 @@ const UserMessageRow: React.FC = () => {
             })}
           </div>
         )}
+        </div>
       </div>
 
       {!isEditing && (
         <div
           className={`mt-1 flex flex-wrap items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto ${
-            isOtherGroupMember ? "justify-start" : "justify-end"
+            isOtherMember ? (isUserDmChat ? "justify-start pl-9" : "justify-start") : "justify-end"
           }`}
           data-testid="user-message-actions"
         >
@@ -1909,7 +1934,7 @@ const AssistantMessageRow: React.FC = () => {
           className="my-2 flex items-center justify-center"
         >
           <span className="rounded-full px-3 py-1 text-xs bg-sidebar border border-subtle text-fg-muted">
-            {storeMsg.text}
+            <LinkifiedText text={storeMsg.text} />
           </span>
         </div>
       </>
@@ -3414,6 +3439,8 @@ const EmptySessionWelcome: React.FC = () => {
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
   const bots = useHarnessStore((s) => s.bots);
+  const orgMembers = useHarnessStore((s) => s.orgMembers);
+  const currentUser = useHarnessStore((s) => s.currentUser);
   const activeSessionBotProfile = useHarnessStore((s) => s.activeSessionBotProfile);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const presets = useHarnessStore((s) => s.presets);
@@ -3424,9 +3451,7 @@ const EmptySessionWelcome: React.FC = () => {
   const activeSession = useHarnessStore(
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
-  const isCloudImSession =
-    executionMode === "cloud" &&
-    (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
+  const isCloudImSession = executionMode === "cloud" && isBotOrGroupSession(activeSession);
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
 
   const botsById = useMemo(() => {
@@ -3476,6 +3501,31 @@ const EmptySessionWelcome: React.FC = () => {
             testId="empty-im-group-avatar"
           />
           <h1 className="text-lg font-medium text-fg">{activeSession.title || "群聊"}</h1>
+        </div>
+      );
+    }
+
+    if (activeSession.kind === "user_dm") {
+      const peer = activeSession.participants?.find(
+        (p) => p.type === "user" && p.id !== currentUser?.id
+      );
+      const peerMember = peer ? orgMembers.find((m) => m.userId === peer.id) : undefined;
+      const peerName = peerMember?.displayName || peer?.name || activeSession.title;
+      return (
+        <div
+          data-testid="empty-im-session"
+          className="mx-auto flex w-full max-w-[640px] flex-col items-center py-6 text-center"
+        >
+          <ParticipantAvatarView
+            type="user"
+            seed={peer?.id || activeSession.id}
+            avatar={peerMember?.avatar ?? peer?.avatar}
+            name={peerName}
+            size="lg"
+            className="mb-2.5"
+            testId="empty-im-user-avatar"
+          />
+          <h1 className="text-lg font-medium text-fg">{peerName}</h1>
         </div>
       );
     }
