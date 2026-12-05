@@ -6,7 +6,6 @@ import {
   Copy,
   FileText,
   Folder,
-  Image as ImageIcon,
   Loader2,
   Maximize2,
   Paperclip,
@@ -14,7 +13,6 @@ import {
   X
 } from "lucide-react";
 import {
-  inferPreviewableImageMimeTypeFromFilename,
   isMarkdownFilename,
   type WorkspaceFilePreviewResult,
   type WorkspaceTreeNode
@@ -31,6 +29,7 @@ import {
   loadWorkspaceFilePreview
 } from "../utils/file-preview.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import { FileTypeIcon } from "./FileTypeIcon.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 
 const TreeNodeItem: React.FC<{
@@ -117,7 +116,6 @@ const TreeNodeItem: React.FC<{
   }
 
   const isSelected = selectedPath === node.path;
-  const isImageNode = Boolean(inferPreviewableImageMimeTypeFromFilename(node.name));
 
   return (
     <button
@@ -170,11 +168,7 @@ const TreeNodeItem: React.FC<{
         isSelected ? "bg-active text-fg font-medium" : "hover:bg-hover"
       }`}
     >
-      {isImageNode ? (
-        <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-      ) : (
-        <FileText className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-      )}
+      <FileTypeIcon name={node.name} className="h-3.5 w-3.5" />
       <span className="truncate">{node.name}</span>
     </button>
   );

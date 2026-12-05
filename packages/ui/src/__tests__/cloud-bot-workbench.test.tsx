@@ -4047,6 +4047,7 @@ describe("cloud bot & group chat workbench UI", () => {
       const libA = within(panelA).getByTestId("im-library-list");
       expect(libA.textContent).toContain("研发发布看板");
       expect(libA.textContent).toContain("dm-weekly.md");
+      expect(within(libA).getByText("dm-weekly.md").closest("button")?.querySelector('[data-file-kind="markdown"]')).toBeTruthy();
       expect(libA.textContent).not.toContain("MEMORY.md");
 
       fireEvent.click(within(libA).getByText("研发发布看板"));
@@ -4065,6 +4066,19 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(panelA).getByTestId("im-library-preview-title").textContent).toBe("dm-weekly.md");
       fireEvent.click(within(panelA).getByTestId("im-library-preview-back-btn"));
       expect(within(panelA).queryByTestId("im-library-file-preview")).toBeNull();
+
+      const dmDetail = detailsMap[dmSessionA.id]!;
+      dmDetail.events.push({
+        seq: 3,
+        sessionId: dmSessionA.id,
+        runId: "run_a1",
+        timestamp: "2026-12-03T09:02:00.000Z",
+        event: { type: "bot.file.produced", file: dmDetail.libraryFiles![0]! }
+      });
+      dmDetail.libraryFiles = [];
+      fireEvent(window, new Event("focus"));
+      await waitFor(() => expect(within(panelA).queryByText("dm-weekly.md")).toBeNull());
+      expect(within(panelA).getByText("研发发布看板")).toBeTruthy();
 
       // 3) 切换到 Bot B 私聊：详情与资料库立即切换且重置回「详情」，不串用 Bot A，且空资料库不出现说明文案
       await act(async () => {

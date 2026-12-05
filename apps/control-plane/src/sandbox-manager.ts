@@ -418,7 +418,16 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
 
   async getSandbox(workspaceId: string): Promise<SandboxEndpointInfo | null> {
     const all = await this.listSandboxes();
-    return all.find((s) => s.workspaceId === workspaceId) ?? null;
+    const endpoint = all.find((s) => s.workspaceId === workspaceId);
+    if (endpoint?.status === "running" && !endpoint.internalToken) {
+      const inspect = await this.docker.getContainer(endpoint.sandboxId).inspect().catch(() => null);
+      const token = this.extractEnvValue(inspect?.Config?.Env, "HARNESS_INTERNAL_TOKEN");
+      if (token) {
+        this.tokenByWorkspace.set(workspaceId, token);
+        endpoint.internalToken = token;
+      }
+    }
+    return endpoint ?? null;
   }
 
   async close(): Promise<void> {}

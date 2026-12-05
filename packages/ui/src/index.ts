@@ -23,6 +23,7 @@ export * from "./components/ArtifactsPane.js";
 export * from "./components/DiffReviewerPane.js";
 export * from "./components/TerminalPane.js";
 export * from "./components/FileTreePane.js";
+export * from "./components/FileTypeIcon.js";
 export * from "./components/FilePreviewModal.js";
 export * from "./components/BuiltInBrowserPane.js";
 export * from "./components/VncTakeoverViewport.js";

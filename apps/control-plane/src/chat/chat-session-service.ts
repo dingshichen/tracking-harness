@@ -833,6 +833,50 @@ export class ChatSessionService {
     });
   }
 
+  private async filterMissingBotFiles(
+    row: ChatSessionRow,
+    files: SessionLibraryFileRecord[]
+  ): Promise<SessionLibraryFileRecord[]> {
+    const pathsByBot = new Map<string, string[]>();
+    for (const file of files) {
+      const botId = file.botId ?? row.bot_id;
+      if (!botId) continue;
+      const paths = pathsByBot.get(botId) ?? [];
+      paths.push(file.path);
+      pathsByBot.set(botId, paths);
+    }
+
+    const missingByBot = new Map<string, Set<string>>();
+    await Promise.all(Array.from(pathsByBot, async ([botId, paths]) => {
+      try {
+        const bot = await this.botDirectory.getBotRow(botId);
+        if (!bot) {
+          missingByBot.set(botId, new Set(paths));
+          return;
+        }
+        // 查询资料库不唤醒已停止的沙箱；只在明确不存在时移除条目。
+        const endpoint = await this.sandboxManager.getSandbox(bot.runtime_space_id);
+        if (endpoint?.status !== "running") return;
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (endpoint.internalToken) headers["x-harness-internal-token"] = endpoint.internalToken;
+        const response = await fetch(`${endpoint.serverUrl}/internal/superagent/files/check`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(paths),
+          signal: AbortSignal.timeout(2_000)
+        });
+        if (!response.ok) return;
+        const payload = (await response.json()) as { missingPaths?: string[] };
+        if (Array.isArray(payload.missingPaths)) {
+          missingByBot.set(botId, new Set(payload.missingPaths));
+        }
+      } catch {
+        // 沙箱暂不可达或正在升级时，保留历史记录。
+      }
+    }));
+    return files.filter((file) => !missingByBot.get(file.botId ?? row.bot_id ?? "")?.has(file.path));
+  }
+
   async getChatSessionDetail(
     orgId: string,
     userId: string,
@@ -881,7 +925,9 @@ export class ChatSessionService {
       if (env.event.type === "artifact.emitted") {
         artifacts.push(env.event.artifact);
       } else if (env.event.type === "bot.file.produced") {
-        libraryFileMap.set(normalizeLibraryFilePath(env.event.file.path), env.event.file);
+        const normPath = normalizeLibraryFilePath(env.event.file.path);
+        if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+        libraryFileMap.set(normPath, { ...env.event.file, path: normPath });
       } else if (row.kind === "user_dm" && env.event.type === "message.user") {
         for (const att of env.event.attachments ?? []) {
           const normPath = normalizeLibraryFilePath(att.path);
@@ -898,6 +944,8 @@ export class ChatSessionService {
         }
       }
     }
+
+    const libraryFiles = Array.from(libraryFileMap.values());
 
     const environment: EnvironmentInfo = {
       hostLabel: "云端沙箱",
@@ -918,7 +966,7 @@ export class ChatSessionService {
       tickets: ticketBundle.tickets,
       pendingAttentions: ticketBundle.pendingAttentions,
       ...(botProfile ? { botProfile } : {}),
-      libraryFiles: Array.from(libraryFileMap.values()),
+      libraryFiles: row.kind === "user_dm" ? libraryFiles : await this.filterMissingBotFiles(row, libraryFiles),
       hasMoreEvents: eventResult.hasMore
     };
   }
