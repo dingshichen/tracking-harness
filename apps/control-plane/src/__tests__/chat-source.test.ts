@@ -1,0 +1,479 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { key, type Trigger } from "@tracking-harness/superagent-core";
+import {
+  AuditService,
+  BotDirectoryService,
+  ChatEventStore,
+  ChatSessionService,
+  createPgliteDatabase,
+  runControlPlaneMigrations,
+  type ChatSessionRow,
+  type CloudSessionSpaceService,
+  type ISandboxLifecycleManager
+} from "../index.js";
+import { buildChatTriggersForMessage } from "../superagent/sources/chat-source.js";
+
+/**
+ * 内部聊天信源（ChatSource）与会话点名路由回归测试（#367）：
+ * - 验证 Bot 私聊消息固定生成 addressed='direct'；
+ * - 验证群聊显式 @Bot、前缀重叠 Bot 名（如「助手」与「助手二」）、特殊字符与大小写隔离；
+ * - 验证群聊普通发言、仅 @ 人类成员、@所有人、回复人类消息及 user_dm 不误点名任何 Bot；
+ * - 验证 ChatSessionService.sendChatMessage 对 thread / quote 模式下回复 Bot 消息写入 replyTargetBotId 并仅点名目标 Bot。
+ * @author ding.shichen
+ */
+
+const cleanups: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    await cleanups.pop()!();
+  }
+}, 25_000);
+
+async function setupChatSourceFixture() {
+  const db = await createPgliteDatabase();
+  cleanups.push(() => db.close());
+  await runControlPlaneMigrations(db);
+
+  const orgId = "org_chat_source_test";
+  const alice = {
+    userId: "usr_alice",
+    email: "alice@chat-source.test",
+    displayName: "张三"
+  };
+  const bob = {
+    userId: "usr_bob",
+    email: "bob@chat-source.test",
+    displayName: "李四"
+  };
+
+  await db.query(
+    `INSERT INTO cc_organizations (id, slug, name) VALUES ($1, $2, $3)`,
+    [orgId, "chat-source-test", "Chat Source Test Org"]
+  );
+  for (const user of [alice, bob]) {
+    await db.query(
+      `INSERT INTO cc_users (id, email, display_name, password_hash)
+       VALUES ($1, $2, $3, 'hash_not_used')`,
+      [user.userId, user.email, user.displayName]
+    );
+    await db.query(
+      `INSERT INTO cc_org_memberships (id, org_id, user_id, role, status)
+       VALUES ($1, $2, $3, 'member', 'active')`,
+      [`mem_${user.userId}`, orgId, user.userId]
+    );
+  }
+
+  const noopSandboxManager = {} as ISandboxLifecycleManager;
+  const noopSpaceService = {
+    recordLastActiveSessionId: async () => {}
+  } as unknown as CloudSessionSpaceService;
+
+  const audit = new AuditService(db);
+  const eventStore = new ChatEventStore(db);
+  const botDirectory = new BotDirectoryService(db, noopSandboxManager, audit, eventStore);
+  const chatSessions = new ChatSessionService(
+    db,
+    noopSandboxManager,
+    noopSpaceService,
+    audit,
+    eventStore,
+    botDirectory
+  );
+
+  const createGroupBot = async (name: string) => {
+    const created = await botDirectory.createBot(orgId, alice, { name, instructions: `${name}职责` });
+    return created.bot;
+  };
+
+  const botShort = await createGroupBot("助手");
+  const botLong = await createGroupBot("助手二");
+  const botSpecial = await createGroupBot("C++(v2)");
+  const botAlpha = await createGroupBot("Alpha_Bot");
+
+  const groupSummary = await chatSessions.createGroupSession(orgId, alice, {
+    title: "点名路由测试群",
+    participantUserIds: [bob.userId],
+    participantBotIds: [botShort.id, botLong.id, botSpecial.id, botAlpha.id]
+  });
+
+  const userDmSummary = await chatSessions.openOrCreateUserDmSession(orgId, alice, bob.userId);
+
+  const fetchSessionRow = async (sessionId: string): Promise<ChatSessionRow> => {
+    const res = await db.query<ChatSessionRow>(
+      "SELECT * FROM cc_cloud_sessions WHERE id = $1 LIMIT 1",
+      [sessionId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new Error(`Missing session row: ${sessionId}`);
+    }
+    return row;
+  };
+
+  const [dmSessionRow, groupSessionRow, userDmSessionRow] = await Promise.all([
+    fetchSessionRow(botShort.dmSessionId),
+    fetchSessionRow(groupSummary.id),
+    fetchSessionRow(userDmSummary.id)
+  ]);
+
+  return {
+    db,
+    orgId,
+    alice,
+    bob,
+    botShort,
+    botLong,
+    botSpecial,
+    botAlpha,
+    dmSessionRow,
+    groupSessionRow,
+    userDmSessionRow,
+    eventStore,
+    chatSessions
+  };
+}
+
+function findBotTrigger(
+  triggers: Array<{ botId: string; trigger: Trigger }>,
+  botId: string
+): Trigger {
+  const hit = triggers.find((item) => item.botId === botId);
+  if (!hit) {
+    throw new Error(`Expected trigger for bot ${botId}`);
+  }
+  return hit.trigger;
+}
+
+describe("buildChatTriggersForMessage addressing rules (#367)", () => {
+  it("marks bot_dm user messages with addressed='direct'", async () => {
+    const { db, alice, botShort, dmSessionRow } = await setupChatSourceFixture();
+    const timestamp = "2026-12-05T10:00:00.000Z";
+
+    const triggers = await buildChatTriggersForMessage({
+      db,
+      session: dmSessionRow,
+      messageId: "msg_dm_1",
+      threadRootId: "msg_dm_1",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "帮我看一下今天的服务状态，无需点名",
+      attachments: [],
+      timestamp
+    });
+
+    expect(triggers).toHaveLength(1);
+    const trigger = findBotTrigger(triggers, botShort.id);
+    expect(trigger.id).toBe(key("chat", botShort.id, "msg_dm_1"));
+    expect(trigger.addressed).toBe("direct");
+    expect(trigger.conversation.kind).toBe("bot_dm");
+    expect(trigger.threads).toEqual([{ source: "chat", id: `${dmSessionRow.id}:msg_dm_1` }]);
+    expect(trigger.meta).toEqual({
+      messageId: "msg_dm_1",
+      threadRootId: "msg_dm_1",
+      sessionKind: "bot_dm"
+    });
+  });
+
+  it("isolates prefix-overlapping names (助手 vs 助手二), punctuation boundaries, special chars, and case in group chats", async () => {
+    const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow } =
+      await setupChatSourceFixture();
+
+    const cases: Array<{ content: string; expectedMentionedBotIds: string[] }> = [
+      // 「助手二」不得误匹配「助手」
+      { content: "@助手二 请核对发布清单", expectedMentionedBotIds: [botLong.id] },
+      { content: "请看下 @助手二", expectedMentionedBotIds: [botLong.id] },
+      { content: "@助手二，请处理", expectedMentionedBotIds: [botLong.id] },
+      { content: "@助手二：看看", expectedMentionedBotIds: [botLong.id] },
+      { content: "@助手二！", expectedMentionedBotIds: [botLong.id] },
+      { content: "（@助手二）", expectedMentionedBotIds: [botLong.id] },
+      { content: "【@助手二】", expectedMentionedBotIds: [botLong.id] },
+      { content: "@助手二请看下", expectedMentionedBotIds: [botLong.id] },
+      // 「助手」不得误匹配「助手二」
+      { content: "@助手 请核对测试清单", expectedMentionedBotIds: [botShort.id] },
+      { content: "@助手，请处理", expectedMentionedBotIds: [botShort.id] },
+      { content: "@助手。", expectedMentionedBotIds: [botShort.id] },
+      { content: "(@助手)", expectedMentionedBotIds: [botShort.id] },
+      { content: "[@助手]", expectedMentionedBotIds: [botShort.id] },
+      { content: "@助手请看下", expectedMentionedBotIds: [botShort.id] },
+      // 同时显式点名两者
+      { content: "@助手二 和 @助手 一起看一下", expectedMentionedBotIds: [botShort.id, botLong.id] },
+      // 正则特殊字符与大小写边界
+      { content: "@C++(v2) 看看构建输出", expectedMentionedBotIds: [botSpecial.id] },
+      { content: "@C++(v2)x 看看构建输出", expectedMentionedBotIds: [] },
+      { content: "@alpha_bot status", expectedMentionedBotIds: [botAlpha.id] },
+      { content: "@助手XYZ 请忽略", expectedMentionedBotIds: [] }
+    ];
+
+    for (const [idx, testCase] of cases.entries()) {
+      const triggers = await buildChatTriggersForMessage({
+        db,
+        session: groupSessionRow,
+        messageId: `msg_mention_${idx}`,
+        threadRootId: `msg_mention_${idx}`,
+        sender: { userId: alice.userId, displayName: alice.displayName },
+        content: testCase.content,
+        attachments: [],
+        timestamp: "2026-12-05T10:05:00.000Z"
+      });
+
+      expect(triggers).toHaveLength(4);
+      const mentioned = triggers
+        .filter((item) => item.trigger.addressed === "mention")
+        .map((item) => item.botId)
+        .sort();
+      expect(mentioned, testCase.content).toEqual([...testCase.expectedMentionedBotIds].sort());
+
+      for (const item of triggers) {
+        if (!testCase.expectedMentionedBotIds.includes(item.botId)) {
+          expect(item.trigger.addressed, `${testCase.content} -> ${item.botId}`).toBeUndefined();
+          expect("addressed" in item.trigger, `${testCase.content} -> ${item.botId}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("addresses only the target Bot on replyTargetBotId and leaves unmentioned bots unaddressed", async () => {
+    const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow } =
+      await setupChatSourceFixture();
+
+    const replyToShort = await buildChatTriggersForMessage({
+      db,
+      session: groupSessionRow,
+      messageId: "msg_reply_short",
+      threadRootId: "msg_root_1",
+      replyToMessageId: "msg_bot_short_1",
+      replyTargetBotId: botShort.id,
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "好的，按这个方案推进",
+      attachments: [],
+      timestamp: "2026-12-05T10:10:00.000Z"
+    });
+
+    const shortTrigger = findBotTrigger(replyToShort, botShort.id);
+    expect(shortTrigger.addressed).toBe("mention");
+    expect(shortTrigger.meta.replyToMessageId).toBe("msg_bot_short_1");
+    expect(shortTrigger.threads).toEqual([{ source: "chat", id: `${groupSessionRow.id}:msg_root_1` }]);
+    for (const otherId of [botLong.id, botSpecial.id, botAlpha.id]) {
+      const other = findBotTrigger(replyToShort, otherId);
+      expect(other.addressed).toBeUndefined();
+      expect("addressed" in other).toBe(false);
+    }
+
+    const replyToLong = await buildChatTriggersForMessage({
+      db,
+      session: groupSessionRow,
+      messageId: "msg_reply_long",
+      threadRootId: "msg_root_2",
+      replyToMessageId: "msg_bot_long_1",
+      replyTargetBotId: botLong.id,
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "补充一下耗时统计",
+      attachments: [],
+      timestamp: "2026-12-05T10:11:00.000Z"
+    });
+
+    expect(findBotTrigger(replyToLong, botLong.id).addressed).toBe("mention");
+    expect(findBotTrigger(replyToLong, botShort.id).addressed).toBeUndefined();
+
+    // 正文显式 @助手 且同时回复助手二的消息：两个目标 Bot 都应收到 addressed='mention'
+    const mixedTriggers = await buildChatTriggersForMessage({
+      db,
+      session: groupSessionRow,
+      messageId: "msg_reply_mixed",
+      threadRootId: "msg_root_2",
+      replyToMessageId: "msg_bot_long_1",
+      replyTargetBotId: botLong.id,
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@助手 也同步看下结果",
+      attachments: [],
+      timestamp: "2026-12-05T10:12:00.000Z"
+    });
+    expect(findBotTrigger(mixedTriggers, botShort.id).addressed).toBe("mention");
+    expect(findBotTrigger(mixedTriggers, botLong.id).addressed).toBe("mention");
+    expect(findBotTrigger(mixedTriggers, botSpecial.id).addressed).toBeUndefined();
+    expect(findBotTrigger(mixedTriggers, botAlpha.id).addressed).toBeUndefined();
+  });
+
+  it("keeps all bots unaddressed on plain group chatter, human @mentions, @所有人, and returns empty for user_dm", async () => {
+    const { db, alice, groupSessionRow, userDmSessionRow } = await setupChatSourceFixture();
+
+    for (const [idx, content] of [
+      "今天下午三点同步排期，暂不点名助手和助手二",
+      "@李四 下午两点会议室见",
+      "@张三 请同步最新进展",
+      "@所有人 同步一下本周日程"
+    ].entries()) {
+      const triggers = await buildChatTriggersForMessage({
+        db,
+        session: groupSessionRow,
+        messageId: `msg_plain_${idx}`,
+        threadRootId: `msg_plain_${idx}`,
+        sender: { userId: alice.userId, displayName: alice.displayName },
+        content,
+        attachments: [],
+        timestamp: "2026-12-05T10:15:00.000Z"
+      });
+
+      expect(triggers).toHaveLength(4);
+      for (const item of triggers) {
+        expect(item.trigger.addressed, content).toBeUndefined();
+        expect("addressed" in item.trigger, content).toBe(false);
+      }
+    }
+
+    const userDmTriggers = await buildChatTriggersForMessage({
+      db,
+      session: userDmSessionRow,
+      messageId: "msg_user_dm_1",
+      threadRootId: "msg_user_dm_1",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@助手 你好",
+      attachments: [],
+      timestamp: "2026-12-05T10:16:00.000Z"
+    });
+    expect(userDmTriggers).toEqual([]);
+  });
+});
+
+describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#367)", () => {
+  it("populates replyTargetBotId only when replying to a bot message and preserves prefix/silence rules", async () => {
+    const {
+      db,
+      orgId,
+      alice,
+      bob,
+      botShort,
+      botLong,
+      botSpecial,
+      botAlpha,
+      dmSessionRow,
+      groupSessionRow,
+      eventStore,
+      chatSessions
+    } = await setupChatSourceFixture();
+
+    const captured: Array<{
+      messageId: string;
+      threadRootId: string;
+      replyToMessageId?: string;
+      replyTargetBotId?: string;
+      triggers: Array<{ botId: string; trigger: Trigger }>;
+    }> = [];
+
+    chatSessions.setHooks({
+      onChatMessageAppended: async (input) => {
+        const triggers = await buildChatTriggersForMessage({
+          db,
+          session: input.session,
+          messageId: input.messageId,
+          threadRootId: input.threadRootId,
+          replyToMessageId: input.replyToMessageId,
+          replyTargetBotId: input.replyTargetBotId,
+          sender: input.sender,
+          content: input.content,
+          attachments: input.attachments,
+          timestamp: input.timestamp
+        });
+        captured.push({
+          messageId: input.messageId,
+          threadRootId: input.threadRootId,
+          replyToMessageId: input.replyToMessageId,
+          replyTargetBotId: input.replyTargetBotId,
+          triggers
+        });
+      }
+    });
+
+    // 1. Bot 私聊 -> addressed='direct'
+    await chatSessions.sendChatMessage(orgId, alice, {
+      sessionId: dmSessionRow.id,
+      content: "私聊请帮忙整理纪要"
+    });
+    const dmEntry = captured[captured.length - 1]!;
+    expect(dmEntry.replyTargetBotId).toBeUndefined();
+    expect(findBotTrigger(dmEntry.triggers, botShort.id).addressed).toBe("direct");
+
+    // 2. 群聊中先产生一条 Bot「助手」发出的消息，随后不带 @ 回复该 Bot 消息（thread 与 quote 两种回复模式）
+    const botMsgId = "msg_bot_short_reply_target";
+    const botRootId = "msg_thread_root_bot";
+    await eventStore.append(
+      groupSessionRow.id,
+      "run_bot_seed",
+      {
+        type: "message.completed",
+        messageId: botMsgId,
+        content: "这是助手的初步分析结果",
+        sender: { kind: "bot", id: botShort.id, name: botShort.name },
+        threadRootId: botRootId
+      },
+      { messageId: botMsgId, threadRootId: botRootId }
+    );
+
+    await chatSessions.sendChatMessage(orgId, alice, {
+      sessionId: groupSessionRow.id,
+      content: "收到，麻烦再补一下耗时细节",
+      replyToMessageId: botMsgId
+    });
+    const botReplyThreadEntry = captured[captured.length - 1]!;
+    expect(botReplyThreadEntry.replyToMessageId).toBe(botMsgId);
+    expect(botReplyThreadEntry.replyTargetBotId).toBe(botShort.id);
+    expect(botReplyThreadEntry.threadRootId).toBe(botRootId);
+    expect(findBotTrigger(botReplyThreadEntry.triggers, botShort.id).addressed).toBe("mention");
+    expect(findBotTrigger(botReplyThreadEntry.triggers, botLong.id).addressed).toBeUndefined();
+    expect(findBotTrigger(botReplyThreadEntry.triggers, botSpecial.id).addressed).toBeUndefined();
+    expect(findBotTrigger(botReplyThreadEntry.triggers, botAlpha.id).addressed).toBeUndefined();
+
+    const quoteRes = await chatSessions.sendChatMessage(orgId, bob, {
+      sessionId: groupSessionRow.id,
+      content: "基于刚才的结论，帮我再核对一次",
+      replyToMessageId: botMsgId,
+      replyMode: "quote"
+    });
+    const botReplyQuoteEntry = captured[captured.length - 1]!;
+    expect(botReplyQuoteEntry.replyToMessageId).toBe(botMsgId);
+    expect(botReplyQuoteEntry.replyTargetBotId).toBe(botShort.id);
+    expect(botReplyQuoteEntry.threadRootId).toBe(quoteRes.messageId);
+    expect(findBotTrigger(botReplyQuoteEntry.triggers, botShort.id).addressed).toBe("mention");
+    expect(findBotTrigger(botReplyQuoteEntry.triggers, botLong.id).addressed).toBeUndefined();
+
+    // 3. 群聊普通消息（无 @ 无回复）与回复人类成员消息 -> replyTargetBotId 均为 undefined，任何 Bot 均不点名
+    const humanSeed = await chatSessions.sendChatMessage(orgId, alice, {
+      sessionId: groupSessionRow.id,
+      content: "今天大家先同步一下各自进度，助手和助手二先不用插话"
+    });
+    const plainEntry = captured[captured.length - 1]!;
+    expect(plainEntry.replyTargetBotId).toBeUndefined();
+    for (const item of plainEntry.triggers) {
+      expect(item.trigger.addressed).toBeUndefined();
+    }
+
+    await chatSessions.sendChatMessage(orgId, bob, {
+      sessionId: groupSessionRow.id,
+      content: "收到，我下午发出来",
+      replyToMessageId: humanSeed.messageId
+    });
+    const humanReplyEntry = captured[captured.length - 1]!;
+    expect(humanReplyEntry.replyToMessageId).toBe(humanSeed.messageId);
+    expect(humanReplyEntry.replyTargetBotId).toBeUndefined();
+    for (const item of humanReplyEntry.triggers) {
+      expect(item.trigger.addressed).toBeUndefined();
+    }
+
+    // 4. 群聊显式 @助手二 与 @助手 -> 精准隔离点名
+    await chatSessions.sendChatMessage(orgId, alice, {
+      sessionId: groupSessionRow.id,
+      content: "@助手二 帮忙汇总一下数据"
+    });
+    const mentionLongEntry = captured[captured.length - 1]!;
+    expect(findBotTrigger(mentionLongEntry.triggers, botLong.id).addressed).toBe("mention");
+    expect(findBotTrigger(mentionLongEntry.triggers, botShort.id).addressed).toBeUndefined();
+
+    await chatSessions.sendChatMessage(orgId, bob, {
+      sessionId: groupSessionRow.id,
+      content: "@助手 帮忙核对一下清单"
+    });
+    const mentionShortEntry = captured[captured.length - 1]!;
+    expect(findBotTrigger(mentionShortEntry.triggers, botShort.id).addressed).toBe("mention");
+    expect(findBotTrigger(mentionShortEntry.triggers, botLong.id).addressed).toBeUndefined();
+  });
+});
