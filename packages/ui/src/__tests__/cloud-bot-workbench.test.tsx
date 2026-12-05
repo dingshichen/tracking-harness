@@ -145,7 +145,7 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(screen.queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
     expect(screen.queryByTestId("sidebar-group-chats-section-add-btn")).toBeNull();
 
-    // 切换至云端模式后，新建对话旁不再保留合并入口，创建/建群入口分别常驻于 Bot 与群聊分段标题旁；设置弹窗与普通对话头部均不堆放创建入口
+    // 云端模式下保留独立的新建 Bot 与发起群聊入口，设置弹窗与普通对话头部不放创建入口
     useHarnessStore.setState({
       executionMode: "cloud",
       settingsModalOpen: true,
@@ -660,7 +660,7 @@ describe("cloud bot & group chat workbench UI", () => {
     });
   });
 
-  it("groups cloud sessions into Bot, 群聊, and 聊天 sections with preview limits, expand/collapse toggles, quick create buttons, and preserves date groups in local mode", () => {
+  it("groups cloud sessions into Bots, 群聊, and 聊天 sections with preview limits, expand/collapse toggles, quick create buttons, and preserves date groups in local mode", () => {
     const nowIso = new Date().toISOString();
     const makeBotSession = (idx: number, isUnread = false): SessionSummary => ({
       id: `sess_bot_${idx}`,
@@ -744,24 +744,24 @@ describe("cloud bot & group chat workbench UI", () => {
       </ContextMenuProvider>
     );
 
-    const directImSection = screen.getByTestId("sidebar-cloud-direct-im-section");
+    const botsSection = screen.getByTestId("sidebar-cloud-bots-section");
     const groupsSection = screen.getByTestId("sidebar-cloud-groups-section");
     const chatsSection = screen.getByTestId("sidebar-cloud-chats-section");
 
-    // 1) 云端模式下不再按日期标题（今天）分组，无标题混排私聊栏不再有「Bot」分段标题与无名加号；群聊 / 聊天独立保留，用户会话分组归属到聊天段下，且保留未读标记 (#350)
+    // 1) 云端模式下不再按日期标题（今天）分组，Bots、群聊和聊天独立分段，自定义会话分组归入聊天段，Bot 未读标记保留
     expect(screen.queryByText("今天")).toBeNull();
     expect(screen.queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
-    expect(within(directImSection).getByLabelText("未读")).toBeTruthy();
+    expect(within(botsSection).getByLabelText("未读")).toBeTruthy();
     expect(within(chatsSection).getByTestId("sidebar-session-group-grp_custom_1")).toBeTruthy();
     expect(within(chatsSection).getByText("架构专项")).toBeTruthy();
     expect(within(chatsSection).queryByText("暂无对话")).toBeNull();
     expect(screen.getByTestId("sidebar-new-bot-btn").className).not.toContain("opacity-0");
     expect(within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn").className).not.toContain("opacity-0");
 
-    // 2) 默认预览截断：混排私聊 5 条、群聊 3 条、聊天 5 条
-    expect(within(directImSection).getByText("机器人-1")).toBeTruthy();
-    expect(within(directImSection).getByText("机器人-5")).toBeTruthy();
-    expect(within(directImSection).queryByText("机器人-6")).toBeNull();
+    // 2) 默认预览截断：Bots 5 条、群聊 3 条、聊天 5 条
+    expect(within(botsSection).getByText("机器人-1")).toBeTruthy();
+    expect(within(botsSection).getByText("机器人-5")).toBeTruthy();
+    expect(within(botsSection).queryByText("机器人-6")).toBeNull();
     expect(within(groupsSection).getByText("协作群-1")).toBeTruthy();
     expect(within(groupsSection).getByText("协作群-3")).toBeTruthy();
     expect(within(groupsSection).queryByText("协作群-4")).toBeNull();
@@ -770,13 +770,22 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(within(chatsSection).queryByText("普通聊天-6")).toBeNull();
 
     // 3) 点击展开 / 收起按钮可切换完整列表
-    const directImExpandBtn = screen.getByTestId("sidebar-direct-im-expand-btn");
-    expect(directImExpandBtn.textContent).toBe("展开");
-    fireEvent.click(directImExpandBtn);
-    expect(within(directImSection).getByText("机器人-6")).toBeTruthy();
-    expect(directImExpandBtn.textContent).toBe("收起");
-    fireEvent.click(directImExpandBtn);
-    expect(within(directImSection).queryByText("机器人-6")).toBeNull();
+    const botsExpandBtn = screen.getByTestId("sidebar-bots-expand-btn");
+    expect(botsExpandBtn.textContent).toBe("展开");
+    fireEvent.click(botsExpandBtn);
+    expect(within(botsSection).getByText("机器人-6")).toBeTruthy();
+    expect(botsExpandBtn.textContent).toBe("收起");
+    fireEvent.click(botsExpandBtn);
+    expect(within(botsSection).queryByText("机器人-6")).toBeNull();
+
+    const botsToggle = within(botsSection).getByRole("button", { name: "Bots" });
+    expect(botsToggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(botsToggle);
+    expect(botsToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(botsSection).queryByText("机器人-1")).toBeNull();
+    expect(within(groupsSection).getByText("协作群-1")).toBeTruthy();
+    fireEvent.click(botsToggle);
+    expect(within(botsSection).getByText("机器人-1")).toBeTruthy();
 
     const groupsExpandBtn = screen.getByTestId("sidebar-group-chats-expand-btn");
     fireEvent.click(groupsExpandBtn);
@@ -816,6 +825,7 @@ describe("cloud bot & group chat workbench UI", () => {
     expect(screen.queryByTestId("sidebar-contacts-btn")).toBeNull();
     expect(screen.queryByTestId("sidebar-new-bot-btn")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
+    expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
     expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
     expect(screen.getByText("今天")).toBeTruthy();
@@ -2570,8 +2580,8 @@ describe("cloud bot & group chat workbench UI", () => {
           groupId: null
         });
       });
-      const directImSection = screen.getByTestId("sidebar-cloud-direct-im-section");
-      expect(within(directImSection).getByText("历史误分组 Bot")).toBeTruthy();
+      const botsSection = screen.getByTestId("sidebar-cloud-bots-section");
+      expect(within(botsSection).getByText("历史误分组 Bot")).toBeTruthy();
 
       // 5) 普通 direct 会话仍保留「移动到分组」
       const directRow = document.querySelector(`[data-session-id="${directSess.id}"]`) as HTMLElement;
@@ -2749,7 +2759,7 @@ describe("cloud bot & group chat workbench UI", () => {
       const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
       const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
 
-      expect(within(sidebar).queryByTestId("sidebar-cloud-bots-section")).toBeNull();
+      expect(within(sidebar).getByRole("button", { name: "Bots" })).toBeTruthy();
       expect(within(sidebar).queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
       expect(within(sidebar).getByTestId("sidebar-contacts-btn")).toBeTruthy();
       expect(within(groupsSection).getByText("群聊")).toBeTruthy();
@@ -2862,12 +2872,12 @@ describe("cloud bot & group chat workbench UI", () => {
     );
 
     const sidebar = screen.getByLabelText("左侧导航栏");
-    const directImSection = within(sidebar).getByTestId("sidebar-cloud-direct-im-section");
+    const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
     const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
     const chatsSection = within(sidebar).getByTestId("sidebar-cloud-chats-section");
 
-    // Bot 仍在混排私聊栏，群聊常驻空标题，两个会话分组均归到「聊天」段下且各有标题
-    expect(within(directImSection).getByText("值班助理")).toBeTruthy();
+    // Bot 在 Bots 分组，群聊常驻空标题，两个自定义分组均归到「聊天」下
+    expect(within(botsSection).getByText("值班助理")).toBeTruthy();
     expect(within(groupsSection).getByText("群聊")).toBeTruthy();
     const emptyGrp = within(chatsSection).getByTestId("sidebar-session-group-grp_empty_282");
     const filledGrp = within(chatsSection).getByTestId("sidebar-session-group-grp_filled_282");
@@ -6501,7 +6511,7 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
-  it("renders cloud contacts popover, mixes human user_dm with bot_dm by recency with restrained Bot tag, and renders quiet user_dm IM chrome (#350)", async () => {
+  it("renders cloud contacts popover, separates user DMs from Bots with restrained Bot tags, and renders quiet user_dm IM chrome (#350)", async () => {
     const origOpenOrCreateUserDm = useHarnessStore.getState().openOrCreateUserDm;
     const origSelectSession = useHarnessStore.getState().selectSession;
     const origDeleteSession = useHarnessStore.getState().deleteSession;
@@ -6694,7 +6704,7 @@ describe("cloud bot & group chat workbench UI", () => {
 
       const sidebar = screen.getByLabelText("左侧导航栏");
 
-      // 1) 通讯录按钮仅图标、无未读数字；「新建 Bot」位于「新建对话」同行且带可见名称；混排私聊栏无「Bot」分段标题与无名加号
+      // 1) 通讯录按钮仅图标、无未读数字；「新建 Bot」位于「新建对话」同行且带可见名称；Bots 分组不重复提供创建入口
       const contactsBtn = within(sidebar).getByTestId("sidebar-contacts-btn");
       expect(contactsBtn.getAttribute("aria-label")).toBe("通讯录");
       expect(contactsBtn.textContent?.trim()).toBe("");
@@ -6704,16 +6714,16 @@ describe("cloud bot & group chat workbench UI", () => {
         within(sidebar).getByRole("button", { name: "新建对话" }).closest(".group\\/row")
       );
       expect(within(sidebar).queryByTestId("sidebar-bots-section-add-btn")).toBeNull();
-      expect(within(sidebar).queryByTestId("sidebar-cloud-bots-section")).toBeNull();
-
-      // 2) 人与 Bot 按最近活动混排（UI 设计师 10:00 -> 余记者 09:30 -> UX 产品经理 09:00），Bot 行与顶栏带克制 Bot 标签，人无标签
+      // 2) 人员私聊独立展示，Bot 在分组内按最近活动排序，Bot 行与顶栏保留标签
       const directImSection = within(sidebar).getByTestId("sidebar-cloud-direct-im-section");
-      const mixedRows = Array.from(directImSection.querySelectorAll("[data-session-id]")).map(
-        (el) => el.getAttribute("data-session-id")
+      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
+      const rowIds = (section: HTMLElement) => Array.from(
+        section.querySelectorAll("[data-session-id]"), (el) => el.getAttribute("data-session-id")
       );
-      expect(mixedRows).toEqual([botUi.id, userYu.id, botUx.id]);
-      expect(within(directImSection).getByTestId(`sidebar-bot-badge-${botUi.id}`).textContent).toBe("Bot");
-      expect(within(directImSection).getByTestId(`sidebar-bot-badge-${botUx.id}`).textContent).toBe("Bot");
+      expect(rowIds(directImSection)).toEqual([userYu.id]);
+      expect(rowIds(botsSection)).toEqual([botUi.id, botUx.id]);
+      expect(within(botsSection).getByTestId(`sidebar-bot-badge-${botUi.id}`).textContent).toBe("Bot");
+      expect(within(botsSection).getByTestId(`sidebar-bot-badge-${botUx.id}`).textContent).toBe("Bot");
       expect(within(directImSection).queryByTestId(`sidebar-bot-badge-${userYu.id}`)).toBeNull();
       expect(screen.getByTestId("header-im-bot-badge").textContent).toBe("Bot");
 

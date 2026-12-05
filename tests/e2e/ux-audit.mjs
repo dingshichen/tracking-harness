@@ -908,7 +908,7 @@ async function main() {
         const groupAdd = aside.querySelector('[data-testid="sidebar-group-chats-section-add-btn"]');
         return {
           hasContacts: Boolean(contactsBtn),
-          hasLegacyBotsHeader: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
+          hasBots: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
           hasGroups: Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')),
           hasChats: Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')),
           mergedCreateCount: aside.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
@@ -920,7 +920,7 @@ async function main() {
       if (
         !cloudSectionsEmptyCheck ||
         !cloudSectionsEmptyCheck.hasContacts ||
-        cloudSectionsEmptyCheck.hasLegacyBotsHeader ||
+        !cloudSectionsEmptyCheck.hasBots ||
         !cloudSectionsEmptyCheck.hasGroups ||
         !cloudSectionsEmptyCheck.hasChats ||
         cloudSectionsEmptyCheck.mergedCreateCount !== 0 ||
@@ -20456,7 +20456,7 @@ async function main() {
           return {
             mergedCreateCount: aside.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
             hasContacts: Boolean(contactsBtn),
-            hasLegacyBotsHeader: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
+            hasBots: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
             hasGroups: Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')),
             hasChats: Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')),
             botAddOpacity: botAdd ? getComputedStyle(botAdd).opacity : null,
@@ -20468,7 +20468,7 @@ async function main() {
           !sidebarEntryCheck27 ||
           sidebarEntryCheck27.mergedCreateCount !== 0 ||
           !sidebarEntryCheck27.hasContacts ||
-          sidebarEntryCheck27.hasLegacyBotsHeader ||
+          !sidebarEntryCheck27.hasBots ||
           !sidebarEntryCheck27.hasGroups ||
           !sidebarEntryCheck27.hasChats ||
           sidebarEntryCheck27.botAddOpacity !== "1" ||
@@ -20908,7 +20908,7 @@ async function main() {
         await closeAnyModal(wPage27);
 
         // 3.5) 回到周报助手私聊验证在对话里叫停正在办理的事情（按钮停止 + 口头叫停）(#262)
-        await wPage27.locator('[data-testid="sidebar-cloud-direct-im-section"]').getByText("周报助手").first().click();
+        await wPage27.locator('[data-testid="sidebar-cloud-bots-section"]').getByText("周报助手").first().click();
         await wPage27.waitForFunction(
           () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "周报助手",
           undefined,
@@ -22878,7 +22878,7 @@ async function main() {
           const audit = await page32.evaluate(() => {
             const bodyText = document.body?.innerText || "";
             const sidebarBotsText =
-              document.querySelector('[data-testid="sidebar-cloud-direct-im-section"]')?.textContent || "";
+              document.querySelector('[data-testid="sidebar-cloud-bots-section"]')?.textContent || "";
             const rightInspectorCount = document.querySelectorAll('aside[aria-label="右侧检查器"]').length;
             const otherAsides = Array.from(
               document.querySelectorAll('aside:not([aria-label="左侧导航栏"])')
@@ -24101,7 +24101,7 @@ async function main() {
       }
     });
 
-    // 37. Issue #350：云端通讯录浮动层（无遮罩、搜索、键盘导航、排除自己与已停用成员）、发起人与人一对一、人与 Bot 按最近活动混排、低对比 Bot 标签、右侧仅详情与资料库、单向删除记录
+    // 37. Issue #350：云端通讯录浮动层（无遮罩、搜索、键盘导航、排除自己与已停用成员）、发起人与人一对一、人员私聊与 Bots 独立展示、低对比 Bot 标签、右侧仅详情与资料库、单向删除记录
     await runScenario(scenarios, "37-cloud-contacts-and-user-dm-350", async () => {
       const rpcCloud37 = async (method, params = {}, id = `37-${method}`, token = e2eAuth.accessToken) => {
         const res = await fetch(`${controlPlaneUrl}/rpc`, {
@@ -24176,7 +24176,7 @@ async function main() {
           body: JSON.stringify({ status: "disabled" })
         });
 
-        // 预先创建一个 Bot 以便验证人与 Bot 同列混排与 Bot 标签
+        // 预先创建一个 Bot 以便验证 Bots 独立分组与 Bot 标签
         const botCreated37 = await rpcCloud37(
           "bot.create",
           { name: "UI 设计师", instructions: "负责工作台和即时通讯的界面层次" },
@@ -24331,19 +24331,29 @@ async function main() {
         );
         await sendPrompt(pageB, "下午把那份纪要发我就行");
 
-        // 主账号实时收到余记者的左对齐头像气泡回复，并验证混排顺序（余记者排在 UI 设计师之前）
+        // 主账号实时收到余记者的左对齐头像气泡回复，并验证人员私聊与 Bots 分组互不混排
         await pageA.waitForFunction(
           () => (document.body?.innerText || "").includes("下午把那份纪要发我就行"),
           undefined,
           { timeout: 15_000 }
         );
-        const mixedOrderA = await pageA.evaluate(() =>
-          Array.from(
-            document.querySelectorAll('[data-testid="sidebar-cloud-direct-im-section"] [data-session-id]')
-          ).map((el) => el.getAttribute("data-session-id"))
-        );
-        if (mixedOrderA[0] !== dmSessionId37 || !mixedOrderA.includes(botCreated37.session.id)) {
-          throw new Error(`37 人与 Bot 未按最近活动混排: ${JSON.stringify(mixedOrderA)}`);
+        const sidebarRows = await pageA.evaluate(() => {
+          const rowIds = (sectionId) => Array.from(
+            document.querySelectorAll(`[data-testid="${sectionId}"] [data-session-id]`),
+            (el) => el.getAttribute("data-session-id")
+          );
+          return {
+            userDms: rowIds("sidebar-cloud-direct-im-section"),
+            bots: rowIds("sidebar-cloud-bots-section")
+          };
+        });
+        if (
+          sidebarRows.userDms[0] !== dmSessionId37 ||
+          sidebarRows.userDms.includes(botCreated37.session.id) ||
+          sidebarRows.bots.includes(dmSessionId37) ||
+          !sidebarRows.bots.includes(botCreated37.session.id)
+        ) {
+          throw new Error(`37 人员私聊与 Bots 未正确分组: ${JSON.stringify(sidebarRows)}`);
         }
         const dmShot = await snap(pageA, "37b-user-dm-and-mixed-sidebar.png");
 

@@ -88,7 +88,7 @@ import { ModalBackdrop } from "./Modals.js";
 import { SidebarListRow, SidebarRowActionButton } from "./SidebarListRow.js";
 
 /**
- * 云端模式下人与 Bot 混排私聊区默认预览条数。
+ * 云端模式下 Bot 分组和人员私聊区各自的默认预览条数。
  * @author ding.shichen
  */
 const CLOUD_DIRECT_IM_PREVIEW_LIMIT = 5;
@@ -289,6 +289,7 @@ export const LeftSidebar: React.FC = () => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({
     __archived__: true
   });
+  const [cloudBotsExpanded, setCloudBotsExpanded] = useState(false);
   const [cloudDirectImExpanded, setCloudDirectImExpanded] = useState(false);
   const [cloudGroupChatsExpanded, setCloudGroupChatsExpanded] = useState(false);
   const [cloudChatsExpanded, setCloudChatsExpanded] = useState(false);
@@ -357,19 +358,21 @@ export const LeftSidebar: React.FC = () => {
       ),
     [activeSessions, isCloudGroupedMode, validGroupIds]
   );
-  const cloudDirectImSessions = useMemo(
-    () =>
-      isCloudGroupedMode
-        ? ungroupedSessions
-            .filter((s) => s.kind === "bot_dm" || s.kind === "user_dm")
-            .sort(
-              (a, b) =>
-                (Date.parse(b.updatedAt || b.createdAt) || 0) -
-                (Date.parse(a.updatedAt || a.createdAt) || 0)
-            )
-        : [],
-    [isCloudGroupedMode, ungroupedSessions]
-  );
+  const { cloudBotSessions, cloudUserDmSessions } = useMemo(() => {
+    const directImSessions = isCloudGroupedMode
+      ? ungroupedSessions
+          .filter((s) => s.kind === "bot_dm" || s.kind === "user_dm")
+          .sort(
+            (a, b) =>
+              (Date.parse(b.updatedAt || b.createdAt) || 0) -
+              (Date.parse(a.updatedAt || a.createdAt) || 0)
+          )
+      : [];
+    return {
+      cloudBotSessions: directImSessions.filter((s) => s.kind === "bot_dm"),
+      cloudUserDmSessions: directImSessions.filter((s) => s.kind === "user_dm")
+    };
+  }, [isCloudGroupedMode, ungroupedSessions]);
   const cloudGroupSessions = useMemo(
     () => (isCloudGroupedMode ? ungroupedSessions.filter((s) => s.kind === "group") : []),
     [isCloudGroupedMode, ungroupedSessions]
@@ -1656,13 +1659,11 @@ export const LeftSidebar: React.FC = () => {
         {!isListLoading &&
           (isCloudGroupedMode ? (
             <>
-              {cloudDirectImSessions.length > 0 && (() => {
-                const hasOverflow =
-                  cloudDirectImSessions.length > CLOUD_DIRECT_IM_PREVIEW_LIMIT;
-                const visibleDirectIm =
-                  cloudDirectImExpanded || !hasOverflow
-                    ? cloudDirectImSessions
-                    : cloudDirectImSessions.slice(0, CLOUD_DIRECT_IM_PREVIEW_LIMIT);
+              {cloudUserDmSessions.length > 0 && (() => {
+                const hasOverflow = cloudUserDmSessions.length > CLOUD_DIRECT_IM_PREVIEW_LIMIT;
+                const visibleDirectIm = cloudDirectImExpanded || !hasOverflow
+                  ? cloudUserDmSessions
+                  : cloudUserDmSessions.slice(0, CLOUD_DIRECT_IM_PREVIEW_LIMIT);
                 return (
                   <div
                     data-testid="sidebar-cloud-direct-im-section"
@@ -1689,6 +1690,21 @@ export const LeftSidebar: React.FC = () => {
               })()}
 
               {renderCloudSection({
+                testId: "sidebar-cloud-bots-section",
+                groupKey: "__cloud_bots__",
+                title: "Bots",
+                items: cloudBotSessions,
+                previewLimit: CLOUD_DIRECT_IM_PREVIEW_LIMIT,
+                expanded: cloudBotsExpanded,
+                onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
+                expandBtnTestId: "sidebar-bots-expand-btn",
+                expandAriaLabel: "展开全部 Bot",
+                collapseAriaLabel: "收起 Bot 列表",
+                expandButtonIndentClass: "pl-9 pr-2.5",
+                hasTopDivider: pinnedSessions.length > 0 || cloudUserDmSessions.length > 0
+              })}
+
+              {renderCloudSection({
                 testId: "sidebar-cloud-groups-section",
                 groupKey: "__cloud_groups__",
                 title: "群聊",
@@ -1700,8 +1716,7 @@ export const LeftSidebar: React.FC = () => {
                 expandAriaLabel: "展开全部群聊",
                 collapseAriaLabel: "收起群聊列表",
                 expandButtonIndentClass: "pl-9 pr-2.5",
-                hasTopDivider:
-                  pinnedSessions.length > 0 || cloudDirectImSessions.length > 0,
+                hasTopDivider: true,
                 addAction: {
                   testId: "sidebar-group-chats-section-add-btn",
                   ariaLabel: "发起群聊",
