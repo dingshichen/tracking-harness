@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
+import { key } from "@tracking-harness/superagent-core";
 import { buildChatTriggersForMessage } from "../superagent/sources/chat-source.js";
 import type {
   AttachmentRef,
@@ -1845,4 +1846,175 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(postDeleteDir.total).toBe(1);
     expect(postDeleteDir.items[0]?.userId).toBe(bob.user.id);
   }, 30_000);
+
+  it("enforces chat-source addressing for bot_dm, prefix-overlapping @mentions, unaddressed chatter, and bot replyToMessageId (#367)", async () => {
+    const { baseUrl, db, alice, bob } = await setupSuperagentCluster();
+
+    const createBot = (name: string) =>
+      rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name,
+        instructions: `${name}负责群聊与私聊协同`
+      });
+
+    const { bot: botShort } = await createBot("助手");
+    const { bot: botLong } = await createBot("助手二");
+
+    const getTriggerAddressed = async (botId: string, messageId: string): Promise<string | null> => {
+      const res = await db.query<{ addressed: string | null }>(
+        "SELECT addressed FROM sa_triggers WHERE id = $1 AND bot_id = $2 LIMIT 1",
+        [key("chat", botId, messageId), botId]
+      );
+      expect(res.rows).toHaveLength(1);
+      return res.rows[0]?.addressed ?? null;
+    };
+
+    const getBotReplyEvents = (detail: SessionDetail, botId: string) =>
+      detail.events.filter(
+        (env) => env.event.type === "message.completed" && env.event.sender?.id === botId
+      );
+
+    // 1. AC 1：Bot 私聊中的用户消息，trigger 标记 addressed='direct' 并正常回复
+    const dmSend = await rpcCall<{ messageId: string }>(baseUrl, alice.accessToken, "session.send", {
+      sessionId: botShort.dmSessionId,
+      content: "[sa-answer] 私聊问候，无需 @ 点名"
+    });
+    expect(await getTriggerAddressed(botShort.id, dmSend.messageId)).toBe("direct");
+
+    const dmAfter = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: botShort.dmSessionId }),
+      (detail) => getBotReplyEvents(detail, botShort.id).length >= 1
+    );
+    expect(getBotReplyEvents(dmAfter, botShort.id)).toHaveLength(1);
+
+    // 2. 创建同群包含「助手」与「助手二」的群聊
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "点名路由全链路门禁群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botShort.id, botLong.id]
+    });
+
+    // 3. AC 3：群聊普通发言（无 @、无回复关系）时任何 Bot 都不得被点名并保持静默
+    const plainSend = await rpcCall<{ messageId: string }>(baseUrl, alice.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "大家讨论一下发布排期，文本里提到助手和助手二但没有点名"
+    });
+    expect(await getTriggerAddressed(botShort.id, plainSend.messageId)).toBeNull();
+    expect(await getTriggerAddressed(botLong.id, plainSend.messageId)).toBeNull();
+    await new Promise((r) => setTimeout(r, 600));
+    const groupAfterPlain = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(groupAfterPlain.events.some((e) => e.event.type === "message.completed")).toBe(false);
+
+    // 4. AC 2 & AC 4：@助手二 只点名后者，不误伤「助手」
+    const mentionLongSend = await rpcCall<{ messageId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "@助手二 [sa-answer] 请汇报发布状态"
+      }
+    );
+    expect(await getTriggerAddressed(botLong.id, mentionLongSend.messageId)).toBe("mention");
+    expect(await getTriggerAddressed(botShort.id, mentionLongSend.messageId)).toBeNull();
+
+    const groupAfterMentionLong = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: group.id }),
+      (detail) => getBotReplyEvents(detail, botLong.id).length === 1
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    const groupConfirmLongOnly = await rpcCall<SessionDetail>(
+      baseUrl,
+      alice.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(getBotReplyEvents(groupConfirmLongOnly, botLong.id)).toHaveLength(1);
+    expect(getBotReplyEvents(groupConfirmLongOnly, botShort.id)).toHaveLength(0);
+
+    const botLongReplyEv = getBotReplyEvents(groupAfterMentionLong, botLong.id)[0];
+    const botLongReplyMsgId =
+      botLongReplyEv?.event.type === "message.completed" ? botLongReplyEv.event.messageId : undefined;
+    expect(botLongReplyMsgId).toBeTruthy();
+
+    // 5. AC 2 & AC 4：@助手 只点名前者，不误伤「助手二」
+    const mentionShortSend = await rpcCall<{ messageId: string }>(
+      baseUrl,
+      bob.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "@助手 [sa-answer] 请汇报测试状态"
+      }
+    );
+    expect(await getTriggerAddressed(botShort.id, mentionShortSend.messageId)).toBe("mention");
+    expect(await getTriggerAddressed(botLong.id, mentionShortSend.messageId)).toBeNull();
+
+    await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", { sessionId: group.id }),
+      (detail) => getBotReplyEvents(detail, botShort.id).length === 1
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    const groupAfterMentionShort = await rpcCall<SessionDetail>(
+      baseUrl,
+      bob.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(getBotReplyEvents(groupAfterMentionShort, botShort.id)).toHaveLength(1);
+    expect(getBotReplyEvents(groupAfterMentionShort, botLong.id)).toHaveLength(1);
+
+    // 6. AC 2：无 @ 但带 replyToMessageId 指向「助手二」消息 -> 仅「助手二」为 mention 并回复
+    const replyBotSend = await rpcCall<{ messageId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "[sa-answer] 收到，请补充耗时统计",
+        replyToMessageId: botLongReplyMsgId!
+      }
+    );
+    expect(await getTriggerAddressed(botLong.id, replyBotSend.messageId)).toBe("mention");
+    expect(await getTriggerAddressed(botShort.id, replyBotSend.messageId)).toBeNull();
+
+    const groupAfterBotReply = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: group.id }),
+      (detail) =>
+        getBotReplyEvents(detail, botLong.id).some(
+          (env) => env.event.type === "message.completed" && env.event.content.includes("耗时统计")
+        )
+    );
+    expect(getBotReplyEvents(groupAfterBotReply, botLong.id)).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 500));
+    const groupConfirmReplyOnlyLong = await rpcCall<SessionDetail>(
+      baseUrl,
+      alice.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(getBotReplyEvents(groupConfirmReplyOnlyLong, botShort.id)).toHaveLength(1);
+
+    // 7. AC 3：带 replyToMessageId 回复人类普通消息且无 @ -> 两个 Bot 均不得被点名并保持静默
+    const replyHumanSend = await rpcCall<{ messageId: string }>(
+      baseUrl,
+      bob.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "[sa-answer] 同意该排期安排",
+        replyToMessageId: plainSend.messageId
+      }
+    );
+    expect(await getTriggerAddressed(botShort.id, replyHumanSend.messageId)).toBeNull();
+    expect(await getTriggerAddressed(botLong.id, replyHumanSend.messageId)).toBeNull();
+    await new Promise((r) => setTimeout(r, 600));
+    const groupFinal = await rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(getBotReplyEvents(groupFinal, botShort.id)).toHaveLength(1);
+    expect(getBotReplyEvents(groupFinal, botLong.id)).toHaveLength(2);
+  }, 40_000);
 });
