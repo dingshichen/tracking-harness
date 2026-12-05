@@ -684,7 +684,7 @@ export class SuperagentOrchestrator {
       org_id: string;
       owner_user_id: string;
       title: string;
-      kind: "direct" | "bot_dm" | "group";
+      kind: "direct" | "bot_dm" | "user_dm" | "group";
       bot_id: string | null;
       last_message_preview: string | null;
       created_at: unknown;
@@ -699,6 +699,9 @@ export class SuperagentOrchestrator {
     attachments: import("@tracking-harness/protocol").AttachmentRef[];
     timestamp: string;
   }): Promise<void> {
+    if (input.session.kind === "user_dm") {
+      return;
+    }
     const triggers = await buildChatTriggersForMessage({
       db: this.db,
       session: input.session,
@@ -1401,6 +1404,9 @@ export class SuperagentOrchestrator {
       userId: actor.userId,
       orgId
     });
+    if (session.kind === "user_dm") {
+      return { aborted: false };
+    }
     const { tickets } = await this.listSessionTicketsAndAttentions(input.sessionId);
     // 仅停止正在执行或排队中的工单，保留「待你回答」「待验收」「受阻」「失败」等待人处理的任务 (#339)
     const activeTickets = tickets.filter(

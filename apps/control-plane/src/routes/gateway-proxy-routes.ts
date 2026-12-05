@@ -841,6 +841,26 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "session.create") {
+      if (params.kind === "user_dm" && deps.superagentOrchestrator) {
+        try {
+          const peerUserId =
+            typeof params.peerUserId === "string" && params.peerUserId.trim()
+              ? params.peerUserId.trim()
+              : Array.isArray(params.participantUserIds)
+                ? (params.participantUserIds
+                    .map((v) => (typeof v === "string" ? v.trim() : ""))
+                    .find((uid) => uid && uid !== ctx.user.id) ?? "")
+                : "";
+          const dmSession = await deps.superagentOrchestrator.chatSessions.openOrCreateUserDmSession(
+            ctx.activeOrg.id,
+            { userId: ctx.user.id, email: ctx.user.email, displayName: ctx.user.displayName },
+            peerUserId
+          );
+          return sendJsonRpcResult(reply, rpcId, dmSession);
+        } catch (err) {
+          return sendRpcException(reply, rpcId, err);
+        }
+      }
       if (params.kind === "group" && deps.superagentOrchestrator) {
         try {
           const groupSession = await deps.superagentOrchestrator.chatSessions.createGroupSession(
@@ -1449,7 +1469,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             reply,
             rpcId,
             -32602,
-            "Bot 对话与群聊不支持切换模型，请在中控管理台统一配置 Bot 运行模型。"
+            "即时通讯会话不支持切换模型。"
           );
         }
 
@@ -1459,7 +1479,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               reply,
               rpcId,
               -32602,
-              "Bot 私聊与群聊不支持加入会话分组。"
+              "即时通讯会话不支持加入会话分组。"
             );
           }
           const updatedSummary = await orch.chatSessions.updateChatSessionMetadata(
@@ -1536,7 +1556,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           });
         }
 
-        return sendJsonRpcError(reply, rpcId, -32602, "当前 Bot 或群聊会话不支持该操作。");
+        return sendJsonRpcError(reply, rpcId, -32602, "当前即时通讯会话不支持该操作。");
       } catch (err) {
         return sendRpcException(reply, rpcId, err);
       }
@@ -1874,11 +1894,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     if (isManagedChat && deps.superagentOrchestrator) {
       const eventStore = deps.superagentOrchestrator.eventStore;
+      const clearedBeforeSeq =
+        await deps.superagentOrchestrator.chatSessions.getParticipantClearedBeforeSeq(
+          sessionId,
+          userId
+        );
       const afterNum = Number.parseInt(
         query.afterSeq ?? String(req.headers["last-event-id"] ?? "0"),
         10
       );
-      const startAfter = Number.isFinite(afterNum) ? Math.max(0, afterNum) : 0;
+      const startAfter = Math.max(
+        Number.isFinite(afterNum) ? Math.max(0, afterNum) : 0,
+        clearedBeforeSeq
+      );
       let disposed = false;
       let replayDone = false;
       let lastSentSeq = startAfter;
@@ -1944,7 +1972,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         deps.connections.trackSession?.(sessionId, cleanupChatSse) ?? (() => {});
       req.raw.on("close", cleanupChatSse);
 
-      const missed = await eventStore.readAfter(sessionId, startAfter, userId);
+      const missed = await eventStore.readAfter(sessionId, startAfter, userId, 500, clearedBeforeSeq);
       if (!disposed) {
         for (const env of missed) {
           if (env.seq <= lastSentSeq) continue;
@@ -2144,7 +2172,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
                 userId: consumed.userId,
                 orgId: consumed.orgId
               });
-              const afterSeq = typeof msg.afterSeq === "number" ? Math.max(0, msg.afterSeq) : 0;
+              const clearedBeforeSeq = await orch.chatSessions.getParticipantClearedBeforeSeq(
+                subSessionId,
+                consumed.userId
+              );
+              const afterSeq = Math.max(
+                typeof msg.afterSeq === "number" ? Math.max(0, msg.afterSeq) : 0,
+                clearedBeforeSeq
+              );
               subscriptions.get(subSessionId)?.();
 
               let lastSentSeq = afterSeq;
@@ -2183,7 +2218,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               const missed = await orch.eventStore.readAfter(
                 subSessionId,
                 afterSeq,
-                consumed.userId
+                consumed.userId,
+                500,
+                clearedBeforeSeq
               );
               if (subDisposed || clientClosed) return;
               for (const env of missed) {

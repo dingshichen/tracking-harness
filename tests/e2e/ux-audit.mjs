@@ -895,10 +895,12 @@ async function main() {
       const cloudSectionsEmptyCheck = await page.evaluate(() => {
         const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
         if (!aside) return null;
-        const botAdd = aside.querySelector('[data-testid="sidebar-bots-section-add-btn"]');
+        const contactsBtn = aside.querySelector('[data-testid="sidebar-contacts-btn"]');
+        const botAdd = aside.querySelector('[data-testid="sidebar-new-bot-btn"]');
         const groupAdd = aside.querySelector('[data-testid="sidebar-group-chats-section-add-btn"]');
         return {
-          hasBots: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
+          hasContacts: Boolean(contactsBtn),
+          hasLegacyBotsHeader: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
           hasGroups: Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')),
           hasChats: Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')),
           mergedCreateCount: aside.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
@@ -909,7 +911,8 @@ async function main() {
       });
       if (
         !cloudSectionsEmptyCheck ||
-        !cloudSectionsEmptyCheck.hasBots ||
+        !cloudSectionsEmptyCheck.hasContacts ||
+        cloudSectionsEmptyCheck.hasLegacyBotsHeader ||
         !cloudSectionsEmptyCheck.hasGroups ||
         !cloudSectionsEmptyCheck.hasChats ||
         cloudSectionsEmptyCheck.mergedCreateCount !== 0 ||
@@ -918,7 +921,7 @@ async function main() {
         cloudSectionsEmptyCheck.text.includes("暂无对话记录") ||
         cloudSectionsEmptyCheck.text.includes("暂无对话")
       ) {
-        throw new Error(`01 云端空态侧栏分段/入口断言失败 (#282): ${JSON.stringify(cloudSectionsEmptyCheck)}`);
+        throw new Error(`01 云端空态侧栏分段/入口断言失败 (#282/#350): ${JSON.stringify(cloudSectionsEmptyCheck)}`);
       }
       const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
       if (starterPromptCount !== 0) {
@@ -7547,7 +7550,8 @@ async function main() {
             const text = aside.textContent || "";
             return (
               aside.querySelectorAll("[data-session-id]").length === 0 &&
-              Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')) &&
+              Boolean(aside.querySelector('[data-testid="sidebar-contacts-btn"]')) &&
+              Boolean(aside.querySelector('[data-testid="sidebar-new-bot-btn"]')) &&
               Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')) &&
               Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')) &&
               !text.includes("暂无对话记录") &&
@@ -20401,6 +20405,9 @@ async function main() {
         await dPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
         const desktopHiddenCounts = await dPage27.evaluate(() => ({
           mergedCreate: document.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
+          contactsBtn: document.querySelectorAll('[data-testid="sidebar-contacts-btn"]').length,
+          newBotBtn: document.querySelectorAll('[data-testid="sidebar-new-bot-btn"]').length,
+          directImSection: document.querySelectorAll('[data-testid="sidebar-cloud-direct-im-section"]').length,
           botsSection: document.querySelectorAll('[data-testid="sidebar-cloud-bots-section"]').length,
           groupsSection: document.querySelectorAll('[data-testid="sidebar-cloud-groups-section"]').length,
           chatsSection: document.querySelectorAll('[data-testid="sidebar-cloud-chats-section"]').length,
@@ -20408,12 +20415,12 @@ async function main() {
           groupsAdd: document.querySelectorAll('[data-testid="sidebar-group-chats-section-add-btn"]').length
         }));
         if (Object.values(desktopHiddenCounts).some((count) => count !== 0)) {
-          throw new Error(`27 Desktop 本机模式下不应出现云端分段或创建 Bot / 建群按钮: ${JSON.stringify(desktopHiddenCounts)}`);
+          throw new Error(`27 Desktop 本机模式下不应出现云端通讯录、分段或创建 Bot / 建群按钮: ${JSON.stringify(desktopHiddenCounts)}`);
         }
         await desktopCtx27.close();
         desktopCtx27 = null;
 
-        // 2) 登录 Web 云端工作台，确认三段标题常驻且 + 无需悬停可见、新建对话旁无合并按钮，再从 Bot 分段 + 创建「周报助手」并直入对话
+        // 2) 登录 Web 云端工作台，确认通讯录按钮、「新建 Bot」与群聊 + 无需悬停可见，再从「新建 Bot」创建「周报助手」并直入对话 (#282/#350)
         webCtx27 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         const wPage27 = await webCtx27.newPage();
         attachListeners(wPage27, "web-27-cloud-bots");
@@ -20431,15 +20438,17 @@ async function main() {
         await wPage27.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
         await wPage27.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
 
-        await wPage27.locator('[data-testid="sidebar-cloud-bots-section"]').waitFor({ state: "visible", timeout: 10_000 });
+        await wPage27.locator('[data-testid="sidebar-new-bot-btn"]').waitFor({ state: "visible", timeout: 10_000 });
         const sidebarEntryCheck27 = await wPage27.evaluate(() => {
           const aside = document.querySelector('aside[aria-label="左侧导航栏"]');
           if (!aside) return null;
-          const botAdd = aside.querySelector('[data-testid="sidebar-bots-section-add-btn"]');
+          const contactsBtn = aside.querySelector('[data-testid="sidebar-contacts-btn"]');
+          const botAdd = aside.querySelector('[data-testid="sidebar-new-bot-btn"]');
           const groupAdd = aside.querySelector('[data-testid="sidebar-group-chats-section-add-btn"]');
           return {
             mergedCreateCount: aside.querySelectorAll('[data-testid="sidebar-cloud-im-create-btn"]').length,
-            hasBots: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
+            hasContacts: Boolean(contactsBtn),
+            hasLegacyBotsHeader: Boolean(aside.querySelector('[data-testid="sidebar-cloud-bots-section"]')),
             hasGroups: Boolean(aside.querySelector('[data-testid="sidebar-cloud-groups-section"]')),
             hasChats: Boolean(aside.querySelector('[data-testid="sidebar-cloud-chats-section"]')),
             botAddOpacity: botAdd ? getComputedStyle(botAdd).opacity : null,
@@ -20450,7 +20459,8 @@ async function main() {
         if (
           !sidebarEntryCheck27 ||
           sidebarEntryCheck27.mergedCreateCount !== 0 ||
-          !sidebarEntryCheck27.hasBots ||
+          !sidebarEntryCheck27.hasContacts ||
+          sidebarEntryCheck27.hasLegacyBotsHeader ||
           !sidebarEntryCheck27.hasGroups ||
           !sidebarEntryCheck27.hasChats ||
           sidebarEntryCheck27.botAddOpacity !== "1" ||
@@ -20458,10 +20468,10 @@ async function main() {
           sidebarEntryCheck27.text.includes("暂无对话记录") ||
           sidebarEntryCheck27.text.includes("暂无对话")
         ) {
-          throw new Error(`27 云端侧栏分段标题常驻或 + 可见性异常 (#282): ${JSON.stringify(sidebarEntryCheck27)}`);
+          throw new Error(`27 云端侧栏分段标题常驻或新建 Bot 可见性异常 (#282/#350): ${JSON.stringify(sidebarEntryCheck27)}`);
         }
 
-        await wPage27.locator('[data-testid="sidebar-bots-section-add-btn"]').click();
+        await wPage27.locator('[data-testid="sidebar-new-bot-btn"]').click();
 
         await wPage27.locator('[data-testid="create-bot-dialog-form"]').waitFor({ state: "visible", timeout: 5_000 });
         if ((await wPage27.locator('[data-testid="bot-avatar-picker"]').count()) !== 0) {
@@ -20890,7 +20900,7 @@ async function main() {
         await closeAnyModal(wPage27);
 
         // 3.5) 回到周报助手私聊验证在对话里叫停正在办理的事情（按钮停止 + 口头叫停）(#262)
-        await wPage27.locator('[data-testid="sidebar-cloud-bots-section"]').getByText("周报助手").first().click();
+        await wPage27.locator('[data-testid="sidebar-cloud-direct-im-section"]').getByText("周报助手").first().click();
         await wPage27.waitForFunction(
           () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "周报助手",
           undefined,
@@ -21435,7 +21445,7 @@ async function main() {
         }
 
         // 6c) 回归 #340/#342：带非默认预置头像创建新 Bot、自定义内切 Bot 保存保留已保存状态及切回预置头像、删 Bot 后发起群聊/现有群添加成员即时与刷新后均剔除
-        await wPage27.locator('[data-testid="sidebar-bots-section-add-btn"]').click();
+        await wPage27.locator('[data-testid="sidebar-new-bot-btn"]').click();
         const createForm340 = wPage27.locator('[data-testid="create-bot-dialog-form"]');
         await createForm340.waitFor({ state: "visible", timeout: 5_000 });
         await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
@@ -21714,7 +21724,7 @@ async function main() {
         await wPage29.locator('aside[aria-label="右侧检查器"]').waitFor({ state: "visible", timeout: 15_000 });
 
         // 2) 创建「巡检助手」Bot、等待首次建联结束，并创建群聊「巡检协同群」与旁路普通对照会话
-        await wPage29.getByTestId("sidebar-bots-section-add-btn").click();
+        await wPage29.getByTestId("sidebar-new-bot-btn").click();
         await wPage29.locator('[data-testid="create-bot-name-input"]').fill("巡检助手");
         await wPage29
           .locator('[data-testid="create-bot-instructions-input"]')
@@ -22256,7 +22266,7 @@ async function main() {
         await popup30A.locator('button[type="submit"]').click();
         await page30A.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
 
-        await page30A.getByTestId("sidebar-bots-section-add-btn").click();
+        await page30A.getByTestId("sidebar-new-bot-btn").click();
         await page30A.locator('[data-testid="create-bot-name-input"]').fill("发布审批助手");
         await page30A.locator('[data-testid="create-bot-instructions-input"]').fill("负责处理发布审批与每日清单汇总。");
         await page30A.locator('[data-testid="create-bot-submit-btn"]').click();
@@ -22840,7 +22850,7 @@ async function main() {
         await popup32.locator('button[type="submit"]').click();
         await page32.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
 
-        await page32.getByTestId("sidebar-bots-section-add-btn").click();
+        await page32.getByTestId("sidebar-new-bot-btn").click();
         await page32.locator('[data-testid="create-bot-name-input"]').fill("周报记忆助手");
         await page32.locator('[data-testid="create-bot-instructions-input"]').fill("负责整理团队周报。");
         await page32.locator('[data-testid="create-bot-submit-btn"]').click();
@@ -22860,7 +22870,7 @@ async function main() {
           const audit = await page32.evaluate(() => {
             const bodyText = document.body?.innerText || "";
             const sidebarBotsText =
-              document.querySelector('[data-testid="sidebar-cloud-bots-section"]')?.textContent || "";
+              document.querySelector('[data-testid="sidebar-cloud-direct-im-section"]')?.textContent || "";
             const rightInspectorCount = document.querySelectorAll('aside[aria-label="右侧检查器"]').length;
             const otherAsides = Array.from(
               document.querySelectorAll('aside:not([aria-label="左侧导航栏"])')
@@ -23860,7 +23870,14 @@ async function main() {
         await sidebar36.locator(`[data-session-id="${direct36.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
         await sidebar36.locator(`[data-testid="sidebar-session-group-${sGroup36.id}"]`).waitFor({ state: "visible", timeout: 10_000 });
 
-        const inspectRowHoverPair = async ({ label, rowLocator, mainLocator, actionLocator, expectRevealOnHover = false }) => {
+        const inspectRowHoverPair = async ({
+          label,
+          rowLocator,
+          mainLocator,
+          actionLocator,
+          expectRevealOnHover = false,
+          allowIntermediateAction = false
+        }) => {
           await page36.mouse.move(720, 120);
           await page36.waitForTimeout(80);
 
@@ -23906,7 +23923,7 @@ async function main() {
             !onMainHover.containedY ||
             onMainHover.rightInsetPx < 1.5 ||
             onMainHover.gapBetweenMainAndActionPx < -0.5 ||
-            onMainHover.gapBetweenMainAndActionPx > 10 ||
+            (!allowIntermediateAction && onMainHover.gapBetweenMainAndActionPx > 10) ||
             (expectRevealOnHover && onMainHover.actionOpacity !== "1")
           ) {
             throw new Error(`36 ${label} 悬停主标题时行背景或操作按钮几何异常: ${JSON.stringify(onMainHover)}`);
@@ -23943,15 +23960,23 @@ async function main() {
           }
         };
 
-        // 1) 顶部「新建对话」+「新建临时会话」
+        // 1) 顶部「新建对话」+「新建 Bot」+「新建临时会话」（同一行容器内顺序排列 #347/#350）
         const newChatBtn36 = sidebar36.getByRole("button", { name: "新建对话", exact: true });
         const newChatRow36 = newChatBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
+        const newBotBtn36 = sidebar36.getByTestId("sidebar-new-bot-btn");
         const newEphBtn36 = sidebar36.getByTestId("sidebar-new-ephemeral-session-btn");
         await inspectRowHoverPair({
-          label: "新建对话行",
+          label: "新建对话行（新建 Bot）",
           rowLocator: newChatRow36,
           mainLocator: newChatBtn36,
-          actionLocator: newEphBtn36
+          actionLocator: newBotBtn36
+        });
+        await inspectRowHoverPair({
+          label: "新建对话行（新建临时会话）",
+          rowLocator: newChatRow36,
+          mainLocator: newChatBtn36,
+          actionLocator: newEphBtn36,
+          allowIntermediateAction: true
         });
 
         // 2) Bot 私聊、群聊、普通对话行
@@ -23982,16 +24007,7 @@ async function main() {
           expectRevealOnHover: true
         });
 
-        // 3) 分段标题（Bot / 群聊）与会话分组标题
-        const botAddBtn36 = sidebar36.getByTestId("sidebar-bots-section-add-btn");
-        const botHeaderRow36 = botAddBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
-        await inspectRowHoverPair({
-          label: "Bot 分段标题",
-          rowLocator: botHeaderRow36,
-          mainLocator: botHeaderRow36.locator("button").first(),
-          actionLocator: botAddBtn36
-        });
-
+        // 3) 群聊分段标题与会话分组标题亦同属一块悬停背景 (#347/#350)
         const grpAddBtn36 = sidebar36.getByTestId("sidebar-group-chats-section-add-btn");
         const grpHeaderRow36 = grpAddBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
         await inspectRowHoverPair({
@@ -24073,6 +24089,295 @@ async function main() {
         }
         for (const bId of createdBotIds36) {
           await rpcCloud36("bot.delete", { botId: bId }, "36-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 37. Issue #350：云端通讯录浮动层（无遮罩、搜索、键盘导航、排除自己与已停用成员）、发起人与人一对一、人与 Bot 按最近活动混排、低对比 Bot 标签、右侧仅详情与资料库、单向删除记录
+    await runScenario(scenarios, "37-cloud-contacts-and-user-dm-350", async () => {
+      const rpcCloud37 = async (method, params = {}, id = `37-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`37 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix37 = Date.now();
+      const yuCreds = {
+        email: `e2e-yu-350-${suffix37}@tracking-harness.dev`,
+        displayName: "余记者",
+        password: "MemberPass350!",
+        orgRole: "member"
+      };
+      const disabledCreds = {
+        email: `e2e-left-350-${suffix37}@tracking-harness.dev`,
+        displayName: "已离开同事350",
+        password: "MemberPass350!",
+        orgRole: "member"
+      };
+
+      let ctxA = null;
+      let ctxB = null;
+      const createdBotIds37 = [];
+      let dmSessionId37 = null;
+
+      try {
+        // 创建组织内活跃成员「余记者」与已停用成员「已离开同事350」
+        const createYuRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(yuCreds)
+        });
+        if (!createYuRes.ok) {
+          throw new Error(`37 创建余记者失败: HTTP ${createYuRes.status}`);
+        }
+        const yuUser = await createYuRes.json();
+        const yuUserId = yuUser.userId || yuUser.id;
+
+        const createDisabledRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(disabledCreds)
+        });
+        if (!createDisabledRes.ok) {
+          throw new Error(`37 创建停用成员失败: HTTP ${createDisabledRes.status}`);
+        }
+        const disabledUser = await createDisabledRes.json();
+        const disabledUserId = disabledUser.userId || disabledUser.id;
+        await fetch(`${controlPlaneUrl}/api/admin/users/${encodeURIComponent(disabledUserId)}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ status: "disabled" })
+        });
+
+        // 预先创建一个 Bot 以便验证人与 Bot 同列混排与 Bot 标签
+        const botCreated37 = await rpcCloud37(
+          "bot.create",
+          { name: "UI 设计师", instructions: "负责工作台和即时通讯的界面层次" },
+          "37-create-bot"
+        );
+        createdBotIds37.push(botCreated37.bot.id);
+
+        // 1) 主账号登录 Web 云端工作台
+        ctxA = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const pageA = await ctxA.newPage();
+        attachListeners(pageA, "web-37-contacts-a");
+        await pageA.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageA.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupA] = await Promise.all([
+          ctxA.waitForEvent("page", { timeout: 15_000 }),
+          pageA.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupA.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupA.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupA.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popupA.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popupA.locator('button[type="submit"]').click();
+        await pageA.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebarA = pageA.locator('aside[aria-label="左侧导航栏"]');
+        await sidebarA.getByTestId("sidebar-contacts-btn").waitFor({ state: "visible", timeout: 10_000 });
+        await setWorkbenchTheme(pageA, "dark");
+        await pageA.waitForTimeout(150);
+
+        // 2) 点开通讯录浮动层：无整页遮罩、只含其他活跃真人、不含已停用成员与 Bot，支持搜索筛选
+        await sidebarA.getByTestId("sidebar-contacts-btn").click();
+        const popoverA = pageA.getByTestId("contacts-popover");
+        await popoverA.waitFor({ state: "visible", timeout: 10_000 });
+        await popoverA.getByTestId(`contacts-member-item-${yuUserId}`).waitFor({ state: "visible", timeout: 10_000 });
+        const popoverAudit = await pageA.evaluate((disabledId) => {
+          const pop = document.querySelector('[data-testid="contacts-popover"]');
+          return {
+            hasBackdrop: Boolean(document.querySelector('[data-modal-backdrop="true"]')),
+            hasDisabled: Boolean(pop?.querySelector(`[data-testid="contacts-member-item-${disabledId}"]`)),
+            text: pop?.textContent || "",
+            checkboxCount: pop?.querySelectorAll('input[type="checkbox"]').length ?? 0
+          };
+        }, disabledUserId);
+        if (
+          popoverAudit.hasBackdrop ||
+          popoverAudit.hasDisabled ||
+          popoverAudit.checkboxCount !== 0 ||
+          popoverAudit.text.includes("UI 设计师") ||
+          popoverAudit.text.includes("@")
+        ) {
+          throw new Error(`37 通讯录浮动层审计失败: ${JSON.stringify(popoverAudit)}`);
+        }
+        const contactsShot = await snap(pageA, "37a-contacts-popover.png");
+
+        // 搜索「余记者」并按 Enter 直接进入一对一并关闭浮动层
+        const searchBox = popoverA.getByTestId("contacts-search-input");
+        await searchBox.fill("余记者");
+        await pageA.waitForTimeout(300);
+        await popoverA.getByTestId(`contacts-member-item-${yuUserId}`).waitFor({ state: "visible", timeout: 5_000 });
+        await searchBox.press("Enter");
+        await popoverA.waitFor({ state: "hidden", timeout: 5_000 });
+
+        await pageA.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "余记者",
+          undefined,
+          { timeout: 15_000 }
+        );
+
+        const sessionsAfterOpenA = await rpcCloud37("session.list", {}, "37-list-a");
+        const dmRowA = sessionsAfterOpenA.find((s) => s.kind === "user_dm" && s.title === "余记者");
+        if (!dmRowA) {
+          throw new Error(`37 未在 session.list 中找到与余记者的 user_dm: ${JSON.stringify(sessionsAfterOpenA)}`);
+        }
+        dmSessionId37 = dmRowA.id;
+
+        // 3) 校验一对一右侧仅「详情 / 资料库」两栏，详情仅头像与姓名，顶栏与侧栏不带 Bot 标签
+        const rightToggleA = sidebarA.getByRole("button", { name: "打开/关闭右侧栏" });
+        if ((await pageA.locator('[data-testid="im-right-panel"]').count()) === 0) {
+          await rightToggleA.click();
+        }
+        const rightPanelA = pageA.getByTestId("im-right-panel");
+        await rightPanelA.waitFor({ state: "visible", timeout: 5_000 });
+        const dmChromeAudit = await pageA.evaluate((botDmId) => {
+          const rp = document.querySelector('[data-testid="im-right-panel"]');
+          const sidebar = document.querySelector('aside[aria-label="左侧导航栏"]');
+          return {
+            hasDetails: Boolean(rp?.querySelector('[data-testid="im-right-tab-details"]')),
+            hasLibrary: Boolean(rp?.querySelector('[data-testid="im-right-tab-library"]')),
+            hasTasks: Boolean(rp?.querySelector('[data-testid="im-right-tab-tasks"]')),
+            hasMembers: Boolean(rp?.querySelector('[data-testid="im-right-tab-members"]')),
+            detailName: rp?.querySelector('[data-testid="im-detail-name"]')?.textContent?.trim() || "",
+            detailText: rp?.querySelector('[data-testid="im-right-panel-details"]')?.textContent?.trim() || "",
+            headerHasBotBadge: Boolean(document.querySelector('[data-testid="header-im-bot-badge"]')),
+            headerHasUserAvatar: Boolean(document.querySelector('[data-testid="header-im-user-avatar"]')),
+            sidebarBotHasBadge: Boolean(sidebar?.querySelector(`[data-testid="sidebar-bot-badge-${botDmId}"]`)),
+            hasRightInspector: Boolean(document.querySelector('aside[aria-label="右侧检查器"]'))
+          };
+        }, botCreated37.session.id);
+        if (
+          !dmChromeAudit.hasDetails ||
+          !dmChromeAudit.hasLibrary ||
+          dmChromeAudit.hasTasks ||
+          dmChromeAudit.hasMembers ||
+          dmChromeAudit.detailName !== "余记者" ||
+          dmChromeAudit.detailText.includes("发消息") ||
+          dmChromeAudit.detailText.includes("邀请进群") ||
+          dmChromeAudit.headerHasBotBadge ||
+          !dmChromeAudit.headerHasUserAvatar ||
+          !dmChromeAudit.sidebarBotHasBadge ||
+          dmChromeAudit.hasRightInspector
+        ) {
+          throw new Error(`37 一对一界面与右侧栏断言失败: ${JSON.stringify(dmChromeAudit)}`);
+        }
+
+        // 4) 主账号发送消息，余记者登录另一上下文收到未读并回复，主账号实时收到左对齐带头像气泡
+        await sendPrompt(pageA, "纪要你那边方便看一下吗？");
+        await pageA.waitForFunction(
+          () => (document.body?.innerText || "").includes("纪要你那边方便看一下吗？"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        ctxB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const pageB = await ctxB.newPage();
+        attachListeners(pageB, "web-37-contacts-b");
+        await pageB.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await pageB.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popupB] = await Promise.all([
+          ctxB.waitForEvent("page", { timeout: 15_000 }),
+          pageB.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popupB.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popupB.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popupB.locator('input[aria-label="邮箱"]').fill(yuCreds.email);
+        await popupB.locator('input[aria-label="密码"]').fill(yuCreds.password);
+        await popupB.locator('button[type="submit"]').click();
+        await pageB.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebarB = pageB.locator('aside[aria-label="左侧导航栏"]');
+        const dmRowInB = sidebarB.locator(`[data-session-id="${dmSessionId37}"]`);
+        await dmRowInB.waitFor({ state: "visible", timeout: 15_000 });
+        // 通讯录按钮上不得挂未读数字，未读标在会话行上
+        const contactsBtnTextB = (await sidebarB.getByTestId("sidebar-contacts-btn").textContent())?.trim() || "";
+        if (contactsBtnTextB !== "") {
+          throw new Error(`37 通讯录按钮不应显示未读数字或文字: ${contactsBtnTextB}`);
+        }
+        await dmRowInB.locator("button").first().click();
+        await pageB.waitForFunction(
+          () => (document.body?.innerText || "").includes("纪要你那边方便看一下吗？"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(pageB, "下午把那份纪要发我就行");
+
+        // 主账号实时收到余记者的左对齐头像气泡回复，并验证混排顺序（余记者排在 UI 设计师之前）
+        await pageA.waitForFunction(
+          () => (document.body?.innerText || "").includes("下午把那份纪要发我就行"),
+          undefined,
+          { timeout: 15_000 }
+        );
+        const mixedOrderA = await pageA.evaluate(() =>
+          Array.from(
+            document.querySelectorAll('[data-testid="sidebar-cloud-direct-im-section"] [data-session-id]')
+          ).map((el) => el.getAttribute("data-session-id"))
+        );
+        if (mixedOrderA[0] !== dmSessionId37 || !mixedOrderA.includes(botCreated37.session.id)) {
+          throw new Error(`37 人与 Bot 未按最近活动混排: ${JSON.stringify(mixedOrderA)}`);
+        }
+        const dmShot = await snap(pageA, "37b-user-dm-and-mixed-sidebar.png");
+
+        // 5) 主账号右键删除与余记者的对话记录：文案为「删除」非「删除 Bot」，确认后主账号侧栏移除但余记者仍保留历史
+        const dmRowInA = sidebarA.locator(`[data-session-id="${dmSessionId37}"]`);
+        await dmRowInA.click({ button: "right" });
+        const ctxMenuA = pageA.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await ctxMenuA.waitFor({ state: "visible", timeout: 5_000 });
+        const ctxMenuText = (await ctxMenuA.textContent()) || "";
+        if (ctxMenuText.includes("删除 Bot") || ctxMenuText.includes("重命名")) {
+          throw new Error(`37 人的一对一右键菜单不应包含「删除 Bot」或「重命名」: ${ctxMenuText}`);
+        }
+        await ctxMenuA.locator('button[role="menuitem"]', { hasText: "删除" }).first().click();
+        const delConfirmBtn = pageA.getByTestId("sidebar-delete-session-confirm-btn");
+        await delConfirmBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await delConfirmBtn.click();
+        await dmRowInA.waitFor({ state: "hidden", timeout: 10_000 });
+
+        // 余记者侧刷新后聊天记录完好无损
+        await pageB.reload({ waitUntil: "domcontentloaded" });
+        await pageB.locator(`[data-session-id="${dmSessionId37}"]`).waitFor({ state: "visible", timeout: 15_000 });
+
+        const telemetry37 = await collectDomTelemetry(pageA);
+        if (
+          telemetry37.horizontalOverflowPx > 0 ||
+          telemetry37.unlabeledVisibleButtonsCount > 0 ||
+          !telemetry37.composerVisible ||
+          !telemetry37.composerUnobstructed
+        ) {
+          throw new Error(`37 页面遥测异常: ${JSON.stringify(telemetry37)}`);
+        }
+
+        return {
+          contactsShot,
+          dmShot,
+          telemetry: telemetry37
+        };
+      } finally {
+        if (ctxB) await ctxB.close().catch(() => {});
+        if (ctxA) await ctxA.close().catch(() => {});
+        for (const bId of createdBotIds37) {
+          await rpcCloud37("bot.delete", { botId: bId }, "37-clean-bot").catch(() => {});
         }
       }
     });

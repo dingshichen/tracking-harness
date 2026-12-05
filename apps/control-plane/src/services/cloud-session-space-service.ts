@@ -36,7 +36,7 @@ interface CloudSessionRow extends Record<string, unknown> {
   owner_email?: string;
   owner_display_name?: string;
   title: string;
-  kind?: "direct" | "bot_dm" | "group";
+  kind?: "direct" | "bot_dm" | "user_dm" | "group";
   bot_id?: string | null;
   last_message_preview?: string | null;
   session_status: string;
@@ -443,7 +443,7 @@ export class CloudSessionSpaceService {
     const isOwner = row.owner_user_id === actor.userId;
     const adminAllowed = Boolean(actor.allowAdminInOrg && actor.isAdmin);
     if (!isOwner && !adminAllowed) {
-      if (row.kind === "group" || row.kind === "bot_dm") {
+      if (row.kind === "group" || row.kind === "bot_dm" || row.kind === "user_dm") {
         const partRes = await this.db.query<{ participant_id: string }>(
           `SELECT participant_id FROM cc_session_participants
            WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
@@ -867,12 +867,12 @@ export class CloudSessionSpaceService {
     if (
       patch.groupId !== undefined &&
       patch.groupId !== null &&
-      (row.kind === "bot_dm" || row.kind === "group")
+      (row.kind === "bot_dm" || row.kind === "user_dm" || row.kind === "group")
     ) {
       throw new HttpError(
         400,
         "INVALID_SESSION_GROUP_TARGET",
-        "Bot 私聊与群聊不支持加入会话分组。"
+        "即时通讯会话不支持加入会话分组。"
       );
     }
     if (patch.groupId) {
@@ -1099,7 +1099,7 @@ export class CloudSessionSpaceService {
     }
     if (row.owner_user_id !== userId) {
       let memberAllowed = false;
-      if (row.kind === "group" || row.kind === "bot_dm") {
+      if (row.kind === "group" || row.kind === "bot_dm" || row.kind === "user_dm") {
         const partRes = await this.db.query<{ participant_id: string }>(
           `SELECT participant_id FROM cc_session_participants
            WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
@@ -1124,9 +1124,23 @@ export class CloudSessionSpaceService {
         throw new HttpError(403, "CLOUD_SESSION_UNAVAILABLE", "会话不存在或当前账号无权访问。");
       }
     }
+    let resolvedTitle = row.title || "新对话";
+    if (row.kind === "user_dm") {
+      const peerRes = await this.db.query<{ display_name: string }>(
+        `SELECT u.display_name
+         FROM cc_session_participants p
+         JOIN cc_users u ON u.id = p.participant_id
+         WHERE p.session_id = $1 AND p.participant_type = 'user' AND p.participant_id <> $2
+         LIMIT 1`,
+        [row.id, userId]
+      );
+      if (peerRes.rows[0]?.display_name) {
+        resolvedTitle = peerRes.rows[0].display_name;
+      }
+    }
     return {
       sessionId: row.id,
-      title: row.title || "新对话",
+      title: resolvedTitle,
       status: row.session_status || "idle"
     };
   }

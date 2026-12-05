@@ -21,6 +21,7 @@ import type {
   ModelCatalogResponse,
   MyQuotaStatusItem,
   OrgDirectoryMember,
+  OrgDirectoryMembersPage,
   OrgShareDetail,
   OrgShareSummary,
   SsoExchangeRequest,
@@ -526,6 +527,32 @@ export class ControlCenterClient {
 
   async listOrgMembers(): Promise<OrgDirectoryMember[]> {
     return this.request<OrgDirectoryMember[]>("/api/me/org-members");
+  }
+
+  /**
+   * 服务端分页检索当前组织的活跃成员目录（供云端通讯录使用）。
+   * @author ding.shichen
+   */
+  async listOrgMembersPaginated(params?: {
+    query?: string;
+    limit?: number;
+    offset?: number;
+    excludeSelf?: boolean;
+  }): Promise<OrgDirectoryMembersPage> {
+    const qs = new URLSearchParams({ paginated: "1" });
+    if (params?.query?.trim()) {
+      qs.set("query", params.query.trim());
+    }
+    if (params?.limit !== undefined) {
+      qs.set("limit", String(params.limit));
+    }
+    if (params?.offset !== undefined) {
+      qs.set("offset", String(params.offset));
+    }
+    if (params?.excludeSelf !== false) {
+      qs.set("excludeSelf", "1");
+    }
+    return this.request<OrgDirectoryMembersPage>(`/api/me/org-members?${qs.toString()}`);
   }
 
   /**

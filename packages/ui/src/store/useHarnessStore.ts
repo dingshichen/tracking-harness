@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  classifyLibraryCategoryFromPath,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   extractLeadingSlashSkillToken,
   formatSessionExport,
@@ -464,15 +465,21 @@ export interface RightPaneVisibility {
 }
 
 /**
- * 判断当前会话是否为 Bot 一对一私聊或群聊。
+ * 判断当前会话是否为即时通讯会话（Bot 一对一私聊、人与人一对一私聊或群聊）。
  *
  * @author ding.shichen
  */
 export function isBotOrGroupSession(
   session: Pick<SessionSummary, "kind"> | null | undefined
 ): boolean {
-  return session?.kind === "bot_dm" || session?.kind === "group";
+  return session?.kind === "bot_dm" || session?.kind === "user_dm" || session?.kind === "group";
 }
+
+/**
+ * 即时通讯会话判定语义别名（涵盖 bot_dm / user_dm / group）。
+ * @author ding.shichen
+ */
+export const isImChatSession = isBotOrGroupSession;
 
 /**
  * 右侧主分屏槽位与辅助面板可见性的单一事实来源：Artifact、Diff、Built-in Browser 与执行分析互斥，
@@ -1342,6 +1349,7 @@ export interface HarnessUiState {
     sharedUserIds?: string[];
   }) => Promise<BotDetail>;
   deleteCloudBot: (botId: string) => Promise<void>;
+  openOrCreateUserDm: (peerUserId: string) => Promise<SessionSummary | null>;
   createCloudGroupSession: (input: {
     title?: string;
     participantUserIds: string[];
@@ -5942,10 +5950,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
     const activeSess = resolveActiveSession(get());
-    if (
-      get().executionMode === "cloud" &&
-      (activeSess?.kind === "bot_dm" || activeSess?.kind === "group")
-    ) {
+    if (get().executionMode === "cloud" && isBotOrGroupSession(activeSess)) {
       return;
     }
     const updated = await client.call("session.updateMode", {
@@ -5964,10 +5969,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const activeSess = resolveActiveSession(get());
     if (
       activeSessionId &&
-      !(
-        get().executionMode === "cloud" &&
-        (activeSess?.kind === "bot_dm" || activeSess?.kind === "group")
-      )
+      !(get().executionMode === "cloud" && isBotOrGroupSession(activeSess))
     ) {
       const updated = await client.call("session.updateMode", {
         sessionId: activeSessionId,
@@ -5987,10 +5989,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
     const activeSess = resolveActiveSession(get());
-    if (
-      get().executionMode === "cloud" &&
-      (activeSess?.kind === "bot_dm" || activeSess?.kind === "group")
-    ) {
+    if (get().executionMode === "cloud" && isBotOrGroupSession(activeSess)) {
       return;
     }
     const updated = await client.call("session.updateMode", {
@@ -7270,9 +7269,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           isImTarget && locatedArtifactId
             ? "library"
             : isSameSession
-              ? detail.session.kind === "group" || s.imRightPanelTab !== "members"
+              ? detail.session.kind === "group"
                 ? s.imRightPanelTab
-                : "details"
+                : detail.session.kind === "user_dm"
+                  ? s.imRightPanelTab === "details" || s.imRightPanelTab === "library"
+                    ? s.imRightPanelTab
+                    : "details"
+                  : s.imRightPanelTab !== "members"
+                    ? s.imRightPanelTab
+                    : "details"
               : "details",
         ...(isImTarget && locatedArtifactId ? { rightInspectorOpen: true } : {}),
         openPanels: nextOpenPanels,
@@ -7442,7 +7447,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!trimmed) return;
     const { client, sessions, showToast } = get();
     const target = sessions.find((s) => s.id === sessionId);
-    if (target?.kind === "bot_dm") return;
+    if (target?.kind === "bot_dm" || target?.kind === "user_dm") return;
     if (target && target.title === trimmed) return;
     const updated = await client.call("session.update", {
       sessionId,
@@ -8008,9 +8013,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const optAstId = `opt_ast_${Date.now()}_${optSeq}`;
     const currentActiveSessForSend = resolveActiveSession(get());
     const isCloudImSession =
-      get().executionMode === "cloud" &&
-      (currentActiveSessForSend?.kind === "bot_dm" ||
-        currentActiveSessForSend?.kind === "group");
+      get().executionMode === "cloud" && isBotOrGroupSession(currentActiveSessForSend);
     const optimisticRouterState: UiBotRouterActivity | null =
       isCloudImSession &&
       currentActiveSessForSend?.kind === "bot_dm" &&
@@ -8597,8 +8600,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!assertControllerForAction(state)) return;
     const activeSess = resolveActiveSession(state);
     const isCloudImSession =
-      state.executionMode === "cloud" &&
-      (activeSess?.kind === "bot_dm" || activeSess?.kind === "group");
+      state.executionMode === "cloud" && isBotOrGroupSession(activeSess);
     const params: { sessionId: string; botId?: string; ticketId?: string; invocationId?: string } = {
       sessionId: activeSessionId
     };
@@ -10145,6 +10147,26 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
+  openOrCreateUserDm: async (peerUserId) => {
+    const { executionMode, client } = get();
+    const cleanPeerId = peerUserId.trim();
+    if (executionMode !== "cloud" || !cleanPeerId) return null;
+    const dmSession = await client.call("session.create", {
+      kind: "user_dm",
+      peerUserId: cleanPeerId
+    });
+    set((s) => ({
+      sessions: [
+        dmSession,
+        ...s.sessions.filter((sess) => sess.id !== dmSession.id)
+      ]
+    }));
+    clearCloudSessionBuckets();
+    syncCurrentBucketMetaToCache(get());
+    await get().selectSession(dmSession.id, true);
+    return dmSession;
+  },
+
   createCloudGroupSession: async (input) => {
     const { executionMode, client } = get();
     if (executionMode !== "cloud") return null;
@@ -10648,7 +10670,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextActiveThreadTickets = s.activeThreadTickets;
       let nextSelectedTicketDetail = s.selectedTicketDetail;
       let nextPreviewUpdate: string | undefined;
-      const isImActiveSession = isBotOrGroupSession(resolveActiveSession(s));
+      let nextSessionLibraryFiles = s.sessionLibraryFiles;
+      let nextSessionLibrarySessionId = s.sessionLibrarySessionId;
+      const activeSessSnapshot = resolveActiveSession(s);
+      const isImActiveSession = isBotOrGroupSession(activeSessSnapshot);
 
       const ensureAst = (msgId: string): number => {
         const idx = nextMsgs.findIndex((m) => m.id === msgId);
@@ -10834,6 +10859,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           if (ev.content.trim()) {
             const oneLine = ev.content.replace(/\s+/g, " ").trim().slice(0, 72);
             nextPreviewUpdate = oneLine;
+          } else if ((ev.attachments?.length ?? 0) > 0) {
+            nextPreviewUpdate = "[附件]";
+          }
+          if (activeSessSnapshot?.kind === "user_dm" && (ev.attachments?.length ?? 0) > 0) {
+            const baseFiles =
+              nextSessionLibrarySessionId === env.sessionId ? nextSessionLibraryFiles : [];
+            const fileMap = new Map(
+              baseFiles.map((item) => [normalizeLibraryFilePath(item.path), item])
+            );
+            for (const att of ev.attachments ?? []) {
+              const normPath = normalizeLibraryFilePath(att.path);
+              if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+              fileMap.set(normPath, {
+                fileId: att.id,
+                path: normPath,
+                name: att.name,
+                category: classifyLibraryCategoryFromPath(att.name, att.mimeType),
+                ...(att.mimeType ? { mimeType: att.mimeType } : {}),
+                ...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {}),
+                createdAt: env.timestamp
+              });
+            }
+            nextSessionLibraryFiles = Array.from(fileMap.values());
+            nextSessionLibrarySessionId = env.sessionId;
           }
           break;
         }
@@ -11316,6 +11365,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ...(nextSelectedTicketDetail !== s.selectedTicketDetail
           ? { selectedTicketDetail: nextSelectedTicketDetail }
           : {}),
+        ...(nextSessionLibraryFiles !== s.sessionLibraryFiles
+          ? {
+              sessionLibraryFiles: nextSessionLibraryFiles,
+              sessionLibrarySessionId: nextSessionLibrarySessionId
+            }
+          : {}),
         ...(ev.type === "session.status" ||
         ev.type === "control.transferred" ||
         nextPreviewUpdate !== undefined
@@ -11353,6 +11408,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
 
     if (ev.type === "steer.accepted" && !env.replay) {
       get().showToast("补充指令已送达助手");
+    }
+
+    if (
+      ev.type === "message.user" &&
+      !env.replay &&
+      ev.sender?.kind === "user" &&
+      state.executionMode === "cloud" &&
+      state.currentUser?.id &&
+      ev.sender.id !== state.currentUser.id &&
+      isBotOrGroupSession(resolveActiveSession(state))
+    ) {
+      void state.client
+        .call("session.update", { sessionId: env.sessionId, isUnread: false })
+        .catch(() => {});
     }
 
     if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {

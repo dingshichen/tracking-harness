@@ -560,7 +560,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   };
   const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
   const visionUnsupported = Boolean(
-    activeModel && hasImageAttachment && !activeModel.supportsVision
+    activeSession?.kind !== "user_dm" &&
+      activeModel &&
+      hasImageAttachment &&
+      !activeModel.supportsVision
   );
   const isCloudOfflineReadOnly =
     executionMode === "cloud" &&

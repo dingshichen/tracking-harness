@@ -10,6 +10,7 @@ import {
 } from "@tracking-harness/protocol";
 import { requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
@@ -80,8 +81,41 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
 
   app.get("/api/me/org-members", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
+    const q = (req.query ?? {}) as {
+      query?: string;
+      limit?: string;
+      offset?: string;
+      paginated?: string;
+      excludeSelf?: string;
+    };
+    const excludeSelf = q.excludeSelf === "1" || q.excludeSelf === "true";
+    const isPaginated = hasPaginatedQuery(q, ["query", "limit", "offset", "excludeSelf"]);
     if (!deps.orgUserService) {
-      return [{ userId: ctx.user.id, displayName: ctx.user.displayName }];
+      const selfOnly = excludeSelf
+        ? []
+        : [{ userId: ctx.user.id, displayName: ctx.user.displayName }];
+      if (isPaginated) {
+        const filtered = q.query?.trim()
+          ? selfOnly.filter((m) =>
+              m.displayName.toLowerCase().includes(q.query!.trim().toLowerCase())
+            )
+          : selfOnly;
+        const { limit, offset } = parsePaginationParams(q, { limit: 30, maxLimit: 100 });
+        return {
+          items: filtered.slice(offset, offset + limit),
+          total: filtered.length
+        };
+      }
+      return selfOnly;
+    }
+    if (isPaginated) {
+      const { limit, offset } = parsePaginationParams(q, { limit: 30, maxLimit: 100 });
+      return deps.orgUserService.listDirectoryMembersPaginated(ctx.activeOrg.id, {
+        query: q.query,
+        excludeUserId: excludeSelf ? ctx.user.id : undefined,
+        limit,
+        offset
+      });
     }
     return deps.orgUserService.listDirectoryMembers(ctx.activeOrg.id);
   });

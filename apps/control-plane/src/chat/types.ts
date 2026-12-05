@@ -50,8 +50,9 @@ export interface ChatSessionRow extends Record<string, unknown> {
   org_id: string;
   owner_user_id: string;
   title: string;
-  kind: "direct" | "bot_dm" | "group";
+  kind: "direct" | "bot_dm" | "user_dm" | "group";
   bot_id: string | null;
+  dm_pair_key?: string | null;
   last_message_preview: string | null;
   last_seq?: number | null;
   is_unread?: boolean;
@@ -93,6 +94,16 @@ export function parseJsonValue<T>(raw: unknown, fallback: T): T {
     }
   }
   return raw as T;
+}
+
+/**
+ * 生成组织内两位用户一对一私聊的确定性配对键（按字典序排序拼接，消除方向性重复）。
+ * @author ding.shichen
+ */
+export function buildUserDmPairKey(userIdA: string, userIdB: string): string {
+  const a = userIdA.trim();
+  const b = userIdB.trim();
+  return a <= b ? `${a}:${b}` : `${b}:${a}`;
 }
 
 export function formatMessagePreview(text: string, senderName?: string): string {
