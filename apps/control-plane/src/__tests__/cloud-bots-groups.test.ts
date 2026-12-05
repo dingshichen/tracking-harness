@@ -214,6 +214,7 @@ async function setupSuperagentCluster(options?: { botDecisionReminderAfterMs?: n
     cp,
     db,
     sandboxManager,
+    tempDir,
     baseUrl,
     adminAuth,
     org,
@@ -524,7 +525,7 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
   }, 35_000);
 
   it("handles Attention card question & thread reply resolution, async bg_start, files/artifacts, real upload, and group mention gate", async () => {
-    const { baseUrl, alice, bob } = await setupSuperagentCluster();
+    const { baseUrl, db, tempDir, alice, bob } = await setupSuperagentCluster();
 
     const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
       baseUrl,
@@ -634,6 +635,19 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(preview.kind).toBe("text");
     expect(preview.textContent).toContain("Super-agent Worker");
 
+    const botSpace = await db.query<{ runtime_space_id: string }>(
+      "SELECT runtime_space_id FROM cc_bots WHERE id = $1", [bot.id]
+    );
+    const deleteProducedFile = (filePath: string) =>
+      fs.unlink(path.join(tempDir, "sandboxes", botSpace.rows[0]!.runtime_space_id, filePath));
+    await deleteProducedFile(producedFile!.path);
+    const afterDelete = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: bot.dmSessionId
+    });
+    expect(afterDelete.events.some(({ event }) => event.type === "bot.file.produced")).toBe(true);
+    expect(afterDelete.libraryFiles).toEqual([]);
+    expect(afterDelete.artifacts.some((artifact) => artifact.title === "巡检交付物")).toBe(true);
+
     // 4. 真实附件上传落盘到 Bot 沙箱
     const uploadRes = await fetch(`${baseUrl}/upload`, {
       method: "POST",
@@ -686,6 +700,16 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
       (d) => d.events.some((e) => e.event.type === "message.completed")
     );
     expect(groupAfterMention.events.some((e) => e.event.type === "message.completed")).toBe(true);
+
+    await rpcCall(baseUrl, bob.accessToken, "session.send", {
+      sessionId: group.id,
+      content: `@${bot.name} [sa-write:/group-report.md] 生成群聊报告`
+    });
+    const readGroup = () => rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", { sessionId: group.id });
+    const groupWithFile = await waitForCondition(readGroup, (detail) => Boolean(detail.libraryFiles?.length));
+    expect(groupWithFile.libraryFiles?.[0]?.name).toBe("group-report.md");
+    await deleteProducedFile(groupWithFile.libraryFiles![0]!.path);
+    expect((await readGroup()).libraryFiles).toEqual([]);
   }, 40_000);
 
   it("supports manual stop, routine scheduling & due dispatch, atomic concurrent event seq, and WS subscribed ack", async () => {

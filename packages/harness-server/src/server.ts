@@ -3,8 +3,10 @@ import path from "node:path";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { z } from "zod";
 import {
   ManagedRuntimeContextSchema,
+  isExcludedLibraryFilePath,
   resolveAttachmentMimeAndKind,
   type AttachmentRef,
   type HarnessEventEnvelope,
@@ -352,6 +354,28 @@ export async function createHarnessServer(
         .send({ error: "Invalid superagent worker stop request", details: parsed.error.flatten() });
     }
     return engine.getSuperagentHost().stopWorker(parsed.data);
+  });
+
+  app.post("/internal/superagent/files/check", async (request, reply) => {
+    if (!expectedInternalToken) return reply.status(404).send();
+    const parsed = z
+      .array(z.string().refine((filePath) => !isExcludedLibraryFilePath(filePath)))
+      .max(1000)
+      .safeParse(request.body);
+    if (!parsed.success) return reply.status(400).send({ error: "文件路径无效。" });
+    const stat = driver.fs.stat?.bind(driver.fs);
+    if (!stat) return reply.status(501).send({ error: "当前环境无法检查文件。" });
+
+    const missingPaths: string[] = [];
+    for (const filePath of parsed.data) {
+      try {
+        if ((await stat(filePath)).isDir) missingPaths.push(filePath);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") missingPaths.push(filePath);
+      }
+    }
+    return { missingPaths };
   });
 
   app.get("/internal/superagent/status", async () => {

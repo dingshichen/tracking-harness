@@ -18,7 +18,6 @@ import {
   Copy,
   EyeOff,
   FileDiff,
-  FileText,
   Folder,
   GitBranch,
   Globe,
@@ -72,6 +71,7 @@ import { BotAttentionCards } from "./AttentionCard.js";
 import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import { FileTypeIcon } from "./FileTypeIcon.js";
 import { LinkifiedText, MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import {
@@ -599,16 +599,13 @@ function isImageAttachment(att: AttachmentRef): boolean {
  * @author ding.shichen
  */
 function renderAttachmentIcon(att: AttachmentRef): React.ReactNode {
-  if (isImageAttachment(att)) {
-    return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />;
-  }
   if (att.kind === "folder") {
     return <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
   }
   if (att.kind === "connector") {
     return <Plug className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
   }
-  return <FileText className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
+  return <FileTypeIcon name={att.name} mimeType={att.mimeType ?? (att.kind === "image" ? "image/*" : undefined)} className="h-3.5 w-3.5" />;
 }
 
 /**
