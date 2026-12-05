@@ -38,7 +38,8 @@ import type {
 } from "@tracking-harness/protocol";
 import {
   BUILTIN_SLASH_COMMAND_NAMES,
-  getEnabledModels
+  getEnabledModels,
+  ReasoningEffortSchema
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button, Select } from "../primitives/index.js";
@@ -189,18 +190,6 @@ export function computePlusSubMenuPosition(
   const maxTop = Math.max(margin, safeBottomLimit - effectiveHeight);
   const top = Math.max(margin, Math.min(baseTop, maxTop));
   return { left, top, maxHeight };
-}
-
-function modelMenuLabel(model: ModelConfig): string {
-  return model.supportsReasoning !== false
-    ? `${model.label} · ${formatReasoningEffortLabel(model.reasoningEffort)}`
-    : model.label;
-}
-
-function effortMenuLabel(effort: string, modelDefault: string): string {
-  if (!effort) return `默认（${formatReasoningEffortLabel(modelDefault)}）`;
-  if (effort === "off") return "关闭（快速）";
-  return formatReasoningEffortLabel(effort);
 }
 
 function permissionMenuLabel(mode: string, locked: boolean): string {
@@ -547,8 +536,13 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       : settings?.activeModelId;
   const activeModel =
     enabledModels.find((m) => m.id === preferredModelId) ?? enabledModels[0];
-  const sessionEffort =
-    (activeSession ? activeSession.reasoningEffort : pendingSessionReasoningEffort) ?? "";
+  const sessionEffortOverride = activeSession ? activeSession.reasoningEffort : pendingSessionReasoningEffort;
+  const sessionEffort = sessionEffortOverride ?? activeModel?.reasoningEffort;
+  const effortOptions = (
+    activeModel?.supportedReasoningEfforts?.length
+      ? activeModel.supportedReasoningEfforts
+      : ReasoningEffortSchema.options
+  ).filter((effort) => effort !== "off");
   const sessionPermissionMode =
     activeSession?.permissionMode ??
     pendingSessionPermissionMode ??
@@ -2847,33 +2841,19 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             }
             aria-label="当前模型"
             value={activeModel?.id ?? ""}
-            renderTriggerLabel={() => (activeModel ? modelMenuLabel(activeModel) : "选择模型")}
+            placeholder="选择模型"
             className="px-0 py-0 text-[11px] font-normal hover:bg-transparent"
-            groups={
-              modelGroups.length > 1
-                ? modelGroups.map((group) => ({
-                    label: group.label,
-                    options: group.models.map((m) => ({
-                      value: m.id,
-                      label: modelMenuLabel(m)
-                    }))
-                  }))
-                : [
-                    {
-                      options: enabledModels.map((m) => ({
-                        value: m.id,
-                        label: modelMenuLabel(m)
-                      }))
-                    }
-                  ]
-            }
+            groups={modelGroups.map((group) => ({
+              label: modelGroups.length > 1 ? group.label : undefined,
+              options: group.models.map((m) => ({ value: m.id, label: m.label }))
+            }))}
             onValueChange={(id) => void setActiveModel(id)}
           />
         )}
 
         {activeModel && activeModel.supportsReasoning !== false && (
           <Select
-            variant={sessionEffort === "off" ? "soft" : "subtle"}
+            variant="subtle"
             hideChevron
             placement="top-start"
             alignWidth="content"
@@ -2883,23 +2863,20 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             }
             aria-label="会话推理深度"
             data-testid="session-reasoning-select"
-            value={sessionEffort}
-            renderTriggerLabel={() => effortMenuLabel(sessionEffort, activeModel.reasoningEffort)}
+            value={sessionEffort ?? ""}
+            placeholder={sessionEffort ? formatReasoningEffortLabel(sessionEffort) : "推理强度"}
+            disabled={effortOptions.length === 0}
             className="text-[11px] font-normal"
-            options={[
-              { value: "", label: effortMenuLabel("", activeModel.reasoningEffort) },
-              { value: "off", label: "关闭（快速）" },
-              ...(activeModel.supportedReasoningEfforts?.length
-                ? activeModel.supportedReasoningEfforts
-                : (["low", "medium", "high", "xhigh", "max"] as ReasoningEffort[])
-              )
-                .filter((effort) => effort !== "off")
-                .map((effort) => ({
-                  value: effort,
-                  label: effortMenuLabel(effort, activeModel.reasoningEffort)
-                }))
-            ]}
-            onValueChange={(val) => void setSessionReasoningEffort(val ? (val as ReasoningEffort) : null)}
+            options={effortOptions.map((effort) => ({
+              value: effort,
+              label: formatReasoningEffortLabel(effort)
+            }))}
+            onValueChange={(val) => {
+              const override = val === activeModel.reasoningEffort ? null : (val as ReasoningEffort);
+              if (override !== (sessionEffortOverride ?? null)) {
+                void setSessionReasoningEffort(override);
+              }
+            }}
           />
         )}
 

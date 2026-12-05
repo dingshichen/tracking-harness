@@ -1103,7 +1103,9 @@ describe("packages/ui Workbench", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("当前模型")).toBeTruthy();
     });
-    fireEvent.click(screen.getByLabelText("当前模型"));
+    const modelSelect = screen.getByLabelText("当前模型");
+    expect(modelSelect.textContent).toBe("GPT-4o");
+    fireEvent.click(modelSelect);
     const modelMenu = screen.getByRole("listbox", { name: "当前模型列表" });
     expect(modelMenu.className).toContain("rounded-2xl");
     expect(modelMenu.className).toContain("bg-elevated");
@@ -1113,7 +1115,7 @@ describe("packages/ui Workbench", () => {
       within(modelMenu)
         .getAllByRole("option")
         .map((o) => o.textContent?.trim())
-    ).toEqual(["GPT-4o · 极高"]);
+    ).toEqual(["GPT-4o"]);
 
     // 5. 禁用 provider 后，其已启用模型会从聊天选择器中移除
     fireEvent.click(within(dialog).getByLabelText("启用供应商 My OpenAI"));
@@ -13238,7 +13240,7 @@ describe("Customize Skills & Memory (#98)", () => {
     }
   });
 
-  it("#103 ComposerDock toggles session reasoningEffort='off' per-session without mutating global settings, and carries pending effort into new session", async () => {
+  it("ComposerDock selects the model default reasoning level and applies overrides only to the session", async () => {
     const now = "2026-11-26T00:00:00.000Z";
     const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "session.updateMode") {
@@ -13304,8 +13306,8 @@ describe("Customize Skills & Memory (#98)", () => {
       label: "Reasoning Pro",
       enabled: true,
       supportsReasoning: true,
-      supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] as Array<
-        "low" | "medium" | "high" | "xhigh"
+      supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"] as Array<
+        "off" | "low" | "medium" | "high" | "xhigh"
       >,
       reasoningEffort: "high" as const,
       contextWindowTokens: 128_000,
@@ -13336,6 +13338,7 @@ describe("Customize Skills & Memory (#98)", () => {
           status: "idle",
           permissionMode: "auto",
           modelId: "m-reason",
+          reasoningEffort: "off",
           workspaceRoot: "/workspace",
           lastSeq: 1,
           createdAt: now,
@@ -13367,32 +13370,49 @@ describe("Customize Skills & Memory (#98)", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const select = screen.getByTestId("session-reasoning-select");
-    expect(select.getAttribute("data-value")).toBe("");
-
-    // 切换当前会话到 off 快速模式：只调用 session.updateMode，不得改动 settings.update
+    expect(select.textContent).toBe("高");
     fireEvent.click(select);
-    fireEvent.click(screen.getByRole("option", { name: "关闭（快速）" }));
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("session.updateMode", {
-        sessionId: "sess-103-a",
-        reasoningEffort: "off"
-      });
+    const menu = within(screen.getByRole("listbox", { name: "会话推理深度列表" }));
+    expect(menu.getAllByRole("option").map((option) => option.textContent)).toEqual(["低", "中", "高", "极高"]);
+    expect(menu.getByRole("option", { selected: true }).textContent).toBe("高");
+    expect(call).not.toHaveBeenCalledWith("session.updateMode", expect.anything());
+
+    fireEvent.click(menu.getByRole("option", { name: "低" }));
+    await waitFor(() => expect(select.textContent).toBe("低"));
+    expect(call).toHaveBeenCalledWith("session.updateMode", {
+      sessionId: "sess-103-a",
+      reasoningEffort: "low"
     });
     expect(call).not.toHaveBeenCalledWith("settings.update", expect.anything());
     expect(useHarnessStore.getState().settings?.models[0]?.reasoningEffort).toBe("high");
-    expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBeUndefined();
+    expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBe("off");
 
-    // 在欢迎态（activeSessionId = null）预设 off 后新建会话并发送消息，应透传至 session.create
-    useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
-    fireEvent.click(screen.getByTestId("session-reasoning-select"));
-    fireEvent.click(screen.getByRole("option", { name: "关闭（快速）" }));
-    expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("off");
-    await useHarnessStore.getState().sendMessage("Fast mode initial prompt");
+    fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "高" }));
+    await waitFor(() => expect(select.textContent).toBe("高"));
+    expect(call).toHaveBeenCalledWith("session.updateMode", {
+      sessionId: "sess-103-a",
+      reasoningEffort: null
+    });
+
+    await act(async () => {
+      useHarnessStore.setState({ activeSessionId: "sess-103-b" });
+    });
+    expect(select.textContent).toBe("关闭");
+    fireEvent.click(select);
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    expect(screen.queryByRole("option", { name: /关闭/ })).toBeNull();
+
+    await act(async () => {
+      useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
+    });
+    if (select.getAttribute("aria-expanded") !== "true") fireEvent.click(select);
+    fireEvent.click(screen.getByRole("option", { name: "中" }));
+    expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("medium");
+    await useHarnessStore.getState().sendMessage("Initial prompt");
     expect(call).toHaveBeenCalledWith(
       "session.create",
-      expect.objectContaining({
-        reasoningEffort: "off"
-      })
+      expect.objectContaining({ reasoningEffort: "medium" })
     );
   });
 
