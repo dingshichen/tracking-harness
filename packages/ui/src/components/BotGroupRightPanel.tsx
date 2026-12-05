@@ -27,6 +27,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
+  isBotOrGroupSession,
   resolveActiveSession,
   useHarnessStore,
   type ImRightPanelTab
@@ -156,12 +157,16 @@ export const BotGroupRightPanel: React.FC<{
     activeSessionId,
     activeEphemeralSession
   });
-  const isImSession =
-    executionMode === "cloud" &&
-    (activeSession?.kind === "bot_dm" || activeSession?.kind === "group");
+  const isImSession = executionMode === "cloud" && isBotOrGroupSession(activeSession);
   const isGroupSession = activeSession?.kind === "group";
-  const activeTab: ImRightPanelTab =
-    !isGroupSession && imRightPanelTab === "members" ? "details" : imRightPanelTab;
+  const isUserDmSession = activeSession?.kind === "user_dm";
+  const activeTab: ImRightPanelTab = isUserDmSession
+    ? imRightPanelTab === "details" || imRightPanelTab === "library"
+      ? imRightPanelTab
+      : "details"
+    : !isGroupSession && imRightPanelTab === "members"
+      ? "details"
+      : imRightPanelTab;
 
   // 切换会话或标签页时立即卸载弹出菜单与待添状态，避免跨会话残影
   useEffect(() => {
@@ -477,6 +482,13 @@ export const BotGroupRightPanel: React.FC<{
   const canShowAdd = candidateBots.length > 0 || candidateUsers.length > 0;
   const canLeaveGroup = isGroupSession && Boolean(currentUser?.id);
 
+  const dmPeerUser = isUserDmSession
+    ? participants.find((p) => p.type === "user" && p.id !== currentUser?.id)
+    : undefined;
+  const dmPeerMember = dmPeerUser ? orgMembersById.get(dmPeerUser.id) : undefined;
+  const dmPeerName = dmPeerMember?.displayName || dmPeerUser?.name || activeSession.title;
+  const dmPeerAvatar = dmPeerMember?.avatar ?? dmPeerUser?.avatar;
+
   const liveTicketCount = sessionTickets.filter((t) => !t.ended).length;
   const tabs: Array<{ id: ImRightPanelTab; label: string; count?: number }> = isGroupSession
     ? [
@@ -485,11 +497,16 @@ export const BotGroupRightPanel: React.FC<{
         { id: "library", label: "资料库" },
         { id: "members", label: "成员" }
       ]
-    : [
-        { id: "details", label: "详情" },
-        { id: "tasks", label: "任务", count: liveTicketCount },
-        { id: "library", label: "资料库" }
-      ];
+    : isUserDmSession
+      ? [
+          { id: "details", label: "详情" },
+          { id: "library", label: "资料库" }
+        ]
+      : [
+          { id: "details", label: "详情" },
+          { id: "tasks", label: "任务", count: liveTicketCount },
+          { id: "library", label: "资料库" }
+        ];
 
   const collapseButton = (
     <button
@@ -598,6 +615,23 @@ export const BotGroupRightPanel: React.FC<{
                   className="w-full break-words text-base font-semibold leading-snug text-fg"
                 >
                   {activeSession.title || "群聊"}
+                </div>
+              </div>
+            ) : isUserDmSession ? (
+              <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
+                <ParticipantAvatarView
+                  type="user"
+                  seed={dmPeerUser?.id || activeSession.id}
+                  avatar={dmPeerAvatar}
+                  name={dmPeerName}
+                  size="xl"
+                  testId="im-detail-user-avatar"
+                />
+                <div
+                  data-testid="im-detail-name"
+                  className="w-full break-words text-base font-semibold leading-snug text-fg"
+                >
+                  {dmPeerName}
                 </div>
               </div>
             ) : (

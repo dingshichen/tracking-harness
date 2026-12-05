@@ -405,10 +405,10 @@ export const RoutineDefinitionSchema = z.object({
 export type RoutineDefinition = z.infer<typeof RoutineDefinitionSchema>;
 
 /**
- * 会话形态枚举 Schema：普通单人会话（direct）、云端 Bot 一对一会话（bot_dm）、人与 Bot 群聊（group）。
+ * 会话形态枚举 Schema：普通单人会话（direct）、云端 Bot 一对一会话（bot_dm）、人与人一对一会话（user_dm）、人与 Bot 群聊（group）。
  * @author ding.shichen
  */
-export const SessionKindSchema = z.enum(["direct", "bot_dm", "group"]);
+export const SessionKindSchema = z.enum(["direct", "bot_dm", "user_dm", "group"]);
 /**
  * 会话形态枚举类型。
  * @author ding.shichen

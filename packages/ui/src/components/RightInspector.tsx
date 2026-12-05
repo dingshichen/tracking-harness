@@ -541,10 +541,7 @@ export const RightInspector: React.FC<{
           >
             ±
           </button>
-          {!(
-            executionMode === "cloud" &&
-            (activeSession?.kind === "bot_dm" || activeSession?.kind === "group")
-          ) && (
+          {!(executionMode === "cloud" && isBotOrGroupSession(activeSession)) && (
             <button
               type="button"
               title="打开/关闭内置浏览器 / noVNC"

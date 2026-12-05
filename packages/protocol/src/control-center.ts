@@ -425,6 +425,20 @@ export const OrgDirectoryMemberSchema = z.object({
 export type OrgDirectoryMember = z.infer<typeof OrgDirectoryMemberSchema>;
 
 /**
+ * 同组织普通成员可见的轻量成员目录服务端分页响应 Schema（供云端通讯录按需检索与翻页使用）。
+ * @author ding.shichen
+ */
+export const OrgDirectoryMembersPageSchema = z.object({
+  items: z.array(OrgDirectoryMemberSchema),
+  total: z.number().int().nonnegative()
+});
+/**
+ * 同组织轻量成员目录服务端分页响应类型。
+ * @author ding.shichen
+ */
+export type OrgDirectoryMembersPage = z.infer<typeof OrgDirectoryMembersPageSchema>;
+
+/**
  * 中控托管工作区摘要信息数据结构 Schema。
  * @author ding.shichen
  */

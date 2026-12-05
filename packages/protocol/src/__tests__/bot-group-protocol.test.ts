@@ -10,11 +10,13 @@ import {
   DEFAULT_BOT_AVATAR,
   HarnessEventSchema,
   OrgDirectoryMemberSchema,
+  OrgDirectoryMembersPageSchema,
   OrganizationSummarySchema,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
   SessionBotProfileSchema,
   SessionDetailSchema,
+  SessionKindSchema,
   SessionSummarySchema,
   classifyLibraryCategoryFromArtifactKind,
   classifyLibraryCategoryFromPath,
@@ -208,6 +210,42 @@ describe("superagent bot & group chat protocol contracts", () => {
     expect(
       OrgDirectoryMemberSchema.parse({ userId: "u1", displayName: "张三" }).userId
     ).toBe("u1");
+    expect(
+      OrgDirectoryMembersPageSchema.parse({
+        items: [{ userId: "u1", displayName: "张三" }],
+        total: 12
+      })
+    ).toEqual({
+      items: [{ userId: "u1", displayName: "张三" }],
+      total: 12
+    });
+    expect(SessionKindSchema.parse("user_dm")).toBe("user_dm");
+    expect(
+      RpcMethodSchemas["session.create"].params.parse({
+        kind: "user_dm",
+        peerUserId: "usr_peer_1"
+      })
+    ).toEqual({
+      kind: "user_dm",
+      peerUserId: "usr_peer_1"
+    });
+    expect(
+      SessionSummarySchema.parse({
+        id: "sess_user_dm_1",
+        title: "余记者",
+        kind: "user_dm",
+        participants: [
+          { type: "user", id: "usr_self", name: "我" },
+          { type: "user", id: "usr_yu", name: "余记者" }
+        ],
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 1,
+        createdAt: "2026-12-05T00:00:00.000Z",
+        updatedAt: "2026-12-05T00:00:00.000Z"
+      }).kind
+    ).toBe("user_dm");
     expect(
       RoutineDefinitionSchema.parse({
         id: "rtn_1",

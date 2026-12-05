@@ -33,7 +33,12 @@ import {
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
-import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
+import {
+  BotAvatarView,
+  BotIdentityTag,
+  GroupAvatarView,
+  ParticipantAvatarView
+} from "./BotAvatar.js";
 import { BotGroupRightPanel } from "./BotGroupRightPanel.js";
 import { ThreadPanel } from "./ThreadPanel.js";
 import { BuiltInBrowserPane } from "./BuiltInBrowserPane.js";
@@ -458,10 +463,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isEphemeralActive = Boolean(
     activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
   );
+  const headerPeerUser =
+    activeSession?.kind === "user_dm"
+      ? activeSession.participants?.find((p) => p.type === "user" && p.id !== currentUser?.id)
+      : undefined;
+  const headerPeerMember = headerPeerUser
+    ? orgMembers.find((m) => m.userId === headerPeerUser.id)
+    : undefined;
   const resolvedSessionTitle = activeSession
     ? activeSession.kind === "bot_dm" && activeSession.botId
       ? (bots.find((b) => b.id === activeSession.botId)?.name || activeSession.title)
-      : activeSession.title
+      : activeSession.kind === "user_dm"
+        ? (headerPeerMember?.displayName || headerPeerUser?.name || activeSession.title)
+        : activeSession.title
     : "";
   const headerTitle =
     isEphemeralActive && !activeSession
@@ -976,6 +990,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     testId="header-im-bot-avatar"
                   />
                 )}
+                {activeSession?.kind === "user_dm" && (
+                  <ParticipantAvatarView
+                    type="user"
+                    seed={headerPeerUser?.id || activeSession.id}
+                    avatar={headerPeerMember?.avatar ?? headerPeerUser?.avatar}
+                    name={headerTitle}
+                    size="md"
+                    testId="header-im-user-avatar"
+                  />
+                )}
                 {activeSession?.kind === "group" && (
                   <GroupAvatarView
                     participants={activeSession.participants ?? []}
@@ -991,6 +1015,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 >
                   {headerTitle}
                 </span>
+                {activeSession?.kind === "bot_dm" && (
+                  <BotIdentityTag testId="header-im-bot-badge" />
+                )}
               </button>
             ) : (
               <span

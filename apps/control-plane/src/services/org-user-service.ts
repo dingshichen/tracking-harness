@@ -380,13 +380,77 @@ export class OrgUserService {
        WHERE m.org_id = $1
          AND m.status = 'active'
          AND u.status = 'active'
-       ORDER BY m.created_at ASC`,
+       ORDER BY m.created_at ASC, m.user_id ASC`,
       [orgId]
     );
     return res.rows.map((r) => ({
       userId: r.user_id,
       displayName: r.display_name || r.user_id
     }));
+  }
+
+  /**
+   * 面向同组织已认证成员返回服务端分页的活跃成员轻量目录（供云端通讯录检索与翻页使用，不暴露邮箱、角色或状态）。
+   * @author ding.shichen
+   */
+  async listDirectoryMembersPaginated(
+    orgId: string,
+    query: {
+      query?: string;
+      excludeUserId?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<{ items: Array<{ userId: string; displayName: string }>; total: number }> {
+    const clauses = [
+      "m.org_id = $1",
+      "m.status = 'active'",
+      "u.status = 'active'"
+    ];
+    const params: unknown[] = [orgId];
+
+    if (query.excludeUserId?.trim()) {
+      params.push(query.excludeUserId.trim());
+      clauses.push(`m.user_id <> $${params.length}`);
+    }
+    if (query.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
+      clauses.push(`u.display_name ILIKE $${params.length} ESCAPE '\\'`);
+    }
+
+    const whereSql = `WHERE ${clauses.join(" AND ")}`;
+    const countRes = await this.db.query<{ cnt: string | number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       ${whereSql}`,
+      params
+    );
+    const total = Number(countRes.rows[0]?.cnt ?? 0);
+
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 30, maxLimit: 100 }
+    );
+    params.push(limit, offset);
+
+    const res = await this.db.query<{ user_id: string; display_name: string }>(
+      `SELECT m.user_id, u.display_name
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       ${whereSql}
+       ORDER BY m.created_at ASC, m.user_id ASC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
+    );
+
+    return {
+      items: res.rows.map((r) => ({
+        userId: r.user_id,
+        displayName: r.display_name || r.user_id
+      })),
+      total
+    };
   }
 
   async createUser(
