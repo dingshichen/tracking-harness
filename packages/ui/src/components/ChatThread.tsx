@@ -1763,8 +1763,16 @@ const AssistantMessageRow: React.FC = () => {
 
   const matchedTraceRun = useMemo(() => {
     if (!storeMsg?.runId || traceRuns.length === 0) return null;
-    return traceRuns.find((r) => r.runId === storeMsg.runId) ?? null;
-  }, [storeMsg?.runId, traceRuns]);
+    const targetRunId = storeMsg.runId;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.role === "assistant" && m.runId === targetRunId) {
+        if (m.id !== storeMsg.id) return null;
+        break;
+      }
+    }
+    return traceRuns.find((r) => r.runId === targetRunId) ?? null;
+  }, [messages, storeMsg?.id, storeMsg?.runId, traceRuns]);
 
   const renderCapsuleForTool = useCallback(
     (tc: UiToolCallRecord) => {
