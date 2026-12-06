@@ -1646,3 +1646,44 @@ export const AdminBotProfileSchema = AdminBotSummarySchema.extend({
   disabledAt: z.string().nullable().optional()
 });
 export type AdminBotProfile = z.infer<typeof AdminBotProfileSchema>;
+
+/**
+ * 实时聊天系统通知触发类型枚举 Schema（不与工作台任务通知混淆）。
+ * @author ding.shichen
+ */
+export const ChatNotificationKindSchema = z.enum([
+  "group_message",
+  "group_mention",
+  "user_dm_message",
+  "bot_reply",
+  "bot_result"
+]);
+/**
+ * 实时聊天系统通知触发类型。
+ * @author ding.shichen
+ */
+export type ChatNotificationKind = z.infer<typeof ChatNotificationKindSchema>;
+
+/**
+ * 用户级实时聊天系统通知事件数据结构 Schema（仅包含发送人、会话与类型元数据，不包含消息正文）。
+ * @author ding.shichen
+ */
+export const ChatNotificationEventSchema = z.object({
+  id: z.string().min(1),
+  sessionId: z.string().min(1),
+  sessionKind: z.enum(["bot_dm", "user_dm", "group"]),
+  sessionTitle: z.string(),
+  seq: z.number().int().positive(),
+  kind: ChatNotificationKindSchema,
+  senderKind: z.enum(["user", "bot"]),
+  senderId: z.string().min(1),
+  senderName: z.string().min(1),
+  mentioned: z.boolean().default(false),
+  isMuted: z.boolean().default(false),
+  timestamp: z.string()
+});
+/**
+ * 用户级实时聊天系统通知事件类型。
+ * @author ding.shichen
+ */
+export type ChatNotificationEvent = z.infer<typeof ChatNotificationEventSchema>;

@@ -1,4 +1,4 @@
-import type { ViewDensity } from "@tracking-harness/protocol";
+import type { ChatNotificationKind, ViewDensity } from "@tracking-harness/protocol";
 import type {
   IPlatformBridge,
   PlatformNotificationPayload
@@ -356,6 +356,107 @@ export function buildTaskNotificationPayload(input: {
         body: `${sessionLabel} 已完成运行。`,
         tag
       };
+  }
+}
+
+/**
+ * 判断群聊、一对一或 Bot 对话事件是否应当弹出系统通知。
+ * 开启全局通知、未免打扰、非本人发出、窗口不在前台且未正在查看该对话时才提醒。
+ * @author ding.shichen
+ */
+export function shouldDispatchChatNotification(input: {
+  notificationsEnabled: boolean;
+  isMuted?: boolean;
+  isSelfSender?: boolean;
+  windowFocused: boolean;
+  isViewingConversation: boolean;
+}): boolean {
+  if (!input.notificationsEnabled) return false;
+  if (input.isMuted) return false;
+  if (input.isSelfSender) return false;
+  if (input.windowFocused || input.isViewingConversation) return false;
+  return true;
+}
+
+/**
+ * 为群聊、成员一对一和 Bot 对话构建简洁克制的系统通知文案：
+ * 只交代发送人与所属对话，不套用工作台任务状态用语，也不展开消息正文。
+ * @author ding.shichen
+ */
+export function buildChatNotificationPayload(input: {
+  kind: ChatNotificationKind;
+  sessionId: string;
+  sessionKind: "bot_dm" | "user_dm" | "group";
+  sessionTitle?: string;
+  senderName?: string;
+  seq?: number;
+}): PlatformNotificationPayload {
+  const cleanTitle = input.sessionTitle?.replace(/\s+/g, " ").trim();
+  const cleanSender = input.senderName?.replace(/\s+/g, " ").trim();
+  const tag =
+    input.seq !== undefined
+      ? `th-chat-${input.sessionId}-${input.seq}`
+      : `th-chat-${input.sessionId}`;
+
+  switch (input.kind) {
+    case "user_dm_message": {
+      const senderLabel = cleanSender || cleanTitle || "成员";
+      return {
+        title: senderLabel,
+        body: "在私聊中发来新消息",
+        tag
+      };
+    }
+    case "group_mention": {
+      const groupLabel = cleanTitle || "群聊";
+      const senderLabel = cleanSender || "有人";
+      return {
+        title: groupLabel,
+        body: `${senderLabel} 提到了你`,
+        tag
+      };
+    }
+    case "group_message": {
+      const groupLabel = cleanTitle || "群聊";
+      const senderLabel = cleanSender || "有人";
+      return {
+        title: groupLabel,
+        body: `${senderLabel} 发来新消息`,
+        tag
+      };
+    }
+    case "bot_result": {
+      const senderLabel = cleanSender || "Bot";
+      if (input.sessionKind === "group") {
+        const groupLabel = cleanTitle || "群聊";
+        return {
+          title: groupLabel,
+          body: `${senderLabel} 送回了跟进结果`,
+          tag
+        };
+      }
+      return {
+        title: cleanTitle || senderLabel,
+        body: "在私聊中送回了跟进结果",
+        tag
+      };
+    }
+    case "bot_reply": {
+      const senderLabel = cleanSender || "Bot";
+      if (input.sessionKind === "group") {
+        const groupLabel = cleanTitle || "群聊";
+        return {
+          title: groupLabel,
+          body: `${senderLabel} 发来新消息`,
+          tag
+        };
+      }
+      return {
+        title: cleanTitle || senderLabel,
+        body: "在私聊中发来新消息",
+        tag
+      };
+    }
   }
 }
 

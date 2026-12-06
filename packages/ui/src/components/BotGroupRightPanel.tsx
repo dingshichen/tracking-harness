@@ -50,7 +50,7 @@ import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ModalBackdrop } from "./Modals.js";
-import { Button } from "../primitives/index.js";
+import { Button, Switch } from "../primitives/index.js";
 
 function extractLibraryFileName(filePath: string): string {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -111,6 +111,7 @@ export const BotGroupRightPanel: React.FC<{
     client,
     refreshCloudBotsAndMembers,
     updateCloudGroupParticipants,
+    toggleSessionMute,
     theme,
     showToast
   } = useHarnessStore();
@@ -807,6 +808,17 @@ export const BotGroupRightPanel: React.FC<{
                 </div>
               </div>
             )}
+            <div className="border-t border-subtle pt-3">
+              <div className="flex items-center justify-between gap-3 px-1 py-1">
+                <span className="text-xs font-medium text-fg">免打扰</span>
+                <Switch
+                  checked={Boolean(activeSession.isMuted)}
+                  onCheckedChange={() => void toggleSessionMute(activeSession.id)}
+                  aria-label="免打扰"
+                  data-testid="im-detail-mute-toggle"
+                />
+              </div>
+            </div>
           </div>
         )}
 

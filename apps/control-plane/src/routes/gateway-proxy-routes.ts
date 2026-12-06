@@ -1726,7 +1726,8 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               title: typeof params.title === "string" ? params.title : undefined,
               isUnread: typeof params.isUnread === "boolean" ? params.isUnread : undefined,
               isPinned: typeof params.isPinned === "boolean" ? params.isPinned : undefined,
-              isArchived: typeof params.isArchived === "boolean" ? params.isArchived : undefined
+              isArchived: typeof params.isArchived === "boolean" ? params.isArchived : undefined,
+              isMuted: typeof params.isMuted === "boolean" ? params.isMuted : undefined
             }
           );
           return sendJsonRpcResult(reply, rpcId, updatedSummary);
@@ -2110,6 +2111,61 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
     reply.header("Cache-Control", "private, no-store");
     return reply.status(200).send(asset.buffer);
+  });
+
+  // 用户级实时聊天系统通知 SSE 流（跨群聊、一对一与 Bot 对话的新消息/点名/跟进结果）
+  app.get("/api/me/chat-notifications/stream", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    if (!deps.superagentOrchestrator) {
+      throw new HttpError(503, "CHAT_UNAVAILABLE", "实时聊天通知服务暂不可用。");
+    }
+
+    req.raw.socket?.setNoDelay?.(true);
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache, no-transform",
+      "X-Accel-Buffering": "no",
+      Connection: "keep-alive",
+      "Access-Control-Allow-Origin": "*"
+    });
+    reply.raw.flushHeaders?.();
+    reply.raw.write(": connected\n\n");
+
+    let disposed = false;
+    const unsub = deps.superagentOrchestrator.eventStore.subscribeUserNotifications(
+      ctx.activeOrg.id,
+      ctx.user.id,
+      (ev) => {
+        if (disposed) return;
+        reply.raw.write(`id: ${ev.id}\n`);
+        reply.raw.write(`event: chat_notification\n`);
+        reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+      }
+    );
+
+    const heartbeat = setInterval(() => {
+      if (!disposed) {
+        reply.raw.write(`: heartbeat\n\n`);
+      }
+    }, 15_000);
+    heartbeat.unref?.();
+
+    const cleanup = () => {
+      if (disposed) return;
+      disposed = true;
+      clearInterval(heartbeat);
+      unsub();
+      untrack();
+      try {
+        reply.raw.end();
+      } catch {
+        // 忽略关闭流时的异常
+      }
+    };
+
+    const untrack = deps.connections.track(ctx.user.id, cleanup, { kind: "sse" });
+    req.raw.on("close", cleanup);
+    return reply;
   });
 
   // 代理 SSE 流，支持 Bearer Token 或一次性 ?ticket=...

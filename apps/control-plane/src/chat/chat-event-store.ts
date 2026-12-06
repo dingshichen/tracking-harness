@@ -1,5 +1,11 @@
 import { EventEmitter } from "node:events";
-import type { HarnessEvent, HarnessEventEnvelope } from "@tracking-harness/protocol";
+import {
+  extractMentionedNames,
+  type ChatNotificationEvent,
+  type ChatNotificationKind,
+  type HarnessEvent,
+  type HarnessEventEnvelope
+} from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { toIso } from "../errors.js";
 import {
@@ -24,6 +30,7 @@ export class ChatEventStore {
   private readonly bus = new EventEmitter();
   private readonly sessionSubscribers = new Map<string, Set<() => void>>();
   private readonly sessionEmitChains = new Map<string, Promise<void>>();
+  private userNotificationSubscriberCount = 0;
   private unsubCrossInstance: (() => void) | null = null;
   private readonly instanceId: string;
 
@@ -53,6 +60,32 @@ export class ChatEventStore {
     }
     this.bus.removeAllListeners();
     this.sessionSubscribers.clear();
+    this.userNotificationSubscriberCount = 0;
+  }
+
+  /**
+   * 订阅组织内当前用户的跨会话实时聊天通知（新消息、被点名、Bot 回复/跟进结果）。
+   * @author ding.shichen
+   */
+  subscribeUserNotifications(
+    orgId: string,
+    userId: string,
+    listener: (event: ChatNotificationEvent) => void
+  ): () => void {
+    const channel = `user-notify:${orgId}:${userId}`;
+    let active = true;
+    const handler = (event: ChatNotificationEvent) => {
+      if (!active) return;
+      listener(event);
+    };
+    this.bus.on(channel, handler);
+    this.userNotificationSubscriberCount += 1;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.bus.off(channel, handler);
+      this.userNotificationSubscriberCount = Math.max(0, this.userNotificationSubscriberCount - 1);
+    };
   }
 
   /**
@@ -234,6 +267,10 @@ export class ChatEventStore {
     this.sessionEmitChains.set(sessionId, nextChain);
     await nextChain;
 
+    if (this.userNotificationSubscriberCount > 0) {
+      await this.emitUserNotificationsForEnvelope(finalEnv).catch(() => {});
+    }
+
     if (this.db.publishChannel) {
       void this.db
         .publishChannel(
@@ -387,7 +424,9 @@ export class ChatEventStore {
     if (!parsed.sessionId || typeof parsed.seq !== "number") return;
     if (parsed.origin === this.instanceId) return;
     const channel = `session:${parsed.sessionId}`;
-    if (this.bus.listenerCount(channel) === 0) return;
+    const hasSessionListener = this.bus.listenerCount(channel) > 0;
+    const hasNotifyListener = this.userNotificationSubscriberCount > 0;
+    if (!hasSessionListener && !hasNotifyListener) return;
 
     const res = await this.db.query<ChatEventRow>(
       `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
@@ -401,8 +440,197 @@ export class ChatEventStore {
     const env = this.rowToEnvelope(row);
     if (!env) return;
     const [hydrated] = await this.hydrateSenders([env]);
-    if (hydrated) {
+    if (!hydrated) return;
+    if (hasSessionListener) {
       this.bus.emit(channel, hydrated);
+    }
+    if (hasNotifyListener) {
+      await this.emitUserNotificationsForEnvelope(hydrated).catch(() => {});
+    }
+  }
+
+  private async emitUserNotificationsForEnvelope(env: HarnessEventEnvelope): Promise<void> {
+    const ev = env.event;
+    if (
+      ev.type !== "message.user" &&
+      ev.type !== "message.completed" &&
+      ev.type !== "bot.attention.requested"
+    ) {
+      return;
+    }
+    if (ev.type === "message.user" && ev.sender?.kind !== "user") {
+      return;
+    }
+    if (ev.type === "message.completed" && ev.sender?.kind !== "bot") {
+      return;
+    }
+
+    const sessRes = await this.db.query<{
+      id: string;
+      org_id: string;
+      owner_user_id: string;
+      title: string;
+      kind: "direct" | "bot_dm" | "user_dm" | "group";
+      bot_id: string | null;
+    }>(
+      "SELECT id, org_id, owner_user_id, title, kind, bot_id FROM cc_cloud_sessions WHERE id = $1 LIMIT 1",
+      [env.sessionId]
+    );
+    const session = sessRes.rows[0];
+    if (
+      !session ||
+      (session.kind !== "bot_dm" && session.kind !== "user_dm" && session.kind !== "group")
+    ) {
+      return;
+    }
+
+    const partRes = await this.db.query<{
+      participant_type: "user" | "bot";
+      participant_id: string;
+      is_muted: boolean;
+      user_name: string | null;
+      bot_name: string | null;
+    }>(
+      `SELECT p.participant_type, p.participant_id, p.is_muted,
+              u.display_name AS user_name, b.name AS bot_name
+       FROM cc_session_participants p
+       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
+       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
+       WHERE p.session_id = $1`,
+      [session.id]
+    );
+
+    const userParticipants = partRes.rows
+      .filter((r) => r.participant_type === "user")
+      .map((r) => ({
+        userId: r.participant_id,
+        displayName: r.user_name || "",
+        isMuted: Boolean(r.is_muted)
+      }));
+
+    if (session.kind === "bot_dm" && userParticipants.length === 0 && session.owner_user_id) {
+      userParticipants.push({
+        userId: session.owner_user_id,
+        displayName: "",
+        isMuted: false
+      });
+    }
+    if (userParticipants.length === 0) return;
+
+    const allParticipantNames = partRes.rows
+      .map((r) => (r.participant_type === "user" ? r.user_name : r.bot_name))
+      .filter((name): name is string => Boolean(name && name.trim()));
+
+    const emitToUser = (
+      userId: string,
+      payload: Omit<ChatNotificationEvent, "id" | "sessionId" | "sessionKind" | "seq" | "timestamp">
+    ) => {
+      const channel = `user-notify:${session.org_id}:${userId}`;
+      if (this.bus.listenerCount(channel) === 0) return;
+      const eventPayload: ChatNotificationEvent = {
+        id: `${env.sessionId}:${env.seq}`,
+        sessionId: env.sessionId,
+        sessionKind: session.kind as "bot_dm" | "user_dm" | "group",
+        seq: env.seq,
+        timestamp: env.timestamp,
+        ...payload
+      };
+      this.bus.emit(channel, eventPayload);
+    };
+
+    if (ev.type === "message.user") {
+      if (session.kind !== "group" && session.kind !== "user_dm") return;
+      const senderId = ev.sender?.id || "";
+      if (!senderId) return;
+      const senderName = ev.sender?.name || "成员";
+      const mentioned =
+        session.kind === "group"
+          ? extractMentionedNames(ev.content, allParticipantNames)
+          : new Set<string>();
+      const mentionAll = mentioned.has("所有人");
+      const sessionTitle =
+        session.kind === "user_dm" ? senderName : session.title || "群聊";
+
+      for (const recipient of userParticipants) {
+        if (recipient.userId === senderId) continue;
+        const isMentioned =
+          session.kind === "group" &&
+          (mentionAll ||
+            (Boolean(recipient.displayName.trim()) &&
+              mentioned.has(recipient.displayName.trim().toLowerCase())));
+        const kind: ChatNotificationKind =
+          session.kind === "user_dm"
+            ? "user_dm_message"
+            : isMentioned
+              ? "group_mention"
+              : "group_message";
+        emitToUser(recipient.userId, {
+          sessionTitle,
+          kind,
+          senderKind: "user",
+          senderId,
+          senderName,
+          mentioned: isMentioned,
+          isMuted: recipient.isMuted
+        });
+      }
+      return;
+    }
+
+    if (ev.type === "message.completed") {
+      if (session.kind !== "bot_dm" && session.kind !== "group") return;
+      const senderId = ev.sender?.id || session.bot_id || "bot";
+      const senderName = ev.sender?.name || session.title || "Bot";
+      const mentioned =
+        session.kind === "group"
+          ? extractMentionedNames(ev.content, allParticipantNames)
+          : new Set<string>();
+      const mentionAll = mentioned.has("所有人");
+      const sessionTitle =
+        session.kind === "bot_dm" ? senderName : session.title || "群聊";
+
+      for (const recipient of userParticipants) {
+        const isMentioned =
+          session.kind === "group" &&
+          (mentionAll ||
+            (Boolean(recipient.displayName.trim()) &&
+              mentioned.has(recipient.displayName.trim().toLowerCase())));
+        const kind: ChatNotificationKind = isMentioned
+          ? "group_mention"
+          : ev.ticketId
+            ? "bot_result"
+            : "bot_reply";
+        emitToUser(recipient.userId, {
+          sessionTitle,
+          kind,
+          senderKind: "bot",
+          senderId,
+          senderName,
+          mentioned: isMentioned,
+          isMuted: recipient.isMuted
+        });
+      }
+      return;
+    }
+
+    if (ev.type === "bot.attention.requested") {
+      if (session.kind !== "bot_dm" && session.kind !== "group") return;
+      const targetUserId = ev.attention.recipientUserId;
+      const senderName = ev.attention.botName || session.title || "Bot";
+      const sessionTitle =
+        session.kind === "bot_dm" ? senderName : session.title || "群聊";
+      for (const recipient of userParticipants) {
+        if (targetUserId && recipient.userId !== targetUserId) continue;
+        emitToUser(recipient.userId, {
+          sessionTitle,
+          kind: "bot_result",
+          senderKind: "bot",
+          senderId: ev.attention.botId,
+          senderName,
+          mentioned: false,
+          isMuted: recipient.isMuted
+        });
+      }
     }
   }
 

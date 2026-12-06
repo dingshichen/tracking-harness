@@ -18,3 +18,4 @@ export * from "./skills.js";
 export * from "./library.js";
 export * from "./deliverables.js";
 export * from "./superagent.js";
+export * from "./chat-mentions.js";

@@ -416,6 +416,7 @@ export class BotDirectoryService {
       isUnread: false,
       isPinned: false,
       isArchived: false,
+      isMuted: false,
       createdAt: toIso(sessionRow.created_at),
       updatedAt: toIso(sessionRow.updated_at)
     };

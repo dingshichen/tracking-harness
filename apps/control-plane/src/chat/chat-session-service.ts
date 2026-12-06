@@ -636,6 +636,7 @@ export class ChatSessionService {
       isUnread?: boolean;
       isPinned?: boolean;
       isArchived?: boolean;
+      isMuted?: boolean;
     }
   ): Promise<SessionSummary> {
     const row = await this.assertChatOrSpaceAccess(sessionId, { userId: actor.userId, orgId });
@@ -670,6 +671,10 @@ export class ChatSessionService {
     if (patch.isArchived !== undefined) {
       pVals.push(Boolean(patch.isArchived));
       pSets.push(`is_archived = $${pVals.length}`);
+    }
+    if (patch.isMuted !== undefined) {
+      pVals.push(Boolean(patch.isMuted));
+      pSets.push(`is_muted = $${pVals.length}`);
     }
     if (pSets.length > 0) {
       pVals.push(sessionId, actor.userId);
@@ -832,9 +837,10 @@ export class ChatSessionService {
         is_unread: boolean;
         is_pinned: boolean;
         is_archived: boolean;
+        is_muted: boolean;
         cleared_before_seq: number | null;
       }>(
-        `SELECT is_unread, is_pinned, is_archived, cleared_before_seq
+        `SELECT is_unread, is_pinned, is_archived, is_muted, cleared_before_seq
          FROM cc_session_participants
          WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2
          LIMIT 1`,
@@ -867,6 +873,7 @@ export class ChatSessionService {
       isUnread: Boolean(mine?.is_unread ?? false),
       isPinned: Boolean(mine?.is_pinned ?? false),
       isArchived: Boolean(mine?.is_archived ?? false),
+      isMuted: Boolean(mine?.is_muted ?? false),
       createdAt: toIso(row.created_at),
       updatedAt: toIso(row.updated_at)
     };
@@ -879,11 +886,13 @@ export class ChatSessionService {
         my_unread: boolean;
         my_pinned: boolean;
         my_archived: boolean;
+        my_muted: boolean;
         my_cleared_before_seq: number | null;
       }
     >(
       `SELECT s.*, p.is_unread AS my_unread, p.is_pinned AS my_pinned,
-              p.is_archived AS my_archived, p.cleared_before_seq AS my_cleared_before_seq
+              p.is_archived AS my_archived, p.is_muted AS my_muted,
+              p.cleared_before_seq AS my_cleared_before_seq
        FROM cc_cloud_sessions s
        JOIN cc_session_participants p
          ON p.session_id = s.id AND p.participant_type = 'user' AND p.participant_id = $2
@@ -951,6 +960,7 @@ export class ChatSessionService {
         isUnread: Boolean(row.my_unread),
         isPinned: Boolean(row.my_pinned),
         isArchived: Boolean(row.my_archived),
+        isMuted: Boolean(row.my_muted),
         createdAt: toIso(row.created_at),
         updatedAt: toIso(row.updated_at)
       };

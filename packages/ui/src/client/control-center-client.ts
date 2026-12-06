@@ -8,6 +8,7 @@ import type {
   AuthTokensResponse,
   AuthUser,
   BotAvatarUploadResponse,
+  ChatNotificationEvent,
   CloudConnectionProviderId,
   CloudConnectionSummary,
   CloudPreferences,
@@ -671,5 +672,127 @@ export class ControlCenterClient {
       return null;
     }
     return res.blob();
+  }
+
+  /**
+   * 订阅组织内当前登录用户的跨会话实时聊天通知流（SSE）。
+   * 遇到未登录/无权限/未实现接口时静默停止，瞬时断线采用指数退避重连。
+   * @author ding.shichen
+   */
+  subscribeChatNotifications(onEvent: (event: ChatNotificationEvent) => void): () => void {
+    if (typeof fetch !== "function" || !this.accessToken) {
+      return () => {};
+    }
+    let disposed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let abortController: AbortController | null = null;
+    let retryAttempt = 0;
+    const retryDelaysMs = [1500, 3000, 6000, 15000];
+
+    const scheduleReconnect = () => {
+      if (disposed) return;
+      const delay = retryDelaysMs[Math.min(retryAttempt, retryDelaysMs.length - 1)]!;
+      retryAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, delay);
+      (reconnectTimer as { unref?: () => void }).unref?.();
+    };
+
+    const connect = async (allowRefreshRetry = true): Promise<void> => {
+      if (disposed || !this.accessToken) return;
+      abortController?.abort();
+      const controller = new AbortController();
+      abortController = controller;
+      let shouldStop = false;
+
+      try {
+        const res = await fetch(`${this.baseUrl}/api/me/chat-notifications/stream`, {
+          method: "GET",
+          headers: {
+            Accept: "text/event-stream",
+            Authorization: `Bearer ${this.accessToken}`
+          },
+          signal: controller.signal
+        });
+
+        if (res.status === 401 && allowRefreshRetry && this.refreshToken) {
+          const refreshed = await this.tryRefresh();
+          if (disposed) return;
+          if (refreshed) {
+            await connect(false);
+            return;
+          }
+          shouldStop = true;
+          return;
+        }
+
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          res.status === 404 ||
+          res.status === 405 ||
+          res.status === 501
+        ) {
+          shouldStop = true;
+          return;
+        }
+
+        if (!res.ok || !res.body) {
+          return;
+        }
+
+        retryAttempt = 0;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (!disposed) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+          let boundaryIdx = buffer.indexOf("\n\n");
+          while (boundaryIdx >= 0) {
+            const rawFrame = buffer.slice(0, boundaryIdx);
+            buffer = buffer.slice(boundaryIdx + 2);
+            boundaryIdx = buffer.indexOf("\n\n");
+            const dataLines = rawFrame
+              .split("\n")
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trim());
+            if (dataLines.length === 0) continue;
+            try {
+              const parsed = JSON.parse(dataLines.join("\n")) as ChatNotificationEvent;
+              if (parsed && typeof parsed.id === "string" && typeof parsed.sessionId === "string") {
+                onEvent(parsed);
+              }
+            } catch {
+              // 忽略心跳或非 JSON 数据帧
+            }
+          }
+        }
+      } catch {
+        // 连接被中止或网络中断时按退避重连
+      } finally {
+        if (!disposed && !controller.signal.aborted && !shouldStop) {
+          scheduleReconnect();
+        }
+      }
+    };
+
+    void connect();
+
+    return () => {
+      disposed = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (abortController) {
+        abortController.abort();
+        abortController = null;
+      }
+    };
   }
 }
