@@ -1555,21 +1555,6 @@ export const LeftSidebar: React.FC = () => {
           leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
           actions={
             <>
-              {executionMode === "cloud" && (
-                <SidebarRowActionButton
-                  tone="secondary"
-                  data-testid="sidebar-new-bot-btn"
-                  aria-label="新建 Bot"
-                  title="新建 Bot"
-                  onClick={() => {
-                    setNewPresetMenuOpen(false);
-                    openCreateBotDialog();
-                  }}
-                  className="px-1.5 py-0.5 text-xs font-medium whitespace-nowrap"
-                >
-                  <span>新建 Bot</span>
-                </SidebarRowActionButton>
-              )}
               <SidebarRowActionButton
                 tone="secondary"
                 data-testid="sidebar-new-ephemeral-session-btn"
@@ -1938,7 +1923,12 @@ export const LeftSidebar: React.FC = () => {
                 expandAriaLabel: "展开全部 Bot",
                 collapseAriaLabel: "收起 Bot 列表",
                 expandButtonIndentClass: "pl-9 pr-2.5",
-                hasTopDivider: pinnedSessions.length > 0 || cloudUserDmSessions.length > 0
+                hasTopDivider: pinnedSessions.length > 0 || cloudUserDmSessions.length > 0,
+                addAction: {
+                  testId: "sidebar-bots-section-add-btn",
+                  ariaLabel: "新建 Bot",
+                  onClick: openCreateBotDialog
+                }
               })}
 
               {renderCloudSection({

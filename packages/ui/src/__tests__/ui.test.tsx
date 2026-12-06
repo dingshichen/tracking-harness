@@ -20512,7 +20512,9 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
       expect(within(sidebar).queryByText("暂无对话")).toBeNull();
       expect(within(sidebar).getByTestId("sidebar-contacts-btn")).toBeTruthy();
-      expect(within(sidebar).getByTestId("sidebar-new-bot-btn")).toBeTruthy();
+      expect(within(sidebar).queryByTestId("sidebar-new-bot-btn")).toBeNull();
+      expect(within(sidebar).getByTestId("sidebar-cloud-bots-section")).toBeTruthy();
+      expect(within(sidebar).getByTestId("sidebar-bots-section-add-btn")).toBeTruthy();
       expect(within(sidebar).getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
       expect(within(sidebar).getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
       expect(within(sidebar).queryByTestId("sidebar-cloud-empty-hint")).toBeNull();
@@ -25325,7 +25327,9 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
         expect(screen.queryByText("暂无对话记录")).toBeNull();
         expect(screen.queryByText("暂无对话")).toBeNull();
         expect(screen.getByTestId("sidebar-contacts-btn")).toBeTruthy();
-        expect(screen.getByTestId("sidebar-new-bot-btn")).toBeTruthy();
+        expect(screen.queryByTestId("sidebar-new-bot-btn")).toBeNull();
+        expect(screen.getByTestId("sidebar-cloud-bots-section")).toBeTruthy();
+        expect(screen.getByTestId("sidebar-bots-section-add-btn")).toBeTruthy();
         expect(screen.getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
         expect(screen.getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
       } else {
@@ -25346,6 +25350,7 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       expect(skeleton.getAttribute("aria-busy")).toBe("true");
       expect(skeleton.querySelectorAll("[data-session-id]").length).toBe(0);
       expect(screen.queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
+      expect(screen.queryByTestId("sidebar-cloud-bots-section")).toBeNull();
       expect(screen.queryByTestId("sidebar-cloud-groups-section")).toBeNull();
       expect(screen.queryByTestId("sidebar-cloud-chats-section")).toBeNull();
       expect(screen.queryByText("暂无对话记录")).toBeNull();
@@ -27949,13 +27954,18 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
         expect(moreBtn.className).toContain("hover:bg-status-neutral-bg");
       }
 
-      // 3) 「新建 Bot」与「新建对话」同属一个圆角悬停容器，群聊分段标题与会话分组标题亦同属一块容器 (#347/#350)
-      const newBotBtn = within(sidebar).getByTestId("sidebar-new-bot-btn");
-      const newBotRow = newBotBtn.closest(".group\\/row") as HTMLElement;
-      expect(newBotRow).toBe(newChatRow);
-      expect(newBotBtn.className).not.toContain("hover:bg-hover");
-      expect(newBotBtn.className).not.toContain("opacity-0");
-      expect(newBotBtn.className).toContain("hover:bg-status-neutral-bg");
+      // 3) Bots 分段标题、群聊分段标题与会话分组标题均同属一块圆角悬停容器，顶部不再保留「新建 Bot」(#347/#350)
+      expect(within(sidebar).queryByTestId("sidebar-new-bot-btn")).toBeNull();
+      const botsSection = within(sidebar).getByTestId("sidebar-cloud-bots-section");
+      const botAddBtn = within(botsSection).getByTestId("sidebar-bots-section-add-btn");
+      const botsHeaderRow = botAddBtn.closest(".group\\/row") as HTMLElement;
+      const botsTitleBtn = within(botsHeaderRow).getByRole("button", { name: "Bots" });
+      expect(botsHeaderRow.className).toContain("rounded-lg");
+      expect(botsHeaderRow.className).toContain("hover:bg-hover");
+      expect(botsTitleBtn.className).not.toContain("hover:bg-hover");
+      expect(botAddBtn.className).not.toContain("hover:bg-hover");
+      expect(botAddBtn.className).not.toContain("opacity-0");
+      expect(botAddBtn.className).toContain("hover:bg-status-neutral-bg");
 
       const groupsSection = within(sidebar).getByTestId("sidebar-cloud-groups-section");
       const groupAddBtn = within(groupsSection).getByTestId("sidebar-group-chats-section-add-btn");
