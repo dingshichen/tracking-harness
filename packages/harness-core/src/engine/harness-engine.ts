@@ -171,7 +171,8 @@ import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steerin
 import {
   createToolPermissionMiddleware,
   type ToolApprovalInterruptPayload,
-  type ToolApprovalResumePayload
+  type ToolApprovalResumePayload,
+  type ToolPermissionMiddlewareOptions
 } from "../middleware/tool-permissions.js";
 import {
   createPlanModeMiddleware,
@@ -4415,11 +4416,16 @@ export class HarnessEngine {
         tracer.start();
       }
 
+      const editedToolArgs = new Map<string, Record<string, unknown>>();
       const { agent, existingEvents, cleanupMcp } = await this.buildAgentForSession(
         session,
         settings,
         modelTarget,
-        { runId: tracer.runId, activeSkillId: meta?.activeSkillId }
+        {
+          runId: tracer.runId,
+          activeSkillId: meta?.activeSkillId,
+          onToolArgsEdited: (toolCallId, args) => editedToolArgs.set(toolCallId, args)
+        }
       );
       const turnUserMessageId =
         meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
@@ -4605,7 +4611,15 @@ export class HarnessEngine {
           activeTaskToolCallIds.splice(taskIdx, 1);
         }
         const started = toolStartTimes.get(callId) ?? Date.now();
-        const resolvedArgs = toolAssembler.getResolvedArgs(callId);
+        const editedArgs = editedToolArgs.get(callId);
+        if (editedArgs) {
+          editedToolArgs.delete(callId);
+          await emitToolStreamActions(
+            [{ kind: "updated", toolCallId: callId, toolName: toolMsg.name ?? "tool", args: editedArgs }],
+            parentToolCallId
+          );
+        }
+        const resolvedArgs = editedArgs ?? toolAssembler.getResolvedArgs(callId);
         await this.emitEvent(sessionId, runId, {
           type: "tool.completed",
           toolCallId: callId,
@@ -5096,7 +5110,7 @@ export class HarnessEngine {
         approvalSource: "custom",
         toolName: payload.toolName,
         traceRunId,
-        ...(activeSkillId ? { activeSkillId } : {})
+        ...interruptTurnContext
       });
       activeTracer?.markInterruptStarted(interruptId, "approval", payload.planTitle);
       await this.transitionStatus(
@@ -5136,7 +5150,7 @@ export class HarnessEngine {
         approvalSource: "custom",
         toolName: payload.toolName,
         traceRunId,
-        ...(activeSkillId ? { activeSkillId } : {})
+        ...interruptTurnContext
       });
       activeTracer?.markInterruptStarted(interruptId, "approval", payload.toolName);
       await this.transitionStatus(
@@ -5235,7 +5249,11 @@ export class HarnessEngine {
     session: SessionSummary,
     settings: HarnessSettings,
     primaryTarget: ResolvedModelExecutionTarget,
-    options?: { runId?: string; activeSkillId?: string }
+    options?: {
+      runId?: string;
+      activeSkillId?: string;
+      onToolArgsEdited?: ToolPermissionMiddlewareOptions["onToolArgsEdited"];
+    }
   ): Promise<{
     agent: DeepAgent;
     model: ReturnType<typeof createChatModel>;
@@ -5752,6 +5770,7 @@ export class HarnessEngine {
         approvalCache: getSessionApprovalCache(),
         classifierModel,
         classifierTimeoutMs: this.autoClassifierTimeoutMs,
+        onToolArgsEdited: options?.onToolArgsEdited,
         onApprovalGranted: async ({ toolName, rememberForSession, switchPermissionMode }) => {
           if (rememberForSession) {
             getSessionAllowedSet().add(toolName);

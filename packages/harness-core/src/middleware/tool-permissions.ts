@@ -51,6 +51,7 @@ export interface ToolPermissionMiddlewareOptions {
   classifierModel?: BaseChatModel | null;
   classifierTimeoutMs?: number;
   enableInteractiveApproval?: boolean;
+  onToolArgsEdited?: (toolCallId: string, args: Record<string, unknown>) => void;
   onApprovalGranted?: (info: {
     toolName: string;
     rememberForSession?: boolean;
@@ -286,6 +287,9 @@ export function createToolPermissionMiddleware(options: ToolPermissionMiddleware
           resumeRaw.editedArgs &&
           typeof resumeRaw.editedArgs === "object"
         ) {
+          if (request.toolCall.id) {
+            options.onToolArgsEdited?.(request.toolCall.id, resumeRaw.editedArgs);
+          }
           return handler({
             ...request,
             toolCall: {

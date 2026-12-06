@@ -1367,7 +1367,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
           systemInstructionsPrefix: ""
         },
         defaultModelId: ""

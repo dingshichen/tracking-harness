@@ -558,7 +558,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
       modelFactoryOptions: { mockModelFactory: () => scriptedModel }
     });
     await enableMockProviderAndModel(engine);
-    const session = await engine.createSession({ title: "Sequential Approvals #415", permissionMode: "ask" });
+    const session = await engine.createSession({ title: "Sequential Approvals #415", permissionMode: "manual" });
 
     await engine.sendMessage({ sessionId: session.id, content: "请依次执行两个命令" });
     await waitForStatus(engine, session.id, "awaiting_approval");
@@ -651,7 +651,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
       modelFactoryOptions: { mockModelFactory: () => editRejectModel }
     });
     await enableMockProviderAndModel(engine1);
-    const sess1 = await engine1.createSession({ title: "Edit/Reject #415", permissionMode: "ask" });
+    const sess1 = await engine1.createSession({ title: "Edit/Reject #415", permissionMode: "manual" });
 
     await engine1.sendMessage({ sessionId: sess1.id, content: "测试修改与拒绝" });
     await waitForStatus(engine1, sess1.id, "awaiting_approval");
@@ -717,7 +717,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
     });
     const sess2 = await engineBeforeRestart.createSession({
       title: "Restart Resume #415",
-      permissionMode: "ask"
+      permissionMode: "manual"
     });
     await engineBeforeRestart.sendMessage({ sessionId: sess2.id, content: "测试重启恢复" });
     await waitForStatus(engineBeforeRestart, sess2.id, "awaiting_approval");
@@ -921,7 +921,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
       ]
     });
 
-    const session = await engine.createSession({ permissionMode: "ask", title: "Issue 415" });
+    const session = await engine.createSession({ permissionMode: "manual", title: "Issue 415" });
     await engine.sendMessage({ sessionId: session.id, content: "Run multiple guarded commands" });
     await waitForStatus(engine, session.id, "awaiting_approval");
 
