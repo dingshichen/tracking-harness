@@ -2901,4 +2901,282 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(ensureSpy).not.toHaveBeenCalled();
     ensureSpy.mockRestore();
   }, 40_000);
+
+  it("disables a member's active bots on member disable without auto-restoring them on member re-enable (#380)", async () => {
+    const { baseUrl, adminAuth, alice, bob, db } = await setupSuperagentCluster();
+
+    // 1. Alice 创建 3 只 Bot，Bob 创建 1 只 Bot
+    const botA1 = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "共享巡检官",
+        instructions: "核对线上发布清单。"
+      })
+    ).bot;
+    await new Promise((r) => setTimeout(r, 20));
+    const botA2 = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "私人笔记助手",
+        instructions: "整理会议纪要。"
+      })
+    ).bot;
+    await new Promise((r) => setTimeout(r, 20));
+    const botA3 = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "历史归档助手",
+        instructions: "此前已手动停用。"
+      })
+    ).bot;
+    await new Promise((r) => setTimeout(r, 20));
+    const botB1 = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, bob.accessToken, "bot.create", {
+        name: "Bob 协同助手",
+        instructions: "负责值班响应。"
+      })
+    ).bot;
+
+    // botA1 与 botB1 设为全组织共享；Bob 打开与 botA1 的私聊；Alice 建群拉入 Bob、botA1 与 botB1
+    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
+      botId: botA1.id,
+      shareScope: "org"
+    });
+    await rpcCall(baseUrl, bob.accessToken, "bot.update", {
+      botId: botB1.id,
+      shareScope: "org"
+    });
+    const bobBotA1Dm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
+      kind: "bot_dm",
+      botId: botA1.id
+    });
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "成员禁用联动群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botA1.id, botB1.id]
+    });
+
+    // 在禁用 Alice 之前，先由管理员单独停用 botA3，记录其 disabledAt
+    const preDisableA3Res = await fetch(`${baseUrl}/api/admin/bots/${botA3.id}/disable`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(preDisableA3Res.status).toBe(200);
+    const preDisabledA3 = (await preDisableA3Res.json()) as { disabledAt: string | null };
+    expect(preDisabledA3.disabledAt).toBeTruthy();
+
+    // 校验 /api/admin/users 返回准确 botCount 与 activeBotCount，普通成员目录不暴露这两个字段
+    const usersBeforeRes = await fetch(`${baseUrl}/api/admin/users?limit=20&offset=0`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(usersBeforeRes.status).toBe(200);
+    const usersBefore = (await usersBeforeRes.json()) as {
+      items: Array<{ userId: string; botCount?: number; activeBotCount?: number }>;
+    };
+    const aliceRowBefore = usersBefore.items.find((m) => m.userId === alice.user.id);
+    const bobRowBefore = usersBefore.items.find((m) => m.userId === bob.user.id);
+    expect(aliceRowBefore?.botCount).toBe(3);
+    expect(aliceRowBefore?.activeBotCount).toBe(2);
+    expect(bobRowBefore?.botCount).toBe(1);
+    expect(bobRowBefore?.activeBotCount).toBe(1);
+
+    const dirRes = await fetch(`${baseUrl}/api/me/org-members?limit=20&offset=0`, {
+      headers: { Authorization: `Bearer ${bob.accessToken}` }
+    });
+    expect(dirRes.status).toBe(200);
+    const dirJson = (await dirRes.json()) as { items: Array<Record<string, unknown>> };
+    for (const item of dirJson.items) {
+      expect(item).not.toHaveProperty("botCount");
+      expect(item).not.toHaveProperty("activeBotCount");
+    }
+
+    // 2. 管理员禁用 Alice：其名下此前活跃的 botA1、botA2 一并停用；botA3 不覆写原停用记录；Bob 的 botB1 不受影响
+    const disableAliceRes = await fetch(`${baseUrl}/api/admin/users/${alice.user.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ status: "disabled" })
+    });
+    expect(disableAliceRes.status).toBe(200);
+    const disabledAlice = (await disableAliceRes.json()) as {
+      userStatus: string;
+      botCount?: number;
+      activeBotCount?: number;
+    };
+    expect(disabledAlice.userStatus).toBe("disabled");
+    expect(disabledAlice.botCount).toBe(3);
+    expect(disabledAlice.activeBotCount).toBe(0);
+
+    // 核对中控 Bot 名单按所属人与「已停用」筛选可看到 Alice 全部 3 只 Bot
+    const aliceDisabledBotsRes = await fetch(
+      `${baseUrl}/api/admin/bots?ownerUserId=${encodeURIComponent(alice.user.id)}&status=disabled`,
+      { headers: { Authorization: `Bearer ${adminAuth.accessToken}` } }
+    );
+    expect(aliceDisabledBotsRes.status).toBe(200);
+    const aliceDisabledBots = (await aliceDisabledBotsRes.json()) as {
+      items: Array<{ id: string; status: string }>;
+      total: number;
+    };
+    expect(aliceDisabledBots.total).toBe(3);
+    expect(aliceDisabledBots.items.map((b) => b.id).sort()).toEqual(
+      [botA1.id, botA2.id, botA3.id].sort()
+    );
+
+    // 核对 botA3 的 disabledAt 保持原值且未产生重复 bot.disable 审计，botA1/botA2 记录了 owner_disabled 原因
+    const botA3ProfileAfterRes = await fetch(`${baseUrl}/api/admin/bots/${botA3.id}`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    const botA3ProfileAfter = (await botA3ProfileAfterRes.json()) as { disabledAt: string | null };
+    expect(botA3ProfileAfter.disabledAt).toBe(preDisabledA3.disabledAt);
+
+    const runtimePausedRes = await db.query<{ bot_id: string; paused: boolean }>(
+      "SELECT bot_id, paused FROM sa_bot_runtime WHERE bot_id = ANY($1::text[])",
+      [[botA1.id, botA2.id, botB1.id]]
+    );
+    const pausedMap = new Map(runtimePausedRes.rows.map((r) => [r.bot_id, r.paused]));
+    expect(pausedMap.get(botA1.id)).toBe(true);
+    expect(pausedMap.get(botA2.id)).toBe(true);
+    expect(pausedMap.get(botB1.id)).toBe(false);
+
+    const auditLogsRes = await fetch(`${baseUrl}/api/admin/audit-logs?targetType=bot&limit=30`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(auditLogsRes.status).toBe(200);
+    const auditLogs = (await auditLogsRes.json()) as {
+      items: Array<{ action: string; targetId: string; detailJson?: Record<string, unknown> }>;
+    };
+    const botA1Disables = auditLogs.items.filter(
+      (l) => l.targetId === botA1.id && l.action === "bot.disable"
+    );
+    const botA2Disables = auditLogs.items.filter(
+      (l) => l.targetId === botA2.id && l.action === "bot.disable"
+    );
+    const botA3Disables = auditLogs.items.filter(
+      (l) => l.targetId === botA3.id && l.action === "bot.disable"
+    );
+    expect(botA1Disables).toHaveLength(1);
+    expect(botA1Disables[0]?.detailJson?.reason).toBe("owner_disabled");
+    expect(botA2Disables).toHaveLength(1);
+    expect(botA2Disables[0]?.detailJson?.reason).toBe("owner_disabled");
+    expect(botA3Disables).toHaveLength(1);
+
+    // Bob 侧不再把 botA1 当作可聊对象，私聊被拒绝，群聊中 @共享巡检官 不再生成 Trigger，Bob 自己的 botB1 仍正常
+    const bobBotsAfterDisable = await rpcCall<BotSummary[]>(baseUrl, bob.accessToken, "bot.list");
+    expect(bobBotsAfterDisable.map((b) => b.id)).toEqual([botB1.id]);
+
+    const bobSessionsAfterDisable = await rpcCall<SessionSummary[]>(
+      baseUrl,
+      bob.accessToken,
+      "session.list"
+    );
+    expect(bobSessionsAfterDisable.some((s) => s.id === bobBotA1Dm.id)).toBe(false);
+
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
+    ).rejects.toThrow(/停用/);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: bobBotA1Dm.id,
+        content: "成员被禁用后尝试私聊其 Bot"
+      })
+    ).rejects.toThrow(/停用/);
+
+    const groupMention = await rpcCall<{ messageId: string }>(
+      baseUrl,
+      bob.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "@共享巡检官 [sa-answer] 请核对状态"
+      }
+    );
+    await new Promise((r) => setTimeout(r, 450));
+    const triggersAfterDisable = await db.query<{ id: string }>(
+      "SELECT id FROM sa_triggers WHERE bot_id = $1 AND id = $2",
+      [botA1.id, key("chat", botA1.id, groupMention.messageId)]
+    );
+    expect(triggersAfterDisable.rows).toHaveLength(0);
+
+    // 3. 管理员重新启用 Alice：其名下 Bot 保持停用，不会自动恢复，创建者不能自行解开
+    const reenableAliceRes = await fetch(`${baseUrl}/api/admin/users/${alice.user.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ status: "active" })
+    });
+    expect(reenableAliceRes.status).toBe(200);
+    const reenabledAlice = (await reenableAliceRes.json()) as {
+      userStatus: string;
+      botCount?: number;
+      activeBotCount?: number;
+    };
+    expect(reenabledAlice.userStatus).toBe("active");
+    expect(reenabledAlice.botCount).toBe(3);
+    expect(reenabledAlice.activeBotCount).toBe(0);
+
+    const aliceReloginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "alice@sa.test", password: "MemberPassword123!" })
+    });
+    expect(aliceReloginRes.status).toBe(200);
+    const aliceReauthed = (await aliceReloginRes.json()) as AuthTokensResponse;
+
+    const aliceBotsAfterReenable = await rpcCall<BotSummary[]>(
+      baseUrl,
+      aliceReauthed.accessToken,
+      "bot.list"
+    );
+    expect(aliceBotsAfterReenable.map((b) => b.id)).toEqual([botB1.id]);
+
+    await expect(
+      rpcCall(baseUrl, aliceReauthed.accessToken, "bot.get", { botId: botA1.id })
+    ).rejects.toThrow(/停用/);
+    await expect(
+      rpcCall(baseUrl, aliceReauthed.accessToken, "bot.update", {
+        botId: botA1.id,
+        name: "尝试自行恢复"
+      })
+    ).rejects.toThrow(/停用/);
+    await expect(
+      rpcCall(baseUrl, aliceReauthed.accessToken, "session.send", {
+        sessionId: botA1.dmSessionId,
+        content: "重启用后尝试私聊"
+      })
+    ).rejects.toThrow(/停用/);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
+    ).rejects.toThrow(/停用/);
+
+    // 4. 管理员手动重新启用 botA1 后恢复正常，botA2 仍停用，activeBotCount 更新为 1
+    const enableBotA1Res = await fetch(`${baseUrl}/api/admin/bots/${botA1.id}/enable`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(enableBotA1Res.status).toBe(200);
+
+    const aliceBotsAfterBotEnable = await rpcCall<BotSummary[]>(
+      baseUrl,
+      aliceReauthed.accessToken,
+      "bot.list"
+    );
+    expect(aliceBotsAfterBotEnable.map((b) => b.id)).toEqual([botA1.id, botB1.id]);
+    const reopenedBobDm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
+      kind: "bot_dm",
+      botId: botA1.id
+    });
+    expect(reopenedBobDm.id).toBe(bobBotA1Dm.id);
+
+    const usersAfterBotEnableRes = await fetch(`${baseUrl}/api/admin/users?limit=20&offset=0`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    const usersAfterBotEnable = (await usersAfterBotEnableRes.json()) as {
+      items: Array<{ userId: string; botCount?: number; activeBotCount?: number }>;
+    };
+    const aliceRowFinal = usersAfterBotEnable.items.find((m) => m.userId === alice.user.id);
+    expect(aliceRowFinal?.botCount).toBe(3);
+    expect(aliceRowFinal?.activeBotCount).toBe(1);
+  }, 40_000);
 });

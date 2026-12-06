@@ -369,6 +369,7 @@ export const OrgMemberSummarySchema = z.object({
   userStatus: UserStatusSchema,
   memberStatus: UserStatusSchema,
   botCount: z.number().int().nonnegative().optional(),
+  activeBotCount: z.number().int().nonnegative().optional(),
   lastLoginAt: z.string().nullable().optional(),
   createdAt: z.string()
 });

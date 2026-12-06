@@ -13996,6 +13996,34 @@ async function main() {
           '[data-testid^="user-disable-confirm-"]',
           /确认禁用/
         );
+        const disableConfirmTestId =
+          (await usersDisableConfirm.confirmBox.getAttribute("data-testid")) ?? "";
+        const disableTargetUserId = disableConfirmTestId.replace(/^user-disable-confirm-/, "");
+        const disableConfirmText = (await usersDisableConfirm.confirmBox.textContent()) ?? "";
+        const adminUsersCheckRes = await fetch(`${controlPlaneUrl}/api/admin/users?limit=50&offset=0`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        const adminUsersCheckJson = adminUsersCheckRes.ok ? await adminUsersCheckRes.json() : { items: [] };
+        const disableTargetUser = (adminUsersCheckJson.items || []).find(
+          (u) => u.userId === disableTargetUserId
+        );
+        if (!disableConfirmText.includes("确认禁用成员「")) {
+          throw new Error(`16 Users 禁用成员确认未点明成员 (#380): ${disableConfirmText}`);
+        }
+        if (disableTargetUser) {
+          const expectedActiveBots = Number(disableTargetUser.activeBotCount ?? 0);
+          if (expectedActiveBots > 0) {
+            const expectedFragment = `其名下 ${expectedActiveBots} 只 Bot 将一并停用`;
+            if (!disableConfirmText.includes(expectedFragment)) {
+              throw new Error(
+                `16 Users 禁用成员确认未写明活跃 Bot 数量 (#380): expected=${expectedFragment}, actual=${disableConfirmText}`
+              );
+            }
+          } else if (disableConfirmText.includes("Bot")) {
+            throw new Error(`16 Users 名下无活跃 Bot 时不应提及 Bot (#380): ${disableConfirmText}`);
+          }
+        }
+        await snap(adminPage, "16b-admin-users-disable-confirm.png");
         await usersDisableConfirm.cancel();
         await adminPage
           .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
