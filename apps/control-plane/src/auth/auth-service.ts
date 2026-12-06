@@ -14,6 +14,7 @@ import {
   type AuthStatusResponse,
   type AuthTokensResponse,
   type AuthUser,
+  type BotAvatarUploadResponse,
   type ChangeMyPasswordInput,
   type McpSecurityPolicy,
   type OrganizationSummary,
@@ -38,6 +39,16 @@ import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js
 import { HttpError, newId, toIso, toNullableIso, toStringArray } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
 import { parseOrgWebToolsConfig } from "../services/web-tools-service.js";
+import {
+  BOT_AVATAR_COLOR_SET,
+  BOT_AVATAR_DECLARED_MIMES,
+  BOT_AVATAR_MAX_BYTES,
+  BOT_AVATAR_PRESET_SET,
+  buildUserAvatarUrl,
+  detectBotAvatarMime,
+  mapUserAvatar,
+  USER_AVATAR_ID_RE
+} from "../chat/types.js";
 import { DisabledOidcAuthProvider, type IOidcAuthProvider } from "./oidc-provider.js";
 
 export interface AuthenticatedContext {
@@ -129,7 +140,21 @@ interface UserRow extends Record<string, unknown> {
   password_hash: string;
   platform_role: PlatformRole;
   status: UserStatus;
+  avatar_kind?: string | null;
+  avatar_preset_id?: string | null;
+  avatar_color?: string | null;
+  avatar_asset_id?: string | null;
   last_login_at: unknown;
+  created_at: unknown;
+}
+
+interface UserAvatarRow extends Record<string, unknown> {
+  id: string;
+  user_id: string;
+  is_attached: boolean;
+  mime_type: "image/png" | "image/jpeg" | "image/webp" | "image/gif";
+  byte_size: number;
+  data_base64: string;
   created_at: unknown;
 }
 
@@ -201,10 +226,12 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
 }
 
 export function mapUserRow(row: UserRow): AuthUser {
+  const avatar = mapUserAvatar(row);
   return {
     id: row.id,
     email: row.email,
     displayName: row.display_name,
+    ...(avatar ? { avatar } : {}),
     platformRole: row.platform_role,
     status: row.status,
     lastLoginAt: toNullableIso(row.last_login_at),
@@ -968,30 +995,233 @@ export class AuthService {
   }
 
   /**
-   * 普通用户或管理员自助更新本人显示名称。
+   * 上传成员个人自定义头像图片（沿用与 Bot 头像同等的格式与大小校验，未保存前仅本人可访问）。
+   * @author ding.shichen
+   */
+  async uploadUserAvatar(
+    ctx: AuthenticatedContext,
+    input: { contentBase64: string; mimeType?: string }
+  ): Promise<BotAvatarUploadResponse> {
+    const raw = (input.contentBase64 ?? "").trim();
+    if (!raw) {
+      throw new HttpError(400, "EMPTY_AVATAR", "请提供有效的头像图片内容。");
+    }
+    let declaredMime = input.mimeType?.trim().toLowerCase();
+    let payload = raw;
+    const dataUrlMatch = raw.match(/^data:([^;]+);base64,([\s\S]+)$/i);
+    if (dataUrlMatch) {
+      declaredMime = declaredMime || dataUrlMatch[1]?.trim().toLowerCase();
+      payload = dataUrlMatch[2] ?? "";
+    }
+    if (declaredMime && !BOT_AVATAR_DECLARED_MIMES.has(declaredMime)) {
+      throw new HttpError(400, "UNSUPPORTED_AVATAR_TYPE", "头像仅支持 PNG、JPEG、WebP 或 GIF 图片。");
+    }
+    const cleanBase64 = payload.replace(/\s+/g, "");
+    if (!cleanBase64 || !/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+      throw new HttpError(400, "INVALID_AVATAR_ENCODING", "头像图片编码无效。");
+    }
+    const buffer = Buffer.from(cleanBase64, "base64");
+    if (buffer.length === 0) {
+      throw new HttpError(400, "EMPTY_AVATAR", "头像图片内容不能为空。");
+    }
+    if (buffer.length > BOT_AVATAR_MAX_BYTES) {
+      throw new HttpError(400, "AVATAR_TOO_LARGE", "头像图片不能超过 2 MB。");
+    }
+    const detectedMime = detectBotAvatarMime(buffer);
+    if (!detectedMime) {
+      throw new HttpError(400, "INVALID_AVATAR_IMAGE", "无法识别图片格式，请上传 PNG、JPEG、WebP 或 GIF。");
+    }
+
+    const avatarId = `uavt_${crypto.randomBytes(16).toString("hex")}`;
+    await this.db.query(
+      `INSERT INTO cc_user_avatars (id, user_id, is_attached, mime_type, byte_size, data_base64)
+       VALUES ($1, $2, FALSE, $3, $4, $5)`,
+      [avatarId, ctx.user.id, detectedMime, buffer.length, buffer.toString("base64")]
+    );
+    await this.db
+      .query(
+        `DELETE FROM cc_user_avatars
+         WHERE user_id = $1
+           AND is_attached = FALSE
+           AND id NOT IN (
+             SELECT id FROM cc_user_avatars
+             WHERE user_id = $1 AND is_attached = FALSE
+             ORDER BY created_at DESC, id DESC
+             LIMIT 10
+           )`,
+        [ctx.user.id]
+      )
+      .catch(() => {});
+
+    return {
+      avatarId,
+      url: buildUserAvatarUrl(avatarId),
+      mimeType: detectedMime,
+      byteSize: buffer.length
+    };
+  }
+
+  /**
+   * 按同组织租户边界读取已保存的成员个人上传头像资源（未绑定草稿仅限上传者本人预览）。
+   * @author ding.shichen
+   */
+  async getUserAvatarAsset(
+    ctx: AuthenticatedContext,
+    avatarId: string
+  ): Promise<{ mimeType: string; buffer: Buffer }> {
+    const cleanId = avatarId.trim();
+    if (!USER_AVATAR_ID_RE.test(cleanId)) {
+      throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到对应的个人头像。");
+    }
+    const res = await this.db.query<UserAvatarRow>(
+      "SELECT * FROM cc_user_avatars WHERE id = $1 LIMIT 1",
+      [cleanId]
+    );
+    const asset = res.rows[0];
+    if (!asset) {
+      throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到对应的个人头像。");
+    }
+    if (asset.user_id !== ctx.user.id) {
+      if (!asset.is_attached) {
+        throw new HttpError(403, "FORBIDDEN", "无权查看该头像。");
+      }
+      if (ctx.user.platformRole !== "platform_admin") {
+        const memberRes = await this.db.query<{ present: number }>(
+          `SELECT 1 AS present
+           FROM cc_org_memberships
+           WHERE org_id = $1 AND user_id = $2
+           LIMIT 1`,
+          [ctx.activeOrg.id, asset.user_id]
+        );
+        if (!memberRes.rows[0]) {
+          throw new HttpError(403, "FORBIDDEN", "无权查看该头像。");
+        }
+      }
+    }
+    return {
+      mimeType: asset.mime_type,
+      buffer: Buffer.from(asset.data_base64, "base64")
+    };
+  }
+
+  /**
+   * 普通用户或管理员自助更新本人显示名称与个人头像。
    * @author ding.shichen
    */
   async updateMyProfile(ctx: AuthenticatedContext, input: UpdateMyProfileInput): Promise<AuthUser> {
-    const nextName = input.displayName.trim();
-    const res = await this.db.query<UserRow>(
-      `UPDATE cc_users SET display_name = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
-      [nextName, ctx.user.id]
-    );
-    const row = res.rows[0];
-    if (!row) {
-      throw new HttpError(404, "USER_NOT_FOUND", "User not found.");
+    const nextName = input.displayName !== undefined ? input.displayName.trim() : undefined;
+    if (nextName !== undefined && !nextName) {
+      throw new HttpError(400, "INVALID_DISPLAY_NAME", "显示名称不能为空。");
     }
-    await this.audit.record({
-      orgId: ctx.activeOrg.id,
-      actorUserId: ctx.user.id,
-      actorEmail: ctx.user.email,
-      action: "user.profile.update",
-      targetType: "user",
-      targetId: ctx.user.id,
-      sourceIp: ctx.sourceIp,
-      result: "success",
-      detail: { displayName: nextName }
+
+    const row = await this.db.transaction(async (tx) => {
+      const sets: string[] = [];
+      const params: unknown[] = [];
+
+      if (nextName !== undefined) {
+        params.push(nextName);
+        sets.push(`display_name = $${params.length}`);
+      }
+
+      let attachedUploadId: string | null = null;
+      let shouldDeleteUserAvatars = false;
+      let auditAvatarState: string | undefined;
+
+      if (input.avatar === null) {
+        sets.push(
+          "avatar_kind = NULL",
+          "avatar_preset_id = NULL",
+          "avatar_color = NULL",
+          "avatar_asset_id = NULL"
+        );
+        shouldDeleteUserAvatars = true;
+        auditAvatarState = "cleared";
+      } else if (input.avatar !== undefined) {
+        if (input.avatar.kind === "preset") {
+          if (!BOT_AVATAR_PRESET_SET.has(input.avatar.presetId)) {
+            throw new HttpError(400, "INVALID_AVATAR_PRESET", "无效的预置头像。");
+          }
+          if (!BOT_AVATAR_COLOR_SET.has(input.avatar.color)) {
+            throw new HttpError(400, "INVALID_AVATAR_COLOR", "无效的头像色调。");
+          }
+          params.push("preset");
+          sets.push(`avatar_kind = $${params.length}`);
+          params.push(input.avatar.presetId);
+          sets.push(`avatar_preset_id = $${params.length}`);
+          params.push(input.avatar.color);
+          sets.push(`avatar_color = $${params.length}`);
+          sets.push("avatar_asset_id = NULL");
+          shouldDeleteUserAvatars = true;
+          auditAvatarState = `preset:${input.avatar.presetId}:${input.avatar.color}`;
+        } else {
+          const cleanAssetId = input.avatar.avatarId.trim();
+          if (!USER_AVATAR_ID_RE.test(cleanAssetId)) {
+            throw new HttpError(400, "INVALID_AVATAR_ID", "无效的头像资源标识。");
+          }
+          const assetRes = await tx.query<UserAvatarRow>(
+            "SELECT * FROM cc_user_avatars WHERE id = $1 LIMIT 1",
+            [cleanAssetId]
+          );
+          const asset = assetRes.rows[0];
+          if (!asset) {
+            throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到上传的头像资源，请重新上传。");
+          }
+          if (asset.user_id !== ctx.user.id) {
+            throw new HttpError(403, "FORBIDDEN", "无权绑定该头像资源。");
+          }
+          params.push("upload");
+          sets.push(`avatar_kind = $${params.length}`);
+          sets.push("avatar_preset_id = NULL", "avatar_color = NULL");
+          params.push(cleanAssetId);
+          sets.push(`avatar_asset_id = $${params.length}`);
+          attachedUploadId = cleanAssetId;
+          auditAvatarState = "upload";
+        }
+      }
+
+      params.push(ctx.user.id);
+      const res = await tx.query<UserRow>(
+        `UPDATE cc_users SET ${sets.join(", ")}, updated_at = NOW() WHERE id = $${params.length} RETURNING *`,
+        params
+      );
+      const updatedRow = res.rows[0];
+      if (!updatedRow) {
+        throw new HttpError(404, "USER_NOT_FOUND", "User not found.");
+      }
+
+      if (attachedUploadId) {
+        await tx.query(
+          "UPDATE cc_user_avatars SET is_attached = TRUE WHERE id = $1 AND user_id = $2",
+          [attachedUploadId, ctx.user.id]
+        );
+        await tx.query(
+          "DELETE FROM cc_user_avatars WHERE user_id = $1 AND id <> $2",
+          [ctx.user.id, attachedUploadId]
+        );
+      } else if (shouldDeleteUserAvatars) {
+        await tx.query("DELETE FROM cc_user_avatars WHERE user_id = $1", [ctx.user.id]);
+      }
+
+      await this.audit.record(
+        {
+          orgId: ctx.activeOrg.id,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "user.profile.update",
+          targetType: "user",
+          targetId: ctx.user.id,
+          sourceIp: ctx.sourceIp,
+          result: "success",
+          detail: {
+            ...(nextName !== undefined ? { displayName: nextName } : {}),
+            ...(auditAvatarState !== undefined ? { avatar: auditAvatarState } : {})
+          }
+        },
+        tx
+      );
+      return updatedRow;
     });
+
     return mapUserRow(row);
   }
 

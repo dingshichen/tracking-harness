@@ -144,6 +144,8 @@ export interface BotAvatarViewProps {
   size?: BotAvatarSize;
   className?: string;
   testId?: string;
+  fallbackInitial?: boolean;
+  seed?: string;
 }
 
 export const BotAvatarView: React.FC<BotAvatarViewProps> = ({
@@ -151,7 +153,9 @@ export const BotAvatarView: React.FC<BotAvatarViewProps> = ({
   name,
   size = "sm",
   className = "",
-  testId
+  testId,
+  fallbackInitial = false,
+  seed
 }) => {
   const controlCenterClient = useHarnessStore((s) => s.controlCenterClient);
   const controlCenterUrl = useHarnessStore((s) => s.controlCenterUrl);
@@ -191,10 +195,25 @@ export const BotAvatarView: React.FC<BotAvatarViewProps> = ({
       >
         <img
           src={resolvedSrc}
-          alt={name || "Bot 头像"}
+          alt={name || "头像"}
           onError={() => setImgFailed(true)}
           className="h-full w-full object-cover"
         />
+      </span>
+    );
+  }
+
+  if (resolved.kind === "upload" && fallbackInitial) {
+    const toneClass = resolveUserInitialToneClass((seed || name || "?").trim());
+    return (
+      <span
+        aria-hidden="true"
+        data-testid={testId}
+        data-bot-avatar-kind="upload"
+        data-bot-avatar-id={resolved.avatarId}
+        className={`inline-flex shrink-0 items-center justify-center rounded-full font-medium leading-none ${toneClass} ${sizeStyle.box} ${sizeStyle.initialText} ${className}`.trim()}
+      >
+        {name.trim()[0] ?? "?"}
       </span>
     );
   }
@@ -222,8 +241,10 @@ export const BotAvatarView: React.FC<BotAvatarViewProps> = ({
 };
 
 export interface BotAvatarPickerProps {
-  value: BotAvatar;
+  value: BotAvatar | null;
   onChange: (next: BotAvatar) => void;
+  onUploadFile?: (file: File) => Promise<BotAvatar>;
+  testIdPrefix?: string;
   onUploadingChange?: (uploading: boolean) => void;
   onError?: (message: string | null) => void;
   disabled?: boolean;
@@ -233,6 +254,8 @@ export interface BotAvatarPickerProps {
 export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
   value,
   onChange,
+  onUploadFile,
+  testIdPrefix = "bot-avatar",
   onUploadingChange,
   onError,
   disabled = false,
@@ -251,9 +274,9 @@ export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
   }, []);
 
   const activePreset: BotAvatarPresetId =
-    value.kind === "preset" ? value.presetId : DEFAULT_BOT_AVATAR.presetId;
+    value?.kind === "preset" ? value.presetId : DEFAULT_BOT_AVATAR.presetId;
   const activeColor: BotAvatarColor =
-    value.kind === "preset" ? value.color : DEFAULT_BOT_AVATAR.color;
+    value?.kind === "preset" ? value.color : DEFAULT_BOT_AVATAR.color;
   const activeColorMeta = COLOR_META_MAP.get(activeColor) ?? BOT_AVATAR_COLOR_META[0]!;
 
   const isBusy = disabled || uploading;
@@ -284,7 +307,8 @@ export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
     setUploading(true);
     onUploadingChange?.(true);
     try {
-      const uploaded = await uploadBotAvatar(file);
+      const uploadFn = onUploadFile ?? uploadBotAvatar;
+      const uploaded = await uploadFn(file);
       onChange(uploaded);
     } catch (err) {
       onError?.(normalizeBotAvatarError(err, "上传失败，请稍后重试"));
@@ -296,19 +320,19 @@ export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
 
   return (
     <div
-      data-testid="bot-avatar-picker"
+      data-testid={`${testIdPrefix}-picker`}
       className={`space-y-2 rounded-xl border border-subtle p-2.5 ${surfaceClassName}`}
     >
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="预置形象">
         {BOT_AVATAR_PRESET_META.map((preset) => {
           const Icon = preset.Icon;
-          const active = value.kind === "preset" && value.presetId === preset.id;
+          const active = value?.kind === "preset" && value.presetId === preset.id;
           return (
             <button
               key={preset.id}
               type="button"
               disabled={isBusy}
-              data-testid={`bot-avatar-preset-${preset.id}`}
+              data-testid={`${testIdPrefix}-preset-${preset.id}`}
               aria-label={`形象：${preset.label}`}
               aria-pressed={active}
               title={preset.label}
@@ -335,13 +359,13 @@ export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
       <div className="flex flex-wrap items-center gap-1.5">
         <div className="flex items-center gap-1.5" role="group" aria-label="头像颜色">
           {BOT_AVATAR_COLOR_META.map((color) => {
-            const active = value.kind === "preset" && value.color === color.id;
+            const active = value?.kind === "preset" && value.color === color.id;
             return (
               <button
                 key={color.id}
                 type="button"
                 disabled={isBusy}
-                data-testid={`bot-avatar-color-${color.id}`}
+                data-testid={`${testIdPrefix}-color-${color.id}`}
                 aria-label={`颜色：${color.label}`}
                 aria-pressed={active}
                 title={color.label}
@@ -372,14 +396,14 @@ export const BotAvatarPicker: React.FC<BotAvatarPickerProps> = ({
           ref={fileInputRef}
           type="file"
           accept="image/png,image/jpeg,image/webp,image/gif"
-          data-testid="bot-avatar-file-input"
+          data-testid={`${testIdPrefix}-file-input`}
           onChange={(e) => void handleFileChange(e)}
           className="hidden"
         />
         <button
           type="button"
           disabled={isBusy}
-          data-testid="bot-avatar-upload-btn"
+          data-testid={`${testIdPrefix}-upload-btn`}
           onClick={() => fileInputRef.current?.click()}
           className="ml-auto inline-flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-xs font-medium text-fg-secondary transition hover:bg-hover hover:text-fg disabled:opacity-60"
         >
@@ -465,6 +489,8 @@ export const ParticipantAvatarView: React.FC<ParticipantAvatarViewProps> = ({
         size={size}
         className={className}
         testId={testId}
+        fallbackInitial={type === "user"}
+        seed={seed || name}
       />
     );
   }
@@ -485,6 +511,7 @@ export const ParticipantAvatarView: React.FC<ParticipantAvatarViewProps> = ({
 export interface GroupAvatarViewProps {
   participants: readonly SessionParticipant[];
   botsById: ReadonlyMap<string, { name: string; avatar?: BotAvatar }>;
+  usersById?: ReadonlyMap<string, { displayName: string; avatar?: BotAvatar }>;
   size?: "sm" | "md" | "lg" | "xl";
   className?: string;
   testId?: string;
@@ -542,6 +569,7 @@ const GROUP_AVATAR_LAYOUT: Record<
 export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
   participants,
   botsById,
+  usersById,
   size = "lg",
   className = "",
   testId
@@ -565,8 +593,12 @@ export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
   if (preview.length === 1) {
     const only = preview[0]!;
     const liveBot = only.type === "bot" ? botsById.get(only.id) : undefined;
-    const name = liveBot?.name || only.name;
-    const avatar = liveBot?.avatar ?? only.avatar;
+    const liveUser = only.type === "user" ? usersById?.get(only.id) : undefined;
+    const name = liveBot?.name || liveUser?.displayName || only.name;
+    const avatar =
+      only.type === "bot"
+        ? (liveBot?.avatar ?? only.avatar)
+        : (liveUser?.avatar ?? only.avatar);
     return (
       <span
         data-testid={testId}
@@ -575,6 +607,7 @@ export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
       >
         <ParticipantAvatarView
           type={only.type}
+          seed={only.type === "user" ? only.id : undefined}
           avatar={avatar}
           name={name}
           size={size}
@@ -596,12 +629,17 @@ export const GroupAvatarView: React.FC<GroupAvatarViewProps> = ({
     >
       {preview.map((part) => {
         const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
-        const name = liveBot?.name || part.name;
-        const avatar = liveBot?.avatar ?? part.avatar;
+        const liveUser = part.type === "user" ? usersById?.get(part.id) : undefined;
+        const name = liveBot?.name || liveUser?.displayName || part.name;
+        const avatar =
+          part.type === "bot"
+            ? (liveBot?.avatar ?? part.avatar)
+            : (liveUser?.avatar ?? part.avatar);
         return (
           <ParticipantAvatarView
             key={`${part.type}:${part.id}`}
             type={part.type}
+            seed={part.type === "user" ? part.id : undefined}
             avatar={avatar}
             name={name}
             size={memberSize}

@@ -64,6 +64,10 @@ interface RawSessionParticipantRow extends Record<string, unknown> {
   participant_id: string;
   added_by_user_id: string | null;
   user_name: string | null;
+  user_avatar_kind: string | null;
+  user_avatar_preset_id: string | null;
+  user_avatar_color: string | null;
+  user_avatar_asset_id: string | null;
   user_status: string | null;
   member_status: string | null;
   bot_name: string | null;
@@ -127,7 +131,16 @@ function mapActiveParticipants(
       type: r.participant_type,
       id: r.participant_id,
       name: r.participant_type === "user" ? r.user_name! : r.bot_name!,
-      ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
+      ...(r.participant_type === "bot"
+        ? { avatar: mapBotAvatar(r) }
+        : {
+            avatar: mapUserAvatar({
+              avatar_kind: r.user_avatar_kind,
+              avatar_preset_id: r.user_avatar_preset_id,
+              avatar_color: r.user_avatar_color,
+              avatar_asset_id: r.user_avatar_asset_id
+            })
+          }),
       ...(opts?.alwaysIncludeCanRemove || opts?.viewerUserId ? { canRemove } : {})
     };
   });
@@ -766,6 +779,10 @@ export class ChatSessionService {
     const res = await this.db.query<RawSessionParticipantRow>(
       `SELECT p.session_id, p.participant_type, p.participant_id, p.added_by_user_id,
               u.display_name AS user_name,
+              u.avatar_kind AS user_avatar_kind,
+              u.avatar_preset_id AS user_avatar_preset_id,
+              u.avatar_color AS user_avatar_color,
+              u.avatar_asset_id AS user_avatar_asset_id,
               u.status AS user_status,
               m.status AS member_status,
               b.name AS bot_name,

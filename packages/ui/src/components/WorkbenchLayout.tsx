@@ -1083,6 +1083,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   <GroupAvatarView
                     participants={activeSession.participants ?? []}
                     botsById={botsById}
+                    usersById={orgMembersById}
                     size="md"
                     testId="header-im-group-avatar"
                   />
@@ -1177,15 +1178,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                         part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
                       const liveUser =
                         part.type === "user" ? orgMembersById.get(part.id) : undefined;
-                      const partName = liveBot?.name || part.name;
+                      const partName = liveBot?.name || liveUser?.displayName || part.name;
                       const partAvatar =
                         part.type === "bot"
                           ? (liveBot?.avatar ?? part.avatar)
-                          : (part.avatar ?? liveUser?.avatar);
+                          : (liveUser?.avatar ?? part.avatar);
                       return (
                         <ParticipantAvatarView
                           key={`${part.type}:${part.id}`}
                           type={part.type}
+                          seed={part.type === "user" ? part.id : undefined}
                           avatar={partAvatar}
                           name={partName}
                           size="xs"

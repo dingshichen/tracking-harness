@@ -31,6 +31,7 @@ function formatThreadTime(iso: string): string {
 interface ThreadMessageView {
   key: string;
   senderKind: "user" | "bot";
+  senderId?: string;
   senderName: string;
   senderAvatar?: BotAvatar;
   isSelf: boolean;
@@ -61,17 +62,18 @@ function mapEnvelopeToThreadMessage(
       : undefined;
     const senderName =
       ev.sender?.name ||
-      participantUser?.name ||
       orgMember?.displayName ||
+      participantUser?.name ||
       (isSelf ? ctx.currentUser?.displayName : undefined) ||
       "我";
     const senderAvatar =
       ev.sender?.avatar ??
-      participantUser?.avatar ??
-      orgMember?.avatar;
+      orgMember?.avatar ??
+      participantUser?.avatar;
     return {
       key: `u_${env.seq}_${ev.messageId}`,
       senderKind: "user",
+      senderId,
       senderName,
       senderAvatar,
       isSelf,
@@ -304,6 +306,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
                   ) : (
                     <ParticipantAvatarView
                       type="user"
+                      seed={rootMsg.senderId}
                       avatar={rootMsg.senderAvatar}
                       name={rootMsg.senderName}
                       size="sm"
@@ -345,6 +348,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
                           </span>
                           <ParticipantAvatarView
                             type="user"
+                            seed={msg.senderId}
                             avatar={msg.senderAvatar}
                             name={msg.senderName}
                             size="sm"
@@ -361,6 +365,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
                           ) : (
                             <ParticipantAvatarView
                               type="user"
+                              seed={msg.senderId}
                               avatar={msg.senderAvatar}
                               name={msg.senderName}
                               size="sm"

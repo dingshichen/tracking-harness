@@ -373,8 +373,8 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "account",
     anchorId: "account-profile",
     title: "个人资料与当前组织",
-    description: "修改显示名称、查看邮箱与角色、切换当前组织、打开中控门户或退出登录。",
-    keywords: ["account", "profile", "org", "organization", "logout", "账户", "账号", "组织", "资料", "名称", "退出"],
+    description: "设置个人头像、修改显示名称、查看邮箱与角色、切换当前组织、打开中控门户或退出登录。",
+    keywords: ["account", "profile", "avatar", "org", "organization", "logout", "账户", "账号", "头像", "组织", "资料", "名称", "退出"],
     isVisible: (ctx) => ctx.isControlCenterMode
   },
   {

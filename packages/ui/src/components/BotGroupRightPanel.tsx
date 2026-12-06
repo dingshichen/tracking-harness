@@ -754,6 +754,7 @@ export const BotGroupRightPanel: React.FC<{
                 <GroupAvatarView
                   participants={participants}
                   botsById={botsById}
+                  usersById={orgMembersById}
                   size="xl"
                   testId="im-detail-group-avatar"
                 />
@@ -1183,11 +1184,11 @@ export const BotGroupRightPanel: React.FC<{
               {participants.map((part) => {
                 const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
                 const liveUser = part.type === "user" ? orgMembersById.get(part.id) : undefined;
-                const partName = liveBot?.name || part.name;
+                const partName = liveBot?.name || liveUser?.displayName || part.name;
                 const partAvatar =
                   part.type === "bot"
                     ? (liveBot?.avatar ?? part.avatar)
-                    : (part.avatar ?? liveUser?.avatar);
+                    : (liveUser?.avatar ?? part.avatar);
                 const rowKey = `${part.type}:${part.id}`;
                 const menuOpen = memberActionKey === rowKey;
                 return (
@@ -1198,6 +1199,7 @@ export const BotGroupRightPanel: React.FC<{
                   >
                     <ParticipantAvatarView
                       type={part.type}
+                      seed={part.type === "user" ? part.id : undefined}
                       avatar={partAvatar}
                       name={partName}
                       size="sm"
@@ -1308,6 +1310,7 @@ export const BotGroupRightPanel: React.FC<{
                       >
                         <ParticipantAvatarView
                           type="user"
+                          seed={m.userId}
                           avatar={m.avatar}
                           name={m.displayName}
                           size="sm"

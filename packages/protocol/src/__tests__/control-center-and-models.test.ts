@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AuthMeResponseSchema,
   AuthStatusResponseSchema,
+  AuthUserSchema,
   ControlModelUpsertInputSchema,
   ImageGenerationConfigSchema,
   VideoGenerationConfigSchema,
@@ -320,5 +321,63 @@ describe("protocol control center, models, routines & permissions schemas", () =
   it("defines read-only plan subagent allowlist and builtin type (#247)", () => {
     expect([...PLAN_READ_ONLY_TOOL_NAMES]).toEqual(["ls", "read_file", "glob", "grep"]);
     expect(BuiltinSubagentTypeSchema.parse("plan")).toBe("plan");
+  });
+
+  it("supports optional avatar on AuthUserSchema and flexible profile updates (#404)", () => {
+    const userWithPreset = AuthUserSchema.parse({
+      id: "usr_404",
+      email: "user404@example.com",
+      displayName: "林清和",
+      avatar: { kind: "preset", presetId: "compass", color: "ocean" },
+      platformRole: "user",
+      status: "active",
+      createdAt: "2026-12-06T00:00:00.000Z"
+    });
+    expect(userWithPreset.avatar).toEqual({
+      kind: "preset",
+      presetId: "compass",
+      color: "ocean"
+    });
+
+    const userWithoutAvatar = AuthUserSchema.parse({
+      id: "usr_404_empty",
+      email: "empty@example.com",
+      displayName: "未设头像",
+      platformRole: "user",
+      status: "active",
+      createdAt: "2026-12-06T00:00:00.000Z"
+    });
+    expect(userWithoutAvatar.avatar).toBeUndefined();
+
+    expect(UpdateMyProfileInputSchema.parse({ displayName: " 张三 " })).toEqual({
+      displayName: "张三"
+    });
+    expect(
+      UpdateMyProfileInputSchema.parse({
+        avatar: { kind: "preset", presetId: "feather", color: "sage" }
+      })
+    ).toEqual({
+      avatar: { kind: "preset", presetId: "feather", color: "sage" }
+    });
+    expect(
+      UpdateMyProfileInputSchema.parse({
+        avatar: { kind: "upload", avatarId: "uavt_12345678" }
+      })
+    ).toEqual({
+      avatar: { kind: "upload", avatarId: "uavt_12345678" }
+    });
+    expect(UpdateMyProfileInputSchema.parse({ avatar: null })).toEqual({ avatar: null });
+    expect(
+      UpdateMyProfileInputSchema.parse({
+        displayName: "李四",
+        avatar: { kind: "preset", presetId: "spark", color: "terracotta" }
+      })
+    ).toEqual({
+      displayName: "李四",
+      avatar: { kind: "preset", presetId: "spark", color: "terracotta" }
+    });
+
+    expect(UpdateMyProfileInputSchema.safeParse({}).success).toBe(false);
+    expect(UpdateMyProfileInputSchema.safeParse({ displayName: "   " }).success).toBe(false);
   });
 });

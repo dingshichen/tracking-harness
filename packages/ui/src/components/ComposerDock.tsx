@@ -819,6 +819,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       insertName: string;
       label: string;
       avatarKind?: "user" | "bot";
+      seed?: string;
       avatar?: BotAvatar;
     }>
   >(() => {
@@ -831,13 +832,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         .map((p) => {
           const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
           const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
-          const displayName = liveBot?.name || p.name;
+          const displayName = liveBot?.name || liveUser?.displayName || p.name;
           return {
             key: `${p.type}:${p.id}`,
             insertName: displayName,
             label: displayName,
             avatarKind: p.type,
-            avatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : (p.avatar ?? liveUser?.avatar)
+            seed: p.type === "user" ? p.id : undefined,
+            avatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : (liveUser?.avatar ?? p.avatar)
           };
         })
         .filter((cand) => cand.label.toLowerCase().includes(q))
@@ -2594,6 +2596,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   <>
                     <ParticipantAvatarView
                       type={cand.avatarKind}
+                      seed={cand.seed}
                       avatar={cand.avatar}
                       name={cand.label}
                       size="sm"

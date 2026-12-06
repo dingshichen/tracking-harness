@@ -1154,15 +1154,17 @@ const UserMessageRow: React.FC = () => {
       onConfirmedSuccess: () => setIsEditing(false)
     });
   };
-  const senderDisplayName =
-    storeMessage?.sender?.name || currentUser?.displayName || "";
   const senderUserId = storeMessage?.sender?.id || currentUser?.id;
+  const senderMember = senderUserId
+    ? orgMembers.find((m) => m.userId === senderUserId)
+    : undefined;
+  const senderDisplayName =
+    storeMessage?.sender?.name || senderMember?.displayName || currentUser?.displayName || "";
   const senderAvatar =
     storeMessage?.sender?.avatar ??
+    senderMember?.avatar ??
     (senderUserId
-      ? (activeSession?.participants?.find(
-          (p) => p.type === "user" && p.id === senderUserId
-        )?.avatar ?? orgMembers.find((m) => m.userId === senderUserId)?.avatar)
+      ? activeSession?.participants?.find((p) => p.type === "user" && p.id === senderUserId)?.avatar
       : undefined);
 
   const dayDivider = isImSession
@@ -3966,6 +3968,13 @@ const EmptySessionWelcome: React.FC = () => {
     }
     return map;
   }, [bots]);
+  const usersById = useMemo(() => {
+    const map = new Map<string, (typeof orgMembers)[number]>();
+    for (const member of orgMembers) {
+      map.set(member.userId, member);
+    }
+    return map;
+  }, [orgMembers]);
 
   const pendingGroup = useMemo(
     () =>
@@ -4000,6 +4009,7 @@ const EmptySessionWelcome: React.FC = () => {
           <GroupAvatarView
             participants={activeSession.participants ?? []}
             botsById={botsById}
+            usersById={usersById}
             size="lg"
             className="mb-2.5"
             testId="empty-im-group-avatar"
