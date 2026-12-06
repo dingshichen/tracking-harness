@@ -33,6 +33,10 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
+import {
+  CloudConnectionService,
+  type GitHubCloudConnectionConfig
+} from "./services/cloud-connection-service.js";
 import { CloudSessionSpaceService } from "./services/cloud-session-space-service.js";
 import { registerSuperagentCallbackRoutes } from "./superagent/callback-routes.js";
 import {
@@ -92,6 +96,8 @@ export interface ControlPlaneOptions {
   botDecisionReminderAfterMs?: number;
   /** 桌面客户端安装包发布目录（只读，供自动更新端点读取）。 */
   desktopReleaseDir?: string;
+  /** 云端 GitHub 一键连接服务端授权配置（可选，默认读取进程环境变量）。 */
+  githubConnection?: GitHubCloudConnectionConfig;
 }
 
 export interface ControlPlaneInstance {
@@ -115,6 +121,7 @@ export interface ControlPlaneInstance {
   runtimeDataService: RuntimeDataService;
   orgShareService: OrgShareService;
   mcpOAuthService: McpOAuthService;
+  cloudConnectionService: CloudConnectionService;
   listen: (port?: number, host?: string) => Promise<string>;
   drain: (options?: { timeoutMs?: number }) => Promise<{
     drained: boolean;
@@ -224,6 +231,16 @@ export async function createControlPlaneServer(
     encryptionKey: options.encryptionKey,
     fetchImpl: options.fetchImpl
   });
+  const cloudConnectionService = new CloudConnectionService(db, auditService, {
+    encryptionKey: options.encryptionKey,
+    fetchImpl: options.fetchImpl,
+    github: options.githubConnection
+  });
+  cloudSessionSpaceService.setCloudConnectionProviders({
+    getValidationOptions: () => cloudConnectionService.getValidationOptions(),
+    getActiveConnections: (orgId, userId) =>
+      cloudConnectionService.getActiveCloudMcpServersForUser(orgId, userId)
+  });
 
   let listeningAddress = "http://127.0.0.1:17721";
   const resolveInternalLlmGatewayUrl = (reqHost?: string, proto = "http"): string => {
@@ -266,12 +283,21 @@ export async function createControlPlaneServer(
     orgId: string,
     userId: string,
     workspaceId: string,
-    ctxOptions?: { requiredModelId?: string }
+    ctxOptions?: { requiredModelId?: string; allowCloudConnections?: boolean }
   ): Promise<string> => {
-    const [catalog, webTools, llmToken] = await Promise.all([
+    const allowCloudConnections = ctxOptions?.allowCloudConnections !== false;
+    const [catalog, webTools, llmToken, effectiveCloudConnections] = await Promise.all([
       providerModelService.getEffectiveCatalog(orgId, userId),
       webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
-      authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
+      authService.issueLlmExecutionToken({
+        orgId,
+        userId,
+        workspaceId,
+        allowCloudConnections
+      }),
+      allowCloudConnections
+        ? cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId)
+        : Promise.resolve([])
     ]);
     let models = catalog.models;
     let defaultModelId = catalog.defaultModelId;
@@ -287,6 +313,8 @@ export async function createControlPlaneServer(
       }
       defaultModelId = ctxOptions.requiredModelId;
     }
+    const enabledCloudConnections = effectiveCloudConnections.filter((srv) => srv.enabled);
+    const allowedEndpoints = cloudConnectionService.getAllowedEndpointsMap();
     const ctx: ManagedRuntimeContext = {
       managed: true,
       allowLocalCustomProviders: false,
@@ -297,7 +325,11 @@ export async function createControlPlaneServer(
       defaultModelId,
       policy: catalog.policy,
       mcpCatalog: [],
-      webTools
+      webTools,
+      ...(allowCloudConnections && enabledCloudConnections.length > 0
+        ? { cloudConnections: enabledCloudConnections }
+        : {}),
+      ...(allowedEndpoints ? { cloudOneClickEndpoints: allowedEndpoints } : {})
     };
     return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
   };
@@ -349,6 +381,8 @@ export async function createControlPlaneServer(
         (process.env.CONTROL_PLANE_INTERNAL_URL?.trim() || listeningAddress).replace(/\/+$/, ""),
       waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
       buildRuntimeContextHeader,
+      resolveUserCloudConnections: (orgId, userId) =>
+        cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId),
       resolveBotRoleModels: (orgId) => providerModelService.resolveOrgBotRoleModels(orgId),
       passIntervalMs: options.superagentPassIntervalMs,
       effectPollIntervalMs: options.superagentEffectPollIntervalMs,
@@ -635,6 +669,7 @@ export async function createControlPlaneServer(
     webToolsService,
     quotaUsageService,
     auditService,
+    cloudConnectionService,
     resolvePublicLlmGatewayUrl,
     resolvePublicWebToolsGatewayUrl,
     resolvePublicMcpOAuthGatewayUrl
@@ -642,7 +677,9 @@ export async function createControlPlaneServer(
   registerOrgShareMcpOAuthRoutes(app, {
     authService,
     orgShareService,
-    mcpOAuthService
+    mcpOAuthService,
+    cloudConnectionService,
+    resolvePublicBaseUrl
   });
   registerAdminRoutes(app, {
     authService,
@@ -685,6 +722,8 @@ export async function createControlPlaneServer(
     webToolsService,
     runtimeDataService,
     auditService,
+    cloudConnectionService,
+    mcpOAuthService,
     scheduler,
     connections,
     waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
@@ -738,6 +777,7 @@ export async function createControlPlaneServer(
     runtimeDataService,
     orgShareService,
     mcpOAuthService,
+    cloudConnectionService,
     listen: async (port = 17721, host = "0.0.0.0") => {
       const addr = await app.listen({ port, host });
       listeningAddress = addr.replace("0.0.0.0", "127.0.0.1");

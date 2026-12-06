@@ -194,10 +194,77 @@ function sanitizeMcpErrorMessage(
     )
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi, "$1 [REDACTED]")
     .replace(
-      /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|gho_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|ctx7sk-[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{12,})\b/g,
+      /\b(?:sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{8,}|gho_[A-Za-z0-9_]{8,}|ghu_[A-Za-z0-9_]{8,}|ghs_[A-Za-z0-9_]{8,}|ghr_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|ctx7sk-[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{12,})\b/g,
       "[REDACTED]"
     );
   return msg;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * 递归脱敏 MCP 工具返回值（字符串、内容块数组与纯对象），确保授权令牌与凭据永不回流进对话历史。
+ * @author ding.shichen
+ */
+function redactMcpToolOutput(
+  value: unknown,
+  server: McpServerConfig,
+  extraSecrets: readonly (string | null | undefined)[],
+  depth = 0
+): unknown {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === "string") {
+    return sanitizeMcpErrorMessage(value, server, extraSecrets);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => redactMcpToolOutput(item, server, extraSecrets, depth + 1));
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactMcpToolOutput(v, server, extraSecrets, depth + 1);
+    }
+    return out;
+  }
+  if (typeof value === "object" && "content" in value) {
+    const msgLike = value as { content?: unknown };
+    if (msgLike.content !== undefined) {
+      msgLike.content = redactMcpToolOutput(msgLike.content, server, extraSecrets, depth + 1);
+    }
+  }
+  return value;
+}
+
+function wrapMcpToolWithSecretRedaction(
+  toolInstance: StructuredToolInterface,
+  server: McpServerConfig,
+  extraSecrets: readonly (string | null | undefined)[]
+): StructuredToolInterface {
+  return new Proxy(toolInstance, {
+    get(target, prop) {
+      if (prop === "invoke" || prop === "call") {
+        const orig = Reflect.get(target, prop, target) as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        if (typeof orig !== "function") return orig;
+        return async (...args: unknown[]) => {
+          try {
+            const res = await orig.apply(target, args);
+            return redactMcpToolOutput(res, server, extraSecrets);
+          } catch (err) {
+            const sanitized = sanitizeMcpErrorMessage(err, server, extraSecrets);
+            throw new Error(sanitized);
+          }
+        };
+      }
+      const val = Reflect.get(target, prop, target);
+      return typeof val === "function" ? val.bind(target) : val;
+    }
+  });
 }
 
 function extractServerPrefix(
@@ -862,7 +929,9 @@ export class HarnessMcpManager {
             );
           }
 
-          const combinedTools = [...srvTools, ...bridgeTools];
+          const combinedTools = [...srvTools, ...bridgeTools].map((t) =>
+            wrapMcpToolWithSecretRedaction(t, srv, extraSecrets)
+          );
           const built = buildMcpAssetList(combinedTools, srv.id, [srv.id]);
 
           const partialErrorParts: string[] = [];

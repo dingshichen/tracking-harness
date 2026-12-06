@@ -4,6 +4,7 @@ import type {
   BotTicketAttention,
   BotTicketCard,
   BotTicketDetail,
+  McpServerConfig,
   ReasoningEffort,
   RoutineDefinition
 } from "@tracking-harness/protocol";
@@ -46,6 +47,7 @@ import {
   UserError,
   type Candidate,
   type Repositories,
+  type SandboxCloudConnection,
   type SandboxStagedAttachment,
   type SuperagentFactEvent,
   type SuperagentToolCallRequest,
@@ -95,8 +97,9 @@ export interface SuperagentOrchestratorOptions {
     orgId: string,
     userId: string,
     workspaceId: string,
-    opts?: { requiredModelId?: string }
+    opts?: { requiredModelId?: string; allowCloudConnections?: boolean }
   ) => Promise<string>;
+  resolveUserCloudConnections?: (orgId: string, userId: string) => Promise<McpServerConfig[]>;
   resolveBotRoleModels: (orgId: string) => Promise<{
     router: { modelId: string; reasoningEffort?: ReasoningEffort };
     worker: { modelId: string; reasoningEffort?: ReasoningEffort };
@@ -491,6 +494,10 @@ export class SuperagentOrchestrator {
           .map((i) => `input:${i.id}`);
 
         const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
+        const workerConns = await this.resolveBotWorkerConnections(bot, repo, ticket, [
+          originTrigger,
+          ...batchTriggers
+        ]);
         await this.sandboxClient.launchWorker(
           bot,
           billingUserId,
@@ -502,12 +509,14 @@ export class SuperagentOrchestrator {
             title: ticket.title,
             messageId: `assignment:${ticket.id}:${asg.id}`,
             text,
+            connections: workerConns.connections,
             ...(prepared.stagedAttachments.length > 0
               ? { attachments: prepared.stagedAttachments }
               : {}),
             ...(untakenIds.length ? { removeInboxIds: untakenIds } : {})
           },
-          hasHumanWaiting
+          hasHumanWaiting,
+          { allowCloudConnections: workerConns.allowCloudConnections }
         );
       },
       onExhausted: async (botId, _key, payload, error) => {
@@ -600,6 +609,12 @@ export class SuperagentOrchestrator {
 
         try {
           const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
+          const workerConns = await this.resolveBotWorkerConnections(
+            bot,
+            repo,
+            ticket,
+            rawTriggers
+          );
           await this.sandboxClient.deliverToWorker(
             bot,
             billingUserId,
@@ -608,11 +623,13 @@ export class SuperagentOrchestrator {
               assignmentId: running.id,
               sessionId: `sa-worker-${ticket.id}`,
               messages,
+              connections: workerConns.connections,
               ...(prepared.stagedAttachments.length > 0
                 ? { attachments: prepared.stagedAttachments }
                 : {})
             },
-            humanPriority
+            humanPriority,
+            { allowCloudConnections: workerConns.allowCloudConnections }
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -686,6 +703,68 @@ export class SuperagentOrchestrator {
         });
       }
     });
+  }
+
+  /**
+   * 仅当任务归属于 Bot 所有者本人且工单内无其他人类成员参与时，注入所有者云端连接；
+   * 分享来的 Bot 或非所有者触发/跟进的任务一律不注入任何云端连接，防止越权使用凭证。
+   * @author ding.shichen
+   */
+  private async resolveBotWorkerConnections(
+    bot: BotRow,
+    repo: Repositories,
+    ticket: Ticket,
+    knownTriggers: readonly Trigger[] = []
+  ): Promise<{ allowCloudConnections: boolean; connections: SandboxCloudConnection[] }> {
+    const ownerId = bot.owner_user_id?.trim();
+    if (!ownerId || ticket.mandate.actor.id !== ownerId) {
+      return { allowCloudConnections: false, connections: [] };
+    }
+    if (knownTriggers.some((t) => t.human && t.actor.id !== ownerId)) {
+      return { allowCloudConnections: false, connections: [] };
+    }
+    const checkedIds = new Set(knownTriggers.map((t) => t.id));
+    for (const input of ticket.inputs) {
+      if (input.kind !== "trigger" || checkedIds.has(input.triggerId)) continue;
+      checkedIds.add(input.triggerId);
+      const trig = await repo.triggers.get(input.triggerId);
+      if (trig?.human && trig.actor.id !== ownerId) {
+        return { allowCloudConnections: false, connections: [] };
+      }
+    }
+    if (!this.options.resolveUserCloudConnections) {
+      return { allowCloudConnections: false, connections: [] };
+    }
+    const active = await this.options
+      .resolveUserCloudConnections(bot.org_id, ownerId)
+      .catch(() => []);
+    const connections: SandboxCloudConnection[] = [];
+    for (const srv of active) {
+      if (
+        srv.enabled &&
+        srv.transport === "streamable_http" &&
+        srv.url &&
+        srv.templateId &&
+        srv.oauth?.enabled
+      ) {
+        connections.push({
+          id: srv.id,
+          name: srv.name,
+          transport: "streamable_http",
+          url: srv.url,
+          templateId: srv.templateId,
+          enabled: true,
+          oauth: {
+            enabled: true,
+            scopes: srv.oauth.scopes ?? []
+          }
+        });
+      }
+    }
+    return {
+      allowCloudConnections: connections.length > 0,
+      connections
+    };
   }
 
   // --- Passes 推进 ---

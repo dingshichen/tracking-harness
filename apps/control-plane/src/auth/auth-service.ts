@@ -51,6 +51,7 @@ export interface LlmExecutionTokenPayload {
   userId: string;
   workspaceId: string;
   sessionId?: string;
+  allowCloudConnections?: boolean;
 }
 
 export interface AuthServiceOptions {
@@ -1322,6 +1323,7 @@ export class AuthService {
       orgId: payload.orgId,
       workspaceId: payload.workspaceId,
       sessionId: payload.sessionId ?? null,
+      allowCloudConnections: payload.allowCloudConnections !== false,
       purpose: "llm_gateway"
     })
       .setProtectedHeader({ alg: "HS256" })
@@ -1348,6 +1350,7 @@ export class AuthService {
     const orgId = typeof claims.orgId === "string" ? claims.orgId : "";
     const workspaceId = typeof claims.workspaceId === "string" ? claims.workspaceId : "";
     const sessionId = typeof claims.sessionId === "string" ? claims.sessionId : undefined;
+    const allowCloudConnections = claims.allowCloudConnections !== false;
 
     if (!userId || !orgId || !workspaceId) {
       throw new HttpError(401, "INVALID_LLM_TOKEN", "Malformed LLM gateway token.");
@@ -1360,7 +1363,7 @@ export class AuthService {
       throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
     }
 
-    return { orgId, userId, workspaceId, sessionId };
+    return { orgId, userId, workspaceId, sessionId, allowCloudConnections };
   }
 
   private async signAccessToken(claims: {

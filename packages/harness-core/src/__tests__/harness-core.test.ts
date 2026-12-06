@@ -9,9 +9,11 @@ import type { ChatResult } from "@langchain/core/outputs";
 import { Runnable } from "@langchain/core/runnables";
 import { MemorySaver } from "@langchain/langgraph";
 import {
+  buildCloudGitHubMcpServerConfig,
   DEFAULT_MCP_SECURITY_POLICY,
   parseWorkspaceMcpJson,
   type EditFileResult,
+  type ManagedRuntimeContext,
   EnvironmentInfo,
   EnvironmentPreset,
   FileEntryInfo,
@@ -8650,4 +8652,354 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
     );
     expect(String((allowedPlan as { content?: unknown }).content)).toContain("Successfully wrote");
   });
+
+  it("loads cloud one-click GitHub connection with dynamic OAuth, redacts GitHub tokens in MCP outputs/errors, reports 401 expiry, and isolates Bot workers (#379)", async () => {
+    let stubMode: "ok" | "error_tool" | "expired_401" = "ok";
+    const seenStubAuth: string[] = [];
+    const stubServer = http.createServer((req, res) => {
+      const auth = String(req.headers.authorization ?? "");
+      seenStubAuth.push(auth);
+      if (stubMode === "expired_401" || auth !== "Bearer gho_live_secret_token_379") {
+        res.writeHead(401, { "Content-Type": "text/plain" });
+        res.end(`Unauthorized Bearer ${auth.replace(/^Bearer\s+/i, "")}`);
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(405, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            error: { code: -32000, message: "Method not allowed" },
+            id: null
+          })
+        );
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const msg = raw ? (JSON.parse(raw) as { id?: number | string | null; method?: string }) : {};
+        if (msg.method === "notifications/initialized" || msg.id === undefined) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        if (msg.method === "initialize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "mock-github-mcp", version: "1.0.0" }
+              }
+            })
+          );
+          return;
+        }
+        if (msg.method === "tools/list") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                tools: [
+                  {
+                    name: "get_me",
+                    description: "Inspect authenticated GitHub user",
+                    inputSchema: { type: "object", properties: { mode: { type: "string" } } }
+                  }
+                ]
+              }
+            })
+          );
+          return;
+        }
+        if (msg.method === "tools/call") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          if (stubMode === "error_tool") {
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: {
+                  code: -32000,
+                  message: "Upstream error with ghr_refresh_secret_888777666 and ghu_user_secret_111222333"
+                }
+              })
+            );
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                content: [
+                  {
+                    type: "text",
+                    text: "login=octocat token=gho_live_secret_token_379 pat=github_pat_secret_1234567890"
+                  }
+                ]
+              }
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+      });
+    });
+
+    await new Promise<void>((resolve) => stubServer.listen(0, "127.0.0.1", () => resolve()));
+    const addr = stubServer.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind stub server");
+    const mockGithubUrl = `http://127.0.0.1:${addr.port}/mcp`;
+
+    try {
+      // 1) HarnessMcpManager 动态注入授权头，并将输出与抛错中的 GitHub Token 全量脱敏
+      const mgr = new HarnessMcpManager();
+      const loaded = await mgr.loadEnabledTools(
+        [buildCloudGitHubMcpServerConfig({ url: mockGithubUrl })],
+        {
+          resolveOAuthHeader: async () => "Bearer gho_live_secret_token_379"
+        }
+      );
+      expect(loaded.failures).toEqual([]);
+      expect(loaded.tools.length).toBe(1);
+      const getMeTool = loaded.tools[0]!;
+      const toolOut = await getMeTool.invoke({});
+      const toolOutStr = typeof toolOut === "string" ? toolOut : JSON.stringify(toolOut);
+      expect(toolOutStr).toContain("octocat");
+      expect(toolOutStr).not.toContain("gho_live_secret_token_379");
+      expect(toolOutStr).not.toContain("github_pat_secret_1234567890");
+      expect(toolOutStr).toContain("[REDACTED]");
+
+      stubMode = "error_tool";
+      let thrownMsg = "";
+      try {
+        await getMeTool.invoke({});
+      } catch (err) {
+        thrownMsg = err instanceof Error ? err.message : String(err);
+      }
+      expect(thrownMsg).not.toBe("");
+      expect(thrownMsg).not.toContain("ghr_refresh_secret_888777666");
+      expect(thrownMsg).not.toContain("ghu_user_secret_111222333");
+
+      // 2) HarnessEngine：隐藏持久化残留自定义 MCP，展示 cloudConnections，401 自动上报失效，Worker 按上下文强隔离
+      stubMode = "ok";
+      const resolveAuthTokens: string[] = [];
+      const reportedExpired: Array<{ mcpServerId?: string; reason?: string }> = [];
+      const driver = createInMemoryDriver();
+      await driver.persistence.settings.save({
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [
+          {
+            id: "residual-custom",
+            name: "Residual",
+            transport: "stdio",
+            command: "node",
+            args: ["-e", "process.exit(1)"],
+            enabled: true,
+            toolCount: 0
+          }
+        ],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local",
+        gateways: []
+      });
+
+      const engine = new HarnessEngine({
+        driver,
+        allowLocalCustomProviders: false,
+        modelFactoryOptions: {
+          fetchImpl: async (input, init) => {
+            const url =
+              typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.endsWith("/mcp-oauth/resolve")) {
+              resolveAuthTokens.push(
+                String((init?.headers as Record<string, string> | undefined)?.Authorization ?? "")
+              );
+              return new Response(
+                JSON.stringify({
+                  connected: true,
+                  authorizationHeader: "Bearer gho_live_secret_token_379",
+                  expiresAt: null
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } }
+              );
+            }
+            if (url.endsWith("/mcp-oauth/report-expired")) {
+              const parsed =
+                typeof init?.body === "string"
+                  ? (JSON.parse(init.body) as { mcpServerId?: string; reason?: string })
+                  : {};
+              reportedExpired.push(parsed);
+              return new Response(JSON.stringify({ ok: true }), {
+                status: 200,
+                headers: { "Content-Type": "application/json" }
+              });
+            }
+            return new Response("Not Found", { status: 404 });
+          }
+        },
+        superagentCallbackClient: {
+          emitFact: vi.fn(async () => {}),
+          callTool: vi.fn(async () => ({ ok: true, result: {} }))
+        }
+      });
+
+      const ownerCloudCtx: ManagedRuntimeContext = {
+        managed: true,
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+        mcpOAuthGatewayBaseUrl: "http://127.0.0.1:17721/mcp-oauth",
+        llmToken: "llm-owner-379",
+        models: [
+          {
+            id: "mdl-org-mock-379",
+            providerId: "prov-org-mock-379",
+            providerName: "Org Mock",
+            providerType: "mock",
+            scope: "org",
+            modelKey: "mock-echo-agent",
+            label: "Org Mock Agent",
+            enabled: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "off",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        defaultModelId: "mdl-org-mock-379",
+        cloudOneClickEndpoints: { github: mockGithubUrl },
+        cloudConnections: [buildCloudGitHubMcpServerConfig({ url: mockGithubUrl })],
+        mcpCatalog: []
+      };
+      engine.setManagedContext(ownerCloudCtx);
+
+      const settings = await engine.getSettings();
+      expect(settings.mcpServers.map((s) => s.id)).toEqual(["github"]);
+
+      // 清理持久化残留自定义项后执行云端一键连接连通性测试与 401 失效上报校验
+      const cleanSaved = await driver.persistence.settings.get();
+      if (cleanSaved) {
+        await driver.persistence.settings.save({ ...cleanSaved, mcpServers: [] });
+      }
+
+      const testOk = await engine.testMcpServer({ id: "github" });
+      expect(testOk.ok).toBe(true);
+      expect(testOk.toolCount).toBe(1);
+      expect(resolveAuthTokens).toContain("Bearer llm-owner-379");
+
+      stubMode = "expired_401";
+      const testExpired = await engine.testMcpServer({ id: "github" });
+      expect(testExpired.ok).toBe(false);
+      expect(testExpired.error).toBe("GitHub 授权已失效，请在设置中重新连接。");
+      expect(testExpired.error).not.toContain("gho_live_secret_token_379");
+      expect(reportedExpired.some((r) => r.mcpServerId === "github")).toBe(true);
+
+      // Bot 沙箱中 Worker 请求级隔离：共享 Bot 传入空 cloudConnections + connections=[] 不得触发 GitHub resolve
+      stubMode = "ok";
+      resolveAuthTokens.length = 0;
+      const host = engine.getSuperagentHost();
+      const sharedCloudCtx: ManagedRuntimeContext = {
+        ...ownerCloudCtx,
+        llmToken: "llm-shared-user-379",
+        cloudConnections: []
+      };
+      await Promise.all([
+        host.launchWorker(
+          {
+            botId: "bot_379",
+            ticketId: "tkt_owner_379",
+            assignmentId: "asg_owner_379",
+            sessionId: "sa-worker-tkt_owner_379",
+            shortName: "owner-gh",
+            title: "自有 GitHub Worker",
+            messageId: "msg_owner_379",
+            text: JSON.stringify({
+              ticket_id: "tkt_owner_379",
+              title: "自有 GitHub Worker",
+              trigger: { trigger_id: "trg_o", text: "读取仓库" }
+            }),
+            modelId: "mdl-org-mock-379",
+            connections: [
+              {
+                id: "github",
+                name: "GitHub",
+                transport: "streamable_http",
+                url: mockGithubUrl,
+                templateId: "cloud-one-click:github",
+                enabled: true,
+                oauth: { enabled: true, scopes: [] }
+              }
+            ],
+            callback: {
+              baseUrl: "http://127.0.0.1:1",
+              token: "cb_tok",
+              botId: "bot_379",
+              botName: "GitHub 助手",
+              botInstructions: "",
+              botMemory: ""
+            }
+          },
+          ownerCloudCtx
+        ),
+        host.launchWorker(
+          {
+            botId: "bot_379",
+            ticketId: "tkt_shared_379",
+            assignmentId: "asg_shared_379",
+            sessionId: "sa-worker-tkt_shared_379",
+            shortName: "shared-no-gh",
+            title: "共享无 GitHub Worker",
+            messageId: "msg_shared_379",
+            text: JSON.stringify({
+              ticket_id: "tkt_shared_379",
+              title: "共享无 GitHub Worker",
+              trigger: { trigger_id: "trg_s", text: "普通对话" }
+            }),
+            modelId: "mdl-org-mock-379",
+            connections: [],
+            callback: {
+              baseUrl: "http://127.0.0.1:1",
+              token: "cb_tok",
+              botId: "bot_379",
+              botName: "GitHub 助手",
+              botInstructions: "",
+              botMemory: ""
+            }
+          },
+          sharedCloudCtx
+        )
+      ]);
+
+      const deadline = Date.now() + 6_000;
+      while (host.getActiveCount() > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(host.getActiveCount()).toBe(0);
+      expect(resolveAuthTokens).toContain("Bearer llm-owner-379");
+      expect(resolveAuthTokens).not.toContain("Bearer llm-shared-user-379");
+      expect(seenStubAuth.every((h) => h === "Bearer gho_live_secret_token_379")).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => stubServer.close(() => resolve()));
+    }
+  }, 30_000);
 });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MemorySaver } from "@langchain/langgraph";
 import type { IHarnessDriver, ManagedRuntimeContext } from "@tracking-harness/protocol";
 import type {
+  SandboxCloudConnection,
   SuperagentCallbackConfig,
   SuperagentFactEvent,
   SuperagentToolCallRequest
@@ -372,5 +373,126 @@ describe("SuperagentAgentHost", () => {
     expect(abortSignalSeen).toBe(true);
     expect(host.getActiveCount()).toBe(0);
     expect(facts.some((f) => f.fact === "router.state" && f.state === "idle")).toBe(true);
+  });
+
+  it("isolates per-worker cloud connections between owned Bot and shared Bot on launch and deliver (#379)", async () => {
+    const seenConnections = new Map<string, unknown[][]>();
+    const mailbox = new SteeringMailbox();
+    const driver = createFakeDriver();
+    const host = new SuperagentAgentHost({
+      driver,
+      mailbox,
+      callbackClient: {
+        callTool: async () => ({ ok: true }),
+        emitFact: async () => {}
+      },
+      resolveModelForSession: async () => ({
+        model: new DeterministicMockChatModel({ modelName: "mock-worker" }),
+        contextWindowTokens: 128_000
+      }),
+      buildWorkerAgent: async (input) => {
+        const list = seenConnections.get(input.sessionId) ?? [];
+        list.push(input.connections ?? []);
+        seenConnections.set(input.sessionId, list);
+        const model = new DeterministicMockChatModel({ modelName: "mock-worker" });
+        const agent = createAgent({
+          model,
+          tools: input.extraTools,
+          systemPrompt: input.systemPrompt,
+          checkpointer: driver.persistence.checkpointer as MemorySaver,
+          middleware: [input.steeringMiddleware as never]
+        });
+        return {
+          invoke: (arg, cfg) =>
+            (agent as unknown as { invoke: (i: unknown, c?: unknown) => Promise<unknown> }).invoke(
+              arg,
+              cfg
+            )
+        };
+      }
+    });
+
+    const ownerConnections: SandboxCloudConnection[] = [
+      {
+        id: "github",
+        name: "GitHub",
+        transport: "streamable_http",
+        url: "https://api.githubcopilot.com/mcp/",
+        templateId: "cloud-one-click:github",
+        enabled: true,
+        oauth: { enabled: true, scopes: ["repo"] }
+      }
+    ];
+
+    await host.launchWorker({
+      botId: "bot_379",
+      ticketId: "tkt_owner",
+      assignmentId: "asg_owner",
+      sessionId: "sa-worker-tkt_owner",
+      shortName: "owner-gh",
+      title: "自有任务",
+      messageId: "launch_owner",
+      text: JSON.stringify({
+        ticket_id: "tkt_owner",
+        title: "自有任务",
+        trigger: { trigger_id: "trg_owner", text: "检查仓库" }
+      }),
+      connections: ownerConnections,
+      callback: baseCallback
+    });
+
+    await host.launchWorker({
+      botId: "bot_379",
+      ticketId: "tkt_shared",
+      assignmentId: "asg_shared",
+      sessionId: "sa-worker-tkt_shared",
+      shortName: "shared-no-gh",
+      title: "分享任务",
+      messageId: "launch_shared",
+      text: JSON.stringify({
+        ticket_id: "tkt_shared",
+        title: "分享任务",
+        trigger: { trigger_id: "trg_shared", text: "仅做文本总结" }
+      }),
+      connections: [],
+      callback: baseCallback
+    });
+
+    await waitUntil(() => host.getActiveCount() === 0, 6000);
+    expect(seenConnections.get("sa-worker-tkt_owner")).toEqual([
+      [
+        expect.objectContaining({
+          id: "github",
+          name: "GitHub",
+          transport: "streamable_http",
+          url: "https://api.githubcopilot.com/mcp/",
+          templateId: "cloud-one-click:github"
+        })
+      ]
+    ]);
+    expect(seenConnections.get("sa-worker-tkt_shared")).toEqual([[]]);
+
+    // deliverToWorker 后，若请求转为含他人跟进而清空 connections，新建或续接实例不得继承旧连接
+    await host.deliverToWorker({
+      botId: "bot_379",
+      ticketId: "tkt_owner",
+      assignmentId: "asg_owner",
+      sessionId: "sa-worker-tkt_owner",
+      messages: [
+        {
+          messageId: "deliver_non_owner",
+          inputId: "inp_non_owner_379",
+          mode: "steer",
+          text: JSON.stringify({
+            ticket_id: "tkt_owner",
+            trigger: { trigger_id: "trg_followup", text: "第三方继续追问" }
+          })
+        }
+      ],
+      connections: [],
+      callback: baseCallback
+    });
+    await waitUntil(() => host.getActiveCount() === 0, 6000);
+    expect(seenConnections.get("sa-worker-tkt_owner")?.at(-1)).toEqual([]);
   });
 });

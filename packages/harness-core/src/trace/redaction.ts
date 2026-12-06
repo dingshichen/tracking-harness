@@ -6,7 +6,7 @@ const BRACKET_BASE64_RE = /\[base64:([^\]]+)\]\s*[A-Za-z0-9+/=\r\n]{128,}/g;
 const BEARER_RE = /\b(Bearer)\s+[A-Za-z0-9\-._~+/]{10,}=*/gi;
 const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}/g;
 const GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{20,}/g;
-const GITHUB_TOKEN_RE = /\b(gh[pousr])_[A-Za-z0-9_]{20,}/g;
+const GITHUB_TOKEN_RE = /\b(?:(gh[pousr])_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})/g;
 const JSON_SECRET_FIELD_RE =
   /("(?:api[-_]?key|secret|password|passwd|access[-_]?token|refresh[-_]?token|auth[-_]?token|webhook[-_]?secret|x-api-key|x-goog-api-key|x-harness-internal-token|authorization)"\s*:\s*")([^"]{6,})(")/gi;
 

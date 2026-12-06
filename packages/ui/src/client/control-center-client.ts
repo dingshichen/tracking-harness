@@ -8,8 +8,11 @@ import type {
   AuthTokensResponse,
   AuthUser,
   BotAvatarUploadResponse,
+  CloudConnectionProviderId,
+  CloudConnectionSummary,
   CloudPreferences,
   CloudSessionResolveResponse,
+  CompleteCloudConnectionOAuthInput,
   CompleteMcpOAuthCallbackInput,
   CreateOrgShareInput,
   EffectiveCatalogResponse,
@@ -25,6 +28,8 @@ import type {
   OrgShareDetail,
   OrgShareSummary,
   SsoExchangeRequest,
+  StartCloudConnectionOAuthInput,
+  StartCloudConnectionOAuthResponse,
   StartMcpOAuthInput,
   StartMcpOAuthResponse,
   UpdateCloudPreferencesInput,
@@ -521,6 +526,59 @@ export class ControlCenterClient {
   async revokeMcpOAuthConnection(mcpServerId: string): Promise<{ revoked: boolean }> {
     return this.request<{ revoked: boolean }>(
       `/api/me/mcp-oauth/${encodeURIComponent(mcpServerId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  // 云端受控一键连接（GitHub OAuth / 个人访问令牌退路）
+  async listCloudConnections(): Promise<CloudConnectionSummary[]> {
+    return this.request<CloudConnectionSummary[]>("/api/me/cloud-connections");
+  }
+
+  async startCloudConnectionOAuth(
+    providerId: CloudConnectionProviderId,
+    input: StartCloudConnectionOAuthInput = { clientType: "web" }
+  ): Promise<StartCloudConnectionOAuthResponse> {
+    return this.request<StartCloudConnectionOAuthResponse>(
+      `/api/me/cloud-connections/${encodeURIComponent(providerId)}/oauth/start`,
+      {
+        method: "POST",
+        body: JSON.stringify(input)
+      }
+    );
+  }
+
+  async completeCloudConnectionOAuth(
+    providerId: CloudConnectionProviderId,
+    input: CompleteCloudConnectionOAuthInput
+  ): Promise<CloudConnectionSummary> {
+    return this.request<CloudConnectionSummary>(
+      `/api/me/cloud-connections/${encodeURIComponent(providerId)}/oauth/callback`,
+      {
+        method: "POST",
+        body: JSON.stringify(input)
+      }
+    );
+  }
+
+  async connectCloudConnectionPat(
+    providerId: CloudConnectionProviderId,
+    token: string
+  ): Promise<CloudConnectionSummary> {
+    return this.request<CloudConnectionSummary>(
+      `/api/me/cloud-connections/${encodeURIComponent(providerId)}/pat`,
+      {
+        method: "POST",
+        body: JSON.stringify({ token })
+      }
+    );
+  }
+
+  async disconnectCloudConnection(
+    providerId: CloudConnectionProviderId
+  ): Promise<CloudConnectionSummary> {
+    return this.request<CloudConnectionSummary>(
+      `/api/me/cloud-connections/${encodeURIComponent(providerId)}`,
       { method: "DELETE" }
     );
   }
