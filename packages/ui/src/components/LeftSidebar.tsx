@@ -443,6 +443,8 @@ export const LeftSidebar: React.FC = () => {
   useEffect(() => {
     if (executionMode !== "cloud") {
       setContactsOpen(false);
+    } else {
+      setNewPresetMenuOpen(false);
     }
   }, [executionMode]);
 
@@ -1432,24 +1434,28 @@ export const LeftSidebar: React.FC = () => {
           void createNewSession();
         }
       },
-      {
-        id: "sb-new-ephemeral-chat",
-        label: "新建临时会话",
-        onSelect: () => {
-          void createNewSession({ isEphemeral: true });
-        }
-      },
-      ...(presets.length > 0
+      ...(!isCloudGroupedMode || inChatsSection
         ? [
             {
-              id: "sb-new-chat-preset",
-              label: "使用环境预设新建对话",
-              children: presets.map((preset) => ({
-                id: `sb-new-preset-${preset.id}`,
-                label: preset.name,
-                onSelect: () => startSessionWithPreset(preset.id)
-              }))
-            }
+              id: "sb-new-ephemeral-chat",
+              label: "新建临时会话",
+              onSelect: () => {
+                void createNewSession({ isEphemeral: true });
+              }
+            },
+            ...(presets.length > 0
+              ? [
+                  {
+                    id: "sb-new-chat-preset",
+                    label: "使用环境预设新建对话",
+                    children: presets.map((preset) => ({
+                      id: `sb-new-preset-${preset.id}`,
+                      label: preset.name,
+                      onSelect: () => startSessionWithPreset(preset.id)
+                    }))
+                  }
+                ]
+              : [])
           ]
         : []),
       {
@@ -1547,70 +1553,76 @@ export const LeftSidebar: React.FC = () => {
         <SidebarListRow
           size="nav"
           tone="primary"
-          highlighted={newPresetMenuOpen}
+          highlighted={executionMode !== "cloud" && newPresetMenuOpen}
           onClick={() => {
             setNewPresetMenuOpen(false);
             void createNewSession();
           }}
           leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
           actions={
-            <>
-              <SidebarRowActionButton
-                tone="secondary"
-                data-testid="sidebar-new-ephemeral-session-btn"
-                aria-label="新建临时会话"
-                title="新建临时会话"
-                onClick={() => {
-                  setNewPresetMenuOpen(false);
-                  void createNewSession({ isEphemeral: true });
-                }}
-              >
-                <EyeOff className="h-3.5 w-3.5" />
-              </SidebarRowActionButton>
-              {presets.length > 0 && (
-                <DropdownButton
-                  aria-label="从环境预设新建对话"
-                  menuAriaLabel="新建对话预设列表"
-                  title="从预设新建"
-                  variant="rowAction"
-                  size="iconXs"
-                  hideChevron
-                  open={newPresetMenuOpen}
-                  onOpenChange={setNewPresetMenuOpen}
-                  placement="bottom-end"
-                  triggerClassName="shrink-0"
-                  menuClassName="w-60"
-                  icon={<ChevronDown className="h-3.5 w-3.5" />}
-                  groups={[
-                    {
-                      id: "presets",
-                      label: "选择预设发起对话",
-                      items: presets.map((preset) => ({
-                        id: preset.id,
-                        label: preset.name,
-                        description: `${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`,
-                        ariaLabel: `使用预设 ${preset.name} 新建对话`,
-                        onSelect: () => startSessionWithPreset(preset.id)
-                      }))
-                    }
-                  ]}
-                />
-              )}
-              {canUseWorktree && (
-                <SidebarRowActionButton
-                  tone="accent"
-                  data-testid="sidebar-new-worktree-session-btn"
-                  aria-label="新建 Worktree 对话"
-                  title="新建 Worktree 对话"
-                  onClick={() => {
-                    setNewPresetMenuOpen(false);
-                    void createNewSession({ useWorktree: true });
-                  }}
-                >
-                  <GitBranch className="h-3.5 w-3.5" />
-                </SidebarRowActionButton>
-              )}
-            </>
+            executionMode !== "cloud" || canUseWorktree ? (
+              <>
+                {executionMode !== "cloud" && (
+                  <>
+                    <SidebarRowActionButton
+                      tone="secondary"
+                      data-testid="sidebar-new-ephemeral-session-btn"
+                      aria-label="新建临时会话"
+                      title="新建临时会话"
+                      onClick={() => {
+                        setNewPresetMenuOpen(false);
+                        void createNewSession({ isEphemeral: true });
+                      }}
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                    </SidebarRowActionButton>
+                    {presets.length > 0 && (
+                      <DropdownButton
+                        aria-label="从环境预设新建对话"
+                        menuAriaLabel="新建对话预设列表"
+                        title="从预设新建"
+                        variant="rowAction"
+                        size="iconXs"
+                        hideChevron
+                        open={newPresetMenuOpen}
+                        onOpenChange={setNewPresetMenuOpen}
+                        placement="bottom-end"
+                        triggerClassName="shrink-0"
+                        menuClassName="w-60"
+                        icon={<ChevronDown className="h-3.5 w-3.5" />}
+                        groups={[
+                          {
+                            id: "presets",
+                            label: "选择预设发起对话",
+                            items: presets.map((preset) => ({
+                              id: preset.id,
+                              label: preset.name,
+                              description: `${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`,
+                              ariaLabel: `使用预设 ${preset.name} 新建对话`,
+                              onSelect: () => startSessionWithPreset(preset.id)
+                            }))
+                          }
+                        ]}
+                      />
+                    )}
+                  </>
+                )}
+                {canUseWorktree && (
+                  <SidebarRowActionButton
+                    tone="accent"
+                    data-testid="sidebar-new-worktree-session-btn"
+                    aria-label="新建 Worktree 对话"
+                    title="新建 Worktree 对话"
+                    onClick={() => {
+                      setNewPresetMenuOpen(false);
+                      void createNewSession({ useWorktree: true });
+                    }}
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                  </SidebarRowActionButton>
+                )}
+              </>
+            ) : undefined
           }
         >
           <span className="truncate">新建对话</span>

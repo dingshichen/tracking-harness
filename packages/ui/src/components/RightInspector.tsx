@@ -1215,7 +1215,7 @@ export const RightInspector: React.FC<{
               <div
                 key={cat.key}
                 data-context-segment={cat.key}
-                title={`${formatContextCategoryLabel(cat.key, cat.label)}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
+                title={`${formatContextCategoryLabel(cat.key, cat.label, { isCloudMode: isCloudExecution })}: ${formatCompactTokens(cat.tokens)} (${formatContextPercent(cat.percent, cat.tokens)})`}
                 className={`h-full shrink-0 ${contextCategoryBarClass(cat.key)}`}
                 style={{
                   width: `${(cat.tokens / metrics.totalTokens) * 100}%`,
@@ -1236,7 +1236,11 @@ export const RightInspector: React.FC<{
                 <div
                   key={cat.key}
                   data-context-row={cat.key}
-                  title={cat.detail}
+                  title={
+                    isCloudExecution && cat.key === "mcp_tools" && cat.detail
+                      ? cat.detail.replace(/MCP\s*工具/g, "连接工具")
+                      : cat.detail
+                  }
                   className="grid grid-cols-[12px_1fr_auto_auto] items-center gap-2 text-[12px]"
                 >
                   <span
@@ -1247,7 +1251,7 @@ export const RightInspector: React.FC<{
                         ? "truncate underline decoration-dotted decoration-strong underline-offset-2"
                         : "truncate"} text-fg-secondary`}
                   >
-                    {formatContextCategoryLabel(cat.key, cat.label)}
+                    {formatContextCategoryLabel(cat.key, cat.label, { isCloudMode: isCloudExecution })}
                   </span>
                   <span className="font-code text-right text-[11px] text-fg">
                     {formatCompactTokens(cat.tokens)}
@@ -1265,21 +1269,23 @@ export const RightInspector: React.FC<{
             {(!isCloudExecution || (contextSnapshot?.mcpToolsList?.length ?? 0) > 0) && (
               <CollapsibleAssetList
                 id="context-assets-mcp"
-                label="MCP 工具"
+                label={isCloudExecution ? "连接工具" : "MCP 工具"}
                 items={contextSnapshot?.mcpToolsList ?? []}
                 expanded={mcpExpanded}
                 onToggle={() => setMcpExpanded((v) => !v)}
                 emptyHint={
-                  <div className="space-y-1">
-                    <div>暂无已激活的 MCP 工具，可在设置或 + 菜单中启用连接器。</div>
-                    <button
-                      type="button"
-                      onClick={() => openSettings("mcp")}
-                      className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
-                    >
-                      <span>前往设置配置 MCP</span>
-                    </button>
-                  </div>
+                  isCloudExecution ? null : (
+                    <div className="space-y-1">
+                      <div>暂无已激活的 MCP 工具，可在设置或 + 菜单中启用连接器。</div>
+                      <button
+                        type="button"
+                        onClick={() => openSettings("mcp")}
+                        className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
+                      >
+                        <span>前往设置配置 MCP</span>
+                      </button>
+                    </div>
+                  )
                 }
               />
             )}
@@ -1409,7 +1415,7 @@ export const RightInspector: React.FC<{
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
-                              aria-label={`切换连接器 ${srv.name}`}
+                              aria-label={`${isCloudExecution ? "切换连接" : "切换连接器"} ${srv.name}`}
                               title={srv.description || srv.name}
                               onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
                               className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
@@ -1440,7 +1446,7 @@ export const RightInspector: React.FC<{
                                 type="button"
                                 data-testid={`inspector-mcp-cap-toggle-${srv.id}`}
                                 aria-expanded={isCapExpanded}
-                                aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
+                                aria-label={`${isCloudExecution ? "查看连接" : "查看连接器"} ${srv.name} 的资源与提示词`}
                                 title="资源与提示词"
                                 onClick={() => {
                                   const nextOpen = !isCapExpanded;

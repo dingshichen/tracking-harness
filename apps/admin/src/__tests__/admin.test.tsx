@@ -32,7 +32,9 @@ import {
 } from "../api/admin-client.js";
 import { App } from "../App.js";
 import { AdminToastProvider, useAdminToast } from "../components/AdminToast.js";
+import { formatPaginatedTitle } from "../components/AdminPrimitives.js";
 import { AuditLogsView } from "../components/AuditLogsView.js";
+import { BotsView } from "../components/BotsView.js";
 import { McpCatalogView } from "../components/McpCatalogView.js";
 import { MyProfileView } from "../components/MyProfileView.js";
 import { MyUsageView } from "../components/MyUsageView.js";
@@ -4378,12 +4380,13 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       expect(deleteBotSpy).toHaveBeenCalledWith("bot-2");
     });
 
-    // 搜索无结果呈现安静空态
+    // 搜索无结果保持安静空态（无「暂无 Bot」「没有匹配的结果」「共 0 条」）(#376)
     const searchInput = screen.getByLabelText("按名称搜索 Bot") as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: "不存在的名字" } });
     fireEvent.submit(searchInput.closest("form")!);
     const emptyState = await screen.findByTestId("bots-empty-state");
-    expect(emptyState.textContent).toBe("没有匹配的结果");
+    expect(emptyState.textContent).toBe("");
+    expect(screen.queryByText(/暂无 Bot|没有匹配的结果|共 0 条/)).toBeNull();
     adminApp.unmount();
 
     // 3) 审计员（只读）：可进「Bot」名单并查看资料，但不可见停用/启用/删除按钮
@@ -4408,7 +4411,92 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(screen.queryByRole("button", { name: /删除 Bot/ })).toBeNull();
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "查看资料" }));
     const auditorProfile = await screen.findByTestId("admin-bot-profile-panel");
+    await within(auditorProfile).findByText("负责核对发布清单与变更记录。");
     expect(within(auditorProfile).queryByRole("button", { name: /在资料页/ })).toBeNull();
     auditorApp.unmount();
+  });
+
+  it("keeps BotsView empty list, filtered empty state, title count, and blank instructions quiet (#376)", async () => {
+    expect(formatPaginatedTitle("Bot 名单", 0)).toBe("Bot 名单");
+    expect(formatPaginatedTitle("Bot 名单", null)).toBe("Bot 名单");
+    expect(formatPaginatedTitle("Bot 名单", 3)).toBe("Bot 名单 · 共 3 条");
+
+    const now = "2026-12-06T00:00:00.000Z";
+    const emptyListBots = vi.fn(async () => ({ items: [], total: 0 }));
+    const emptyView = render(
+      <AdminToastProvider>
+        <BotsView
+          client={makeMockAdminClient({
+            listBots: emptyListBots as AdminControlCenterClient["listBots"]
+          })}
+          canWrite={true}
+        />
+      </AdminToastProvider>
+    );
+
+    const emptyBox = await screen.findByTestId("bots-empty-state");
+    expect(emptyBox.textContent).toBe("");
+    expect(screen.getByText("Bot 名单")).toBeTruthy();
+    expect(screen.queryByText(/暂无 Bot|没有匹配的结果|共 0 条/)).toBeNull();
+    emptyView.unmount();
+
+    const botWithoutInstructions: AdminBotProfile = {
+      id: "bot-quiet-376",
+      orgId: "org-1",
+      name: "安静助手",
+      avatar: { kind: "preset", presetId: "bot", color: "slate" },
+      ownerUserId: "u-1",
+      ownerDisplayName: "Alice Admin",
+      ownerEmail: "admin@acme.dev",
+      ownerBotCount: 1,
+      status: "active",
+      healthIssue: null,
+      instructions: "   ",
+      shareScope: "private",
+      disabledAt: null,
+      createdAt: now,
+      updatedAt: now
+    };
+    const populatedView = render(
+      <AdminToastProvider>
+        <BotsView
+          client={makeMockAdminClient({
+            listBots: vi.fn(async () => ({
+              items: [
+                {
+                  id: botWithoutInstructions.id,
+                  orgId: botWithoutInstructions.orgId,
+                  name: botWithoutInstructions.name,
+                  avatar: botWithoutInstructions.avatar,
+                  ownerUserId: botWithoutInstructions.ownerUserId,
+                  ownerDisplayName: botWithoutInstructions.ownerDisplayName,
+                  ownerEmail: botWithoutInstructions.ownerEmail,
+                  ownerBotCount: botWithoutInstructions.ownerBotCount,
+                  status: botWithoutInstructions.status,
+                  healthIssue: botWithoutInstructions.healthIssue,
+                  createdAt: botWithoutInstructions.createdAt,
+                  updatedAt: botWithoutInstructions.updatedAt
+                }
+              ],
+              total: 1
+            })) as AdminControlCenterClient["listBots"],
+            getBotProfile: vi.fn(async () => ({ ...botWithoutInstructions }))
+          })}
+          canWrite={false}
+        />
+      </AdminToastProvider>
+    );
+
+    await screen.findByText("Bot 名单 · 共 1 条");
+    fireEvent.click(
+      within(screen.getByTestId("admin-bot-row-bot-quiet-376")).getByRole("button", {
+        name: "查看资料"
+      })
+    );
+    const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
+    expect(within(profilePanel).queryByTestId("admin-bot-profile-instructions")).toBeNull();
+    expect(within(profilePanel).queryByText("未填写")).toBeNull();
+    expect(within(profilePanel).queryByText("职责")).toBeNull();
+    populatedView.unmount();
   });
 });

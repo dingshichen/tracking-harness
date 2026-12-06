@@ -328,11 +328,11 @@ export const InlineConfirmAction: React.FC<{
 };
 
 /**
- * 格式化服务端分页列表标题：有命中总数时展示「共 N 条」，未知总数时不将本页条数写入标题。
+ * 格式化服务端分页列表标题：有命中总数且大于 0 时展示「共 N 条」，0 条或未知总数时不将数量写入标题。
  * @author ding.shichen
  */
 export function formatPaginatedTitle(baseTitle: string, total: number | null | undefined): string {
-  if (typeof total === "number" && Number.isFinite(total)) {
+  if (typeof total === "number" && Number.isFinite(total) && total > 0) {
     return `${baseTitle} · 共 ${total} 条`;
   }
   return baseTitle;

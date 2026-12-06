@@ -737,7 +737,7 @@ describe("packages/ui Workbench", () => {
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    await screen.findByRole("region", { name: "实时执行计划" });
+    await screen.findByRole("region", { name: "待办清单" });
 
     act(() => {
       for (const event of events) {
@@ -777,15 +777,17 @@ describe("packages/ui Workbench", () => {
     );
     expect(within(document.querySelector('[data-message-id="ast-file"]') as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
 
-    // 执行清单不属于消息滚动视口，滚到底部仍固定保留，可一键收起再展开。
-    const plan = screen.getByRole("region", { name: "实时执行计划" });
+    // 执行清单不属于消息滚动视口，默认收起展示当前事项与进度，可一键展开再收起。
+    const plan = screen.getByRole("region", { name: "待办清单" });
     expect(plan.closest(".overflow-y-auto")).toBeNull();
-    const togglePlan = screen.getByRole("button", { name: "收起执行计划" });
-    expect(within(togglePlan).getByText("已完成 1/3")).toBeTruthy();
-    fireEvent.click(togglePlan);
+    expect(screen.queryByText(/实时执行计划/)).toBeNull();
     expect(screen.queryByText("Inspect workspace structure")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "展开执行计划" }));
+    const expandPlan = screen.getByRole("button", { name: "展开待办清单" });
+    expect(within(expandPlan).getByText("1/3")).toBeTruthy();
+    fireEvent.click(expandPlan);
     expect(screen.getByText("Inspect workspace structure")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "收起待办清单" }));
+    expect(screen.queryByText("Inspect workspace structure")).toBeNull();
   });
 
   it("renders LeftSidebar, Center Chat, RightInspector, and switches modes & density", async () => {
@@ -27859,7 +27861,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
     try {
       useHarnessStore.setState({
         leftSidebarOpen: true,
-        executionMode: "cloud",
+        executionMode: "local-daemon",
         sessionsLoading: false,
         activeSessionId: chatSession.id,
         loadingSessionId: null,
@@ -27880,9 +27882,9 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
           }
         ],
         environment: {
-          hostLabel: "云端沙箱",
-          mode: "sandbox",
-          platform: "linux",
+          hostLabel: "本机",
+          mode: "local",
+          platform: "win32",
           workspaceRoots: ["/repo"],
           activeRoot: "/repo",
           isGitRepo: true,
@@ -27893,7 +27895,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
         createNewSession: createNewSessionSpy as never
       });
 
-      render(
+      const { rerender } = render(
         <ContextMenuProvider>
           <LeftSidebar />
         </ContextMenuProvider>
@@ -27901,7 +27903,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
 
       const sidebar = screen.getByLabelText("左侧导航栏");
 
-      // 1) 顶部「新建对话」行：主按钮与新建临时会话、预设下拉、新建 Worktree 按钮共处同一圆角容器
+      // 1) 本机模式下顶部「新建对话」行：主按钮与新建临时会话、预设下拉、新建 Worktree 按钮共处同一圆角容器
       const newChatBtn = within(sidebar).getByRole("button", { name: /^新建对话$/ });
       const newChatRow = newChatBtn.closest(".group\\/row") as HTMLElement;
       expect(newChatRow).toBeTruthy();
@@ -27927,6 +27929,31 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       fireEvent.click(ephemeralBtn);
       fireEvent.click(worktreeBtn);
       expect(createNewSessionSpy).toHaveBeenCalledTimes(3);
+
+      // 1b) 切到云端模式：顶栏「新建对话」旁不再常驻「新建临时会话」和「从环境预设新建对话」(#383)
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: "cloud",
+          environment: {
+            hostLabel: "云端沙箱",
+            mode: "sandbox",
+            platform: "linux",
+            workspaceRoots: ["/repo"],
+            activeRoot: "/repo",
+            isGitRepo: false,
+            vncAvailable: false
+          }
+        });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <LeftSidebar />
+        </ContextMenuProvider>
+      );
+      expect(within(sidebar).queryByTestId("sidebar-new-ephemeral-session-btn")).toBeNull();
+      expect(within(sidebar).queryByRole("button", { name: "从环境预设新建对话" })).toBeNull();
+      fireEvent.click(within(sidebar).getByRole("button", { name: /^新建对话$/ }));
+      expect(createNewSessionSpy).toHaveBeenCalledTimes(4);
 
       // 2) Bot、群聊、置顶、普通对话、已归档全部走统一 SidebarListRow
       fireEvent.click(within(sidebar).getByText("已归档"));
@@ -28140,17 +28167,23 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
       expect(within(dialog).getByTestId("settings-search-hit-cloud-connections")).toBeTruthy();
       fireEvent.click(within(dialog).getByTestId("settings-search-clear"));
 
-      // 插件页在云端无封装连接时不提示「请先在上方添加 MCP 连接器」
+      // 插件页在云端保持安静：无「引擎」「上下文监控」「MCP 连接器」「暂未配置插件」等说明文案，保留「添加插件」按钮 (#377)
       fireEvent.click(within(dialog).getByTestId("settings-nav-plugins"));
-      fireEvent.click(within(dialog).getByRole("button", { name: "添加插件" }));
+      const pluginsSection = within(dialog).getByTestId("settings-plugins-section");
+      const pluginsPaneText = within(dialog).getByTestId("settings-content-pane").textContent ?? "";
+      expect(pluginsPaneText).not.toMatch(/引擎|上下文监控|MCP 连接器|暂未配置插件|点击「添加插件」即可/);
+      expect(within(pluginsSection).getByRole("button", { name: "添加插件" })).toBeTruthy();
+      fireEvent.click(within(pluginsSection).getByRole("button", { name: "添加插件" }));
       expect(within(dialog).queryByText(/请先在上方添加 MCP 连接器/)).toBeNull();
 
-      // 3) 切回本机模式保留完整「MCP 连接器」与自定义能力；从本机切回云端不弹提示 toast
+      // 3) 切回本机模式保留完整「MCP 连接器」与插件原有说明；从本机切回云端不弹提示 toast
       act(() => {
         useHarnessStore.setState({ executionMode: "local-daemon", toastMessage: null });
       });
       rerender(<WorkbenchLayout platformBridge={bridge} />);
       expect(within(dialog).getByTestId("settings-nav-mcp").textContent).toBe("MCP 连接器");
+      fireEvent.click(within(dialog).getByTestId("settings-nav-plugins"));
+      expect(within(dialog).getByTestId("settings-plugins-section").textContent).toContain("引擎");
       fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
       expect(within(dialog).getByRole("button", { name: "添加连接器" })).toBeTruthy();
       expect(within(dialog).getByTestId("mcp-item-local-stdio-secret")).toBeTruthy();
@@ -28204,5 +28237,112 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
         settingsModalOpen: false
       });
     }
+  });
+
+  it("uses connection labels instead of MCP Tools in cloud RightInspector while preserving local mode (#378)", () => {
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      connected: true,
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      rightInspectorOpen: true,
+      environment: {
+        mode: "sandbox",
+        hostLabel: "云端沙箱",
+        platform: "linux",
+        workspaceRoots: [],
+        activeRoot: "",
+        isGitRepo: false,
+        vncAvailable: false
+      },
+      contextSnapshot: {
+        totalTokens: 1_000_000,
+        usedTokens: 167_200,
+        usedPercent: 16.7,
+        reservedTokens: 150_000,
+        reservedPercent: 15,
+        allocatedTokens: 317_200,
+        allocatedPercent: 31.7,
+        freeTokens: 682_800,
+        freePercent: 68.3,
+        categories: [
+          { key: "messages", label: "对话消息", tokens: 100_000, percent: 10, color: "#C96442" },
+          {
+            key: "mcp_tools",
+            label: "MCP 工具",
+            tokens: 67_200,
+            percent: 6.7,
+            color: "#5A8F7B",
+            detail: "已激活的 1 个 MCP 工具定义"
+          },
+          { key: "autocompact_buffer", label: "自动压缩预留", tokens: 150_000, percent: 15, color: "#A89F91" },
+          { key: "free_space", label: "可用空间", tokens: 682_800, percent: 68.3, color: "#E4E1D8" }
+        ],
+        mcpToolsList: [{ id: "gh-tool-1", name: "list_pull_requests", source: "GitHub", tokens: 420 }],
+        memoryFilesList: [],
+        skillsList: []
+      },
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      sessions: [],
+      activeSessionId: null
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { rerender } = render(<RightInspector platformBridge={bridge} />);
+
+    fireEvent.click(screen.getByTestId("inspector-context-toggle"));
+    const panel = screen.getByTestId("inspector-context-panel");
+    expect(within(panel).getAllByText("连接工具").length).toBeGreaterThanOrEqual(2);
+    expect(within(panel).queryByText(/MCP/)).toBeNull();
+    const mcpRow = panel.querySelector('[data-context-row="mcp_tools"]');
+    expect(mcpRow?.getAttribute("title")).toBe("已激活的 1 个 连接工具定义");
+    const assetBtn = within(panel).getByRole("button", { name: /连接工具/ });
+    fireEvent.click(assetBtn);
+    expect(within(panel).getByText("list_pull_requests")).toBeTruthy();
+
+    // 云端无连接工具时不渲染工具清单块
+    act(() => {
+      useHarnessStore.setState({
+        contextSnapshot: {
+          ...useHarnessStore.getState().contextSnapshot!,
+          mcpToolsList: []
+        }
+      });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    expect(document.getElementById("context-assets-mcp")).toBeNull();
+    expect(within(screen.getByTestId("inspector-context-panel")).queryByRole("button", { name: /连接工具|MCP 工具/ })).toBeNull();
+
+    // 本机工作台保持原有「MCP 工具」称呼
+    act(() => {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        environment: {
+          mode: "local",
+          hostLabel: "本机",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: false,
+          vncAvailable: false
+        }
+      });
+    });
+    rerender(<RightInspector platformBridge={bridge} />);
+    expect(within(screen.getByTestId("inspector-context-panel")).getAllByText("MCP 工具").length).toBeGreaterThanOrEqual(2);
   });
 });
