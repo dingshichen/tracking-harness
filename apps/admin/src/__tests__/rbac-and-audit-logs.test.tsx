@@ -150,7 +150,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
         models: [],
         policy: {
           defaultPermissionMode: "auto" as const,
-          allowedPermissionModes: ["auto"] as ("ask" | "auto" | "plan")[],
+          allowedPermissionModes: ["auto"] as ("manual" | "auto" | "plan")[],
           systemInstructionsPrefix: ""
         }
       }))

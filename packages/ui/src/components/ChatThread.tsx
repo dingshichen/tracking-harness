@@ -38,7 +38,8 @@ import type {
   AttachmentRef,
   BotAvatar,
   ClarifyingQuestion,
-  FileDiffRecord
+  FileDiffRecord,
+  PermissionMode
 } from "@tracking-harness/protocol";
 import {
   classifyLibraryCategoryFromPath,
@@ -2830,9 +2831,18 @@ const InterruptActionButton: React.FC<{
   disabled?: boolean;
   loading?: boolean;
   muted?: boolean;
+  "data-testid"?: string;
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ variant, disabled = false, loading = false, muted = false, onClick, children }) => {
+}> = ({
+  variant,
+  disabled = false,
+  loading = false,
+  muted = false,
+  "data-testid": dataTestId,
+  onClick,
+  children
+}) => {
   const buttonVariant =
     variant === "primary" ? (muted ? "secondary" : "primary") : "secondary";
   const stateClasses =
@@ -2846,6 +2856,7 @@ const InterruptActionButton: React.FC<{
     <Button
       variant={buttonVariant}
       size="md"
+      data-testid={dataTestId}
       disabled={disabled}
       loading={loading}
       onClick={onClick}
@@ -3086,36 +3097,98 @@ const ClarificationCard: React.FC<{
   );
 };
 
+interface ApprovalSubmitOptions {
+  editedArgs?: Record<string, unknown>;
+  note?: string;
+  rememberForSession?: boolean;
+  switchPermissionMode?: PermissionMode;
+}
+
 const ApprovalCard: React.FC<{
   interrupt: Extract<PendingInterruptState, { kind: "approval" }>;
   storeSubmitting: boolean;
   storeError: string | null;
   readOnly?: boolean;
-  onSubmit: (decision: "approve" | "edit" | "reject") => Promise<void>;
-}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
+  allowedPermissionModes?: readonly PermissionMode[];
+  onSubmit: (
+    decision: "approve" | "edit" | "reject",
+    options?: ApprovalSubmitOptions
+  ) => Promise<void>;
+}> = ({
+  interrupt,
+  storeSubmitting,
+  storeError,
+  readOnly = false,
+  allowedPermissionModes,
+  onSubmit
+}) => {
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
     interrupt.interruptId,
     storeSubmitting,
     storeError
   );
+  const [rejectNote, setRejectNote] = useState("");
+
+  const isAutoEscalation =
+    interrupt.riskSource === "static_rule" ||
+    interrupt.riskSource === "llm_classifier" ||
+    interrupt.riskSource === "classifier_fallback";
+
+  const canSwitchToAcceptEdits =
+    interrupt.suggestSwitchMode === "accept_edits" &&
+    (!allowedPermissionModes ||
+      allowedPermissionModes.length === 0 ||
+      allowedPermissionModes.includes("accept_edits"));
+
+  const showAllowForSession = interrupt.canAllowForSession !== false;
 
   return (
     <div
       data-testid="chat-approval-card"
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
-      <div className="flex items-center gap-2 text-sm font-semibold">
-        <AlertTriangle className="h-4 w-4 text-accent" />
-        <span>需要工具审批：{interrupt.toolName}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-accent" />
+          <span>需要工具审批：{interrupt.toolName}</span>
+        </div>
+        {isAutoEscalation && (
+          <Badge tone="warn" size="sm" data-testid="approval-risk-source-badge">
+            {interrupt.riskSource === "classifier_fallback"
+              ? "智能评估兜底"
+              : "自动模式风险拦截"}
+          </Badge>
+        )}
       </div>
-      <p className="mt-1 text-xs text-fg-secondary">
-        {interrupt.description}
-      </p>
-      <pre
-        className="font-code slim-scroll mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px] bg-sidebar"
-      >
+
+      {interrupt.riskReason ? (
+        <div
+          data-testid="approval-risk-reason"
+          className="mt-2 rounded-xl bg-accent-soft px-3 py-2 text-xs text-fg"
+        >
+          {interrupt.riskReason}
+        </div>
+      ) : (
+        <p className="mt-1 text-xs text-fg-secondary">{interrupt.description}</p>
+      )}
+
+      <pre className="font-code slim-scroll mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px] bg-sidebar">
         {JSON.stringify(interrupt.args, null, 2)}
       </pre>
+
+      <div className="mt-2.5">
+        <input
+          type="text"
+          data-testid="approval-reject-note-input"
+          aria-label="拒绝原因或修改建议"
+          disabled={isSubmitting || readOnly}
+          value={rejectNote}
+          onChange={(e) => setRejectNote(e.target.value)}
+          placeholder="可选：填写拒绝理由或调整建议给助手..."
+          className="w-full rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs text-fg outline-none transition placeholder:text-fg-muted focus:border-accent disabled:opacity-50"
+        />
+      </div>
+
       <InterruptErrorAlert message={displayError} />
       {readOnly && (
         <div
@@ -3125,15 +3198,49 @@ const ApprovalCard: React.FC<{
           当前会话正由其他设备控制，请先接管此会话后再确认。
         </div>
       )}
-      <div className="mt-3 flex justify-end gap-2">
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <InterruptActionButton
           variant="secondary"
           disabled={isSubmitting || readOnly}
           loading={submittingAction === "reject"}
-          onClick={() => void runAction("reject", () => onSubmit("reject"))}
+          onClick={() =>
+            void runAction("reject", () =>
+              onSubmit("reject", rejectNote.trim() ? { note: rejectNote.trim() } : undefined)
+            )
+          }
         >
           拒绝
         </InterruptActionButton>
+        {showAllowForSession && (
+          <InterruptActionButton
+            variant="secondary"
+            data-testid="approval-allow-session-btn"
+            disabled={isSubmitting || readOnly}
+            loading={submittingAction === "approve_session"}
+            onClick={() =>
+              void runAction("approve_session", () =>
+                onSubmit("approve", { rememberForSession: true })
+              )
+            }
+          >
+            本会话始终允许
+          </InterruptActionButton>
+        )}
+        {canSwitchToAcceptEdits && (
+          <InterruptActionButton
+            variant="secondary"
+            data-testid="approval-switch-accept-edits-btn"
+            disabled={isSubmitting || readOnly}
+            loading={submittingAction === "approve_accept_edits"}
+            onClick={() =>
+              void runAction("approve_accept_edits", () =>
+                onSubmit("approve", { switchPermissionMode: "accept_edits" })
+              )
+            }
+          >
+            允许并切至自动接受编辑
+          </InterruptActionButton>
+        )}
         <InterruptActionButton
           variant="primary"
           disabled={isSubmitting || readOnly}
@@ -3141,6 +3248,153 @@ const ApprovalCard: React.FC<{
           onClick={() => void runAction("approve", () => onSubmit("approve"))}
         >
           批准执行
+        </InterruptActionButton>
+      </div>
+    </div>
+  );
+};
+
+const PlanApprovalCard: React.FC<{
+  interrupt: Extract<PendingInterruptState, { kind: "approval" }>;
+  storeSubmitting: boolean;
+  storeError: string | null;
+  readOnly?: boolean;
+  onSubmit: (
+    decision: "approve" | "edit" | "reject",
+    options?: ApprovalSubmitOptions
+  ) => Promise<void>;
+}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
+  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
+    interrupt.interruptId,
+    storeSubmitting,
+    storeError
+  );
+  const targetModes: PermissionMode[] =
+    interrupt.availableTargetModes && interrupt.availableTargetModes.length > 0
+      ? interrupt.availableTargetModes
+      : ["auto", "accept_edits", "manual"];
+  const [selectedMode, setSelectedMode] = useState<PermissionMode>(
+    interrupt.suggestSwitchMode && targetModes.includes(interrupt.suggestSwitchMode)
+      ? interrupt.suggestSwitchMode
+      : targetModes[0]!
+  );
+  const [feedback, setFeedback] = useState("");
+
+  useEffect(() => {
+    const nextDefault =
+      interrupt.suggestSwitchMode && targetModes.includes(interrupt.suggestSwitchMode)
+        ? interrupt.suggestSwitchMode
+        : targetModes[0]!;
+    setSelectedMode(nextDefault);
+    setFeedback("");
+  }, [interrupt.interruptId, interrupt.suggestSwitchMode, targetModes.join(",")]);
+
+  const planTitle = interrupt.planTitle || "实施计划";
+  const planBody = interrupt.planContent || interrupt.description;
+
+  return (
+    <div
+      data-testid="chat-plan-approval-card"
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <Sparkles className="h-4 w-4 shrink-0 text-accent" />
+          <span>实施计划待确认：{planTitle}</span>
+        </div>
+        {interrupt.planFilePath && (
+          <span
+            data-testid="plan-approval-file-path"
+            className="font-code rounded-md bg-sidebar border border-subtle px-2 py-0.5 text-[11px] text-fg-secondary"
+          >
+            {interrupt.planFilePath}
+          </span>
+        )}
+      </div>
+
+      <div
+        data-testid="plan-approval-content"
+        className="slim-scroll mt-2.5 max-h-80 overflow-auto rounded-xl bg-sidebar border border-subtle p-3 text-xs leading-relaxed text-fg"
+      >
+        <MarkdownContent content={planBody} />
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-fg-secondary">批准后切换执行模式：</span>
+        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="批准后执行模式">
+          {targetModes.map((mode) => {
+            const active = selectedMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-testid={`plan-target-mode-${mode}`}
+                disabled={isSubmitting || readOnly}
+                onClick={() => setSelectedMode(mode)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition border cursor-pointer disabled:opacity-50 ${
+                  active
+                    ? "bg-accent-soft text-accent border-accent"
+                    : "bg-sidebar text-fg-secondary border-subtle hover:bg-hover hover:text-fg"
+                }`}
+              >
+                {formatPermissionModeLabel(mode)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="mt-2.5">
+        <input
+          type="text"
+          data-testid="plan-revision-feedback-input"
+          aria-label="计划修改意见"
+          disabled={isSubmitting || readOnly}
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+          placeholder="如需调整方案，可在此输入修改意见后退回继续规划..."
+          className="w-full rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs text-fg outline-none transition placeholder:text-fg-muted focus:border-accent disabled:opacity-50"
+        />
+      </div>
+
+      <InterruptErrorAlert message={displayError} />
+      {readOnly && (
+        <div
+          data-testid="interrupt-remote-readonly-notice"
+          className="mt-2 text-xs text-fg-secondary"
+        >
+          当前会话正由其他设备控制，请先接管此会话后再确认。
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <InterruptActionButton
+          variant="secondary"
+          data-testid="plan-reject-btn"
+          disabled={isSubmitting || readOnly}
+          loading={submittingAction === "reject"}
+          onClick={() =>
+            void runAction("reject", () =>
+              onSubmit("reject", feedback.trim() ? { note: feedback.trim() } : undefined)
+            )
+          }
+        >
+          退回修改计划
+        </InterruptActionButton>
+        <InterruptActionButton
+          variant="primary"
+          data-testid="plan-approve-btn"
+          disabled={isSubmitting || readOnly}
+          loading={submittingAction === "approve"}
+          onClick={() =>
+            void runAction("approve", () =>
+              onSubmit("approve", { switchPermissionMode: selectedMode })
+            )
+          }
+        >
+          批准并按「{formatPermissionModeLabel(selectedMode)}」执行
         </InterruptActionButton>
       </div>
     </div>
@@ -3282,6 +3536,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
     activeSessionStatus,
     activeSessionControl,
     sessionControlTakenOverBy,
+    effectiveCatalog,
     submitClarification,
     submitApproval,
     submitTakeover
@@ -3311,6 +3566,18 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
   }
 
   if (pendingInterrupt.kind === "approval") {
+    if (pendingInterrupt.approvalKind === "plan") {
+      return (
+        <PlanApprovalCard
+          key={pendingInterrupt.interruptId}
+          interrupt={pendingInterrupt}
+          storeSubmitting={interruptSubmitting}
+          storeError={interruptError}
+          readOnly={isRemoteReadOnly}
+          onSubmit={submitApproval}
+        />
+      );
+    }
     return (
       <ApprovalCard
         key={pendingInterrupt.interruptId}
@@ -3318,6 +3585,7 @@ export const PendingInterruptCard: React.FC<{ platformBridge: IPlatformBridge }>
         storeSubmitting={interruptSubmitting}
         storeError={interruptError}
         readOnly={isRemoteReadOnly}
+        allowedPermissionModes={effectiveCatalog?.policy?.allowedPermissionModes}
         onSubmit={submitApproval}
       />
     );

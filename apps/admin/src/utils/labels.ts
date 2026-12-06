@@ -1,4 +1,4 @@
-import type { OrgRole } from "@tracking-harness/protocol";
+import { getPermissionModeLabel, type OrgRole } from "@tracking-harness/protocol";
 
 /**
  * 中控台面向用户的状态、角色、枚举值统一中文映射工具。
@@ -139,18 +139,7 @@ export function formatQuotaPeriodLabel(period: string): string {
 }
 
 export function formatPermissionModeLabel(mode: string): string {
-  switch (mode) {
-    case "auto":
-      return "自动";
-    case "ask":
-      return "询问";
-    case "plan":
-      return "规划";
-    case "code":
-      return "编码";
-    default:
-      return mode;
-  }
+  return getPermissionModeLabel(mode);
 }
 
 export function formatReasoningEffortLabel(effort: string): string {

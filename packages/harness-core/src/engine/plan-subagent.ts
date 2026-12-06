@@ -42,9 +42,10 @@ export const PLAN_SUBAGENT_DESCRIPTION = [
 
 export const PLAN_MODE_SUBAGENT_GUIDANCE = [
   "[Plan Mode Research Workflow]",
-  "- You are currently in planning (`plan`) mode: file writes are restricted to `/plans/**` and `execute` requires explicit user approval.",
+  "- You are currently in planning (`plan`) mode: business code modifications, browser interactions, and external mutating MCP tools are blocked; file writes are strictly restricted to `/plans/**` and `execute` requires explicit user approval.",
   "- Before authoring or revising a plan, when you need to understand the repository or collect design evidence, dispatch the read-only `plan` subagent via `task` (`subagent_type: \"plan\"`) so multi-step `ls`/`glob`/`grep`/`read_file` searches stay isolated in its own context and return concise, plan-ready conclusions.",
-  "- Distinguish subagents clearly: use `explore` for general codebase exploration, use `plan` for research supporting a plan, keep authoring/updating `/plans/**` plan files in the main agent (never delegate writing plans to `plan`), and do NOT use `plan` when you need to edit business code or run shell commands."
+  "- Distinguish subagents clearly: use `explore` for general codebase exploration, use `plan` for research supporting a plan, keep authoring/updating `/plans/**` plan files in the main agent (never delegate writing plans to `plan`), and do NOT use `plan` when you need to edit business code or run shell commands.",
+  "- Once your implementation plan is ready (optionally saved under `/plans/<name>.md`), call `exit_plan_mode` with a clear `title`, `summary`, and optional `plan_file_path` to present the plan for explicit user approval. Wait for approval to automatically transition into an execution mode before modifying workspace files."
 ].join("\n");
 
 export const PLAN_SUBAGENT_SYSTEM_PROMPT = `You are a strictly read-only planning research subagent operating in an isolated context.
@@ -328,7 +329,8 @@ function sanitizeToolMessageForPlanTask(msg: ToolMessage): ToolMessage {
 }
 
 export interface PlanTaskGuardOptions {
-  permissionMode: PermissionMode;
+  permissionMode?: PermissionMode;
+  getPermissionMode?: () => PermissionMode;
 }
 
 /**
@@ -339,6 +341,8 @@ export interface PlanTaskGuardOptions {
  * @author ding.shichen
  */
 export function createPlanTaskGuardMiddleware(options: PlanTaskGuardOptions) {
+  const resolveMode = (): PermissionMode =>
+    options.getPermissionMode?.() ?? options.permissionMode ?? "auto";
   return createMiddleware({
     name: "PlanTaskGuardMiddleware",
     wrapToolCall: async (request, handler) => {
@@ -350,7 +354,7 @@ export function createPlanTaskGuardMiddleware(options: PlanTaskGuardOptions) {
         return handler(request);
       }
 
-      if (options.permissionMode !== "plan") {
+      if (resolveMode() !== "plan") {
         return new ToolMessage({
           tool_call_id: request.toolCall.id ?? "",
           name: "task",

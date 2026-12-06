@@ -313,7 +313,7 @@ describe("apps/control-plane cross-device sessions, deep links & remote control"
     // 1. 创建 ask 模式会话并触发 awaiting_approval 挂起态
     const createdApproval = (await aliceRpc(
       "session.create",
-      { title: "SecretApproval172", permissionMode: "ask" },
+      { title: "SecretApproval172", permissionMode: "manual" },
       "172-create-approval"
     )) as { id: string };
     await aliceRpc(
@@ -1081,7 +1081,7 @@ describe("apps/control-plane cross-device sessions, deep links & remote control"
     const createdApproval = await callRpc(
       aliceDevA.accessToken,
       "session.create",
-      { title: "CP Approval Handoff", permissionMode: "ask" },
+      { title: "CP Approval Handoff", permissionMode: "manual" },
       devAHeaders,
       1
     );

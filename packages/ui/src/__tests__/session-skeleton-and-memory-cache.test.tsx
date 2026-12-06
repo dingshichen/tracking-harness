@@ -569,7 +569,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       name: orgNames[id] ?? id,
       status: "active" as const,
       defaultPermissionMode: "auto" as const,
-      allowedPermissionModes: ["ask", "plan", "code", "auto"] as PermissionMode[],
+      allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"] as PermissionMode[],
       maxSandboxes: 5,
       maxRunningSandboxes: 5,
       maxRunningSessionSpaces: 5,
@@ -664,7 +664,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
             models: [],
             policy: {
               defaultPermissionMode: "auto",
-              allowedPermissionModes: ["ask", "plan", "code", "auto"],
+              allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
               systemInstructionsPrefix: ""
             }
           }),
@@ -682,7 +682,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
             models: [],
             policy: {
               defaultPermissionMode: "auto",
-              allowedPermissionModes: ["ask", "plan", "code", "auto"],
+              allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
               systemInstructionsPrefix: ""
             }
           }),

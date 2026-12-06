@@ -41,6 +41,8 @@ import {
   BUILTIN_SLASH_COMMAND_NAMES,
   filterCloudAllowedMcpServers,
   getEnabledModels,
+  normalizePermissionMode,
+  PERMISSION_MODES,
   ReasoningEffortSchema
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -83,6 +85,7 @@ import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
 } from "./ContextMenu.js";
+import { PermissionModeMenu } from "./PermissionModeMenu.js";
 import { WorkspaceFolderPopover } from "./WorkspaceFolderPopover.js";
 
 function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
@@ -98,18 +101,22 @@ const SLASH_COMMANDS = [
   { cmd: "/new", desc: "开启新对话" },
   { cmd: "/compact", desc: "压缩历史对话为摘要（/compact [焦点]）" },
   { cmd: "/side ", desc: "发起零污染侧边对话提问（Ctrl+;）" },
-  { cmd: "/mode ask", desc: "切换执行权限为「询问」" },
-  { cmd: "/mode plan", desc: "切换执行权限为「规划」" },
-  { cmd: "/mode code", desc: "切换执行权限为「编码」" },
+  { cmd: "/mode auto", desc: "切换执行模式为「自动」（推荐）" },
+  { cmd: "/mode manual", desc: "切换执行模式为「手动确认」" },
+  { cmd: "/mode accept_edits", desc: "切换执行模式为「自动接受编辑」" },
+  { cmd: "/mode plan", desc: "切换执行模式为「规划」" },
+  { cmd: "/mode bypass_permissions", desc: "切换执行模式为「跳过权限」" },
   { cmd: "/routines", desc: "打开后台例行任务管理" }
 ];
+
+const MODE_SLASH_RE = /^\/mode\s+(auto|manual|accept_edits|plan|bypass_permissions|ask|code)$/i;
 
 function isLocalSlashCommand(rawCmd: string): boolean {
   const trimmed = rawCmd.trim();
   return (
     trimmed === "/new" ||
     trimmed === "/routines" ||
-    /^\/mode\s+(ask|plan|code)$/i.test(trimmed) ||
+    MODE_SLASH_RE.test(trimmed) ||
     trimmed === "/side" ||
     trimmed.startsWith("/side ")
   );
@@ -192,10 +199,6 @@ export function computePlusSubMenuPosition(
   const maxTop = Math.max(margin, safeBottomLimit - effectiveHeight);
   const top = Math.max(margin, Math.min(baseTop, maxTop));
   return { left, top, maxHeight };
-}
-
-function permissionMenuLabel(mode: string, locked: boolean): string {
-  return `${formatPermissionModeLabel(mode)}${locked ? "（策略已锁定）" : ""}`;
 }
 
 export const ContextRingGauge: React.FC<{
@@ -549,15 +552,57 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       ? activeModel.supportedReasoningEfforts
       : ReasoningEffortSchema.options
   ).filter((effort) => effort !== "off");
-  const sessionPermissionMode =
+  const sessionPermissionMode = normalizePermissionMode(
     activeSession?.permissionMode ??
-    pendingSessionPermissionMode ??
-    settings?.permissionMode ??
-    "auto";
-  const permissionLocked = (mode: PermissionMode) => {
-    const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
-    return Boolean(allowedModes && !allowedModes.includes(mode));
-  };
+      pendingSessionPermissionMode ??
+      settings?.permissionMode ??
+      "auto"
+  );
+  const allowedPermissionModes = effectiveCatalog?.policy?.allowedPermissionModes;
+  const permissionLocked = useCallback(
+    (mode: PermissionMode) =>
+      Boolean(
+        allowedPermissionModes &&
+          allowedPermissionModes.length > 0 &&
+          !allowedPermissionModes.includes(mode)
+      ),
+    [allowedPermissionModes]
+  );
+
+  // 工作台 Shift+Tab 快捷循环切换组织允许的执行模式（不干扰弹窗焦点圈定与其他表单控件）
+  useEffect(() => {
+    if (isCloudImSession) return;
+    const handleShiftTabModeCycle = (e: KeyboardEvent) => {
+      if (
+        e.key !== "Tab" ||
+        !e.shiftKey ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.isComposing
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inComposerArea = Boolean(activeEl?.closest?.('[data-composer-root="true"]'));
+      const tag = activeEl?.tagName?.toLowerCase();
+      if (!inComposerArea && (tag === "input" || tag === "textarea" || tag === "select")) {
+        return;
+      }
+      const available = PERMISSION_MODES.filter((mode) => !permissionLocked(mode));
+      if (available.length <= 1) return;
+      e.preventDefault();
+      const curIdx = available.indexOf(sessionPermissionMode);
+      const nextMode = available[(curIdx + 1 + available.length) % available.length]!;
+      void setPermissionMode(nextMode);
+      showToast(`执行模式已切换为「${formatPermissionModeLabel(nextMode)}」`);
+    };
+    window.addEventListener("keydown", handleShiftTabModeCycle);
+    return () => window.removeEventListener("keydown", handleShiftTabModeCycle);
+  }, [isCloudImSession, permissionLocked, sessionPermissionMode, setPermissionMode, showToast]);
   const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
   const visionUnsupported = Boolean(
     !isCloudImSession &&
@@ -1406,10 +1451,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       setModalOpen("routines", true);
       return true;
     }
-    if (/^\/mode\s+(ask|plan|code)$/i.test(trimmed)) {
-      const mode = trimmed.split(/\s+/)[1]!.toLowerCase() as PermissionMode;
-      const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
-      if (allowedModes && !allowedModes.includes(mode)) {
+    if (MODE_SLASH_RE.test(trimmed)) {
+      const mode = normalizePermissionMode(trimmed.split(/\s+/)[1]!);
+      if (permissionLocked(mode)) {
         showToast(`权限模式「${formatPermissionModeLabel(mode)}」已被组织策略禁用。`);
         return true;
       }
@@ -2122,6 +2166,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       onDragLeave={dropZoneManagedByParent ? undefined : handleLocalDragLeave}
       onDrop={dropZoneManagedByParent ? undefined : handleLocalDrop}
       onPaste={dropZoneManagedByParent ? undefined : handleLocalPaste}
+      data-composer-root="true"
       className="mx-auto w-full max-w-[760px] px-5 pb-3 pt-1"
     >
       <input
@@ -3014,27 +3059,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           />
         )}
 
-        <Select
-          variant="subtle"
-          hideChevron
-          placement="top-start"
-          alignWidth="content"
+        <PermissionModeMenu
           open={statusMenu === "permission"}
           onOpenChange={(next) =>
             setStatusMenu((cur) => (next ? "permission" : cur === "permission" ? null : cur))
           }
-          aria-label="执行权限模式"
           value={sessionPermissionMode}
-          renderTriggerLabel={() =>
-            permissionMenuLabel(sessionPermissionMode, permissionLocked(sessionPermissionMode))
-          }
-          className="text-[11px] font-normal"
-          options={(["auto", "ask", "plan", "code"] as PermissionMode[]).map((mode) => ({
-            value: mode,
-            label: permissionMenuLabel(mode, permissionLocked(mode)),
-            disabled: permissionLocked(mode)
-          }))}
-          onValueChange={(mode) => void setPermissionMode(mode as PermissionMode)}
+          allowedModes={allowedPermissionModes}
+          onValueChange={(mode) => void setPermissionMode(mode)}
         />
 
         <ContextRingGauge

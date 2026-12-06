@@ -560,7 +560,7 @@ describe("harness-server remote control mutex & human takeover", () => {
     const sessApproval = (
       await rpc(
         "session.create",
-        { title: "Remote Approval Session", permissionMode: "ask" },
+        { title: "Remote Approval Session", permissionMode: "manual" },
         clientAHeaders
       )
     ).result as { id: string };

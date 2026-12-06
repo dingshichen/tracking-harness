@@ -77,7 +77,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
     const driver = createInMemoryDriver();
     const engine = new HarnessEngine({ driver });
     await enableMockProviderAndModel(engine);
-    const session = await engine.createSession({ permissionMode: "ask" });
+    const session = await engine.createSession({ permissionMode: "manual" });
 
     await engine.sendMessage({ sessionId: session.id, content: "[write:/guarded.txt] test" });
     await waitForStatus(engine, session.id, "awaiting_approval");
@@ -312,7 +312,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
     // 2. awaiting_approval: 不提前发出 message.completed，拒绝 sendMessage，且审批后正常完结
     const approvalSess = await engine.createSession({
       title: "Approval Mutex",
-      permissionMode: "ask"
+      permissionMode: "manual"
     });
     await engine.sendMessage({ sessionId: approvalSess.id, content: "[write:/ask-guard.txt] content" });
     await waitForStatus(engine, approvalSess.id, "awaiting_approval");

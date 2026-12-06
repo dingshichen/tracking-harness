@@ -470,6 +470,15 @@ export type PendingInterruptState =
       toolName: string;
       args: Record<string, unknown>;
       description: string;
+      approvalKind?: "tool" | "plan";
+      riskReason?: string;
+      riskSource?: "static_rule" | "llm_classifier" | "classifier_fallback" | "mode_policy" | "user_rule";
+      planTitle?: string;
+      planFilePath?: string;
+      planContent?: string;
+      canAllowForSession?: boolean;
+      suggestSwitchMode?: PermissionMode;
+      availableTargetModes?: PermissionMode[];
     }
   | {
       kind: "takeover";
@@ -1312,7 +1321,15 @@ export interface HarnessUiState {
   }) => Promise<void>;
 
   submitClarification: (answers: Record<string, string | string[]>) => Promise<void>;
-  submitApproval: (decision: "approve" | "edit" | "reject") => Promise<void>;
+  submitApproval: (
+    decision: "approve" | "edit" | "reject",
+    options?: {
+      editedArgs?: Record<string, unknown>;
+      note?: string;
+      rememberForSession?: boolean;
+      switchPermissionMode?: PermissionMode;
+    }
+  ) => Promise<void>;
   submitTakeover: (resolution: "resumed" | "aborted") => Promise<void>;
 
   sendSideChat: (prompt: string) => Promise<void>;
@@ -3162,7 +3179,18 @@ function buildMessagesFromEvents(
           interruptId: ev.interruptId,
           toolName: ev.toolName,
           args: ev.args,
-          description: ev.description
+          description: ev.description,
+          approvalKind: ev.kind ?? "tool",
+          ...(ev.riskReason ? { riskReason: ev.riskReason } : {}),
+          ...(ev.riskSource ? { riskSource: ev.riskSource } : {}),
+          ...(ev.planTitle ? { planTitle: ev.planTitle } : {}),
+          ...(ev.planFilePath ? { planFilePath: ev.planFilePath } : {}),
+          ...(ev.planContent ? { planContent: ev.planContent } : {}),
+          ...(ev.canAllowForSession !== undefined
+            ? { canAllowForSession: ev.canAllowForSession }
+            : {}),
+          ...(ev.suggestSwitchMode ? { suggestSwitchMode: ev.suggestSwitchMode } : {}),
+          ...(ev.availableTargetModes ? { availableTargetModes: ev.availableTargetModes } : {})
         };
         break;
       case "takeover.requested":
@@ -9747,12 +9775,35 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     );
   },
 
-  submitApproval: async (decision) => {
+  submitApproval: async (decision, options) => {
     const state = get();
     if (!assertControllerForAction(state)) return;
-    await submitInterruptAction(get, set, "approval", (client, sessionId, interruptId) =>
-      client.call("session.resumeApproval", { sessionId, interruptId, decision })
-    );
+    await submitInterruptAction(get, set, "approval", async (client, sessionId, interruptId) => {
+      await client.call("session.resumeApproval", {
+        sessionId,
+        interruptId,
+        decision,
+        ...(options?.editedArgs ? { editedArgs: options.editedArgs } : {}),
+        ...(options?.note?.trim() ? { note: options.note.trim() } : {}),
+        ...(options?.rememberForSession ? { rememberForSession: true } : {}),
+        ...(options?.switchPermissionMode
+          ? { switchPermissionMode: options.switchPermissionMode }
+          : {})
+      });
+      if (decision !== "reject" && options?.switchPermissionMode) {
+        const nextMode = options.switchPermissionMode;
+        set((s) => ({
+          sessions: s.sessions.map((item) =>
+            item.id === sessionId ? { ...item, permissionMode: nextMode } : item
+          ),
+          activeCloudSessions: s.activeCloudSessions.map((entry) =>
+            entry.session.id === sessionId
+              ? { ...entry, session: { ...entry.session, permissionMode: nextMode } }
+              : entry
+          )
+        }));
+      }
+    });
   },
 
   submitTakeover: async (resolution) => {
@@ -12014,6 +12065,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       let nextActiveThreadTickets = s.activeThreadTickets;
       let nextSelectedTicketDetail = s.selectedTicketDetail;
       let nextPreviewUpdate: string | undefined;
+      let nextPermissionModeUpdate: PermissionMode | undefined;
       let nextSessionLibraryFiles = s.sessionLibraryFiles;
       let nextSessionLibrarySessionId = s.sessionLibrarySessionId;
       const activeSessSnapshot = resolveActiveSession(s);
@@ -12494,6 +12546,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             questions: ev.questions
           };
           break;
+        case "session.permission_mode_changed":
+          nextPermissionModeUpdate = ev.permissionMode;
+          break;
         case "approval.requested":
           if (ev.interruptId !== s.pendingInterrupt?.interruptId) {
             nextInterruptSubmitting = false;
@@ -12504,7 +12559,18 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             interruptId: ev.interruptId,
             toolName: ev.toolName,
             args: ev.args,
-            description: ev.description
+            description: ev.description,
+            approvalKind: ev.kind ?? "tool",
+            ...(ev.riskReason ? { riskReason: ev.riskReason } : {}),
+            ...(ev.riskSource ? { riskSource: ev.riskSource } : {}),
+            ...(ev.planTitle ? { planTitle: ev.planTitle } : {}),
+            ...(ev.planFilePath ? { planFilePath: ev.planFilePath } : {}),
+            ...(ev.planContent ? { planContent: ev.planContent } : {}),
+            ...(ev.canAllowForSession !== undefined
+              ? { canAllowForSession: ev.canAllowForSession }
+              : {}),
+            ...(ev.suggestSwitchMode ? { suggestSwitchMode: ev.suggestSwitchMode } : {}),
+            ...(ev.availableTargetModes ? { availableTargetModes: ev.availableTargetModes } : {})
           };
           break;
         case "takeover.requested":
@@ -12741,6 +12807,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             }
           : {}),
         ...(ev.type === "session.status" ||
+        ev.type === "session.permission_mode_changed" ||
         ev.type === "control.transferred" ||
         nextPreviewUpdate !== undefined
           ? {
@@ -12749,6 +12816,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                 return {
                   ...item,
                   ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                  ...(nextPermissionModeUpdate ? { permissionMode: nextPermissionModeUpdate } : {}),
                   ...(nextSessionControl ? { control: nextSessionControl } : {}),
                   ...(nextPreviewUpdate !== undefined
                     ? { lastMessagePreview: nextPreviewUpdate, updatedAt: env.timestamp }
@@ -12766,6 +12834,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                             session: {
                               ...entry.session,
                               ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                              ...(nextPermissionModeUpdate
+                                ? { permissionMode: nextPermissionModeUpdate }
+                                : {}),
                               ...(nextSessionControl ? { control: nextSessionControl } : {})
                             }
                           }

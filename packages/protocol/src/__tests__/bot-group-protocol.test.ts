@@ -151,7 +151,7 @@ describe("superagent bot & group chat protocol contracts", () => {
       name: "默认组织",
       status: "active",
       defaultPermissionMode: "auto",
-      allowedPermissionModes: ["auto", "ask"],
+      allowedPermissionModes: ["auto", "manual"],
       maxRunningSessionSpaces: 5,
       maxRetainedSessionSpaces: 20,
       sessionSpaceRetentionDays: 30,

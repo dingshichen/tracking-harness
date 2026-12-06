@@ -961,7 +961,7 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["auto", "ask", "plan", "code"],
+          allowedPermissionModes: ["auto", "manual", "plan", "accept_edits"],
           systemInstructionsPrefix: ""
         },
         defaultModelId: ""

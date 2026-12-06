@@ -535,8 +535,8 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
         Authorization: `Bearer ${adminAuth.accessToken}`
       },
       body: JSON.stringify({
-        defaultPermissionMode: "ask",
-        allowedPermissionModes: ["ask", "code"],
+        defaultPermissionMode: "manual",
+        allowedPermissionModes: ["manual", "accept_edits"],
         deniedTools: [" execute ", "mcp__danger_*", "execute", "delete"]
       })
     });
@@ -546,8 +546,8 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
       allowedPermissionModes: string[];
       deniedTools: string[];
     };
-    expect(updatedOrg.defaultPermissionMode).toBe("ask");
-    expect(updatedOrg.allowedPermissionModes).toEqual(["ask", "code"]);
+    expect(updatedOrg.defaultPermissionMode).toBe("manual");
+    expect(updatedOrg.allowedPermissionModes).toEqual(["manual", "accept_edits"]);
     expect(updatedOrg.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
 
     // 3. 普通成员通过 /api/me/catalog 与 /api/me/runtime-context 获取最新策略下发
@@ -562,8 +562,8 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
         deniedTools: string[];
       };
     };
-    expect(meCatalog.policy.defaultPermissionMode).toBe("ask");
-    expect(meCatalog.policy.allowedPermissionModes).toEqual(["ask", "code"]);
+    expect(meCatalog.policy.defaultPermissionMode).toBe("manual");
+    expect(meCatalog.policy.allowedPermissionModes).toEqual(["manual", "accept_edits"]);
     expect(meCatalog.policy.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
 
     const meRuntimeCtx = (await (

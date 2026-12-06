@@ -87,7 +87,7 @@ describe("driver-local Git worktree, branches & project MCP config", () => {
         id: "sess-wt-alpha",
         title: "Alpha Feature",
         status: "idle",
-        permissionMode: "code",
+        permissionMode: "accept_edits",
         workspaceRoot: wt1.path,
         worktree: wt1,
         lastSeq: 0,

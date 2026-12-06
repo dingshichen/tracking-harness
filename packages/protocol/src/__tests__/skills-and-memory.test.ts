@@ -230,11 +230,11 @@ describe("protocol skills & memory schemas", () => {
     ).toEqual({ decision: "deny", source: "skill-allowed-tools" });
 
     expect(
-      resolveToolPermissionDecision("browser_click", "ask", null, [], ["read_file", "browser_*"])
+      resolveToolPermissionDecision("browser_click", "manual", null, [], ["read_file", "browser_*"])
     ).toEqual({ decision: "ask", source: "mode-default" });
 
     expect(
-      resolveToolPermissionDecision("read_file", "ask", null, [], ["read_file", "browser_*"])
+      resolveToolPermissionDecision("read_file", "manual", null, [], ["read_file", "browser_*"])
     ).toEqual({ decision: "allow", source: "mode-default" });
 
     // 空或未传 skillAllowedTools 时保持现有行为不变

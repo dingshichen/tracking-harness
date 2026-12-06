@@ -9,6 +9,7 @@ import {
   capIndexedBodyText,
   extractSearchDocsFromSessionEvents,
   getHitKindsForScope,
+  normalizePermissionMode,
   prepareFtsIndexText,
   tokenizeSearchTerms,
   type EnvironmentPreset,
@@ -162,7 +163,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.id,
               item.title,
               item.status,
-              item.permissionMode,
+              normalizePermissionMode(item.permissionMode),
               item.workspaceRoot,
               item.modelId ?? null,
               item.reasoningEffort ?? null,
@@ -247,7 +248,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             .run(
               merged.title,
               merged.status,
-              merged.permissionMode,
+              normalizePermissionMode(merged.permissionMode),
               merged.workspaceRoot,
               merged.modelId ?? null,
               merged.reasoningEffort ?? null,
@@ -1608,7 +1609,7 @@ interface SessionRow {
   id: string;
   title: string;
   status: SessionStatus;
-  permission_mode: "ask" | "plan" | "code" | "auto";
+  permission_mode: string;
   workspace_root: string;
   model_id: string | null;
   reasoning_effort?: ReasoningEffort | null;
@@ -1674,7 +1675,7 @@ function rowToSession(row: SessionRow): SessionSummary {
     id: row.id,
     title: row.title,
     status: row.status,
-    permissionMode: row.permission_mode,
+    permissionMode: normalizePermissionMode(row.permission_mode),
     workspaceRoot: row.workspace_root,
     modelId: row.model_id ?? undefined,
     reasoningEffort: row.reasoning_effort ?? undefined,

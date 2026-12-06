@@ -834,7 +834,7 @@ describe("HarnessEngine skills virtual backend, allowedTools, editing & memory",
       defaultModelId: "mdl-org-mock",
       policy: {
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["ask", "code", "auto"],
+        allowedPermissionModes: ["manual", "accept_edits", "auto"],
         deniedTools: ["delete"],
         systemInstructionsPrefix: ""
       }
@@ -951,7 +951,7 @@ describe("HarnessEngine skills virtual backend, allowedTools, editing & memory",
         expect(driver.files.get("/open-skill-write.txt")).toContain("open-skill-write.txt");
 
         // 5. ask 模式下列表内工具（write_file）仍按权限模式触发审批，批准恢复后本轮约束不丢失且成功写入
-        const askSess = await engine.createSession({ permissionMode: "ask" });
+        const askSess = await engine.createSession({ permissionMode: "manual" });
         await engine.sendMessage({
           sessionId: askSess.id,
           content: "[write:/skill-ask-allowed.txt] need approval",
@@ -1006,7 +1006,7 @@ describe("HarnessEngine skills virtual backend, allowedTools, editing & memory",
         defaultModelId: "mdl-org-mock",
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "code", "auto"],
+          allowedPermissionModes: ["manual", "accept_edits", "auto"],
           deniedTools: ["write_file", "delete"],
           systemInstructionsPrefix: ""
         }

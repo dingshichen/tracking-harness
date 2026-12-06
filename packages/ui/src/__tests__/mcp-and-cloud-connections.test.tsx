@@ -755,7 +755,7 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
         ],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "auto", "plan"],
+          allowedPermissionModes: ["manual", "auto", "plan"],
           systemInstructionsPrefix: "",
           mcpPolicy: {
             allowCustomMcpInSandbox: false,

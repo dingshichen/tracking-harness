@@ -8,6 +8,7 @@ import {
   AttachmentRefSchema,
   LlmProviderIdSchema,
   MessageSenderSchema,
+  PermissionModeSchema,
   TokenUsageSourceSchema,
   TokenUsageSummarySchema,
   ToolCategorySchema,
@@ -331,6 +332,12 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     reason: z.string().optional()
   }),
   z.object({
+    type: z.literal("session.permission_mode_changed"),
+    permissionMode: PermissionModeSchema,
+    previousPermissionMode: PermissionModeSchema.optional(),
+    reason: z.string().optional()
+  }),
+  z.object({
     type: z.literal("message.user"),
     messageId: z.string(),
     content: z.string(),
@@ -425,7 +432,18 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     toolName: z.string(),
     args: z.record(z.string(), z.unknown()),
     description: z.string(),
-    allowedDecisions: z.array(z.enum(["approve", "edit", "reject"])).default(["approve", "reject"])
+    allowedDecisions: z.array(z.enum(["approve", "edit", "reject"])).default(["approve", "reject"]),
+    kind: z.enum(["tool", "plan"]).optional(),
+    riskReason: z.string().optional(),
+    riskSource: z
+      .enum(["static_rule", "llm_classifier", "classifier_fallback", "mode_policy", "user_rule"])
+      .optional(),
+    planTitle: z.string().optional(),
+    planFilePath: z.string().optional(),
+    planContent: z.string().optional(),
+    canAllowForSession: z.boolean().optional(),
+    suggestSwitchMode: PermissionModeSchema.optional(),
+    availableTargetModes: z.array(PermissionModeSchema).optional()
   }),
   z.object({
     type: z.literal("takeover.requested"),

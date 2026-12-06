@@ -1,0 +1,272 @@
+// @vitest-environment happy-dom
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
+import { PendingInterruptCard } from "../components/ChatThread.js";
+import { PermissionModeMenu } from "../components/PermissionModeMenu.js";
+import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
+import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
+import { REAL_INIT, REAL_SHOW_TOAST, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+
+registerUiWorkbenchHooks();
+
+describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced approval/plan cards (#414)", () => {
+  const realClient = useHarnessStore.getState().client;
+  const realSubmitApproval = useHarnessStore.getState().submitApproval;
+  const realSetPermissionMode = useHarnessStore.getState().setPermissionMode;
+
+  afterEach(() => {
+    useHarnessStore.setState({
+      client: realClient,
+      activeSessionId: null,
+      pendingInterrupt: null,
+      interruptSubmitting: false,
+      interruptError: null,
+      submitApproval: realSubmitApproval,
+      setPermissionMode: realSetPermissionMode,
+      init: REAL_INIT,
+      showToast: REAL_SHOW_TOAST
+    });
+  });
+
+  const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+
+  it("renders Claude Desktop style PermissionModeMenu with header, descriptions, recommended badge, 1~5 shortcuts, policy locks, and digit quick-select", () => {
+    const onValueChange = vi.fn();
+    const onOpenChange = vi.fn();
+
+    render(
+      <PermissionModeMenu
+        value="auto"
+        open={true}
+        onOpenChange={onOpenChange}
+        onValueChange={onValueChange}
+        allowedModes={["auto", "manual", "accept_edits", "plan"]}
+      />
+    );
+
+    const menu = screen.getByTestId("permission-mode-menu");
+    expect(within(menu).getByText("模式")).toBeTruthy();
+    expect(within(menu).getByTestId("permission-mode-recommended-badge").textContent).toBe("推荐");
+
+    const options = within(menu).getAllByRole("option");
+    expect(options).toHaveLength(5);
+    expect(options.map((el) => el.getAttribute("data-value"))).toEqual([
+      "auto",
+      "manual",
+      "accept_edits",
+      "plan",
+      "bypass_permissions"
+    ]);
+    expect(menu.textContent).toContain("由智能体自动判断权限");
+    expect(menu.textContent).toContain("变更前始终询问确认");
+    expect(menu.textContent).toContain("自动放行所有文件编辑");
+    expect(menu.textContent).toContain("先制定计划再进行变更");
+    expect(menu.textContent).toContain("自动放行全部权限检查");
+
+    // 组织禁用 bypass_permissions 时应置灰禁用并展示策略已锁定
+    const bypassOpt = screen.getByTestId("permission-mode-option-bypass_permissions") as HTMLButtonElement;
+    expect(bypassOpt.disabled).toBe(true);
+    expect(bypassOpt.textContent).toContain("策略已锁定");
+
+    // 按数字键 5（已锁定）不应触发切换
+    fireEvent.keyDown(window, { key: "5" });
+    expect(onValueChange).not.toHaveBeenCalled();
+
+    // 按数字键 3 快速选中「自动接受编辑」
+    fireEvent.keyDown(window, { key: "3" });
+    expect(onValueChange).toHaveBeenCalledWith("accept_edits");
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("cycles allowed modes via Shift+Tab and handles /mode slash commands including legacy aliases ask/code", async () => {
+    const setPermissionMode = vi.fn(async (mode) => {
+      useHarnessStore.setState({ pendingSessionPermissionMode: mode });
+    });
+    const showToast = vi.fn();
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u_1",
+        email: "dev@test.local",
+        displayName: "Dev",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-06T00:00:00.000Z"
+      },
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto", "manual", "accept_edits", "plan"],
+          deniedTools: [],
+          systemInstructionsPrefix: ""
+        }
+      },
+      settings: {
+        activeModelId: "m1",
+        providers: [{ id: "p1", name: "Mock", type: "mock", enabled: true }],
+        models: [
+          {
+            id: "m1",
+            providerId: "p1",
+            provider: "mock",
+            model: "mock-echo-agent",
+            label: "Mock",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      pendingSessionPermissionMode: "auto",
+      setPermissionMode,
+      showToast
+    });
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. Shift+Tab 循环切换：auto -> manual -> accept_edits（跳过被锁定的 bypass_permissions）
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    });
+    expect(setPermissionMode).toHaveBeenLastCalledWith("manual");
+    expect(showToast).toHaveBeenLastCalledWith("执行模式已切换为「手动确认」");
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
+    });
+    expect(setPermissionMode).toHaveBeenLastCalledWith("accept_edits");
+
+    // 2. /mode 旧别名 ask 归一化为 manual；被组织禁用的 bypass_permissions 弹窗提示拒绝
+    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "/mode ask" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(setPermissionMode).toHaveBeenLastCalledWith("manual");
+    });
+
+    fireEvent.change(input, { target: { value: "/mode bypass_permissions" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(showToast).toHaveBeenLastCalledWith("权限模式「跳过权限」已被组织策略禁用。");
+    });
+  });
+
+  it("renders enhanced ApprovalCard with riskReason, session-allow, switch-to-accept-edits, and reject feedback", async () => {
+    const submitApproval = vi.fn(async () => {});
+    const interrupt: PendingInterruptState = {
+      kind: "approval",
+      approvalKind: "tool",
+      interruptId: "int_tool_1",
+      toolName: "write_file",
+      args: { file_path: "/src/app.ts", content: "hello" },
+      description: "Approve execution of write_file?",
+      riskReason: "检测到向敏感路径写入操作，需要人工确认。",
+      riskSource: "llm_classifier",
+      canAllowForSession: true,
+      suggestSwitchMode: "accept_edits"
+    };
+
+    useHarnessStore.setState({
+      activeSessionId: "sess_ap_1",
+      pendingInterrupt: interrupt,
+      submitApproval
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    const card = screen.getByTestId("chat-approval-card");
+    expect(within(card).getByTestId("approval-risk-source-badge").textContent).toBe("自动模式风险拦截");
+    expect(within(card).getByTestId("approval-risk-reason").textContent).toContain("敏感路径");
+
+    // 本会话始终允许
+    fireEvent.click(within(card).getByTestId("approval-allow-session-btn"));
+    await waitFor(() => {
+      expect(submitApproval).toHaveBeenCalledWith("approve", { rememberForSession: true });
+    });
+
+    // 允许并切至自动接受编辑
+    fireEvent.click(within(card).getByTestId("approval-switch-accept-edits-btn"));
+    await waitFor(() => {
+      expect(submitApproval).toHaveBeenCalledWith("approve", {
+        switchPermissionMode: "accept_edits"
+      });
+    });
+
+    // 填写拒绝理由后点击拒绝
+    fireEvent.change(within(card).getByTestId("approval-reject-note-input"), {
+      target: { value: "请改用环境变量注入" }
+    });
+    fireEvent.click(within(card).getByRole("button", { name: "拒绝" }));
+    await waitFor(() => {
+      expect(submitApproval).toHaveBeenCalledWith("reject", { note: "请改用环境变量注入" });
+    });
+  });
+
+  it("renders PlanApprovalCard with Markdown plan content, target execution mode selection, and revision rejection", async () => {
+    const submitApproval = vi.fn(async () => {});
+    const interrupt: PendingInterruptState = {
+      kind: "approval",
+      approvalKind: "plan",
+      interruptId: "int_plan_1",
+      toolName: "exit_plan_mode",
+      args: { title: "权限系统重构", summary: "步骤概览" },
+      description: "请审阅实施计划",
+      planTitle: "权限系统重构",
+      planFilePath: "/plans/permissions.md",
+      planContent: "## 实施步骤\n\n- 升级协议枚举\n- 落地分类器",
+      canAllowForSession: false,
+      suggestSwitchMode: "auto",
+      availableTargetModes: ["auto", "accept_edits", "manual"]
+    };
+
+    useHarnessStore.setState({
+      activeSessionId: "sess_plan_1",
+      pendingInterrupt: interrupt,
+      submitApproval
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    const card = screen.getByTestId("chat-plan-approval-card");
+    expect(within(card).getByText("实施计划待确认：权限系统重构")).toBeTruthy();
+    expect(within(card).getByTestId("plan-approval-file-path").textContent).toBe("/plans/permissions.md");
+    expect(within(card).getByTestId("plan-approval-content").textContent).toContain("升级协议枚举");
+
+    // 切换批准后的执行模式为「自动接受编辑」并批准
+    fireEvent.click(within(card).getByTestId("plan-target-mode-accept_edits"));
+    const approveBtn = within(card).getByTestId("plan-approve-btn");
+    expect(approveBtn.textContent).toContain("自动接受编辑");
+    fireEvent.click(approveBtn);
+    await waitFor(() => {
+      expect(submitApproval).toHaveBeenCalledWith("approve", {
+        switchPermissionMode: "accept_edits"
+      });
+    });
+
+    // 输入修改意见后退回继续规划
+    fireEvent.change(within(card).getByTestId("plan-revision-feedback-input"), {
+      target: { value: "请补充数据库回滚方案" }
+    });
+    fireEvent.click(within(card).getByTestId("plan-reject-btn"));
+    await waitFor(() => {
+      expect(submitApproval).toHaveBeenCalledWith("reject", { note: "请补充数据库回滚方案" });
+    });
+  });
+});

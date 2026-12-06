@@ -399,6 +399,8 @@ export const RpcMethodSchemas = {
       decision: z.enum(["approve", "edit", "reject"]),
       editedArgs: z.record(z.string(), z.unknown()).optional(),
       note: z.string().optional(),
+      rememberForSession: z.boolean().optional(),
+      switchPermissionMode: PermissionModeSchema.optional(),
       clientId: z.string().min(1).optional(),
       deviceLabel: z.string().max(120).optional()
     }),

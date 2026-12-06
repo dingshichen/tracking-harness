@@ -105,15 +105,160 @@ export const ToolPermissionRulesSchema = z.object({
 export type ToolPermissionRules = z.infer<typeof ToolPermissionRulesSchema>;
 
 /**
- * 会话工具执行权限模式枚举 Schema。
+ * 会话工具执行权限模式有序常量列表（对齐 Claude Desktop 五档执行模式）。
  * @author ding.shichen
  */
-export const PermissionModeSchema = z.enum(["ask", "plan", "code", "auto"]);
+export const PERMISSION_MODES = [
+  "auto",
+  "manual",
+  "accept_edits",
+  "plan",
+  "bypass_permissions"
+] as const;
+
+/**
+ * 规范化后的会话工具执行权限模式严格枚举 Schema。
+ * @author ding.shichen
+ */
+export const CanonicalPermissionModeSchema = z.enum(PERMISSION_MODES);
+
+/**
+ * 历史权限模式向新五档枚举平滑兼容的映射表（ask -> manual、code -> accept_edits）。
+ * @author ding.shichen
+ */
+export const LEGACY_PERMISSION_MODE_MAP: Readonly<Record<string, PermissionMode>> = {
+  ask: "manual",
+  code: "accept_edits"
+};
+
+/**
+ * 会话工具执行权限模式枚举 Schema（运行时兼容历史值 ask/code，静态类型严格为五档规范值）。
+ * @author ding.shichen
+ */
+export const PermissionModeSchema = z.preprocess((val) => {
+  if (typeof val === "string") {
+    const trimmed = val.trim().toLowerCase();
+    if (trimmed in LEGACY_PERMISSION_MODE_MAP) {
+      return LEGACY_PERMISSION_MODE_MAP[trimmed];
+    }
+    return trimmed;
+  }
+  return val;
+}, CanonicalPermissionModeSchema);
 /**
  * 会话工具执行权限模式类型。
  * @author ding.shichen
  */
-export type PermissionMode = z.infer<typeof PermissionModeSchema>;
+export type PermissionMode = z.infer<typeof CanonicalPermissionModeSchema>;
+
+/**
+ * 单个执行权限模式的统一展示元数据（跨工作台、中控后台与导出共享单一数据源）。
+ * @author ding.shichen
+ */
+export interface PermissionModeMeta {
+  value: PermissionMode;
+  label: string;
+  description: string;
+  shortcutKey: string;
+  recommended?: boolean;
+  dangerous?: boolean;
+}
+
+/**
+ * 五种执行权限模式的统一简体中文元数据定义。
+ * @author ding.shichen
+ */
+export const PERMISSION_MODE_METADATA: readonly PermissionModeMeta[] = [
+  {
+    value: "auto",
+    label: "自动",
+    description: "由智能体自动判断权限",
+    shortcutKey: "1",
+    recommended: true
+  },
+  {
+    value: "manual",
+    label: "手动确认",
+    description: "变更前始终询问确认",
+    shortcutKey: "2"
+  },
+  {
+    value: "accept_edits",
+    label: "自动接受编辑",
+    description: "自动放行所有文件编辑",
+    shortcutKey: "3"
+  },
+  {
+    value: "plan",
+    label: "规划",
+    description: "先制定计划再进行变更",
+    shortcutKey: "4"
+  },
+  {
+    value: "bypass_permissions",
+    label: "跳过权限",
+    description: "自动放行全部权限检查",
+    shortcutKey: "5",
+    dangerous: true
+  }
+] as const;
+
+/**
+ * 规范化任意历史或输入权限模式字符串，无效时回退至默认模式。
+ * @author ding.shichen
+ */
+export function normalizePermissionMode(
+  raw: unknown,
+  fallback: PermissionMode = "auto"
+): PermissionMode {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim().toLowerCase();
+    if ((PERMISSION_MODES as readonly string[]).includes(trimmed)) {
+      return trimmed as PermissionMode;
+    }
+    const mapped = LEGACY_PERMISSION_MODE_MAP[trimmed];
+    if (mapped) return mapped;
+  }
+  return fallback;
+}
+
+/**
+ * 规范化组织允许的权限模式列表（兼容旧值、去重并保持五档标准顺序）。
+ * @author ding.shichen
+ */
+export function normalizeAllowedPermissionModes(
+  raw?: readonly unknown[] | null
+): PermissionMode[] {
+  if (!raw || raw.length === 0) return [];
+  const normalized = new Set<PermissionMode>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim().toLowerCase();
+    if ((PERMISSION_MODES as readonly string[]).includes(trimmed)) {
+      normalized.add(trimmed as PermissionMode);
+      continue;
+    }
+    const mapped = LEGACY_PERMISSION_MODE_MAP[trimmed];
+    if (mapped) {
+      normalized.add(mapped);
+    }
+  }
+  return PERMISSION_MODES.filter((mode) => normalized.has(mode));
+}
+
+/**
+ * 将权限模式枚举值格式化为统一简体中文名称（兼容旧值 ask/code）。
+ * @author ding.shichen
+ */
+export function getPermissionModeLabel(mode: PermissionMode | string): string {
+  const trimmed = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  const canonical =
+    (PERMISSION_MODES as readonly string[]).includes(trimmed)
+      ? (trimmed as PermissionMode)
+      : LEGACY_PERMISSION_MODE_MAP[trimmed];
+  if (!canonical) return String(mode);
+  return PERMISSION_MODE_METADATA.find((item) => item.value === canonical)?.label ?? String(mode);
+}
 
 /**
  * 界面信息展示密度枚举 Schema。
@@ -1151,10 +1296,19 @@ export function matchToolPermissionPattern(toolName: string, pattern: string): b
 }
 
 /**
- * 默认在 `ask` 模式下需要人工审批的内置交互/写/执行工具列表。
+ * 工作区文件编辑工具集合（在 `accept_edits` 模式下默认自动放行）。
  * @author ding.shichen
  */
-export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
+export const FILE_EDIT_TOOLS: ReadonlySet<string> = new Set([
+  "write_file",
+  "edit_file"
+]);
+
+/**
+ * 默认在 `manual` 模式下需要人工审批的内置交互/写/删/执行工具列表。
+ * @author ding.shichen
+ */
+export const MANUAL_DEFAULT_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
   "write_file",
   "edit_file",
   "delete",
@@ -1165,22 +1319,66 @@ export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * 判定单个工具在当前权限模式、用户规则、组织强制黑名单与显式选中技能白名单下的执行决策。
- * 优先级：组织强制黑名单 > 用户拒绝黑名单 > 显式选中技能 `allowed-tools` 白名单 > 用户审批列表 > 用户允许白名单 > 权限模式默认策略。
+ * 兼容旧引用别名：指向 `MANUAL_DEFAULT_APPROVAL_TOOLS`。
+ * @author ding.shichen
+ */
+export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = MANUAL_DEFAULT_APPROVAL_TOOLS;
+
+/**
+ * 在 `accept_edits` 模式下仍需人工审批的破坏性/命令/浏览器交互工具列表。
+ * @author ding.shichen
+ */
+export const ACCEPT_EDITS_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
+  "delete",
+  "execute",
+  "browser_navigate",
+  "browser_click",
+  "browser_type"
+]);
+
+/**
+ * 在 `plan` 模式下禁止调用的外部副作用交互工具列表。
+ * @author ding.shichen
+ */
+export const PLAN_DENIED_EXTERNAL_TOOLS: ReadonlySet<string> = new Set([
+  "browser_navigate",
+  "browser_click",
+  "browser_type"
+]);
+
+/**
+ * 判断 MCP 工具名是否为纯只读资源读取工具（允许在 `plan` 模式下用于调研）。
+ * @author ding.shichen
+ */
+export function isReadOnlyMcpResourceTool(toolName: string): boolean {
+  return (
+    toolName.endsWith("__read_mcp_resource") ||
+    toolName.endsWith("__harness_read_mcp_resource")
+  );
+}
+
+/**
+ * 判定单个工具在当前权限模式、用户规则、会话级临时授权、组织强制黑名单与显式选中技能白名单下的执行决策。
+ * 优先级：组织强制黑名单 > 用户拒绝黑名单 > 显式选中技能 `allowed-tools` 白名单 >
+ * `bypass_permissions` 跳过审批 > `plan` 外部副作用阻断 > 会话级临时允许 > 用户审批列表 > 用户允许白名单 > 权限模式默认策略。
  * @author ding.shichen
  */
 export function resolveToolPermissionDecision(
   toolName: string,
-  permissionMode: PermissionMode,
+  permissionMode: PermissionMode | string,
   rules?: Partial<ToolPermissionRules> | null,
   orgDeniedTools?: readonly string[] | null,
-  skillAllowedTools?: readonly string[] | null
+  skillAllowedTools?: readonly string[] | null,
+  sessionAllowedTools?: ReadonlySet<string> | readonly string[] | null
 ): {
   decision: ToolPermissionDecision;
   source:
     | "organization"
     | "user-deny"
     | "skill-allowed-tools"
+    | "bypass-permissions"
+    | "plan-readonly"
+    | "session-allow"
     | "user-ask"
     | "user-allow"
     | "mode-default";
@@ -1203,6 +1401,29 @@ export function resolveToolPermissionDecision(
     return { decision: "deny", source: "skill-allowed-tools" };
   }
 
+  const mode = normalizePermissionMode(permissionMode);
+
+  if (mode === "bypass_permissions") {
+    return { decision: "allow", source: "bypass-permissions" };
+  }
+
+  if (mode === "plan") {
+    if (
+      PLAN_DENIED_EXTERNAL_TOOLS.has(toolName) ||
+      (toolName.includes("__") && !isReadOnlyMcpResourceTool(toolName))
+    ) {
+      return { decision: "deny", source: "plan-readonly" };
+    }
+  }
+
+  const hasSessionAllow =
+    sessionAllowedTools instanceof Set
+      ? sessionAllowedTools.has(toolName)
+      : Array.isArray(sessionAllowedTools) && sessionAllowedTools.includes(toolName);
+  if (hasSessionAllow) {
+    return { decision: "allow", source: "session-allow" };
+  }
+
   if (normalizedRules.ask.some((p) => matchToolPermissionPattern(toolName, p))) {
     return { decision: "ask", source: "user-ask" };
   }
@@ -1210,14 +1431,21 @@ export function resolveToolPermissionDecision(
     return { decision: "allow", source: "user-allow" };
   }
 
-  if (permissionMode === "ask") {
-    if (ASK_DEFAULT_INTERACTIVE_TOOLS.has(toolName) || toolName.includes("__")) {
+  if (mode === "manual") {
+    if (MANUAL_DEFAULT_APPROVAL_TOOLS.has(toolName) || toolName.includes("__")) {
       return { decision: "ask", source: "mode-default" };
     }
     return { decision: "allow", source: "mode-default" };
   }
 
-  if (permissionMode === "plan") {
+  if (mode === "accept_edits") {
+    if (ACCEPT_EDITS_APPROVAL_TOOLS.has(toolName) || toolName.includes("__")) {
+      return { decision: "ask", source: "mode-default" };
+    }
+    return { decision: "allow", source: "mode-default" };
+  }
+
+  if (mode === "plan") {
     if (toolName === "execute") {
       return { decision: "ask", source: "mode-default" };
     }

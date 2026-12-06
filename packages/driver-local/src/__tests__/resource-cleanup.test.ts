@@ -40,7 +40,7 @@ describe("driver-local resource registry & Windows EBUSY cleanup", () => {
       id: "sess-unclosed-153",
       title: "Unclosed Handle Regression",
       status: "idle",
-      permissionMode: "code",
+      permissionMode: "accept_edits",
       workspaceRoot: dir,
       lastSeq: 0,
       createdAt: now,
