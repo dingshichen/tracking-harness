@@ -1813,12 +1813,9 @@ export class HarnessEngine {
   }
 
   private resolveFsForRoot(workspaceRoot?: string): IFileSystemDriver {
-    if (
-      workspaceRoot &&
-      workspaceRoot !== this.driver.fs.getRootPath() &&
-      this.driver.fs.withRootPath
-    ) {
-      return this.driver.fs.withRootPath(workspaceRoot);
+    const targetRoot = workspaceRoot?.trim() || this.driver.fs.getRootPath();
+    if (targetRoot && this.driver.fs.withRootPath) {
+      return this.driver.fs.withRootPath(targetRoot);
     }
     return this.driver.fs;
   }
@@ -2769,8 +2766,12 @@ export class HarnessEngine {
       this.sessionReadTrackers.delete(sessionId);
     }
     if (!sessionId || normalizeWorkspaceOverrideKey(prevRoot) !== normalizeWorkspaceOverrideKey(resolvedRoot)) {
-      this.activeAgents.clear();
-      this.sessionReadTrackers.clear();
+      // 仅失效非运行中的 Agent 缓存，绝不清空其他并行运行中会话的读追踪状态
+      for (const sid of Array.from(this.activeAgents.keys())) {
+        if (sid === sessionId || (!this.activeAbortControllers.has(sid) && !this.startingRuns.has(sid))) {
+          this.activeAgents.delete(sid);
+        }
+      }
     }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
   }
