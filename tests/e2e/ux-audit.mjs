@@ -20218,28 +20218,30 @@ async function main() {
         await wPage27.locator('[data-testid="sidebar-bots-section-add-btn"]').click();
 
         await wPage27.locator('[data-testid="create-bot-dialog-form"]').waitFor({ state: "visible", timeout: 5_000 });
-        if ((await wPage27.locator('[data-testid="bot-avatar-picker"]').count()) !== 0) {
-          throw new Error("27 创建 Bot 弹窗默认不应展开大型头像选择面板 (#281)");
-        }
+        await wPage27.locator('[data-testid="create-bot-dialog-form"] [data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
         const createBotLayout27 = await wPage27.evaluate(() => {
           const form = document.querySelector('[data-testid="create-bot-dialog-form"]');
           const nameInput = document.querySelector('[data-testid="create-bot-name-input"]');
           const instInput = document.querySelector('[data-testid="create-bot-instructions-input"]');
-          const avatarBtn = document.querySelector('[data-testid="create-bot-avatar-trigger"]');
-          if (!form || !nameInput || !instInput || !avatarBtn) return null;
+          const preview = document.querySelector('[data-testid="create-bot-avatar-preview"]');
+          const picker = form?.querySelector('[data-testid="bot-avatar-picker"]');
+          if (!form || !nameInput || !instInput || !preview || !picker) return null;
+          const formRect = form.getBoundingClientRect();
           const nameRect = nameInput.getBoundingClientRect();
           const instRect = instInput.getBoundingClientRect();
-          const nameColRect = nameInput.parentElement?.getBoundingClientRect();
+          const previewRect = preview.getBoundingClientRect();
+          const pickerRect = picker.getBoundingClientRect();
           const instStyle = getComputedStyle(instInput);
           return {
             nameLeft: Math.round(nameRect.left),
             instLeft: Math.round(instRect.left),
-            nameWidthRatio: nameColRect ? nameRect.width / nameColRect.width : 0,
-            instWidthRatio: nameColRect ? instRect.width / nameColRect.width : 0,
+            nameWidthRatio: nameRect.width / formRect.width,
+            instWidthRatio: instRect.width / formRect.width,
+            avatarCenterOffset: previewRect.left + previewRect.width / 2 - (formRect.left + formRect.width / 2),
+            stacked: previewRect.bottom <= pickerRect.top && pickerRect.bottom <= nameRect.top && nameRect.bottom <= instRect.top,
             resize: instStyle.resize,
             namePlaceholder: nameInput.getAttribute("placeholder"),
-            instPlaceholder: instInput.getAttribute("placeholder"),
-            avatarTitle: avatarBtn.getAttribute("title")
+            instPlaceholder: instInput.getAttribute("placeholder")
           };
         });
         if (
@@ -20247,21 +20249,19 @@ async function main() {
           Math.abs(createBotLayout27.nameLeft - createBotLayout27.instLeft) > 2 ||
           createBotLayout27.nameWidthRatio < 0.9 ||
           createBotLayout27.instWidthRatio < 0.9 ||
+          Math.abs(createBotLayout27.avatarCenterOffset) > 2 ||
+          !createBotLayout27.stacked ||
           createBotLayout27.resize !== "none" ||
           createBotLayout27.namePlaceholder !== null ||
-          createBotLayout27.instPlaceholder !== null ||
-          createBotLayout27.avatarTitle !== null
+          createBotLayout27.instPlaceholder !== null
         ) {
           throw new Error(`27 创建 Bot 弹窗排版/对齐/文案异常 (#304): ${JSON.stringify(createBotLayout27)}`);
         }
-        await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
-        await wPage27.locator('[data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
         const createDialogText27 = await wPage27.locator('[data-testid="create-bot-dialog-form"]').textContent();
         if (/裁剪|向导|支持\s*PNG/.test(createDialogText27 || "")) {
           throw new Error(`27 创建 Bot 弹窗不应包含裁剪向导或说明文案 (#281): ${createDialogText27}`);
         }
         const screenshotCreateAvatar = await snap(wPage27, "27e-cloud-create-bot-avatar.png");
-        await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
         await wPage27.locator('[data-testid="create-bot-name-input"]').fill("周报助手");
         await wPage27.locator('[data-testid="create-bot-instructions-input"]').fill("负责汇总每周进展并跟进发布事项。");
         await wPage27.locator('[data-testid="create-bot-submit-btn"]').click();
@@ -21192,7 +21192,6 @@ async function main() {
         await wPage27.locator('[data-testid="sidebar-bots-section-add-btn"]').click();
         const createForm340 = wPage27.locator('[data-testid="create-bot-dialog-form"]');
         await createForm340.waitFor({ state: "visible", timeout: 5_000 });
-        await wPage27.locator('[data-testid="create-bot-avatar-trigger"]').click();
         await wPage27.locator('[data-testid="bot-avatar-picker"]').waitFor({ state: "visible", timeout: 5_000 });
         await wPage27.locator('[data-testid="bot-avatar-preset-compass"]').click();
         await wPage27.locator('[data-testid="bot-avatar-color-ocean"]').click();
