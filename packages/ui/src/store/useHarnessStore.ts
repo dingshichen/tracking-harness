@@ -2535,8 +2535,7 @@ function settleMessagesOnTerminate(
   let changed = false;
   const next = msgs.map((m) => {
     const hasStreaming = Boolean(m.isStreaming || m.optimistic);
-    const hasRunningTool =
-      markRunningToolsAsError && m.toolCalls.some((tc) => tc.status === "running");
+    const hasRunningTool = m.toolCalls.some((tc) => tc.status === "running");
     const hasOpenActivity = Boolean(
       m.segments?.some((seg) => seg.kind === "activity" && !seg.completedAt)
     );
@@ -2558,13 +2557,135 @@ function settleMessagesOnTerminate(
       toolCalls: hasRunningTool
         ? m.toolCalls.map((tc) =>
             tc.status === "running"
-              ? { ...tc, status: "complete" as const, isError: true }
+              ? {
+                  ...tc,
+                  status: "complete" as const,
+                  ...(markRunningToolsAsError ? { isError: true } : {})
+                }
               : tc
           )
         : m.toolCalls
     };
   });
   return changed ? next : msgs;
+}
+
+/**
+ * 在当前用户回合边界内（从末尾逆序至最近一条 `user` 消息为止）按 `toolCallId`
+ * 查找已存在的工具调用位置，用于实时流与回放双路径的同回合去重。
+ *
+ * @author ding.shichen
+ */
+function findToolCallInCurrentTurn(
+  messages: readonly UiChatMessage[],
+  toolCallId: string
+): { msgIdx: number; tcIdx: number } | null {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i]!;
+    if (m.role === "user") break;
+    const tcIdx = m.toolCalls.findIndex((t) => t.toolCallId === toolCallId);
+    if (tcIdx >= 0) {
+      return { msgIdx: i, tcIdx };
+    }
+  }
+  return null;
+}
+
+/**
+ * 在当前回合更新所有匹配 `toolCallId` 的工具记录（优先限定当前回合；若无命中再回退全历史），
+ * 确保即使历史事件日志中存在跨气泡重复的 `tool.started`，也能同步全部收口为完成态。
+ *
+ * @author ding.shichen
+ */
+function completeMatchingToolCallsInMessages(
+  messages: UiChatMessage[],
+  ev: {
+    toolCallId: string;
+    args?: Record<string, unknown>;
+    result: string;
+    durationMs: number;
+    isError: boolean;
+  }
+): { messages: UiChatMessage[]; matched: boolean } {
+  const next = [...messages];
+  let matched = false;
+  const applyPass = (stopAtUser: boolean) => {
+    for (let i = next.length - 1; i >= 0; i -= 1) {
+      const m = next[i]!;
+      if (stopAtUser && m.role === "user") break;
+      if (!m.toolCalls.some((t) => t.toolCallId === ev.toolCallId)) continue;
+      matched = true;
+      next[i] = {
+        ...m,
+        toolCalls: m.toolCalls.map((tc) =>
+          tc.toolCallId === ev.toolCallId
+            ? {
+                ...tc,
+                ...(ev.args ? { args: { ...tc.args, ...ev.args } } : {}),
+                result: ev.result,
+                durationMs: ev.durationMs,
+                isError: ev.isError,
+                status: "complete" as const
+              }
+            : tc
+        )
+      };
+    }
+  };
+  applyPass(true);
+  if (!matched) {
+    applyPass(false);
+  }
+  return { messages: matched ? next : messages, matched };
+}
+
+/**
+ * 当回合中的 `message.completed` 到达后，收口同回合内先前因历史碎片气泡遗留的 `isStreaming`
+ * 与未闭合活动段（跳过仍持有 `running` 工具或其他 Bot 独立消息，避免误伤并发回复）。
+ *
+ * @author ding.shichen
+ */
+function settlePreviousTurnAssistantMessages(
+  messages: UiChatMessage[],
+  completedMessageId: string,
+  settledAt: string,
+  options?: { runId?: string; isImSession?: boolean }
+): UiChatMessage[] {
+  let changed = false;
+  const next = [...messages];
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    const m = next[i]!;
+    if (m.role === "user") break;
+    if (m.role !== "assistant" || m.id === completedMessageId) continue;
+    if (m.toolCalls.some((tc) => tc.status === "running")) continue;
+    if (options?.isImSession && (m.ticketId || (options.runId && m.runId && m.runId !== options.runId))) {
+      continue;
+    }
+    if (!options?.isImSession && m.ticketId && options?.runId && m.runId !== options.runId) {
+      continue;
+    }
+    const hasStreaming = Boolean(m.isStreaming || m.optimistic);
+    const hasOpenActivity = Boolean(
+      m.segments?.some((seg) => seg.kind === "activity" && !seg.completedAt)
+    );
+    if (!hasStreaming && !hasOpenActivity) continue;
+    changed = true;
+    next[i] = {
+      ...m,
+      isStreaming: false,
+      optimistic: false,
+      ...(m.segments
+        ? {
+            segments: m.segments.map((seg) =>
+              seg.kind === "activity" && !seg.completedAt
+                ? { ...seg, completedAt: settledAt }
+                : seg
+            )
+          }
+        : {})
+    };
+  }
+  return changed ? next : messages;
 }
 
 /**
@@ -2977,6 +3098,10 @@ function buildMessagesFromEvents(
         }
         msg.isStreaming = false;
         msg.optimistic = false;
+        messages = settlePreviousTurnAssistantMessages(messages, msg.id, env.timestamp, {
+          runId: env.runId,
+          isImSession: Boolean(ev.sender?.kind === "bot" || ev.ticketId)
+        });
         saSlice = reduceSuperagentEvent(saSlice, env);
         break;
       }
@@ -3005,35 +3130,34 @@ function buildMessagesFromEvents(
         break;
       }
       case "tool.started": {
-        let matched = false;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const existingTc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
-          if (existingTc) {
-            if (ev.toolName && !existingTc.toolName) {
-              existingTc.toolName = ev.toolName;
-            }
-            existingTc.args = { ...existingTc.args, ...ev.args };
-            matched = true;
-            break;
-          }
-        }
-        if (!matched) {
-          const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
-          msg.toolCalls.push({
-            toolCallId: ev.toolCallId,
-            toolName: ev.toolName,
-            args: ev.args,
-            category: ev.category,
-            status: "running",
-            ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
-          });
-          msg.segments = appendToolToSegments(
-            msg.segments,
+        const turnMatch = findToolCallInCurrentTurn(messages, ev.toolCallId);
+        if (turnMatch) {
+          const targetMsg = messages[turnMatch.msgIdx]!;
+          const existingTc = targetMsg.toolCalls[turnMatch.tcIdx]!;
+          existingTc.args = { ...existingTc.args, ...ev.args };
+          targetMsg.segments = appendToolToSegments(
+            targetMsg.segments,
             ev.toolCallId,
             env.timestamp,
             ev.segmentIndex
           );
+          break;
         }
+        const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
+        msg.toolCalls.push({
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          args: ev.args,
+          category: ev.category,
+          status: "running",
+          ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+        });
+        msg.segments = appendToolToSegments(
+          msg.segments,
+          ev.toolCallId,
+          env.timestamp,
+          ev.segmentIndex
+        );
         break;
       }
       case "tool.updated": {
@@ -3067,22 +3191,10 @@ function buildMessagesFromEvents(
         break;
       }
       case "tool.completed": {
-        let matched = false;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
-          if (tc) {
-            if (ev.args) {
-              tc.args = { ...tc.args, ...ev.args };
-            }
-            tc.result = ev.result;
-            tc.durationMs = ev.durationMs;
-            tc.isError = ev.isError;
-            tc.status = "complete";
-            matched = true;
-          }
-        }
-        if (!matched) {
-          const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId);
+        const completed = completeMatchingToolCallsInMessages(messages, ev);
+        messages = completed.messages;
+        if (!completed.matched) {
+          const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
           msg.toolCalls.push({
             toolCallId: ev.toolCallId,
             toolName: ev.toolName,
@@ -12368,6 +12480,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             isStreaming: false,
             optimistic: false
           };
+          nextMsgs = settlePreviousTurnAssistantMessages(
+            nextMsgs,
+            nextMsgs[i]!.id,
+            env.timestamp,
+            {
+              runId: env.runId,
+              isImSession: isImActiveSession
+            }
+          );
           if (ev.content.trim()) {
             const oneLine = ev.content.replace(/\s+/g, " ").trim().slice(0, 72);
             nextPreviewUpdate = ev.sender?.name ? `${ev.sender.name}：${oneLine}` : oneLine;
@@ -12417,41 +12538,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         }
         case "tool.started": {
-          let matched = false;
-          for (let i = nextMsgs.length - 1; i >= 0; i--) {
-            const m = nextMsgs[i]!;
-            const existingTcIdx = m.toolCalls.findIndex(
-              (t) => t.toolCallId === ev.toolCallId
-            );
-            if (existingTcIdx >= 0) {
-              const updatedCalls = [...m.toolCalls];
-              const prevTc = updatedCalls[existingTcIdx]!;
-              updatedCalls[existingTcIdx] = {
-                ...prevTc,
-                ...(ev.toolName && !prevTc.toolName ? { toolName: ev.toolName } : {}),
-                args: { ...prevTc.args, ...ev.args }
-              };
-              nextMsgs[i] = { ...m, toolCalls: updatedCalls };
-              matched = true;
-              break;
-            }
-          }
-          if (!matched) {
-            const i = ensureTrailingAst(ev.messageId);
-            const existing = nextMsgs[i]!;
-            nextMsgs[i] = {
+          const turnMatch = findToolCallInCurrentTurn(nextMsgs, ev.toolCallId);
+          if (turnMatch) {
+            const existing = nextMsgs[turnMatch.msgIdx]!;
+            const nextToolCalls = [...existing.toolCalls];
+            nextToolCalls[turnMatch.tcIdx] = {
+              ...nextToolCalls[turnMatch.tcIdx]!,
+              args: { ...nextToolCalls[turnMatch.tcIdx]!.args, ...ev.args }
+            };
+            nextMsgs[turnMatch.msgIdx] = {
               ...existing,
-              toolCalls: [
-                ...existing.toolCalls,
-                {
-                  toolCallId: ev.toolCallId,
-                  toolName: ev.toolName,
-                  args: ev.args,
-                  category: ev.category,
-                  status: "running",
-                  ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
-                }
-              ],
+              toolCalls: nextToolCalls,
               segments: appendToolToSegments(
                 existing.segments,
                 ev.toolCallId,
@@ -12459,7 +12556,30 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                 ev.segmentIndex
               )
             };
+            break;
           }
+          const i = ensureTrailingAst(ev.messageId);
+          const existing = nextMsgs[i]!;
+          nextMsgs[i] = {
+            ...existing,
+            toolCalls: [
+              ...existing.toolCalls,
+              {
+                toolCallId: ev.toolCallId,
+                toolName: ev.toolName,
+                args: ev.args,
+                category: ev.category,
+                status: "running",
+                ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+              }
+            ],
+            segments: appendToolToSegments(
+              existing.segments,
+              ev.toolCallId,
+              env.timestamp,
+              ev.segmentIndex
+            )
+          };
           break;
         }
         case "tool.updated": {
@@ -12507,26 +12627,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         }
         case "tool.completed": {
-          let matched = false;
-          for (let i = nextMsgs.length - 1; i >= 0; i--) {
-            const m = nextMsgs[i]!;
-            const tcIdx = m.toolCalls.findIndex((t) => t.toolCallId === ev.toolCallId);
-            if (tcIdx >= 0) {
-              const updatedCalls = [...m.toolCalls];
-              const prevTc = updatedCalls[tcIdx]!;
-              updatedCalls[tcIdx] = {
-                ...prevTc,
-                ...(ev.args ? { args: { ...prevTc.args, ...ev.args } } : {}),
-                result: ev.result,
-                durationMs: ev.durationMs,
-                isError: ev.isError,
-                status: "complete"
-              };
-              nextMsgs[i] = { ...m, toolCalls: updatedCalls };
-              matched = true;
-            }
-          }
-          if (!matched) {
+          const completed = completeMatchingToolCallsInMessages(nextMsgs, ev);
+          nextMsgs = completed.messages;
+          if (!completed.matched) {
             const i = ensureTrailingAst(ev.messageId);
             const existing = nextMsgs[i]!;
             nextMsgs[i] = {

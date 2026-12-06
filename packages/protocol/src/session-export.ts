@@ -263,23 +263,34 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.started": {
+        let existingTc: ExportedToolCallSummary | undefined;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const m = messages[i]!;
+          if (m.role === "user") break;
+          const hit = m.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+          if (hit) {
+            existingTc = hit;
+            break;
+          }
+        }
+        if (existingTc) {
+          if (ev.args && Object.keys(ev.args).length > 0) {
+            existingTc.args = { ...existingTc.args, ...ev.args };
+          }
+          break;
+        }
         const msg = ev.messageId
           ? ensureAssistant(ev.messageId, env.seq, env.timestamp)
           : ensureLatestAssistant(env.seq, env.timestamp);
-        const existingTc = msg.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
-        if (!existingTc) {
-          msg.toolCalls.push({
-            toolCallId: ev.toolCallId,
-            toolName: ev.toolName,
-            category: ev.category,
-            status: "running",
-            args: ev.args ?? {},
-            seq: env.seq,
-            timestamp: env.timestamp
-          });
-        } else if (ev.args && Object.keys(ev.args).length > 0) {
-          existingTc.args = { ...existingTc.args, ...ev.args };
-        }
+        msg.toolCalls.push({
+          toolCallId: ev.toolCallId,
+          toolName: ev.toolName,
+          category: ev.category,
+          status: "running",
+          args: ev.args ?? {},
+          seq: env.seq,
+          timestamp: env.timestamp
+        });
         break;
       }
       case "tool.updated": {
@@ -305,19 +316,27 @@ export function reconstructExportMessages(
       }
       case "tool.completed": {
         let matched = false;
-        for (let i = messages.length - 1; i >= 0; i -= 1) {
-          const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
-          if (tc) {
-            matched = true;
-            if (ev.args && Object.keys(ev.args).length > 0) {
-              tc.args = { ...tc.args, ...ev.args };
+        const resolvedResult = ev.result || (toolOutputs.get(ev.toolCallId)?.join("") ?? "");
+        const updateMatchingToolCalls = (stopAtUser: boolean) => {
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const m = messages[i]!;
+            if (stopAtUser && m.role === "user") break;
+            for (const tc of m.toolCalls) {
+              if (tc.toolCallId !== ev.toolCallId) continue;
+              matched = true;
+              if (ev.args && Object.keys(ev.args).length > 0) {
+                tc.args = { ...tc.args, ...ev.args };
+              }
+              tc.result = resolvedResult;
+              tc.durationMs = ev.durationMs;
+              tc.isError = ev.isError;
+              tc.status = ev.isError ? "error" : "complete";
             }
-            tc.result = ev.result || (toolOutputs.get(ev.toolCallId)?.join("") ?? "");
-            tc.durationMs = ev.durationMs;
-            tc.isError = ev.isError;
-            tc.status = ev.isError ? "error" : "complete";
-            break;
           }
+        };
+        updateMatchingToolCalls(true);
+        if (!matched) {
+          updateMatchingToolCalls(false);
         }
         if (!matched) {
           const msg = ev.messageId
@@ -329,7 +348,7 @@ export function reconstructExportMessages(
             category: "system",
             status: ev.isError ? "error" : "complete",
             args: ev.args ?? {},
-            result: ev.result || (toolOutputs.get(ev.toolCallId)?.join("") ?? ""),
+            result: resolvedResult,
             durationMs: ev.durationMs,
             isError: ev.isError,
             seq: env.seq,

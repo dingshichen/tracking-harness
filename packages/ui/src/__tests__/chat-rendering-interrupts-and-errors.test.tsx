@@ -1960,6 +1960,278 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     });
   });
 
+  it("单回合连续两次命令审批在实时流、历史重复事件回放与终态收口下均不产生重复执行状态（Issue #415）", async () => {
+    const sessLive = makeSessionSummary("sess-415-live", "Live Sequential Approval", "idle");
+    const sessLegacyDup = makeSessionSummary("sess-415-legacy", "Legacy Duplicate Replay", "idle");
+    const ts = "2026-12-06T12:00:00.000Z";
+
+    const buildLegacyDuplicateEvents = (sessionId: string): HarnessEventEnvelope[] => [
+      {
+        seq: 1,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "message.user", messageId: "u-415", content: "执行两个需要审批的命令", attachments: [] }
+      },
+      {
+        seq: 2,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      },
+      {
+        seq: 3,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "token.delta", messageId: "ast-415-1", delta: "先执行命令 1。", segmentIndex: 0 }
+      },
+      {
+        seq: 4,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-415-cmd-1",
+          toolName: "execute",
+          args: { command: "echo one" },
+          category: "shell",
+          messageId: "ast-415-1",
+          segmentIndex: 1
+        }
+      },
+      {
+        seq: 5,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "awaiting_approval" }
+      },
+      {
+        seq: 6,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "approval.requested",
+          interruptId: "int-415-1",
+          toolName: "execute",
+          args: { command: "echo one" },
+          description: "Approve execute 1",
+          allowedDecisions: ["approve", "edit", "reject"]
+        }
+      },
+      // 模拟审批后历史遗留的跨消息重复 tool.started
+      {
+        seq: 7,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      },
+      {
+        seq: 8,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-415-cmd-1",
+          toolName: "execute",
+          args: { command: "echo one" },
+          category: "shell",
+          messageId: "ast-415-2",
+          segmentIndex: 0
+        }
+      },
+      {
+        seq: 9,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-415-cmd-1",
+          toolName: "execute",
+          result: "one",
+          durationMs: 12,
+          isError: false,
+          messageId: "ast-415-2"
+        }
+      },
+      {
+        seq: 10,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-415-cmd-2",
+          toolName: "execute",
+          args: { command: "echo two" },
+          category: "shell",
+          messageId: "ast-415-2",
+          segmentIndex: 0
+        }
+      },
+      {
+        seq: 11,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "awaiting_approval" }
+      },
+      {
+        seq: 12,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "approval.requested",
+          interruptId: "int-415-2",
+          toolName: "execute",
+          args: { command: "echo two" },
+          description: "Approve execute 2",
+          allowedDecisions: ["approve", "edit", "reject"]
+        }
+      },
+      {
+        seq: 13,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "running" }
+      },
+      {
+        seq: 14,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-415-cmd-2",
+          toolName: "execute",
+          args: { command: "echo two" },
+          category: "shell",
+          messageId: "ast-415-3",
+          segmentIndex: 0
+        }
+      },
+      {
+        seq: 15,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-415-cmd-2",
+          toolName: "execute",
+          result: "two",
+          durationMs: 15,
+          isError: false,
+          messageId: "ast-415-3"
+        }
+      },
+      {
+        seq: 16,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "message.completed",
+          messageId: "ast-415-3",
+          content: "全部命令执行完毕。"
+        }
+      },
+      {
+        seq: 17,
+        sessionId,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "idle" }
+      }
+    ];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get" && params?.sessionId === sessLegacyDup.id) {
+        return {
+          session: sessLegacyDup,
+          events: buildLegacyDuplicateEvents(sessLegacyDup.id),
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessLive, sessLegacyDup],
+      activeSessionId: sessLive.id,
+      activeSessionStatus: "idle",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 实时流输入含重复事件的序列：按 toolCallId 跨气泡去重并全部收口为 complete
+    act(() => {
+      for (const env of buildLegacyDuplicateEvents(sessLive.id)) {
+        useHarnessStore.getState().applyEventEnvelope(env);
+      }
+    });
+
+    const liveStoreMsgs = useHarnessStore.getState().messages.filter((m) => m.role === "assistant");
+    expect(liveStoreMsgs.every((m) => !m.isStreaming)).toBe(true);
+    expect(liveStoreMsgs.flatMap((m) => m.toolCalls.map((t) => t.toolCallId))).toEqual([
+      "tc-415-cmd-1",
+      "tc-415-cmd-2"
+    ]);
+    expect(liveStoreMsgs.flatMap((m) => m.toolCalls).every((t) => t.status === "complete")).toBe(true);
+    expect(container.querySelectorAll('[data-testid="agent-activity-bar"][data-activity-state="running"]')).toHaveLength(0);
+
+    // 2. 刷新回放路径（selectSession 重建）：同样精确去重且无残留 running
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessLegacyDup.id, false);
+    });
+    const replayStoreMsgs = useHarnessStore.getState().messages.filter((m) => m.role === "assistant");
+    expect(replayStoreMsgs.every((m) => !m.isStreaming)).toBe(true);
+    expect(replayStoreMsgs.flatMap((m) => m.toolCalls.map((t) => t.toolCallId))).toEqual([
+      "tc-415-cmd-1",
+      "tc-415-cmd-2"
+    ]);
+    expect(replayStoreMsgs.flatMap((m) => m.toolCalls).every((t) => t.status === "complete")).toBe(true);
+    expect(container.querySelectorAll('[data-testid="agent-activity-bar"][data-activity-state="running"]')).toHaveLength(0);
+
+    const toggles = screen.getAllByTestId("agent-activity-toggle");
+    for (const toggle of toggles) {
+      if (toggle.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(toggle);
+      }
+    }
+    expect(container.querySelectorAll('[data-tool-call-id="tc-415-cmd-1"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-tool-call-id="tc-415-cmd-2"]')).toHaveLength(1);
+    expect(
+      container.querySelector('[data-tool-call-id="tc-415-cmd-1"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+    expect(
+      container.querySelector('[data-tool-call-id="tc-415-cmd-2"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+  });
+
   it("跨消息重复 tool.started 与同 runId 统计胶囊在回放和实时流路径下自动去重 (#415)", async () => {
     const sessReplay = makeSessionSummary("sess-415-replay", "Replay Duplicate Tools");
     const sessLive = makeSessionSummary("sess-415-live", "Live Duplicate Tools");
