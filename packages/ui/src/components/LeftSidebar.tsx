@@ -32,6 +32,7 @@ import {
 import {
   DEFAULT_BOT_AVATAR,
   type BotAvatar,
+  type BotSummary,
   type SessionGroup,
   type SessionGroupReference,
   type SessionSummary,
@@ -270,6 +271,7 @@ export const LeftSidebar: React.FC = () => {
     orgMembers,
     refreshCloudBotsAndMembers,
     createCloudBot,
+    updateCloudBot,
     deleteCloudBot,
     openOrCreateUserDm,
     createCloudGroupSession,
@@ -298,15 +300,16 @@ export const LeftSidebar: React.FC = () => {
   const contactsBtnRef = useRef<HTMLButtonElement>(null);
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [newPresetMenuOpen, setNewPresetMenuOpen] = useState(false);
-  const [botCreateDialogOpen, setBotCreateDialogOpen] = useState(false);
+  const [botDialog, setBotDialog] = useState<{ botId?: string } | null>(null);
+  const editingBotId = botDialog?.botId;
+  const botAction = editingBotId ? "保存" : "创建";
   const [botNameDraft, setBotNameDraft] = useState("");
   const [botInstructionsDraft, setBotInstructionsDraft] = useState("");
   const [botAvatarDraft, setBotAvatarDraft] = useState<BotAvatar>(DEFAULT_BOT_AVATAR);
   const [botAvatarTouched, setBotAvatarTouched] = useState(false);
-  const [botAvatarPickerOpen, setBotAvatarPickerOpen] = useState(false);
   const [botAvatarUploading, setBotAvatarUploading] = useState(false);
-  const [botCreateSubmitting, setBotCreateSubmitting] = useState(false);
-  const [botCreateError, setBotCreateError] = useState<string | null>(null);
+  const [botSubmitting, setBotSubmitting] = useState(false);
+  const [botFormError, setBotFormError] = useState<string | null>(null);
   const [groupChatDialogOpen, setGroupChatDialogOpen] = useState(false);
   const [groupChatTitleDraft, setGroupChatTitleDraft] = useState("");
   const [selectedGroupUserIds, setSelectedGroupUserIds] = useState<string[]>([]);
@@ -501,16 +504,16 @@ export const LeftSidebar: React.FC = () => {
   const canSwitchCloudMode =
     canSwitchCloudExecutionMode(platformBridge) && Boolean(currentUser);
 
-  const openCreateBotDialog = () => {
-    setBotNameDraft("");
-    setBotInstructionsDraft("");
-    setBotAvatarDraft(DEFAULT_BOT_AVATAR);
+  const openBotDialog = (bot?: BotSummary) => {
+    setBotNameDraft(bot?.name ?? "");
+    setBotInstructionsDraft(bot?.instructions ?? "");
+    setBotAvatarDraft(bot?.avatar ?? DEFAULT_BOT_AVATAR);
     setBotAvatarTouched(false);
-    setBotAvatarPickerOpen(false);
     setBotAvatarUploading(false);
-    setBotCreateError(null);
-    setBotCreateDialogOpen(true);
+    setBotFormError(null);
+    setBotDialog({ botId: bot?.id });
   };
+  const openCreateBotDialog = () => openBotDialog();
 
   const openCreateGroupDialog = () => {
     setGroupChatTitleDraft("");
@@ -548,16 +551,10 @@ export const LeftSidebar: React.FC = () => {
     setGroupRefPathDraft("");
   };
 
-  const resolveBotDeleteTarget = (
-    item: SessionSummary
-  ): { botId: string; title: string } | null => {
-    if (item.kind !== "bot_dm" || !item.botId) return null;
-    const matchedBot = bots.find((b) => b.id === item.botId);
-    if (!matchedBot || matchedBot.isOwner === false) return null;
-    return {
-      botId: matchedBot.id,
-      title: matchedBot.name || item.title
-    };
+  const resolveOwnedBot = (item: SessionSummary): BotSummary | undefined => {
+    if (item.kind !== "bot_dm" || !item.botId) return undefined;
+    const bot = botsById.get(item.botId);
+    return bot?.isOwner === false ? undefined : bot;
   };
 
   const resolveGroupExitAction = (item: SessionSummary): "dissolve" | "leave" | null => {
@@ -573,11 +570,11 @@ export const LeftSidebar: React.FC = () => {
 
   const requestDeleteSession = (item: SessionSummary) => {
     if (item.kind === "bot_dm") {
-      const botTarget = resolveBotDeleteTarget(item);
-      if (!botTarget) return;
+      const bot = resolveOwnedBot(item);
+      if (!bot) return;
       setDeleteError(null);
       setDeletingSession(false);
-      setDeleteTarget({ kind: "bot", botId: botTarget.botId, title: botTarget.title });
+      setDeleteTarget({ kind: "bot", botId: bot.id, title: bot.name || item.title });
       return;
     }
     if (item.kind === "group") {
@@ -614,6 +611,7 @@ export const LeftSidebar: React.FC = () => {
    */
   const buildSessionContextMenu = (item: SessionSummary): ContextMenuItem[] => {
     const isImSession = isBotOrGroupSession(item);
+    const ownedBot = resolveOwnedBot(item);
     const groupChildren: ContextMenuItem[] = [];
     if (!isImSession) {
       for (const grp of sessionGroups) {
@@ -672,6 +670,9 @@ export const LeftSidebar: React.FC = () => {
           void toggleSessionPin(item.id);
         }
       },
+      ...(ownedBot && executionMode === "cloud"
+        ? [{ id: "bot-edit", label: "修改", onSelect: () => openBotDialog(ownedBot) }]
+        : []),
       ...(item.kind === "bot_dm" || item.kind === "user_dm"
         ? []
         : [
@@ -752,7 +753,7 @@ export const LeftSidebar: React.FC = () => {
         }
       },
       ...(item.kind === "bot_dm"
-        ? resolveBotDeleteTarget(item)
+        ? ownedBot
           ? [
               {
                 id: "session-delete",
@@ -887,7 +888,7 @@ export const LeftSidebar: React.FC = () => {
             e.preventDefault();
             requestArchiveToggle(item);
           } else if (k === "d" || e.key === "Delete") {
-            if (item.kind === "bot_dm" && !resolveBotDeleteTarget(item)) return;
+            if (item.kind === "bot_dm" && !resolveOwnedBot(item)) return;
             if (item.kind === "group" && !resolveGroupExitAction(item)) return;
             e.preventDefault();
             requestDeleteSession(item);
@@ -2380,119 +2381,108 @@ export const LeftSidebar: React.FC = () => {
         </ModalBackdrop>
       )}
 
-      {/* 云端创建 Bot 轻量弹窗 */}
-      {executionMode === "cloud" && botCreateDialogOpen && (
+      {executionMode === "cloud" && botDialog && (
         <ModalBackdrop
-          title="创建 Bot"
+          title={editingBotId ? "修改 Bot" : "创建 Bot"}
           maxWidthClass="max-w-md"
           onClose={() => {
-            if (botCreateSubmitting || botAvatarUploading) return;
-            setBotCreateDialogOpen(false);
+            if (botSubmitting || botAvatarUploading) return;
+            setBotDialog(null);
           }}
         >
           <form
-            data-testid="create-bot-dialog-form"
+            data-testid={editingBotId ? "edit-bot-dialog-form" : "create-bot-dialog-form"}
             className="space-y-3"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (botCreateSubmitting || botAvatarUploading) return;
+              if (botSubmitting || botAvatarUploading) return;
               const trimmedName = botNameDraft.trim();
               if (!trimmedName) {
-                setBotCreateError("请填写名字");
+                setBotFormError("请填写名字");
                 return;
               }
-              setBotCreateSubmitting(true);
-              setBotCreateError(null);
-              void (async () => {
-                try {
-                  await createCloudBot({
-                    name: trimmedName,
-                    instructions: botInstructionsDraft,
-                    ...(botAvatarTouched ? { avatar: toBotAvatarInput(botAvatarDraft) } : {})
-                  });
-                  setBotCreateDialogOpen(false);
-                } catch (err) {
-                  setBotCreateError(normalizeBotAvatarError(err, "创建失败，请稍后重试"));
-                } finally {
-                  setBotCreateSubmitting(false);
+              setBotSubmitting(true);
+              setBotFormError(null);
+              const input = {
+                name: trimmedName,
+                instructions: botInstructionsDraft,
+                ...(botAvatarTouched ? { avatar: toBotAvatarInput(botAvatarDraft) } : {})
+              };
+              try {
+                if (editingBotId) {
+                  await updateCloudBot({ botId: editingBotId, ...input });
+                } else {
+                  await createCloudBot(input);
                 }
-              })();
+                setBotDialog(null);
+              } catch (err) {
+                setBotFormError(normalizeBotAvatarError(err, `${botAction}失败，请稍后重试`));
+              } finally {
+                setBotSubmitting(false);
+              }
             }}
           >
-            <div className="flex items-start gap-3">
-              <button
-                type="button"
-                data-testid="create-bot-avatar-trigger"
-                aria-label="头像"
-                aria-expanded={botAvatarPickerOpen}
-                disabled={botCreateSubmitting || botAvatarUploading}
-                onClick={() => setBotAvatarPickerOpen((prev) => !prev)}
-                className={`mt-5 shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  botAvatarPickerOpen ? "ring-2 ring-accent" : ""
-                }`}
-              >
+            <fieldset className="min-w-0 space-y-2">
+              <legend className="mx-auto text-xs font-medium text-fg-secondary">头像</legend>
+              <div className="flex justify-center">
                 <BotAvatarView
                   avatar={botAvatarDraft}
                   name={botNameDraft || "Bot"}
                   size="lg"
                   testId="create-bot-avatar-preview"
                 />
-              </button>
-              <div className="min-w-0 flex-1 space-y-3">
-                <div>
-                  <label
-                    htmlFor="create-bot-name-input"
-                    className="mb-1 block text-xs font-medium text-fg-secondary"
-                  >
-                    名字
-                  </label>
-                  <Input
-                    id="create-bot-name-input"
-                    autoFocus
-                    fullWidth
-                    data-testid="create-bot-name-input"
-                    value={botNameDraft}
-                    onChange={(e) => {
-                      setBotNameDraft(e.target.value);
-                      setBotCreateError(null);
-                    }}
-                  />
-                </div>
-                {botAvatarPickerOpen && (
-                  <BotAvatarPicker
-                    value={botAvatarDraft}
-                    disabled={botCreateSubmitting}
-                    onChange={(next) => {
-                      setBotAvatarDraft(next);
-                      setBotAvatarTouched(true);
-                      setBotCreateError(null);
-                    }}
-                    onUploadingChange={setBotAvatarUploading}
-                    onError={setBotCreateError}
-                  />
-                )}
-                <div>
-                  <label
-                    htmlFor="create-bot-instructions-input"
-                    className="mb-1 block text-xs font-medium text-fg-secondary"
-                  >
-                    职责
-                  </label>
-                  <Textarea
-                    id="create-bot-instructions-input"
-                    rows={3}
-                    fullWidth
-                    data-testid="create-bot-instructions-input"
-                    value={botInstructionsDraft}
-                    onChange={(e) => setBotInstructionsDraft(e.target.value)}
-                    className="resize-none"
-                  />
-                </div>
               </div>
+              <BotAvatarPicker
+                value={botAvatarDraft}
+                disabled={botSubmitting}
+                onChange={(next) => {
+                  setBotAvatarDraft(next);
+                  setBotAvatarTouched(true);
+                  setBotFormError(null);
+                }}
+                onUploadingChange={setBotAvatarUploading}
+                onError={setBotFormError}
+              />
+            </fieldset>
+            <div>
+              <label
+                htmlFor="create-bot-name-input"
+                className="mb-1 block text-xs font-medium text-fg-secondary"
+              >
+                名字
+              </label>
+              <Input
+                id="create-bot-name-input"
+                autoFocus
+                fullWidth
+                data-testid="create-bot-name-input"
+                value={botNameDraft}
+                onChange={(e) => {
+                  setBotNameDraft(e.target.value);
+                  setBotFormError(null);
+                }}
+              />
             </div>
-            {botCreateError && (
+            <div>
+              <label
+                htmlFor="create-bot-instructions-input"
+                className="mb-1 block text-xs font-medium text-fg-secondary"
+              >
+                职责
+              </label>
+              <Textarea
+                id="create-bot-instructions-input"
+                rows={3}
+                fullWidth
+                data-testid="create-bot-instructions-input"
+                value={botInstructionsDraft}
+                onChange={(e) => setBotInstructionsDraft(e.target.value)}
+                className="resize-none"
+              />
+            </div>
+            {botFormError && (
               <p role="alert" className="text-xs text-danger">
-                {botCreateError}
+                {botFormError}
               </p>
             )}
             <div className="flex justify-end gap-2 pt-1">
@@ -2500,8 +2490,8 @@ export const LeftSidebar: React.FC = () => {
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={botCreateSubmitting || botAvatarUploading}
-                onClick={() => setBotCreateDialogOpen(false)}
+                disabled={botSubmitting || botAvatarUploading}
+                onClick={() => setBotDialog(null)}
               >
                 取消
               </Button>
@@ -2510,9 +2500,9 @@ export const LeftSidebar: React.FC = () => {
                 variant="primary"
                 size="sm"
                 data-testid="create-bot-submit-btn"
-                disabled={botCreateSubmitting || botAvatarUploading || !botNameDraft.trim()}
+                disabled={botSubmitting || botAvatarUploading || !botNameDraft.trim()}
               >
-                {botCreateSubmitting ? "创建中..." : "创建"}
+                {botSubmitting ? `${botAction}中...` : botAction}
               </Button>
             </div>
           </form>

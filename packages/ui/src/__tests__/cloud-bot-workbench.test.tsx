@@ -3528,10 +3528,13 @@ describe("cloud bot & group chat workbench UI", () => {
         </ContextMenuProvider>
       );
 
-      // 1) 打开创建弹窗：默认聚焦名字与职责，头像选择器收起，不含裁剪向导或说明文案
+      // 1) 打开创建弹窗即可设置头像，不含裁剪向导或说明文案
       fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
       const form1 = screen.getByTestId("create-bot-dialog-form");
-      expect(within(form1).queryByTestId("bot-avatar-picker")).toBeNull();
+      const avatarSettings = within(form1).getByRole("group", { name: "头像" });
+      expect(within(avatarSettings).getByRole("group", { name: "预置形象" })).toBeTruthy();
+      expect(within(avatarSettings).getByRole("group", { name: "头像颜色" })).toBeTruthy();
+      expect(within(avatarSettings).getByRole("button", { name: "上传图片" })).toBeTruthy();
       expect(within(form1).queryByText(/裁剪/)).toBeNull();
 
       // 不选头像直接创建 -> bot.create 省略 avatar，使用默认预置头像
@@ -3550,11 +3553,9 @@ describe("cloud bot & group chat workbench UI", () => {
         });
       });
 
-      // 2) 再次打开创建弹窗：展开紧凑选择器，切换预置形象与颜色，验证非法文件提示，然后上传 PNG 即用
+      // 2) 再次打开创建弹窗：直接切换预置形象与颜色，验证非法文件提示，然后上传 PNG 即用
       fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
       const form2 = screen.getByTestId("create-bot-dialog-form");
-      fireEvent.click(within(form2).getByTestId("create-bot-avatar-trigger"));
-      expect(within(form2).getByTestId("bot-avatar-picker")).toBeTruthy();
 
       fireEvent.click(within(form2).getByTestId("bot-avatar-preset-compass"));
       fireEvent.click(within(form2).getByTestId("bot-avatar-color-ocean"));
@@ -4397,14 +4398,11 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.click(screen.getByTestId("sidebar-bots-section-add-btn"));
       const nameInput = screen.getByTestId("create-bot-name-input");
       const instInput = screen.getByTestId("create-bot-instructions-input");
-      const avatarTrigger = screen.getByTestId("create-bot-avatar-trigger");
       expect(nameInput.className).toContain("w-full");
       expect(instInput.className).toContain("w-full");
       expect(instInput.className).toContain("resize-none");
       expect(nameInput.getAttribute("placeholder")).toBeNull();
       expect(instInput.getAttribute("placeholder")).toBeNull();
-      expect(avatarTrigger.getAttribute("title")).toBeNull();
-      expect(avatarTrigger.getAttribute("aria-label")).toBe("头像");
       fireEvent.keyDown(window, { key: "Escape" });
 
       fireEvent.click(screen.getByTestId("sidebar-group-chats-section-add-btn"));
@@ -5892,8 +5890,11 @@ describe("cloud bot & group chat workbench UI", () => {
     }
   });
 
-  it("shows 删除 Bot with permanent confirmation for creator bot_dm in LeftSidebar and hides delete for shared bot_dm (#343)", async () => {
+  it("edits an owned Bot from its row actions and only allows its creator to edit or delete it (#343)", async () => {
     const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "bot.update") {
+        return { ...ownBot, ...params };
+      }
       if (method === "bot.delete") {
         return { deleted: true, botId: params?.botId };
       }
@@ -5907,8 +5908,8 @@ describe("cloud bot & group chat workbench UI", () => {
       id: "bot_own_343",
       name: "我的测试助手",
       dmSessionId: "sess_dm_own_343",
-      instructions: "",
-      memoryContent: "",
+      instructions: "负责测试安排",
+      memoryContent: "保留此记忆",
       isOwner: true,
       shareScope: "org",
       avatar: { kind: "preset", presetId: "compass", color: "terracotta" },
@@ -5997,11 +5998,12 @@ describe("cloud bot & group chat workbench UI", () => {
       </ContextMenuProvider>
     );
 
-    // 1. 他人共享 Bot：右键菜单不显示删除项
+    // 1. 他人共享 Bot：不显示修改或删除项
     const otherRow = document.querySelector('[data-session-id="sess_dm_other_343"]') as HTMLElement;
     expect(otherRow).toBeTruthy();
-    fireEvent.contextMenu(otherRow, { clientX: 120, clientY: 220 });
+    fireEvent.click(within(otherRow).getByRole("button", { name: `对话操作：${otherBot.name}` }));
     const otherMenu = await screen.findByRole("menu", { name: "上下文菜单" });
+    expect(within(otherMenu).queryByRole("menuitem", { name: "修改" })).toBeNull();
     expect(within(otherMenu).queryByText("删除 Bot")).toBeNull();
     expect(within(otherMenu).queryByText("删除对话")).toBeNull();
     expect(within(otherMenu).queryByText("删除")).toBeNull();
@@ -6018,12 +6020,40 @@ describe("cloud bot & group chat workbench UI", () => {
     const directMenu = await screen.findByRole("menu", { name: "上下文菜单" });
     expect(within(directMenu).getByText(/删除/)).toBeTruthy();
 
-    // 3. 自己创建的 Bot：右键显示「删除 Bot」，二次确认后调用 bot.delete 并从群聊移除
+    // 3. 自己创建的 Bot：从操作菜单打开修改表单并保存
     const ownRow = document.querySelector('[data-session-id="sess_dm_own_343"]') as HTMLElement;
     expect(ownRow).toBeTruthy();
-    fireEvent.contextMenu(ownRow, { clientX: 120, clientY: 180 });
+    fireEvent.click(within(ownRow).getByRole("button", { name: `对话操作：${ownBot.name}` }));
     const ownMenu = await screen.findByRole("menu", { name: "上下文菜单" });
-    fireEvent.click(within(ownMenu).getByText("删除 Bot"));
+    fireEvent.click(within(ownMenu).getByRole("menuitem", { name: "修改" }));
+
+    const editDialog = screen.getByRole("dialog", { name: "修改 Bot" });
+    const nameInput = within(editDialog).getByLabelText<HTMLInputElement>("名字");
+    const instructionsInput = within(editDialog).getByLabelText<HTMLTextAreaElement>("职责");
+    expect(nameInput.value).toBe(ownBot.name);
+    expect(instructionsInput.value).toBe(ownBot.instructions);
+    expect(within(editDialog).getByRole("button", { name: "形象：指南" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.change(nameInput, { target: { value: "更新后的助手" } });
+    fireEvent.change(instructionsInput, { target: { value: "负责验收" } });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "颜色：海蓝" }));
+    fireEvent.click(within(editDialog).getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(callSpy).toHaveBeenCalledWith("bot.update", {
+        botId: ownBot.id,
+        name: "更新后的助手",
+        instructions: "负责验收",
+        avatar: { kind: "preset", presetId: "compass", color: "ocean" }
+      });
+      expect(screen.queryByRole("dialog", { name: "修改 Bot" })).toBeNull();
+      expect(within(ownRow).getByRole("button", { name: "对话操作：更新后的助手" })).toBeTruthy();
+    });
+
+    // 4. 右键仍可永久删除自己的 Bot，并从群聊移除
+    fireEvent.contextMenu(ownRow, { clientX: 120, clientY: 180 });
+    const deleteMenu = await screen.findByRole("menu", { name: "上下文菜单" });
+    fireEvent.click(within(deleteMenu).getByText("删除 Bot"));
 
     const dialogText = document.body.textContent ?? "";
     expect(dialogText).toContain("永久");
