@@ -451,4 +451,49 @@ export class ToolCallStreamAssembler {
   hasStarted(toolCallId: string): boolean {
     return Boolean(this.byId.get(toolCallId)?.emittedStarted);
   }
+
+  /**
+   * 在中断（审批 / 澄清 / 人工接管）恢复续跑时预置本回合此前已发射 `tool.started` 的工具状态，
+   * 使 LangGraph `HumanInTheLoopMiddleware.after_model` 回放旧 `AIMessage` 时不再重复发射 `tool.started`，
+   * 同时保留原有参数供后续 `tool.completed` 补全或 `edit` 决策仅触发 `tool.updated`。
+   *
+   * @author ding.shichen
+   */
+  seedStartedToolCall(
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown> = {}
+  ): void {
+    const id = toolCallId.trim();
+    if (!id) return;
+    const normalizedArgs =
+      args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    const existing = this.byId.get(id);
+    if (existing) {
+      if (toolName.trim()) {
+        existing.toolName = toolName.trim();
+      }
+      existing.emittedStarted = true;
+      if (Object.keys(normalizedArgs).length > 0) {
+        let prevArgs: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(existing.lastEmittedArgsJson);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            prevArgs = parsed as Record<string, unknown>;
+          }
+        } catch {
+          // ignore
+        }
+        existing.lastEmittedArgsJson = JSON.stringify({ ...prevArgs, ...normalizedArgs });
+      }
+      return;
+    }
+    this.byId.set(id, {
+      toolCallId: id,
+      toolName: toolName.trim() || "tool",
+      rawArgsBuffer: "",
+      emittedStarted: true,
+      lastEmittedArgsJson: JSON.stringify(normalizedArgs)
+    });
+  }
 }

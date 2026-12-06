@@ -7714,6 +7714,44 @@ async function main() {
         if (detailAfterApproval?.session?.status !== "idle") {
           throw new Error(`18c1 审批恢复后会话状态应为 idle，实际: ${detailAfterApproval?.session?.status}`);
         }
+        const approvalEvents = Array.isArray(detailAfterApproval?.events) ? detailAfterApproval.events : [];
+        const startedToolCounts = new Map();
+        const approvalAstMessageIds = new Set();
+        for (const env of approvalEvents) {
+          const ev = env?.event;
+          if (!ev) continue;
+          if (ev.type === "tool.started") {
+            startedToolCounts.set(ev.toolCallId, (startedToolCounts.get(ev.toolCallId) ?? 0) + 1);
+          }
+          if (
+            (ev.type === "reasoning.delta" ||
+              ev.type === "token.delta" ||
+              ev.type === "tool.started" ||
+              ev.type === "tool.completed" ||
+              ev.type === "message.completed") &&
+            ev.messageId
+          ) {
+            approvalAstMessageIds.add(ev.messageId);
+          }
+        }
+        for (const [tcId, cnt] of startedToolCounts.entries()) {
+          if (cnt > 1) {
+            throw new Error(`18c1 审批恢复后 tool.started 出现重复 (${tcId}: ${cnt} 次)`);
+          }
+        }
+        if (approvalAstMessageIds.size !== 1) {
+          throw new Error(`18c1 审批恢复后应保持单个助手消息 ID，实际: ${Array.from(approvalAstMessageIds).join(",")}`);
+        }
+        const runningBarsB = await pageB.locator('[data-testid="agent-activity-bar"][data-activity-state="running"]').count();
+        const runningBarsA = await page.locator('[data-testid="agent-activity-bar"][data-activity-state="running"]').count();
+        if (runningBarsB > 0 || runningBarsA > 0) {
+          throw new Error(`18c1 审批完成后不应残留 running 状态条 (A=${runningBarsA}, B=${runningBarsB})`);
+        }
+        const astCountB = await pageB.locator('[data-message-role="assistant"]').count();
+        if (astCountB !== 1) {
+          throw new Error(`18c1 审批完成后助手消息数量应为 1，实际: ${astCountB}`);
+        }
+        const approvalAfterShot = await snap(pageB, "18c-remote-takeover-approval-after.png");
         const writtenApprovalFile = await rpc18(
           "workspace.readFile",
           { sessionId: sApprovalId, path: "/remote-approval-173.md" },
@@ -7965,6 +8003,7 @@ async function main() {
           abortDeviceAShot,
           steerSyncedShot,
           approvalDeviceBShot,
+          approvalAfterShot,
           telemetry: steerTelemetry,
           abortTelemetry,
           approvalTelemetry,
