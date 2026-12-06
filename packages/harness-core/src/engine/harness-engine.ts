@@ -270,8 +270,11 @@ interface PendingInterruptInfo {
   approvalSource?: "custom" | "hitl";
   toolName?: string;
   hitlToolCount?: number;
+  hitlToolNames?: string[];
   traceRunId?: string;
   activeSkillId?: string;
+  assistantMessageId?: string;
+  emittedAiMessageIds?: string[];
 }
 
 interface ResolvedModelExecutionTarget {
@@ -2327,8 +2330,10 @@ export class HarnessEngine {
         break;
       }
     }
+    const restoredTurn = restoreInterruptedTurnState(effectiveEvents);
     for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i]!.event;
+      const env = events[i]!;
+      const ev = env.event;
       if (
         ev.type === "takeover.resolved" ||
         (ev.type === "session.status" &&
@@ -2349,6 +2354,9 @@ export class HarnessEngine {
           approvalSource: "custom",
           toolName: ev.toolName,
           hitlToolCount: 1,
+          hitlToolNames: [ev.toolName],
+          traceRunId: env.runId,
+          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
           ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
@@ -2362,6 +2370,8 @@ export class HarnessEngine {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "clarification",
+          traceRunId: env.runId,
+          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
           ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
@@ -2375,6 +2385,8 @@ export class HarnessEngine {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "takeover",
+          traceRunId: env.runId,
+          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
           ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
@@ -3435,33 +3447,36 @@ export class HarnessEngine {
         ...(normalizedSwitchMode ? { switchPermissionMode: normalizedSwitchMode } : {})
       };
       const ids = pending.interruptIds ?? [pending.interruptId];
-      if (ids.length > 1) {
-        command = new Command({
-          resume: Object.fromEntries(ids.map((id) => [id, resumePayload]))
-        });
-      } else {
-        command = new Command({ resume: resumePayload });
-      }
+      command = new Command({
+        resume:
+          ids.length > 1
+            ? Object.fromEntries(ids.map((id) => [id, resumePayload]))
+            : resumePayload
+      });
     } else {
-      const decisionObj =
+      const count = Math.max(1, pending.hitlToolCount ?? 1);
+      const decisions = Array.from({ length: count }, (_, idx) =>
         input.decision === "approve"
           ? { type: "approve" }
           : input.decision === "edit"
-            ? { type: "edit", editedAction: { args: input.editedArgs ?? {} } }
-            : { type: "reject", message: input.note ?? "Rejected by user" };
-
-      const count = Math.max(1, pending.hitlToolCount ?? 1);
-      command = new Command({
-        resume: {
-          decisions: Array.from({ length: count }, () => decisionObj)
-        }
-      });
+            ? {
+                type: "edit",
+                editedAction: {
+                  name: pending.hitlToolNames?.[idx] ?? pending.hitlToolNames?.[0] ?? "tool",
+                  args: input.editedArgs ?? {}
+                }
+              }
+            : { type: "reject", message: input.note ?? "Rejected by user" }
+      );
+      command = new Command({ resume: { decisions } });
     }
 
     await this.transitionStatus(input.sessionId, runId, "running", "Approval resolved");
     void this.executeAgentGraph(input.sessionId, runId, command, {
       reuseTracer: true,
-      activeSkillId: pending.activeSkillId
+      activeSkillId: pending.activeSkillId,
+      resumeAssistantMessageId: pending.assistantMessageId,
+      priorEmittedAiMessageIds: pending.emittedAiMessageIds
     });
     return { resumed: true };
   }
@@ -3493,7 +3508,12 @@ export class HarnessEngine {
       input.sessionId,
       runId,
       new Command({ resume: input.answers }),
-      { reuseTracer: true, activeSkillId: pending.activeSkillId }
+      {
+        reuseTracer: true,
+        activeSkillId: pending.activeSkillId,
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds
+      }
     );
     return { resumed: true };
   }
@@ -3541,7 +3561,12 @@ export class HarnessEngine {
           note: input.note
         }
       }),
-      { reuseTracer: true, activeSkillId: pending.activeSkillId }
+      {
+        reuseTracer: true,
+        activeSkillId: pending.activeSkillId,
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds
+      }
     );
     return { resumed: true };
   }
@@ -4329,6 +4354,8 @@ export class HarnessEngine {
       reuseTracer?: boolean;
       userPromptPreview?: string;
       activeSkillId?: string;
+      resumeAssistantMessageId?: string;
+      priorEmittedAiMessageIds?: string[];
     }
   ): Promise<void> {
     const controller = new AbortController();
@@ -4405,11 +4432,18 @@ export class HarnessEngine {
         signal: controller.signal
       });
 
-      const assistantMessageId = createId("msg_ast");
-      let accumulatedText = "";
-      let accumulatedReasoning = "";
-      const toolStartTimes = new Map<string, number>();
       const effectiveExistingEvents = resolveEffectiveEvents(existingEvents);
+      const isResumingTurn = Boolean(meta?.reuseTracer || meta?.resumeAssistantMessageId);
+      const restoredTurnState = isResumingTurn
+        ? restoreInterruptedTurnState(effectiveExistingEvents, meta?.resumeAssistantMessageId)
+        : null;
+      const assistantMessageId =
+        restoredTurnState?.assistantMessageId ??
+        meta?.resumeAssistantMessageId ??
+        createId("msg_ast");
+      let accumulatedText = restoredTurnState?.accumulatedText ?? "";
+      let accumulatedReasoning = restoredTurnState?.accumulatedReasoning ?? "";
+      const toolStartTimes = new Map<string, number>();
       const completedToolCallIds = new Set<string>(
         effectiveExistingEvents.flatMap((env) =>
           env.event.type === "tool.completed" ? [env.event.toolCallId] : []
@@ -4434,15 +4468,38 @@ export class HarnessEngine {
           items
         });
       };
-      const activeTaskToolCallIds: string[] = [];
+      const activeTaskToolCallIds: string[] = [
+        ...(restoredTurnState?.activeTaskToolCallIds.filter(
+          (id) => !completedToolCallIds.has(id)
+        ) ?? [])
+      ];
       const subgraphParentToolCallIdByNs = new Map<string, string>();
       const toolAssembler = new ToolCallStreamAssembler();
+      if (restoredTurnState) {
+        for (const [toolCallId, info] of restoredTurnState.startedTools.entries()) {
+          toolAssembler.seedExistingToolCall(toolCallId, info.toolName, info.args);
+          toolStartTimes.set(toolCallId, info.startedAtMs);
+        }
+      }
       const thinkParser = new ThinkTagStreamParser();
       const streamedMessageIds = new Set<string>();
+      const priorEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
+      const currentRunEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
+      const isHitlAfterModelNode = (nodeName: unknown): boolean =>
+        typeof nodeName === "string" && nodeName.includes("HumanInTheLoopMiddleware");
+      const areAllDirectToolCallsAlreadyStarted = (msg: BaseMessage): boolean => {
+        const calls = (msg as AIMessage).tool_calls;
+        if (!Array.isArray(calls) || calls.length === 0) return false;
+        return calls.every((tc) => {
+          const id = typeof tc?.id === "string" ? tc.id.trim() : "";
+          return Boolean(id) && toolAssembler.hasStarted(id);
+        });
+      };
       let activeAiStepKey = "";
       let currentStepHadStream = false;
-      let currentSegmentIndex = 0;
-      let currentSegmentKind: "none" | "activity" | "text" = "none";
+      let currentSegmentIndex = restoredTurnState?.currentSegmentIndex ?? 0;
+      let currentSegmentKind: "none" | "activity" | "text" =
+        restoredTurnState?.currentSegmentKind ?? "none";
       const usageTracker = new TurnUsageTracker();
       let emittedAssistantMessage = false;
 
@@ -4632,6 +4689,18 @@ export class HarnessEngine {
             const msgType = msgChunk.getType?.() ?? "";
 
             if (msgType === "ai" || msgType === "AIMessageChunk") {
+              const isPriorEmittedAi =
+                Boolean(msgChunk.id) && priorEmittedAiMessageIds.has(msgChunk.id!);
+              if (isHitlAfterModelNode(metaRec.langgraph_node) || isPriorEmittedAi) {
+                if (!isSubgraph) {
+                  const hitlActions = toolAssembler.ingestStreamChunk(
+                    msgChunk,
+                    `hitl:${String(metaRec.run_id ?? msgChunk.id ?? "ai")}`
+                  );
+                  await emitToolStreamActions(hitlActions);
+                }
+                continue;
+              }
               usageTracker.recordStreamChunk(msgChunk, msgMeta);
 
               if (isSubgraph) {
@@ -4704,7 +4773,7 @@ export class HarnessEngine {
             }
 
             // 检查节点更新中是否包含 todos、完整 AIMessage 工具参数对账、非流式回退或 __interrupt__
-            for (const nodeVal of Object.values(updatesObj)) {
+            for (const [nodeName, nodeVal] of Object.entries(updatesObj)) {
               if (nodeVal && typeof nodeVal === "object") {
                 if (
                   "messages" in nodeVal &&
@@ -4720,12 +4789,27 @@ export class HarnessEngine {
                     thinkParser.reset();
                     activeAiStepKey = "";
 
-                    usageTracker.recordUpdateMessage(lastMsg);
+                    const isHitlEcho =
+                      isHitlAfterModelNode(nodeName) ||
+                      Boolean(lastMsg.id && priorEmittedAiMessageIds.has(lastMsg.id)) ||
+                      (isResumingTurn &&
+                        !currentStepHadStream &&
+                        !(lastMsg.id && streamedMessageIds.has(lastMsg.id)) &&
+                        areAllDirectToolCallsAlreadyStarted(lastMsg));
+
+                    if (!isHitlEcho) {
+                      usageTracker.recordUpdateMessage(lastMsg);
+                    }
 
                     const wasStreamed =
+                      isHitlEcho ||
                       Boolean(lastMsg.id && streamedMessageIds.has(lastMsg.id)) ||
                       currentStepHadStream;
                     currentStepHadStream = false;
+
+                    if (lastMsg.id) {
+                      currentRunEmittedAiMessageIds.add(lastMsg.id);
+                    }
 
                     if (!wasStreamed) {
                       const fallbackParser = new ThinkTagStreamParser();
@@ -4771,7 +4855,13 @@ export class HarnessEngine {
                 sessionId,
                 runId,
                 updatesObj.__interrupt__,
-                meta?.activeSkillId
+                {
+                  activeSkillId: meta?.activeSkillId,
+                  assistantMessageId,
+                  emittedAiMessageIds: Array.from(
+                    new Set([...currentRunEmittedAiMessageIds, ...streamedMessageIds])
+                  )
+                }
               );
             }
           }
@@ -4929,7 +5019,11 @@ export class HarnessEngine {
     sessionId: string,
     runId: string,
     interruptList: unknown,
-    activeSkillId?: string
+    context?: {
+      activeSkillId?: string;
+      assistantMessageId?: string;
+      emittedAiMessageIds?: string[];
+    }
   ): Promise<void> {
     const items = Array.isArray(interruptList) ? interruptList : [interruptList];
     const first = items[0] as { id?: string; value?: unknown } | undefined;
@@ -4938,6 +5032,13 @@ export class HarnessEngine {
 
     const activeTracer = this.activeRunTracers.get(sessionId);
     const traceRunId = activeTracer?.runId ?? runId;
+    const interruptTurnContext = {
+      ...(context?.activeSkillId ? { activeSkillId: context.activeSkillId } : {}),
+      ...(context?.assistantMessageId ? { assistantMessageId: context.assistantMessageId } : {}),
+      ...(context?.emittedAiMessageIds?.length
+        ? { emittedAiMessageIds: context.emittedAiMessageIds }
+        : {})
+    };
 
     if (val && val.kind === "clarification") {
       const payload = val as unknown as ClarificationInterruptPayload;
@@ -4945,7 +5046,7 @@ export class HarnessEngine {
         interruptId,
         kind: "clarification",
         traceRunId,
-        ...(activeSkillId ? { activeSkillId } : {})
+        ...interruptTurnContext
       });
       activeTracer?.markInterruptStarted(interruptId, "clarification", payload.title);
       await this.transitionStatus(sessionId, runId, "awaiting_clarification", payload.title);
@@ -4965,7 +5066,7 @@ export class HarnessEngine {
         interruptId,
         kind: "takeover",
         traceRunId,
-        ...(activeSkillId ? { activeSkillId } : {})
+        ...interruptTurnContext
       });
       activeTracer?.markInterruptStarted(interruptId, "takeover", payload.reason);
       await this.transitionStatus(sessionId, runId, "awaiting_takeover", payload.message);
@@ -5064,6 +5165,9 @@ export class HarnessEngine {
     const hitl = val as unknown as HITLRequest | undefined;
     const firstAction = hitl?.actionRequests?.[0];
     const hitlCount = hitl?.actionRequests?.length ?? 1;
+    const hitlToolNames = hitl?.actionRequests
+      ?.map((a) => a.name)
+      .filter((n): n is string => Boolean(n));
     this.pendingInterrupts.set(sessionId, {
       interruptId,
       kind: "approval",
@@ -5071,8 +5175,9 @@ export class HarnessEngine {
       approvalSource: "hitl",
       toolName: firstAction?.name,
       hitlToolCount: hitlCount,
+      ...(hitlToolNames?.length ? { hitlToolNames } : {}),
       traceRunId,
-      ...(activeSkillId ? { activeSkillId } : {})
+      ...interruptTurnContext
     });
     activeTracer?.markInterruptStarted(interruptId, "approval", firstAction?.name);
     await this.transitionStatus(
@@ -7382,6 +7487,169 @@ async function resolveDeliverableFileForFs(
   const name = options?.title?.trim() || baseName;
   const mimeType = inferMimeTypeFromFilename(baseName);
   return { path: norm, name, sizeBytes, mimeType };
+}
+
+interface RestoredInterruptedTurnState {
+  assistantMessageId: string;
+  accumulatedText: string;
+  accumulatedReasoning: string;
+  currentSegmentIndex: number;
+  currentSegmentKind: "none" | "activity" | "text";
+  startedTools: Map<
+    string,
+    {
+      toolName: string;
+      args: Record<string, unknown>;
+      startedAtMs: number;
+      parentToolCallId?: string;
+    }
+  >;
+  activeTaskToolCallIds: string[];
+}
+
+/**
+ * 从中断前已持久化的事件日志中恢复当前未完结回合的助手消息上下文，
+ * 确保审批/澄清/接管续跑时继续沿用同一 `assistantMessageId` 与时间线分段状态。
+ *
+ * @author ding.shichen
+ */
+function restoreInterruptedTurnState(
+  effectiveEvents: readonly HarnessEventEnvelope[],
+  preferredAssistantMessageId?: string
+): RestoredInterruptedTurnState | null {
+  let lastUserIdx = -1;
+  for (let i = effectiveEvents.length - 1; i >= 0; i -= 1) {
+    if (effectiveEvents[i]!.event.type === "message.user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const turnEvents = effectiveEvents.slice(lastUserIdx + 1);
+  if (turnEvents.length === 0) {
+    return null;
+  }
+  if (turnEvents.some((env) => env.event.type === "message.completed")) {
+    return null;
+  }
+
+  let assistantMessageId = preferredAssistantMessageId;
+  if (!assistantMessageId) {
+    for (let i = turnEvents.length - 1; i >= 0; i -= 1) {
+      const ev = turnEvents[i]!.event;
+      if (
+        (ev.type === "reasoning.delta" ||
+          ev.type === "token.delta" ||
+          ev.type === "tool.started" ||
+          ev.type === "tool.updated" ||
+          ev.type === "tool.completed") &&
+        ev.messageId
+      ) {
+        assistantMessageId = ev.messageId;
+        break;
+      }
+    }
+  }
+  if (!assistantMessageId) {
+    return null;
+  }
+
+  let accumulatedText = "";
+  let accumulatedReasoning = "";
+  let currentSegmentIndex = 0;
+  let currentSegmentKind: "none" | "activity" | "text" = "none";
+  const startedTools = new Map<
+    string,
+    {
+      toolName: string;
+      args: Record<string, unknown>;
+      startedAtMs: number;
+      parentToolCallId?: string;
+    }
+  >();
+  const completedToolIds = new Set<string>();
+  const activeTaskToolCallIds: string[] = [];
+
+  const advanceSegment = (kind: "activity" | "text", explicitSegmentIndex?: number): void => {
+    if (typeof explicitSegmentIndex === "number" && Number.isFinite(explicitSegmentIndex)) {
+      currentSegmentIndex = Math.max(currentSegmentIndex, explicitSegmentIndex);
+      currentSegmentKind = kind;
+      return;
+    }
+    if (currentSegmentKind === "none") {
+      currentSegmentKind = kind;
+    } else if (currentSegmentKind !== kind) {
+      currentSegmentIndex += 1;
+      currentSegmentKind = kind;
+    }
+  };
+
+  for (const env of turnEvents) {
+    const ev = env.event;
+    const belongsToAssistant = !("messageId" in ev) || !ev.messageId || ev.messageId === assistantMessageId;
+    if (!belongsToAssistant) continue;
+
+    switch (ev.type) {
+      case "reasoning.delta": {
+        if (ev.delta) {
+          accumulatedReasoning += ev.delta;
+          advanceSegment("activity", ev.segmentIndex);
+        }
+        break;
+      }
+      case "token.delta": {
+        if (ev.delta) {
+          accumulatedText += ev.delta;
+          advanceSegment("text", ev.segmentIndex);
+        }
+        break;
+      }
+      case "tool.started": {
+        advanceSegment("activity", ev.segmentIndex);
+        const existing = startedTools.get(ev.toolCallId);
+        const parsedTs = Date.parse(env.timestamp);
+        const startedAtMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+        startedTools.set(ev.toolCallId, {
+          toolName: ev.toolName,
+          args: existing ? { ...existing.args, ...ev.args } : { ...ev.args },
+          startedAtMs: existing ? existing.startedAtMs : startedAtMs,
+          ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+        });
+        if (!ev.parentToolCallId && ev.toolName === "task" && !activeTaskToolCallIds.includes(ev.toolCallId)) {
+          activeTaskToolCallIds.push(ev.toolCallId);
+        }
+        break;
+      }
+      case "tool.updated": {
+        const existing = startedTools.get(ev.toolCallId);
+        if (existing) {
+          startedTools.set(ev.toolCallId, {
+            ...existing,
+            ...(ev.toolName ? { toolName: ev.toolName } : {}),
+            args: { ...existing.args, ...ev.args }
+          });
+        }
+        break;
+      }
+      case "tool.completed": {
+        completedToolIds.add(ev.toolCallId);
+        const taskIdx = activeTaskToolCallIds.lastIndexOf(ev.toolCallId);
+        if (taskIdx >= 0) {
+          activeTaskToolCallIds.splice(taskIdx, 1);
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    assistantMessageId,
+    accumulatedText,
+    accumulatedReasoning,
+    currentSegmentIndex,
+    currentSegmentKind,
+    startedTools,
+    activeTaskToolCallIds: activeTaskToolCallIds.filter((id) => !completedToolIds.has(id))
+  };
 }
 
 export type CompiledEngineGraph = CompiledStateGraph<unknown, unknown>;

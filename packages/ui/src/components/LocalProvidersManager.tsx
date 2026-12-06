@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   Laptop,
@@ -102,7 +102,8 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     addCustomModel,
     toggleModelEnabled,
     updateModelConfig,
-    deleteModel
+    deleteModel,
+    showToast
   } = useHarnessStore();
 
   const isLocalCustom = mode === "control-center-local";
@@ -129,9 +130,12 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
   const [keySource, setKeySource] = useState<ProviderKeySource>("direct");
   const [apiKey, setApiKey] = useState("");
   const [apiKeyEnv, setApiKeyEnv] = useState("");
+  const [clearExistingKey, setClearExistingKey] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [formBusy, setFormBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   const [expandedProviders, setExpandedProviders] = useState<Record<string, boolean>>({});
   const [fetchingByProvider, setFetchingByProvider] = useState<Record<string, boolean>>({});
@@ -147,10 +151,6 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
   const [modelFilterByProvider, setModelFilterByProvider] = useState<Record<string, string>>({});
   const [modelModal, setModelModal] = useState<ModelModalState>(null);
 
-  if (!settings) return null;
-
-  const shouldShowForm = formOpen || (!isLocalCustom && providers.length === 0);
-
   const resetForm = () => {
     setFormOpen(false);
     setEditingProviderId(null);
@@ -160,9 +160,45 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     setKeySource("direct");
     setApiKey("");
     setApiKeyEnv("");
+    setClearExistingKey(false);
     setShowApiKey(false);
     setFormError(null);
   };
+
+  useEffect(() => {
+    if (!modalOpen) {
+      resetForm();
+    }
+  }, [modalOpen]);
+
+  useEffect(() => {
+    if (!formOpen || !modalOpen) return;
+    const rafId = requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView?.({ block: "nearest" });
+      nameInputRef.current?.focus?.({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [formOpen, editingProviderId, modalOpen]);
+
+  const canDismissForm = isLocalCustom || providers.length > 0;
+  useEffect(() => {
+    if (!formOpen || !canDismissForm || Boolean(modelModal)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation?.();
+        resetForm();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [formOpen, canDismissForm, modelModal]);
+
+  if (!settings) return null;
+
+  const shouldShowCreateForm = (formOpen && !editingProviderId) || (!isLocalCustom && providers.length === 0);
 
   const openAddForm = () => {
     setEditingProviderId(null);
@@ -172,12 +208,17 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     setKeySource("direct");
     setApiKey("");
     setApiKeyEnv("");
+    setClearExistingKey(false);
     setShowApiKey(false);
     setFormError(null);
     setFormOpen(true);
   };
 
   const openEditForm = (prov: ProviderConfig) => {
+    if (formOpen && editingProviderId === prov.id) {
+      resetForm();
+      return;
+    }
     setEditingProviderId(prov.id);
     setProviderType(prov.type);
     setProviderName(prov.name);
@@ -185,6 +226,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     setKeySource(prov.apiKeyEnv ? "env" : "direct");
     setApiKey("");
     setApiKeyEnv(prov.apiKeyEnv ?? "");
+    setClearExistingKey(false);
     setShowApiKey(false);
     setFormError(null);
     setFormOpen(true);
@@ -229,7 +271,8 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
         keySource,
         apiKey,
         apiKeyEnv,
-        existing
+        existing,
+        clearExistingKey
       });
       const id =
         existing?.id ??
@@ -239,9 +282,9 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
         : PROVIDER_TYPE_META[providerType].defaultName;
       const nextProvider: ProviderConfig = {
         id,
-        name: providerName.trim() || defaultName,
+        name: providerName.trim() || existing?.name || defaultName,
         type: providerType,
-        baseUrl: baseUrl.trim() || undefined,
+        baseUrl: providerType === "mock" ? undefined : baseUrl.trim() || undefined,
         apiKey: credentials.apiKey,
         apiKeyEnv: credentials.apiKeyEnv,
         enabled: existing?.enabled ?? true,
@@ -249,9 +292,19 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
       };
       await upsertProvider(nextProvider);
       resetForm();
+      setErrorByProvider((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setEmptyFetchByProvider((prev) => ({ ...prev, [id]: false }));
       setExpandedProviders((prev) => ({ ...prev, [id]: true }));
       if (fetchAfter) {
         await handleFetchModels(id);
+      } else {
+        const subject = isLocalCustom ? "自定义供应商" : "供应商";
+        showToast?.(existing ? `已更新${subject}「${nextProvider.name}」` : `已添加${subject}「${nextProvider.name}」`);
       }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -306,6 +359,155 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     ? "自定义供应商 API Key 来源"
     : "供应商 API Key 来源";
 
+  const renderProviderForm = (embeddedInCard: boolean) => (
+    <div
+      ref={formRef}
+      data-testid={`provider-form-${editingProviderId ?? "create"}`}
+      className={
+        embeddedInCard
+          ? "mt-3 space-y-2.5 rounded-xl border border-strong bg-elevated/60 p-3"
+          : "space-y-2.5 rounded-xl border border-strong bg-sidebar p-3.5"
+      }
+    >
+      <div className="flex items-center justify-between">
+        <div className="font-semibold">
+          {isLocalCustom
+            ? editingProviderId
+              ? "编辑本地自定义供应商"
+              : "添加本地自定义供应商"
+            : editingProviderId
+              ? "编辑供应商"
+              : "添加模型供应商"}
+        </div>
+        {canDismissForm && (
+          <button
+            type="button"
+            onClick={resetForm}
+            className="rounded px-2 py-0.5 text-[11px] hover:bg-hover text-fg-secondary"
+          >
+            取消
+          </button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="mb-1 block text-[11px] text-fg-secondary">协议类型</label>
+          <Select
+            aria-label={protocolAriaLabel}
+            surface="elevated"
+            controlSize="sm"
+            fullWidth
+            value={providerType}
+            onValueChange={(val) => setProviderType(val as LlmProviderId)}
+            options={(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => ({
+              value: key,
+              label: PROVIDER_TYPE_META[key].label
+            }))}
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-[11px] text-fg-secondary">供应商名称</label>
+          <input
+            ref={nameInputRef}
+            type="text"
+            aria-label={nameAriaLabel}
+            placeholder={
+              isLocalCustom
+                ? CONTROL_CENTER_LOCAL_DEFAULT_NAMES[providerType]
+                : PROVIDER_TYPE_META[providerType].defaultName
+            }
+            value={providerName}
+            onChange={(e) => setProviderName(e.target.value)}
+            className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated border border-subtle"
+          />
+        </div>
+      </div>
+
+      {providerType !== "mock" && (
+        <>
+          <div>
+            <label className="mb-1 block text-[11px] text-fg-secondary">Base URL（可选）</label>
+            <input
+              type="text"
+              aria-label={baseUrlAriaLabel}
+              placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated border border-subtle"
+            />
+          </div>
+          <ProviderKeySourceField
+            providerType={providerType}
+            keySource={keySource}
+            onKeySourceChange={(next) => {
+              setKeySource(next);
+              if (next === "env") setClearExistingKey(false);
+              setFormError(null);
+            }}
+            apiKey={apiKey}
+            onApiKeyChange={(val) => {
+              setApiKey(val);
+              if (clearExistingKey && val.trim()) {
+                setClearExistingKey(false);
+              }
+            }}
+            showApiKey={showApiKey}
+            onToggleShowApiKey={() => setShowApiKey((v) => !v)}
+            apiKeyEnv={apiKeyEnv}
+            onApiKeyEnvChange={setApiKeyEnv}
+            isEditing={Boolean(editingProviderId)}
+            hasExistingDirectKey={Boolean(
+              editingProviderId &&
+                (() => {
+                  const match = providers.find((p) => p.id === editingProviderId);
+                  return match && !match.apiKeyEnv && match.apiKey;
+                })()
+            )}
+            clearExistingKey={clearExistingKey}
+            onToggleClearExistingKey={() => {
+              setClearExistingKey((prev) => !prev);
+              setApiKey("");
+            }}
+            apiKeyAriaLabel={apiKeyAriaLabel}
+            apiKeyEnvAriaLabel={apiKeyEnvAriaLabel}
+            keySourceGroupAriaLabel={keySourceGroupAriaLabel}
+          />
+        </>
+      )}
+
+      {formError && (
+        <div className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
+          {formError}
+        </div>
+      )}
+
+      <div className="flex justify-end gap-2 pt-1">
+        <button
+          type="button"
+          disabled={formBusy}
+          onClick={() => void handleSaveProvider(false)}
+          className="rounded-lg px-3 py-1.5 font-medium hover:bg-hover bg-elevated border border-subtle"
+        >
+          保存供应商
+        </button>
+        <button
+          type="button"
+          disabled={formBusy}
+          onClick={() => void handleSaveProvider(true)}
+          className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-50 bg-accent"
+        >
+          {formBusy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+          <span>保存并获取模型</span>
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <section
       data-testid={isLocalCustom ? "local-custom-providers-section" : "standalone-providers-section"}
@@ -334,7 +536,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
             <RefreshCw className={`h-3 w-3 ${modelCatalogSyncing ? "animate-spin" : ""}`} />
             <span>{modelCatalogSyncing ? "同步中..." : "同步模型库"}</span>
           </Button>
-          {!shouldShowForm && (
+          {!shouldShowCreateForm && (
             <Button
               variant="primary"
               size="xs"
@@ -348,142 +550,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
         </div>
       </div>
 
-      {shouldShowForm && (
-        <div
-          className="space-y-2.5 rounded-xl p-3.5 bg-sidebar border border-strong"
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && (isLocalCustom || providers.length > 0)) {
-              e.stopPropagation();
-              resetForm();
-            }
-          }}
-        >
-          <div className="flex items-center justify-between">
-            <div className="font-semibold">
-              {isLocalCustom
-                ? editingProviderId
-                  ? "编辑本地自定义供应商"
-                  : "添加本地自定义供应商"
-                : editingProviderId
-                  ? "编辑供应商"
-                  : "添加模型供应商"}
-            </div>
-            {(isLocalCustom || providers.length > 0) && (
-              <button
-                type="button"
-                onClick={resetForm}
-                className="rounded px-2 py-0.5 text-[11px] hover:bg-hover text-fg-secondary"
-              >
-                取消
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="mb-1 block text-[11px] text-fg-secondary">协议类型</label>
-              <Select
-                aria-label={protocolAriaLabel}
-                surface="elevated"
-                controlSize="sm"
-                fullWidth
-                value={providerType}
-                onValueChange={(val) => setProviderType(val as LlmProviderId)}
-                options={(Object.keys(PROVIDER_TYPE_META) as LlmProviderId[]).map((key) => ({
-                  value: key,
-                  label: PROVIDER_TYPE_META[key].label
-                }))}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-fg-secondary">供应商名称</label>
-              <input
-                type="text"
-                aria-label={nameAriaLabel}
-                placeholder={
-                  isLocalCustom
-                    ? CONTROL_CENTER_LOCAL_DEFAULT_NAMES[providerType]
-                    : PROVIDER_TYPE_META[providerType].defaultName
-                }
-                value={providerName}
-                onChange={(e) => setProviderName(e.target.value)}
-                className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
-              />
-            </div>
-          </div>
-
-          {providerType !== "mock" && (
-            <>
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">Base URL（可选）</label>
-                <input
-                  type="text"
-                  aria-label={baseUrlAriaLabel}
-                  placeholder={PROVIDER_TYPE_META[providerType].baseUrlPlaceholder}
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  className="font-code w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated"
-                />
-              </div>
-              <ProviderKeySourceField
-                providerType={providerType}
-                keySource={keySource}
-                onKeySourceChange={(next) => {
-                  setKeySource(next);
-                  setFormError(null);
-                }}
-                apiKey={apiKey}
-                onApiKeyChange={setApiKey}
-                showApiKey={showApiKey}
-                onToggleShowApiKey={() => setShowApiKey((v) => !v)}
-                apiKeyEnv={apiKeyEnv}
-                onApiKeyEnvChange={setApiKeyEnv}
-                isEditing={Boolean(editingProviderId)}
-                hasExistingDirectKey={Boolean(
-                  editingProviderId &&
-                    (() => {
-                      const match = providers.find((p) => p.id === editingProviderId);
-                      return match && !match.apiKeyEnv && match.apiKey;
-                    })()
-                )}
-                apiKeyAriaLabel={apiKeyAriaLabel}
-                apiKeyEnvAriaLabel={apiKeyEnvAriaLabel}
-                keySourceGroupAriaLabel={keySourceGroupAriaLabel}
-              />
-            </>
-          )}
-
-          {formError && (
-            <div className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
-              {formError}
-            </div>
-          )}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              disabled={formBusy}
-              onClick={() => void handleSaveProvider(false)}
-              className="rounded-lg px-3 py-1.5 font-medium hover:bg-hover bg-elevated border border-subtle"
-            >
-              保存供应商
-            </button>
-            <button
-              type="button"
-              disabled={formBusy}
-              onClick={() => void handleSaveProvider(true)}
-              className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:opacity-50 bg-accent"
-            >
-              {formBusy ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
-              )}
-              <span>保存并获取模型</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {shouldShowCreateForm && renderProviderForm(false)}
 
       <div className="space-y-3">
         {providers.map((prov) => {
@@ -491,6 +558,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
           const enabledCount = provModels.filter((m) => m.enabled !== false).length;
           const isExpanded = expandedProviders[prov.id] ?? true;
           const isFetching = Boolean(fetchingByProvider[prov.id]);
+          const isEditingThisCard = formOpen && editingProviderId === prov.id;
           const providerError = errorByProvider[prov.id];
           const discovered = discoveredByProvider[prov.id] ?? [];
           const discoveredQuery = (discoveredQueryByProvider[prov.id] ?? "").trim().toLowerCase();
@@ -513,7 +581,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
             <div
               key={prov.id}
               data-testid={isLocalCustom ? `local-provider-${prov.id}` : `provider-card-${prov.id}`}
-              className="rounded-xl p-3 bg-sidebar border border-subtle"
+              className={`rounded-xl p-3 bg-sidebar border ${isEditingThisCard ? "border-accent" : "border-subtle"}`}
             >
               <ProviderCardHeader
                 provider={prov}
@@ -526,6 +594,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                 totalCount={provModels.length}
                 isExpanded={isExpanded}
                 isFetching={isFetching}
+                isEditing={isEditingThisCard}
                 ariaSubject={isLocalCustom ? "custom provider" : "provider"}
                 onToggleExpand={() =>
                   setExpandedProviders((prev) => ({ ...prev, [prov.id]: !isExpanded }))
@@ -544,6 +613,8 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                   {prov.baseUrl}
                 </div>
               )}
+
+              {isEditingThisCard && renderProviderForm(true)}
 
               {providerError && (
                 <div className="mt-2 rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">

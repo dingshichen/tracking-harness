@@ -3005,9 +3005,20 @@ function buildMessagesFromEvents(
         break;
       }
       case "tool.started": {
-        const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
-        const existingTc = msg.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
-        if (!existingTc) {
+        let matched = false;
+        for (let i = messages.length - 1; i >= 0; i--) {
+          const existingTc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+          if (existingTc) {
+            if (ev.toolName && !existingTc.toolName) {
+              existingTc.toolName = ev.toolName;
+            }
+            existingTc.args = { ...existingTc.args, ...ev.args };
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
           msg.toolCalls.push({
             toolCallId: ev.toolCallId,
             toolName: ev.toolName,
@@ -3016,15 +3027,13 @@ function buildMessagesFromEvents(
             status: "running",
             ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
           });
-        } else {
-          existingTc.args = { ...existingTc.args, ...ev.args };
+          msg.segments = appendToolToSegments(
+            msg.segments,
+            ev.toolCallId,
+            env.timestamp,
+            ev.segmentIndex
+          );
         }
-        msg.segments = appendToolToSegments(
-          msg.segments,
-          ev.toolCallId,
-          env.timestamp,
-          ev.segmentIndex
-        );
         break;
       }
       case "tool.updated": {
@@ -3070,7 +3079,6 @@ function buildMessagesFromEvents(
             tc.isError = ev.isError;
             tc.status = "complete";
             matched = true;
-            break;
           }
         }
         if (!matched) {
@@ -10718,7 +10726,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ? localProviders.map((p) => (p.id === provider.id ? nextLocalProvider : p))
       : [...localProviders, nextLocalProvider];
     const nextLocalModels = localModels.map((m) =>
-      m.providerId === provider.id ? { ...m, provider: provider.type } : m
+      m.providerId === provider.id
+        ? { ...m, provider: provider.type, providerName: provider.name }
+        : m
     );
     const activeModelId = pickNextActiveModelId({
       ...settings,
@@ -12407,41 +12417,49 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           break;
         }
         case "tool.started": {
-          const i = ensureTrailingAst(ev.messageId);
-          const existing = nextMsgs[i]!;
-          const existingTcIdx = existing.toolCalls.findIndex(
-            (t) => t.toolCallId === ev.toolCallId
-          );
-          let nextToolCalls: UiToolCallRecord[];
-          if (existingTcIdx >= 0) {
-            nextToolCalls = [...existing.toolCalls];
-            nextToolCalls[existingTcIdx] = {
-              ...nextToolCalls[existingTcIdx]!,
-              args: { ...nextToolCalls[existingTcIdx]!.args, ...ev.args }
-            };
-          } else {
-            nextToolCalls = [
-              ...existing.toolCalls,
-              {
-                toolCallId: ev.toolCallId,
-                toolName: ev.toolName,
-                args: ev.args,
-                category: ev.category,
-                status: "running",
-                ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
-              }
-            ];
+          let matched = false;
+          for (let i = nextMsgs.length - 1; i >= 0; i--) {
+            const m = nextMsgs[i]!;
+            const existingTcIdx = m.toolCalls.findIndex(
+              (t) => t.toolCallId === ev.toolCallId
+            );
+            if (existingTcIdx >= 0) {
+              const updatedCalls = [...m.toolCalls];
+              const prevTc = updatedCalls[existingTcIdx]!;
+              updatedCalls[existingTcIdx] = {
+                ...prevTc,
+                ...(ev.toolName && !prevTc.toolName ? { toolName: ev.toolName } : {}),
+                args: { ...prevTc.args, ...ev.args }
+              };
+              nextMsgs[i] = { ...m, toolCalls: updatedCalls };
+              matched = true;
+              break;
+            }
           }
-          nextMsgs[i] = {
-            ...existing,
-            toolCalls: nextToolCalls,
-            segments: appendToolToSegments(
-              existing.segments,
-              ev.toolCallId,
-              env.timestamp,
-              ev.segmentIndex
-            )
-          };
+          if (!matched) {
+            const i = ensureTrailingAst(ev.messageId);
+            const existing = nextMsgs[i]!;
+            nextMsgs[i] = {
+              ...existing,
+              toolCalls: [
+                ...existing.toolCalls,
+                {
+                  toolCallId: ev.toolCallId,
+                  toolName: ev.toolName,
+                  args: ev.args,
+                  category: ev.category,
+                  status: "running",
+                  ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+                }
+              ],
+              segments: appendToolToSegments(
+                existing.segments,
+                ev.toolCallId,
+                env.timestamp,
+                ev.segmentIndex
+              )
+            };
+          }
           break;
         }
         case "tool.updated": {
@@ -12506,7 +12524,6 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               };
               nextMsgs[i] = { ...m, toolCalls: updatedCalls };
               matched = true;
-              break;
             }
           }
           if (!matched) {

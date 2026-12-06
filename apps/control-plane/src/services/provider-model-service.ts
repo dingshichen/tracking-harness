@@ -337,21 +337,64 @@ export class ProviderModelService {
     const existing = await this.getProviderRowOrThrow(providerId);
     this.assertProviderOwnership(existing, ctx);
 
+    const nextType = patch.type ?? existing.type;
+    const nextName = patch.name?.trim() || existing.name;
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : existing.enabled;
+    const nextRemark =
+      patch.remark !== undefined ? patch.remark.trim() || null : existing.remark;
+
+    let nextBaseUrl =
+      patch.baseUrl !== undefined ? patch.baseUrl.trim() || null : existing.base_url;
     let apiKeyEncrypted = existing.api_key_encrypted;
     let apiKeyMasked = existing.api_key_masked;
     let keyVersion = existing.key_version;
-    if (patch.apiKey !== undefined && patch.apiKey.trim() !== "") {
-      apiKeyEncrypted = encryptSecret(patch.apiKey.trim(), this.options.encryptionKey);
-      apiKeyMasked = maskApiKey(patch.apiKey.trim());
-      keyVersion += 1;
+    let nextApiKeyEnv = ctx.scope === "org" ? existing.api_key_env : null;
+
+    if (nextType === "mock") {
+      nextBaseUrl = null;
+      if (apiKeyEncrypted !== null) {
+        keyVersion += 1;
+      }
+      apiKeyEncrypted = null;
+      apiKeyMasked = null;
+      nextApiKeyEnv = null;
+    } else {
+      const hasNewDirectKey = patch.apiKey !== undefined && patch.apiKey.trim() !== "";
+      const explicitlyClearedDirectKey = patch.apiKey !== undefined && patch.apiKey.trim() === "";
+      const trimmedEnvPatch =
+        ctx.scope === "org" && patch.apiKeyEnv !== undefined
+          ? patch.apiKeyEnv.trim() || null
+          : undefined;
+
+      if (hasNewDirectKey) {
+        apiKeyEncrypted = encryptSecret(patch.apiKey!.trim(), this.options.encryptionKey);
+        apiKeyMasked = maskApiKey(patch.apiKey!.trim());
+        keyVersion += 1;
+        if (ctx.scope === "org") {
+          nextApiKeyEnv = trimmedEnvPatch !== undefined ? trimmedEnvPatch : null;
+        }
+      } else {
+        if (ctx.scope === "org" && trimmedEnvPatch !== undefined) {
+          nextApiKeyEnv = trimmedEnvPatch;
+        }
+        const switchedToEnv = Boolean(
+          ctx.scope === "org" && trimmedEnvPatch !== undefined && trimmedEnvPatch !== null
+        );
+        if (explicitlyClearedDirectKey || switchedToEnv) {
+          if (apiKeyEncrypted !== null) {
+            keyVersion += 1;
+          }
+          apiKeyEncrypted = null;
+          apiKeyMasked = null;
+        }
+      }
     }
 
-    const nextApiKeyEnv =
-      ctx.scope === "org"
-        ? patch.apiKeyEnv !== undefined
-          ? patch.apiKeyEnv.trim() || null
-          : existing.api_key_env
-        : null;
+    const endpointOrCredChanged =
+      nextType !== existing.type ||
+      nextBaseUrl !== existing.base_url ||
+      keyVersion !== existing.key_version ||
+      nextApiKeyEnv !== existing.api_key_env;
 
     const res = await this.db.query<ProviderRow>(
       `UPDATE cc_providers
@@ -364,19 +407,23 @@ export class ProviderModelService {
            key_version = $7,
            enabled = $8,
            remark = $9,
+           last_checked_at = CASE WHEN $10 THEN NULL ELSE last_checked_at END,
+           last_check_status = CASE WHEN $10 THEN NULL ELSE last_check_status END,
+           last_check_latency_ms = CASE WHEN $10 THEN NULL ELSE last_check_latency_ms END,
            updated_at = NOW()
-       WHERE id = $10
+       WHERE id = $11
        RETURNING *`,
       [
-        patch.name?.trim() || existing.name,
-        patch.type ?? existing.type,
-        patch.baseUrl !== undefined ? patch.baseUrl.trim() || null : existing.base_url,
+        nextName,
+        nextType,
+        nextBaseUrl,
         apiKeyEncrypted,
         apiKeyMasked,
         nextApiKeyEnv,
         keyVersion,
-        patch.enabled !== undefined ? patch.enabled : existing.enabled,
-        patch.remark !== undefined ? patch.remark.trim() || null : existing.remark,
+        nextEnabled,
+        nextRemark,
+        endpointOrCredChanged,
         providerId
       ]
     );
@@ -391,8 +438,12 @@ export class ProviderModelService {
       sourceIp: ctx.sourceIp,
       result: "success",
       detail: {
+        name: nextName,
+        type: nextType,
+        enabled: nextEnabled,
         rotatedKey: Boolean(patch.apiKey?.trim()),
-        enabled: patch.enabled
+        clearedKey: existing.api_key_encrypted !== null && apiKeyEncrypted === null,
+        apiKeyEnv: nextApiKeyEnv
       }
     });
 

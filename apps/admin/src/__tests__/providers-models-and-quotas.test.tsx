@@ -600,4 +600,165 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect((within(auditorCard).getByTestId("admin-bot-max-workers-input") as HTMLInputElement).disabled).toBe(true);
     expect(within(auditorCard).queryByTestId("admin-bot-model-save-btn")).toBeNull();
   });
+
+  it("supports editing org providers, switching credential source direct<->env, and toggling enabled state with auditor isolation", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-provider-edit"
+    });
+
+    let currentProvider: ControlProviderSummary = {
+      id: "prov-org-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      name: "Enterprise OpenAI",
+      type: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKeyMasked: "sk-****org1",
+      apiKeyEnv: null,
+      hasApiKey: true,
+      enabled: true,
+      remark: "默认主线路",
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const updateProviderSpy = vi.fn(async (providerId: string, patch: Partial<{
+      name: string;
+      type: "openai" | "anthropic" | "google-genai" | "deepseek" | "mock";
+      baseUrl: string;
+      apiKey: string;
+      apiKeyEnv: string;
+      enabled: boolean;
+      remark: string;
+    }>) => {
+      expect(providerId).toBe("prov-org-1");
+      const nextApiKeyEnv =
+        patch.apiKeyEnv !== undefined ? patch.apiKeyEnv || null : currentProvider.apiKeyEnv;
+      let nextMasked = currentProvider.apiKeyMasked;
+      if (patch.apiKey !== undefined) {
+        nextMasked = patch.apiKey ? "sk-****new9" : null;
+      }
+      currentProvider = {
+        ...currentProvider,
+        name: patch.name ?? currentProvider.name,
+        type: patch.type ?? currentProvider.type,
+        baseUrl: patch.baseUrl !== undefined ? patch.baseUrl || null : currentProvider.baseUrl,
+        apiKeyMasked: nextMasked,
+        apiKeyEnv: nextApiKeyEnv,
+        hasApiKey: Boolean(nextMasked || nextApiKeyEnv),
+        enabled: patch.enabled !== undefined ? patch.enabled : currentProvider.enabled,
+        remark: patch.remark !== undefined ? patch.remark || null : currentProvider.remark
+      };
+      return currentProvider;
+    });
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => [currentProvider]),
+      listModels: vi.fn(async () => []),
+      updateProvider: updateProviderSpy as AdminControlCenterClient["updateProvider"]
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const card = await screen.findByTestId("admin-provider-card-prov-org-1");
+
+    // 1. 打开编辑弹窗修改名称、协议、Base URL、备注并保留原有密钥（未填 apiKey 时不覆盖）
+    fireEvent.click(within(card).getByTestId("admin-provider-edit-btn-prov-org-1"));
+    const modal = await screen.findByTestId("admin-provider-editor-modal");
+    selectCustomSelectOption(within(modal).getByLabelText("编辑组织供应商协议类型"), "deepseek");
+    fireEvent.change(within(modal).getByLabelText("编辑组织供应商名称"), {
+      target: { value: "企业 DeepSeek 专线" }
+    });
+    fireEvent.change(within(modal).getByLabelText("编辑组织供应商 Base URL"), {
+      target: { value: "https://relay.acme.dev/v1" }
+    });
+    fireEvent.change(within(modal).getByLabelText("编辑组织供应商备注"), {
+      target: { value: "北京机房备用" }
+    });
+    fireEvent.click(within(modal).getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => {
+      expect(updateProviderSpy).toHaveBeenCalledWith("prov-org-1", {
+        name: "企业 DeepSeek 专线",
+        type: "deepseek",
+        baseUrl: "https://relay.acme.dev/v1",
+        apiKeyEnv: "",
+        enabled: true,
+        remark: "北京机房备用"
+      });
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
+        "已更新组织供应商「企业 DeepSeek 专线」"
+      );
+      expect(screen.queryByTestId("admin-provider-editor-modal")).toBeNull();
+    });
+
+    // 2. 再次编辑并切换至环境变量模式，先校验非法变量名拦截再提交合法变量名
+    fireEvent.click(
+      within(screen.getByTestId("admin-provider-card-prov-org-1")).getByTestId(
+        "admin-provider-edit-btn-prov-org-1"
+      )
+    );
+    const envModal = await screen.findByTestId("admin-provider-editor-modal");
+    fireEvent.click(within(envModal).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+    fireEvent.change(within(envModal).getByLabelText("编辑组织供应商 API Key 环境变量"), {
+      target: { value: "99-BAD" }
+    });
+    fireEvent.click(within(envModal).getByRole("button", { name: "保存修改" }));
+    expect(within(envModal).getByRole("alert").textContent).toContain("不能以数字开头");
+
+    fireEvent.change(within(envModal).getByLabelText("编辑组织供应商 API Key 环境变量"), {
+      target: { value: "ACME_DEEPSEEK_KEY" }
+    });
+    fireEvent.click(within(envModal).getByRole("button", { name: "保存修改" }));
+
+    await waitFor(() => {
+      expect(updateProviderSpy).toHaveBeenLastCalledWith(
+        "prov-org-1",
+        expect.objectContaining({
+          apiKey: "",
+          apiKeyEnv: "ACME_DEEPSEEK_KEY"
+        })
+      );
+      expect(screen.getByText("环境变量:ACME_DEEPSEEK_KEY")).toBeTruthy();
+    });
+
+    // 3. 卡片操作栏快速停用/启用供应商
+    const toggleBtn = screen.getByTestId("admin-provider-toggle-btn-prov-org-1");
+    expect(toggleBtn.textContent).toBe("停用");
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(updateProviderSpy).toHaveBeenLastCalledWith("prov-org-1", { enabled: false });
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
+        "已停用组织供应商「企业 DeepSeek 专线」"
+      );
+      expect(screen.getByText("已停用")).toBeTruthy();
+    });
+
+    // 4. 审计员只读隔离：不渲染编辑与启停按钮
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-provider-edit"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listProviders: vi.fn(async () => [currentProvider]),
+      listModels: vi.fn(async () => [])
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const auditorCard = await screen.findByTestId("admin-provider-card-prov-org-1");
+    expect(within(auditorCard).queryByTestId("admin-provider-edit-btn-prov-org-1")).toBeNull();
+    expect(within(auditorCard).queryByTestId("admin-provider-toggle-btn-prov-org-1")).toBeNull();
+  });
 });

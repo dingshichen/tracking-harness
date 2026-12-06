@@ -532,4 +532,249 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
     expect(delEph.wasEphemeral).toBe(true);
     expect(deleteThreadSpy).toHaveBeenCalledWith(eph.id);
   });
+
+  it("reuses assistantMessageId across repeated HITL command approvals without duplicating tool.started or reasoning (#415)", async () => {
+    const driver = createInMemoryDriver();
+    let step = 0;
+
+    const sseResponse = (chunks: unknown[]) => {
+      const body = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" }
+      });
+    };
+
+    const mockFetch = vi.fn(async () => {
+      step += 1;
+      if (step === 1) {
+        return sseResponse([
+          {
+            id: "chatcmpl-step-1",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "<think>Planning first command.</think>" },
+                finish_reason: null
+              }
+            ]
+          },
+          {
+            id: "chatcmpl-step-1",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_exec_1",
+                      type: "function",
+                      function: { name: "execute", arguments: JSON.stringify({ command: "git status" }) }
+                    },
+                    {
+                      index: 1,
+                      id: "call_exec_2",
+                      type: "function",
+                      function: { name: "execute", arguments: JSON.stringify({ command: "git log -n 1" }) }
+                    }
+                  ]
+                },
+                finish_reason: null
+              }
+            ]
+          },
+          {
+            id: "chatcmpl-step-1",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 }
+          }
+        ]);
+      }
+
+      if (step === 2) {
+        return sseResponse([
+          {
+            id: "chatcmpl-step-2",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "<think>Checking follow-up command.</think>" },
+                finish_reason: null
+              }
+            ]
+          },
+          {
+            id: "chatcmpl-step-2",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_exec_3",
+                      type: "function",
+                      function: { name: "execute", arguments: JSON.stringify({ command: "pwd" }) }
+                    }
+                  ]
+                },
+                finish_reason: null
+              }
+            ]
+          },
+          {
+            id: "chatcmpl-step-2",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: 150, completion_tokens: 18, total_tokens: 168 }
+          }
+        ]);
+      }
+
+      return sseResponse([
+        {
+          id: "chatcmpl-step-3",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "All approved commands completed." },
+              finish_reason: null
+            }
+          ]
+        },
+        {
+          id: "chatcmpl-step-3",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 180, completion_tokens: 12, total_tokens: 192 }
+        }
+      ]);
+    });
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { fetchImpl: mockFetch as unknown as typeof fetch }
+    });
+    await engine.updateSettings({
+      activeModelId: "m-hitl-415",
+      providers: [
+        {
+          id: "p-hitl-415",
+          name: "OpenAI Test",
+          type: "openai",
+          baseUrl: "http://127.0.0.1:19999/v1",
+          apiKey: "sk-test-415",
+          enabled: true
+        }
+      ],
+      models: [
+        {
+          id: "m-hitl-415",
+          providerId: "p-hitl-415",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          label: "GPT-4o Mini",
+          enabled: true,
+          supportsVision: false,
+          reasoningEffort: "off",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4_096,
+          temperature: 0,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    const session = await engine.createSession({ permissionMode: "ask", title: "Issue 415" });
+    await engine.sendMessage({ sessionId: session.id, content: "Run multiple guarded commands" });
+    await waitForStatus(engine, session.id, "awaiting_approval");
+
+    const firstDetail = await engine.getSessionDetail(session.id);
+    const firstApproval = [...firstDetail.events]
+      .reverse()
+      .find((e) => e.event.type === "approval.requested");
+    expect(firstApproval?.event.type).toBe("approval.requested");
+    if (firstApproval?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: session.id,
+        interruptId: firstApproval.event.interruptId,
+        decision: "approve"
+      });
+    }
+
+    await waitForStatus(engine, session.id, "awaiting_approval");
+    const secondDetail = await engine.getSessionDetail(session.id);
+    const secondApproval = [...secondDetail.events]
+      .reverse()
+      .find((e) => e.event.type === "approval.requested");
+    expect(secondApproval?.event.type).toBe("approval.requested");
+    if (secondApproval?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: session.id,
+        interruptId: secondApproval.event.interruptId,
+        decision: "edit",
+        editedArgs: { command: "pwd -P" }
+      });
+    }
+
+    await waitForStatus(engine, session.id, "idle");
+    const finalDetail = await engine.getSessionDetail(session.id);
+
+    const startedEvents = finalDetail.events.filter((e) => e.event.type === "tool.started");
+    const updatedEvents = finalDetail.events.filter((e) => e.event.type === "tool.updated");
+    const completedEvents = finalDetail.events.filter((e) => e.event.type === "tool.completed");
+    const reasoningEvents = finalDetail.events.filter((e) => e.event.type === "reasoning.delta");
+    const messageCompletedEvents = finalDetail.events.filter((e) => e.event.type === "message.completed");
+
+    for (const id of ["call_exec_1", "call_exec_2", "call_exec_3"]) {
+      expect(
+        startedEvents.filter((e) => e.event.type === "tool.started" && e.event.toolCallId === id)
+      ).toHaveLength(1);
+      expect(
+        completedEvents.filter((e) => e.event.type === "tool.completed" && e.event.toolCallId === id)
+      ).toHaveLength(1);
+    }
+
+    const editedCompleted = completedEvents.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolCallId === "call_exec_3"
+    );
+    expect(editedCompleted?.event.type === "tool.completed" && editedCompleted.event.result).toContain(
+      "executed:pwd -P"
+    );
+    expect(
+      updatedEvents.some(
+        (e) =>
+          e.event.type === "tool.updated" &&
+          e.event.toolCallId === "call_exec_3" &&
+          e.event.args.command === "pwd -P"
+      )
+    ).toBe(true);
+
+    const assistantMessageIds = new Set(
+      finalDetail.events
+        .map((e) => ("messageId" in e.event ? e.event.messageId : undefined))
+        .filter((id): id is string => typeof id === "string" && id.startsWith("msg_ast"))
+    );
+    expect(assistantMessageIds.size).toBe(1);
+
+    const joinedReasoning = reasoningEvents
+      .map((e) => (e.event.type === "reasoning.delta" ? e.event.delta : ""))
+      .join("");
+    expect(joinedReasoning).toBe("Planning first command.Checking follow-up command.");
+
+    expect(messageCompletedEvents).toHaveLength(1);
+    if (messageCompletedEvents[0]?.event.type === "message.completed") {
+      expect(messageCompletedEvents[0].event.content).toBe("All approved commands completed.");
+      expect(messageCompletedEvents[0].event.reasoning).toBe(
+        "Planning first command.Checking follow-up command."
+      );
+    }
+  });
 });

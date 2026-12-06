@@ -246,7 +246,7 @@ export const ModalBackdrop: React.FC<{
       const dialog = dialogRef.current;
       if (!backdrop || !dialog) return;
       if (modalStack[modalStack.length - 1] !== backdrop) return;
-      if (e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing) return;
 
       if (e.key === "Escape") {
         e.preventDefault();
