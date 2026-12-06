@@ -69,6 +69,7 @@ export interface PlanReadOnlyGuardOptions {
 export interface CreatePlanSubagentOptions extends PlanReadOnlyGuardOptions {
   backend: BackendProtocolV2;
   interruptOn?: Record<string, boolean | InterruptOnConfig>;
+  extraMiddleware?: SubAgent["middleware"];
 }
 
 const PLAN_FAILURE_PATTERNS: ReadonlyArray<{ keywords: readonly string[]; message: string }> = [
@@ -79,6 +80,25 @@ const PLAN_FAILURE_PATTERNS: ReadonlyArray<{ keywords: readonly string[]; messag
   {
     keywords: ["rate limit", "429", "quota"],
     message: "调研失败：模型配额或请求频率受限，请稍后重试。"
+  },
+  {
+    keywords: [
+      "overloaded",
+      "529",
+      "503",
+      "502",
+      "504",
+      "service unavailable",
+      "temporarily unavailable",
+      "server_error",
+      "bad gateway",
+      "gateway timeout",
+      "high demand",
+      "try again later",
+      "capacity",
+      "busy"
+    ],
+    message: "调研失败：模型服务当前过载或暂不可用，请稍后重试。"
   },
   {
     keywords: ["unauthorized", "401", "api key"],
@@ -425,7 +445,8 @@ export function createPlanSubagent(options: CreatePlanSubagentOptions): SubAgent
       createPlanReadOnlyGuardMiddleware({
         rules: options.rules,
         orgDeniedTools: options.orgDeniedTools
-      })
+      }),
+      ...(options.extraMiddleware ?? [])
     ]
   };
 }

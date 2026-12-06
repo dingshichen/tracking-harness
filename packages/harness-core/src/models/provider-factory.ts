@@ -1,11 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
-import { ChatOpenAI, type ChatOpenAIFields } from "@langchain/openai";
+import {
+  ChatOpenAI,
+  ChatOpenAICompletions,
+  ChatOpenAIResponses,
+  type ChatOpenAIFields
+} from "@langchain/openai";
 import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
-import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseMessage } from "@langchain/core/messages";
-import type { ChatGenerationChunk } from "@langchain/core/outputs";
+import type { ChatGenerationChunk, ChatResult } from "@langchain/core/outputs";
 import type {
   DiscoveredModel,
   LlmProviderId,
@@ -17,9 +23,25 @@ import { GlmChatCompletions } from "./glm-tool-names.js";
 import {
   createResilientGatewayFetch,
   isRetryableGatewayError,
-  runWithGatewayRetry,
   sleepWithAbort
 } from "../utils/resilient-gateway-fetch.js";
+
+export interface TransientModelRetryOptions {
+  /** 最大重试次数（不含首次尝试），默认 4 次（中控网关模式默认 6 次）。 */
+  maxRetries?: number;
+  /** 初始退避毫秒数，默认 600ms。 */
+  initialDelayMs?: number;
+  /** 单次最大退避毫秒数，默认 5000ms。 */
+  maxDelayMs?: number;
+  /** 累计等待时间上限毫秒数，默认 20000ms。 */
+  maxTotalWaitMs?: number;
+  /** 抖动比例（0~1），默认 0.2。 */
+  jitterRatio?: number;
+  /** 自定义 sleep 实现（测试注入）。 */
+  sleepImpl?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
+  /** 自定义随机数函数（测试注入）。 */
+  randomImpl?: () => number;
+}
 
 export interface ModelFactoryOptions {
   envLookup?: (key: string) => string | undefined;
@@ -29,6 +51,8 @@ export interface ModelFactoryOptions {
   gatewayRetry?: boolean;
   /** 透传给上游模型 SDK（例如中控 LLM 网关需要的会话/调用来源上下文头）。 */
   extraHeaders?: Record<string, string>;
+  /** 模型流式/非流式首包前瞬时过载与限流重试配置（主要用于测试注入或覆盖默认退避参数）。 */
+  transientRetry?: TransientModelRetryOptions;
 }
 
 export interface FetchProviderModelsInput {
@@ -135,16 +159,531 @@ function formatMissingApiKeyMessage(
     : `Missing API key for ${target}`;
 }
 
+const NON_RETRYABLE_MODEL_STATUSES = new Set([400, 401, 402, 403, 404, 405, 406, 407, 409, 413, 422]);
+const RETRYABLE_MODEL_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 522, 524, 529]);
+
+const NON_RETRYABLE_ERROR_NAMES = new Set([
+  "AbortError",
+  "APIUserAbortError",
+  "ModelAbortError",
+  "ContextOverflowError",
+  "InsufficientQuotaError",
+  "RateLimitQuotaExhaustedError",
+  "AuthenticationError",
+  "PermissionDeniedError",
+  "BadRequestError",
+  "NotFoundError",
+  "UnprocessableEntityError",
+  "ConflictError"
+]);
+
+const RETRYABLE_ERROR_NAMES = new Set([
+  "RateLimitCapacityError",
+  "RateLimitError",
+  "InternalServerError",
+  "TimeoutError",
+  "APIConnectionTimeoutError",
+  "APIConnectionError"
+]);
+
+const NON_RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
+  "insufficient_quota",
+  "quota_exceeded",
+  "billing_hard_limit_reached",
+  "context_length_exceeded",
+  "invalid_api_key",
+  "authentication_error",
+  "permission_denied",
+  "permission_error",
+  "invalid_request_error",
+  "model_not_found",
+  "not_found_error",
+  "request_too_large"
+]);
+
+const RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
+  "overloaded_error",
+  "overloaded",
+  "server_error",
+  "service_unavailable",
+  "rate_limit_exceeded",
+  "rate_limit_error",
+  "engine_overloaded",
+  "model_overloaded",
+  "temporarily_unavailable",
+  "internal_server_error",
+  "bad_gateway",
+  "gateway_timeout",
+  "too_many_requests",
+  "capacity_exceeded"
+]);
+
+const NON_RETRYABLE_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /insufficient[_ -]?quota/i,
+  /exceeded (?:your|the current|the available).+quota/i,
+  /usage quota/i,
+  /quota (?:has been )?(?:exhausted|exceeded)/i,
+  /credit balance/i,
+  /out of credits/i,
+  /\bbilling\b/i,
+  /配额|余额不足/,
+  /context[_ -]?length[_ -]?exceeded/i,
+  /maximum context length/i,
+  /exceeds the context window/i,
+  /input tokens exceed/i,
+  /prompt is too long/i,
+  /invalid[_ -]?api[_ -]?key/i,
+  /unauthorized/i,
+  /authentication failed/i,
+  /permission denied/i,
+  /\bforbidden\b/i,
+  /\baborted\b/i,
+  /operation was aborted/i,
+  /\b(400|401|402|403|404|422)\b/
+];
+
+const RETRYABLE_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /overloaded/i,
+  /please try again/i,
+  /try again later/i,
+  /temporarily unavailable/i,
+  /service unavailable/i,
+  /too many requests/i,
+  /rate[ _-]?limit/i,
+  /high demand/i,
+  /\bcapacity\b/i,
+  /servers? (?:is|are) (?:currently )?busy/i,
+  /internal server error/i,
+  /server error/i,
+  /bad gateway/i,
+  /gateway timeout/i,
+  /\bupstream\b/i,
+  /timed out/i,
+  /\btimeout\b/i,
+  /premature close/i,
+  /\bterminated\b/i,
+  /connection reset/i,
+  /\b(408|429|500|502|503|504|529)\b/
+];
+
+const RETRY_AFTER_MESSAGE_RE =
+  /(?:try again in|retry after)\s+(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m)\b/i;
+
+function extractModelErrorStatus(err: unknown): number | undefined {
+  if (!err || typeof err !== "object") return undefined;
+  const rec = err as {
+    status?: unknown;
+    statusCode?: unknown;
+    response?: { status?: unknown };
+    error?: { status?: unknown };
+  };
+  if (typeof rec.status === "number") return rec.status;
+  if (typeof rec.statusCode === "number") return rec.statusCode;
+  if (typeof rec.response?.status === "number") return rec.response.status;
+  if (typeof rec.error?.status === "number") return rec.error.status;
+  return undefined;
+}
+
+function collectModelErrorTokens(err: unknown): string[] {
+  if (!err || typeof err !== "object") return [];
+  const rec = err as {
+    code?: unknown;
+    type?: unknown;
+    error?: { code?: unknown; type?: unknown };
+    cause?: { code?: unknown; type?: unknown };
+  };
+  const values = [
+    rec.code,
+    rec.type,
+    rec.error?.code,
+    rec.error?.type,
+    rec.cause?.code,
+    rec.cause?.type
+  ];
+  return values
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .map((v) => v.trim().toLowerCase());
+}
+
+function extractModelErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    const causeMsg = err.cause instanceof Error ? err.cause.message : "";
+    return `${err.message} ${causeMsg}`.trim();
+  }
+  if (err && typeof err === "object" && "message" in err && typeof err.message === "string") {
+    return err.message;
+  }
+  return String(err ?? "");
+}
+
+/**
+ * 判断模型调用异常是否属于「首包前可安全重试」的瞬时过载、限流容量抖动、网关或连接故障：
+ * - 覆盖 OpenAI / Anthropic / Gemini 及第三方代理在 HTTP 200 SSE 流内首帧抛出的 `APIError(status=undefined)`（如 `Our servers are currently overloaded. Please try again later.`）与无 `Retry-After` 头的瞬时 429；
+ * - 严格排除中止、上下文超长、配额/余额耗尽、鉴权与 4xx 参数错误。
+ *
+ * @author ding.shichen
+ */
+export function isRetryableTransientModelError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof Error && NON_RETRYABLE_ERROR_NAMES.has(err.name)) {
+    return false;
+  }
+  if (typeof err === "object" && err !== null) {
+    const rec = err as { name?: unknown; rateLimitType?: unknown };
+    if (typeof rec.name === "string" && NON_RETRYABLE_ERROR_NAMES.has(rec.name)) {
+      return false;
+    }
+    if (rec.rateLimitType === "stop") {
+      return false;
+    }
+  }
+
+  const status = extractModelErrorStatus(err);
+  if (status !== undefined && NON_RETRYABLE_MODEL_STATUSES.has(status)) {
+    return false;
+  }
+
+  const tokens = collectModelErrorTokens(err);
+  if (tokens.some((token) => NON_RETRYABLE_ERROR_TYPES_OR_CODES.has(token))) {
+    return false;
+  }
+
+  const message = extractModelErrorMessage(err);
+  if (NON_RETRYABLE_MESSAGE_PATTERNS.some((pattern) => pattern.test(message))) {
+    return false;
+  }
+
+  if (isRetryableGatewayError(err)) {
+    return true;
+  }
+  if (status !== undefined && RETRYABLE_MODEL_STATUSES.has(status)) {
+    return true;
+  }
+  if (err instanceof Error && RETRYABLE_ERROR_NAMES.has(err.name)) {
+    return true;
+  }
+  if (typeof err === "object" && err !== null) {
+    const name = (err as { name?: unknown }).name;
+    if (typeof name === "string" && RETRYABLE_ERROR_NAMES.has(name)) {
+      return true;
+    }
+  }
+  if (tokens.some((token) => RETRYABLE_ERROR_TYPES_OR_CODES.has(token))) {
+    return true;
+  }
+  return RETRYABLE_MESSAGE_PATTERNS.some((pattern) => pattern.test(message));
+}
+
+function readRetryAfterHeader(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const rec = err as {
+    headers?: { get?: (k: string) => string | null } & Record<string, unknown>;
+    response?: { headers?: { get?: (k: string) => string | null } & Record<string, unknown> };
+  };
+  const headerObj = rec.headers ?? rec.response?.headers;
+  if (!headerObj) return null;
+  if (typeof headerObj.get === "function") {
+    return headerObj.get("retry-after");
+  }
+  const direct = headerObj["retry-after"] ?? headerObj["Retry-After"];
+  return typeof direct === "string" ? direct : null;
+}
+
+/**
+ * 从模型异常对象或响应头提取服务端建议的重试等待毫秒数（未做上限截断，供调用方按总预算决定是否放弃重试）。
+ *
+ * @author ding.shichen
+ */
+export function extractRetryAfterMsFromError(err: unknown): number | null {
+  if (!err || typeof err !== "object") return null;
+  const rec = err as { retryAfterMs?: unknown };
+  if (typeof rec.retryAfterMs === "number" && Number.isFinite(rec.retryAfterMs) && rec.retryAfterMs >= 0) {
+    return Math.round(rec.retryAfterMs);
+  }
+  const headerVal = readRetryAfterHeader(err)?.trim();
+  if (headerVal) {
+    const asSeconds = Number(headerVal);
+    if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+      return Math.round(asSeconds * 1000);
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (Number.isFinite(parsedDate)) {
+      return Math.max(0, parsedDate - Date.now());
+    }
+  }
+  const message = extractModelErrorMessage(err);
+  const match = RETRY_AFTER_MESSAGE_RE.exec(message);
+  if (!match?.[1] || !match[2]) return null;
+  const rawValue = Number(match[1]);
+  if (!Number.isFinite(rawValue) || rawValue < 0) return null;
+  const unit = match[2].toLowerCase();
+  if (unit === "ms" || unit.startsWith("millisecond")) return Math.round(rawValue);
+  if (unit === "m" || unit.startsWith("min")) return Math.round(rawValue * 60_000);
+  return Math.round(rawValue * 1000);
+}
+
+function computeTransientRetryDelayMs(
+  attempt: number,
+  initialDelayMs: number,
+  maxDelayMs: number,
+  jitterRatio: number,
+  randomImpl: () => number,
+  retryAfterMs: number | null
+): number {
+  if (retryAfterMs !== null) {
+    return Math.max(0, retryAfterMs);
+  }
+  const exp = Math.min(maxDelayMs, initialDelayMs * Math.pow(2, attempt));
+  const clampedJitter = Math.max(0, Math.min(1, jitterRatio));
+  const offset = (randomImpl() * 2 - 1) * exp * clampedJitter;
+  return Math.max(50, Math.round(exp + offset));
+}
+
+interface TransientRetryScopeState {
+  streamHandled: boolean;
+  requestedMaxRetries?: number;
+}
+
+const transientRetryScope = new AsyncLocalStorage<TransientRetryScopeState>();
+
+/**
+ * 为 LangChain `BaseChatModel` 注入统一且并发安全的「首包前瞬时过载/限流自动退避重试」保护：
+ * - 流式路径（`_streamResponseChunks` / `_streamChatModelEvents`）仅在尚未产出任何分片（`!emittedAnyChunk`）时重试，避免重复输出或重复扣费；
+ * - 透传 `maxRetries: 0` 给内层单次尝试，避免与 SDK / `AsyncCaller` 叠加相乘重试；
+ * - 借助 `AsyncLocalStorage` 区分流式与非流式 `_generate`，杜绝并行子代理间串扰及双重重试。
+ *
+ * @author ding.shichen
+ */
+export function patchChatModelTransientRetry<T extends BaseChatModel>(
+  model: T,
+  retryOptions: TransientModelRetryOptions = {}
+): T {
+  const defaultMaxRetries = Math.max(0, retryOptions.maxRetries ?? 4);
+  const initialDelayMs = Math.max(10, retryOptions.initialDelayMs ?? 600);
+  const maxDelayMs = Math.max(initialDelayMs, retryOptions.maxDelayMs ?? 5_000);
+  const maxTotalWaitMs = Math.max(0, retryOptions.maxTotalWaitMs ?? 20_000);
+  const jitterRatio = retryOptions.jitterRatio ?? 0.2;
+  const sleepImpl = retryOptions.sleepImpl ?? sleepWithAbort;
+  const randomImpl = retryOptions.randomImpl ?? Math.random;
+
+  const resolveEffectiveMaxRetries = (requested: number | undefined): number => {
+    if (requested === 0) return 0;
+    if (typeof requested === "number" && requested > 0) {
+      return Math.min(defaultMaxRetries, requested);
+    }
+    return defaultMaxRetries;
+  };
+
+  const origStreamChunks = model._streamResponseChunks.bind(model);
+  model._streamResponseChunks = async function* (
+    messages: BaseMessage[],
+    callOptions: T["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): AsyncGenerator<ChatGenerationChunk> {
+    const parentScope = transientRetryScope.getStore();
+    if (parentScope) {
+      parentScope.streamHandled = true;
+    }
+    const requestedMaxRetries = parentScope
+      ? parentScope.requestedMaxRetries
+      : (callOptions as { maxRetries?: number } | undefined)?.maxRetries;
+    const maxRetries = resolveEffectiveMaxRetries(requestedMaxRetries);
+    const innerOptions =
+      callOptions && typeof callOptions === "object"
+        ? ({ ...callOptions, maxRetries: 0 } as T["ParsedCallOptions"])
+        : ({ maxRetries: 0 } as T["ParsedCallOptions"]);
+    const signal = (callOptions as { signal?: AbortSignal } | undefined)?.signal;
+
+    let totalWaitedMs = 0;
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) {
+        await sleepImpl(0, signal);
+      }
+      let emittedAnyChunk = false;
+      try {
+        for await (const chunk of origStreamChunks(messages, innerOptions, runManager)) {
+          emittedAnyChunk = true;
+          yield chunk;
+        }
+        return;
+      } catch (err) {
+        if (
+          emittedAnyChunk ||
+          signal?.aborted ||
+          attempt >= maxRetries ||
+          !isRetryableTransientModelError(err)
+        ) {
+          throw err;
+        }
+        const retryAfterMs = extractRetryAfterMsFromError(err);
+        if (retryAfterMs !== null && retryAfterMs > maxTotalWaitMs) {
+          throw err;
+        }
+        const delayMs = computeTransientRetryDelayMs(
+          attempt,
+          initialDelayMs,
+          maxDelayMs,
+          jitterRatio,
+          randomImpl,
+          retryAfterMs
+        );
+        if (totalWaitedMs + delayMs > maxTotalWaitMs) {
+          throw err;
+        }
+        totalWaitedMs += delayMs;
+        await sleepImpl(delayMs, signal);
+      }
+    }
+  };
+
+  const protoStreamEvents = (
+    BaseChatModel.prototype as unknown as {
+      _streamChatModelEvents?: unknown;
+    }
+  )._streamChatModelEvents;
+  const modelWithEvents = model as unknown as {
+    _streamChatModelEvents?: (
+      messages: BaseMessage[],
+      callOptions: T["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ) => AsyncGenerator<unknown>;
+  };
+  if (
+    typeof modelWithEvents._streamChatModelEvents === "function" &&
+    modelWithEvents._streamChatModelEvents !== protoStreamEvents
+  ) {
+    const origStreamEvents = modelWithEvents._streamChatModelEvents.bind(model);
+    modelWithEvents._streamChatModelEvents = async function* (
+      messages: BaseMessage[],
+      callOptions: T["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ): AsyncGenerator<unknown> {
+      const parentScope = transientRetryScope.getStore();
+      if (parentScope) {
+        parentScope.streamHandled = true;
+      }
+      const requestedMaxRetries = parentScope
+        ? parentScope.requestedMaxRetries
+        : (callOptions as { maxRetries?: number } | undefined)?.maxRetries;
+      const maxRetries = resolveEffectiveMaxRetries(requestedMaxRetries);
+      const innerOptions =
+        callOptions && typeof callOptions === "object"
+          ? ({ ...callOptions, maxRetries: 0 } as T["ParsedCallOptions"])
+          : ({ maxRetries: 0 } as T["ParsedCallOptions"]);
+      const signal = (callOptions as { signal?: AbortSignal } | undefined)?.signal;
+
+      let totalWaitedMs = 0;
+      for (let attempt = 0; ; attempt += 1) {
+        if (signal?.aborted) {
+          await sleepImpl(0, signal);
+        }
+        let emittedAnyEvent = false;
+        try {
+          for await (const event of origStreamEvents(messages, innerOptions, runManager)) {
+            emittedAnyEvent = true;
+            yield event;
+          }
+          return;
+        } catch (err) {
+          if (
+            emittedAnyEvent ||
+            signal?.aborted ||
+            attempt >= maxRetries ||
+            !isRetryableTransientModelError(err)
+          ) {
+            throw err;
+          }
+          const retryAfterMs = extractRetryAfterMsFromError(err);
+          if (retryAfterMs !== null && retryAfterMs > maxTotalWaitMs) {
+            throw err;
+          }
+          const delayMs = computeTransientRetryDelayMs(
+            attempt,
+            initialDelayMs,
+            maxDelayMs,
+            jitterRatio,
+            randomImpl,
+            retryAfterMs
+          );
+          if (totalWaitedMs + delayMs > maxTotalWaitMs) {
+            throw err;
+          }
+          totalWaitedMs += delayMs;
+          await sleepImpl(delayMs, signal);
+        }
+      }
+    };
+  }
+
+  const origGenerate = model._generate.bind(model);
+  model._generate = async function (
+    messages: BaseMessage[],
+    callOptions: T["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): Promise<ChatResult> {
+    const requestedMaxRetries = (callOptions as { maxRetries?: number } | undefined)?.maxRetries;
+    const maxRetries = resolveEffectiveMaxRetries(requestedMaxRetries);
+    const innerOptions =
+      callOptions && typeof callOptions === "object"
+        ? ({ ...callOptions, maxRetries: 0 } as T["ParsedCallOptions"])
+        : ({ maxRetries: 0 } as T["ParsedCallOptions"]);
+    const signal = (callOptions as { signal?: AbortSignal } | undefined)?.signal;
+
+    let totalWaitedMs = 0;
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) {
+        await sleepImpl(0, signal);
+      }
+      const scope: TransientRetryScopeState = {
+        streamHandled: false,
+        requestedMaxRetries
+      };
+      try {
+        return await transientRetryScope.run(scope, () =>
+          origGenerate(messages, innerOptions, runManager)
+        );
+      } catch (err) {
+        if (
+          scope.streamHandled ||
+          signal?.aborted ||
+          attempt >= maxRetries ||
+          !isRetryableTransientModelError(err)
+        ) {
+          throw err;
+        }
+        const retryAfterMs = extractRetryAfterMsFromError(err);
+        if (retryAfterMs !== null && retryAfterMs > maxTotalWaitMs) {
+          throw err;
+        }
+        const delayMs = computeTransientRetryDelayMs(
+          attempt,
+          initialDelayMs,
+          maxDelayMs,
+          jitterRatio,
+          randomImpl,
+          retryAfterMs
+        );
+        if (totalWaitedMs + delayMs > maxTotalWaitMs) {
+          throw err;
+        }
+        totalWaitedMs += delayMs;
+        await sleepImpl(delayMs, signal);
+      }
+    }
+  };
+
+  return model;
+}
+
 /**
  * 修补 `@langchain/google-genai` `_streamResponseChunks` 未向 `handleLLMNewToken` 传递第 6 参数 `{ chunk }` 的问题，
- * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用；
- * 当启用 `gatewayRetry` 时，在首包建立前自动对中控网关切换引发的瞬时网络/502/503/504 故障进行退避重试。
+ * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用，并统一接入首包前瞬时过载/限流重试。
  *
  * @author ding.shichen
  */
 function patchGoogleGenAiStreamChunks(
   model: ChatGoogleGenerativeAI,
-  enableGatewayRetry = false
+  retryOptions: TransientModelRetryOptions
 ): ChatGoogleGenerativeAI {
   const origStream = model._streamResponseChunks.bind(model);
   model._streamResponseChunks = async function* (
@@ -152,58 +691,19 @@ function patchGoogleGenAiStreamChunks(
     options: ChatGoogleGenerativeAI["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): AsyncGenerator<ChatGenerationChunk> {
-    const maxRetries = enableGatewayRetry ? 6 : 0;
-    let totalWaitedMs = 0;
-    for (let attempt = 0; ; attempt += 1) {
-      let emittedAnyChunk = false;
-      try {
-        for await (const chunk of origStream(messages, options, undefined)) {
-          emittedAnyChunk = true;
-          await runManager?.handleLLMNewToken(
-            chunk.text ?? "",
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            { chunk }
-          );
-          yield chunk;
-        }
-        return;
-      } catch (err) {
-        if (
-          emittedAnyChunk ||
-          !enableGatewayRetry ||
-          options?.signal?.aborted ||
-          attempt >= maxRetries ||
-          !isRetryableGatewayError(err)
-        ) {
-          throw err;
-        }
-        const delayMs = Math.min(4_000, 350 * Math.pow(2, attempt));
-        if (totalWaitedMs + delayMs > 20_000) {
-          throw err;
-        }
-        totalWaitedMs += delayMs;
-        await sleepWithAbort(delayMs, options?.signal);
-      }
+    for await (const chunk of origStream(messages, options, undefined)) {
+      await runManager?.handleLLMNewToken(
+        chunk.text ?? "",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { chunk }
+      );
+      yield chunk;
     }
   };
-
-  if (enableGatewayRetry) {
-    const origGenerate = model._generate.bind(model);
-    model._generate = async function (
-      messages: BaseMessage[],
-      options: ChatGoogleGenerativeAI["ParsedCallOptions"],
-      runManager?: CallbackManagerForLLMRun
-    ) {
-      return runWithGatewayRetry(
-        () => origGenerate(messages, options, runManager),
-        { signal: options?.signal }
-      );
-    };
-  }
-  return model;
+  return patchChatModelTransientRetry(model, retryOptions);
 }
 
 export function createChatModel(
@@ -219,6 +719,10 @@ export function createChatModel(
   const effectiveFetch = options.gatewayRetry
     ? createResilientGatewayFetch(options.fetchImpl ?? globalThis.fetch)
     : options.fetchImpl;
+  const transientRetryOptions: TransientModelRetryOptions = {
+    maxRetries: options.gatewayRetry ? 6 : 4,
+    ...(options.transientRetry ?? {})
+  };
 
   switch (config.provider) {
     case "mock":
@@ -246,7 +750,7 @@ export function createChatModel(
         thinkingEnabled && effectiveEffort
           ? Math.max(1024, Math.min(mapReasoningBudgetAnthropic(effectiveEffort), config.maxOutputTokens - 1024))
           : undefined;
-      return new ChatAnthropic({
+      const anthropicModel = new ChatAnthropic({
         model: config.model,
         apiKey,
         maxTokens: config.maxOutputTokens,
@@ -262,7 +766,11 @@ export function createChatModel(
             : explicitThinkingOff
               ? { type: "disabled" }
               : undefined
-      }) as unknown as BaseChatModel;
+      });
+      return patchChatModelTransientRetry(
+        anthropicModel,
+        transientRetryOptions
+      ) as unknown as BaseChatModel;
     }
 
     case "openai": {
@@ -306,9 +814,12 @@ export function createChatModel(
             : offReasoning,
         configuration
       };
-      if (/(?:^|\/)glm-/i.test(config.model)) {
-        fields.completions = new GlmChatCompletions(fields);
-      }
+      const completions = /(?:^|\/)glm-/i.test(config.model)
+        ? new GlmChatCompletions(fields)
+        : new ChatOpenAICompletions(fields);
+      const responses = new ChatOpenAIResponses(fields);
+      fields.completions = patchChatModelTransientRetry(completions, transientRetryOptions);
+      fields.responses = patchChatModelTransientRetry(responses, transientRetryOptions);
       return new ChatOpenAI(fields) as unknown as BaseChatModel;
     }
 
@@ -341,7 +852,7 @@ export function createChatModel(
       });
       return patchGoogleGenAiStreamChunks(
         geminiModel,
-        Boolean(options.gatewayRetry)
+        transientRetryOptions
       ) as unknown as BaseChatModel;
     }
 
@@ -357,13 +868,17 @@ export function createChatModel(
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
-      return new ChatDeepSeek({
+      const deepSeekModel = new ChatDeepSeek({
         model: config.model,
         apiKey,
         temperature: effectiveEffort !== null ? undefined : config.temperature,
         maxTokens: config.maxOutputTokens,
         configuration
-      }) as unknown as BaseChatModel;
+      });
+      return patchChatModelTransientRetry(
+        deepSeekModel,
+        transientRetryOptions
+      ) as unknown as BaseChatModel;
     }
   }
 }

@@ -67,6 +67,7 @@ export interface ExploreReadOnlyGuardOptions {
 export interface CreateExploreSubagentOptions extends ExploreReadOnlyGuardOptions {
   backend: BackendProtocolV2;
   interruptOn?: Record<string, boolean | InterruptOnConfig>;
+  extraMiddleware?: SubAgent["middleware"];
 }
 
 function normalizeThoroughnessToken(raw: string): ExploreThoroughness | null {
@@ -130,6 +131,24 @@ export function formatExploreFailureReason(error: unknown): string {
   }
   if (lower.includes("rate limit") || lower.includes("429") || lower.includes("quota")) {
     return "探索失败：模型配额或请求频率受限，请稍后重试。";
+  }
+  if (
+    lower.includes("overloaded") ||
+    lower.includes("529") ||
+    lower.includes("503") ||
+    lower.includes("502") ||
+    lower.includes("504") ||
+    lower.includes("service unavailable") ||
+    lower.includes("temporarily unavailable") ||
+    lower.includes("server_error") ||
+    lower.includes("bad gateway") ||
+    lower.includes("gateway timeout") ||
+    lower.includes("high demand") ||
+    lower.includes("try again later") ||
+    lower.includes("capacity") ||
+    lower.includes("busy")
+  ) {
+    return "探索失败：模型服务当前过载或暂不可用，请稍后重试。";
   }
   if (lower.includes("unauthorized") || lower.includes("401") || lower.includes("api key")) {
     return "探索失败：模型凭据无效或鉴权失败，请检查模型配置。";
@@ -449,7 +468,8 @@ export function createExploreSubagent(options: CreateExploreSubagentOptions): Su
       createExploreReadOnlyGuardMiddleware({
         rules: options.rules,
         orgDeniedTools: options.orgDeniedTools
-      })
+      }),
+      ...(options.extraMiddleware ?? [])
     ]
   };
 }
