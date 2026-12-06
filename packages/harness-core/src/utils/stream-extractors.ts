@@ -278,6 +278,20 @@ export function extractPartialJsonPreviewArgs(rawJson: string): Record<string, u
   return out;
 }
 
+function stableJsonStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJsonStringify(item)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((key) => obj[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJsonStringify(obj[key])}`).join(",")}}`;
+}
+
 export type ToolStreamAction =
   | {
       kind: "started";
@@ -311,6 +325,30 @@ interface AssembledToolEntry {
 export class ToolCallStreamAssembler {
   private readonly byId = new Map<string, AssembledToolEntry>();
   private readonly idByStepSlot = new Map<string, string>();
+
+  /**
+   * 中断恢复续跑时，将本回合已发射过 `tool.started` 的工具预注入汇编器，
+   * 避免 HITL 恢复节点回放 `AIMessage` 时重复发射 `tool.started`，同时保留 `edit` 审批触发 `tool.updated` 与 `getResolvedArgs` 能力。
+   *
+   * @author ding.shichen
+   */
+  seedExistingToolCall(
+    toolCallId: string,
+    toolName: string,
+    args: Record<string, unknown>
+  ): void {
+    const id = toolCallId.trim();
+    if (!id) return;
+    const normalizedArgs =
+      args && typeof args === "object" && !Array.isArray(args) ? args : {};
+    this.byId.set(id, {
+      toolCallId: id,
+      toolName: toolName.trim() || "tool",
+      rawArgsBuffer: "",
+      emittedStarted: true,
+      lastEmittedArgsJson: stableJsonStringify(normalizedArgs)
+    });
+  }
 
   ingestStreamChunk(message: BaseMessage, stepKey = "default"): ToolStreamAction[] {
     const actions: ToolStreamAction[] = [];
@@ -354,7 +392,7 @@ export class ToolCallStreamAssembler {
       if (!entry.toolName) continue;
 
       const previewArgs = extractPartialJsonPreviewArgs(entry.rawArgsBuffer);
-      const previewJson = JSON.stringify(previewArgs);
+      const previewJson = stableJsonStringify(previewArgs);
 
       if (!entry.emittedStarted) {
         entry.emittedStarted = true;
@@ -391,7 +429,7 @@ export class ToolCallStreamAssembler {
         tc.args && typeof tc.args === "object" && !Array.isArray(tc.args)
           ? (tc.args as Record<string, unknown>)
           : {};
-      const argsJson = JSON.stringify(argsObj);
+      const argsJson = stableJsonStringify(argsObj);
 
       let entry = this.byId.get(callId);
       if (!entry) {

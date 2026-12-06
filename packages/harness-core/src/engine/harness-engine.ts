@@ -248,10 +248,11 @@ interface PendingInterruptInfo {
   interruptId: string;
   kind: "approval" | "clarification" | "takeover";
   hitlToolCount?: number;
+  hitlToolNames?: string[];
   traceRunId?: string;
   activeSkillId?: string;
   assistantMessageId?: string;
-  toolName?: string;
+  emittedAiMessageIds?: string[];
 }
 
 interface ResolvedModelExecutionTarget {
@@ -2276,20 +2277,17 @@ export class HarnessEngine {
     const events = await this.driver.persistence.events.readAfter(sessionId, 0);
     const effectiveEvents = resolveEffectiveEvents(events);
     let restoredSkillId: string | undefined;
-    let lastUserIdx = -1;
     for (let k = effectiveEvents.length - 1; k >= 0; k -= 1) {
       const prev = effectiveEvents[k]!.event;
       if (prev.type === "message.user") {
         restoredSkillId = prev.skillId;
-        lastUserIdx = k;
         break;
       }
     }
-    const restoredAssistantMessageId = resolveActiveTurnAssistantMessageId(
-      effectiveEvents.slice(lastUserIdx + 1)
-    );
+    const restoredTurn = restoreInterruptedTurnState(effectiveEvents);
     for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i]!.event;
+      const env = events[i]!;
+      const ev = env.event;
       if (
         ev.type === "takeover.resolved" ||
         (ev.type === "session.status" &&
@@ -2306,8 +2304,9 @@ export class HarnessEngine {
           interruptId: ev.interruptId,
           kind: "approval",
           hitlToolCount: 1,
-          toolName: ev.toolName,
-          ...(restoredAssistantMessageId ? { assistantMessageId: restoredAssistantMessageId } : {}),
+          hitlToolNames: [ev.toolName],
+          traceRunId: env.runId,
+          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
           ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
@@ -2321,7 +2320,8 @@ export class HarnessEngine {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "clarification",
-          ...(restoredAssistantMessageId ? { assistantMessageId: restoredAssistantMessageId } : {}),
+          traceRunId: env.runId,
+          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
           ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
@@ -2335,7 +2335,8 @@ export class HarnessEngine {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "takeover",
-          ...(restoredAssistantMessageId ? { assistantMessageId: restoredAssistantMessageId } : {}),
+          traceRunId: env.runId,
+          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
           ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
@@ -3360,20 +3361,23 @@ export class HarnessEngine {
     existingTracer?.markInterruptResolved();
     const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
 
-    const decisionObj =
+    const count = Math.max(1, pending.hitlToolCount ?? 1);
+    const decisions = Array.from({ length: count }, (_, idx) =>
       input.decision === "approve"
         ? { type: "approve" }
         : input.decision === "edit"
           ? {
               type: "edit",
-              editedAction: { name: pending.toolName ?? "tool", args: input.editedArgs ?? {} }
+              editedAction: {
+                name: pending.hitlToolNames?.[idx] ?? pending.hitlToolNames?.[0] ?? "tool",
+                args: input.editedArgs ?? {}
+              }
             }
-          : { type: "reject", message: input.note ?? "Rejected by user" };
-
-    const count = Math.max(1, pending.hitlToolCount ?? 1);
+          : { type: "reject", message: input.note ?? "Rejected by user" }
+    );
     const command = new Command({
       resume: {
-        decisions: Array.from({ length: count }, () => decisionObj)
+        decisions
       }
     });
 
@@ -3381,8 +3385,8 @@ export class HarnessEngine {
     void this.executeAgentGraph(input.sessionId, runId, command, {
       reuseTracer: true,
       activeSkillId: pending.activeSkillId,
-      resumingInterrupt: true,
-      ...(pending.assistantMessageId ? { resumeAssistantMessageId: pending.assistantMessageId } : {})
+      resumeAssistantMessageId: pending.assistantMessageId,
+      priorEmittedAiMessageIds: pending.emittedAiMessageIds
     });
     return { resumed: true };
   }
@@ -3417,8 +3421,8 @@ export class HarnessEngine {
       {
         reuseTracer: true,
         activeSkillId: pending.activeSkillId,
-        resumingInterrupt: true,
-        ...(pending.assistantMessageId ? { resumeAssistantMessageId: pending.assistantMessageId } : {})
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds
       }
     );
     return { resumed: true };
@@ -3470,8 +3474,8 @@ export class HarnessEngine {
       {
         reuseTracer: true,
         activeSkillId: pending.activeSkillId,
-        resumingInterrupt: true,
-        ...(pending.assistantMessageId ? { resumeAssistantMessageId: pending.assistantMessageId } : {})
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds
       }
     );
     return { resumed: true };
@@ -4260,8 +4264,8 @@ export class HarnessEngine {
       reuseTracer?: boolean;
       userPromptPreview?: string;
       activeSkillId?: string;
-      resumingInterrupt?: boolean;
       resumeAssistantMessageId?: string;
+      priorEmittedAiMessageIds?: string[];
     }
   ): Promise<void> {
     const controller = new AbortController();
@@ -4339,18 +4343,22 @@ export class HarnessEngine {
       });
 
       const effectiveExistingEvents = resolveEffectiveEvents(existingEvents);
+      const isResumingTurn = Boolean(meta?.reuseTracer || meta?.resumeAssistantMessageId);
+      const restoredTurnState = isResumingTurn
+        ? restoreInterruptedTurnState(effectiveExistingEvents, meta?.resumeAssistantMessageId)
+        : null;
+      const assistantMessageId =
+        restoredTurnState?.assistantMessageId ??
+        meta?.resumeAssistantMessageId ??
+        createId("msg_ast");
+      let accumulatedText = restoredTurnState?.accumulatedText ?? "";
+      let accumulatedReasoning = restoredTurnState?.accumulatedReasoning ?? "";
+      const toolStartTimes = new Map<string, number>();
       const completedToolCallIds = new Set<string>(
         effectiveExistingEvents.flatMap((env) =>
           env.event.type === "tool.completed" ? [env.event.toolCallId] : []
         )
       );
-      const restoredTurn = meta?.resumingInterrupt
-        ? restoreInterruptedTurnState(effectiveExistingEvents, meta.resumeAssistantMessageId)
-        : null;
-      const assistantMessageId = restoredTurn?.assistantMessageId ?? createId("msg_ast");
-      let accumulatedText = restoredTurn?.accumulatedText ?? "";
-      let accumulatedReasoning = restoredTurn?.accumulatedReasoning ?? "";
-      const toolStartTimes = new Map<string, number>();
       let latestTodos: TodoItem[] = [];
       for (const env of effectiveExistingEvents) {
         if (env.event.type === "todo.updated") {
@@ -4370,28 +4378,38 @@ export class HarnessEngine {
           items
         });
       };
-      const activeTaskToolCallIds: string[] = [];
+      const activeTaskToolCallIds: string[] = [
+        ...(restoredTurnState?.activeTaskToolCallIds.filter(
+          (id) => !completedToolCallIds.has(id)
+        ) ?? [])
+      ];
       const subgraphParentToolCallIdByNs = new Map<string, string>();
       const toolAssembler = new ToolCallStreamAssembler();
-      if (restoredTurn) {
-        const resumeTs = Date.now();
-        for (const seeded of restoredTurn.seededTools) {
-          toolAssembler.seedStartedToolCall(seeded.toolCallId, seeded.toolName, seeded.args);
-          if (!completedToolCallIds.has(seeded.toolCallId)) {
-            toolStartTimes.set(seeded.toolCallId, resumeTs);
-            if (seeded.isRootTask) {
-              activeTaskToolCallIds.push(seeded.toolCallId);
-            }
-          }
+      if (restoredTurnState) {
+        for (const [toolCallId, info] of restoredTurnState.startedTools.entries()) {
+          toolAssembler.seedExistingToolCall(toolCallId, info.toolName, info.args);
+          toolStartTimes.set(toolCallId, info.startedAtMs);
         }
       }
       const thinkParser = new ThinkTagStreamParser();
       const streamedMessageIds = new Set<string>();
+      const priorEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
+      const currentRunEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
+      const isHitlAfterModelNode = (nodeName: unknown): boolean =>
+        typeof nodeName === "string" && nodeName.includes("HumanInTheLoopMiddleware");
+      const areAllDirectToolCallsAlreadyStarted = (msg: BaseMessage): boolean => {
+        const calls = (msg as AIMessage).tool_calls;
+        if (!Array.isArray(calls) || calls.length === 0) return false;
+        return calls.every((tc) => {
+          const id = typeof tc?.id === "string" ? tc.id.trim() : "";
+          return Boolean(id) && toolAssembler.hasStarted(id);
+        });
+      };
       let activeAiStepKey = "";
       let currentStepHadStream = false;
-      let currentSegmentIndex = restoredTurn?.currentSegmentIndex ?? 0;
+      let currentSegmentIndex = restoredTurnState?.currentSegmentIndex ?? 0;
       let currentSegmentKind: "none" | "activity" | "text" =
-        restoredTurn?.currentSegmentKind ?? "none";
+        restoredTurnState?.currentSegmentKind ?? "none";
       const usageTracker = new TurnUsageTracker();
       let emittedAssistantMessage = false;
 
@@ -4581,6 +4599,18 @@ export class HarnessEngine {
             const msgType = msgChunk.getType?.() ?? "";
 
             if (msgType === "ai" || msgType === "AIMessageChunk") {
+              const isPriorEmittedAi =
+                Boolean(msgChunk.id) && priorEmittedAiMessageIds.has(msgChunk.id!);
+              if (isHitlAfterModelNode(metaRec.langgraph_node) || isPriorEmittedAi) {
+                if (!isSubgraph) {
+                  const hitlActions = toolAssembler.ingestStreamChunk(
+                    msgChunk,
+                    `hitl:${String(metaRec.run_id ?? msgChunk.id ?? "ai")}`
+                  );
+                  await emitToolStreamActions(hitlActions);
+                }
+                continue;
+              }
               usageTracker.recordStreamChunk(msgChunk, msgMeta);
 
               if (isSubgraph) {
@@ -4626,9 +4656,7 @@ export class HarnessEngine {
 
             if (isSubgraph) {
               const activeParentToolCallId = resolveSubgraphParentToolCallId();
-              for (const [nodeName, nodeVal] of Object.entries(updatesObj)) {
-                if (nodeName === "__interrupt__") continue;
-                const isMiddlewareNode = isMiddlewareLifecycleNodeName(nodeName);
+              for (const nodeVal of Object.values(updatesObj)) {
                 if (
                   nodeVal &&
                   typeof nodeVal === "object" &&
@@ -4639,15 +4667,6 @@ export class HarnessEngine {
                   for (const subMsg of subMsgs) {
                     const subType = subMsg?.getType?.() ?? "";
                     if (subType === "ai" || subType === "AIMessage") {
-                      if (isMiddlewareNode) {
-                        if (nodeName === "HumanInTheLoopMiddleware.after_model") {
-                          const editActions = toolAssembler
-                            .ingestStreamChunk(subMsg, `${ns.join("|")}:hitl_edit:${subMsg.id ?? "ai"}`)
-                            .filter((action) => action.kind === "updated");
-                          await emitToolStreamActions(editActions, activeParentToolCallId);
-                        }
-                        continue;
-                      }
                       usageTracker.recordUpdateMessage(subMsg);
                       const subActions = toolAssembler.ingestStreamChunk(
                         subMsg,
@@ -4663,74 +4682,68 @@ export class HarnessEngine {
               continue;
             }
 
-            // 检查节点更新中是否包含 todos、完整 AIMessage 工具参数对账、非流式回退或 __interrupt__；
-            // 中间件生命周期节点（如 HumanInTheLoopMiddleware.after_model、ToolCallLimitMiddleware.*）
-            // 会在 state 更新中回传历史 AIMessage，必须屏蔽重复发射，仅处理工具结果与 HITL edit 参数更新。
+            // 检查节点更新中是否包含 todos、完整 AIMessage 工具参数对账、非流式回退或 __interrupt__
             for (const [nodeName, nodeVal] of Object.entries(updatesObj)) {
-              if (nodeName === "__interrupt__") continue;
               if (nodeVal && typeof nodeVal === "object") {
                 if (
                   "messages" in nodeVal &&
                   Array.isArray((nodeVal as { messages?: unknown[] }).messages)
                 ) {
                   const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
-                  const isMiddlewareNode = isMiddlewareLifecycleNodeName(nodeName);
-                  if (isMiddlewareNode) {
-                    for (const nodeMsg of nodeMsgs) {
-                      const msgType = nodeMsg?.getType?.() ?? "";
-                      if (msgType === "tool") {
-                        await emitToolCompletedOnce(nodeMsg as ToolMessage);
-                      } else if (
-                        nodeName === "HumanInTheLoopMiddleware.after_model" &&
-                        (msgType === "ai" || msgType === "AIMessage")
-                      ) {
-                        const editActions = toolAssembler
-                          .ingestStreamChunk(nodeMsg, `hitl_edit:${nodeMsg.id ?? "ai"}`)
-                          .filter((action) => action.kind === "updated");
-                        await emitToolStreamActions(editActions);
+                  const lastMsg = nodeMsgs[nodeMsgs.length - 1];
+                  if (
+                    lastMsg &&
+                    (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")
+                  ) {
+                    await flushRootThinkParser();
+                    thinkParser.reset();
+                    activeAiStepKey = "";
+
+                    const isHitlEcho =
+                      isHitlAfterModelNode(nodeName) ||
+                      Boolean(lastMsg.id && priorEmittedAiMessageIds.has(lastMsg.id)) ||
+                      (isResumingTurn &&
+                        !currentStepHadStream &&
+                        !(lastMsg.id && streamedMessageIds.has(lastMsg.id)) &&
+                        areAllDirectToolCallsAlreadyStarted(lastMsg));
+
+                    if (!isHitlEcho) {
+                      usageTracker.recordUpdateMessage(lastMsg);
+                    }
+
+                    const wasStreamed =
+                      isHitlEcho ||
+                      Boolean(lastMsg.id && streamedMessageIds.has(lastMsg.id)) ||
+                      currentStepHadStream;
+                    currentStepHadStream = false;
+
+                    if (lastMsg.id) {
+                      currentRunEmittedAiMessageIds.add(lastMsg.id);
+                    }
+
+                    if (!wasStreamed) {
+                      const fallbackParser = new ThinkTagStreamParser();
+                      const extracted = extractReasoningAndTextFromMessage(lastMsg, fallbackParser);
+                      const tail = fallbackParser.flush();
+                      const fullReasoning = extracted.reasoningDelta + tail.reasoningDelta;
+                      const fullText = extracted.textDelta + tail.textDelta;
+                      if (fullReasoning) {
+                        await emitRootReasoningDelta(fullReasoning);
+                      }
+                      if (fullText) {
+                        await emitRootTextDelta(fullText);
                       }
                     }
+
+                    const reconcileActions = toolAssembler.ingestStreamChunk(
+                      lastMsg,
+                      `update:${lastMsg.id ?? "ai"}`
+                    );
+                    await emitToolStreamActions(reconcileActions);
                   } else {
-                    const lastMsg = nodeMsgs[nodeMsgs.length - 1];
-                    if (
-                      lastMsg &&
-                      (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")
-                    ) {
-                      await flushRootThinkParser();
-                      thinkParser.reset();
-                      activeAiStepKey = "";
-
-                      usageTracker.recordUpdateMessage(lastMsg);
-
-                      const wasStreamed =
-                        Boolean(lastMsg.id && streamedMessageIds.has(lastMsg.id)) ||
-                        currentStepHadStream;
-                      currentStepHadStream = false;
-
-                      if (!wasStreamed) {
-                        const fallbackParser = new ThinkTagStreamParser();
-                        const extracted = extractReasoningAndTextFromMessage(lastMsg, fallbackParser);
-                        const tail = fallbackParser.flush();
-                        const fullReasoning = extracted.reasoningDelta + tail.reasoningDelta;
-                        const fullText = extracted.textDelta + tail.textDelta;
-                        if (fullReasoning) {
-                          await emitRootReasoningDelta(fullReasoning);
-                        }
-                        if (fullText) {
-                          await emitRootTextDelta(fullText);
-                        }
-                      }
-
-                      const reconcileActions = toolAssembler.ingestStreamChunk(
-                        lastMsg,
-                        `update:${lastMsg.id ?? "ai"}`
-                      );
-                      await emitToolStreamActions(reconcileActions);
-                    } else {
-                      for (const nodeMsg of nodeMsgs) {
-                        if (nodeMsg?.getType?.() === "tool") {
-                          await emitToolCompletedOnce(nodeMsg as ToolMessage);
-                        }
+                    for (const nodeMsg of nodeMsgs) {
+                      if (nodeMsg?.getType?.() === "tool") {
+                        await emitToolCompletedOnce(nodeMsg as ToolMessage);
                       }
                     }
                   }
@@ -4752,8 +4765,13 @@ export class HarnessEngine {
                 sessionId,
                 runId,
                 updatesObj.__interrupt__,
-                meta?.activeSkillId,
-                assistantMessageId
+                {
+                  activeSkillId: meta?.activeSkillId,
+                  assistantMessageId,
+                  emittedAiMessageIds: Array.from(
+                    new Set([...currentRunEmittedAiMessageIds, ...streamedMessageIds])
+                  )
+                }
               );
             }
           }
@@ -4911,8 +4929,11 @@ export class HarnessEngine {
     sessionId: string,
     runId: string,
     interruptList: unknown,
-    activeSkillId?: string,
-    assistantMessageId?: string
+    context?: {
+      activeSkillId?: string;
+      assistantMessageId?: string;
+      emittedAiMessageIds?: string[];
+    }
   ): Promise<void> {
     const items = Array.isArray(interruptList) ? interruptList : [interruptList];
     const first = items[0] as { id?: string; value?: unknown } | undefined;
@@ -4921,6 +4942,13 @@ export class HarnessEngine {
 
     const activeTracer = this.activeRunTracers.get(sessionId);
     const traceRunId = activeTracer?.runId ?? runId;
+    const interruptTurnContext = {
+      ...(context?.activeSkillId ? { activeSkillId: context.activeSkillId } : {}),
+      ...(context?.assistantMessageId ? { assistantMessageId: context.assistantMessageId } : {}),
+      ...(context?.emittedAiMessageIds?.length
+        ? { emittedAiMessageIds: context.emittedAiMessageIds }
+        : {})
+    };
 
     if (val && val.kind === "clarification") {
       const payload = val as unknown as ClarificationInterruptPayload;
@@ -4928,8 +4956,7 @@ export class HarnessEngine {
         interruptId,
         kind: "clarification",
         traceRunId,
-        ...(assistantMessageId ? { assistantMessageId } : {}),
-        ...(activeSkillId ? { activeSkillId } : {})
+        ...interruptTurnContext
       });
       activeTracer?.markInterruptStarted(interruptId, "clarification", payload.title);
       await this.transitionStatus(sessionId, runId, "awaiting_clarification", payload.title);
@@ -4949,8 +4976,7 @@ export class HarnessEngine {
         interruptId,
         kind: "takeover",
         traceRunId,
-        ...(assistantMessageId ? { assistantMessageId } : {}),
-        ...(activeSkillId ? { activeSkillId } : {})
+        ...interruptTurnContext
       });
       activeTracer?.markInterruptStarted(interruptId, "takeover", payload.reason);
       await this.transitionStatus(sessionId, runId, "awaiting_takeover", payload.message);
@@ -4971,14 +4997,16 @@ export class HarnessEngine {
     const hitl = val as unknown as HITLRequest | undefined;
     const firstAction = hitl?.actionRequests?.[0];
     const hitlCount = hitl?.actionRequests?.length ?? 1;
+    const hitlToolNames = hitl?.actionRequests
+      ?.map((a) => a.name)
+      .filter((n): n is string => Boolean(n));
     this.pendingInterrupts.set(sessionId, {
       interruptId,
       kind: "approval",
       hitlToolCount: hitlCount,
+      ...(hitlToolNames?.length ? { hitlToolNames } : {}),
       traceRunId,
-      ...(firstAction?.name ? { toolName: firstAction.name } : {}),
-      ...(assistantMessageId ? { assistantMessageId } : {}),
-      ...(activeSkillId ? { activeSkillId } : {})
+      ...interruptTurnContext
     });
     activeTracer?.markInterruptStarted(interruptId, "approval", firstAction?.name);
     await this.transitionStatus(
@@ -6987,173 +7015,6 @@ function findLastUserMessageId(events: readonly HarnessEventEnvelope[]): string 
   return undefined;
 }
 
-const MIDDLEWARE_NODE_SUFFIX_RE = /\.(before_agent|before_model|after_model|after_agent)$/;
-
-/**
- * 判断 LangGraph `updates` 中的节点名是否属于中间件生命周期节点。
- * 中间件节点（如 `HumanInTheLoopMiddleware.after_model`、`ToolCallLimitMiddleware.after_model`）
- * 会回传既有消息列表，不应被视为新一轮模型文本/工具调用输出。
- *
- * @author ding.shichen
- */
-function isMiddlewareLifecycleNodeName(nodeName: string): boolean {
-  return MIDDLEWARE_NODE_SUFFIX_RE.test(nodeName);
-}
-
-/**
- * 在当前回合事件切片内查找最新尚未以 `message.completed` 完结的助手消息 ID，
- * 用于服务重启后从事件日志恢复中断上下文。
- *
- * @author ding.shichen
- */
-function resolveActiveTurnAssistantMessageId(
-  turnEvents: readonly HarnessEventEnvelope[]
-): string | undefined {
-  const completedAstIds = new Set<string>();
-  for (const env of turnEvents) {
-    if (env.event.type === "message.completed") {
-      completedAstIds.add(env.event.messageId);
-    }
-  }
-  for (let i = turnEvents.length - 1; i >= 0; i -= 1) {
-    const ev = turnEvents[i]!.event;
-    if (
-      (ev.type === "reasoning.delta" ||
-        ev.type === "token.delta" ||
-        ev.type === "tool.started" ||
-        ev.type === "tool.updated" ||
-        ev.type === "tool.completed" ||
-        ev.type === "usage.recorded") &&
-      ev.messageId &&
-      !completedAstIds.has(ev.messageId)
-    ) {
-      return ev.messageId;
-    }
-  }
-  return undefined;
-}
-
-/**
- * 在中断（审批 / 澄清 / 人工接管）恢复续跑时，从当前回合已有事件中重建：
- * 1. 待续写的单个 `assistantMessageId`（保持整回合同一助手气泡，避免碎片化）；
- * 2. 已累积的 `accumulatedText`、`accumulatedReasoning` 与分段状态；
- * 3. 本回合已启动过的工具参数，供 `ToolCallStreamAssembler` 去重与补全。
- *
- * @author ding.shichen
- */
-function restoreInterruptedTurnState(
-  effectiveEvents: readonly HarnessEventEnvelope[],
-  preferredAssistantMessageId?: string
-): {
-  assistantMessageId: string;
-  accumulatedText: string;
-  accumulatedReasoning: string;
-  currentSegmentIndex: number;
-  currentSegmentKind: "none" | "activity" | "text";
-  seededTools: Array<{
-    toolCallId: string;
-    toolName: string;
-    args: Record<string, unknown>;
-    isRootTask: boolean;
-  }>;
-} {
-  let lastUserIdx = -1;
-  for (let i = effectiveEvents.length - 1; i >= 0; i -= 1) {
-    if (effectiveEvents[i]!.event.type === "message.user") {
-      lastUserIdx = i;
-      break;
-    }
-  }
-  const turnEvents = effectiveEvents.slice(lastUserIdx + 1);
-  const completedAstIds = new Set<string>();
-  for (const env of turnEvents) {
-    if (env.event.type === "message.completed") {
-      completedAstIds.add(env.event.messageId);
-    }
-  }
-
-  const assistantMessageId =
-    preferredAssistantMessageId && !completedAstIds.has(preferredAssistantMessageId)
-      ? preferredAssistantMessageId
-      : (resolveActiveTurnAssistantMessageId(turnEvents) ?? createId("msg_ast"));
-
-  let accumulatedText = "";
-  let accumulatedReasoning = "";
-  let currentSegmentIndex = 0;
-  let currentSegmentKind: "none" | "activity" | "text" = "none";
-
-  const advanceSegment = (kind: "activity" | "text", explicitSegIndex?: number): void => {
-    if (currentSegmentKind === "none") {
-      currentSegmentKind = kind;
-    } else if (currentSegmentKind !== kind) {
-      currentSegmentIndex += 1;
-      currentSegmentKind = kind;
-    }
-    if (typeof explicitSegIndex === "number" && explicitSegIndex > currentSegmentIndex) {
-      currentSegmentIndex = explicitSegIndex;
-    }
-  };
-
-  const seededMap = new Map<
-    string,
-    { toolCallId: string; toolName: string; args: Record<string, unknown>; isRootTask: boolean }
-  >();
-
-  for (const env of turnEvents) {
-    const ev = env.event;
-    if (ev.type === "reasoning.delta" && ev.messageId === assistantMessageId) {
-      accumulatedReasoning += ev.delta;
-      advanceSegment("activity", ev.segmentIndex);
-    } else if (ev.type === "token.delta" && ev.messageId === assistantMessageId) {
-      accumulatedText += ev.delta;
-      advanceSegment("text", ev.segmentIndex);
-    } else if (ev.type === "tool.started") {
-      if (!ev.messageId || ev.messageId === assistantMessageId) {
-        advanceSegment("activity", ev.segmentIndex);
-      }
-      const prev = seededMap.get(ev.toolCallId);
-      if (prev) {
-        if (ev.toolName) prev.toolName = ev.toolName;
-        prev.args = { ...prev.args, ...ev.args };
-      } else {
-        seededMap.set(ev.toolCallId, {
-          toolCallId: ev.toolCallId,
-          toolName: ev.toolName,
-          args: { ...ev.args },
-          isRootTask: ev.toolName === "task" && !ev.parentToolCallId
-        });
-      }
-    } else if (ev.type === "tool.updated") {
-      const prev = seededMap.get(ev.toolCallId);
-      if (prev) {
-        if (ev.toolName) prev.toolName = ev.toolName;
-        prev.args = { ...prev.args, ...ev.args };
-      } else {
-        seededMap.set(ev.toolCallId, {
-          toolCallId: ev.toolCallId,
-          toolName: ev.toolName ?? "tool",
-          args: { ...ev.args },
-          isRootTask: ev.toolName === "task" && !ev.parentToolCallId
-        });
-      }
-    } else if (ev.type === "tool.completed" && ev.args) {
-      const prev = seededMap.get(ev.toolCallId);
-      if (prev) {
-        prev.args = { ...prev.args, ...ev.args };
-      }
-    }
-  }
-
-  return {
-    assistantMessageId,
-    accumulatedText,
-    accumulatedReasoning,
-    currentSegmentIndex,
-    currentSegmentKind,
-    seededTools: Array.from(seededMap.values())
-  };
-}
-
 function findLatestCheckpointId(events: readonly HarnessEventEnvelope[]): string | undefined {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!.event;
@@ -7378,6 +7239,169 @@ async function resolveDeliverableFileForFs(
   const name = options?.title?.trim() || baseName;
   const mimeType = inferMimeTypeFromFilename(baseName);
   return { path: norm, name, sizeBytes, mimeType };
+}
+
+interface RestoredInterruptedTurnState {
+  assistantMessageId: string;
+  accumulatedText: string;
+  accumulatedReasoning: string;
+  currentSegmentIndex: number;
+  currentSegmentKind: "none" | "activity" | "text";
+  startedTools: Map<
+    string,
+    {
+      toolName: string;
+      args: Record<string, unknown>;
+      startedAtMs: number;
+      parentToolCallId?: string;
+    }
+  >;
+  activeTaskToolCallIds: string[];
+}
+
+/**
+ * 从中断前已持久化的事件日志中恢复当前未完结回合的助手消息上下文，
+ * 确保审批/澄清/接管续跑时继续沿用同一 `assistantMessageId` 与时间线分段状态。
+ *
+ * @author ding.shichen
+ */
+function restoreInterruptedTurnState(
+  effectiveEvents: readonly HarnessEventEnvelope[],
+  preferredAssistantMessageId?: string
+): RestoredInterruptedTurnState | null {
+  let lastUserIdx = -1;
+  for (let i = effectiveEvents.length - 1; i >= 0; i -= 1) {
+    if (effectiveEvents[i]!.event.type === "message.user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const turnEvents = effectiveEvents.slice(lastUserIdx + 1);
+  if (turnEvents.length === 0) {
+    return null;
+  }
+  if (turnEvents.some((env) => env.event.type === "message.completed")) {
+    return null;
+  }
+
+  let assistantMessageId = preferredAssistantMessageId;
+  if (!assistantMessageId) {
+    for (let i = turnEvents.length - 1; i >= 0; i -= 1) {
+      const ev = turnEvents[i]!.event;
+      if (
+        (ev.type === "reasoning.delta" ||
+          ev.type === "token.delta" ||
+          ev.type === "tool.started" ||
+          ev.type === "tool.updated" ||
+          ev.type === "tool.completed") &&
+        ev.messageId
+      ) {
+        assistantMessageId = ev.messageId;
+        break;
+      }
+    }
+  }
+  if (!assistantMessageId) {
+    return null;
+  }
+
+  let accumulatedText = "";
+  let accumulatedReasoning = "";
+  let currentSegmentIndex = 0;
+  let currentSegmentKind: "none" | "activity" | "text" = "none";
+  const startedTools = new Map<
+    string,
+    {
+      toolName: string;
+      args: Record<string, unknown>;
+      startedAtMs: number;
+      parentToolCallId?: string;
+    }
+  >();
+  const completedToolIds = new Set<string>();
+  const activeTaskToolCallIds: string[] = [];
+
+  const advanceSegment = (kind: "activity" | "text", explicitSegmentIndex?: number): void => {
+    if (typeof explicitSegmentIndex === "number" && Number.isFinite(explicitSegmentIndex)) {
+      currentSegmentIndex = Math.max(currentSegmentIndex, explicitSegmentIndex);
+      currentSegmentKind = kind;
+      return;
+    }
+    if (currentSegmentKind === "none") {
+      currentSegmentKind = kind;
+    } else if (currentSegmentKind !== kind) {
+      currentSegmentIndex += 1;
+      currentSegmentKind = kind;
+    }
+  };
+
+  for (const env of turnEvents) {
+    const ev = env.event;
+    const belongsToAssistant = !("messageId" in ev) || !ev.messageId || ev.messageId === assistantMessageId;
+    if (!belongsToAssistant) continue;
+
+    switch (ev.type) {
+      case "reasoning.delta": {
+        if (ev.delta) {
+          accumulatedReasoning += ev.delta;
+          advanceSegment("activity", ev.segmentIndex);
+        }
+        break;
+      }
+      case "token.delta": {
+        if (ev.delta) {
+          accumulatedText += ev.delta;
+          advanceSegment("text", ev.segmentIndex);
+        }
+        break;
+      }
+      case "tool.started": {
+        advanceSegment("activity", ev.segmentIndex);
+        const existing = startedTools.get(ev.toolCallId);
+        const parsedTs = Date.parse(env.timestamp);
+        const startedAtMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+        startedTools.set(ev.toolCallId, {
+          toolName: ev.toolName,
+          args: existing ? { ...existing.args, ...ev.args } : { ...ev.args },
+          startedAtMs: existing ? existing.startedAtMs : startedAtMs,
+          ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+        });
+        if (!ev.parentToolCallId && ev.toolName === "task" && !activeTaskToolCallIds.includes(ev.toolCallId)) {
+          activeTaskToolCallIds.push(ev.toolCallId);
+        }
+        break;
+      }
+      case "tool.updated": {
+        const existing = startedTools.get(ev.toolCallId);
+        if (existing) {
+          startedTools.set(ev.toolCallId, {
+            ...existing,
+            ...(ev.toolName ? { toolName: ev.toolName } : {}),
+            args: { ...existing.args, ...ev.args }
+          });
+        }
+        break;
+      }
+      case "tool.completed": {
+        completedToolIds.add(ev.toolCallId);
+        const taskIdx = activeTaskToolCallIds.lastIndexOf(ev.toolCallId);
+        if (taskIdx >= 0) {
+          activeTaskToolCallIds.splice(taskIdx, 1);
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    assistantMessageId,
+    accumulatedText,
+    accumulatedReasoning,
+    currentSegmentIndex,
+    currentSegmentKind,
+    startedTools,
+    activeTaskToolCallIds: activeTaskToolCallIds.filter((id) => !completedToolIds.has(id))
+  };
 }
 
 export type CompiledEngineGraph = CompiledStateGraph<unknown, unknown>;
