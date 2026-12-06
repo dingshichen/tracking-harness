@@ -4331,6 +4331,7 @@ export class HarnessEngine {
         });
       };
       const activeTaskToolCallIds: string[] = [];
+      const subgraphParentToolCallIdByNs = new Map<string, string>();
       const toolAssembler = new ToolCallStreamAssembler();
       const thinkParser = new ThinkTagStreamParser();
       const streamedMessageIds = new Set<string>();
@@ -4495,9 +4496,26 @@ export class HarnessEngine {
           }
 
           const isSubgraph = ns.length > 0;
-          const activeParentToolCallId = isSubgraph
-            ? activeTaskToolCallIds[activeTaskToolCallIds.length - 1]
-            : undefined;
+          const nsRootKey = isSubgraph ? (ns[0] ?? ns.join("|")) : "";
+          const resolveSubgraphParentToolCallId = (
+            metaRec?: Record<string, unknown>
+          ): string | undefined => {
+            if (!isSubgraph) return undefined;
+            const explicitId =
+              typeof metaRec?.lc_subagent_tool_call_id === "string" &&
+              metaRec.lc_subagent_tool_call_id.trim().length > 0
+                ? metaRec.lc_subagent_tool_call_id.trim()
+                : undefined;
+            if (explicitId && nsRootKey) {
+              subgraphParentToolCallIdByNs.set(nsRootKey, explicitId);
+              return explicitId;
+            }
+            if (nsRootKey) {
+              const mapped = subgraphParentToolCallIdByNs.get(nsRootKey);
+              if (mapped) return mapped;
+            }
+            return activeTaskToolCallIds[activeTaskToolCallIds.length - 1];
+          };
 
           if (mode === "messages" && Array.isArray(payload)) {
             const [msgChunk, msgMeta] = payload as [BaseMessage | undefined, unknown];
@@ -4506,6 +4524,7 @@ export class HarnessEngine {
             const metaRec = (
               msgMeta && typeof msgMeta === "object" ? msgMeta : {}
             ) as Record<string, unknown>;
+            const activeParentToolCallId = resolveSubgraphParentToolCallId(metaRec);
             const msgType = msgChunk.getType?.() ?? "";
 
             if (msgType === "ai" || msgType === "AIMessageChunk") {
@@ -4553,6 +4572,7 @@ export class HarnessEngine {
             const updatesObj = payload as Record<string, unknown>;
 
             if (isSubgraph) {
+              const activeParentToolCallId = resolveSubgraphParentToolCallId();
               for (const nodeVal of Object.values(updatesObj)) {
                 if (
                   nodeVal &&
@@ -5451,12 +5471,18 @@ export class HarnessEngine {
       createExecutionTracerMiddleware(() => this.activeRunTracers.get(session.id))
     ];
 
+    const subagentFallbackMiddleware =
+      fallbackModels.length > 0
+        ? [modelFallbackMiddleware(...fallbackModels) as never]
+        : undefined;
+
     const subagents: SubAgent[] = [
       createExploreSubagent({
         backend: compositeBackend,
         rules: normalizedRules,
         orgDeniedTools,
-        interruptOn
+        interruptOn,
+        extraMiddleware: subagentFallbackMiddleware
       }),
       ...(session.permissionMode === "plan"
         ? [
@@ -5464,14 +5490,16 @@ export class HarnessEngine {
               backend: compositeBackend,
               rules: normalizedRules,
               orgDeniedTools,
-              interruptOn
+              interruptOn,
+              extraMiddleware: subagentFallbackMiddleware
             })
           ]
         : []),
       {
         name: "code-reviewer",
         description: "Reviews code changes, diffs, and test results in an isolated context.",
-        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions."
+        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions.",
+        ...(subagentFallbackMiddleware ? { middleware: subagentFallbackMiddleware } : {})
       }
     ];
 

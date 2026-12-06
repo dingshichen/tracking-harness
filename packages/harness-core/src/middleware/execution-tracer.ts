@@ -269,6 +269,7 @@ export class RunExecutionTracer {
   private readonly activeMiddlewareStack: ActiveMiddlewareModelCall[] = [];
   private readonly callbackLlmMap = new Map<string, PendingCallbackLlmCall>();
   private readonly activeTaskToolStack: Array<{ toolCallId: string; spanId: string }> = [];
+  private readonly activeTaskSpansByToolCallId = new Map<string, string>();
   private readonly pendingApprovalWaits = new Map<string, number>();
   private activeInterrupt?: {
     interruptId: string;
@@ -479,8 +480,7 @@ export class RunExecutionTracer {
     const spanId = createId("spn");
     const startedAtMs = Date.now();
     const startedAtIso = nowIso();
-    const activeParentTask = this.activeTaskToolStack[this.activeTaskToolStack.length - 1];
-    const actor: TraceActor = activeParentTask ? "subagent" : "root";
+    const actor: TraceActor = "root";
 
     const systemPromptRaw =
       (request.systemMessage ? extractTextContent(request.systemMessage.content as never) : "") ||
@@ -498,8 +498,7 @@ export class RunExecutionTracer {
       startedAtIso,
       modelKey: this.modelTarget.modelKey,
       modelLabel: this.modelTarget.modelLabel,
-      actor,
-      parentSpanId: activeParentTask?.spanId
+      actor
     };
     this.activeMiddlewareStack.push(activeEntry);
 
@@ -507,7 +506,6 @@ export class RunExecutionTracer {
       spanId,
       runId: this.runId,
       sessionId: this.sessionId,
-      ...(activeParentTask ? { parentSpanId: activeParentTask.spanId } : {}),
       seq,
       kind: "llm",
       actor,
@@ -699,10 +697,11 @@ export class RunExecutionTracer {
     const startedAtIso = nowIso();
     const toolCallId = toolCall.id ?? createId("tc");
     const toolName = toolCall.name || "tool";
-    const activeParentTask = this.activeTaskToolStack[this.activeTaskToolStack.length - 1];
-    const actor: TraceActor = activeParentTask ? "subagent" : "root";
+    // ExecutionTracerMiddleware 挂载在主代理中间件链上，进入此处的所有工具（含同一轮并行发起的多个 task 与兄弟工具）均为 root 调用
+    const actor: TraceActor = "root";
 
-    if (toolName === "task" && !activeParentTask) {
+    if (toolName === "task") {
+      this.activeTaskSpansByToolCallId.set(toolCallId, spanId);
       this.activeTaskToolStack.push({ toolCallId, spanId });
     }
 
@@ -718,8 +717,7 @@ export class RunExecutionTracer {
       startedAtIso,
       toolName,
       toolCallId,
-      actor,
-      parentSpanId: activeParentTask?.spanId
+      actor
     };
 
     const initialSpan: TraceSpanSummary = {
@@ -859,6 +857,9 @@ export class RunExecutionTracer {
       throw err;
     } finally {
       if (toolName === "task") {
+        if (this.activeTaskSpansByToolCallId.get(toolCallId) === spanId) {
+          this.activeTaskSpansByToolCallId.delete(toolCallId);
+        }
         const idx = this.activeTaskToolStack.findIndex((item) => item.spanId === spanId);
         if (idx >= 0) {
           this.activeTaskToolStack.splice(idx, 1);
@@ -874,9 +875,17 @@ export class RunExecutionTracer {
     tags?: string[],
     metadata?: Record<string, unknown>
   ): void {
-    const unboundMiddleware = [...this.activeMiddlewareStack]
-      .reverse()
-      .find((entry) => !entry.lcRunId);
+    const ns = typeof metadata?.langgraph_checkpoint_ns === "string" ? metadata.langgraph_checkpoint_ns : "";
+    const subagentToolCallId =
+      typeof metadata?.lc_subagent_tool_call_id === "string" &&
+      metadata.lc_subagent_tool_call_id.trim().length > 0
+        ? metadata.lc_subagent_tool_call_id.trim()
+        : undefined;
+    const isSubagentMeta = Boolean(subagentToolCallId || ns.includes("tools:"));
+
+    const unboundMiddleware = !isSubagentMeta
+      ? [...this.activeMiddlewareStack].reverse().find((entry) => !entry.lcRunId)
+      : undefined;
 
     if (unboundMiddleware) {
       unboundMiddleware.lcRunId = lcRunId;
@@ -893,13 +902,21 @@ export class RunExecutionTracer {
       return;
     }
 
-    const ns = typeof metadata?.langgraph_checkpoint_ns === "string" ? metadata.langgraph_checkpoint_ns : "";
-    const isCompaction =
+    const isExplicitCompaction =
       tags?.some((t) => /summariz|compact/i.test(t)) ||
-      metadata?.lc_source === "summarization" ||
-      (this.activeTaskToolStack.length === 0 && !ns.includes("tools:"));
-    const activeParentTask = this.activeTaskToolStack[this.activeTaskToolStack.length - 1];
-    const actor: TraceActor = activeParentTask ? "subagent" : isCompaction ? "compaction" : "root";
+      metadata?.lc_source === "summarization";
+    const matchedParentSpanId =
+      (subagentToolCallId ? this.activeTaskSpansByToolCallId.get(subagentToolCallId) : undefined) ??
+      (!isExplicitCompaction && (ns.includes("tools:") || this.activeTaskToolStack.length > 0)
+        ? this.activeTaskToolStack[this.activeTaskToolStack.length - 1]?.spanId
+        : undefined);
+    const isSubagentCall =
+      !isExplicitCompaction &&
+      Boolean(subagentToolCallId || matchedParentSpanId || ns.includes("tools:"));
+    const isCompaction =
+      isExplicitCompaction ||
+      (!isSubagentCall && this.activeTaskToolStack.length === 0 && !ns.includes("tools:"));
+    const actor: TraceActor = isSubagentCall ? "subagent" : isCompaction ? "compaction" : "root";
     const modelName =
       Array.isArray(llm?.id) && llm.id.length > 0
         ? String(llm.id[llm.id.length - 1])
@@ -910,7 +927,7 @@ export class RunExecutionTracer {
       startedAtMs: Date.now(),
       startedAtIso: nowIso(),
       actor,
-      parentSpanId: activeParentTask?.spanId,
+      parentSpanId: isSubagentCall ? matchedParentSpanId : undefined,
       modelName,
       messages,
       handledByMiddleware: false
@@ -969,9 +986,22 @@ export class RunExecutionTracer {
       this.accumulateUsage(stepUsage);
     }
 
-    const respText = aiMsg
-      ? extractTextContent(aiMsg.content)
-      : (firstGen?.text ?? "");
+    const extracted = aiMsg ? extractReasoningAndTextFromMessage(aiMsg) : null;
+    const respText = extracted?.textDelta || (aiMsg ? extractTextContent(aiMsg.content) : (firstGen?.text ?? ""));
+    const respReasoning = extracted?.reasoningDelta || "";
+    const respToolCalls = Array.isArray(
+      (aiMsg as unknown as { tool_calls?: unknown[] } | undefined)?.tool_calls
+    )
+      ? ((aiMsg as unknown as {
+          tool_calls: Array<{ id?: string; name: string; args: unknown }>;
+        }).tool_calls)
+      : [];
+    const toolCallNames = respToolCalls.map((tc) => tc.name).filter(Boolean);
+    const systemPromptChars = entry.messages.reduce(
+      (acc, msg) =>
+        resolveMessageRole(msg) === "system" ? acc + extractTextContent(msg.content).length : acc,
+      0
+    );
     const inputCharsEstimate = estimateMessagesChars("", entry.messages);
 
     this.llmCallCount += 1;
@@ -982,13 +1012,33 @@ export class RunExecutionTracer {
     if (this.traceLevel === "full") {
       const promptMsgs = extractPromptMessages(entry.messages, this.maxPayloadChars);
       const cleanResp = sanitizeTraceText(respText, this.maxPayloadChars);
+      const cleanRespReasoning = respReasoning
+        ? sanitizeTraceText(respReasoning, this.maxPayloadChars)
+        : undefined;
+      const cleanRespTools = respToolCalls.map((tc) => {
+        const cleanArgs = sanitizeTraceText(
+          serializeCompactJson(redactTraceObject(tc.args)),
+          Math.max(4096, Math.floor(this.maxPayloadChars / 4))
+        );
+        return {
+          ...(tc.id ? { id: tc.id } : {}),
+          name: tc.name,
+          args: cleanArgs.text
+        };
+      });
       payload = {
         kind: "llm",
         messages: promptMsgs.list,
         tools: [],
         ...(cleanResp.text ? { responseText: cleanResp.text } : {}),
-        truncated: promptMsgs.truncated || cleanResp.truncated,
-        originalBytes: promptMsgs.originalBytes + cleanResp.originalBytes
+        ...(cleanRespReasoning?.text ? { responseReasoning: cleanRespReasoning.text } : {}),
+        ...(cleanRespTools.length > 0 ? { responseToolCalls: cleanRespTools } : {}),
+        truncated:
+          promptMsgs.truncated || cleanResp.truncated || Boolean(cleanRespReasoning?.truncated),
+        originalBytes:
+          promptMsgs.originalBytes +
+          cleanResp.originalBytes +
+          (cleanRespReasoning?.originalBytes ?? 0)
       };
       payloadBytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
     }
@@ -1020,10 +1070,13 @@ export class RunExecutionTracer {
         messageCount: entry.messages.length,
         toolDefCount: 0,
         inputCharsEstimate,
-        systemPromptChars: 0,
+        systemPromptChars,
         ...(stepUsage ? { usage: stepUsage } : {}),
         ...(respText ? { textPreview: sanitizeTracePreview(respText, 300) } : {}),
-        toolCallNames: []
+        ...(respReasoning
+          ? { reasoningPreview: sanitizeTracePreview(respReasoning, 240) }
+          : {}),
+        toolCallNames
       }
     };
 
@@ -1048,6 +1101,11 @@ export class RunExecutionTracer {
     this.llmCallCount += 1;
     this.llmDurationMs += durationMs;
 
+    const systemPromptChars = entry.messages.reduce(
+      (acc, msg) =>
+        resolveMessageRole(msg) === "system" ? acc + extractTextContent(msg.content).length : acc,
+      0
+    );
     const span: TraceSpanSummary = {
       spanId,
       runId: this.runId,
@@ -1071,7 +1129,7 @@ export class RunExecutionTracer {
         messageCount: entry.messages.length,
         toolDefCount: 0,
         inputCharsEstimate: estimateMessagesChars("", entry.messages),
-        systemPromptChars: 0,
+        systemPromptChars,
         toolCallNames: [],
         errorMessage: sanitizeTracePreview(err.message, 240)
       }
@@ -1079,6 +1137,9 @@ export class RunExecutionTracer {
     this.enqueuePersistSpan(span, null);
     this.emit({ type: "trace.span.updated", span });
     this.logger?.logSpanDone(span, null, this.traceLevel, this.echoDetailToStdout);
+    const runSummary = this.buildRunSummary();
+    this.enqueuePersistRun(runSummary);
+    this.emit({ type: "trace.run.updated", run: runSummary });
   }
 
   private accumulateUsage(stepUsage: TokenUsageSummary): void {
