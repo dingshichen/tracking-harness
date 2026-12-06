@@ -80,7 +80,8 @@ describe("apps/web", () => {
     expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
     expect(screen.getByTestId("novnc-viewport-root")).toBeTruthy();
     expect(screen.getAllByText(/noVNC/).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByTestId("takeover-complete-btn").textContent).toContain("我已完成，交还 Agent");
+    expect(screen.getByTestId("takeover-complete-btn").textContent).toContain("交还继续");
+    expect(screen.getByTestId("takeover-complete-btn").textContent).not.toContain("Agent");
     expect(screen.getByTestId("takeover-cancel-btn").textContent).toContain("取消接管");
   });
 

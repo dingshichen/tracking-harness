@@ -491,4 +491,25 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
       within(reopenedDialog).getByTestId("default-remote-control-toggle").getAttribute("aria-checked")
     ).toBe("false");
   });
+
+  it("omits instructional intro copy and density tool-call descriptions in appearance settings (#400)", () => {
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "unauthenticated",
+      currentUser: null,
+      settings: createTestSettings(),
+      settingsModalOpen: true,
+      settingsFocusSection: "appearance"
+    });
+
+    render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+    expect(dialog.textContent).not.toContain("设置界面外观、对话信息密度");
+    expect(dialog.textContent).not.toContain("精简工具调用详情");
+    expect(dialog.textContent).not.toContain("保留常用操作和结果详情");
+    expect(dialog.textContent).not.toContain("完整展示推理轨迹与原始参数");
+    expect(within(dialog).getByTestId("view-density-option-summary").textContent?.trim()).toBe("摘要");
+    expect(within(dialog).getByTestId("view-density-option-normal").textContent?.trim()).toBe("标准");
+    expect(within(dialog).getByTestId("view-density-option-verbose").textContent?.trim()).toBe("详细");
+  });
 });

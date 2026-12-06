@@ -2009,13 +2009,14 @@ describe("cloud bot & group chat workbench UI", () => {
       fireEvent.change(input, { target: { value: "请看周报" } });
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "发送消息" })));
       const textRequest = ["session.send", { sessionId: session.id, content: "请看周报", attachments: [] }] as const;
+      const dock = screen.getByTestId("composer-dock");
       if (isIm) {
         expect(call).toHaveBeenCalledWith(...textRequest);
-        expect(screen.queryByText(/当前尚未分配可用组织模型/)).toBeNull();
+        expect(within(dock).queryByText("暂未配置可用模型")).toBeNull();
         expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
       } else {
         expect(call).not.toHaveBeenCalledWith(...textRequest);
-        expect(screen.getByText(/当前尚未分配可用组织模型/)).toBeTruthy();
+        expect(within(dock).getByText("暂未配置可用模型")).toBeTruthy();
       }
 
       act(() => useHarnessStore.setState({ settings: textOnlyModel, pendingAttachments: [image] }));
@@ -2865,7 +2866,8 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(sidebar).queryByTestId("sidebar-cloud-direct-im-section")).toBeNull();
       expect(within(sidebar).queryByTestId("sidebar-cloud-groups-section")).toBeNull();
       expect(within(sidebar).queryByTestId("sidebar-cloud-chats-section")).toBeNull();
-      expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
+      expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
+      expect(within(sidebar).queryByText("暂无对话")).toBeNull();
     } finally {
       useHarnessStore.setState({
         createNewSession: origCreateNewSession,

@@ -82,12 +82,15 @@ export const DesktopUpdateRestartConfirmDialog: React.FC<{
 );
 
 /**
- * 桌面端非阻塞右下角更新悬浮卡片（登录前与工作台内均可见）。
- * 支持展示发现新版、实时下载进度、下载就绪一键重启及本地任务保护确认。
+ * 桌面端非阻塞更新提示卡片：
+ * - 工作台内（`placement="workbench"`）停靠在顶部安全区布局流中，不遮挡底部输入栏、发送按钮或右侧栏；
+ * - 登录前/独立挂载（`placement="floating"`）悬浮于右上顶栏下方安全区（`top-14 right-4 z-30`），低于抽屉与模态框。
  *
  * @author ding.shichen
  */
-export const DesktopUpdateBanner: React.FC = () => {
+export const DesktopUpdateBanner: React.FC<{
+  placement?: "floating" | "workbench";
+}> = ({ placement = "floating" }) => {
   const {
     platformBridge,
     executionMode,
@@ -133,6 +136,8 @@ export const DesktopUpdateBanner: React.FC = () => {
     void installAppUpdate();
   };
 
+  const isWorkbench = placement === "workbench";
+
   return (
     <>
       <aside
@@ -140,7 +145,12 @@ export const DesktopUpdateBanner: React.FC = () => {
         aria-live="polite"
         data-testid="desktop-update-banner"
         data-update-status={appUpdateStatus}
-        className="fixed right-4 bottom-4 z-[90] w-[min(22rem,calc(100vw-2rem))] rounded-xl border border-strong bg-elevated p-3.5 text-fg shadow-popover"
+        data-update-placement={placement}
+        className={
+          isWorkbench
+            ? "mx-4 mt-2.5 shrink-0 z-10 rounded-xl border border-strong bg-elevated px-3.5 py-2.5 text-fg shadow-sm"
+            : "fixed right-4 top-14 z-30 w-[min(22rem,calc(100vw-2rem))] rounded-xl border border-strong bg-elevated p-3.5 text-fg shadow-popover"
+        }
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -260,7 +270,7 @@ export const DesktopUpdateBanner: React.FC = () => {
             </>
           )}
           {isInstalling && (
-            <span className="text-[11px] text-fg-secondary">正在停止本地服务并安装更新...</span>
+            <span className="text-[11px] text-fg-secondary">正在安装更新...</span>
           )}
         </div>
       </aside>

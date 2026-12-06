@@ -3235,7 +3235,7 @@ const TakeoverCard: React.FC<{
             data-testid="takeover-card-open-desktop-btn"
             onClick={() => openBrowserPanel("desktop")}
           >
-            接手沙箱桌面
+            接手桌面
           </Button>
           {canOpenExternal && (
             <Button
@@ -3263,7 +3263,7 @@ const TakeoverCard: React.FC<{
             loading={submittingAction === "resumed"}
             onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
           >
-            我已完成，交还 Agent
+            交还继续
           </InterruptActionButton>
         </div>
       </div>
@@ -3678,7 +3678,6 @@ const EmptySessionWelcome: React.FC = () => {
 
   const enabledModels = useMemo(() => getEnabledModels(settings), [settings]);
   const showModelSetup = (settings !== null || connected) && enabledModels.length === 0;
-  const isCloudManagedOnly = authStatus === "authenticated" && executionMode === "cloud";
 
   const handleUsePreset = async (presetId: string) => {
     if (busyPresetId !== null) return;
@@ -3836,11 +3835,6 @@ const EmptySessionWelcome: React.FC = () => {
             <div className="min-w-0">
               <div className="text-[13px] font-medium text-fg">
                 暂未配置可用模型
-              </div>
-              <div className="text-[11.5px] text-fg-secondary">
-                {isCloudManagedOnly
-                  ? "请联系组织管理员在中控台分配可用模型，或打开设置查看已分配模型。"
-                  : "请在设置中配置 API 供应商或本地模型后开始对话。"}
               </div>
             </div>
           </div>

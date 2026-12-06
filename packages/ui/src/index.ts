@@ -33,6 +33,7 @@ export * from "./components/VncTakeoverViewport.js";
 export * from "./components/SideChatDrawer.js";
 export * from "./components/MarkdownContent.js";
 export * from "./components/Modals.js";
+export * from "./components/LocalProvidersManager.js";
 export * from "./components/ProviderCardHeader.js";
 export * from "./components/ProviderKeySourceField.js";
 export * from "./components/AccountUsageSection.js";
