@@ -414,8 +414,13 @@ export async function createControlPlaneServer(
   authService.setSessionRevokedHandler(async (userId) => {
     connections.disconnectUser(userId);
   });
-  orgUserService.setUserDisabledHandler(async (userId) => {
+  orgUserService.setUserDisabledHandler(async (userId, context) => {
     connections.disconnectUser(userId);
+    await superagentOrchestrator.botDirectory.disableActiveBotsByOwnerAsAdmin(
+      context.orgId,
+      userId,
+      context.actor
+    );
     await cloudSessionSpaceService.stopAllUserSpaces(userId);
     await workspaceService.stopAllUserSandboxes(userId);
   });

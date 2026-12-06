@@ -68,6 +68,19 @@ export const UsersView: React.FC<{
   const sessionsReqSeqRef = useRef(0);
   const userBusy = useBusyGuard();
   const sessionBusy = useBusyGuard();
+  const confirmDisableBusy = confirmDisableUserId ? userBusy.isBusy(confirmDisableUserId) : false;
+
+  useEffect(() => {
+    if (!confirmDisableUserId || confirmDisableBusy) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setConfirmDisableUserId(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [confirmDisableUserId, confirmDisableBusy]);
 
   const load = async (
     nextPage = userPage,
@@ -426,115 +439,153 @@ export const UsersView: React.FC<{
               <tbody>
                 {users.map((u) => {
                   const rowBusy = userBusy.isBusy(u.userId);
+                  const confirmingDisable =
+                    canWrite && u.userStatus === "active" && confirmDisableUserId === u.userId;
+                  const activeBotCount = u.activeBotCount ?? u.botCount ?? 0;
                   return (
-                    <tr
-                      key={u.id}
-                      data-testid={`admin-user-row-${u.userId}`}
-                      className="border-b border-subtle"
-                    >
-                      <td className="py-2.5 pr-3">
-                        <div className="font-medium">{u.displayName}</div>
-                        <div className="font-code text-[11px] text-fg-muted">
-                          {u.email}
-                        </div>
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        {canWrite ? (
-                          <Select
-                            aria-label={`${u.email} 组织角色`}
-                            surface="sidebar"
-                            controlSize="xs"
-                            alignWidth="content"
-                            disabled={rowBusy}
-                            value={u.orgRole}
-                            onValueChange={(val) => void handleRoleChange(u, val as OrgRole)}
-                            className="text-xs"
-                            options={[
-                              { value: "member", label: "普通成员" },
-                              { value: "auditor", label: "审计员（只读）" },
-                              { value: "org_admin", label: "组织管理员" }
-                            ]}
-                          />
-                        ) : (
-                          <StatusBadge tone="accent" label={formatOrgRoleLabel(u.orgRole)} />
-                        )}
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        <StatusBadge
-                          tone={u.platformRole === "platform_admin" ? "accent" : "neutral"}
-                          label={formatPlatformRoleLabel(u.platformRole)}
-                        />
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        <StatusBadge
-                          tone={u.userStatus === "active" ? "success" : "danger"}
-                          label={formatUserStatusLabel(u.userStatus)}
-                        />
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        {onInspectUserBots ? (
-                          <button
-                            type="button"
-                            data-testid={`user-bot-count-${u.userId}`}
-                            aria-label={`查看 ${u.displayName} 的 Bot（${u.botCount ?? 0}）`}
-                            onClick={() => onInspectUserBots(u)}
-                            className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
-                          >
-                            {u.botCount ?? 0}
-                          </button>
-                        ) : (
-                          <span data-testid={`user-bot-count-${u.userId}`} className="font-code text-xs text-fg">
-                            {u.botCount ?? 0}
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
-                        {formatDateTime(u.lastLoginAt)}
-                      </td>
-                      <td className="py-2.5">
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            onClick={() => void openSessions(u)}
-                            className="bg-sidebar px-2.5 font-normal text-fg"
-                          >
-                            在线会话
-                          </Button>
-                          {canWrite && (
-                            u.userStatus === "active" ? (
-                              <InlineConfirmAction
-                                confirming={confirmDisableUserId === u.userId}
-                                busy={rowBusy}
-                                triggerLabel="禁用"
-                                triggerAriaLabel={`禁用成员 ${u.displayName}`}
-                                triggerIcon={<UserX className="h-3 w-3" />}
-                                triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg bg-sidebar px-2.5 py-1 text-[11px] font-normal text-danger hover:bg-hover disabled:opacity-50"
-                                confirmLabel="确认禁用"
-                                confirmAriaLabel={`确认禁用成员 ${u.displayName}`}
-                                confirmIcon={<UserX className="h-3 w-3" />}
-                                testId={`user-disable-confirm-${u.userId}`}
-                                onRequestConfirm={() => setConfirmDisableUserId(u.userId)}
-                                onConfirm={() => void handleToggleStatus(u)}
-                                onCancel={() => setConfirmDisableUserId(null)}
-                              />
-                            ) : (
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                disabled={rowBusy}
-                                aria-label={`启用成员 ${u.displayName}`}
-                                onClick={() => void handleToggleStatus(u)}
-                                className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
-                              >
-                                <UserCheck className="h-3 w-3" />
-                                <span>启用</span>
-                              </Button>
-                            )
+                    <React.Fragment key={u.id}>
+                      <tr
+                        data-testid={`admin-user-row-${u.userId}`}
+                        className="border-b border-subtle"
+                      >
+                        <td className="py-2.5 pr-3">
+                          <div className="font-medium">{u.displayName}</div>
+                          <div className="font-code text-[11px] text-fg-muted">
+                            {u.email}
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {canWrite ? (
+                            <Select
+                              aria-label={`${u.email} 组织角色`}
+                              surface="sidebar"
+                              controlSize="xs"
+                              alignWidth="content"
+                              disabled={rowBusy}
+                              value={u.orgRole}
+                              onValueChange={(val) => void handleRoleChange(u, val as OrgRole)}
+                              className="text-xs"
+                              options={[
+                                { value: "member", label: "普通成员" },
+                                { value: "auditor", label: "审计员（只读）" },
+                                { value: "org_admin", label: "组织管理员" }
+                              ]}
+                            />
+                          ) : (
+                            <StatusBadge tone="accent" label={formatOrgRoleLabel(u.orgRole)} />
                           )}
-                        </div>
-                      </td>
-                    </tr>
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <StatusBadge
+                            tone={u.platformRole === "platform_admin" ? "accent" : "neutral"}
+                            label={formatPlatformRoleLabel(u.platformRole)}
+                          />
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          <StatusBadge
+                            tone={u.userStatus === "active" ? "success" : "danger"}
+                            label={formatUserStatusLabel(u.userStatus)}
+                          />
+                        </td>
+                        <td className="py-2.5 pr-3">
+                          {onInspectUserBots ? (
+                            <button
+                              type="button"
+                              data-testid={`user-bot-count-${u.userId}`}
+                              aria-label={`查看 ${u.displayName} 的 Bot（${u.botCount ?? 0}）`}
+                              onClick={() => onInspectUserBots(u)}
+                              className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
+                            >
+                              {u.botCount ?? 0}
+                            </button>
+                          ) : (
+                            <span data-testid={`user-bot-count-${u.userId}`} className="font-code text-xs text-fg">
+                              {u.botCount ?? 0}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                          {formatDateTime(u.lastLoginAt)}
+                        </td>
+                        <td className="py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => void openSessions(u)}
+                              className="bg-sidebar px-2.5 font-normal text-fg"
+                            >
+                              在线会话
+                            </Button>
+                            {canWrite && (
+                              u.userStatus === "active" ? (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={rowBusy}
+                                  aria-label={`禁用成员 ${u.displayName}`}
+                                  onClick={() => setConfirmDisableUserId(u.userId)}
+                                  className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
+                                >
+                                  <UserX className="h-3 w-3" />
+                                  <span>禁用</span>
+                                </Button>
+                              ) : (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={rowBusy}
+                                  aria-label={`启用成员 ${u.displayName}`}
+                                  onClick={() => void handleToggleStatus(u)}
+                                  className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
+                                >
+                                  <UserCheck className="h-3 w-3" />
+                                  <span>启用</span>
+                                </Button>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                      {confirmingDisable && (
+                        <tr className="border-b border-subtle">
+                          <td colSpan={7} className="py-2">
+                            <div
+                              data-testid={`user-disable-confirm-${u.userId}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-xs"
+                            >
+                              <span className="text-fg-secondary">
+                                {activeBotCount > 0
+                                  ? `确认禁用成员「${u.displayName}」？其名下 ${activeBotCount} 只 Bot 将一并停用。`
+                                  : `确认禁用成员「${u.displayName}」？`}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <Button
+                                  variant="dangerSolid"
+                                  size="xs"
+                                  disabled={rowBusy}
+                                  aria-label={`确认禁用成员 ${u.displayName}`}
+                                  onClick={() => void handleToggleStatus(u)}
+                                  className="gap-1 whitespace-nowrap"
+                                >
+                                  <UserX className="h-3 w-3" />
+                                  <span>确认禁用</span>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  disabled={rowBusy}
+                                  onClick={() => setConfirmDisableUserId(null)}
+                                  className="whitespace-nowrap font-normal"
+                                >
+                                  取消
+                                </Button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>

@@ -1979,13 +1979,16 @@ describe("apps/admin 高危破坏性操作二次确认、行级并发锁定与�
     const userRow = await screen.findByTestId("admin-user-row-u-member");
     fireEvent.click(within(userRow).getByRole("button", { name: "禁用成员 Carl Member" }));
     expect(updateMemberSpy).not.toHaveBeenCalled();
-    expect(within(userRow).getByTestId("user-disable-confirm-u-member")).toBeTruthy();
-    fireEvent.click(within(userRow).getByRole("button", { name: "取消" }));
-    expect(within(userRow).queryByTestId("user-disable-confirm-u-member")).toBeNull();
+    const firstDisableConfirm = screen.getByTestId("user-disable-confirm-u-member");
+    expect(firstDisableConfirm.textContent).toContain("Carl Member");
+    expect(firstDisableConfirm.textContent).toContain("其名下 2 只 Bot 将一并停用");
+    fireEvent.click(within(firstDisableConfirm).getByRole("button", { name: "取消" }));
+    expect(screen.queryByTestId("user-disable-confirm-u-member")).toBeNull();
 
     fireEvent.click(within(userRow).getByRole("button", { name: "禁用成员 Carl Member" }));
     memberDef = createDeferred<OrgMemberSummary>();
-    const disableConfirmBtn = within(userRow).getByRole("button", { name: "确认禁用成员 Carl Member" }) as HTMLButtonElement;
+    const disableConfirmBar = screen.getByTestId("user-disable-confirm-u-member");
+    const disableConfirmBtn = within(disableConfirmBar).getByRole("button", { name: "确认禁用成员 Carl Member" }) as HTMLButtonElement;
     fireEvent.click(disableConfirmBtn);
     fireEvent.click(disableConfirmBtn);
     expect(updateMemberSpy).toHaveBeenCalledTimes(1);
@@ -4498,5 +4501,140 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(within(profilePanel).queryByText("未填写")).toBeNull();
     expect(within(profilePanel).queryByText("职责")).toBeNull();
     populatedView.unmount();
+  });
+
+  it("shows concise active-bot warning only when disabling members with active bots and keeps re-enable immediate (#380)", async () => {
+    const now = "2026-12-06T00:00:00.000Z";
+    const memberStore: OrgMemberSummary[] = [
+      {
+        id: "mem-with-bots",
+        orgId: "org-1",
+        userId: "u-with-bots",
+        email: "zhang@acme.dev",
+        displayName: "张三",
+        platformRole: "user",
+        orgRole: "member",
+        userStatus: "active",
+        memberStatus: "active",
+        botCount: 3,
+        activeBotCount: 2,
+        createdAt: now
+      },
+      {
+        id: "mem-no-bots",
+        orgId: "org-1",
+        userId: "u-no-bots",
+        email: "li@acme.dev",
+        displayName: "李四",
+        platformRole: "user",
+        orgRole: "member",
+        userStatus: "active",
+        memberStatus: "active",
+        botCount: 0,
+        activeBotCount: 0,
+        createdAt: now
+      },
+      {
+        id: "mem-only-disabled-bots",
+        orgId: "org-1",
+        userId: "u-only-disabled-bots",
+        email: "wang@acme.dev",
+        displayName: "王五",
+        platformRole: "user",
+        orgRole: "member",
+        userStatus: "active",
+        memberStatus: "active",
+        botCount: 2,
+        activeBotCount: 0,
+        createdAt: now
+      },
+      {
+        id: "mem-disabled",
+        orgId: "org-1",
+        userId: "u-disabled",
+        email: "zhao@acme.dev",
+        displayName: "赵六",
+        platformRole: "user",
+        orgRole: "member",
+        userStatus: "disabled",
+        memberStatus: "disabled",
+        botCount: 2,
+        activeBotCount: 0,
+        createdAt: now
+      }
+    ];
+
+    const listUsersSpy = vi.fn(async () => ({
+      items: memberStore.map((m) => ({ ...m })),
+      total: memberStore.length
+    }));
+    const updateMemberSpy = vi.fn(
+      async (userId: string, patch: { status?: "active" | "disabled" }) => {
+        const target = memberStore.find((m) => m.userId === userId)!;
+        if (patch.status) {
+          target.userStatus = patch.status;
+          target.memberStatus = patch.status;
+          if (patch.status === "disabled") {
+            target.activeBotCount = 0;
+          }
+        }
+        return { ...target };
+      }
+    );
+
+    const view = render(
+      <AdminToastProvider>
+        <UsersView
+          client={makeMockAdminClient({
+            listUsers: listUsersSpy as unknown as AdminControlCenterClient["listUsers"],
+            updateMember: updateMemberSpy as AdminControlCenterClient["updateMember"]
+          })}
+          canWrite={true}
+        />
+      </AdminToastProvider>
+    );
+
+    // 1) 名下有 2 只活跃 Bot（共 3 只）：确认条点明成员与 2 只 Bot，支持 Esc 取消，确认后调用禁用
+    const rowWithBots = await screen.findByTestId("admin-user-row-u-with-bots");
+    fireEvent.click(within(rowWithBots).getByRole("button", { name: "禁用成员 张三" }));
+    const confirmWithBots = screen.getByTestId("user-disable-confirm-u-with-bots");
+    expect(confirmWithBots.textContent).toContain("确认禁用成员「张三」？其名下 2 只 Bot 将一并停用。");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("user-disable-confirm-u-with-bots")).toBeNull();
+
+    fireEvent.click(within(rowWithBots).getByRole("button", { name: "禁用成员 张三" }));
+    fireEvent.click(
+      within(screen.getByTestId("user-disable-confirm-u-with-bots")).getByRole("button", {
+        name: "确认禁用成员 张三"
+      })
+    );
+    await waitFor(() => {
+      expect(updateMemberSpy).toHaveBeenCalledWith("u-with-bots", { status: "disabled" });
+    });
+
+    // 2) 名下无 Bot（botCount=0）：点明成员且不提 Bot
+    const rowNoBots = screen.getByTestId("admin-user-row-u-no-bots");
+    fireEvent.click(within(rowNoBots).getByRole("button", { name: "禁用成员 李四" }));
+    const confirmNoBots = screen.getByTestId("user-disable-confirm-u-no-bots");
+    expect(confirmNoBots.textContent).toContain("确认禁用成员「李四」？");
+    expect(confirmNoBots.textContent).not.toContain("Bot");
+    fireEvent.click(within(confirmNoBots).getByRole("button", { name: "取消" }));
+
+    // 3) 名下 2 只 Bot 已全部停用（activeBotCount=0）：同样不提 Bot
+    const rowDisabledBots = screen.getByTestId("admin-user-row-u-only-disabled-bots");
+    fireEvent.click(within(rowDisabledBots).getByRole("button", { name: "禁用成员 王五" }));
+    const confirmDisabledBots = screen.getByTestId("user-disable-confirm-u-only-disabled-bots");
+    expect(confirmDisabledBots.textContent).toContain("确认禁用成员「王五」？");
+    expect(confirmDisabledBots.textContent).not.toContain("Bot");
+    fireEvent.click(within(confirmDisabledBots).getByRole("button", { name: "取消" }));
+
+    // 4) 重新启用已禁用成员直接生效，不弹确认也不提「其 Bot 仍停用」
+    const rowDisabled = screen.getByTestId("admin-user-row-u-disabled");
+    fireEvent.click(within(rowDisabled).getByRole("button", { name: "启用成员 赵六" }));
+    await waitFor(() => {
+      expect(updateMemberSpy).toHaveBeenCalledWith("u-disabled", { status: "active" });
+    });
+    expect(screen.queryByText(/仍停用/)).toBeNull();
+    view.unmount();
   });
 });
