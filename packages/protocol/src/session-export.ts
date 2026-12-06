@@ -351,6 +351,9 @@ export function reconstructExportMessages(
         break;
       }
       case "artifact.emitted": {
+        if (ev.artifact.deliveryRole === "intermediate") {
+          break;
+        }
         const msg = ensureLatestAssistant(env.seq, env.timestamp);
         msg.artifacts.push(ev.artifact);
         break;
@@ -424,6 +427,9 @@ export function formatSessionExport(
     detail.session.id
   );
 
+  const exportedArtifacts = detail.artifacts.filter(
+    (artifact) => artifact.deliveryRole !== "intermediate"
+  );
   if (format === "json") {
     const payload: SessionExportJsonPayload = {
       schemaVersion: 1,
@@ -431,7 +437,7 @@ export function formatSessionExport(
       session: detail.session,
       messages,
       toolCalls: allToolCalls,
-      artifacts: detail.artifacts,
+      artifacts: exportedArtifacts,
       todos: detail.todos,
       diffs: detail.diffs,
       checkpoints: detail.checkpoints ?? [],

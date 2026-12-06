@@ -28865,6 +28865,373 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
   });
 });
 
+describe("桌面端多会话并行执行：新建对话不中止原运行中会话、保持防休眠、后台刷新及草稿物化隔离", () => {
+  const realInit = useHarnessStore.getState().init;
+  const realClient = useHarnessStore.getState().client;
+  const realSyncLocal = useHarnessStore.getState().syncLocalDaemonRuntimeContext;
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    useHarnessStore.setState({
+      init: realInit,
+      client: realClient,
+      syncLocalDaemonRuntimeContext: realSyncLocal,
+      platformBridge: null,
+      executionMode: "local-daemon",
+      connected: false,
+      authStatus: "unauthenticated",
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      activeEphemeralSession: null,
+      sessions: [],
+      messages: [],
+      preventSleepEnabled: true,
+      preventSleepActive: false,
+      composerText: "",
+      pendingAttachments: []
+    });
+  });
+
+  it("运行中会话按 Escape 或点击新建对话并发起第二会话时不触发 session.abort，且保持防休眠并在后台刷新后释放", async () => {
+    const now = new Date().toISOString();
+    let s1Status: "running" | "idle" = "running";
+    let s2Status: "running" | "idle" = "idle";
+    const s1Summary: SessionSummary = {
+      id: "sess-parallel-1",
+      title: "后台运行会话 1",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      modelId: "m-local-1",
+      lastSeq: 2,
+      createdAt: now,
+      updatedAt: now
+    };
+    const s2Summary: SessionSummary = {
+      id: "sess-parallel-2",
+      title: "并行任务 2",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      modelId: "m-local-1",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    let s2Created = false;
+    const setPreventSleep = vi.fn(async () => {});
+
+    const rpcCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.create") {
+        s2Created = true;
+        return { ...s2Summary, title: String(params?.title || s2Summary.title) };
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        const target = sid === s2Summary.id ? { ...s2Summary, status: s2Status } : { ...s1Summary, status: s1Status };
+        return {
+          session: target,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          checkpoints: [],
+          environment: {
+            mode: "local",
+            hostLabel: "本机",
+            platform: "win32",
+            workspaceRoots: ["/repo"],
+            activeRoot: "/repo",
+            isGitRepo: false,
+            vncAvailable: false
+          }
+        };
+      }
+      if (method === "session.send") {
+        if (params?.sessionId === s2Summary.id) {
+          s2Status = "running";
+        }
+        return { runId: "run-s2", accepted: true };
+      }
+      if (method === "session.list") {
+        return [
+          ...(s2Created ? [{ ...s2Summary, status: s2Status }] : []),
+          { ...s1Summary, status: s1Status }
+        ];
+      }
+      if (method === "workspace.contextPreview") {
+        return {
+          usedTokens: 0,
+          totalTokens: 128_000,
+          autocompactThresholdTokens: 100_000,
+          categories: []
+        };
+      }
+      if (method === "trace.listRuns") {
+        return { runs: [] };
+      }
+      if (method === "session.abort" || method === "session.delete") {
+        throw new Error(`Unexpected termination RPC: ${method}`);
+      }
+      return {};
+    });
+
+    const mockClient = {
+      call: rpcCall,
+      subscribe: vi.fn(() => () => {}),
+      sendKeepaliveRpc: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+
+    const desktopBridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      platform: "windows",
+      runtimeMode: "local-daemon",
+      requireControlCenterAuth: false,
+      localDaemonUrl: "http://127.0.0.1:14310",
+      defaultServerUrl: "http://127.0.0.1:14310",
+      setPreventSleep
+    });
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      syncLocalDaemonRuntimeContext: vi.fn(async () => {}),
+      client: mockClient as never,
+      platformBridge: desktopBridge,
+      executionMode: "local-daemon",
+      connected: true,
+      authStatus: "authenticated",
+      preventSleepEnabled: true,
+      leftSidebarOpen: true,
+      activeSessionId: s1Summary.id,
+      activeSessionStatus: "running",
+      sessions: [s1Summary],
+      settings: {
+        activeModelId: "m-local-1",
+        permissionMode: "auto",
+        providers: [{ id: "p-1", name: "OpenAI", type: "openai", enabled: true }],
+        models: [
+          {
+            id: "m-local-1",
+            providerId: "p-1",
+            provider: "openai",
+            model: "gpt-4o-mini",
+            label: "GPT-4o Mini",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    render(
+      <ContextMenuProvider>
+        <WorkbenchLayout platformBridge={desktopBridge} />
+      </ContextMenuProvider>
+    );
+
+    expect(setPreventSleep).toHaveBeenCalledWith(true, "Tracking Harness agent task running");
+    setPreventSleep.mockClear();
+
+    // 1. 运行中在聚焦输入框内按 Escape 不得触发 session.abort
+    const composerInput = screen.getByTestId("composer-input");
+    fireEvent.keyDown(composerInput, { key: "Escape" });
+    expect(rpcCall).not.toHaveBeenCalledWith("session.abort", expect.anything());
+
+    // 2. 点击侧栏「新建对话」切入新草稿：原 S1 不被终止，且防休眠锁因后台仍有运行中的本地会话而保持开启
+    fireEvent.click(screen.getByText("新建对话"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().activeSessionId).toBeNull();
+    });
+    expect(rpcCall).not.toHaveBeenCalledWith("session.abort", expect.anything());
+    expect(rpcCall).not.toHaveBeenCalledWith("session.delete", expect.anything());
+    expect(setPreventSleep).not.toHaveBeenCalledWith(false, undefined);
+    expect(useHarnessStore.getState().preventSleepActive).toBe(true);
+
+    // 3. 在新草稿发起第二会话 S2：与 S1 并行运行
+    await act(async () => {
+      const ok = await useHarnessStore.getState().sendMessage("并行任务 2");
+      expect(ok).toBe(true);
+    });
+    expect(useHarnessStore.getState().activeSessionId).toBe(s2Summary.id);
+    expect(rpcCall).toHaveBeenCalledWith(
+      "session.send",
+      expect.objectContaining({ sessionId: s2Summary.id, content: "并行任务 2" })
+    );
+    expect(rpcCall).not.toHaveBeenCalledWith("session.abort", expect.anything());
+    expect(useHarnessStore.getState().sessions.find((s) => s.id === s1Summary.id)?.status).toBe("running");
+
+    // 4. S1 与 S2 在后台均完成后，窗口聚焦触发 local-daemon 后台状态同步并释放防休眠锁
+    s1Status = "idle";
+    s2Status = "idle";
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => {
+      expect(useHarnessStore.getState().sessions.find((s) => s.id === s1Summary.id)?.status).toBe("idle");
+      expect(useHarnessStore.getState().preventSleepActive).toBe(false);
+    });
+    expect(setPreventSleep).toHaveBeenCalledWith(false, undefined);
+  });
+
+  it("草稿 session.create 在途期间点击新建对话并发起第二会话，互不劫持且分别并行创建并发送", async () => {
+    const now = new Date().toISOString();
+    let resolveFirstCreate!: (sess: SessionSummary) => void;
+    const firstCreatePromise = new Promise<SessionSummary>((resolve) => {
+      resolveFirstCreate = resolve;
+    });
+
+    const createdS1: SessionSummary = {
+      id: "sess-race-1",
+      title: "任务一",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      modelId: "m-local-1",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const createdS2: SessionSummary = {
+      id: "sess-race-2",
+      title: "任务二",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      modelId: "m-local-1",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    let createCount = 0;
+    const rpcCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.create") {
+        createCount += 1;
+        if (createCount === 1) {
+          return firstCreatePromise;
+        }
+        return createdS2;
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        const target = sid === createdS1.id ? createdS1 : createdS2;
+        return {
+          session: target,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          checkpoints: []
+        };
+      }
+      if (method === "session.send") {
+        return { runId: `run-${String(params?.sessionId)}`, accepted: true };
+      }
+      if (method === "session.list") {
+        return [
+          { ...createdS2, status: "running" as const },
+          { ...createdS1, status: "running" as const }
+        ];
+      }
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 0, totalTokens: 128_000, autocompactThresholdTokens: 100_000, categories: [] };
+      }
+      if (method === "trace.listRuns") {
+        return { runs: [] };
+      }
+      return {};
+    });
+
+    const mockClient = {
+      call: rpcCall,
+      subscribe: vi.fn(() => () => {}),
+      sendKeepaliveRpc: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310"
+    };
+
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      syncLocalDaemonRuntimeContext: vi.fn(async () => {}),
+      client: mockClient as never,
+      executionMode: "local-daemon",
+      connected: true,
+      activeSessionId: null,
+      activeSessionStatus: "idle",
+      sessions: [],
+      settings: {
+        activeModelId: "m-local-1",
+        permissionMode: "auto",
+        providers: [{ id: "p-1", name: "OpenAI", type: "openai", enabled: true }],
+        models: [
+          {
+            id: "m-local-1",
+            providerId: "p-1",
+            provider: "openai",
+            model: "gpt-4o-mini",
+            label: "GPT-4o Mini",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    // 1. 从空草稿发起任务一（session.create 暂未返回）
+    const send1Promise = useHarnessStore.getState().sendMessage("任务一");
+    await waitFor(() => {
+      expect(createCount).toBe(1);
+    });
+
+    // 2. 立即点击新建对话并发起任务二
+    await useHarnessStore.getState().createNewSession();
+    const ok2 = await useHarnessStore.getState().sendMessage("任务二");
+    expect(ok2).toBe(true);
+    expect(createCount).toBe(2);
+    expect(useHarnessStore.getState().activeSessionId).toBe(createdS2.id);
+
+    // 3. 任务一的 session.create 返回：应在后台继续发送任务一，但不得抢回当前视图焦点
+    resolveFirstCreate(createdS1);
+    const ok1 = await send1Promise;
+    expect(ok1).toBe(true);
+    expect(useHarnessStore.getState().activeSessionId).toBe(createdS2.id);
+    expect(rpcCall).toHaveBeenCalledWith(
+      "session.send",
+      expect.objectContaining({ sessionId: createdS1.id, content: "任务一" })
+    );
+    expect(rpcCall).toHaveBeenCalledWith(
+      "session.send",
+      expect.objectContaining({ sessionId: createdS2.id, content: "任务二" })
+    );
+    expect(rpcCall).not.toHaveBeenCalledWith("session.abort", expect.anything());
+  });
+});
+
 describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)", () => {
   const snapshot = useHarnessStore.getState();
 

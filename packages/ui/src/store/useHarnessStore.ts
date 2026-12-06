@@ -1,14 +1,21 @@
 import { create } from "zustand";
 import {
   classifyLibraryCategoryFromPath,
+  collapseLatestFinalArtifacts,
+  collapseLatestFinalFiles,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   extractLeadingSlashSkillToken,
   filterCloudAllowedMcpServers,
+  filterFinalArtifacts,
   formatSessionExport,
   getEnabledModels,
   inferMimeTypeFromFilename,
   isExcludedLibraryFilePath,
+  isFinalArtifact,
+  isFinalProducedFile,
   normalizeLibraryFilePath,
+  resolveArtifactDeliverableKey,
+  resolveFileDeliverableKey,
   type ActiveCloudSessionItem,
   type ArtifactRecord,
   type AssetScope,
@@ -1544,7 +1551,12 @@ let activeInitTracking: {
   created: Map<string, SessionSummary>;
   deleted: Set<string>;
 } | null = null;
-let inFlightMaterialize: { epoch: number; promise: Promise<string | null> } | null = null;
+let draftMaterializeSeq = 0;
+let inFlightMaterialize: {
+  epoch: number;
+  draftSeq: number;
+  promise: Promise<string | null>;
+} | null = null;
 let optimisticMsgSeq = 0;
 let inFlightOptimisticTurn: {
   epoch: number;
@@ -2015,7 +2027,7 @@ function buildHydrationPatchFromBucket(
             checkpoints: [...activeSnap.checkpoints],
             todos: [...activeSnap.todos],
             diffs: [...activeSnap.diffs],
-            artifacts: [...activeSnap.artifacts],
+            artifacts: filterFinalArtifacts(activeSnap.artifacts),
             contextSnapshot: activeSnap.contextSnapshot,
             compactions: [...activeSnap.compactions],
             sessionUsage: activeSnap.sessionUsage,
@@ -2195,7 +2207,12 @@ async function materializeDraftSession(
   if (existingId) return existingId;
 
   const startEpoch = serverEpoch;
-  if (inFlightMaterialize && inFlightMaterialize.epoch === startEpoch) {
+  const startDraftSeq = draftMaterializeSeq;
+  if (
+    inFlightMaterialize &&
+    inFlightMaterialize.epoch === startEpoch &&
+    inFlightMaterialize.draftSeq === startDraftSeq
+  ) {
     return inFlightMaterialize.promise;
   }
 
@@ -2244,6 +2261,20 @@ async function materializeDraftSession(
       activeInitTracking.deleted.delete(created.id);
     }
 
+    // 若用户在 session.create 返回前已新建另一个草稿或切换到其他会话，保留后台新建会话继续执行但不劫持当前视图
+    const stillOnSameDraft = startDraftSeq === draftMaterializeSeq && get().activeSessionId === null;
+    if (!stillOnSameDraft) {
+      if (isEphemeral) {
+        void client.call("session.delete", { sessionId: created.id }).catch(() => {});
+        return null;
+      }
+      set((s) => ({
+        sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
+      }));
+      syncCurrentBucketMetaToCache(get());
+      return created.id;
+    }
+
     const draftPresetId = isEphemeral ? null : activePresetId;
     const draftAttachments = pendingAttachments;
     const draftInlineComments = inlineComments;
@@ -2288,7 +2319,7 @@ async function materializeDraftSession(
     return get().activeSessionId ?? created.id;
   })();
 
-  const tracker = { epoch: startEpoch, promise: run };
+  const tracker = { epoch: startEpoch, draftSeq: startDraftSeq, promise: run };
   inFlightMaterialize = tracker;
   try {
     return await run;
@@ -2601,7 +2632,60 @@ function reconstructAuxStateFromEvents(events: readonly HarnessEventEnvelope[]):
     }
   }
 
-  return { todos, diffs, artifacts, contextSnapshot };
+  return { todos, diffs, artifacts: filterFinalArtifacts(artifacts), contextSnapshot };
+}
+
+function findTargetAssistantMessageIndex(
+  messages: readonly UiChatMessage[],
+  options?: { ticketId?: string; messageId?: string }
+): number {
+  if (options?.messageId) {
+    const byId = messages.findIndex((m) => m.id === options.messageId);
+    if (byId >= 0) return byId;
+  }
+  if (options?.ticketId) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.role === "assistant" && m.ticketId === options.ticketId) return i;
+    }
+  }
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]!.role === "assistant") return i;
+  }
+  return -1;
+}
+
+function removeArtifactDeliverableFromMessageList(
+  messages: readonly UiChatMessage[],
+  deliverableKey: string
+): UiChatMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    if (m.role !== "assistant" || m.artifacts.length === 0) return m;
+    const filtered = m.artifacts.filter(
+      (a) => resolveArtifactDeliverableKey(a) !== deliverableKey
+    );
+    if (filtered.length === m.artifacts.length) return m;
+    changed = true;
+    return { ...m, artifacts: filtered };
+  });
+  return changed ? next : [...messages];
+}
+
+function removeFileDeliverableFromMessageList(
+  messages: readonly UiChatMessage[],
+  deliverableKey: string
+): UiChatMessage[] {
+  let changed = false;
+  const next = messages.map((m) => {
+    const prev = m.producedFiles;
+    if (m.role !== "assistant" || !prev || prev.length === 0) return m;
+    const filtered = prev.filter((f) => resolveFileDeliverableKey(f) !== deliverableKey);
+    if (filtered.length === prev.length) return m;
+    changed = true;
+    return { ...m, producedFiles: filtered };
+  });
+  return changed ? next : [...messages];
 }
 
 function findLatestUserIdInMessages(messages: readonly UiChatMessage[]): string | undefined {
@@ -2995,28 +3079,60 @@ function buildMessagesFromEvents(
         break;
       }
       case "artifact.emitted": {
-        const msg = ensureLatestAssistant(env.timestamp, env.seq);
-        msg.artifacts.push(ev.artifact);
+        const key = resolveArtifactDeliverableKey(ev.artifact);
+        if (!isFinalArtifact(ev.artifact)) {
+          for (const m of messages) {
+            if (m.role !== "assistant" || m.artifacts.length === 0) continue;
+            const filtered = m.artifacts.filter((a) => resolveArtifactDeliverableKey(a) !== key);
+            if (filtered.length !== m.artifacts.length) {
+              m.artifacts = filtered;
+            }
+          }
+          break;
+        }
+        const targetIdx = ev.ticketId
+          ? findTargetAssistantMessageIndex(messages, { ticketId: ev.ticketId })
+          : -1;
+        const msg =
+          targetIdx >= 0
+            ? messages[targetIdx]!
+            : ev.ticketId
+              ? ensureAssistantForProduced(env.timestamp, env.seq, env.runId, ev.ticketId)
+              : ensureLatestAssistant(env.timestamp, env.seq, undefined, env.runId);
+        msg.artifacts = collapseLatestFinalArtifacts([...msg.artifacts, ev.artifact]);
         break;
       }
-      case "bot.file.produced": {
+      case "bot.file.produced":
+      case "file.produced": {
         const normPath = normalizeLibraryFilePath(ev.file.path);
         if (!normPath || isExcludedLibraryFilePath(normPath)) break;
         const nextFile: SessionLibraryFileRecord = {
           ...ev.file,
-          path: normPath
+          path: normPath,
+          source: ev.file.source ?? "bot_produced"
         };
-        const msg = ensureAssistantForProduced(
-          env.timestamp,
-          env.seq,
-          env.runId,
-          ev.ticketId ?? ev.file.ticketId
-        );
-        const prevFiles = msg.producedFiles ?? [];
-        msg.producedFiles = [
-          ...prevFiles.filter((f) => normalizeLibraryFilePath(f.path) !== normPath),
-          nextFile
-        ];
+        const fileKey = resolveFileDeliverableKey(nextFile);
+        if (!isFinalProducedFile(nextFile)) {
+          for (const m of messages) {
+            const prevFiles = m.producedFiles;
+            if (m.role !== "assistant" || !prevFiles || prevFiles.length === 0) continue;
+            const filtered = prevFiles.filter((f) => resolveFileDeliverableKey(f) !== fileKey);
+            if (filtered.length !== prevFiles.length) {
+              m.producedFiles = filtered;
+            }
+          }
+          break;
+        }
+        const msg =
+          ev.type === "bot.file.produced"
+            ? ensureAssistantForProduced(
+                env.timestamp,
+                env.seq,
+                env.runId,
+                ev.ticketId ?? ev.file.ticketId
+              )
+            : ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
+        msg.producedFiles = collapseLatestFinalFiles([...(msg.producedFiles ?? []), nextFile]);
         break;
       }
       case "context.compacted": {
@@ -3342,8 +3458,11 @@ function syncDesktopPreventSleep(
   const canPreventSleep = Boolean(
     bridge?.isDesktop && typeof bridge.setPreventSleep === "function"
   );
-  const shouldBeActive =
-    canPreventSleep && state.preventSleepEnabled && state.activeSessionStatus === "running";
+  const hasRunningTask =
+    state.activeSessionStatus === "running" ||
+    (state.executionMode === "local-daemon" &&
+      state.sessions.some((item) => item.status === "running"));
+  const shouldBeActive = canPreventSleep && state.preventSleepEnabled && hasRunningTask;
 
   if (lastSleepBridge && lastSleepBridge !== bridge && lastSleepActive) {
     const prevBridge = lastSleepBridge;
@@ -5335,6 +5454,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client, connected } = get();
     if (!connected || typeof client.call !== "function") return;
     const startEpoch = serverEpoch;
+    const startActionSeq = sessionActionSeq;
+    const startActiveId = get().activeSessionId;
+    const startLastSeenSeq = get().lastSeenSeq;
     try {
       const sessions = await client.call("session.list");
       if (!Array.isArray(sessions) || startEpoch !== serverEpoch) return;
@@ -5348,7 +5470,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         clearActiveSubscription();
       }
       set((s) => {
-        const filtered = sessions.filter((item) => !item.isEphemeral);
+        const activeSessionAdvanced =
+          s.activeSessionId !== null &&
+          (startActionSeq !== sessionActionSeq ||
+            (s.activeSessionId === startActiveId && s.lastSeenSeq > startLastSeenSeq));
+        const filtered = sessions
+          .filter((item) => !item.isEphemeral)
+          .map((item) =>
+            activeSessionAdvanced && item.id === s.activeSessionId
+              ? { ...item, status: s.activeSessionStatus }
+              : item
+          );
         const filteredMap = new Map(filtered.map((item) => [item.id, item]));
         const nextActive = s.activeSessionId
           ? filteredMap.get(s.activeSessionId)
@@ -5373,7 +5505,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           activeCloudSessions: nextActiveCloudSessions,
           ...(nextActive
             ? {
-                activeSessionStatus: nextActive.status,
+                ...(activeSessionAdvanced ? {} : { activeSessionStatus: nextActive.status }),
                 activeSessionControl: resolvedActiveControl,
                 ...(resolvedActiveControl?.controllerClientId === s.clientId
                   ? { sessionControlTakenOverBy: null }
@@ -7577,9 +7709,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   createNewSession: async (options) => {
     disposeActiveEphemeralSession(get, set);
     const startEpoch = serverEpoch;
+    draftMaterializeSeq += 1;
     sessionActionSeq += 1;
     selectSessionSeq += 1;
     sideChatReqSeq += 1;
+    inFlightOptimisticTurn = null;
     clearActiveSubscription();
     if (highlightMessageTimer) {
       clearTimeout(highlightMessageTimer);
@@ -7705,6 +7839,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     options?: { backgroundRevalidate?: boolean }
   ) => {
     const reqSeq = ++selectSessionSeq;
+    draftMaterializeSeq += 1;
     sessionActionSeq += 1;
     const startEpoch = serverEpoch;
     const { client } = get();
@@ -7845,14 +7980,19 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       (detail.session.isUnread ||
         get().sessions.find((s) => s.id === sessionId)?.isUnread === true);
 
+    const visibleDetailArtifacts = filterFinalArtifacts(detail.artifacts);
+    const visibleDetailLibraryFiles = Array.isArray(detail.libraryFiles)
+      ? collapseLatestFinalFiles(detail.libraryFiles)
+      : [];
+
     const locatedArtifactId =
       locateTarget?.artifactId &&
-      detail.artifacts.some((a) => a.artifactId === locateTarget.artifactId)
+      visibleDetailArtifacts.some((a) => a.artifactId === locateTarget.artifactId)
         ? locateTarget.artifactId
         : null;
     const nextActiveArtifactId =
       locatedArtifactId ??
-      detail.artifacts[detail.artifacts.length - 1]?.artifactId ??
+      visibleDetailArtifacts[visibleDetailArtifacts.length - 1]?.artifactId ??
       null;
 
     const nextPendingSearchTarget: PendingSearchLocateState | null = locateTarget
@@ -7960,7 +8100,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? locatedArtifactId ??
           (isSameSession &&
           s.imLibraryPreviewArtifactId &&
-          detail.artifacts.some((a) => a.artifactId === s.imLibraryPreviewArtifactId)
+          visibleDetailArtifacts.some((a) => a.artifactId === s.imLibraryPreviewArtifactId)
             ? s.imLibraryPreviewArtifactId
             : null)
         : null;
@@ -8007,7 +8147,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
         diffs: detail.diffs,
-        artifacts: detail.artifacts,
+        artifacts: visibleDetailArtifacts,
         contextSnapshot: detail.context ?? null,
         compactions: built.compactions,
         sessionUsage: detail.usage ?? built.sessionUsage,
@@ -8091,7 +8231,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         activeSessionBotProfile: detail.botProfile
           ? { sessionId, ...detail.botProfile }
           : null,
-        sessionLibraryFiles: Array.isArray(detail.libraryFiles) ? detail.libraryFiles : [],
+        sessionLibraryFiles: visibleDetailLibraryFiles,
         sessionLibrarySessionId: sessionId,
         imRightPanelTab:
           isImTarget && locatedArtifactId
@@ -9030,6 +9170,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         await get().syncLocalDaemonRuntimeContext();
       }
 
+      const sendEpoch = serverEpoch;
       const activeSessionId = await ensureActiveSessionId(get, set, { title: initialTitle });
       if (!activeSessionId) {
         clearOptimisticPlaceholders();
@@ -9039,7 +9180,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       optimisticHandle.targetSessionId = activeSessionId;
       const { client, pendingAttachments } = get();
       const attachmentsToSend =
-        pendingAttachments.length > 0 ? pendingAttachments : preSessionAttachments;
+        get().activeSessionId === activeSessionId
+          ? pendingAttachments.length > 0
+            ? pendingAttachments
+            : preSessionAttachments
+          : preSessionAttachments;
 
       if (get().activeSessionId === activeSessionId) {
         set({ sessionError: null });
@@ -9138,9 +9283,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           });
         }
       } else {
+        if (!isImConversation && sendEpoch === serverEpoch) {
+          set((s) => ({
+            sessions: s.sessions.map((item) =>
+              item.id === activeSessionId && item.status === "idle"
+                ? { ...item, status: "running" as const }
+                : item
+            )
+          }));
+        }
         try {
           const updatedList = await client.call("session.list");
-          set({ sessions: updatedList.filter((item) => !item.isEphemeral) });
+          if (sendEpoch === serverEpoch && Array.isArray(updatedList)) {
+            set({ sessions: updatedList.filter((item) => !item.isEphemeral) });
+          }
         } catch {
           // 列表刷新失败不回滚已成功发送的消息
         }
@@ -9238,6 +9394,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         current.lastSeenSeq < res.detail.session.lastSeq
       ) {
         const built = buildMessagesFromEvents(res.detail.events, res.detail.session.status);
+        const visibleArtifacts = filterFinalArtifacts(res.detail.artifacts);
         set((s) => ({
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
@@ -9245,7 +9402,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           messages: built.messages,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
-          artifacts: res.detail.artifacts,
+          artifacts: visibleArtifacts,
           contextSnapshot: res.detail.context ?? s.contextSnapshot,
           compactions: built.compactions,
           pendingInterrupt: built.pendingInterrupt,
@@ -9254,9 +9411,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
-            res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+            visibleArtifacts.some((a) => a.artifactId === s.activeArtifactId)
               ? s.activeArtifactId
-              : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+              : (visibleArtifacts[visibleArtifacts.length - 1]?.artifactId ?? null),
           activeArtifactFile: null,
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
@@ -9313,6 +9470,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         current.lastSeenSeq < res.detail.session.lastSeq
       ) {
         const built = buildMessagesFromEvents(res.detail.events, res.detail.session.status);
+        const visibleArtifacts = filterFinalArtifacts(res.detail.artifacts);
         set((s) => ({
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
@@ -9320,7 +9478,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           messages: built.messages,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
-          artifacts: res.detail.artifacts,
+          artifacts: visibleArtifacts,
           contextSnapshot: res.detail.context ?? s.contextSnapshot,
           compactions: built.compactions,
           pendingInterrupt: built.pendingInterrupt,
@@ -9329,9 +9487,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
-            res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+            visibleArtifacts.some((a) => a.artifactId === s.activeArtifactId)
               ? s.activeArtifactId
-              : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+              : (visibleArtifacts[visibleArtifacts.length - 1]?.artifactId ?? null),
           activeArtifactFile: null,
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
@@ -9412,6 +9570,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         current.lastSeenSeq < res.detail.session.lastSeq
       ) {
         const built = buildMessagesFromEvents(res.detail.events, res.detail.session.status);
+        const visibleArtifacts = filterFinalArtifacts(res.detail.artifacts);
         set((s) => ({
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
@@ -9419,7 +9578,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           messages: built.messages,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
-          artifacts: res.detail.artifacts,
+          artifacts: visibleArtifacts,
           contextSnapshot: res.detail.context ?? null,
           compactions: built.compactions,
           pendingInterrupt: built.pendingInterrupt,
@@ -9428,9 +9587,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
-            res.detail.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+            visibleArtifacts.some((a) => a.artifactId === s.activeArtifactId)
               ? s.activeArtifactId
-              : (res.detail.artifacts[res.detail.artifacts.length - 1]?.artifactId ?? null),
+              : (visibleArtifacts[visibleArtifacts.length - 1]?.artifactId ?? null),
           activeArtifactFile: null,
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
@@ -11612,24 +11771,60 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (ev.type === "artifact.emitted") {
       set((s) => {
         const isImActiveSession = isBotOrGroupSession(resolveActiveSession(s));
-        const messages = [...s.messages];
-        const last = messages[messages.length - 1];
-        if (last?.role === "assistant") {
-          const alreadyOnMsg = last.artifacts.some(
-            (art) => art.artifactId === ev.artifact.artifactId
+        const key = resolveArtifactDeliverableKey(ev.artifact);
+        if (!isFinalArtifact(ev.artifact)) {
+          const messages = removeArtifactDeliverableFromMessageList(s.messages, key);
+          const nextArtifacts = s.artifacts.filter(
+            (art) => resolveArtifactDeliverableKey(art) !== key
           );
-          if (!alreadyOnMsg) {
-            messages[messages.length - 1] = {
-              ...last,
-              artifacts: [...last.artifacts, ev.artifact]
-            };
-          }
+          const activeWasRemoved =
+            Boolean(s.activeArtifactId) &&
+            !nextArtifacts.some((art) => art.artifactId === s.activeArtifactId);
+          return {
+            lastSeenSeq: env.seq,
+            activeEvents: [...s.activeEvents, env],
+            messages,
+            artifacts: nextArtifacts,
+            ...(activeWasRemoved
+              ? {
+                  activeArtifactId:
+                    nextArtifacts[nextArtifacts.length - 1]?.artifactId ?? null
+                }
+              : {})
+          };
         }
-        const nextArtifacts = s.artifacts.some(
-          (art) => art.artifactId === ev.artifact.artifactId
-        )
-          ? s.artifacts
-          : [...s.artifacts, ev.artifact];
+
+        const messages = [...s.messages];
+        const targetIdx = findTargetAssistantMessageIndex(messages, {
+          ticketId: ev.ticketId
+        });
+        if (targetIdx >= 0) {
+          const target = messages[targetIdx]!;
+          messages[targetIdx] = {
+            ...target,
+            artifacts: collapseLatestFinalArtifacts([...target.artifacts, ev.artifact])
+          };
+        } else if (ev.ticketId) {
+          messages.push({
+            id: `ast_implicit_${env.timestamp}_${env.seq}`,
+            role: "assistant",
+            text: "",
+            toolCalls: [],
+            diffs: [],
+            artifacts: [ev.artifact],
+            segments: [],
+            createdAt: env.timestamp,
+            isStreaming: true,
+            seq: env.seq,
+            turnUserMessageId: findLatestUserIdInMessages(messages),
+            ticketId: ev.ticketId,
+            ...(env.runId ? { runId: env.runId } : {})
+          });
+        }
+        const nextArtifacts = filterFinalArtifacts([
+          ...s.artifacts.filter((art) => art.artifactId !== ev.artifact.artifactId),
+          ev.artifact
+        ]);
         return {
           lastSeenSeq: env.seq,
           activeEvents: [...s.activeEvents, env],
@@ -11647,44 +11842,47 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       return;
     }
 
-    if (ev.type === "bot.file.produced") {
+    if (ev.type === "bot.file.produced" || ev.type === "file.produced") {
       const normPath = normalizeLibraryFilePath(ev.file.path);
       if (normPath && !isExcludedLibraryFilePath(normPath)) {
         const nextFile: SessionLibraryFileRecord = {
           ...ev.file,
-          path: normPath
+          path: normPath,
+          source: ev.file.source ?? "bot_produced"
         };
+        const fileKey = resolveFileDeliverableKey(nextFile);
         set((s) => {
           const baseFiles =
             s.sessionLibrarySessionId === env.sessionId ? s.sessionLibraryFiles : [];
-          const filtered = baseFiles.filter(
-            (item) => normalizeLibraryFilePath(item.path) !== normPath
-          );
-          const ticketId = ev.ticketId ?? ev.file.ticketId;
-          const nextMsgs = [...s.messages];
-          let targetIdx = -1;
-          if (ticketId) {
-            for (let i = nextMsgs.length - 1; i >= 0; i -= 1) {
-              if (nextMsgs[i]!.role === "assistant" && nextMsgs[i]!.ticketId === ticketId) {
-                targetIdx = i;
-                break;
-              }
-            }
-          } else {
-            const lastIdx = nextMsgs.length - 1;
-            if (lastIdx >= 0 && nextMsgs[lastIdx]!.role === "assistant") {
-              targetIdx = lastIdx;
-            }
+          if (!isFinalProducedFile(nextFile)) {
+            const nextMsgs = removeFileDeliverableFromMessageList(s.messages, fileKey);
+            const nextLibraryFiles = baseFiles.filter(
+              (item) => resolveFileDeliverableKey(item) !== fileKey
+            );
+            return {
+              lastSeenSeq: env.seq,
+              activeEvents: [...s.activeEvents, env],
+              ...(nextMsgs !== s.messages ? { messages: nextMsgs } : {}),
+              ...(s.sessionLibrarySessionId === env.sessionId &&
+              nextLibraryFiles.length !== baseFiles.length
+                ? { sessionLibraryFiles: nextLibraryFiles }
+                : {})
+            };
           }
+          const ticketId =
+            ev.type === "bot.file.produced" ? (ev.ticketId ?? ev.file.ticketId) : undefined;
+          const messageId = ev.type === "file.produced" ? ev.messageId : undefined;
+          const nextMsgs = [...s.messages];
+          const targetIdx = findTargetAssistantMessageIndex(nextMsgs, {
+            ticketId,
+            messageId
+          });
           if (targetIdx >= 0) {
             const targetMsg = nextMsgs[targetIdx]!;
             const prevProduced = targetMsg.producedFiles ?? [];
             nextMsgs[targetIdx] = {
               ...targetMsg,
-              producedFiles: [
-                ...prevProduced.filter((item) => normalizeLibraryFilePath(item.path) !== normPath),
-                nextFile
-              ]
+              producedFiles: collapseLatestFinalFiles([...prevProduced, nextFile])
             };
           } else {
             nextMsgs.push({
@@ -11704,12 +11902,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               ...(env.runId ? { runId: env.runId } : {})
             });
           }
+          const nextLibraryFiles =
+            ev.type === "bot.file.produced" || s.sessionLibrarySessionId === env.sessionId
+              ? collapseLatestFinalFiles([...baseFiles, nextFile])
+              : s.sessionLibraryFiles;
           return {
             lastSeenSeq: env.seq,
             activeEvents: [...s.activeEvents, env],
             messages: nextMsgs,
-            sessionLibraryFiles: [...filtered, nextFile],
-            sessionLibrarySessionId: env.sessionId
+            ...(ev.type === "bot.file.produced" || s.sessionLibrarySessionId === env.sessionId
+              ? {
+                  sessionLibraryFiles: nextLibraryFiles,
+                  sessionLibrarySessionId: env.sessionId
+                }
+              : {})
           };
         });
       } else {
@@ -12027,23 +12233,23 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           if (isImActiveSession && (ev.attachments?.length ?? 0) > 0) {
             const baseFiles =
               nextSessionLibrarySessionId === env.sessionId ? nextSessionLibraryFiles : [];
-            const fileMap = new Map(
-              baseFiles.map((item) => [normalizeLibraryFilePath(item.path), item])
-            );
+            const uploadedFiles: SessionLibraryFileRecord[] = [];
             for (const att of ev.attachments ?? []) {
               const normPath = normalizeLibraryFilePath(att.path);
               if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
-              fileMap.set(normPath, {
+              uploadedFiles.push({
                 fileId: att.id,
                 path: normPath,
                 name: att.name,
                 category: classifyLibraryCategoryFromPath(att.name, att.mimeType),
                 ...(att.mimeType ? { mimeType: att.mimeType } : {}),
                 ...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {}),
+                deliveryRole: "final",
+                source: "user_upload",
                 createdAt: env.timestamp
               });
             }
-            nextSessionLibraryFiles = Array.from(fileMap.values());
+            nextSessionLibraryFiles = collapseLatestFinalFiles([...baseFiles, ...uploadedFiles]);
             nextSessionLibrarySessionId = env.sessionId;
           }
           break;
@@ -12766,6 +12972,8 @@ subscribeSystemTheme((nextTheme) => {
 useHarnessStore.subscribe((state, prev) => {
   if (
     state.activeSessionStatus !== prev.activeSessionStatus ||
+    state.sessions !== prev.sessions ||
+    state.executionMode !== prev.executionMode ||
     state.preventSleepEnabled !== prev.preventSleepEnabled ||
     state.platformBridge !== prev.platformBridge
   ) {

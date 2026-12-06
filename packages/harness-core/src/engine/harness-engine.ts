@@ -25,6 +25,7 @@ import { z } from "zod";
 import {
   aggregateSessionSearchHits,
   assertValidSessionTransition,
+  classifyLibraryCategoryFromPath,
   CLOUD_CUSTOM_MCP_DISABLED_REASON,
   computeProjectMcpOverride,
   DEFAULT_ALLOW_REMOTE_CONTROL,
@@ -33,14 +34,18 @@ import {
   extractLeadingSlashSkillToken,
   extractSearchDocsFromSessionEvents,
   filterCloudAllowedMcpServers,
+  filterFinalArtifacts,
   formatSessionExport,
   getEnabledModels,
   hasDisallowedCloudMcpServers,
   inferImageMimeTypeFromFilename,
+  inferMimeTypeFromFilename,
   isCloudOneClickMcpServer,
+  isExcludedLibraryFilePath,
   mergeProjectAndUserMcpServers,
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
+  normalizeLibraryFilePath,
   normalizeToolPermissionRules,
   normalizeToolRulePatternList,
   normalizeTracePolicy,
@@ -54,6 +59,7 @@ import {
   shouldAutoArchiveSession,
   stripProjectMcpTransientFields,
   WORKSPACE_MCP_RELATIVE_PATH,
+  type ArtifactDeliveryRole,
   type AssetScope,
   type AttachmentRef,
   type CloudOneClickMcpValidationOptions,
@@ -258,6 +264,7 @@ const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operat
 - When you need to understand repository structure, locate implementations, or run multi-step searches before editing files (especially when not confident the first query will hit), delegate read-only investigation to the \`explore\` subagent via \`task\` (optionally noting depth \`quick\`, \`medium\` [default], or \`very thorough\`) so raw searches stay isolated from the main conversation; keep file modifications, shell commands, or multi-step implementation in the main agent or \`general-purpose\`, and use \`code-reviewer\` for diff/code review.
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
+- Working/scratch files written via \`write_file\` or \`edit_file\` default to \`delivery_role="intermediate"\` and stay quiet without surfacing deliverable cards. Only mark actual user-facing deliverables with \`write_file(..., delivery_role="final")\` or \`deliver_file\`, and reuse a stable \`deliverable_id\` when updating a deliverable across revisions.
 - When \`web_search\` or \`web_fetch\` are available and the user asks about recent facts, external references, or specific URLs, use them proactively and cite the retrieved source URLs in your answer.
 - If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
 
@@ -278,7 +285,8 @@ const DEFAULT_SYSTEM_TOOL_NAMES = [
   "browser_type",
   "browser_snapshot",
   "browser_request_takeover",
-  "emit_artifact"
+  "emit_artifact",
+  "deliver_file"
 ] as const;
 
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
@@ -300,7 +308,8 @@ const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
   "browser_type",
   "browser_snapshot",
   "browser_request_takeover",
-  "emit_artifact"
+  "emit_artifact",
+  "deliver_file"
 ].join(" ");
 const PROJECT_MCP_OVERRIDES_NS = ["system", "project_mcp_overrides"];
 
@@ -1924,12 +1933,9 @@ export class HarnessEngine {
   }
 
   private resolveFsForRoot(workspaceRoot?: string): IFileSystemDriver {
-    if (
-      workspaceRoot &&
-      workspaceRoot !== this.driver.fs.getRootPath() &&
-      this.driver.fs.withRootPath
-    ) {
-      return this.driver.fs.withRootPath(workspaceRoot);
+    const targetRoot = workspaceRoot?.trim() || this.driver.fs.getRootPath();
+    if (targetRoot && this.driver.fs.withRootPath) {
+      return this.driver.fs.withRootPath(targetRoot);
     }
     return this.driver.fs;
   }
@@ -2880,8 +2886,12 @@ export class HarnessEngine {
       this.sessionReadTrackers.delete(sessionId);
     }
     if (!sessionId || normalizeWorkspaceOverrideKey(prevRoot) !== normalizeWorkspaceOverrideKey(resolvedRoot)) {
-      this.activeAgents.clear();
-      this.sessionReadTrackers.clear();
+      // 仅失效非运行中的 Agent 缓存，绝不清空其他并行运行中会话的读追踪状态
+      for (const sid of Array.from(this.activeAgents.keys())) {
+        if (sid === sessionId || (!this.activeAbortControllers.has(sid) && !this.startingRuns.has(sid))) {
+          this.activeAgents.delete(sid);
+        }
+      }
     }
     return this.driver.env.getEnvironmentInfo(resolvedRoot);
   }
@@ -5402,7 +5412,28 @@ export class HarnessEngine {
       createEnhancedFilesystemMiddleware({
         backend: compositeBackend,
         permissions,
-        readTracker: this.getSessionReadTracker(session.id)
+        readTracker: this.getSessionReadTracker(session.id),
+        onFileWritten: (info) => {
+          const norm = normalizeLibraryFilePath(info.path);
+          if (!norm || isExcludedLibraryFilePath(norm)) return;
+          const name = norm.split("/").pop() || norm;
+          const mimeType = inferMimeTypeFromFilename(name);
+          emitForRun({
+            type: "file.produced",
+            file: {
+              fileId: createId("file"),
+              path: norm,
+              name,
+              category: classifyLibraryCategoryFromPath(norm, mimeType),
+              mimeType,
+              sizeBytes: info.sizeBytes,
+              deliveryRole: info.deliveryRole,
+              ...(info.deliverableId ? { deliverableId: info.deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: nowIso()
+            }
+          });
+        }
       }),
       createToolPermissionMiddleware({
         permissionMode: session.permissionMode,
@@ -5442,7 +5473,28 @@ export class HarnessEngine {
       createSteeringMiddleware(session.id, this.steeringMailbox, emitForRun),
       createDiffTrackerMiddleware(sessionFs, emitForRun),
       createBrowserTakeoverMiddleware(this.driver.browser),
-      createArtifactEmitterMiddleware(emitForRun, initialArtifactVersions),
+      createArtifactEmitterMiddleware(emitForRun, initialArtifactVersions, {
+        onDeliverFile: async ({ filePath, deliverableId, title }) => {
+          const resolved = await resolveDeliverableFileForFs(sessionFs, filePath, { title });
+          if ("error" in resolved) return resolved;
+          emitForRun({
+            type: "file.produced",
+            file: {
+              fileId: createId("file"),
+              path: resolved.path,
+              name: resolved.name,
+              category: classifyLibraryCategoryFromPath(resolved.path, resolved.mimeType),
+              mimeType: resolved.mimeType,
+              sizeBytes: resolved.sizeBytes,
+              deliveryRole: "final",
+              ...(deliverableId ? { deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: nowIso()
+            }
+          });
+          return resolved;
+        }
+      }),
       createContextTelemetryMiddleware({
         ...telemetryBaseOptions,
         emit: emitForRun
@@ -6655,32 +6707,16 @@ export class HarnessEngine {
     const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
     const orgDeniedTools = normalizeToolRulePatternList(effectiveCtx?.policy?.deniedTools);
     const sessionFs = this.resolveFsForRoot(input.workDirPath);
-    const trackedFs: IFileSystemDriver = input.onFileWritten
-      ? new Proxy(sessionFs, {
-          get(target, prop, receiver) {
-            if (prop === "write") {
-              return async (p: string, content: string) => {
-                const res = await target.write(p, content);
-                if (!res.error) {
-                  input.onFileWritten?.(res.path ?? p, Buffer.byteLength(content, "utf8"));
-                }
-                return res;
-              };
-            }
-            if (prop === "edit") {
-              return async (p: string, oldStr: string, newStr: string, replaceAll?: boolean) => {
-                const res = await target.edit(p, oldStr, newStr, replaceAll);
-                if (!res.error) {
-                  input.onFileWritten?.(res.path ?? p, Buffer.byteLength(newStr, "utf8"));
-                }
-                return res;
-              };
-            }
-            const val = Reflect.get(target, prop, receiver);
-            return typeof val === "function" ? val.bind(target) : val;
-          }
-        })
-      : sessionFs;
+    const workDirShort = path.basename(input.workDirPath);
+    const emitWorkerFileWritten = (info: {
+      path: string;
+      sizeBytes: number;
+      deliveryRole: ArtifactDeliveryRole;
+      deliverableId?: string;
+      title?: string;
+    }) => {
+      input.onFileWritten?.(info);
+    };
 
     const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
     const activeSkillIds = new Set(skills.map((s) => s.id));
@@ -6701,7 +6737,7 @@ export class HarnessEngine {
       : undefined;
 
     const compositeBackend = createHarnessCompositeBackend(
-      trackedFs,
+      sessionFs,
       this.driver.shell,
       this.storeAdapter,
       skillsSource,
@@ -6718,7 +6754,17 @@ export class HarnessEngine {
       createEnhancedFilesystemMiddleware({
         backend: compositeBackend,
         permissions: [],
-        readTracker: this.getSessionReadTracker(input.sessionId)
+        readTracker: this.getSessionReadTracker(input.sessionId),
+        onFileWritten: input.onFileWritten
+          ? (info) => {
+              emitWorkerFileWritten({
+                path: info.path,
+                sizeBytes: info.sizeBytes,
+                deliveryRole: info.deliveryRole,
+                ...(info.deliverableId ? { deliverableId: info.deliverableId } : {})
+              });
+            }
+          : undefined
       }),
       createToolPermissionMiddleware({
         permissionMode: "auto",
@@ -6749,7 +6795,23 @@ export class HarnessEngine {
         emit: () => {}
       }),
       input.steeringMiddleware,
-      createArtifactEmitterMiddleware(artifactEmit, new Map())
+      createArtifactEmitterMiddleware(artifactEmit, new Map(), {
+        onDeliverFile: async ({ filePath, deliverableId, title }) => {
+          const resolved = await resolveDeliverableFileForFs(sessionFs, filePath, {
+            stripWorkPrefix: workDirShort ? `/work/${workDirShort}` : undefined,
+            title
+          });
+          if ("error" in resolved) return resolved;
+          emitWorkerFileWritten({
+            path: resolved.path,
+            sizeBytes: resolved.sizeBytes,
+            deliveryRole: "final",
+            ...(deliverableId ? { deliverableId } : {}),
+            ...(title ? { title } : {})
+          });
+          return resolved;
+        }
+      })
     ];
 
     const subagents: SubAgent[] = [
@@ -6992,12 +7054,53 @@ function reconstructSessionDetail(
     events,
     todos,
     diffs,
-    artifacts,
+    artifacts: filterFinalArtifacts(artifacts),
     checkpoints,
     context,
     environment,
     usage: aggregateTokenUsageFromEvents(events)
   };
+}
+
+/**
+ * 校验并解析拟通过 `deliver_file` 对外交付的本地/沙箱文件元数据。
+ *
+ * @author ding.shichen
+ */
+async function resolveDeliverableFileForFs(
+  fsDriver: IFileSystemDriver,
+  rawFilePath: string,
+  options?: { stripWorkPrefix?: string; title?: string }
+): Promise<{ path: string; name: string; sizeBytes: number; mimeType: string } | { error: string }> {
+  let norm = normalizeLibraryFilePath(rawFilePath);
+  if (
+    options?.stripWorkPrefix &&
+    (norm === options.stripWorkPrefix || norm.startsWith(`${options.stripWorkPrefix}/`))
+  ) {
+    norm = normalizeLibraryFilePath(norm.slice(options.stripWorkPrefix.length) || "/");
+  }
+  if (!norm || isExcludedLibraryFilePath(norm)) {
+    return { error: "该路径属于受保护或内部目录，无法作为交付物。" };
+  }
+  let sizeBytes = 0;
+  try {
+    if (fsDriver.stat) {
+      const st = await fsDriver.stat(norm);
+      if (st.isDir) {
+        return { error: `路径 ${norm} 是目录，无法作为文件交付。` };
+      }
+      sizeBytes = st.size;
+    } else {
+      const raw = await fsDriver.readRaw(norm);
+      sizeBytes = Buffer.byteLength(raw.content.join("\n"), "utf8");
+    }
+  } catch {
+    return { error: `文件 ${norm} 不存在或无法读取，请先生成文件。` };
+  }
+  const baseName = norm.split("/").pop() || norm;
+  const name = options?.title?.trim() || baseName;
+  const mimeType = inferMimeTypeFromFilename(baseName);
+  return { path: norm, name, sizeBytes, mimeType };
 }
 
 export type CompiledEngineGraph = CompiledStateGraph<unknown, unknown>;

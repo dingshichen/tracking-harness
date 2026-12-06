@@ -14,6 +14,7 @@ import {
   inferMimeTypeFromFilename,
   isExcludedLibraryFilePath,
   normalizeLibraryFilePath,
+  type ArtifactDeliveryRole,
   type ArtifactRecord,
   type IHarnessDriver,
   type ManagedRuntimeContext,
@@ -53,6 +54,14 @@ import { createRouterTools, createWorkerTools } from "./tools.js";
 
 const BACKGROUND_SETTLE_TIMEOUT_MS = 30 * 60 * 1000;
 
+export interface WorkerFileWrittenInfo {
+  path: string;
+  sizeBytes: number;
+  deliveryRole: ArtifactDeliveryRole;
+  deliverableId?: string;
+  title?: string;
+}
+
 export interface BuildWorkerAgentInput {
   sessionId: string;
   workDirPath: string;
@@ -64,7 +73,7 @@ export interface BuildWorkerAgentInput {
   managedContext?: ManagedRuntimeContext;
   connections?: McpServerConfig[];
   onArtifactEmitted: (artifact: ArtifactRecord) => void;
-  onFileWritten?: (filePath: string, sizeBytes: number) => void;
+  onFileWritten?: (info: WorkerFileWrittenInfo) => void;
   callSource: "interactive" | "routine";
   runId: string;
 }
@@ -856,16 +865,17 @@ export class SuperagentAgentHost {
                   })
                   .catch(() => {});
               },
-              onFileWritten: (filePath, sizeBytes) => {
-                const rawNorm = normalizeLibraryFilePath(filePath);
+              onFileWritten: (info) => {
+                const rawNorm = normalizeLibraryFilePath(info.path);
                 if (!rawNorm || isExcludedLibraryFilePath(rawNorm)) return;
                 const workPrefix = `/work/${state.shortName}`;
                 const norm =
                   rawNorm === workPrefix || rawNorm.startsWith(`${workPrefix}/`)
                     ? rawNorm
                     : normalizeLibraryFilePath(`${workPrefix}${rawNorm.startsWith("/") ? rawNorm : `/${rawNorm}`}`);
-                const name = norm.split("/").pop() || norm;
-                const mimeType = inferMimeTypeFromFilename(name);
+                const baseName = norm.split("/").pop() || norm;
+                const displayName = info.title?.trim() || baseName;
+                const mimeType = inferMimeTypeFromFilename(baseName);
                 void this.callbackClient
                   .emitFact(state.callback, {
                     fact: "worker.file.produced",
@@ -873,10 +883,12 @@ export class SuperagentAgentHost {
                     file: {
                       fileId: `file_${crypto.randomBytes(8).toString("hex")}`,
                       path: norm,
-                      name,
+                      name: displayName,
                       category: classifyLibraryCategoryFromPath(norm, mimeType),
                       mimeType,
-                      sizeBytes,
+                      sizeBytes: info.sizeBytes,
+                      deliveryRole: info.deliveryRole,
+                      ...(info.deliverableId ? { deliverableId: info.deliverableId } : {}),
                       createdAt: new Date().toISOString()
                     }
                   })

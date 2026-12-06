@@ -20,6 +20,7 @@ import { Button, DropdownButton } from "../primitives/index.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import {
   isBotOrGroupSession,
+  isSessionActiveOrAwaiting,
   resolveActiveSession,
   resolveRightPaneVisibility,
   useHarnessStore
@@ -311,6 +312,36 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       document.removeEventListener("visibilitychange", syncRemoteState);
     };
   }, [authStatus, connected, executionMode, refreshActiveCloudSessions, refreshSessions]);
+
+  const hasBackgroundActiveLocalSession = useMemo(
+    () =>
+      executionMode === "local-daemon" &&
+      sessions.some(
+        (item) => item.id !== activeSessionId && isSessionActiveOrAwaiting(item.status)
+      ),
+    [activeSessionId, executionMode, sessions]
+  );
+
+  // 本地守护进程存在后台运行或待处理会话时定期同步会话状态，确保并行执行期间侧栏与防休眠状态实时更新
+  useEffect(() => {
+    if (!connected || executionMode !== "local-daemon" || !hasBackgroundActiveLocalSession) {
+      return;
+    }
+    const syncLocalSessions = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      void refreshSessions();
+    };
+    const timer = window.setInterval(syncLocalSessions, 3500);
+    window.addEventListener("focus", syncLocalSessions);
+    document.addEventListener("visibilitychange", syncLocalSessions);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncLocalSessions);
+      document.removeEventListener("visibilitychange", syncLocalSessions);
+    };
+  }, [connected, executionMode, hasBackgroundActiveLocalSession, refreshSessions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

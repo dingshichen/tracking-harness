@@ -9002,4 +9002,337 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await new Promise<void>((resolve) => stubServer.close(() => resolve()));
     }
   }, 30_000);
+
+  it("distinguishes intermediate and final deliverables via explicit markers and deliver_file (#388)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const session = await engine.createSession({ title: "Deliverable Marker Test" });
+
+    // 1. 同回合先写名为 /final-lookalike.md 的 intermediate 与 intermediate artifact，再修订同 deliverableId 的终稿与看板
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[demo-deliverables-388]"
+    });
+    await waitForStatus(engine, session.id, "idle");
+
+    const detail = await engine.getSessionDetail(session.id);
+    type FileProducedEnvelope = HarnessEventEnvelope & {
+      event: Extract<HarnessEventEnvelope["event"], { type: "file.produced" }>;
+    };
+    const fileProducedEvents = detail.events.filter(
+      (e): e is FileProducedEnvelope => e.event.type === "file.produced"
+    );
+
+    const intermediateEv = fileProducedEvents.find(
+      (e) => e.event.file.path === "/final-lookalike.md"
+    );
+    expect(intermediateEv?.event.file.deliveryRole).toBe("intermediate");
+
+    const v1ReportEv = fileProducedEvents.find((e) => e.event.file.path === "/tmp-v1.md");
+    const v2ReportEv = fileProducedEvents.find((e) => e.event.file.path === "/q4-summary.md");
+    expect(v1ReportEv?.event.file.deliveryRole).toBe("final");
+    expect(v1ReportEv?.event.file.deliverableId).toBe("deliv_388_report");
+    expect(v2ReportEv?.event.file.deliveryRole).toBe("final");
+    expect(v2ReportEv?.event.file.deliverableId).toBe("deliv_388_report");
+
+    // 过程草稿虽有 artifact.emitted 事件留痕，但 detail.artifacts 仅返回终稿且同 deliverableId 跨标题保持版本递增
+    expect(detail.artifacts.some((a) => a.title === "过程草稿")).toBe(false);
+    const boardArtifacts = detail.artifacts.filter(
+      (a) => a.deliverableId === "deliv_388_board"
+    );
+    expect(boardArtifacts.map((a) => `${a.title}:v${a.version}`)).toEqual([
+      "项目看板 v1:v1",
+      "项目总览看板:v2"
+    ]);
+
+    // 2. 通过 deliver_file 将既有文件标记为 final 交付物
+    const rawDeliver = await engine.sendMessage({
+      sessionId: session.id,
+      content:
+        '[call-tool:deliver_file:{"file_path":"/final-lookalike.md","deliverable_id":"deliv_promoted","title":"转正交付报告"}]'
+    });
+    expect(rawDeliver.runId).toBeTruthy();
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterPromote = await engine.getSessionDetail(session.id);
+    const promotedEv = afterPromote.events.find(
+      (e) =>
+        e.event.type === "file.produced" &&
+        e.event.file.deliverableId === "deliv_promoted"
+    );
+    expect(promotedEv?.event.type).toBe("file.produced");
+    if (promotedEv?.event.type === "file.produced") {
+      expect(promotedEv.event.file.deliveryRole).toBe("final");
+      expect(promotedEv.event.file.name).toBe("转正交付报告");
+      expect(promotedEv.event.file.path).toBe("/final-lookalike.md");
+    }
+  });
+
+  it("并行运行会话期间创建或挂载其他工作目录会话不会终止、污染运行中会话的文件系统或清空读追踪状态", async () => {
+    const baseDriver = createInMemoryDriver();
+    const filesByRoot = new Map<string, Map<string, string>>([
+      ["/workspace-a", new Map<string, string>([["/target.txt", "before\n"]])],
+      ["/workspace-b", new Map<string, string>([["/target.txt", "other-b\n"]])]
+    ]);
+
+    const makeFsForRoot = (initialRoot: string): IFileSystemDriver => {
+      let currentRoot = initialRoot;
+      const getBucket = () => {
+        let bucket = filesByRoot.get(currentRoot);
+        if (!bucket) {
+          bucket = new Map<string, string>();
+          filesByRoot.set(currentRoot, bucket);
+        }
+        return bucket;
+      };
+      const fsDriver: IFileSystemDriver = {
+        id: `mem-fs:${initialRoot}`,
+        getRootPath: () => currentRoot,
+        setRootPath: async (nextRoot) => {
+          currentRoot = nextRoot;
+        },
+        withRootPath: (nextRoot) => makeFsForRoot(nextRoot),
+        lsInfo: async () =>
+          Array.from(getBucket().entries()).map(([p, v]) => ({
+            path: p,
+            name: p.split("/").pop() ?? p,
+            isDir: false,
+            size: v.length
+          })),
+        read: async (filePath) => {
+          const v = getBucket().get(filePath);
+          if (v === undefined) throw new Error(`File not found: ${filePath}`);
+          return v;
+        },
+        readRaw: async (filePath) => {
+          const v = getBucket().get(filePath);
+          if (v === undefined) throw new Error(`File not found: ${filePath}`);
+          const now = new Date().toISOString();
+          return { content: v.split("\n"), createdAt: now, modifiedAt: now };
+        },
+        write: async (filePath, content) => {
+          getBucket().set(filePath, content);
+          return { path: filePath };
+        },
+        edit: async (filePath, oldStr, newStr) => {
+          const cur = getBucket().get(filePath);
+          if (cur === undefined) return { error: `File not found: ${filePath}` };
+          if (!cur.includes(oldStr)) return { error: `String not found in ${filePath}` };
+          getBucket().set(filePath, cur.replace(oldStr, newStr));
+          return { path: filePath, occurrences: 1 };
+        },
+        globInfo: async () => [],
+        grepRaw: async () => [],
+        tree: async () => [],
+        exists: async (filePath) => getBucket().has(filePath),
+        delete: async (filePath) => {
+          getBucket().delete(filePath);
+          return { path: filePath };
+        }
+      };
+      return fsDriver;
+    };
+
+    const driver: IHarnessDriver = {
+      ...baseDriver,
+      fs: makeFsForRoot("/workspace-a")
+    };
+
+    let releaseS1AfterRead!: () => void;
+    const s1WaitForMountAndS2 = new Promise<void>((resolve) => {
+      releaseS1AfterRead = resolve;
+    });
+    let notifyS1ReadCompleted!: () => void;
+    const s1ReadCompleted = new Promise<void>((resolve) => {
+      notifyS1ReadCompleted = resolve;
+    });
+
+    const sseResponse = (chunks: unknown[]) =>
+      new Response(
+        `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
+        { status: 200, headers: { "Content-Type": "text/event-stream" } }
+      );
+
+    let s1Step = 0;
+    let s2Step = 0;
+    const mockOpenAiFetch = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ role?: string; content?: unknown }>;
+      };
+      const allText = JSON.stringify(body.messages ?? []);
+      const isTask1 = allText.includes("PARALLEL_TASK_1");
+
+      if (isTask1) {
+        s1Step += 1;
+        if (s1Step === 1) {
+          return sseResponse([
+            {
+              id: "c1",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_s1_read",
+                        type: "function",
+                        function: {
+                          name: "read_file",
+                          arguments: JSON.stringify({ file_path: "/target.txt" })
+                        }
+                      }
+                    ]
+                  },
+                  finish_reason: null
+                }
+              ]
+            },
+            { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }
+          ]);
+        }
+        if (s1Step === 2) {
+          // 通知测试：S1 已完成 read_file 并暂停在编辑前，等待并发 mountWorkspace + 创建并运行 S2
+          notifyS1ReadCompleted();
+          await s1WaitForMountAndS2;
+          return sseResponse([
+            {
+              id: "c2",
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_s1_edit",
+                        type: "function",
+                        function: {
+                          name: "edit_file",
+                          arguments: JSON.stringify({
+                            file_path: "/target.txt",
+                            old_string: "before",
+                            new_string: "after-s1"
+                          })
+                        }
+                      }
+                    ]
+                  },
+                  finish_reason: null
+                }
+              ]
+            },
+            { id: "c2", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }
+          ]);
+        }
+        return sseResponse([
+          {
+            id: "c3",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: { role: "assistant", content: "S1 completed cleanly" }, finish_reason: null }]
+          },
+          { id: "c3", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+        ]);
+      }
+
+      s2Step += 1;
+      if (s2Step === 1) {
+        return sseResponse([
+          {
+            id: "c4",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_s2_write",
+                      type: "function",
+                      function: {
+                        name: "write_file",
+                        arguments: JSON.stringify({ file_path: "/s2.txt", content: "from-s2" })
+                      }
+                    }
+                  ]
+                },
+                finish_reason: null
+              }
+            ]
+          },
+          { id: "c4", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] }
+        ]);
+      }
+      return sseResponse([
+        {
+          id: "c5",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: { role: "assistant", content: "S2 completed cleanly" }, finish_reason: null }]
+        },
+        { id: "c5", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+      ]);
+    });
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { fetchImpl: mockOpenAiFetch as unknown as typeof fetch }
+    });
+    await engine.updateSettings({
+      activeModelId: "m-parallel-openai",
+      providers: [
+        {
+          id: "p-parallel-openai",
+          name: "OpenAI Parallel",
+          type: "openai",
+          baseUrl: "http://127.0.0.1:19999/v1",
+          apiKey: "sk-test-parallel",
+          enabled: true
+        }
+      ],
+      models: [
+        {
+          id: "m-parallel-openai",
+          providerId: "p-parallel-openai",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          label: "Parallel Test Model",
+          enabled: true,
+          reasoningEffort: "off",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    const s1 = await engine.createSession({ title: "S1", workspaceRoot: "/workspace-a" });
+    await engine.sendMessage({ sessionId: s1.id, content: "PARALLEL_TASK_1" });
+    await s1ReadCompleted;
+
+    // S1 运行中：模拟桌面端新建对话并挂载/切换至另一目录创建并运行 S2
+    await engine.mountWorkspace(undefined, "/workspace-b");
+    const s2 = await engine.createSession({ title: "S2", workspaceRoot: "/workspace-b" });
+    await engine.sendMessage({ sessionId: s2.id, content: "PARALLEL_TASK_2" });
+
+    // 放行 S1 的 edit_file，并等待 S1/S2 并行完成
+    releaseS1AfterRead();
+    const finalS1 = await waitForStatus(engine, s1.id, "idle", 8000);
+    const finalS2 = await waitForStatus(engine, s2.id, "idle", 8000);
+    expect(finalS1.status).toBe("idle");
+    expect(finalS2.status).toBe("idle");
+
+    expect(filesByRoot.get("/workspace-a")?.get("/target.txt")).toBe("after-s1\n");
+    expect(filesByRoot.get("/workspace-a")?.has("/s2.txt")).toBe(false);
+    expect(filesByRoot.get("/workspace-b")?.get("/target.txt")).toBe("other-b\n");
+    expect(filesByRoot.get("/workspace-b")?.get("/s2.txt")).toBe("from-s2");
+  });
 });

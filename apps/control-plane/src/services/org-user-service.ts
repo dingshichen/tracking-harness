@@ -33,9 +33,19 @@ interface MemberRow extends Record<string, unknown> {
   user_status: UserStatus;
   member_status: UserStatus;
   bot_count?: number | string | null;
+  active_bot_count?: number | string | null;
   last_login_at: unknown;
   created_at: unknown;
 }
+
+const MEMBER_BOT_COUNT_JOIN_SQL = `LEFT JOIN (
+         SELECT owner_user_id,
+                COUNT(*)::int AS bot_count,
+                COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0)::int AS active_bot_count
+         FROM cc_bots
+         WHERE org_id = $1
+         GROUP BY owner_user_id
+       ) bc ON bc.owner_user_id = m.user_id`;
 
 function mapMemberRow(row: MemberRow): OrgMemberSummary {
   return {
@@ -49,9 +59,19 @@ function mapMemberRow(row: MemberRow): OrgMemberSummary {
     userStatus: row.user_status,
     memberStatus: row.member_status,
     botCount: Number(row.bot_count ?? 0),
+    activeBotCount: Number(row.active_bot_count ?? 0),
     lastLoginAt: toNullableIso(row.last_login_at),
     createdAt: toIso(row.created_at)
   };
+}
+
+/**
+ * 成员被禁用时传递给后置回调的上下文信息。
+ * @author ding.shichen
+ */
+export interface UserDisabledContext {
+  orgId: string;
+  actor: { userId: string; email: string; sourceIp?: string };
 }
 
 export interface UpdateOrganizationInput {
@@ -83,10 +103,12 @@ export class OrgUserService {
     private readonly db: ControlPlaneDatabase,
     private readonly audit: AuditService,
     private readonly authService: AuthService,
-    private onUserDisabled?: (userId: string) => void | Promise<void>
+    private onUserDisabled?: (userId: string, context: UserDisabledContext) => void | Promise<void>
   ) {}
 
-  setUserDisabledHandler(handler: (userId: string) => void | Promise<void>): void {
+  setUserDisabledHandler(
+    handler: (userId: string, context: UserDisabledContext) => void | Promise<void>
+  ): void {
     this.onUserDisabled = handler;
   }
 
@@ -283,15 +305,11 @@ export class OrgUserService {
               u.platform_role, m.role AS org_role,
               u.status AS user_status, m.status AS member_status,
               COALESCE(bc.bot_count, 0)::int AS bot_count,
+              COALESCE(bc.active_bot_count, 0)::int AS active_bot_count,
               u.last_login_at, m.created_at
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
-       LEFT JOIN (
-         SELECT owner_user_id, COUNT(*)::int AS bot_count
-         FROM cc_bots
-         WHERE org_id = $1
-         GROUP BY owner_user_id
-       ) bc ON bc.owner_user_id = m.user_id
+       ${MEMBER_BOT_COUNT_JOIN_SQL}
        WHERE m.org_id = $1
        ORDER BY m.created_at DESC, m.id DESC`,
       [orgId]
@@ -363,15 +381,11 @@ export class OrgUserService {
               u.platform_role, m.role AS org_role,
               u.status AS user_status, m.status AS member_status,
               COALESCE(bc.bot_count, 0)::int AS bot_count,
+              COALESCE(bc.active_bot_count, 0)::int AS active_bot_count,
               u.last_login_at, m.created_at
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
-       LEFT JOIN (
-         SELECT owner_user_id, COUNT(*)::int AS bot_count
-         FROM cc_bots
-         WHERE org_id = $1
-         GROUP BY owner_user_id
-       ) bc ON bc.owner_user_id = m.user_id
+       ${MEMBER_BOT_COUNT_JOIN_SQL}
        ${whereSql}
        ORDER BY m.created_at DESC, m.id DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -654,29 +668,34 @@ export class OrgUserService {
         tx
       );
 
-      const nextRes = await tx.query<MemberRow>(
-        `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
-                u.platform_role, m.role AS org_role,
-                u.status AS user_status, m.status AS member_status,
-                COALESCE(bc.bot_count, 0)::int AS bot_count,
-                u.last_login_at, m.created_at
-         FROM cc_org_memberships m
-         JOIN cc_users u ON u.id = m.user_id
-         LEFT JOIN (
-           SELECT owner_user_id, COUNT(*)::int AS bot_count
-           FROM cc_bots
-           WHERE org_id = $1
-           GROUP BY owner_user_id
-         ) bc ON bc.owner_user_id = m.user_id
-         WHERE m.org_id = $1 AND m.user_id = $2`,
-        [orgId, targetUserId]
-      );
-      return mapMemberRow(nextRes.rows[0]!);
+      return this.queryMemberSummary(tx, orgId, targetUserId);
     });
 
     if (wasDisabled) {
-      await this.onUserDisabled?.(targetUserId);
+      await this.onUserDisabled?.(targetUserId, { orgId, actor });
+      return this.queryMemberSummary(this.db, orgId, targetUserId);
     }
     return updated;
+  }
+
+  private async queryMemberSummary(
+    db: { query: ControlPlaneDatabase["query"] },
+    orgId: string,
+    userId: string
+  ): Promise<OrgMemberSummary> {
+    const res = await db.query<MemberRow>(
+      `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
+              u.platform_role, m.role AS org_role,
+              u.status AS user_status, m.status AS member_status,
+              COALESCE(bc.bot_count, 0)::int AS bot_count,
+              COALESCE(bc.active_bot_count, 0)::int AS active_bot_count,
+              u.last_login_at, m.created_at
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       ${MEMBER_BOT_COUNT_JOIN_SQL}
+       WHERE m.org_id = $1 AND m.user_id = $2`,
+      [orgId, userId]
+    );
+    return mapMemberRow(res.rows[0]!);
   }
 }

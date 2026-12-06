@@ -522,6 +522,73 @@ export class DeterministicMockChatModel extends BaseChatModel {
         if (toolName === "bg_start") {
           return { content: "后台任务已启动，等待完成后继续。" };
         }
+        const workerUserTrig = [...messages]
+          .reverse()
+          .find((m) => m.getType() === "human");
+        const workerTrigRaw = workerUserTrig ? extractTextContent(workerUserTrig.content) : "";
+        const lowerWorkerTrig = workerTrigRaw.toLowerCase();
+        if (
+          (lowerWorkerTrig.includes("[sa-deliver-multi-388]") ||
+            lowerWorkerTrig.includes("[bot-deliver-multi-388]")) &&
+          this.boundToolNames.includes("write_file") &&
+          this.boundToolNames.includes("emit_artifact")
+        ) {
+          const turnToolCount = messages
+            .slice(Math.max(0, lastOriginalHumanIdx + 1))
+            .filter((m) => m.getType() === "tool").length;
+          if (turnToolCount === 2) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  name: "write_file",
+                  args: {
+                    file_path: "/tmp-v1.md",
+                    content: "# 交付报告初版\n\n第一版正式交付内容。",
+                    delivery_role: "final",
+                    deliverable_id: "bot_deliv_report"
+                  }
+                },
+                {
+                  name: "emit_artifact",
+                  args: {
+                    title: "方案看板 v1",
+                    kind: "html",
+                    content: "<h1>方案看板 v1</h1>",
+                    delivery_role: "final",
+                    deliverable_id: "bot_deliv_board"
+                  }
+                }
+              ]
+            };
+          }
+          if (turnToolCount === 4) {
+            return {
+              content: "",
+              toolCalls: [
+                {
+                  name: "write_file",
+                  args: {
+                    file_path: "/q4-final-report.md",
+                    content: "# 第四季度终稿\n\n已修订并确认。",
+                    delivery_role: "final",
+                    deliverable_id: "bot_deliv_report"
+                  }
+                },
+                {
+                  name: "emit_artifact",
+                  args: {
+                    title: "第四季度总览看板",
+                    kind: "html",
+                    content: "<h1>第四季度总览看板终稿</h1>",
+                    delivery_role: "final",
+                    deliverable_id: "bot_deliv_board"
+                  }
+                }
+              ]
+            };
+          }
+        }
         if (toolName === "sa_ack" && this.boundToolNames.includes("sa_report")) {
           return {
             content: "",
@@ -567,6 +634,75 @@ export class DeterministicMockChatModel extends BaseChatModel {
         turnSteerDirectives.length > 0
           ? ` (incorporating your live steering update: ${turnSteerDirectives.join("; ")})`
           : "";
+      const workbenchHumanText =
+        lastOriginalHumanIdx >= 0 ? extractTextContent(messages[lastOriginalHumanIdx]!.content) : "";
+      if (
+        workbenchHumanText.toLowerCase().includes("[demo-deliverables-388]") &&
+        this.boundToolNames.includes("write_file") &&
+        this.boundToolNames.includes("emit_artifact")
+      ) {
+        const turnToolCount = messages
+          .slice(Math.max(0, lastOriginalHumanIdx + 1))
+          .filter((m) => m.getType() === "tool").length;
+        if (turnToolCount === 2) {
+          return {
+            reasoning: "Publishing initial deliverable revision.",
+            content: "",
+            toolCalls: [
+              {
+                name: "write_file",
+                args: {
+                  file_path: "/tmp-v1.md",
+                  content: "# 季度总结 v1\n\n待定稿。",
+                  delivery_role: "final",
+                  deliverable_id: "deliv_388_report"
+                }
+              },
+              {
+                name: "emit_artifact",
+                args: {
+                  title: "项目看板 v1",
+                  kind: "html",
+                  content: "<h1>项目看板 v1</h1>",
+                  delivery_role: "final",
+                  deliverable_id: "deliv_388_board"
+                }
+              }
+            ]
+          };
+        }
+        if (turnToolCount === 4) {
+          return {
+            reasoning: "Updating deliverables in-place to final versions.",
+            content: "",
+            toolCalls: [
+              {
+                name: "write_file",
+                args: {
+                  file_path: "/q4-summary.md",
+                  content: "# 第四季度总结终稿\n\n最终结论。",
+                  delivery_role: "final",
+                  deliverable_id: "deliv_388_report"
+                }
+              },
+              {
+                name: "emit_artifact",
+                args: {
+                  title: "项目总览看板",
+                  kind: "html",
+                  content: "<h1>项目总览看板终稿</h1>",
+                  delivery_role: "final",
+                  deliverable_id: "deliv_388_board"
+                }
+              }
+            ]
+          };
+        }
+        return {
+          reasoning: "All final deliverables published.",
+          content: "已完成整理并生成终稿。"
+        };
+      }
       return {
         reasoning: "Tool execution completed; synthesizing concise summary for the user.",
         content: `Completed step using tool \`${toolName}\`.${steerNote}\n\nResult summary:\n\`\`\`\n${toolOutput}\n\`\`\``
@@ -773,6 +909,54 @@ export class DeterministicMockChatModel extends BaseChatModel {
             name: "read_file",
             args: {
               file_path: filePath
+            }
+          }
+        ]
+      };
+    }
+
+    if (lower.includes("[demo-deliverables-388]") && this.boundToolNames.includes("write_file") && this.boundToolNames.includes("emit_artifact")) {
+      return {
+        reasoning: "Creating intermediate scratch files first before finalizing deliverables.",
+        content: "",
+        toolCalls: [
+          {
+            name: "write_file",
+            args: {
+              file_path: "/final-lookalike.md",
+              content: "# 中间草稿\n\n内部暂存，不应成卡片。",
+              delivery_role: "intermediate"
+            }
+          },
+          {
+            name: "emit_artifact",
+            args: {
+              title: "过程草稿",
+              kind: "markdown",
+              content: "内部草稿内容",
+              delivery_role: "intermediate",
+              deliverable_id: "deliv_388_scratch"
+            }
+          }
+        ]
+      };
+    }
+
+    if (lower.includes("[write-final:") && this.boundToolNames.includes("write_file")) {
+      const match = prompt.match(/\[write-final:(?:([^:\]]+):)?([^\]]+)\]/i);
+      const deliverableId = match?.[1]?.trim();
+      const filePath = match?.[2]?.trim() || "/final-deliverable.md";
+      return {
+        reasoning: `Writing final deliverable file at ${filePath}.`,
+        content: "",
+        toolCalls: [
+          {
+            name: "write_file",
+            args: {
+              file_path: filePath,
+              content: `# Final Deliverable\n\nPrompt: ${prompt}\n`,
+              delivery_role: "final",
+              ...(deliverableId ? { deliverable_id: deliverableId } : {})
             }
           }
         ]
@@ -1054,6 +1238,10 @@ export class DeterministicMockChatModel extends BaseChatModel {
             lowerTxt.includes("[sa-handback]") ||
             lowerTxt.includes("[sa-write:") ||
             lowerTxt.includes("[bot-write:") ||
+            lowerTxt.includes("[sa-write-draft:") ||
+            lowerTxt.includes("[bot-write-draft:") ||
+            lowerTxt.includes("[sa-deliver-multi-388]") ||
+            lowerTxt.includes("[bot-deliver-multi-388]") ||
             lowerTxt.includes("[sa-read-attachment]") ||
             lowerTxt.includes("[sa-artifact") ||
             lowerTxt.includes("[bot-artifact") ||
@@ -1294,6 +1482,54 @@ export class DeterministicMockChatModel extends BaseChatModel {
         };
       }
 
+      if (
+        (lowerTrig.includes("[sa-deliver-multi-388]") ||
+          lowerTrig.includes("[bot-deliver-multi-388]")) &&
+        this.boundToolNames.includes("write_file") &&
+        this.boundToolNames.includes("emit_artifact")
+      ) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "write_file",
+              args: {
+                file_path: "/final-note.md",
+                content: "# 中间草稿\n\n过程记录，不应成卡片。",
+                delivery_role: "intermediate"
+              }
+            },
+            {
+              name: "emit_artifact",
+              args: {
+                title: "过程草稿",
+                kind: "markdown",
+                content: "过程产物草稿",
+                delivery_role: "intermediate",
+                deliverable_id: "bot_deliv_scratch"
+              }
+            }
+          ]
+        };
+      }
+
+      const draftWriteMatch = trigText.match(/\[(?:sa|bot)-write-draft:([^\]]+)\]/i);
+      if (draftWriteMatch?.[1] && this.boundToolNames.includes("write_file")) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              name: "write_file",
+              args: {
+                file_path: draftWriteMatch[1].trim(),
+                content: `# ${draftWriteMatch[1].trim()}\n\n中间过程草稿。\n`,
+                delivery_role: "intermediate"
+              }
+            }
+          ]
+        };
+      }
+
       const writeMatch = trigText.match(/\[(?:sa|bot)-write:([^\]]+)\]/i);
       if (writeMatch?.[1] && this.boundToolNames.includes("write_file")) {
         return {
@@ -1303,7 +1539,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
               name: "write_file",
               args: {
                 file_path: writeMatch[1].trim(),
-                content: `# ${writeMatch[1].trim()}\n\n由 Super-agent Worker 生成。\n`
+                content: `# ${writeMatch[1].trim()}\n\n由 Super-agent Worker 生成。\n`,
+                delivery_role: "final"
               }
             }
           ]

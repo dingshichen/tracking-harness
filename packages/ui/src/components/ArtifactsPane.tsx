@@ -16,7 +16,9 @@ import {
   X
 } from "lucide-react";
 import {
+  filterFinalArtifacts,
   isMarkdownFilename,
+  resolveArtifactDeliverableKey,
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import { Button, DropdownButton, Select } from "../primitives/index.js";
@@ -87,16 +89,18 @@ export const ArtifactsPane: React.FC = () => {
   const effectiveSessionId =
     activeArtifactFile?.sessionId ?? activeSession?.id ?? activeSessionId ?? undefined;
 
+  const finalArtifacts = filterFinalArtifacts(artifacts);
   const active =
-    artifacts.find((a) => a.artifactId === activeArtifactId) ??
-    artifacts[artifacts.length - 1];
+    finalArtifacts.find((a) => a.artifactId === activeArtifactId) ??
+    finalArtifacts[finalArtifacts.length - 1];
   const isArtifactMode = Boolean(active && activeArtifactId);
   const isFileMode = !isArtifactMode && Boolean(activeArtifactFile);
   const hasActive = isArtifactMode || isFileMode;
 
+  const activeDeliverableKey = active ? resolveArtifactDeliverableKey(active) : "";
   const versions = isArtifactMode && active
-    ? artifacts
-        .filter((a) => a.title === active.title)
+    ? finalArtifacts
+        .filter((a) => resolveArtifactDeliverableKey(a) === activeDeliverableKey)
         .slice()
         .sort((a, b) => a.version - b.version)
     : [];

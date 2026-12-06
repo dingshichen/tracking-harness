@@ -79,7 +79,17 @@ export const SaReportSchema = z.object({
   summary: z.string().min(1).max(8000),
   human_action: z.string().max(1000).nullable().optional(),
   question_for_trigger_id: z.string().min(1).optional(),
-  reply_to_trigger_id: z.string().min(1).optional()
+  reply_to_trigger_id: z.string().min(1).optional(),
+  deliverables: z
+    .array(
+      z.object({
+        path: z.string().min(1).max(500),
+        deliverable_id: z.string().min(1).max(120).optional(),
+        title: z.string().min(1).max(200).optional()
+      })
+    )
+    .max(20)
+    .optional()
 });
 
 export const SaHandbackSchema = z.object({
@@ -272,6 +282,8 @@ export const SuperagentFactEventSchema = z.discriminatedUnion("fact", [
       category: z.string().min(1),
       mimeType: z.string().min(1),
       sizeBytes: z.number().int().nonnegative(),
+      deliveryRole: z.enum(["final", "intermediate"]).optional(),
+      deliverableId: z.string().min(1).optional(),
       createdAt: z.string().min(1)
     })
   }),
@@ -286,6 +298,8 @@ export const SuperagentFactEventSchema = z.discriminatedUnion("fact", [
       content: z.string(),
       version: z.number().int().positive(),
       filePath: z.string().optional(),
+      deliveryRole: z.enum(["final", "intermediate"]).optional(),
+      deliverableId: z.string().min(1).optional(),
       createdAt: z.string().min(1)
     })
   })

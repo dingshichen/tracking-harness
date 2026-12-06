@@ -870,63 +870,7 @@ export class BotDirectoryService {
     }
 
     if (status === "disabled") {
-      const dmRes = await this.db.query<{ id: string }>(
-        "SELECT id FROM cc_cloud_sessions WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2",
-        [orgId, row.id]
-      );
-      const dmSessionIds = dmRes.rows.map((r) => r.id);
-
-      await this.db.transaction(async (tx) => {
-        await tx.query(
-          `UPDATE cc_bots
-           SET status = 'disabled',
-               disabled_at = COALESCE(disabled_at, NOW()),
-               disabled_by_user_id = $1,
-               updated_at = NOW()
-           WHERE id = $2 AND org_id = $3`,
-          [actor.userId, row.id, orgId]
-        );
-        await tx.query(
-          `UPDATE sa_bot_runtime
-           SET paused = TRUE, updated_at = NOW()
-           WHERE bot_id = $1`,
-          [row.id]
-        );
-        if (dmSessionIds.length > 0) {
-          await tx.query(
-            `UPDATE cc_user_cloud_preferences
-             SET last_active_session_id = NULL, updated_at = NOW()
-             WHERE org_id = $1 AND last_active_session_id = ANY($2::text[])`,
-            [orgId, dmSessionIds]
-          );
-        }
-      });
-
-      if (dmSessionIds.length > 0) {
-        const dmPartRes = await this.db.query<{ session_id: string; participant_id: string }>(
-          `SELECT session_id, participant_id FROM cc_session_participants
-           WHERE session_id = ANY($1::text[]) AND participant_type = 'user'`,
-          [dmSessionIds]
-        );
-        for (const p of dmPartRes.rows) {
-          this.eventStore.revokeSessionSubscriber(p.session_id, p.participant_id);
-        }
-      }
-
-      await this.hooks?.onBotDisabled?.(row.id, dmSessionIds);
-      await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
-
-      await this.audit.record({
-        orgId,
-        actorUserId: actor.userId,
-        actorEmail: actor.email,
-        action: "bot.disable",
-        targetType: "bot",
-        targetId: row.id,
-        sourceIp: actor.sourceIp,
-        result: "success",
-        detail: { name: row.name, ownerUserId: row.owner_user_id }
-      });
+      await this.disableBotRowAsAdmin(orgId, actor, row);
     } else {
       await this.db.transaction(async (tx) => {
         await tx.query(
@@ -960,6 +904,130 @@ export class BotDirectoryService {
     }
 
     return this.getOrgBotProfile(orgId, row.id);
+  }
+
+  /**
+   * 禁用成员时将其名下仍在运作（active）的 Bot 一并停用，效果与管理员手动停用完全一致；
+   * 此前已停用的 Bot 保持原状不重复处理或覆写 disabled_at。
+   * @author ding.shichen
+   */
+  async disableActiveBotsByOwnerAsAdmin(
+    orgId: string,
+    ownerUserId: string,
+    actor: { userId: string; email: string; sourceIp?: string }
+  ): Promise<string[]> {
+    const res = await this.db.query<BotRow>(
+      `SELECT * FROM cc_bots
+       WHERE org_id = $1 AND owner_user_id = $2 AND status = 'active'
+       ORDER BY created_at ASC, id ASC`,
+      [orgId, ownerUserId]
+    );
+    const disabledIds: string[] = [];
+    // 顺序逐只处理以兼容 PGlite 单连接事务串行约束
+    for (const row of res.rows) {
+      const disabled = await this.disableBotRowAsAdmin(orgId, actor, row, {
+        skipIfAlreadyDisabled: true,
+        auditDetail: { reason: "owner_disabled" }
+      });
+      if (disabled) {
+        disabledIds.push(row.id);
+      }
+    }
+    return disabledIds;
+  }
+
+  private async disableBotRowAsAdmin(
+    orgId: string,
+    actor: { userId: string; email: string; sourceIp?: string },
+    row: BotRow,
+    options?: {
+      skipIfAlreadyDisabled?: boolean;
+      auditDetail?: Record<string, unknown>;
+    }
+  ): Promise<boolean> {
+    const dmRes = await this.db.query<{ id: string }>(
+      "SELECT id FROM cc_cloud_sessions WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2",
+      [orgId, row.id]
+    );
+    const dmSessionIds = dmRes.rows.map((r) => r.id);
+
+    const transitioned = await this.db.transaction(async (tx) => {
+      if (options?.skipIfAlreadyDisabled) {
+        const upd = await tx.query<{ id: string }>(
+          `UPDATE cc_bots
+           SET status = 'disabled',
+               disabled_at = COALESCE(disabled_at, NOW()),
+               disabled_by_user_id = $1,
+               updated_at = NOW()
+           WHERE id = $2 AND org_id = $3 AND status = 'active'
+           RETURNING id`,
+          [actor.userId, row.id, orgId]
+        );
+        if (upd.rows.length === 0) {
+          return false;
+        }
+      } else {
+        await tx.query(
+          `UPDATE cc_bots
+           SET status = 'disabled',
+               disabled_at = COALESCE(disabled_at, NOW()),
+               disabled_by_user_id = $1,
+               updated_at = NOW()
+           WHERE id = $2 AND org_id = $3`,
+          [actor.userId, row.id, orgId]
+        );
+      }
+      await tx.query(
+        `UPDATE sa_bot_runtime
+         SET paused = TRUE, updated_at = NOW()
+         WHERE bot_id = $1`,
+        [row.id]
+      );
+      if (dmSessionIds.length > 0) {
+        await tx.query(
+          `UPDATE cc_user_cloud_preferences
+           SET last_active_session_id = NULL, updated_at = NOW()
+           WHERE org_id = $1 AND last_active_session_id = ANY($2::text[])`,
+          [orgId, dmSessionIds]
+        );
+      }
+      return true;
+    });
+
+    if (!transitioned) {
+      return false;
+    }
+
+    if (dmSessionIds.length > 0) {
+      const dmPartRes = await this.db.query<{ session_id: string; participant_id: string }>(
+        `SELECT session_id, participant_id FROM cc_session_participants
+         WHERE session_id = ANY($1::text[]) AND participant_type = 'user'`,
+        [dmSessionIds]
+      );
+      for (const p of dmPartRes.rows) {
+        this.eventStore.revokeSessionSubscriber(p.session_id, p.participant_id);
+      }
+    }
+
+    await this.hooks?.onBotDisabled?.(row.id, dmSessionIds);
+    await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
+
+    await this.audit.record({
+      orgId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: "bot.disable",
+      targetType: "bot",
+      targetId: row.id,
+      sourceIp: actor.sourceIp,
+      result: "success",
+      detail: {
+        name: row.name,
+        ownerUserId: row.owner_user_id,
+        ...(options?.auditDetail ?? {})
+      }
+    });
+    return true;
   }
 
   /**

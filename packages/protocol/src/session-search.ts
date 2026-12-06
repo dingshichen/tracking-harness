@@ -564,6 +564,9 @@ export function extractSearchDocsFromSessionEvents(
         break;
       }
       case "artifact.emitted": {
+        if (ev.artifact.deliveryRole === "intermediate") {
+          break;
+        }
         const titleText = [ev.artifact.title, ev.artifact.filePath].filter(Boolean).join(" ");
         docs.set(`artifact:${ev.artifact.artifactId}`, {
           sessionId: session.id,

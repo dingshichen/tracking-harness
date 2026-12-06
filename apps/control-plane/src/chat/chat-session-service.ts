@@ -1,6 +1,8 @@
 import path from "node:path";
 import {
   classifyLibraryCategoryFromPath,
+  collapseLatestFinalFiles,
+  filterFinalArtifacts,
   isExcludedLibraryFilePath,
   normalizeLibraryFilePath,
   resolveAttachmentMimeAndKind,
@@ -985,33 +987,40 @@ export class ChatSessionService {
         : Promise.resolve(undefined)
     ]);
 
-    const artifacts: ArtifactRecord[] = [];
-    const libraryFileMap = new Map<string, SessionLibraryFileRecord>();
+    const rawArtifacts: ArtifactRecord[] = [];
+    const rawLibraryFiles: SessionLibraryFileRecord[] = [];
     for (const env of eventResult.events) {
       if (env.event.type === "artifact.emitted") {
-        artifacts.push(env.event.artifact);
+        rawArtifacts.push(env.event.artifact);
       } else if (env.event.type === "bot.file.produced") {
         const normPath = normalizeLibraryFilePath(env.event.file.path);
         if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
-        libraryFileMap.set(normPath, { ...env.event.file, path: normPath });
+        rawLibraryFiles.push({
+          ...env.event.file,
+          path: normPath,
+          source: env.event.file.source ?? "bot_produced"
+        });
       } else if (env.event.type === "message.user") {
         for (const att of env.event.attachments ?? []) {
           const normPath = normalizeLibraryFilePath(att.path);
           if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
-          libraryFileMap.set(normPath, {
+          rawLibraryFiles.push({
             fileId: att.id,
             path: normPath,
             name: att.name,
             category: classifyLibraryCategoryFromPath(att.name, att.mimeType),
             ...(att.mimeType ? { mimeType: att.mimeType } : {}),
             ...(att.sizeBytes !== undefined ? { sizeBytes: att.sizeBytes } : {}),
+            deliveryRole: "final",
+            source: "user_upload",
             createdAt: env.timestamp
           });
         }
       }
     }
 
-    const libraryFiles = Array.from(libraryFileMap.values());
+    const artifacts = filterFinalArtifacts(rawArtifacts);
+    const libraryFiles = collapseLatestFinalFiles(rawLibraryFiles);
 
     const environment: EnvironmentInfo = {
       hostLabel: "云端沙箱",
