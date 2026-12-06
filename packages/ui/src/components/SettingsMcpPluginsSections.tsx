@@ -2189,7 +2189,12 @@ export const SettingsPluginsSection: React.FC<{
         id,
         name: trimmedName,
         description:
-          description.trim() || `${mergedSkills.length} 个 Skill、${selectedMcps.length} 个连接器`,
+          description.trim() ||
+          (isCloudMode
+            ? selectedMcps.length > 0
+              ? `${mergedSkills.length} 个 Skill、${selectedMcps.length} 个连接`
+              : `${mergedSkills.length} 个 Skill`
+            : `${mergedSkills.length} 个 Skill、${selectedMcps.length} 个连接器`),
         enabled,
         skills: mergedSkills,
         mcpServerIds: selectedMcps
@@ -2254,13 +2259,11 @@ export const SettingsPluginsSection: React.FC<{
           ) : (
             <h3 className="text-xs font-semibold text-fg">能力包列表</h3>
           )}
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            {isCloudMode
-              ? mcpServers.length > 0
-                ? "将多个 Skills 与连接打包为可一键启停的能力包，并与引擎和上下文监控同步生效。"
-                : "将多个 Skills 打包为可一键启停的能力包，并与引擎和上下文监控同步生效。"
-              : "将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。"}
-          </p>
+          {!isCloudMode && (
+            <p className="mt-0.5 text-[11px] text-fg-secondary">
+              将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。
+            </p>
+          )}
         </div>
         {!formOpen && (
           <button
@@ -2320,7 +2323,13 @@ export const SettingsPluginsSection: React.FC<{
               <input
                 type="text"
                 aria-label="插件描述"
-                placeholder="一键同步启用的 Skills 与连接器"
+                placeholder={
+                  isCloudMode
+                    ? showConnectorPicker
+                      ? "同步启用的 Skills 与连接"
+                      : "同步启用的 Skills"
+                    : "一键同步启用的 Skills 与连接器"
+                }
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 className="w-full rounded-lg px-2.5 py-1.5 outline-none bg-elevated text-fg border border-subtle"
@@ -2394,7 +2403,7 @@ export const SettingsPluginsSection: React.FC<{
                         <label key={srv.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
                           <input
                             type="checkbox"
-                            aria-label={`包含连接器 ${srv.name}`}
+                            aria-label={`${isCloudMode ? "包含连接" : "包含连接器"} ${srv.name}`}
                             checked={checked}
                             onChange={(e) =>
                               setSelectedMcps((prev) =>
@@ -2478,15 +2487,13 @@ export const SettingsPluginsSection: React.FC<{
       )}
 
       {plugins.length === 0 ? (
-        !formOpen && (
+        !formOpen && !isCloudMode ? (
           <div
             className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
           >
-            {isCloudMode
-              ? "暂未配置插件，点击「添加插件」即可将 Skills 打包管理。"
-              : "暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。"}
+            暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。
           </div>
-        )
+        ) : null
       ) : (
         <div className="space-y-2">
           {plugins.map((pl) => (

@@ -637,7 +637,7 @@ async function assertLiveTodoVisibleAfterScroll(page) {
   const telemetry = await page.evaluate(() => {
     const root = document.querySelector("[data-live-todo-container]")?.parentElement;
     const viewport = root?.querySelector(":scope > .overflow-y-auto");
-    const plan = root?.querySelector('[aria-label="实时执行计划"]');
+    const plan = root?.querySelector('[aria-label="待办清单"]');
     if (!(viewport instanceof HTMLElement) || !(plan instanceof HTMLElement)) {
       return { found: false, scrollable: false, fullyVisible: false, planCount: 0 };
     }
@@ -653,12 +653,12 @@ async function assertLiveTodoVisibleAfterScroll(page) {
       scrollable: viewport.scrollHeight > viewport.clientHeight,
       fullyVisible: rect.top >= parent.top && rect.bottom <= parent.bottom,
       topmostVisible: sample !== null && (plan === sample || plan.contains(sample)),
-      planCount: document.querySelectorAll('[aria-label="实时执行计划"]').length,
+      planCount: document.querySelectorAll('[aria-label="待办清单"]').length,
       textHeight: textRects.reduce((max, item) => Math.max(max, item.bottom), rect.top) - rect.top
     };
   });
   if (!telemetry.found || !telemetry.scrollable || !telemetry.fullyVisible || !telemetry.topmostVisible || telemetry.planCount !== 1) {
-    throw new Error(`滚动到底部后执行清单不可见或被遮挡: ${JSON.stringify(telemetry)}`);
+    throw new Error(`滚动到底部后待办清单不可见或被遮挡: ${JSON.stringify(telemetry)}`);
   }
   return telemetry;
 }
@@ -669,19 +669,28 @@ async function assertLiveTodoDocked(page) {
   await dock.waitFor({ state: "visible", timeout: 15_000 });
   const telemetry = await dock.evaluate((el) => {
     const container = el.parentElement;
+    const text = el.textContent || "";
     return {
       outsideMessageViewport: !el.closest(".overflow-y-auto"),
-      hasProgress: /已完成\s*\d+\/\d+/.test(el.textContent || ""),
+      hasProgress: /\d+\/\d+/.test(text),
+      hasForbiddenHeading: text.includes("实时执行计划"),
+      collapsedByDefault: el.querySelector("[data-todo-list]") === null,
       nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="输入 / 查看快捷命令"]') !== null
     };
   });
-  if (!telemetry.outsideMessageViewport || !telemetry.hasProgress || !telemetry.nextToComposer) {
-    throw new Error(`执行清单未固定在 Composer 上方或缺少进度计数: ${JSON.stringify(telemetry)}`);
+  if (
+    !telemetry.outsideMessageViewport ||
+    !telemetry.hasProgress ||
+    telemetry.hasForbiddenHeading ||
+    !telemetry.collapsedByDefault ||
+    !telemetry.nextToComposer
+  ) {
+    throw new Error(`待办清单未按预期默认收起固定在 Composer 上方或出现禁用标题: ${JSON.stringify(telemetry)}`);
   }
-  await page.getByRole("button", { name: "收起执行计划" }).click();
-  await dock.locator("[data-todo-list]").waitFor({ state: "hidden", timeout: 5_000 });
-  await page.getByRole("button", { name: "展开执行计划" }).click();
+  await page.getByRole("button", { name: "展开待办清单" }).click();
   await dock.locator("[data-todo-list]").waitFor({ state: "visible", timeout: 5_000 });
+  await page.getByRole("button", { name: "收起待办清单" }).click();
+  await dock.locator("[data-todo-list]").waitFor({ state: "hidden", timeout: 5_000 });
   await page.evaluate(() => {
     const root = document.querySelector("[data-live-todo-container]")?.parentElement;
     const viewport = root?.querySelector(":scope > .overflow-y-auto");
@@ -1250,10 +1259,16 @@ async function main() {
           throw new Error("云端「连接」设置页不应渲染自定义 MCP 表单输入框 (#375)");
         }
 
-        // 3) 插件面板不展示连接器选择器或「请先在上方添加 MCP 连接器」提示
+        // 3) 插件面板保持安静，不展示引擎/上下文监控说明或空态教学文案，无连接时不展示连接器选择器 (#375/#377)
         await dialog.getByTestId("settings-nav-plugins").click();
         const pluginsSection = dialog.locator('[data-testid="settings-plugins-section"]');
         await pluginsSection.waitFor({ state: "visible", timeout: 3_000 });
+        const pluginsPaneText = (await dialog.getByTestId("settings-content-pane").textContent()) || "";
+        for (const forbidden of ["引擎", "上下文监控", "MCP 连接器", "暂未配置插件", "点击「添加插件」即可"]) {
+          if (pluginsPaneText.includes(forbidden)) {
+            throw new Error(`云端插件页不应包含实现说明或空态教学文案（发现「${forbidden}」）(#377): ${pluginsPaneText}`);
+          }
+        }
         await pluginsSection.locator('button[aria-label="添加插件"]').click();
         const pluginsText = (await pluginsSection.textContent()) || "";
         if (
@@ -2859,7 +2874,11 @@ async function main() {
       await composerInput.click({ timeout: 8_000 });
       await composerInput.fill("[todo] Plan architecture review");
       await composerInput.press("Enter");
-      await page.locator('text=实时执行计划').waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[data-testid="live-todo-strip"]').waitFor({ state: "visible", timeout: 15_000 });
+      const liveTodoText = (await page.locator('[data-testid="live-todo-strip"]').textContent()) || "";
+      if (liveTodoText.includes("实时执行计划")) {
+        throw new Error(`工作台待办条不应出现「实时执行计划」(#384): ${liveTodoText}`);
+      }
       const enterState = await page.evaluate(() => {
         const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
         return {
@@ -6221,7 +6240,16 @@ async function main() {
           throw new Error(`10c session.list 返回非数组: ${JSON.stringify(beforeList)}`);
         }
 
-        await sidebar.getByTestId("sidebar-new-ephemeral-session-btn").click();
+        if ((await sidebar.getByTestId("sidebar-new-ephemeral-session-btn").count()) !== 0) {
+          throw new Error("10c 云端模式下顶栏「新建对话」旁不应常驻「新建临时会话」(#383)");
+        }
+        await sidebar
+          .locator('[data-testid="sidebar-cloud-chats-section"]')
+          .getByText("聊天", { exact: true })
+          .click({ button: "right" });
+        const ephMenu10c = page.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await ephMenu10c.waitFor({ state: "visible", timeout: 5_000 });
+        await ephMenu10c.getByText("新建临时会话", { exact: true }).click();
         await page.getByTestId("ephemeral-session-welcome-banner").waitFor({
           state: "visible",
           timeout: 8_000
@@ -13980,6 +14008,10 @@ async function main() {
             .getByRole("button", { name: "查看资料" })
             .click();
           await adminPage.locator('[data-testid="admin-bot-profile-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+          const profileText = (await adminPage.locator('[data-testid="admin-bot-profile-panel"]').textContent()) || "";
+          if (profileText.includes("未填写")) {
+            throw new Error(`16 Bot 资料不应展示「未填写」(#376): ${profileText}`);
+          }
           const botDeleteConfirm = await assertInlineConfirmFlow(
             "Bots Delete",
             adminPage.locator('button[aria-label^="删除 Bot "]'),
@@ -13988,8 +14020,23 @@ async function main() {
           );
           await botDeleteConfirm.cancel();
         } else {
-          await adminPage.locator('[data-testid="bots-empty-state"]').waitFor({ state: "visible", timeout: 10_000 });
+          const emptyBotsEl = adminPage.locator('[data-testid="bots-empty-state"]');
+          await emptyBotsEl.waitFor({ state: "attached", timeout: 10_000 });
+          const botsViewText = (await adminPage.locator('[data-testid="admin-bots-view"]').textContent()) || "";
+          if (/暂无 Bot|没有匹配的结果|共 0 条/.test(botsViewText)) {
+            throw new Error(`16 Bot 空名单应保持安静 (#376): ${botsViewText}`);
+          }
         }
+        // #376: 筛选无结果同样保持安静
+        const botSearchInput16 = adminPage.getByLabel("按名称搜索 Bot");
+        await botSearchInput16.fill("__no_such_bot_376__");
+        await botSearchInput16.press("Enter");
+        await adminPage.locator('[data-testid="bots-empty-state"]').waitFor({ state: "attached", timeout: 10_000 });
+        const filteredBotsText = (await adminPage.locator('[data-testid="admin-bots-view"]').textContent()) || "";
+        if (/暂无 Bot|没有匹配的结果|共 0 条/.test(filteredBotsText)) {
+          throw new Error(`16 Bot 筛选无结果应保持安静 (#376): ${filteredBotsText}`);
+        }
+        await adminPage.getByLabel("清空 Bot 名称搜索").click();
 
         await nav.getByText("会话空间").click();
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -20234,7 +20281,7 @@ async function main() {
             filesToggleCount: document.querySelectorAll('button[title="打开/关闭文件浏览"]').length,
             traceToggleCount: document.querySelectorAll('[data-testid="inspector-toggle-trace-btn"]').length,
             browserToggleCount: document.querySelectorAll('button[title="打开/关闭内置浏览器 / noVNC"]').length,
-            liveTodoCount: document.querySelectorAll('section[aria-label="实时执行计划"]').length,
+            liveTodoCount: document.querySelectorAll('[data-live-todo-container], section[aria-label="待办清单"], section[aria-label="实时执行计划"]').length,
             compactionBannerCount: document.querySelectorAll('[data-testid="chat-compaction-banner"]').length,
             sessionErrorCardCount: document.querySelectorAll('[data-testid="session-error-card"]').length,
             mcpWarningCardCount: document.querySelectorAll('[data-testid="mcp-runtime-warning-card"]').length,
@@ -22035,7 +22082,7 @@ async function main() {
           cardAudit30.inputPlaceholder !== null ||
           cardAudit30.inputFullWidthRatio < 0.9 ||
           !cardAudit30.buttonsBelowInput ||
-          /已同步|健康|如何审批/.test(cardAudit30.text)
+          /已同步|健康|如何审批|收起卡片不会拒绝任务|输入回复或点击操作后将继续执行/.test(cardAudit30.text)
         ) {
           throw new Error(`30 「待你回答」短卡片内容或分层表单布局不符合规范 (#327/#332): ${JSON.stringify(cardAudit30)}`);
         }
@@ -23671,19 +23718,34 @@ async function main() {
           }
         };
 
-        // 1) 顶部「新建对话」+「新建临时会话」（同一行容器内排列，顶部已移除「新建 Bot」 #347/#350）
+        // 1) 云端顶部「新建对话」行不再渲染「新建 Bot」「新建临时会话」「从环境预设新建对话」(#347/#350/#383)
         if ((await sidebar36.getByTestId("sidebar-new-bot-btn").count()) !== 0) {
           throw new Error("36 顶部「新建对话」行不应再渲染「新建 Bot」文字按钮");
         }
+        if (
+          (await sidebar36.getByTestId("sidebar-new-ephemeral-session-btn").count()) !== 0 ||
+          (await sidebar36.getByRole("button", { name: "从环境预设新建对话" }).count()) !== 0
+        ) {
+          throw new Error("36 云端顶部「新建对话」旁不应常驻「新建临时会话」和「从环境预设新建对话」(#383)");
+        }
         const newChatBtn36 = sidebar36.getByRole("button", { name: "新建对话", exact: true });
         const newChatRow36 = newChatBtn36.locator("xpath=ancestor::div[contains(@class,'group/row')][1]");
-        const newEphBtn36 = sidebar36.getByTestId("sidebar-new-ephemeral-session-btn");
-        await inspectRowHoverPair({
-          label: "新建对话行（新建临时会话）",
-          rowLocator: newChatRow36,
-          mainLocator: newChatBtn36,
-          actionLocator: newEphBtn36
-        });
+        await newChatBtn36.hover();
+        await page36.waitForTimeout(150);
+        const newChatHover36 = await page36.evaluate(
+          ([rowEl, btnEl]) => ({
+            rowBg: getComputedStyle(rowEl).backgroundColor,
+            btnBg: getComputedStyle(btnEl).backgroundColor
+          }),
+          [await newChatRow36.elementHandle(), await newChatBtn36.elementHandle()]
+        );
+        if (
+          newChatHover36.rowBg === "rgba(0, 0, 0, 0)" ||
+          newChatHover36.rowBg === "transparent" ||
+          newChatHover36.btnBg !== "rgba(0, 0, 0, 0)"
+        ) {
+          throw new Error(`36 悬停「新建对话」行样式异常: ${JSON.stringify(newChatHover36)}`);
+        }
 
         // 2) Bot 私聊、群聊、普通对话行
         const botRow36 = sidebar36.locator(`[data-session-id="${hoverBot.dmSessionId}"]`);
@@ -24261,6 +24323,16 @@ async function main() {
         await chatsSec38.getByText("聊天", { exact: true }).click({ button: "right" });
         await menu38.waitFor({ state: "visible", timeout: 5_000 });
         await menu38.getByText("新建临时会话", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
+        await page38.keyboard.press("Escape");
+
+        // 2b) #383: 云端侧栏全局空白处右键不把「新建临时会话」「使用环境预设新建对话」作为全局主操作
+        await sidebar38.locator("nav").click({ button: "right" });
+        await menu38.waitFor({ state: "visible", timeout: 5_000 });
+        for (const forbidden of ["新建临时会话", "使用环境预设新建对话"]) {
+          if ((await menu38.getByText(forbidden, { exact: true }).count()) > 0) {
+            throw new Error(`38 云端侧栏全局右键不应出现「${forbidden}」(#383)`);
+          }
+        }
         await page38.keyboard.press("Escape");
 
         // 3) #363: 群主展示「解散群聊」、非群主成员展示「退出群聊」并确认退出成功且不弹 Toast

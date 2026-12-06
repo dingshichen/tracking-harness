@@ -127,9 +127,6 @@ export const BotAttentionCards: React.FC = () => {
                   </span>
                 </div>
                 <div className="text-sm font-medium leading-snug text-fg">{card.question}</div>
-                <p className="text-[11px] text-fg-muted">
-                  输入回复或点击操作后将继续执行；收起卡片不会拒绝任务
-                </p>
               </div>
               <button
                 type="button"

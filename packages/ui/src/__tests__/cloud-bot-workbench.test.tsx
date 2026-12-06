@@ -515,6 +515,8 @@ describe("cloud bot & group chat workbench UI", () => {
     const cardEl = screen.getByTestId("bot-attention-card-att_1");
     expect(within(cardEl).getByText("待你回答")).toBeTruthy();
     expect(within(cardEl).getByText("是否执行全组告警静音 1 小时？")).toBeTruthy();
+    expect(cardEl.textContent).not.toContain("输入回复或点击操作后将继续执行");
+    expect(cardEl.textContent).not.toContain("收起卡片不会拒绝任务");
 
     // #332 输入框设置 fullWidth 独占首行，无模板占位符，操作按钮位于独立第二行
     const attInput = screen.getByTestId("bot-attention-input-att_1") as HTMLInputElement;
@@ -1787,8 +1789,8 @@ describe("cloud bot & group chat workbench UI", () => {
         </>
       );
 
-      // bot_dm 会话不渲染执行计划条、上下文压缩条与 Diff 胶囊
-      expect(screen.queryByRole("region", { name: "实时执行计划" })).toBeNull();
+      // bot_dm 会话不渲染待办清单、上下文压缩条与 Diff 胶囊
+      expect(screen.queryByRole("region", { name: "待办清单" })).toBeNull();
       expect(screen.queryByTestId("chat-compaction-banner")).toBeNull();
       expect(screen.queryByText(/上下文已自动压缩/)).toBeNull();
       expect(container.querySelector('[data-pill-kind="diff"]')).toBeNull();
@@ -1801,7 +1803,7 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(screen.queryByText("切换内置终端")).toBeNull();
       fireEvent.keyDown(window, { key: "Escape" });
 
-      // group 会话同样隐藏执行计划条、上下文压缩条与 Diff 胶囊
+      // group 会话同样隐藏待办清单、上下文压缩条与 Diff 胶囊
       act(() => {
         useHarnessStore.setState({ activeSessionId: grpSession.id });
       });
@@ -1811,11 +1813,11 @@ describe("cloud bot & group chat workbench UI", () => {
           <LiveTodoStrip />
         </>
       );
-      expect(screen.queryByRole("region", { name: "实时执行计划" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "待办清单" })).toBeNull();
       expect(screen.queryByTestId("chat-compaction-banner")).toBeNull();
       expect(container.querySelector('[data-pill-kind="diff"]')).toBeNull();
 
-      // 切回普通 direct 会话后，实时执行计划、上下文压缩提示与 Diff 胶囊均正常显示
+      // 切回普通 direct 会话后，待办清单、上下文压缩提示与 Diff 胶囊均正常显示
       act(() => {
         useHarnessStore.setState({ activeSessionId: directSession.id });
       });
@@ -1825,7 +1827,7 @@ describe("cloud bot & group chat workbench UI", () => {
           <LiveTodoStrip />
         </>
       );
-      expect(screen.getAllByRole("region", { name: "实时执行计划" }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("region", { name: "待办清单" }).length).toBeGreaterThan(0);
       const banner = screen.getByTestId("chat-compaction-banner");
       expect(banner.textContent).toContain("上下文已自动压缩");
       expect(banner.textContent).toContain("Token");
@@ -7086,6 +7088,46 @@ describe("cloud bot & group chat workbench UI", () => {
       expect(within(menu).getByText("新建临时会话")).toBeTruthy();
       expect(within(menu).getByText("使用环境预设新建对话")).toBeTruthy();
       expect(within(menu).getByText("新建分组")).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // 4) #383: 切到普通 direct 会话时，云端顶栏「新建对话」旁不渲染临时会话/预设按钮，右键侧栏空白处也不再出现这两项全局操作
+      expect(within(aside).queryByTestId("sidebar-new-ephemeral-session-btn")).toBeNull();
+      expect(within(aside).queryByRole("button", { name: "从环境预设新建对话" })).toBeNull();
+      const directChat383: SessionSummary = {
+        id: "sess_383_direct",
+        kind: "direct",
+        title: "工作台会话383",
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "/workspace",
+        lastSeq: 0,
+        createdAt: "2026-12-05T08:00:00.000Z",
+        updatedAt: "2026-12-05T08:00:00.000Z",
+        lastMessagePreview: ""
+      };
+      act(() => {
+        useHarnessStore.setState({
+          sessions: [botDm, directChat383],
+          activeSessionId: directChat383.id
+        });
+      });
+      fireEvent.contextMenu(aside);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("新建对话")).toBeTruthy();
+      expect(within(menu).queryByText("新建临时会话")).toBeNull();
+      expect(within(menu).queryByText("使用环境预设新建对话")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      // 切回本机模式：顶栏按钮与侧栏全局右键菜单保持原样
+      act(() => {
+        useHarnessStore.setState({ executionMode: "local-daemon" });
+      });
+      expect(within(aside).getByTestId("sidebar-new-ephemeral-session-btn")).toBeTruthy();
+      expect(within(aside).getByRole("button", { name: "从环境预设新建对话" })).toBeTruthy();
+      fireEvent.contextMenu(aside);
+      menu = document.querySelector('[data-context-menu-portal="true"]') as HTMLElement;
+      expect(within(menu).getByText("新建临时会话")).toBeTruthy();
+      expect(within(menu).getByText("使用环境预设新建对话")).toBeTruthy();
       fireEvent.keyDown(window, { key: "Escape" });
     } finally {
       useHarnessStore.setState({
