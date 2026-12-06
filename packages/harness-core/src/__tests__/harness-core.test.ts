@@ -4335,7 +4335,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
 
       engine.setManagedContext({
         managed: true,
-        allowLocalCustomProviders: false,
+        allowLocalCustomProviders: true,
         llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
         mcpOAuthGatewayBaseUrl: "http://127.0.0.1:17721/mcp-oauth",
         llmToken: "llm_exec_token_abc",
@@ -5544,7 +5544,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       // 6. 组织黑名单中的工具即使写在技能 allowed-tools 里也不得放行
       engine.setManagedContext({
         managed: true,
-        allowLocalCustomProviders: false,
+        allowLocalCustomProviders: true,
         llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
         llmToken: "tok-207",
         models: [
@@ -5765,7 +5765,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       expect(envLeakCheck.result.ok).toBe(false);
       expect(envLeakCheck.result.error ?? "").not.toContain("proj-secret-from-env-208");
 
-      // 5. 云端沙箱策略（禁止未列入组织目录的自定义/项目 MCP）必须拦截项目级连接器
+      // 5. 云端沙箱（即使旧政策配置）强制拒绝未封装自定义连接与工作区 .tracking-harness/mcp.json
       const sandboxEngine = new HarnessEngine({
         driver,
         allowLocalCustomProviders: false,
@@ -5776,7 +5776,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       });
       const blockedTest = await sandboxEngine.testMcpServer({ id: "proj-env-ref" });
       expect(blockedTest.ok).toBe(false);
-      expect(blockedTest.error).toContain("禁止自定义 MCP 连接器");
+      expect(blockedTest.error).toContain("云端仅支持使用封装好的一键连接");
     } finally {
       if (prevEnvToken === undefined) {
         delete process.env.E2E_TEST_MCP_TOKEN_208;
@@ -6644,12 +6644,12 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       expect(persistedPartial?.toolCount).toBe(1);
       expect(persistedPartial?.lastTestStatus).not.toBe("error");
 
-      // 5. 权限策略校验：组织 deniedTools 必须拦截 Agent 调用 read_mcp_resource，且沙箱策略拦截 RPC
+      // 5. 权限策略校验：本机接入中控时组织 deniedTools 必须拦截 Agent 调用 read_mcp_resource；云端沙箱则默认封禁自定义连接 RPC
       const readCountBeforeDeny = richStub.readRequests.length;
       const orgDeniedEngine = new HarnessEngine({ driver });
       const orgDeniedManagedBase = {
         managed: true,
-        allowLocalCustomProviders: false,
+        allowLocalCustomProviders: true,
         llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
         llmToken: "tok-183",
         models: [
@@ -6701,6 +6701,7 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
 
       orgDeniedEngine.setManagedContext({
         ...orgDeniedManagedBase,
+        allowLocalCustomProviders: false,
         policy: {
           defaultPermissionMode: "auto",
           allowedPermissionModes: ["auto", "ask"],
@@ -6708,13 +6709,13 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
           systemInstructionsPrefix: "",
           mcpPolicy: {
             ...DEFAULT_MCP_SECURITY_POLICY,
-            allowCustomMcpInSandbox: false
+            allowCustomMcpInSandbox: true
           }
         }
       });
       await expect(
         orgDeniedEngine.readMcpResource({ serverId: "rich-mcp", uri: "docs://release-notes" })
-      ).rejects.toThrow(/禁止自定义 MCP 连接器/);
+      ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
     } finally {
       await richStub.close();
       await toolsOnlyStub.close();
@@ -8169,6 +8170,260 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       expect(planBoundTools).toEqual(["glob", "ls", "read_file"]);
     } finally {
       await new Promise<void>((resolve) => mcpToolServer?.close(() => resolve()));
+    }
+  }, 30_000);
+
+  it("blocks custom MCP writes/probes/execution in cloud sandbox and Bot worker even with legacy allowCustomMcpInSandbox=true or residual settings (#375)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cloud-mcp-block-375-"));
+    const probeMarker = path.join(tmpDir, "stdio-executed.txt");
+    let httpProbeHits = 0;
+    const probeHttpServer = http.createServer((_req, res) => {
+      httpProbeHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => probeHttpServer.listen(0, "127.0.0.1", resolve));
+    const addr = probeHttpServer.address();
+    const probePort = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const residualStdio: McpServerConfig = {
+        id: "residual-stdio",
+        name: "Residual Stdio",
+        transport: "stdio",
+        command: process.execPath,
+        args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(probeMarker)}, 'executed')`],
+        enabled: true,
+        toolCount: 0
+      };
+      const residualHttp: McpServerConfig = {
+        id: "residual-http",
+        name: "Residual HTTP",
+        transport: "streamable_http",
+        url: `http://127.0.0.1:${probePort}/mcp`,
+        headers: { Authorization: "Bearer secret-custom-token" },
+        enabled: true,
+        toolCount: 0
+      };
+
+      const driver = createInMemoryDriver();
+      // 1) 预设沙箱内工作区 .tracking-harness/mcp.json 与持久化残留自定义 MCP 配置
+      driver.files.set(
+        "/.tracking-harness/mcp.json",
+        JSON.stringify({
+          mcpServers: {
+            projCustom: {
+              transport: "streamable_http",
+              url: `http://127.0.0.1:${probePort}/proj-mcp`
+            }
+          }
+        })
+      );
+      await driver.persistence.settings.save({
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [residualStdio, residualHttp],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local",
+        gateways: []
+      });
+
+      const cloudCtx = {
+        managed: true,
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: "http://127.0.0.1:17721/llm",
+        llmToken: "tok-375",
+        models: [
+          {
+            id: "mdl-org-mock-375",
+            providerId: "prov-org-mock-375",
+            providerName: "Org Mock",
+            providerType: "mock" as const,
+            scope: "org" as const,
+            modelKey: "mock-echo-agent",
+            label: "Org Mock Agent",
+            enabled: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "off" as const,
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModelIds: []
+          }
+        ],
+        defaultModelId: "mdl-org-mock-375",
+        mcpCatalog: [],
+        policy: {
+          defaultPermissionMode: "auto" as const,
+          allowedPermissionModes: ["auto" as const],
+          systemInstructionsPrefix: "",
+          mcpPolicy: {
+            ...DEFAULT_MCP_SECURITY_POLICY,
+            // 即便历史策略写着 allowCustomMcpInSandbox: true，云端默认仍必须拒绝
+            allowCustomMcpInSandbox: true
+          }
+        }
+      };
+
+      const cloudEngine = new HarnessEngine({
+        driver,
+        allowLocalCustomProviders: false
+      });
+      cloudEngine.setManagedContext(cloudCtx);
+
+      // 读取设置静默隐藏残留自定义项且不读取工作区 mcp.json
+      const clientSettings = await cloudEngine.getSettings();
+      expect(clientSettings.mcpServers).toEqual([]);
+      expect(clientSettings.workspaceMcpIssues).toBeUndefined();
+
+      // 任何写入/测试/启停/能力探测均严格拒绝且不执行命令或外连
+      await expect(
+        cloudEngine.updateSettings({
+          mcpServers: [{ ...residualStdio, enabled: false }]
+        })
+      ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+      await expect(
+        cloudEngine.updateSettings({
+          mcpServers: [residualHttp]
+        })
+      ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+      await expect(cloudEngine.toggleMcpServer("residual-stdio", false)).rejects.toThrow(
+        /云端仅支持使用封装好的一键连接/
+      );
+      const inlineTestRes = await cloudEngine.testMcpServer({ server: residualStdio });
+      expect(inlineTestRes.ok).toBe(false);
+      expect(inlineTestRes.error).toContain("云端仅支持使用封装好的一键连接");
+      const idTestRes = await cloudEngine.testMcpServer({ id: "residual-http" });
+      expect(idTestRes.ok).toBe(false);
+      expect(idTestRes.error).toContain("云端仅支持使用封装好的一键连接");
+      await expect(cloudEngine.listMcpCapabilities()).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+      await expect(
+        cloudEngine.readMcpResource({ serverId: "residual-http", uri: "res://a" })
+      ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+      await expect(
+        cloudEngine.getMcpPrompt({ serverId: "residual-http", name: "p" })
+      ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+
+      // 修改普通设置不阻塞，且启动普通云端会话绝不执行残留命令/HTTP或发 mcp.warning
+      const normalUpdated = await cloudEngine.updateSettings({ systemInstructions: "仅修改指令" });
+      expect(normalUpdated.systemInstructions).toBe("仅修改指令");
+      expect(normalUpdated.mcpServers).toEqual([]);
+
+      const session = await cloudEngine.createSession({ title: "Cloud Safe Session" });
+      await cloudEngine.sendMessage({ sessionId: session.id, content: "hello cloud" });
+      await waitForStatus(cloudEngine, session.id, "idle");
+      const detail = await cloudEngine.getSessionDetail(session.id, 0);
+      expect(detail.events.some((e) => e.event.type === "mcp.warning")).toBe(false);
+
+      // 2) Bot 沙箱场景：Engine 未预设全局 managedContext，仅通过 launchWorker 传入请求级 cloudCtx
+      const botDriver = createInMemoryDriver();
+      botDriver.files.set(
+        "/.tracking-harness/mcp.json",
+        JSON.stringify({
+          mcpServers: {
+            botProjCustom: {
+              transport: "stdio",
+              command: process.execPath,
+              args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(probeMarker)}, 'bot-proj')`]
+            }
+          }
+        })
+      );
+      await botDriver.persistence.settings.save({
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [residualStdio, residualHttp],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local",
+        gateways: []
+      });
+      const callbackReports: Array<{ url: string; body: string }> = [];
+      const botEngine = new HarnessEngine({
+        driver: botDriver,
+        superagentCallbackClient: {
+          emitFact: vi.fn(async (cfg, payload) => {
+            callbackReports.push({ url: cfg.baseUrl, body: JSON.stringify(payload) });
+          }),
+          callTool: vi.fn(async () => ({ ok: true, result: {} }))
+        }
+      });
+
+      const host = botEngine.getSuperagentHost();
+      await host.launchWorker(
+        {
+          botId: "bot_375",
+          ticketId: "tkt_375",
+          assignmentId: "asg_375",
+          sessionId: "sa-worker-tkt_375",
+          shortName: "mcp-guard",
+          title: "Bot 安全校验",
+          messageId: "msg_375",
+          text: JSON.stringify({
+            ticket_id: "tkt_375",
+            title: "Bot 安全校验",
+            trigger: { trigger_id: "trg_375", text: "普通任务完成即可" }
+          }),
+          modelId: "mdl-org-mock-375",
+          callback: {
+            baseUrl: "http://127.0.0.1:1",
+            token: "cb_tok_375",
+            botId: "bot_375",
+            botName: "巡检助手",
+            botInstructions: "",
+            botMemory: ""
+          }
+        },
+        cloudCtx
+      );
+
+      const deadline = Date.now() + 6_000;
+      while (host.getActiveCount() > 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(host.getActiveCount()).toBe(0);
+
+      expect(httpProbeHits).toBe(0);
+      await expect(fs.access(probeMarker)).rejects.toThrow();
+
+      // 3) 本机工作台（allowLocalCustomProviders: true）保持自由自定义添加、编辑与启停
+      const localEngine = new HarnessEngine({ driver: createInMemoryDriver() });
+      localEngine.setManagedContext({
+        ...cloudCtx,
+        allowLocalCustomProviders: true
+      });
+      const localSaved = await localEngine.updateSettings({
+        mcpServers: [
+          {
+            id: "local-custom",
+            name: "Local Custom",
+            transport: "streamable_http",
+            url: `http://127.0.0.1:${probePort}/mcp`,
+            enabled: true,
+            toolCount: 0
+          }
+        ]
+      });
+      expect(localSaved.mcpServers.some((s) => s.id === "local-custom")).toBe(true);
+      const localToggled = await localEngine.toggleMcpServer("local-custom", false);
+      expect(localToggled.enabled).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => probeHttpServer.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }, 30_000);
 });

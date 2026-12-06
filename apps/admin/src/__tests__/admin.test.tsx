@@ -31,6 +31,7 @@ import {
 import { App } from "../App.js";
 import { AdminToastProvider, useAdminToast } from "../components/AdminToast.js";
 import { AuditLogsView } from "../components/AuditLogsView.js";
+import { McpCatalogView } from "../components/McpCatalogView.js";
 import { MyProfileView } from "../components/MyProfileView.js";
 import { MyUsageView } from "../components/MyUsageView.js";
 import { QuotasUsageView } from "../components/QuotasUsageView.js";
@@ -1476,39 +1477,16 @@ describe("apps/admin Control Center Console", () => {
   });
 });
 
-describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (#102)", () => {
+describe("apps/admin 收起云沙箱 MCP 策略与旧目录入口 (#375 / #102)", () => {
   afterEach(() => {
     cleanup();
     savePersistedAdminSession(null);
   });
 
-  it("allows org_admin to publish recommended MCP catalog from built-in templates and saves cloud sandbox MCP policy", async () => {
+  it("hides MCP catalog navigation and removes cloud sandbox MCP policy card from PolicyView (#375)", async () => {
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-admin"
-    });
-    const catalogStore: OrgMcpCatalogItem[] = [];
-    const upsertSpy = vi.fn(async (input) => {
-      const saved: OrgMcpCatalogItem = {
-        id: input.id ?? "org_mcp_github",
-        orgId: "org-1",
-        name: input.name,
-        description: input.description ?? "",
-        category: input.category ?? "developer",
-        transport: input.transport,
-        command: input.command ?? null,
-        args: input.args ?? [],
-        env: input.env ? { ...input.env, ...(input.env.GITHUB_PERSONAL_ACCESS_TOKEN ? { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_••••abcd" } : {}) } : {},
-        secretEnvKeys: input.secretEnvKeys ?? [],
-        url: input.url ?? null,
-        headers: input.headers ?? {},
-        secretHeaderKeys: input.secretHeaderKeys ?? [],
-        enabled: input.enabled ?? true,
-        createdAt: now,
-        updatedAt: now
-      };
-      catalogStore.push(saved);
-      return saved;
     });
     const updateOrgSpy = vi.fn(async (patch) => ({
       ...makeOrg(),
@@ -1517,8 +1495,6 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
 
     const mockClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
-      listOrgMcpCatalog: vi.fn(async () => [...catalogStore]),
-      upsertOrgMcpCatalogItem: upsertSpy,
       updateOrganization: updateOrgSpy
     });
 
@@ -1528,66 +1504,30 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     });
 
     const nav = screen.getByLabelText("中控台导航");
-    fireEvent.click(within(nav).getByText("MCP 目录"));
-    await waitFor(() => {
-      expect(screen.getByTestId("admin-mcp-catalog-view")).toBeTruthy();
-    });
+    expect(within(nav).queryByText("MCP 目录")).toBeNull();
 
-    // 从内置模板预填 GitHub 并发布 (@author ding.shichen)
-    fireEvent.click(screen.getByRole("button", { name: "发布推荐 MCP" }));
-    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
-    expect((screen.getByLabelText("MCP 目录名称") as HTMLInputElement).value).toBe("GitHub");
-    expect((screen.getByLabelText("键名 1") as HTMLInputElement).value).toBe("GITHUB_PERSONAL_ACCESS_TOKEN");
-    fireEvent.change(screen.getByLabelText("键值 1"), { target: { value: "ghp_plaintext_secret_abcd" } });
-    fireEvent.click(screen.getByRole("button", { name: "发布目录项" }));
-
-    await waitFor(() => {
-      expect(upsertSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: "GitHub",
-          transport: "stdio",
-          command: "npx",
-          env: { GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_plaintext_secret_abcd" },
-          secretEnvKeys: ["GITHUB_PERSONAL_ACCESS_TOKEN"]
-        })
-      );
-      expect(screen.getByTestId("admin-mcp-catalog-item-org_mcp_github")).toBeTruthy();
-    });
-
-    // 切换到安全策略配置云端沙箱 MCP 安全策略 (@author ding.shichen)
+    // 切换到安全策略，确认不渲染云端沙箱自定义 MCP 策略卡片与开关，且保存时不再传 mcpPolicy (@author ding.shichen)
     fireEvent.click(within(nav).getByText("安全策略"));
     await waitFor(() => {
-      expect(screen.getByTestId("admin-mcp-policy-card")).toBeTruthy();
+      expect(screen.getByTestId("admin-policy-view")).toBeTruthy();
     });
-    const customToggle = screen.getByLabelText("允许成员在云端沙箱使用目录外自定义 MCP") as HTMLInputElement;
-    expect(customToggle.checked).toBe(true);
-    fireEvent.click(customToggle);
-    fireEvent.change(screen.getByLabelText("Stdio 允许命令白名单"), {
-      target: { value: "npx, uvx" }
-    });
-    fireEvent.change(screen.getByLabelText("远程主机白名单"), {
-      target: { value: "mcp.internal.corp, *.trusted.dev" }
-    });
+    expect(screen.queryByTestId("admin-mcp-policy-card")).toBeNull();
+    expect(screen.queryByLabelText("允许成员在云端沙箱使用目录外自定义 MCP")).toBeNull();
+    expect(screen.queryByText(/允许自定义|仅限组织目录/)).toBeNull();
+
+    const prefixInput = screen.getByLabelText("组织强制前置系统提示词约束");
+    fireEvent.change(prefixInput, { target: { value: "严格遵守组织安全基线" } });
     fireEvent.click(screen.getByRole("button", { name: "保存组织策略" }));
 
     await waitFor(() => {
-      expect(updateOrgSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          mcpPolicy: expect.objectContaining({
-            allowCustomMcpInSandbox: false,
-            allowedStdioCommands: ["npx", "uvx"],
-            allowedRemoteHostPatterns: ["mcp.internal.corp", "*.trusted.dev"]
-          })
-        })
-      );
+      expect(updateOrgSpy).toHaveBeenCalledTimes(1);
     });
+    const payload = updateOrgSpy.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.systemInstructionsPrefix).toBe("严格遵守组织安全基线");
+    expect(payload.mcpPolicy).toBeUndefined();
   });
 
-  it("renders read-only MCP catalog for auditor role without write buttons", async () => {
-    savePersistedAdminSession({
-      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
-      refreshToken: "rt-auditor"
-    });
+  it("renders read-only McpCatalogView component without write buttons when mounted directly (#102)", async () => {
     const existingItem: OrgMcpCatalogItem = {
       id: "org_mcp_docs",
       orgId: "org-1",
@@ -1608,17 +1548,14 @@ describe("apps/admin MCP 目录管理、RBAC 裁剪与云端沙箱安全策略 (
     };
 
     const mockClient = makeMockAdminClient({
-      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
       listOrgMcpCatalog: vi.fn(async () => [existingItem])
     });
 
-    render(<App initialClient={mockClient} />);
-    await waitFor(() => {
-      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
-    });
-
-    const nav = screen.getByLabelText("中控台导航");
-    fireEvent.click(within(nav).getByText("MCP 目录"));
+    render(
+      <AdminToastProvider>
+        <McpCatalogView client={mockClient} canWrite={false} />
+      </AdminToastProvider>
+    );
     await waitFor(() => {
       expect(screen.getByTestId("admin-mcp-catalog-item-org_mcp_docs")).toBeTruthy();
     });
@@ -2293,9 +2230,9 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["ask", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("ask");
 
-    // 4. 修改 MCP 策略并保存，验证右上角通知弹出且脏态归零
-    fireEvent.change(within(policyView).getByLabelText("Stdio 允许命令白名单"), {
-      target: { value: "npx, uvx" }
+    // 4. 修改系统前置提示词并保存，验证右上角通知弹出且脏态归零
+    fireEvent.change(within(policyView).getByLabelText("组织强制前置系统提示词约束"), {
+      target: { value: "严格遵守组织安全红线" }
     });
     fireEvent.click(saveBtn);
     await waitFor(() => {
@@ -2303,9 +2240,7 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
         expect.objectContaining({
           defaultPermissionMode: "ask",
           allowedPermissionModes: ["ask", "plan"],
-          mcpPolicy: expect.objectContaining({
-            allowedStdioCommands: ["npx", "uvx"]
-          })
+          systemInstructionsPrefix: "严格遵守组织安全红线"
         })
       );
       expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存组织安全策略");
@@ -2372,8 +2307,13 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     fireEvent.keyDown(document, { key: "Escape" });
     expect(within(wsRow).queryByTestId("workspace-delete-confirm-sess-space-1")).toBeNull();
 
-    // 验证 McpCatalogView 两步确认、Escape 取消、按钮取消、并发锁与错误重试
-    fireEvent.click(within(nav).getByText("MCP 目录"));
+    // 验证 McpCatalogView 两步确认、Escape 取消、按钮取消、并发锁与错误重试（直接挂载组件）
+    cleanup();
+    render(
+      <AdminToastProvider>
+        <McpCatalogView client={mockClient} canWrite={true} />
+      </AdminToastProvider>
+    );
     const mcpCard = await screen.findByTestId("admin-mcp-catalog-item-org_mcp_ctx7");
     fireEvent.click(within(mcpCard).getByRole("button", { name: "删除 MCP Context7 Docs" }));
     expect(deleteMcpSpy).not.toHaveBeenCalled();
@@ -2419,10 +2359,6 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
 
     // 验证 auditor 只读角色下 MCP 目录删除触发与确认控件隐藏
     cleanup();
-    savePersistedAdminSession({
-      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
-      refreshToken: "rt-auditor-135-mcp"
-    });
     const auditorMcpItems: OrgMcpCatalogItem[] = [
       {
         id: "org_mcp_ctx7",
@@ -2444,14 +2380,13 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       }
     ];
     const auditorClient = makeMockAdminClient({
-      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
       listOrgMcpCatalog: vi.fn(async () => auditorMcpItems)
     });
-    render(<App initialClient={auditorClient} />);
-    await waitFor(() => {
-      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
-    });
-    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("MCP 目录"));
+    render(
+      <AdminToastProvider>
+        <McpCatalogView client={auditorClient} canWrite={false} />
+      </AdminToastProvider>
+    );
     await screen.findByTestId("admin-mcp-catalog-item-org_mcp_ctx7");
     expect(screen.queryByRole("button", { name: /删除 MCP / })).toBeNull();
     expect(screen.queryByTestId("mcp-delete-confirm-org_mcp_ctx7")).toBeNull();
@@ -3361,10 +3296,8 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(runtimeView.textContent).not.toContain("安全内网令牌代理 RPC");
     expect(runtimeView.textContent).not.toContain("SQLite 存储大小");
 
-    // 5. MCP 目录与会话空间：不含 AES-256-GCM 与内部隔离网络鉴权说明
-    fireEvent.click(within(nav).getByText("MCP 目录"));
-    const mcpView = await screen.findByTestId("admin-mcp-catalog-view");
-    expect(mcpView.textContent).not.toContain("AES-256-GCM");
+    // 5. 导航已隐藏 MCP 目录；会话空间不含内部隔离网络鉴权说明
+    expect(within(nav).queryByText("MCP 目录")).toBeNull();
 
     fireEvent.click(within(nav).getByText("会话空间"));
     const workspacesView = await screen.findByTestId("admin-workspaces-view");

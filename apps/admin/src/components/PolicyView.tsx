@@ -1,24 +1,17 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Plus, RotateCcw, Save, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import {
-  DEFAULT_MCP_SECURITY_POLICY,
   normalizeToolRulePatternList,
-  type McpSecurityPolicy,
   type OrganizationSummary,
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Select } from "@tracking-harness/ui/primitives";
+import { Select } from "@tracking-harness/ui/primitives";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 
 const ALL_MODES: PermissionMode[] = ["code", "ask", "plan", "auto"];
-const ALL_TRANSPORTS: Array<{ id: "stdio" | "streamable_http" | "sse"; label: string }> = [
-  { id: "stdio", label: "Stdio（本地子进程）" },
-  { id: "streamable_http", label: "Streamable HTTP" },
-  { id: "sse", label: "SSE" }
-];
 const SUGGESTED_SENSITIVE_TOOLS = ["execute", "delete", "edit_file", "write_file", "browser_*", "web_*", "mcp__*"];
 
 interface PolicyDraftSnapshot {
@@ -31,22 +24,6 @@ interface PolicyDraftSnapshot {
   retentionDays: number;
   sandboxImage: string;
   prefix: string;
-  allowCustomMcp: boolean;
-  allowedTransports: Array<"stdio" | "sse" | "streamable_http">;
-  allowedCommandsInput: string;
-  blockedCommandsInput: string;
-  allowedHostsInput: string;
-}
-
-function parseCommaList(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(/[\n,]/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
 }
 
 function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
@@ -55,10 +32,6 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
   const safeDefault = safeAllowed.includes(org.defaultPermissionMode)
     ? org.defaultPermissionMode
     : safeAllowed[0]!;
-  const p = org.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY;
-  const transports = ALL_TRANSPORTS.map((t) => t.id).filter((id) =>
-    p.allowedTransports.includes(id)
-  );
   return {
     name: org.name.trim(),
     defaultMode: safeDefault,
@@ -68,13 +41,7 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
     maxRunning: org.maxRunningSessionSpaces ?? org.maxRunningSandboxes ?? 20,
     retentionDays: org.sessionSpaceRetentionDays ?? 30,
     sandboxImage: org.sandboxImage.trim(),
-    prefix: org.systemInstructionsPrefix,
-    allowCustomMcp: p.allowCustomMcpInSandbox !== false,
-    allowedTransports:
-      transports.length > 0 ? transports : ["stdio", "streamable_http", "sse"],
-    allowedCommandsInput: p.allowedStdioCommands.join(", "),
-    blockedCommandsInput: p.blockedStdioCommands.join(", "),
-    allowedHostsInput: p.allowedRemoteHostPatterns.join(", ")
+    prefix: org.systemInstructionsPrefix
   };
 }
 
@@ -84,9 +51,6 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
   const safeDefault = safeAllowed.includes(draft.defaultMode)
     ? draft.defaultMode
     : safeAllowed[0]!;
-  const transports = ALL_TRANSPORTS.map((t) => t.id).filter((id) =>
-    draft.allowedTransports.includes(id)
-  );
   return JSON.stringify({
     name: draft.name.trim(),
     defaultMode: safeDefault,
@@ -96,17 +60,12 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
     maxRunning: draft.maxRunning,
     retentionDays: draft.retentionDays,
     sandboxImage: draft.sandboxImage.trim(),
-    prefix: draft.prefix,
-    allowCustomMcp: draft.allowCustomMcp,
-    allowedTransports: transports,
-    allowedStdioCommands: parseCommaList(draft.allowedCommandsInput),
-    blockedStdioCommands: parseCommaList(draft.blockedCommandsInput),
-    allowedRemoteHostPatterns: parseCommaList(draft.allowedHostsInput)
+    prefix: draft.prefix
   });
 }
 
 /**
- * 组织安全策略与容器资源池上限视图：默认与允许的权限模式、组织级禁用工具黑名单、系统前置指令约束、会话空间并发与保留配额及云沙箱 MCP 安全策略。
+ * 组织安全策略与容器资源池上限视图：默认与允许的权限模式、组织级禁用工具黑名单、系统前置指令约束与会话空间并发与保留配额。
  * @author ding.shichen
  */
 export const PolicyView: React.FC<{
@@ -125,14 +84,6 @@ export const PolicyView: React.FC<{
   const [sandboxImage, setSandboxImage] = useState("");
   const [prefix, setPrefix] = useState("");
 
-  const [allowCustomMcp, setAllowCustomMcp] = useState(true);
-  const [allowedTransports, setAllowedTransports] = useState<
-    Array<"stdio" | "sse" | "streamable_http">
-  >(["stdio", "sse", "streamable_http"]);
-  const [allowedCommandsInput, setAllowedCommandsInput] = useState("");
-  const [blockedCommandsInput, setBlockedCommandsInput] = useState("");
-  const [allowedHostsInput, setAllowedHostsInput] = useState("");
-
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
@@ -149,11 +100,6 @@ export const PolicyView: React.FC<{
     setRetentionDays(snap.retentionDays);
     setSandboxImage(snap.sandboxImage);
     setPrefix(snap.prefix);
-    setAllowCustomMcp(snap.allowCustomMcp);
-    setAllowedTransports(snap.allowedTransports);
-    setAllowedCommandsInput(snap.allowedCommandsInput);
-    setBlockedCommandsInput(snap.blockedCommandsInput);
-    setAllowedHostsInput(snap.allowedHostsInput);
   };
 
   const load = async () => {
@@ -186,12 +132,7 @@ export const PolicyView: React.FC<{
     maxRunning,
     retentionDays,
     sandboxImage,
-    prefix,
-    allowCustomMcp,
-    allowedTransports,
-    allowedCommandsInput,
-    blockedCommandsInput,
-    allowedHostsInput
+    prefix
   });
 
   const isDirty = Boolean(org && draftSignature !== savedSignature);
@@ -207,16 +148,6 @@ export const PolicyView: React.FC<{
     if (!next.includes(defaultMode)) {
       setDefaultMode(next[0]!);
     }
-  };
-
-  const toggleAllowedTransport = (transport: "stdio" | "sse" | "streamable_http") => {
-    if (!canWrite) return;
-    setAllowedTransports((prev) => {
-      if (prev.includes(transport)) {
-        return prev.length > 1 ? prev.filter((t) => t !== transport) : prev;
-      }
-      return ALL_TRANSPORTS.map((t) => t.id).filter((id) => prev.includes(id) || id === transport);
-    });
   };
 
   const addDeniedToolPattern = (patternRaw: string) => {
@@ -250,15 +181,6 @@ export const PolicyView: React.FC<{
       const nextAllowed = ALL_MODES.filter((m) => allowedModes.includes(m));
       const safeAllowed = nextAllowed.length > 0 ? nextAllowed : [...ALL_MODES];
       const safeDefault = safeAllowed.includes(defaultMode) ? defaultMode : safeAllowed[0]!;
-      const nextMcpPolicy: McpSecurityPolicy = {
-        allowCustomMcpInSandbox: allowCustomMcp,
-        allowedTransports: ALL_TRANSPORTS.map((t) => t.id).filter((id) =>
-          allowedTransports.includes(id)
-        ),
-        allowedStdioCommands: parseCommaList(allowedCommandsInput),
-        blockedStdioCommands: parseCommaList(blockedCommandsInput),
-        allowedRemoteHostPatterns: parseCommaList(allowedHostsInput)
-      };
       const updated = await client.updateOrganization({
         name: name.trim(),
         defaultPermissionMode: safeDefault,
@@ -268,15 +190,10 @@ export const PolicyView: React.FC<{
         maxRetainedSessionSpaces: maxSandboxes,
         sessionSpaceRetentionDays: retentionDays,
         sandboxImage: sandboxImage.trim(),
-        systemInstructionsPrefix: prefix,
-        mcpPolicy: nextMcpPolicy
+        systemInstructionsPrefix: prefix
       });
-      const normalizedUpdated: OrganizationSummary = {
-        ...updated,
-        mcpPolicy: updated.mcpPolicy ?? nextMcpPolicy
-      };
-      setOrg(normalizedUpdated);
-      applyOrgSnapshot(normalizedUpdated);
+      setOrg(updated);
+      applyOrgSnapshot(updated);
       toast.success("已保存组织安全策略并同步生效");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -325,7 +242,7 @@ export const PolicyView: React.FC<{
                     <>
                       <StatusBadge tone="neutral" label="已同步" />
                       <span className="text-fg-secondary">
-                        当前安全基线与云沙箱 MCP 策略已与组织配置同步
+                        当前组织安全基线已与配置同步
                       </span>
                     </>
                   )}
@@ -621,123 +538,6 @@ export const PolicyView: React.FC<{
                   placeholder="例如：始终遵守公司安全红线，禁止外发未授权源码..."
                   className="w-full rounded-xl p-3 outline-none disabled:opacity-60 bg-composer border border-subtle"
                 />
-              </div>
-            </div>
-          </PanelCard>
-
-          <PanelCard title="云沙箱 MCP 安全策略">
-            <div className="space-y-4" data-testid="admin-mcp-policy-card">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-accent" />
-                  <div>
-                    <div className="font-medium">允许成员在云端沙箱使用目录外自定义 MCP</div>
-                    <div className="text-[11px] text-fg-muted">
-                      关闭后，云端沙箱仅放行在「MCP 目录」中发布的组织推荐连接器（完全一致的命令或 URL）。
-                    </div>
-                  </div>
-                </div>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    aria-label="允许成员在云端沙箱使用目录外自定义 MCP"
-                    disabled={!canWrite}
-                    checked={allowCustomMcp}
-                    onChange={(e) => {
-                                        setAllowCustomMcp(e.target.checked);
-                    }}
-                  />
-                  <span>{allowCustomMcp ? "允许自定义" : "仅限组织目录"}</span>
-                </label>
-              </div>
-
-              <div>
-                <div className="mb-1.5 font-medium text-fg-secondary">
-                  云沙箱允许的 MCP 传输协议
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {ALL_TRANSPORTS.map((tr) => {
-                    const checked = allowedTransports.includes(tr.id);
-                    return (
-                      <button
-                        key={tr.id}
-                        type="button"
-                        disabled={!canWrite}
-                        onClick={() => toggleAllowedTransport(tr.id)}
-                        className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 ${
-                          checked
-                            ? "bg-accent-soft text-accent"
-                            : "bg-sidebar text-fg-secondary hover:bg-hover"
-                        } border border-subtle`}
-                      >
-                        {checked ? `✓ ${tr.label}` : tr.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor="org-mcp-allowed-commands"
-                    className="mb-1 block font-medium text-fg-secondary"
-                  >
-                    Stdio 允许命令白名单（留空不限）
-                  </label>
-                  <input
-                    id="org-mcp-allowed-commands"
-                    type="text"
-                    aria-label="Stdio 允许命令白名单"
-                    disabled={!canWrite}
-                    value={allowedCommandsInput}
-                    onChange={(e) => {
-                                        setAllowedCommandsInput(e.target.value);
-                    }}
-                    placeholder="npx, uvx, node"
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="org-mcp-blocked-commands"
-                    className="mb-1 block font-medium text-fg-secondary"
-                  >
-                    Stdio 禁止命令黑名单
-                  </label>
-                  <input
-                    id="org-mcp-blocked-commands"
-                    type="text"
-                    aria-label="Stdio 禁止命令黑名单"
-                    disabled={!canWrite}
-                    value={blockedCommandsInput}
-                    onChange={(e) => {
-                                        setBlockedCommandsInput(e.target.value);
-                    }}
-                    placeholder="bash, sh, powershell, cmd"
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="org-mcp-allowed-hosts"
-                    className="mb-1 block font-medium text-fg-secondary"
-                  >
-                    远程主机白名单（留空不限）
-                  </label>
-                  <input
-                    id="org-mcp-allowed-hosts"
-                    type="text"
-                    aria-label="远程主机白名单"
-                    disabled={!canWrite}
-                    value={allowedHostsInput}
-                    onChange={(e) => {
-                                        setAllowedHostsInput(e.target.value);
-                    }}
-                    placeholder="mcp.example.com, *.internal.corp"
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                  />
-                </div>
               </div>
             </div>
           </PanelCard>

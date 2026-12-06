@@ -25,14 +25,19 @@ import { z } from "zod";
 import {
   aggregateSessionSearchHits,
   assertValidSessionTransition,
+  CLOUD_CUSTOM_MCP_DISABLED_REASON,
   computeProjectMcpOverride,
   DEFAULT_ALLOW_REMOTE_CONTROL,
+  evaluateCloudMcpServer,
   evaluateMcpSandboxPolicy,
   extractLeadingSlashSkillToken,
   extractSearchDocsFromSessionEvents,
+  filterCloudAllowedMcpServers,
   formatSessionExport,
   getEnabledModels,
+  hasDisallowedCloudMcpServers,
   inferImageMimeTypeFromFilename,
+  isCloudOneClickMcpServer,
   mergeProjectAndUserMcpServers,
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
@@ -419,8 +424,8 @@ export class HarnessEngine {
       mailbox: this.steeringMailbox,
       callbackClient: options.superagentCallbackClient,
       resolveModelForSession: async (input) => {
-        const baseSettings = await this.getRawSettings();
         const effectiveCtx = input.managedContext ?? this.managedContext;
+        const baseSettings = await this.getRawSettings(this.driver.fs.getRootPath(), effectiveCtx);
         const effectiveSettings = effectiveCtx?.managed
           ? this.buildManagedCatalogSettings(baseSettings, effectiveCtx)
           : baseSettings;
@@ -623,7 +628,8 @@ export class HarnessEngine {
     });
 
     const managedProviders = Array.from(providerMap.values());
-    const allowLocalCustom = this.allowsLocalCustomProviders();
+    const isCloudCtx = this.isCloudManagedSandbox(ctx);
+    const allowLocalCustom = !isCloudCtx && this.allowsLocalCustomProviders();
 
     let combinedProviders = managedProviders;
     let combinedModels = managedModels;
@@ -672,10 +678,22 @@ export class HarnessEngine {
     };
   }
 
+  private isCloudManagedSandbox(overrideCtx?: ManagedRuntimeContext | null): boolean {
+    if (this.driver.mode === "sandbox" || !this.allowLocalCustomProviders) {
+      return true;
+    }
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    return ctx?.managed === true && ctx.allowLocalCustomProviders !== true;
+  }
+
   private redactSettingsForClient(settings: HarnessSettings): HarnessSettings {
+    const visibleMcpServers = this.isCloudManagedSandbox()
+      ? filterCloudAllowedMcpServers(settings.mcpServers)
+      : settings.mcpServers;
     return {
       ...settings,
-      mcpServers: settings.mcpServers.map(redactMcpServerConfig)
+      mcpServers: visibleMcpServers.map(redactMcpServerConfig),
+      ...(this.isCloudManagedSandbox() ? { workspaceMcpIssues: undefined } : {})
     };
   }
 
@@ -690,25 +708,35 @@ export class HarnessEngine {
     return this.mcpSecurityPolicy;
   }
 
-  private isCloudSandboxMcpPolicyActive(): boolean {
-    return Boolean(this.getEffectiveMcpSecurityPolicy());
+  private isCloudSandboxMcpPolicyActive(overrideCtx?: ManagedRuntimeContext | null): boolean {
+    return this.isCloudManagedSandbox(overrideCtx) || Boolean(this.getEffectiveMcpSecurityPolicy());
   }
 
-  private checkMcpSandboxPolicy(server: McpServerConfig): { allowed: boolean; reason?: string } {
+  private checkMcpSandboxPolicy(
+    server: McpServerConfig,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): { allowed: boolean; reason?: string } {
+    if (this.isCloudManagedSandbox(overrideCtx)) {
+      return evaluateCloudMcpServer(server);
+    }
     const activePolicy = this.getEffectiveMcpSecurityPolicy();
     if (!activePolicy) {
       return { allowed: true };
     }
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
     return evaluateMcpSandboxPolicy(
       server,
       activePolicy,
-      this.managedContext?.mcpCatalog
+      ctx?.mcpCatalog
     );
   }
 
-  private getAllowedMcpServers(settings: HarnessSettings): McpServerConfig[] {
+  private getAllowedMcpServers(
+    settings: HarnessSettings,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): McpServerConfig[] {
     return settings.mcpServers.filter(
-      (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv).allowed
+      (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
     );
   }
 
@@ -780,8 +808,15 @@ export class HarnessEngine {
 
   private async mergeWorkspaceMcpIntoSettings(
     settings: HarnessSettings,
-    workspaceRoot = this.driver.fs.getRootPath()
+    workspaceRoot = this.driver.fs.getRootPath(),
+    overrideCtx?: ManagedRuntimeContext | null
   ): Promise<HarnessSettings> {
+    if (this.isCloudManagedSandbox(overrideCtx)) {
+      return {
+        ...settings,
+        workspaceMcpIssues: undefined
+      };
+    }
     const loaded = await this.loadWorkspaceMcp(workspaceRoot);
     if (!loaded.exists && loaded.issues.length === 0) {
       return settings;
@@ -803,14 +838,15 @@ export class HarnessEngine {
   }
 
   private async getRawSettings(
-    workspaceRoot = this.driver.fs.getRootPath()
+    workspaceRoot = this.driver.fs.getRootPath(),
+    overrideCtx?: ManagedRuntimeContext | null
   ): Promise<HarnessSettings> {
     const saved = await this.driver.persistence.settings.get();
     const normalized = saved
       ? normalizeHarnessSettings(saved, this.defaultSettings)
       : await this.driver.persistence.settings.save(this.defaultSettings);
-    const withCatalog = this.buildManagedCatalogSettings(normalized);
-    return this.mergeWorkspaceMcpIntoSettings(withCatalog, workspaceRoot);
+    const withCatalog = this.buildManagedCatalogSettings(normalized, overrideCtx);
+    return this.mergeWorkspaceMcpIntoSettings(withCatalog, workspaceRoot, overrideCtx);
   }
 
   private async resolveDefaultAllowRemoteControl(): Promise<boolean> {
@@ -893,10 +929,21 @@ export class HarnessEngine {
     }
 
     const workspaceRoot = this.driver.fs.getRootPath();
-    const [workspaceMcp, currentOverrides] = await Promise.all([
-      this.loadWorkspaceMcp(workspaceRoot),
-      this.getProjectMcpOverrides(workspaceRoot)
-    ]);
+    const isCloudSandbox = this.isCloudManagedSandbox();
+    const [workspaceMcp, currentOverrides] = isCloudSandbox
+      ? [
+          {
+            exists: false,
+            sourcePath: WORKSPACE_MCP_RELATIVE_PATH,
+            servers: [] as McpServerConfig[],
+            issues: []
+          },
+          {} as Record<string, ProjectMcpLocalOverride>
+        ]
+      : await Promise.all([
+          this.loadWorkspaceMcp(workspaceRoot),
+          this.getProjectMcpOverrides(workspaceRoot)
+        ]);
     const projectById = new Map(workspaceMcp.servers.map((s) => [s.id, s]));
     const prevUserMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
     const currentMergedMcp = mergeProjectAndUserMcpServers(
@@ -905,6 +952,15 @@ export class HarnessEngine {
       currentOverrides
     );
     const prevMergedMcpById = new Map(currentMergedMcp.map((s) => [s.id, s]));
+
+    if (isCloudSandbox && sanitizedPatch.mcpServers !== undefined) {
+      if (
+        hasDisallowedCloudMcpServers(sanitizedPatch.mcpServers) ||
+        hasDisallowedCloudMcpServers(current.mcpServers)
+      ) {
+        throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
+    }
 
     let nextUserMcpServers = current.mcpServers;
     let nextProjectOverrides: Record<string, ProjectMcpLocalOverride> = { ...currentOverrides };
@@ -959,6 +1015,18 @@ export class HarnessEngine {
       nextDisabledSkillIds = pluginSynced.disabledSkillIds;
       pluginSyncChanged = pluginSynced.changedMcpOrSkills;
 
+      if (isCloudSandbox) {
+        const hasDisallowedPluginTarget =
+          nextPlugins.some((pl) =>
+            pl.mcpServerIds.some(
+              (id) => !nextMergedMcpServers.some((s) => s.id === id && isCloudOneClickMcpServer(s))
+            )
+          ) || nextMergedMcpServers.some((s) => s.enabled && !isCloudOneClickMcpServer(s));
+        if (hasDisallowedPluginTarget) {
+          throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+        }
+      }
+
       const syncedById = new Map(nextMergedMcpServers.map((s) => [s.id, s]));
       nextUserMcpServers = nextUserMcpServers.map((u) => {
         const matched = syncedById.get(u.id);
@@ -986,9 +1054,10 @@ export class HarnessEngine {
       (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)
     ) {
       for (const srv of nextMergedMcpServers) {
-        if (!srv.enabled) continue;
+        if (!isCloudSandbox && !srv.enabled) continue;
         const prev = prevMergedMcpById.get(srv.id);
         const needsCheck =
+          isCloudSandbox ||
           !prev ||
           !prev.enabled ||
           prev.transport !== srv.transport ||
@@ -1145,9 +1214,18 @@ export class HarnessEngine {
    */
   async toggleMcpServer(id: string, enabled: boolean): Promise<McpServerConfig> {
     const raw = await this.getRawSettings();
+    if (this.isCloudManagedSandbox() && hasDisallowedCloudMcpServers(raw.mcpServers)) {
+      throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+    }
     const target = raw.mcpServers.find((s) => s.id === id);
     if (!target) {
+      if (this.isCloudManagedSandbox()) {
+        throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
       throw new Error(`MCP server not found: ${id}`);
+    }
+    if (this.isCloudManagedSandbox() && !isCloudOneClickMcpServer(target)) {
+      throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     const nextServers = raw.mcpServers.map((s) =>
       s.id === id ? { ...s, enabled } : s
@@ -1165,6 +1243,7 @@ export class HarnessEngine {
     server?: McpServerConfig;
   }): Promise<McpTestResult> {
     const raw = await this.getRawSettings();
+    const isCloudSandbox = this.isCloudManagedSandbox();
     const existingById = input.id
       ? raw.mcpServers.find((s) => s.id === input.id)
       : undefined;
@@ -1176,6 +1255,23 @@ export class HarnessEngine {
           )
         )
       : existingById;
+
+    if (isCloudSandbox) {
+      if (
+        hasDisallowedCloudMcpServers(raw.mcpServers) ||
+        !target ||
+        !isCloudOneClickMcpServer(target)
+      ) {
+        return {
+          ok: false,
+          latencyMs: 0,
+          toolCount: 0,
+          tools: [],
+          error: CLOUD_CUSTOM_MCP_DISABLED_REASON,
+          testedAt: nowIso()
+        };
+      }
+    }
 
     if (!target) {
       throw new Error(`MCP server not found: ${input.id ?? ""}`);
@@ -1244,9 +1340,19 @@ export class HarnessEngine {
     serverId: string,
     requireEnabled = false
   ): { server: McpServerConfig; policyError?: string } {
+    const isCloudSandbox = this.isCloudManagedSandbox();
+    if (isCloudSandbox && hasDisallowedCloudMcpServers(raw.mcpServers)) {
+      throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+    }
     const target = raw.mcpServers.find((s) => s.id === serverId);
     if (!target) {
+      if (isCloudSandbox) {
+        throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
       throw new Error(`MCP 连接器不存在：${serverId}`);
+    }
+    if (isCloudSandbox && !isCloudOneClickMcpServer(target)) {
+      throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     if (requireEnabled && !target.enabled) {
       throw new Error(`MCP 连接器「${target.name}」已停用。`);
@@ -1270,6 +1376,9 @@ export class HarnessEngine {
     refresh?: boolean;
   }): Promise<McpServerCapabilitiesSnapshot[]> {
     const raw = await this.getRawSettings();
+    if (this.isCloudManagedSandbox() && hasDisallowedCloudMcpServers(raw.mcpServers)) {
+      throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+    }
     const targets = input?.serverId
       ? [this.resolveMcpServerForRpc(raw, input.serverId).server]
       : raw.mcpServers;
@@ -6318,8 +6427,8 @@ export class HarnessEngine {
   private async buildSuperagentWorkerAgent(
     input: BuildWorkerAgentInput
   ): Promise<BuiltWorkerAgent> {
-    const baseSettings = await this.getRawSettings();
     const effectiveCtx = input.managedContext ?? this.managedContext;
+    const baseSettings = await this.getRawSettings(this.driver.fs.getRootPath(), effectiveCtx);
     const settings = effectiveCtx?.managed
       ? this.buildManagedCatalogSettings(baseSettings, effectiveCtx)
       : baseSettings;
@@ -6344,7 +6453,7 @@ export class HarnessEngine {
       )
     );
 
-    const allowedMcpServers = this.getAllowedMcpServers(settings);
+    const allowedMcpServers = this.getAllowedMcpServers(settings, effectiveCtx);
     const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
       this.mcpManager.loadEnabledTools(allowedMcpServers, {
         resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)

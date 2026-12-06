@@ -40,6 +40,7 @@ export interface SettingsSearchResultsProps {
   query: string;
   hits: readonly SettingsSearchHit[];
   activeIndex: number;
+  isCloudMode?: boolean;
   onHoverIndex: (index: number) => void;
   onSelectHit: (hit: SettingsSearchHit) => void;
   onClearSearch: () => void;
@@ -54,6 +55,7 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
   query,
   hits,
   activeIndex,
+  isCloudMode = false,
   onHoverIndex,
   onSelectHit,
   onClearSearch
@@ -91,7 +93,7 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
             未找到与“{cleanQuery}”相关的设置项
           </div>
           <p className="text-[11px] text-fg-muted">
-            可尝试搜索「主题」「字号」「压缩」「归档」「权限」「Worktree」「MCP」「插件」「配额」。
+            可尝试搜索「主题」「字号」「压缩」「归档」「权限」「Worktree」「{isCloudMode ? "连接" : "MCP"}」「插件」「配额」。
           </p>
           <button
             type="button"
@@ -104,7 +106,7 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
       ) : (
         <div className="space-y-1.5">
           {hits.map((hit, idx) => {
-            const menuMeta = getSettingsMenuMeta(hit.menuId);
+            const menuMeta = getSettingsMenuMeta(hit.menuId, { isCloudMode });
             const Icon = menuMeta.Icon;
             const selected = idx === activeIndex;
             return (

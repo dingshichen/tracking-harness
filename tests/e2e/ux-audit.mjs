@@ -888,8 +888,8 @@ async function main() {
       if ((await rightSidebar.getByTestId("inspector-context-toggle").getAttribute("aria-expanded")) !== "false") {
         throw new Error("右侧检查器「上下文」板块默认应为折叠收起状态");
       }
-      if ((await rightSidebar.getByTestId("inspector-mcp-toggle").getAttribute("aria-expanded")) !== "false") {
-        throw new Error("右侧检查器「MCP 连接器」板块默认应为折叠收起状态");
+      if ((await rightSidebar.getByTestId("inspector-mcp-toggle").count()) !== 0) {
+        throw new Error("云端无一键连接时，右侧检查器不应展示「MCP 连接器」板块 (#375)");
       }
       await rightSidebar.getByTestId("inspector-context-toggle").click();
       await page.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -1204,181 +1204,90 @@ async function main() {
       return { screenshot, noModelSideScreenshot };
     });
 
-    // 3b. Settings MCP Connectors 全链路 CRUD、校验拦截、空态直达与双主题联动 (#53)
+    // 3b. 云端模式「连接」收口、自定义 MCP 隐藏与网关硬拦截校验 (#375)
     await runScenario(scenarios, "03b-settings-mcp-connectors", async () => {
       try {
-        // 1) Composer + -> Connectors > 空态直达入口
+        // 1) 云端无一键连接时，Composer + 菜单不包含「连接器」，右侧检查器不展示 MCP 连接器入口
         await page.locator('button[aria-label="添加上下文"]').click();
-        await page.getByRole("menuitem", { name: "连接器", exact: true }).click();
-        const connectorsSubmenu = page.locator('[data-testid="composer-plus-submenu-connectors"]');
-        await connectorsSubmenu.waitFor({ state: "visible", timeout: 3_000 });
-        await connectorsSubmenu.getByText("暂未配置 MCP 连接器", { exact: true }).waitFor({
-          state: "visible",
-          timeout: 3_000
-        });
-        const emptyBounds = await page.evaluate(() => {
-          const main = document.querySelector('[data-testid="composer-plus-menu"]');
-          const sub = document.querySelector('[data-testid="composer-plus-submenu-connectors"]');
-          const comp = document.querySelector('[data-testid="composer-capsule"]');
-          if (!main || !sub || !comp) return { ok: false };
-          const mr = main.getBoundingClientRect();
-          const sr = sub.getBoundingClientRect();
-          const cr = comp.getBoundingClientRect();
-          return {
-            ok: sr.bottom <= Math.min(mr.bottom, cr.top) + 0.5,
-            subBottom: Math.round(sr.bottom),
-            mainBottom: Math.round(mr.bottom),
-            compTop: Math.round(cr.top)
-          };
-        });
-        if (!emptyBounds.ok) {
-          throw new Error(`03b 空态 Connectors 子菜单越界遮挡 Composer (#76): ${JSON.stringify(emptyBounds)}`);
+        const plusMenu = page.locator('[data-testid="composer-plus-menu"]');
+        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
+        if ((await plusMenu.getByRole("menuitem", { name: /连接器/ }).count()) !== 0) {
+          throw new Error("云端无一键连接时，+ 菜单不应暴露「连接器」(#375)");
         }
-        await connectorsSubmenu.getByRole("menuitem", { name: "前往设置添加连接器", exact: true }).click();
+        await page.keyboard.press("Escape");
+        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
 
+        const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
+        if (
+          (await rightSidebar.getByTestId("inspector-mcp-toggle").count()) !== 0 ||
+          (await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').count()) !== 0
+        ) {
+          throw new Error("云端无一键连接时，右侧检查器不应展示「MCP 连接器」板块或添加入口 (#375)");
+        }
+
+        // 2) 打开设置：导航标签显示「连接」，云端列表保持干净静默空态且无任何自定义表单/按钮/模板
+        await page.locator('button[title="设置"]').click();
         const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await connectorsSubmenu.waitFor({ state: "hidden", timeout: 3_000 });
-        const nameInput = dialog.locator('input[aria-label="MCP 连接器名称"]');
-        await nameInput.waitFor({ state: "visible", timeout: 3_000 });
-        const focusedFromPlus = await page.evaluate(
-          () => document.activeElement?.getAttribute("aria-label") === "MCP 连接器名称"
-        );
-        if (!focusedFromPlus) {
-          throw new Error("从 + -> Connectors 空态跳转 Settings 后未自动聚焦 MCP Connector Name 输入框");
+        const mcpNav = dialog.getByTestId("settings-nav-mcp");
+        await mcpNav.waitFor({ state: "visible", timeout: 3_000 });
+        const navLabel = ((await mcpNav.textContent()) || "").trim();
+        if (navLabel !== "连接") {
+          throw new Error(`云端设置连接导航标签应为「连接」，实际为: ${navLabel}`);
         }
-        await closeAnyModal(page);
-        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-
-        // 2) 右侧检查器 CONNECTORS 空态直达入口（默认折叠，先展开）
-        const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
-        const mcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
-        if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
-          await mcpToggle.click();
-        }
-        await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').click();
-        await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await nameInput.waitFor({ state: "visible", timeout: 3_000 });
-        const focusedFromInspector = await page.evaluate(
-          () => document.activeElement?.getAttribute("aria-label") === "MCP 连接器名称"
-        );
-        if (!focusedFromInspector) {
-          throw new Error("从右侧栏 CONNECTORS 空态跳转 Settings 后未自动聚焦 MCP Connector Name 输入框");
-        }
-
-        // 3) 校验拦截：非法 http(s) URL 不发送 settings.update
-        let settingsUpdateCalls = 0;
-        const onRpcReq = (req) => {
-          if (req.url().endsWith("/rpc") && req.postData()?.includes('"settings.update"')) {
-            settingsUpdateCalls += 1;
+        await mcpNav.click();
+        await dialog.getByRole("heading", { name: "连接" }).waitFor({ state: "visible", timeout: 3_000 });
+        const mcpSection = dialog.getByTestId("settings-mcp-section");
+        await mcpSection.waitFor({ state: "attached", timeout: 3_000 });
+        await mcpSection.locator('[data-testid="cloud-connections-list"]').waitFor({ state: "attached", timeout: 3_000 });
+        const sectionText = (await mcpSection.textContent()) || "";
+        for (const forbidden of ["添加连接器", "浏览 MCP 模板", "暂无连接", "请先添加", "云端不支持自定义"]) {
+          if (sectionText.includes(forbidden)) {
+            throw new Error(`云端「连接」设置页不应展示自定义入口或占位/拒绝文案（发现「${forbidden}」）: ${sectionText}`);
           }
-        };
-        page.on("request", onRpcReq);
-        try {
-          await selectCustomOption(
-            page,
-            dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
-            "streamable_http"
-          );
-          await nameInput.fill("Invalid URL Probe");
-          await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill("ftp://invalid.local/mcp");
-          await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
-          const formErr = dialog.locator('[data-testid="mcp-form-error"]');
-          await formErr.waitFor({ state: "visible", timeout: 3_000 });
-          const errText = (await formErr.textContent()) || "";
-          if (!errText.includes("http:// 或 https://")) {
-            throw new Error(`非法 MCP URL 错误提示异常: ${errText}`);
-          }
-          if (settingsUpdateCalls > 0) {
-            throw new Error(`前端校验未拦截非法 MCP URL，仍发出了 ${settingsUpdateCalls} 次 settings.update`);
-          }
-        } finally {
-          page.off("request", onRpcReq);
+        }
+        if ((await mcpSection.locator('input[aria-label="MCP 连接器名称"]').count()) !== 0) {
+          throw new Error("云端「连接」设置页不应渲染自定义 MCP 表单输入框 (#375)");
         }
 
-        // 4) 新增 stdio 与 streamable_http，并将后者编辑为 sse
-        await selectCustomOption(
-          page,
-          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
-          "stdio"
-        );
-        await nameInput.fill("Context7 E2E");
-        await dialog.locator('input[aria-label="MCP 描述"]').fill("Docs lookup MCP");
-        await dialog.locator('input[aria-label="MCP 启动命令"]').fill("npx");
-        await dialog.locator('input[aria-label="MCP 启动参数"]').fill("-y @upstash/context7-mcp");
-        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
-        const c7Card = dialog.locator('[data-testid="mcp-item-context7-e2e"]');
-        await c7Card.waitFor({ state: "visible", timeout: 5_000 });
+        // 3) 插件面板不展示连接器选择器或「请先在上方添加 MCP 连接器」提示
+        await dialog.getByTestId("settings-nav-plugins").click();
+        const pluginsSection = dialog.locator('[data-testid="settings-plugins-section"]');
+        await pluginsSection.waitFor({ state: "visible", timeout: 3_000 });
+        await pluginsSection.locator('button[aria-label="添加插件"]').click();
+        const pluginsText = (await pluginsSection.textContent()) || "";
+        if (
+          pluginsText.includes("请先在上方添加 MCP 连接器") ||
+          (await pluginsSection.locator('input[aria-label^="包含连接器"]').count()) !== 0
+        ) {
+          throw new Error("云端无一键连接时，插件表单不应展示连接器关联提示或复选框 (#375)");
+        }
+        await mcpNav.click();
+        await dialog.getByRole("heading", { name: "连接" }).waitFor({ state: "visible", timeout: 3_000 });
+        await mcpSection.locator('[data-testid="cloud-connections-list"]').waitFor({ state: "attached", timeout: 3_000 });
 
-        await dialog.getByRole("button", { name: "添加连接器", exact: true }).click();
-        await nameInput.fill("Remote Docs");
-        await selectCustomOption(
-          page,
-          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
-          "streamable_http"
-        );
-        await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill("https://mcp.example.com/mcp");
-        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
-        const remoteCard = dialog.locator('[data-testid="mcp-item-remote-docs"]');
-        await remoteCard.waitFor({ state: "visible", timeout: 5_000 });
-
-        await dialog.locator('button[aria-label="编辑连接器 Remote Docs"]').click();
-        await nameInput.fill("Remote Docs SSE");
-        await selectCustomOption(
-          page,
-          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
-          "sse"
-        );
-        await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill("https://mcp.example.com/sse");
-        await dialog.getByRole("button", { name: "更新连接器", exact: true }).click();
-        await remoteCard.getByText("Remote Docs SSE", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-        await remoteCard.getByText("SSE", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-
-        await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
-          el.scrollIntoView({ block: "center" });
-        });
-        await page.waitForTimeout(200);
+        await mcpSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.waitForTimeout(150);
         const lightTelemetry = await collectDomTelemetry(page);
-        if (lightTelemetry.unlabeledVisibleButtonsCount > 0) {
-          throw new Error(`Settings MCP 浅色模式存在无标签按钮: ${JSON.stringify(lightTelemetry.unlabeledVisibleButtonsSample)}`);
+        if (lightTelemetry.unlabeledVisibleButtonsCount > 0 || lightTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`Settings 云端连接浅色模式遥测异常: ${JSON.stringify(lightTelemetry)}`);
         }
         const screenshot = await snap(page, "03b-settings-mcp-connectors.png");
 
-        // 5) 深色模式下检查 MCP 表单控件无泛白（select/input 不得为纯白背景）
+        // 4) 深色模式「连接」视图遥测与截图
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
         await setWorkbenchTheme(page, "dark");
-        await page.waitForTimeout(200);
-        await rightSidebar.locator('button[aria-label="在设置中管理 MCP 连接器"]').click();
+        await page.waitForTimeout(150);
+        await page.locator('button[title="设置"]').click();
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.getByRole("button", { name: "添加连接器", exact: true }).click();
-        await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
-          el.scrollIntoView({ block: "center" });
-        });
-        await page.waitForTimeout(200);
-        const darkControls = await dialog.evaluate(() => {
-          const select = document.querySelector('[data-select-trigger="true"][aria-label="MCP 传输方式"]');
-          const input = document.querySelector('input[aria-label="MCP 连接器名称"]');
-          return {
-            dark: document.documentElement.classList.contains("dark"),
-            selectBg: select ? getComputedStyle(select).backgroundColor : "",
-            inputBg: input ? getComputedStyle(input).backgroundColor : ""
-          };
-        });
-        if (
-          !darkControls.dark ||
-          darkControls.selectBg === "rgb(255, 255, 255)" ||
-          darkControls.inputBg === "rgb(255, 255, 255)"
-        ) {
-          throw new Error(`深色模式 Settings MCP 控件背景异常泛白: ${JSON.stringify(darkControls)}`);
-        }
-        const envEditorText = (await dialog.locator('[data-testid="mcp-env-editor"]').textContent()) || "";
-        if (
-          !envEditorText.includes("环境变量") ||
-          envEditorText.includes("环境变量（env）") ||
-          envEditorText.includes("HTTP 请求头（headers）")
-        ) {
-          throw new Error(`03c MCP 连接器表单标签残留双语重复拼写: ${envEditorText}`);
+        await dialog.getByTestId("settings-nav-mcp").click();
+        await dialog.getByRole("heading", { name: "连接" }).waitFor({ state: "visible", timeout: 3_000 });
+        await dialog.locator('[data-testid="cloud-connections-list"]').waitFor({ state: "attached", timeout: 3_000 });
+        await page.waitForTimeout(150);
+        const darkTelemetry = await collectDomTelemetry(page);
+        if (darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`Settings 云端连接深色模式遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
         await closeAnyModal(page);
@@ -1386,294 +1295,8 @@ async function main() {
         await setWorkbenchTheme(page, "light");
         await page.waitForTimeout(150);
 
-        // 6) 页面重载校验 SQLite 持久化，随后验证 RightInspector 与 + 菜单联动启停
-        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
-        await rightSidebar.waitFor({ state: "visible", timeout: 10_000 });
-        if ((await mcpToggle.getAttribute("aria-expanded")) !== "true") {
-          await mcpToggle.click();
-        }
-        const c7InspectorBtn = rightSidebar.locator('button[aria-label="切换连接器 Context7 E2E"]');
-        const remoteInspectorBtn = rightSidebar.locator('button[aria-label="切换连接器 Remote Docs SSE"]');
-        await c7InspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
-        await remoteInspectorBtn.waitFor({ state: "visible", timeout: 10_000 });
-        await c7InspectorBtn.getByText("已启用", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
-
-        await c7InspectorBtn.click();
-        await c7InspectorBtn.getByText("关闭", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-
-        await page.locator('button[aria-label="添加上下文"]').click();
-        await page.getByRole("menuitem", { name: "连接器", exact: true }).click();
-        await connectorsSubmenu.waitFor({ state: "visible", timeout: 3_000 });
-        const c7MenuBtn = connectorsSubmenu.locator('button[aria-label="切换连接器 Context7 E2E"]');
-        await c7MenuBtn.getByText("关闭", { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
-        await c7MenuBtn.click();
-        await c7MenuBtn.getByText("开启", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-        await c7InspectorBtn.getByText("已启用", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-
-        const syncGeom = await page.evaluate(() => {
-          const mainMenu = document.querySelector('[data-testid="composer-plus-menu"]');
-          const subMenu = document.querySelector('[data-testid="composer-plus-submenu-connectors"]');
-          const composer = document.querySelector('[data-testid="composer-capsule"]');
-          const sendBtn = document.querySelector('button[aria-label="发送消息"]');
-          const textarea = document.querySelector('[data-testid="composer-input"]');
-          if (!mainMenu || !subMenu || !composer) {
-            return { found: false };
-          }
-          const mainRect = mainMenu.getBoundingClientRect();
-          const subRect = subMenu.getBoundingClientRect();
-          const composerRect = composer.getBoundingClientRect();
-          const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
-          const textareaRect = textarea ? textarea.getBoundingClientRect() : null;
-          const hitSend = sendRect
-            ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
-            : null;
-          const hitInput = textareaRect
-            ? document.elementFromPoint(textareaRect.left + 20, textareaRect.top + textareaRect.height / 2)
-            : null;
-          return {
-            found: true,
-            subBottom: Math.round(subRect.bottom),
-            mainBottom: Math.round(mainRect.bottom),
-            composerTop: Math.round(composerRect.top),
-            subAboveComposer: subRect.bottom <= Math.min(mainRect.bottom, composerRect.top) + 0.5,
-            sendUnobstructed: Boolean(sendBtn && hitSend && (sendBtn === hitSend || sendBtn.contains(hitSend))),
-            inputUnobstructed: Boolean(textarea && hitInput && (textarea === hitInput || textarea.contains(hitInput)))
-          };
-        });
-        if (!syncGeom.found || !syncGeom.subAboveComposer || !syncGeom.sendUnobstructed || !syncGeom.inputUnobstructed) {
-          throw new Error(`03b Connectors 子菜单遮挡 Composer 输入区或发送按钮 (#76): ${JSON.stringify(syncGeom)}`);
-        }
-
-        const syncTelemetry = await collectDomTelemetry(page);
-        const syncScreenshot = await snap(page, "03d-mcp-connectors-sync.png");
-
-        // 7) 通过 Manage Connectors in Settings 清理 E2E 临时连接器，恢复干净空态
-        await connectorsSubmenu.getByRole("menuitem", { name: "前往设置管理连接器", exact: true }).click();
-        await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.locator('button[aria-label="删除连接器 Context7 E2E"]').click();
-        await c7Card.waitFor({ state: "detached", timeout: 5_000 });
-        await dialog.locator('button[aria-label="删除连接器 Remote Docs SSE"]').click();
-        await remoteCard.waitFor({ state: "detached", timeout: 5_000 });
-        await closeAnyModal(page);
-        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').waitFor({
-          state: "visible",
-          timeout: 5_000
-        });
-
-        // 8) #102 MCP 模板目录预填、headers 脱敏编辑、实时连通测试与 Plugins 捆绑闭环
-        let stubServer = null;
-        let mcpAdvancedShot = null;
-        let pluginsPanelShot = null;
-        try {
-          stubServer = http.createServer((req, res) => {
-            if (req.headers.authorization !== "Bearer e2e-live-secret-99") {
-              res.writeHead(401, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ error: "Unauthorized" }));
-              return;
-            }
-            if (req.method === "GET") {
-              res.writeHead(405, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "GET disabled" }, id: null }));
-              return;
-            }
-            const chunks = [];
-            req.on("data", (c) => chunks.push(c));
-            req.on("end", () => {
-              const raw = Buffer.concat(chunks).toString("utf8");
-              const msg = raw ? JSON.parse(raw) : {};
-              if (msg.method === "notifications/initialized" || msg.id === undefined) {
-                res.writeHead(202);
-                res.end();
-                return;
-              }
-              if (msg.method === "initialize") {
-                res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(
-                  JSON.stringify({
-                    jsonrpc: "2.0",
-                    id: msg.id,
-                    result: {
-                      protocolVersion: "2024-11-05",
-                      capabilities: { tools: {} },
-                      serverInfo: { name: "e2e-mcp-stub", version: "1.0.0" }
-                    }
-                  })
-                );
-                return;
-              }
-              if (msg.method === "tools/list") {
-                res.writeHead(200, { "Content-Type": "application/json" });
-                res.end(
-                  JSON.stringify({
-                    jsonrpc: "2.0",
-                    id: msg.id,
-                    result: {
-                      tools: [
-                        {
-                          name: "stub_ping",
-                          description: "E2E live MCP probe tool",
-                          inputSchema: { type: "object", properties: {} }
-                        }
-                      ]
-                    }
-                  })
-                );
-                return;
-              }
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
-            });
-          });
-          await new Promise((resolve) => stubServer.listen(0, "127.0.0.1", () => resolve()));
-          const stubPort = stubServer.address().port;
-
-          await rightSidebar.locator('button[aria-label="在设置中添加 MCP 连接器"]').click();
-          await dialog.waitFor({ state: "visible", timeout: 5_000 });
-
-          // 模板目录一键预填验证
-          await dialog.locator('button[aria-label="浏览 MCP 模板"]').click();
-          const tplPanel = dialog.locator('[data-testid="mcp-templates-panel"]');
-          await tplPanel.waitFor({ state: "visible", timeout: 3_000 });
-          await tplPanel.locator('button[aria-label="使用模板 Context7"]').click();
-          const prefillName = await nameInput.inputValue();
-          const prefillEnvKey = await dialog.locator('input[aria-label="环境变量名 1"]').inputValue();
-          if (prefillName !== "Context7" || prefillEnvKey !== "CONTEXT7_API_KEY") {
-            throw new Error(`#102 内置模板预填异常: name=${prefillName}, envKey=${prefillEnvKey}`);
-          }
-
-          // 切换 HTTP 连接器 + 添加敏感与普通 headers + 实时连通测试
-          await selectCustomOption(
-            page,
-            dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
-            "streamable_http"
-          );
-          await nameInput.fill("Stub Live E2E");
-          await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill(`http://127.0.0.1:${stubPort}/mcp`);
-          await dialog.locator('button[aria-label="添加 MCP 请求头"]').click();
-          await dialog.locator('input[aria-label="请求头名 1"]').fill("Authorization");
-          await dialog.locator('input[aria-label="请求头值 1"]').fill("Bearer e2e-live-secret-99");
-          await dialog.locator('button[aria-label="添加 MCP 请求头"]').click();
-          await dialog.locator('input[aria-label="请求头名 2"]').fill("X-Tenant");
-          await dialog.locator('input[aria-label="请求头值 2"]').fill("acme");
-
-          await dialog.locator('[data-testid="mcp-test-connection-btn"]').click();
-          const testResultBox = dialog.locator('[data-testid="mcp-test-result"]');
-          await testResultBox.waitFor({ state: "visible", timeout: 10_000 });
-          const testResultText = (await testResultBox.textContent()) || "";
-          if (!testResultText.includes("1 个工具")) {
-            throw new Error(`#102 MCP 表单内连通测试未返回 1 tool: ${testResultText}`);
-          }
-          await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
-          const stubCard = dialog.locator('[data-testid="mcp-item-stub-live-e2e"]');
-          await stubCard.waitFor({ state: "visible", timeout: 5_000 });
-
-          // 编辑回显脱敏检验（Authorization 显示掩码，X-Tenant 保持 acme）
-          await dialog.locator('button[aria-label="编辑连接器 Stub Live E2E"]').click();
-          const maskedHeaderVal = await dialog.locator('input[aria-label="请求头值 1"]').inputValue();
-          const plainHeaderVal = await dialog.locator('input[aria-label="请求头值 2"]').inputValue();
-          if (maskedHeaderVal.includes("e2e-live-secret-99") || !maskedHeaderVal.includes("••••") || plainHeaderVal !== "acme") {
-            throw new Error(`#102 MCP Headers 掩码回显异常: masked=${maskedHeaderVal}, plain=${plainHeaderVal}`);
-          }
-          await dialog.locator('[data-testid="settings-mcp-section"]').getByRole("button", { name: "取消", exact: true }).first().click();
-
-          // 卡片刷新测试按钮 + 截图
-          await dialog.locator('button[aria-label="测试连接器 Stub Live E2E"]').click();
-          const stubToolBadge = stubCard.locator('[data-testid="mcp-tool-count-stub-live-e2e"]');
-          await stubToolBadge.waitFor({ state: "visible", timeout: 10_000 });
-          const stubBadgeText = (await stubToolBadge.textContent()) || "";
-          if (!stubBadgeText.includes("1 个工具")) {
-            throw new Error(`#102 卡片快捷测试后 toolCount 未更新: ${stubBadgeText}`);
-          }
-          // #183 仅提供 Tools 的连接器不应出现资源/提示词计数徽章或错误提示
-          if (
-            (await stubCard.locator('[data-testid="mcp-resource-count-stub-live-e2e"]').count()) !== 0 ||
-            (await stubCard.locator('[data-testid="mcp-prompt-count-stub-live-e2e"]').count()) !== 0 ||
-            (await stubCard.locator('[data-testid="mcp-status-error-stub-live-e2e"]').count()) !== 0
-          ) {
-            throw new Error("#183 仅提供 Tools 的连接器不应渲染资源/提示词计数或异常标识");
-          }
-          await dialog.locator('[data-testid="settings-mcp-section"]').evaluate((el) => {
-            el.scrollIntoView({ block: "center" });
-          });
-          await page.waitForTimeout(150);
-          const mcpAdvTelemetry = await collectDomTelemetry(page);
-          if (mcpAdvTelemetry.unlabeledVisibleButtonsCount > 0 || mcpAdvTelemetry.horizontalOverflowPx > 0) {
-            throw new Error(`#102 Settings MCP 扩展视图遥测异常: ${JSON.stringify(mcpAdvTelemetry)}`);
-          }
-          mcpAdvancedShot = await snap(page, "03b2-settings-mcp-templates-test.png");
-
-          // Plugins 捆绑与启停同步闭环（切换至「插件」菜单）
-          await dialog.getByTestId("settings-nav-plugins").click();
-          const pluginsSection = dialog.locator('[data-testid="settings-plugins-section"]');
-          await pluginsSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
-          await pluginsSection.locator('button[aria-label="添加插件"]').click();
-          await pluginsSection.locator('input[aria-label="插件名称"]').fill("E2E Docs Suite");
-          await pluginsSection.locator('input[aria-label="插件描述"]').fill("Bundles Stub Live E2E");
-          await pluginsSection.locator('input[aria-label="包含连接器 Stub Live E2E"]').check();
-          await pluginsSection.getByRole("button", { name: "保存插件", exact: true }).click();
-          const pluginCard = pluginsSection.locator('[data-testid="plugin-item-e2e-docs-suite"]');
-          await pluginCard.waitFor({ state: "visible", timeout: 5_000 });
-          await pluginsSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
-          await page.waitForTimeout(150);
-          const pluginsTelemetry = await collectDomTelemetry(page);
-          if (pluginsTelemetry.unlabeledVisibleButtonsCount > 0 || pluginsTelemetry.horizontalOverflowPx > 0) {
-            throw new Error(`#102 Settings Plugins 视图遥测异常: ${JSON.stringify(pluginsTelemetry)}`);
-          }
-          pluginsPanelShot = await snap(page, "03b3-settings-plugins-panel.png");
-
-          await pluginsSection.locator('input[aria-label="启用插件 E2E Docs Suite"]').click();
-          await dialog.getByTestId("settings-nav-mcp").click();
-          await stubCard.locator('input[aria-label="启用连接器 Stub Live E2E"]').waitFor({ state: "visible", timeout: 5_000 });
-          await page.waitForFunction(
-            () => {
-              const el = document.querySelector('input[aria-label="启用连接器 Stub Live E2E"]');
-              return el instanceof HTMLInputElement && el.checked === false;
-            },
-            { timeout: 5_000 }
-          );
-
-          await dialog.getByTestId("settings-nav-plugins").click();
-          await pluginsSection.locator('button[aria-label="删除插件 E2E Docs Suite"]').click();
-          await pluginCard.waitFor({ state: "detached", timeout: 5_000 });
-          await dialog.getByTestId("settings-nav-mcp").click();
-          await dialog.locator('button[aria-label="删除连接器 Stub Live E2E"]').click();
-          await stubCard.waitFor({ state: "detached", timeout: 5_000 });
-          await closeAnyModal(page);
-          await dialog.waitFor({ state: "hidden", timeout: 3_000 });
-        } finally {
-          if (stubServer) {
-            await new Promise((resolve) => stubServer.close(() => resolve()));
-          }
-          await fetch(`${controlPlaneUrl}/rpc`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${e2eAuth.accessToken}`
-            },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: "cleanup-mcp-plugins-e2e",
-              method: "settings.update",
-              params: { mcpServers: [], plugins: [] }
-            })
-          }).catch(() => {});
-        }
-
-        return {
-          screenshot,
-          darkScreenshot,
-          syncScreenshot,
-          mcpAdvancedShot,
-          pluginsPanelShot,
-          darkControls,
-          telemetry: syncTelemetry
-        };
-      } finally {
-        await closeAnyModal(page).catch(() => {});
-        if (await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => false)) {
-        }
-        await fetch(`${controlPlaneUrl}/rpc`, {
+        // 5) 云端网关硬拦截：自定义 settings.update / mcp.upsert 均被拒绝且 settings.get 不返回自定义连接
+        const blockedUpdateRes = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -1681,318 +1304,64 @@ async function main() {
           },
           body: JSON.stringify({
             jsonrpc: "2.0",
-            id: "cleanup-mcp-e2e",
+            id: "e2e-375-block-update",
             method: "settings.update",
-            params: { mcpServers: [] }
+            params: {
+              mcpServers: [{ id: "e2e-blocked", name: "Blocked", transport: "stdio", command: "npx", args: [], enabled: true }]
+            }
           })
-        }).catch(() => {});
-      }
-    });
+        });
+        const blockedUpdateJson = await blockedUpdateRes.json();
+        if (!blockedUpdateJson.error) {
+          throw new Error(`云端 settings.update 传入自定义 mcpServers 应被硬拦截，实际返回: ${JSON.stringify(blockedUpdateJson)}`);
+        }
 
-    // 3b4. #183 MCP Resources 与 Prompts 发现、设置/检查器展示、Prompt 一键应用及 Agent 资源读取闭环
-    await runScenario(scenarios, "03b4-mcp-resources-prompts", async () => {
-      const rpcRich = async (method, params, id) => {
-        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+        const blockedUpsertRes = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${e2eAuth.accessToken}`
           },
-          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "e2e-375-block-upsert",
+            method: "mcp.upsert",
+            params: {
+              id: "e2e-blocked",
+              name: "Blocked",
+              transport: "stdio",
+              command: "npx",
+              args: [],
+              enabled: true
+            }
+          })
         });
-        const json = await res.json();
-        return json.result;
-      };
-
-      const existingSessionsBefore = (await rpcRich("session.list", {}, "183-before-sessions").catch(() => [])) || [];
-      const existingIds = new Set(existingSessionsBefore.map((s) => s.id));
-      let richStubServer = null;
-      const readUris = [];
-
-      try {
-        richStubServer = http.createServer((req, res) => {
-          if (req.method === "GET") {
-            res.writeHead(405, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "GET disabled" }, id: null }));
-            return;
-          }
-          const chunks = [];
-          req.on("data", (c) => chunks.push(c));
-          req.on("end", () => {
-            const raw = Buffer.concat(chunks).toString("utf8");
-            const msg = raw ? JSON.parse(raw) : {};
-            if (msg.method === "notifications/initialized" || msg.id === undefined) {
-              res.writeHead(202);
-              res.end();
-              return;
-            }
-            if (msg.method === "initialize") {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    protocolVersion: "2024-11-05",
-                    capabilities: { tools: {}, resources: {}, prompts: {} },
-                    serverInfo: { name: "e2e-rich-mcp-stub", version: "1.0.0" }
-                  }
-                })
-              );
-              return;
-            }
-            if (msg.method === "tools/list") {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    tools: [
-                      {
-                        name: "rich_ping",
-                        description: "E2E rich MCP ping tool",
-                        inputSchema: { type: "object", properties: {} }
-                      }
-                    ]
-                  }
-                })
-              );
-              return;
-            }
-            if (msg.method === "tools/call") {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: { content: [{ type: "text", text: "rich-pong" }] }
-                })
-              );
-              return;
-            }
-            if (msg.method === "resources/list") {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    resources: [
-                      {
-                        uri: "docs://release-notes",
-                        name: "release-notes",
-                        title: "发布说明",
-                        description: "版本更新与关键变更记录",
-                        mimeType: "text/markdown"
-                      }
-                    ]
-                  }
-                })
-              );
-              return;
-            }
-            if (msg.method === "resources/templates/list") {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    resourceTemplates: [
-                      {
-                        uriTemplate: "docs://guide/{slug}",
-                        name: "guide-template",
-                        title: "指南模板",
-                        description: "按标识读取指南条目"
-                      }
-                    ]
-                  }
-                })
-              );
-              return;
-            }
-            if (msg.method === "resources/read") {
-              const targetUri = String(msg.params?.uri || "");
-              readUris.push(targetUri);
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    contents: [
-                      {
-                        uri: targetUri,
-                        mimeType: "text/markdown",
-                        text: `MCP-RESOURCE-E2E-183: 发布说明正文 (${targetUri})`
-                      }
-                    ]
-                  }
-                })
-              );
-              return;
-            }
-            if (msg.method === "prompts/list") {
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    prompts: [
-                      {
-                        name: "summarize_release",
-                        title: "总结发布说明",
-                        description: "提取本次版本核心亮点",
-                        arguments: []
-                      },
-                      {
-                        name: "review_module",
-                        title: "模块审查",
-                        description: "按模块生成检查清单",
-                        arguments: [{ name: "module", description: "模块名称", required: true }]
-                      }
-                    ]
-                  }
-                })
-              );
-              return;
-            }
-            if (msg.method === "prompts/get") {
-              const pName = String(msg.params?.name || "");
-              const pArgs = msg.params?.arguments || {};
-              const text =
-                pName === "review_module"
-                  ? `请审查模块「${pArgs.module || "core"}」的边界与测试用例。`
-                  : "请概括 MCP Resources 与 Prompts 的核心更新。";
-              res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: msg.id,
-                  result: {
-                    description: "E2E prompt",
-                    messages: [{ role: "user", content: { type: "text", text } }]
-                  }
-                })
-              );
-              return;
-            }
-            res.writeHead(200, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
-          });
-        });
-
-        await new Promise((resolve) => richStubServer.listen(0, "127.0.0.1", () => resolve()));
-        const richPort = richStubServer.address().port;
-
-        // 1) 在设置中新增支持 Resources & Prompts 的连接器并测试连通性
-        await page.locator('button[title="设置"]').click();
-        const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
-        await dialog.waitFor({ state: "visible", timeout: 5_000 });
-        await dialog.getByTestId("settings-nav-mcp").click();
-        const mcpSection = dialog.getByTestId("settings-mcp-section");
-        await mcpSection.getByRole("button", { name: "添加连接器", exact: true }).click();
-        await selectCustomOption(
-          page,
-          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
-          "streamable_http"
-        );
-        await dialog.locator('input[aria-label="MCP 连接器名称"]').fill("Stub Rich E2E");
-        await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill(`http://127.0.0.1:${richPort}/mcp`);
-        await dialog.locator('[data-testid="mcp-test-connection-btn"]').click();
-        const testResBox = dialog.locator('[data-testid="mcp-test-result"]');
-        await testResBox.waitFor({ state: "visible", timeout: 10_000 });
-        const testResText = (await testResBox.textContent()) || "";
-        if (!testResText.includes("1 个工具") || !testResText.includes("2 个资源") || !testResText.includes("2 个提示词")) {
-          throw new Error(`#183 表单连通测试未完整展示 tools/resources/prompts 统计: ${testResText}`);
+        const blockedUpsertJson = await blockedUpsertRes.json();
+        if (!blockedUpsertJson.error) {
+          throw new Error(`云端 mcp.upsert 传入自定义 MCP 应被硬拦截，实际返回: ${JSON.stringify(blockedUpsertJson)}`);
         }
 
-        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
-        const richCard = dialog.locator('[data-testid="mcp-item-stub-rich-e2e"]');
-        await richCard.waitFor({ state: "visible", timeout: 5_000 });
-
-        // 2) 卡片快捷测试后自动展开展示 Resources & Prompts 详情
-        await dialog.locator('button[aria-label="测试连接器 Stub Rich E2E"]').click();
-        const capPanel = richCard.locator('[data-testid="mcp-capabilities-stub-rich-e2e"]');
-        await capPanel.waitFor({ state: "visible", timeout: 10_000 });
-        const capText = (await capPanel.textContent()) || "";
-        if (!capText.includes("发布说明") || !capText.includes("总结发布说明")) {
-          throw new Error(`#183 连接器详情未展示发现的 Resource/Prompt: ${capText}`);
-        }
-
-        await richCard.evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await page.waitForTimeout(150);
-        const capTelemetry = await collectDomTelemetry(page);
-        if (capTelemetry.unlabeledVisibleButtonsCount > 0 || capTelemetry.horizontalOverflowPx > 0) {
-          throw new Error(`#183 设置 MCP Resources & Prompts 视图遥测异常: ${JSON.stringify(capTelemetry)}`);
-        }
-        const screenshot = await snap(page, "03b4-settings-mcp-resources-prompts.png");
-
-        // 3) 一键应用无参 Prompt 到输入框并关闭弹窗
-        await capPanel.getByTestId("mcp-prompt-fill-stub-rich-e2e-summarize_release").click();
-        await dialog.waitFor({ state: "hidden", timeout: 5_000 });
-        const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
-        await page.waitForFunction(
-          () => {
-            const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
-            return el instanceof HTMLTextAreaElement && el.value.includes("MCP Resources 与 Prompts");
+        const getAfterRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
           },
-          { timeout: 5_000 }
-        );
-        const filledPromptValue = await composerInput.inputValue();
-
-        // 4) 在右侧检查器中也能展开启用连接器查看 Resources & Prompts
-        const rightSidebar = page.locator('aside[aria-label="右侧检查器"]');
-        const inspMcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
-        if ((await inspMcpToggle.getAttribute("aria-expanded")) !== "true") {
-          await inspMcpToggle.click();
-        }
-        await rightSidebar.getByTestId("inspector-mcp-cap-toggle-stub-rich-e2e").click();
-        const inspCapPanel = rightSidebar.getByTestId("inspector-mcp-capabilities-stub-rich-e2e");
-        await inspCapPanel.waitFor({ state: "visible", timeout: 10_000 });
-        await inspMcpToggle.click();
-
-        // 5) 在会话中调用 MCP Resource 读取工具并在助手回复中使用资源正文
-        await sendPrompt(page, '[call-tool:read_mcp_resource:{"uri":"docs://release-notes"}] 读取 MCP 资源内容并总结');
-        await page.locator('text=MCP-RESOURCE-E2E-183').first().waitFor({ state: "visible", timeout: 20_000 });
-        if (!readUris.includes("docs://release-notes")) {
-          throw new Error(`#183 Agent 未实际调用 MCP resources/read: readUris=${JSON.stringify(readUris)}`);
+          body: JSON.stringify({ jsonrpc: "2.0", id: "e2e-375-get", method: "settings.get", params: {} })
+        });
+        const getAfterJson = await getAfterRes.json();
+        if ((getAfterJson?.result?.mcpServers ?? []).length !== 0) {
+          throw new Error(`云端 settings.get 不应返回自定义连接: ${JSON.stringify(getAfterJson?.result?.mcpServers)}`);
         }
 
-        const postTelemetry = await collectDomTelemetry(page);
         return {
           screenshot,
-          filledPromptValue,
-          readUris,
-          telemetry: postTelemetry,
-          modalTelemetry: capTelemetry
+          darkScreenshot,
+          telemetry: darkTelemetry
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
-        const inspMcpToggle = page.locator('aside[aria-label="右侧检查器"]').getByTestId("inspector-mcp-toggle");
-        if ((await inspMcpToggle.getAttribute("aria-expanded").catch(() => null)) === "true") {
-          await inspMcpToggle.click().catch(() => {});
-        }
-        if (richStubServer) {
-          await new Promise((resolve) => richStubServer.close(() => resolve()));
-        }
-        await rpcRich("settings.update", { mcpServers: [] }, "183-cleanup-mcp").catch(() => {});
-        const sessionsAfter = (await rpcRich("session.list", {}, "183-after-sessions").catch(() => [])) || [];
-        for (const sess of sessionsAfter) {
-          if (!existingIds.has(sess.id)) {
-            await rpcRich("session.delete", { sessionId: sess.id }, `183-del-${sess.id}`).catch(() => {});
-          }
-        }
-        const newChatBtn = page.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
-        if (await newChatBtn.isVisible().catch(() => false)) {
-          await newChatBtn.click().catch(() => {});
-        }
-        const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
-        if (await composerInput.isVisible().catch(() => false)) {
-          await composerInput.fill("").catch(() => {});
-        }
+        await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => {});
       }
     });
 
@@ -5712,7 +5081,6 @@ async function main() {
       };
 
       const origSettings = await rpcCall("settings.get", {}, "plus-52-orig");
-      const origMcpServers = origSettings?.mcpServers ?? [];
       const origPlugins = origSettings?.plugins ?? [];
 
       const assertSubmenuBounds = async (label, kind) => {
@@ -5841,10 +5209,6 @@ async function main() {
         await rpcCall(
           "settings.update",
           {
-            mcpServers: [
-              { id: "e2e-mcp-1", name: "Context7", transport: "stdio", enabled: true, toolCount: 2 },
-              { id: "e2e-mcp-2", name: "Playwright MCP", transport: "stdio", enabled: false, toolCount: 4 }
-            ],
             plugins: [
               { id: "e2e-plg-1", name: "Code Reviewer", description: "Review assistant", enabled: true, skills: [], mcpServerIds: [] },
               { id: "e2e-plg-2", name: "Docs Sync", description: "Sync workspace docs", enabled: false, skills: [], mcpServerIds: [] }
@@ -5885,17 +5249,16 @@ async function main() {
         await page.locator('button[aria-label="添加上下文"]').click();
         const plusMenu = page.locator('[data-testid="composer-plus-menu"]');
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
-        await plusMenu.getByRole("menuitem", { name: /连接器/ }).click();
-        await page.locator('[data-testid="composer-plus-submenu-connectors"]').waitFor({ state: "visible", timeout: 3_000 });
-        const diffConnectors = await assertSubmenuBounds("1440-diff-dark-connectors", "connectors");
-        if (diffConnectors.conversationWidthPx >= 500) {
-          throw new Error(`1440px Diff 分屏下主对话栏应 < 500px 以复现窄栏边界，实际为 ${diffConnectors.conversationWidthPx}px`);
+        if ((await plusMenu.getByRole("menuitem", { name: /连接器/ }).count()) !== 0) {
+          throw new Error("云端无一键连接时，+ 菜单不应展示「连接器」(#375)");
         }
-        const diffDarkScreenshot = await snap(page, "10e-plus-connectors-diff-dark.png");
-
         await plusMenu.getByRole("menuitem", { name: /插件/ }).click();
         await page.locator('[data-testid="composer-plus-submenu-plugins"]').waitFor({ state: "visible", timeout: 3_000 });
         const diffPlugins = await assertSubmenuBounds("1440-diff-dark-plugins", "plugins");
+        if (diffPlugins.conversationWidthPx >= 500) {
+          throw new Error(`1440px Diff 分屏下主对话栏应 < 500px 以复现窄栏边界，实际为 ${diffPlugins.conversationWidthPx}px`);
+        }
+        const diffDarkScreenshot = await snap(page, "10e-plus-connectors-diff-dark.png");
         await page.keyboard.press("Escape");
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
         await page.locator('button[title="打开/关闭 Diff 审查"]').click();
@@ -5907,8 +5270,6 @@ async function main() {
         await page.locator('section[aria-label="内置浏览器"]').waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(200);
         await page.locator('button[aria-label="添加上下文"]').click();
-        await plusMenu.getByRole("menuitem", { name: /连接器/ }).click();
-        const browserConnectors = await assertSubmenuBounds("1440-browser-connectors", "connectors");
         await plusMenu.getByRole("menuitem", { name: /插件/ }).click();
         const browserPlugins = await assertSubmenuBounds("1440-browser-plugins", "plugins");
         await page.keyboard.press("Escape");
@@ -5920,8 +5281,6 @@ async function main() {
         await page.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(200);
         await page.locator('button[aria-label="添加上下文"]').click();
-        await plusMenu.getByRole("menuitem", { name: /连接器/ }).click();
-        const artifactConnectors = await assertSubmenuBounds("1440-artifact-connectors", "connectors");
         await plusMenu.getByRole("menuitem", { name: /插件/ }).click();
         const artifactPlugins = await assertSubmenuBounds("1440-artifact-plugins", "plugins");
         await page.keyboard.press("Escape");
@@ -5937,8 +5296,6 @@ async function main() {
         await page.waitForTimeout(250);
 
         await page.locator('button[aria-label="添加上下文"]').click();
-        await plusMenu.getByRole("menuitem", { name: /连接器/ }).click();
-        const compactSideConnectors = await assertSubmenuBounds("1024-sidechat-connectors", "connectors");
         await plusMenu.getByRole("menuitem", { name: /插件/ }).click();
         const compactSidePlugins = await assertSubmenuBounds("1024-sidechat-plugins", "plugins");
         const compactSideScreenshot = await snap(page, "10f-plus-plugins-1024-sidechat.png");
@@ -5953,7 +5310,7 @@ async function main() {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(250);
 
-        // D. 纯键盘导航完整闭环（Web 云端无「添加文件夹」，2 次 ArrowDown 直达连接器）
+        // D. 纯键盘导航完整闭环（Web 云端无「添加文件夹」与无连接时「连接器」，2 次 ArrowDown 直达插件）
         const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
         await page.locator('button[aria-label="添加上下文"]').click();
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
@@ -5961,28 +5318,6 @@ async function main() {
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowRight");
-
-        const connSub = page.locator('[data-testid="composer-plus-submenu-connectors"]');
-        await connSub.waitFor({ state: "visible", timeout: 3_000 });
-        await composerInput.press("ArrowDown");
-        const secondConn = connSub.locator('button[role="menuitem"]').nth(1);
-        if ((await secondConn.getAttribute("data-highlighted")) !== "true") {
-          throw new Error("Connectors 子菜单按 ArrowDown 后第 2 项未获得键盘高亮");
-        }
-        await composerInput.press("Enter");
-        await page.waitForFunction(
-          () =>
-            document
-              .querySelectorAll('[data-testid="composer-plus-submenu-connectors"] button[role="menuitem"]')[1]
-              ?.textContent?.includes("开启"),
-          undefined,
-          { timeout: 5_000 }
-        );
-
-        await composerInput.press("ArrowLeft");
-        await connSub.waitFor({ state: "hidden", timeout: 3_000 });
-        await composerInput.press("ArrowDown");
-        await composerInput.press("Enter");
 
         const plgSub = page.locator('[data-testid="composer-plus-submenu-plugins"]');
         await plgSub.waitFor({ state: "visible", timeout: 3_000 });
@@ -6005,29 +5340,19 @@ async function main() {
         if ((await plgSub.locator('button[role="menuitem"]').nth(0).getAttribute("data-highlighted")) !== "true") {
           throw new Error("Plugins 子菜单按 ArrowUp 后未回到第 1 项高亮");
         }
-        await composerInput.press("Escape");
-        await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
 
         const updatedSettings = await rpcCall("settings.get", {}, "plus-52-verify");
-        const toggledMcp = updatedSettings?.mcpServers?.find((s) => s.id === "e2e-mcp-2");
         const toggledPlg = updatedSettings?.plugins?.find((p) => p.id === "e2e-plg-2");
-        if (!toggledMcp?.enabled || !toggledPlg?.enabled) {
-          throw new Error(`键盘 Enter 切换状态未持久化到服务端: ${JSON.stringify({ toggledMcp, toggledPlg })}`);
+        if (!toggledPlg?.enabled) {
+          throw new Error(`键盘 Enter 切换状态未持久化到服务端: ${JSON.stringify({ toggledPlg })}`);
         }
 
-        // D2. 全键盘导航到底部 Manage Connectors in Settings 并回车直达 Settings MCP 输入框 (#76)
-        await page.locator('button[aria-label="添加上下文"]').click();
-        await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
-        await composerInput.focus();
+        // D2. 全键盘导航到底部「前往设置管理插件」并回车直达 Settings
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
-        await composerInput.press("ArrowRight");
-        await connSub.waitFor({ state: "visible", timeout: 3_000 });
-        await composerInput.press("ArrowDown");
-        await composerInput.press("ArrowDown");
-        const manageItem = connSub.getByRole("menuitem", { name: "前往设置管理连接器", exact: true });
+        const manageItem = plgSub.getByRole("menuitem", { name: "前往设置管理插件", exact: true });
         if ((await manageItem.getAttribute("data-highlighted")) !== "true") {
-          throw new Error("Connectors 子菜单按 ArrowDown 到底部 Manage Connectors in Settings 时未获得键盘高亮 (#76)");
+          throw new Error("Plugins 子菜单按 ArrowDown 到底部 前往设置管理插件 时未获得键盘高亮");
         }
         await composerInput.press("Enter");
         const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
@@ -6044,19 +5369,15 @@ async function main() {
         return {
           screenshot: diffDarkScreenshot,
           compactSideScreenshot,
-          diffConnectors,
           diffPlugins,
-          browserConnectors,
           browserPlugins,
-          artifactConnectors,
           artifactPlugins,
-          compactSideConnectors,
           compactSidePlugins
         };
       } finally {
         await rpcCall(
           "settings.update",
-          { mcpServers: origMcpServers, plugins: origPlugins },
+          { plugins: origPlugins },
           "plus-52-restore"
         ).catch(() => {});
         await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
@@ -11665,6 +10986,321 @@ async function main() {
       }
     });
 
+    // 15d2. #183 本地端 MCP Resources 与 Prompts 发现、设置/检查器展示、Prompt 一键应用及 Agent 资源读取闭环（迁移至 Local Daemon #375）
+    await runScenario(scenarios, "03b4-mcp-resources-prompts", async () => {
+      const rpcRich = async (method, params, id) => {
+        const res = await fetch(`${serverUrl}/rpc`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        return json.result;
+      };
+
+      const existingSessionsBefore = (await rpcRich("session.list", {}, "183-before-sessions").catch(() => [])) || [];
+      const existingIds = new Set(existingSessionsBefore.map((s) => s.id));
+      let richStubServer = null;
+      const readUris = [];
+
+      try {
+        richStubServer = http.createServer((req, res) => {
+          if (req.method === "GET") {
+            res.writeHead(405, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "GET disabled" }, id: null }));
+            return;
+          }
+          const chunks = [];
+          req.on("data", (c) => chunks.push(c));
+          req.on("end", () => {
+            const raw = Buffer.concat(chunks).toString("utf8");
+            const msg = raw ? JSON.parse(raw) : {};
+            if (msg.method === "notifications/initialized" || msg.id === undefined) {
+              res.writeHead(202);
+              res.end();
+              return;
+            }
+            if (msg.method === "initialize") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    protocolVersion: "2024-11-05",
+                    capabilities: { tools: {}, resources: {}, prompts: {} },
+                    serverInfo: { name: "e2e-rich-mcp-stub", version: "1.0.0" }
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "tools/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    tools: [
+                      {
+                        name: "rich_ping",
+                        description: "E2E rich MCP ping tool",
+                        inputSchema: { type: "object", properties: {} }
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "tools/call") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: { content: [{ type: "text", text: "rich-pong" }] }
+                })
+              );
+              return;
+            }
+            if (msg.method === "resources/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    resources: [
+                      {
+                        uri: "docs://release-notes",
+                        name: "release-notes",
+                        title: "发布说明",
+                        description: "版本更新与关键变更记录",
+                        mimeType: "text/markdown"
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "resources/templates/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    resourceTemplates: [
+                      {
+                        uriTemplate: "docs://guide/{slug}",
+                        name: "guide-template",
+                        title: "指南模板",
+                        description: "按标识读取指南条目"
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "resources/read") {
+              const targetUri = String(msg.params?.uri || "");
+              readUris.push(targetUri);
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    contents: [
+                      {
+                        uri: targetUri,
+                        mimeType: "text/markdown",
+                        text: `MCP-RESOURCE-E2E-183: 发布说明正文 (${targetUri})`
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "prompts/list") {
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    prompts: [
+                      {
+                        name: "summarize_release",
+                        title: "总结发布说明",
+                        description: "提取本次版本核心亮点",
+                        arguments: []
+                      },
+                      {
+                        name: "review_module",
+                        title: "模块审查",
+                        description: "按模块生成检查清单",
+                        arguments: [{ name: "module", description: "模块名称", required: true }]
+                      }
+                    ]
+                  }
+                })
+              );
+              return;
+            }
+            if (msg.method === "prompts/get") {
+              const pName = String(msg.params?.name || "");
+              const pArgs = msg.params?.arguments || {};
+              const text =
+                pName === "review_module"
+                  ? `请审查模块「${pArgs.module || "core"}」的边界与测试用例。`
+                  : "请概括 MCP Resources 与 Prompts 的核心更新。";
+              res.writeHead(200, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: msg.id,
+                  result: {
+                    description: "E2E prompt",
+                    messages: [{ role: "user", content: { type: "text", text } }]
+                  }
+                })
+              );
+              return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+          });
+        });
+
+        await new Promise((resolve) => richStubServer.listen(0, "127.0.0.1", () => resolve()));
+        const richPort = richStubServer.address().port;
+
+        await desktopPage.setViewportSize({ width: 1440, height: 900 });
+        if (!(await desktopPage.locator('aside[aria-label="左侧导航栏"]').isVisible().catch(() => false))) {
+          await desktopPage.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        }
+        await desktopPage.getByRole("button", { name: "新建对话" }).click();
+        await desktopPage.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        // 1) 在设置中新增支持 Resources & Prompts 的连接器并测试连通性
+        await desktopPage.locator('button[title="设置"]').click();
+        const dialog = desktopPage.locator('div[role="dialog"][aria-label="设置"]');
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-nav-mcp").click();
+        const mcpSection = dialog.getByTestId("settings-mcp-section");
+        await mcpSection.getByRole("button", { name: "添加连接器", exact: true }).click();
+        await selectCustomOption(
+          desktopPage,
+          dialog.locator('[data-select-trigger="true"][aria-label="MCP 传输方式"]'),
+          "streamable_http"
+        );
+        await dialog.locator('input[aria-label="MCP 连接器名称"]').fill("Stub Rich E2E");
+        await dialog.locator('input[aria-label="MCP 服务器 URL"]').fill(`http://127.0.0.1:${richPort}/mcp`);
+        await dialog.locator('[data-testid="mcp-test-connection-btn"]').click();
+        const testResBox = dialog.locator('[data-testid="mcp-test-result"]');
+        await testResBox.waitFor({ state: "visible", timeout: 10_000 });
+        const testResText = (await testResBox.textContent()) || "";
+        if (!testResText.includes("1 个工具") || !testResText.includes("2 个资源") || !testResText.includes("2 个提示词")) {
+          throw new Error(`#183 表单连通测试未完整展示 tools/resources/prompts 统计: ${testResText}`);
+        }
+
+        await dialog.getByRole("button", { name: "保存连接器", exact: true }).click();
+        const richCard = dialog.locator('[data-testid="mcp-item-stub-rich-e2e"]');
+        await richCard.waitFor({ state: "visible", timeout: 5_000 });
+
+        // 2) 卡片快捷测试后自动展开展示 Resources & Prompts 详情
+        await dialog.locator('button[aria-label="测试连接器 Stub Rich E2E"]').click();
+        const capPanel = richCard.locator('[data-testid="mcp-capabilities-stub-rich-e2e"]');
+        await capPanel.waitFor({ state: "visible", timeout: 10_000 });
+        const capText = (await capPanel.textContent()) || "";
+        if (!capText.includes("发布说明") || !capText.includes("总结发布说明")) {
+          throw new Error(`#183 连接器详情未展示发现的 Resource/Prompt: ${capText}`);
+        }
+
+        await richCard.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await desktopPage.waitForTimeout(150);
+        const capTelemetry = await collectDomTelemetry(desktopPage);
+        if (capTelemetry.unlabeledVisibleButtonsCount > 0 || capTelemetry.horizontalOverflowPx > 0) {
+          throw new Error(`#183 设置 MCP Resources & Prompts 视图遥测异常: ${JSON.stringify(capTelemetry)}`);
+        }
+        const screenshot = await snap(desktopPage, "03b4-settings-mcp-resources-prompts.png");
+
+        // 3) 一键应用无参 Prompt 到输入框并关闭弹窗
+        await capPanel.getByTestId("mcp-prompt-fill-stub-rich-e2e-summarize_release").click();
+        await dialog.waitFor({ state: "hidden", timeout: 5_000 });
+        const composerInput = desktopPage.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        await desktopPage.waitForFunction(
+          () => {
+            const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
+            return el instanceof HTMLTextAreaElement && el.value.includes("MCP Resources 与 Prompts");
+          },
+          { timeout: 5_000 }
+        );
+        const filledPromptValue = await composerInput.inputValue();
+
+        // 4) 在右侧检查器中也能展开启用连接器查看 Resources & Prompts
+        const expandRightBtn = desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true });
+        if (await expandRightBtn.isVisible().catch(() => false)) {
+          await expandRightBtn.click();
+        }
+        const rightSidebar = desktopPage.locator('aside[aria-label="右侧检查器"]');
+        const inspMcpToggle = rightSidebar.getByTestId("inspector-mcp-toggle");
+        if ((await inspMcpToggle.getAttribute("aria-expanded")) !== "true") {
+          await inspMcpToggle.click();
+        }
+        await rightSidebar.getByTestId("inspector-mcp-cap-toggle-stub-rich-e2e").click();
+        const inspCapPanel = rightSidebar.getByTestId("inspector-mcp-capabilities-stub-rich-e2e");
+        await inspCapPanel.waitFor({ state: "visible", timeout: 10_000 });
+        await inspMcpToggle.click();
+
+        // 5) 在会话中调用 MCP Resource 读取工具并在助手回复中使用资源正文
+        await sendPrompt(desktopPage, '[call-tool:read_mcp_resource:{"uri":"docs://release-notes"}] 读取 MCP 资源内容并总结');
+        await desktopPage.locator('text=MCP-RESOURCE-E2E-183').first().waitFor({ state: "visible", timeout: 20_000 });
+        if (!readUris.includes("docs://release-notes")) {
+          throw new Error(`#183 Agent 未实际调用 MCP resources/read: readUris=${JSON.stringify(readUris)}`);
+        }
+
+        const postTelemetry = await collectDomTelemetry(desktopPage);
+        return {
+          screenshot,
+          filledPromptValue,
+          readUris,
+          telemetry: postTelemetry,
+          modalTelemetry: capTelemetry
+        };
+      } finally {
+        await closeAnyModal(desktopPage).catch(() => {});
+        const inspMcpToggle = desktopPage.locator('aside[aria-label="右侧检查器"]').getByTestId("inspector-mcp-toggle");
+        if ((await inspMcpToggle.getAttribute("aria-expanded").catch(() => null)) === "true") {
+          await inspMcpToggle.click().catch(() => {});
+        }
+        if (richStubServer) {
+          await new Promise((resolve) => richStubServer.close(() => resolve()));
+        }
+        await rpcRich("settings.update", { mcpServers: [] }, "183-cleanup-mcp").catch(() => {});
+        const sessionsAfter = (await rpcRich("session.list", {}, "183-after-sessions").catch(() => [])) || [];
+        for (const sess of sessionsAfter) {
+          if (!existingIds.has(sess.id)) {
+            await rpcRich("session.delete", { sessionId: sess.id }, `183-del-${sess.id}`).catch(() => {});
+          }
+        }
+        const newChatBtn = desktopPage.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true });
+        if (await newChatBtn.isVisible().catch(() => false)) {
+          await newChatBtn.click().catch(() => {});
+        }
+        const composerInput = desktopPage.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        if (await composerInput.isVisible().catch(() => false)) {
+          await composerInput.fill("").catch(() => {});
+        }
+      }
+    });
+
     await runScenario(scenarios, "15e-agents-skills-discovery", async () => {
       const rpcCall = async (method, params = {}) => {
         const res = await fetch(`${serverUrl}/rpc`, {
@@ -14420,9 +14056,14 @@ async function main() {
           await confirmQuotaDel.waitFor({ state: "detached", timeout: 5_000 });
         }
 
+        if ((await nav.getByText("MCP 目录").count()) !== 0) {
+          throw new Error("Admin 中控不应再展示「MCP 目录」导航项 (#375)");
+        }
         await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('[data-testid="admin-mcp-policy-card"]').waitFor({ state: "visible", timeout: 5_000 });
+        if ((await adminPage.locator('[data-testid="admin-mcp-policy-card"]').count()) !== 0) {
+          throw new Error("Admin 安全策略页不应再展示「云沙箱 MCP 安全策略」卡片 (#375)");
+        }
         await adminPage.locator('[data-testid="policy-save-bar"]').waitFor({ state: "visible", timeout: 5_000 });
         const savePolicyBtn = adminPage.getByRole("button", { name: "保存组织策略" });
         const savePolicyBox = await savePolicyBtn.boundingBox();
@@ -14465,37 +14106,7 @@ async function main() {
           el.scrollTop = 0;
         });
 
-        // #102 验证组织 MCP 目录创建、模板预填、密钥掩码回显与两步确认删除 (#135)
-        await nav.getByText("MCP 目录").click();
-        await adminPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.getByRole("button", { name: "发布推荐 MCP" }).click();
-        await adminPage.getByRole("button", { name: "GitHub" }).click();
-        await adminPage.locator('input[aria-label="MCP 目录名称"]').fill("E2E Org GitHub");
-        await adminPage.locator('input[aria-label="键值 1"]').fill("ghp_e2e_org_secret_98765");
-        await adminPage.getByRole("button", { name: "发布目录项" }).click();
-        const orgMcpCard = adminPage.locator('[data-testid^="admin-mcp-catalog-item-"]', { hasText: "E2E Org GitHub" });
-        await orgMcpCard.waitFor({ state: "visible", timeout: 8_000 });
-        const catalogDomText = (await adminPage.locator('[data-testid="admin-mcp-catalog-view"]').textContent()) || "";
-        if (catalogDomText.includes("ghp_e2e_org_secret_98765")) {
-          throw new Error("#102 Admin MCP 目录列表意外暴露了明文环境变量密钥");
-        }
-        await assertAdminViewTelemetry("McpCatalog");
-        const mcpCatalogShot = await snap(adminPage, "16e1-admin-mcp-catalog-light.png");
-        const mcpDeleteConfirm = await assertInlineConfirmFlow(
-          "McpCatalog Delete",
-          adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]'),
-          '[data-testid^="mcp-delete-confirm-"]',
-          /确认删除/
-        );
-        await adminPage.keyboard.press("Escape");
-        await mcpDeleteConfirm.confirmBox.waitFor({ state: "hidden", timeout: 5_000 });
-        await adminPage.locator('button[aria-label="删除 MCP E2E Org GitHub"]').click();
-        const confirmMcpDel = adminPage.locator('[data-testid^="mcp-delete-confirm-"]').first();
-        await confirmMcpDel.getByRole("button", { name: /确认删除/ }).click();
-        await orgMcpCard.waitFor({ state: "detached", timeout: 5_000 });
-
         // #103 & #135 & #246 验证组织禁用工具黑名单、会话空间限额策略及 /api/me/catalog 同步
-        await nav.getByText("安全策略").click();
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').waitFor({ state: "visible", timeout: 10_000 });
         const policyText246 = (await adminPage.locator('[data-testid="admin-policy-view"]').textContent()) ?? "";
@@ -14996,7 +14607,6 @@ async function main() {
           screenshot: overviewShot,
           providersQuotasShot,
           destructiveConfirmShot,
-          mcpCatalogShot,
           policyMcpShot,
           runtimeShot,
           webToolsLightShot,
@@ -15252,15 +14862,8 @@ async function main() {
       ) {
         throw new Error("auditor 角色在配额页不应看到删除配额或确认控件 (#123)");
       }
-      await nav.getByText("MCP 目录").click();
-      await rbacPage.locator('[data-testid="admin-mcp-catalog-view"]').waitFor({ state: "visible", timeout: 10_000 });
-      if ((await rbacPage.locator('button:has-text("发布推荐 MCP")').count()) !== 0) {
-        throw new Error("auditor 角色在 MCP 目录页不应看到“发布推荐 MCP”写按钮");
-      }
-      if (
-        (await rbacPage.locator('button[aria-label^="删除 MCP "], [data-testid^="mcp-delete-confirm-"]').count()) !== 0
-      ) {
-        throw new Error("auditor 角色在 MCP 目录页不应看到删除或确认控件 (#135)");
+      if ((await nav.getByText("MCP 目录").count()) !== 0) {
+        throw new Error("auditor 角色也不应看到已移除的「MCP 目录」导航项 (#375)");
       }
       await nav.getByText("联网工具").click();
       await rbacPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });

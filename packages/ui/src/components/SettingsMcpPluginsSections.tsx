@@ -16,7 +16,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
   Sparkles,
   Trash2,
   Unlink,
@@ -25,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   BUILTIN_MCP_TEMPLATES,
+  filterCloudAllowedMcpServers,
   isMaskedMcpValue,
   isSafeMcpEnvReferenceValue,
   isSensitiveMcpEntry,
@@ -227,11 +227,77 @@ function formatMcpOAuthStatusLabel(status: McpOAuthStatus | undefined): string {
   }
 }
 
+export interface CloudOneClickConnectionItem {
+  id: string;
+  name: string;
+  connected: boolean;
+  accountLabel?: string;
+  busy?: boolean;
+  onConnect?: () => void;
+  onDisconnect?: () => void;
+}
+
+/**
+ * 云端一键连接展示区：列表为空时保持安静，不展示任何空态说明或自定义表单入口；
+ * 存在封装连接时，未连接显示操作按钮，已连接仅安静展示名称或账号，不暴露传输方式、命令、地址或令牌字段。
+ *
+ * @author ding.shichen
+ */
+export const CloudOneClickConnectionsView: React.FC<{
+  connections: readonly CloudOneClickConnectionItem[];
+}> = ({ connections }) => {
+  if (connections.length === 0) {
+    return <div data-testid="cloud-connections-list" />;
+  }
+  return (
+    <div data-testid="cloud-connections-list" className="space-y-2">
+      {connections.map((item) => (
+        <div
+          key={item.id}
+          data-testid={`cloud-connection-item-${item.id}`}
+          className="flex items-center justify-between gap-3 rounded-xl border border-subtle bg-sidebar px-3.5 py-2.5"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs font-medium text-fg">{item.name}</div>
+            {item.connected && item.accountLabel && (
+              <div className="mt-0.5 truncate text-[11px] text-fg-secondary">
+                {item.accountLabel}
+              </div>
+            )}
+          </div>
+          {item.connected ? (
+            item.onDisconnect ? (
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={item.busy}
+                onClick={item.onDisconnect}
+              >
+                断开
+              </Button>
+            ) : null
+          ) : (
+            <Button
+              variant="primary"
+              size="xs"
+              disabled={item.busy}
+              onClick={item.onConnect}
+            >
+              连接 {item.name}
+            </Button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export const SettingsMcpSection: React.FC<{
   modalOpen: boolean;
   embedded?: boolean;
   highlightedAnchor?: string | null;
-}> = ({ modalOpen, embedded = false, highlightedAnchor = null }) => {
+  cloudConnections?: readonly CloudOneClickConnectionItem[];
+}> = ({ modalOpen, embedded = false, highlightedAnchor = null, cloudConnections }) => {
   const {
     authStatus,
     controlCenterUrl,
@@ -517,19 +583,21 @@ export const SettingsMcpSection: React.FC<{
       setExpandedCapsById({});
       return;
     }
-    if (authStatus === "authenticated") {
+    if (authStatus === "authenticated" && executionMode !== "cloud") {
       void loadMcpOAuthConnections();
     }
     if (settingsFocusSection === "mcp") {
       clearSettingsFocusSection();
       mcpSectionRef.current?.scrollIntoView?.({ block: "nearest" });
-      if ((settings?.mcpServers ?? []).length === 0) {
-        openAddMcpForm();
-      } else {
-        addMcpButtonRef.current?.focus();
+      if (executionMode !== "cloud") {
+        if ((settings?.mcpServers ?? []).length === 0) {
+          openAddMcpForm();
+        } else {
+          addMcpButtonRef.current?.focus();
+        }
       }
     }
-  }, [modalOpen, settingsFocusSection, settings?.mcpServers?.length, clearSettingsFocusSection]);
+  }, [modalOpen, settingsFocusSection, settings?.mcpServers?.length, executionMode, clearSettingsFocusSection]);
 
   useEffect(() => {
     if (mcpFormOpen && pendingFocusMcpNameRef.current) {
@@ -540,21 +608,30 @@ export const SettingsMcpSection: React.FC<{
 
   if (!settings) return null;
 
+  if (executionMode === "cloud") {
+    return (
+      <section
+        ref={mcpSectionRef}
+        tabIndex={-1}
+        data-testid="settings-mcp-section"
+        data-setting-anchor="mcp-connectors"
+        className={`${
+          embedded
+            ? "space-y-3 outline-none"
+            : "space-y-3 pt-4 outline-none border-t border-subtle"
+        } ${highlightedAnchor === "mcp-connectors" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
+      >
+        <CloudOneClickConnectionsView connections={cloudConnections ?? []} />
+      </section>
+    );
+  }
+
   const mcpServers = settings.mcpServers ?? [];
   const workspaceMcpIssues = settings.workspaceMcpIssues ?? [];
   const editingServer = editingMcpId
     ? mcpServers.find((s) => s.id === editingMcpId)
     : undefined;
   const orgMcpCatalog = (effectiveCatalog?.mcpCatalog ?? []).filter((item) => item.enabled);
-  const sandboxPolicy = executionMode === "cloud" ? effectiveCatalog?.policy?.mcpPolicy : undefined;
-  const hasSandboxPolicyRestrictions = Boolean(
-    sandboxPolicy &&
-      (sandboxPolicy.allowCustomMcpInSandbox === false ||
-        sandboxPolicy.allowedTransports.length < 3 ||
-        sandboxPolicy.allowedStdioCommands.length > 0 ||
-        sandboxPolicy.blockedStdioCommands.length > 0 ||
-        sandboxPolicy.allowedRemoteHostPatterns.length > 0)
-  );
 
   const buildDraftMcpServer = (): { server?: McpServerConfig; error?: string } => {
     const trimmedName = mcpName.trim();
@@ -1025,38 +1102,6 @@ export const SettingsMcpSection: React.FC<{
               </li>
             ))}
           </ul>
-        </div>
-      )}
-
-      {hasSandboxPolicyRestrictions && sandboxPolicy && (
-        <div
-          data-testid="mcp-sandbox-policy-banner"
-          className="flex items-start gap-2 rounded-xl px-3 py-2 text-[11px] bg-sidebar border border-strong text-fg-secondary"
-        >
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
-          <div className="space-y-0.5">
-            <div className="font-medium text-fg">
-              云端沙箱 MCP 策略已启用
-            </div>
-            <div>
-              允许的传输方式：
-              {sandboxPolicy.allowedTransports
-                .map((t) => MCP_TRANSPORT_META[t]?.shortLabel ?? t)
-                .join("、")}
-              {sandboxPolicy.allowCustomMcpInSandbox === false
-                ? " · 禁止使用组织目录之外的自定义 MCP。"
-                : ""}
-              {sandboxPolicy.allowedStdioCommands.length > 0
-                ? ` · 允许命令：${sandboxPolicy.allowedStdioCommands.join(", ")}`
-                : ""}
-              {sandboxPolicy.blockedStdioCommands.length > 0
-                ? ` · 禁用命令：${sandboxPolicy.blockedStdioCommands.join(", ")}`
-                : ""}
-              {sandboxPolicy.allowedRemoteHostPatterns.length > 0
-                ? ` · 允许主机：${sandboxPolicy.allowedRemoteHostPatterns.join(", ")}`
-                : ""}
-            </div>
-          </div>
         </div>
       )}
 
@@ -2040,6 +2085,7 @@ export const SettingsPluginsSection: React.FC<{
   const {
     settings,
     skills,
+    executionMode,
     settingsFocusSection,
     clearSettingsFocusSection,
     togglePlugin,
@@ -2115,7 +2161,11 @@ export const SettingsPluginsSection: React.FC<{
   if (!settings) return null;
 
   const plugins = settings.plugins ?? [];
-  const mcpServers = settings.mcpServers ?? [];
+  const isCloudMode = executionMode === "cloud";
+  const mcpServers = isCloudMode
+    ? filterCloudAllowedMcpServers(settings.mcpServers ?? [])
+    : (settings.mcpServers ?? []);
+  const showConnectorPicker = !isCloudMode || mcpServers.length > 0;
 
   const handleSave = async () => {
     const trimmedName = name.trim();
@@ -2205,7 +2255,11 @@ export const SettingsPluginsSection: React.FC<{
             <h3 className="text-xs font-semibold text-fg">能力包列表</h3>
           )}
           <p className="mt-0.5 text-[11px] text-fg-secondary">
-            将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。
+            {isCloudMode
+              ? mcpServers.length > 0
+                ? "将多个 Skills 与连接打包为可一键启停的能力包，并与引擎和上下文监控同步生效。"
+                : "将多个 Skills 打包为可一键启停的能力包，并与引擎和上下文监控同步生效。"
+              : "将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。"}
           </p>
         </div>
         {!formOpen && (
@@ -2274,7 +2328,7 @@ export const SettingsPluginsSection: React.FC<{
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className={`grid grid-cols-1 gap-2.5 ${showConnectorPicker ? "sm:grid-cols-2" : ""}`}>
             <div
               className="space-y-1.5 rounded-xl p-2.5 bg-elevated border border-subtle"
             >
@@ -2319,44 +2373,50 @@ export const SettingsPluginsSection: React.FC<{
               />
             </div>
 
-            <div
-              className="space-y-1.5 rounded-xl p-2.5 bg-elevated border border-subtle"
-            >
-              <div className="text-[11px] font-medium text-fg-secondary">
-                已关联 MCP 连接器（{selectedMcps.length}）
+            {showConnectorPicker && (
+              <div
+                className="space-y-1.5 rounded-xl p-2.5 bg-elevated border border-subtle"
+              >
+                <div className="text-[11px] font-medium text-fg-secondary">
+                  {isCloudMode
+                    ? `已关联连接（${selectedMcps.length}）`
+                    : `已关联 MCP 连接器（${selectedMcps.length}）`}
+                </div>
+                {mcpServers.length === 0 ? (
+                  <div className="text-[11px] text-fg-muted">
+                    请先在上方添加 MCP 连接器再关联到此插件。
+                  </div>
+                ) : (
+                  <div className="slim-scroll max-h-36 space-y-1 overflow-y-auto">
+                    {mcpServers.map((srv) => {
+                      const checked = selectedMcps.includes(srv.id);
+                      return (
+                        <label key={srv.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
+                          <input
+                            type="checkbox"
+                            aria-label={`包含连接器 ${srv.name}`}
+                            checked={checked}
+                            onChange={(e) =>
+                              setSelectedMcps((prev) =>
+                                e.target.checked
+                                  ? [...prev, srv.id]
+                                  : prev.filter((id) => id !== srv.id)
+                              )
+                            }
+                          />
+                          <span className="truncate">{srv.name}</span>
+                          {!isCloudMode && (
+                            <span className="font-code text-[10px] text-fg-muted">
+                              （{MCP_TRANSPORT_META[srv.transport].shortLabel}）
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              {mcpServers.length === 0 ? (
-                <div className="text-[11px] text-fg-muted">
-                  请先在上方添加 MCP 连接器再关联到此插件。
-                </div>
-              ) : (
-                <div className="slim-scroll max-h-36 space-y-1 overflow-y-auto">
-                  {mcpServers.map((srv) => {
-                    const checked = selectedMcps.includes(srv.id);
-                    return (
-                      <label key={srv.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
-                        <input
-                          type="checkbox"
-                          aria-label={`包含连接器 ${srv.name}`}
-                          checked={checked}
-                          onChange={(e) =>
-                            setSelectedMcps((prev) =>
-                              e.target.checked
-                                ? [...prev, srv.id]
-                                : prev.filter((id) => id !== srv.id)
-                            )
-                          }
-                        />
-                        <span className="truncate">{srv.name}</span>
-                        <span className="font-code text-[10px] text-fg-muted">
-                          （{MCP_TRANSPORT_META[srv.transport].shortLabel}）
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            )}
           </div>
 
           <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
@@ -2366,7 +2426,13 @@ export const SettingsPluginsSection: React.FC<{
               checked={enabled}
               onChange={(e) => setEnabled(e.target.checked)}
             />
-            <span>启用插件（同步关联的 Skills 与 MCP 连接器）</span>
+            <span>
+              {isCloudMode
+                ? showConnectorPicker
+                  ? "启用插件（同步关联的 Skills 与连接）"
+                  : "启用插件（同步关联的 Skills）"
+                : "启用插件（同步关联的 Skills 与 MCP 连接器）"}
+            </span>
           </label>
 
           {error && (
@@ -2416,7 +2482,9 @@ export const SettingsPluginsSection: React.FC<{
           <div
             className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
           >
-            暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。
+            {isCloudMode
+              ? "暂未配置插件，点击「添加插件」即可将 Skills 打包管理。"
+              : "暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。"}
           </div>
         )
       ) : (
@@ -2446,7 +2514,9 @@ export const SettingsPluginsSection: React.FC<{
                   <span
                     className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                   >
-                    {pl.skills.length} 个 Skill · {pl.mcpServerIds.length} 个 MCP
+                    {isCloudMode && pl.mcpServerIds.length === 0
+                      ? `${pl.skills.length} 个 Skill`
+                      : `${pl.skills.length} 个 Skill · ${pl.mcpServerIds.length} 个 ${isCloudMode ? "连接" : "MCP"}`}
                   </span>
                 </div>
                 {pl.description && (

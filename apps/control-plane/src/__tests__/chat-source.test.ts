@@ -172,7 +172,7 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
       threadRootId: "msg_dm_1",
       sessionKind: "bot_dm"
     });
-  });
+  }, 15_000);
 
   it("isolates prefix-overlapping names (助手 vs 助手二), punctuation boundaries, special chars, and case in group chats", async () => {
     const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow } =

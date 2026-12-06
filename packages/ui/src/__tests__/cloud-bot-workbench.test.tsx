@@ -3398,9 +3398,10 @@ describe("cloud bot & group chat workbench UI", () => {
         bootstrapControlCenter: vi.fn(async () => {})
       });
       render(<ContextMenuProvider><WorkbenchLayout platformBridge={defaultBridge} /></ContextMenuProvider>);
-      for (const testId of ["session-error-card", "mcp-runtime-warning-card", "chat-approval-card"]) {
+      for (const testId of ["session-error-card", "chat-approval-card"]) {
         expect(Boolean(screen.queryByTestId(testId))).toBe(kind === "direct");
       }
+      expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
     } finally {
       cleanup();
       useHarnessStore.setState(previous);

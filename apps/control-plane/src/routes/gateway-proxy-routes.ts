@@ -1,10 +1,12 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { buildContextSnapshot, HarnessMcpManager } from "@tracking-harness/harness-core";
 import {
-  evaluateMcpSandboxPolicy,
+  CLOUD_CUSTOM_MCP_DISABLED_REASON,
+  filterCloudAllowedMcpServers,
   formatSessionExport,
+  hasDisallowedCloudMcpServers,
+  isCloudOneClickMcpServer,
   redactMcpServerConfig,
-  restoreMaskedMcpSecrets,
   RpcMethodSchemas,
   TerminalIdSchema,
   type AttachmentRef,
@@ -433,7 +435,7 @@ function hydrateManagedSettings(
 
   return {
     ...base,
-    mcpServers: base.mcpServers.map(redactMcpServerConfig),
+    mcpServers: filterCloudAllowedMcpServers(base.mcpServers).map(redactMcpServerConfig),
     providers: Array.from(providerMap.values()),
     models: managedModels,
     permissionMode,
@@ -515,6 +517,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     if (method === "provider.fetchModels" || method === "provider.upsert" || method === "provider.delete") {
       return sendJsonRpcError(reply, rpcId, -32602, "Custom providers are disabled in cloud sandbox mode.");
+    }
+    if (method === "mcp.upsert" || method === "mcp.add" || method === "mcp.delete") {
+      return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
 
     // 2. 环境元信息：不暴露任何工作区或目录路径
@@ -1022,9 +1027,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "settings.update") {
-      const [catalog, mcpCatalog] = await Promise.all([
+      const [catalog, current] = await Promise.all([
         deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
-        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
+        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id)
       ]);
       const rawPatch = params as unknown as HarnessSettingsPatch;
       if (
@@ -1039,12 +1044,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           `组织安全策略禁止使用「${rawPatch.permissionMode}」权限模式。`
         );
       }
-      if (Array.isArray(rawPatch.mcpServers)) {
-        for (const srv of rawPatch.mcpServers as McpServerConfig[]) {
-          const verdict = evaluateMcpSandboxPolicy(srv, catalog.policy?.mcpPolicy, mcpCatalog);
-          if (!verdict.allowed) {
-            return sendJsonRpcError(reply, rpcId, -32602, verdict.reason || "组织沙箱策略禁止该 MCP 连接器。");
-          }
+      if (rawPatch.mcpServers !== undefined) {
+        if (
+          hasDisallowedCloudMcpServers(rawPatch.mcpServers) ||
+          hasDisallowedCloudMcpServers(current.mcpServers)
+        ) {
+          return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
         }
       }
       const sanitizedPatch: HarnessSettingsPatch = {
@@ -1052,11 +1057,16 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         providers: undefined,
         models: undefined
       };
-      const saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
-        ctx.activeOrg.id,
-        ctx.user.id,
-        sanitizedPatch
-      );
+      let saved: HarnessSettings;
+      try {
+        saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          sanitizedPatch
+        );
+      } catch (err) {
+        return sendRpcException(reply, rpcId, err);
+      }
       if (targetSessionId) {
         const runningEndpoint = await deps.cloudSessionSpaceService
           .getRunningSessionSpaceEndpoint(targetSessionId)
@@ -1078,13 +1088,17 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       return sendJsonRpcResult(reply, rpcId, hydrateManagedSettings(saved, catalog));
     }
 
-    // 3b. 账号级 MCP 连接器管理与连通探测（无需先创建会话或启动沙箱实例）
+    // 3b. 账号级连接管理与连通探测（云端仅允许封装好的一键连接，严禁自定义连接配置与执行）
     if (method === "mcp.list") {
       const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
         ctx.activeOrg.id,
         ctx.user.id
       );
-      return sendJsonRpcResult(reply, rpcId, current.mcpServers.map(redactMcpServerConfig));
+      return sendJsonRpcResult(
+        reply,
+        rpcId,
+        filterCloudAllowedMcpServers(current.mcpServers).map(redactMcpServerConfig)
+      );
     }
 
     if (method === "mcp.toggle") {
@@ -1094,9 +1108,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         ctx.activeOrg.id,
         ctx.user.id
       );
-      const exists = current.mcpServers.some((s) => s.id === srvId);
-      if (!exists) {
-        return sendJsonRpcError(reply, rpcId, -32602, "MCP 连接器不存在。");
+      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
+      const target = current.mcpServers.find((s) => s.id === srvId);
+      if (!target || !isCloudOneClickMcpServer(target)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
       const nextServers = current.mcpServers.map((s) => (s.id === srvId ? { ...s, enabled } : s));
       const saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
@@ -1127,67 +1144,46 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "mcp.test") {
-      const [current, catalog, mcpCatalog] = await Promise.all([
-        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
-        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
-        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
-      ]);
+      const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
       const inlineSrv =
         params.server && typeof params.server === "object"
           ? (params.server as McpServerConfig)
           : null;
       const srvId = typeof params.id === "string" ? params.id : inlineSrv?.id;
       const existing = srvId ? current.mcpServers.find((s) => s.id === srvId) : undefined;
-      const targetSrv = inlineSrv
-        ? restoreMaskedMcpSecrets(inlineSrv, existing)
-        : existing;
-      if (!targetSrv) {
-        return sendJsonRpcError(reply, rpcId, -32602, "MCP 连接器不存在。");
-      }
-      const verdict = evaluateMcpSandboxPolicy(targetSrv, catalog.policy?.mcpPolicy, mcpCatalog);
-      if (!verdict.allowed) {
-        return sendJsonRpcResult(reply, rpcId, {
-          ok: false,
-          latencyMs: 0,
-          toolCount: 0,
-          tools: [],
-          error: verdict.reason || "组织沙箱策略禁止连接该 MCP 服务器。",
-          testedAt: new Date().toISOString()
-        });
+      const targetSrv = inlineSrv ?? existing;
+      if (!targetSrv || !isCloudOneClickMcpServer(targetSrv)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
       const { result } = await mcpManager.testConnectionWithAssets(targetSrv);
-      if (!inlineSrv && existing) {
-        const nextServers = current.mcpServers.map((s) =>
-          s.id === existing.id
-            ? {
-                ...s,
-                lastTestStatus: (result.ok ? "ok" : "error") as "ok" | "error",
-                lastTestedAt: result.testedAt,
-                lastToolCount: result.toolCount,
-                lastResourceCount: result.resourceCount ?? 0,
-                lastPromptCount: result.promptCount ?? 0,
-                lastTestError: result.error
-              }
-            : s
-        );
-        await deps.cloudSessionSpaceService
-          .updateUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id, { mcpServers: nextServers })
-          .catch(() => {});
-      }
       return sendJsonRpcResult(reply, rpcId, result);
     }
 
     if (method === "mcp.listCapabilities") {
-      const [current, catalog, mcpCatalog] = await Promise.all([
-        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
-        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
-        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
-      ]);
+      const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
       const filterId = typeof params.serverId === "string" ? params.serverId : undefined;
-      const candidates = current.mcpServers.filter((s) => {
+      if (filterId) {
+        const matched = current.mcpServers.find((s) => s.id === filterId);
+        if (!matched || !isCloudOneClickMcpServer(matched)) {
+          return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
+        }
+      }
+      const candidates = filterCloudAllowedMcpServers(current.mcpServers).filter((s) => {
         if (!s.enabled) return false;
         if (filterId && s.id !== filterId) return false;
-        return evaluateMcpSandboxPolicy(s, catalog.policy?.mcpPolicy, mcpCatalog).allowed;
+        return true;
       });
       const snapshots = await Promise.all(
         candidates.map((srv) => mcpManager.discoverServerCapabilities(srv))
@@ -1196,19 +1192,17 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "mcp.readResource" || method === "mcp.getPrompt") {
-      const [current, catalog, mcpCatalog] = await Promise.all([
-        deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
-        deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
-        deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true })
-      ]);
+      const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
+        ctx.activeOrg.id,
+        ctx.user.id
+      );
+      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
       const srvId = typeof params.serverId === "string" ? params.serverId : "";
       const srv = current.mcpServers.find((s) => s.id === srvId);
-      if (!srv) {
-        return sendJsonRpcError(reply, rpcId, -32602, "MCP 连接器不存在。");
-      }
-      const verdict = evaluateMcpSandboxPolicy(srv, catalog.policy?.mcpPolicy, mcpCatalog);
-      if (!verdict.allowed) {
-        return sendJsonRpcError(reply, rpcId, -32602, verdict.reason || "组织沙箱策略禁止访问该 MCP 连接器。");
+      if (!srv || !isCloudOneClickMcpServer(srv)) {
+        return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
       try {
         if (method === "mcp.readResource") {
