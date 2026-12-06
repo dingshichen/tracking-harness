@@ -243,14 +243,7 @@ export const PolicyView: React.FC<{
                         策略草稿尚未保存，点击右侧「保存组织策略」后同步生效
                       </span>
                     </>
-                  ) : (
-                    <>
-                      <StatusBadge tone="neutral" label="已同步" />
-                      <span className="text-fg-secondary">
-                        当前组织安全基线已与配置同步
-                      </span>
-                    </>
-                  )}
+                  ) : null}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">

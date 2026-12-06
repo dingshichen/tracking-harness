@@ -552,9 +552,9 @@ describe("apps/admin web tools, runtime & overview", () => {
     expect(searchToggleCard.textContent).toContain("需先启用组织联网工具");
     expect(fetchToggleCard.textContent).toContain("需先启用组织联网工具");
 
-    // 策略状态栏初始显示「已同步」，勾选总开关后切为「存在未保存变更」，支持放弃更改与保存反馈
+    // 策略状态栏在正常态保持安静，草稿变更时显示未保存提示
     const statusBar = within(view).getByTestId("web-tools-policy-status-bar");
-    expect(within(statusBar).getByText("已同步")).toBeTruthy();
+    expect(within(statusBar).queryByText("已同步")).toBeNull();
     const saveCfgBtn = within(statusBar).getByTestId("save-web-tools-config-btn") as HTMLButtonElement;
     expect(saveCfgBtn.disabled).toBe(true);
 
@@ -570,20 +570,18 @@ describe("apps/admin web tools, runtime & overview", () => {
 
     fireEvent.click(within(statusBar).getByTestId("discard-web-tools-config-btn"));
     expect(within(statusBar).queryByTestId("web-tools-config-unsaved-notice")).toBeNull();
-    expect(within(statusBar).getByText("已同步")).toBeTruthy();
+    expect(within(statusBar).queryByText("已同步")).toBeNull();
     expect(searchCheckbox.disabled).toBe(true);
 
     fireEvent.click(enableCheckbox);
     fireEvent.click(saveCfgBtn);
     await waitFor(() => {
       expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存并同步");
-      expect(within(statusBar).getByText("已同步")).toBeTruthy();
+      expect(within(statusBar).queryByText("已同步")).toBeNull();
     });
 
     // 2. 管理员空态中文化且不含 Search & Fetch；展开表单后右上角切换为「收起表单」
-    const emptyBox = within(view).getByTestId("web-tool-providers-empty");
-    expect(emptyBox.textContent).toContain("新增联网供应商");
-    expect(emptyBox.textContent).not.toContain("Search & Fetch");
+    expect(within(view).queryByTestId("web-tool-providers-empty")).toBeNull();
 
     const toggleFormBtn = within(view).getByTestId("add-web-tool-provider-btn");
     expect(toggleFormBtn.textContent).toContain("新增联网供应商");
@@ -678,13 +676,10 @@ describe("apps/admin web tools, runtime & overview", () => {
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
     const auditorView = await screen.findByTestId("web-tools-view");
 
-    const auditorEmpty = await within(auditorView).findByTestId("web-tool-providers-empty");
-    expect(auditorEmpty.textContent).toContain("当前组织暂未配置联网工具供应商，请联系组织管理员添加");
-    expect(auditorEmpty.textContent).not.toContain("新增联网供应商");
-    expect(auditorEmpty.textContent).not.toContain("Search & Fetch");
+    expect(within(auditorView).queryByTestId("web-tool-providers-empty")).toBeNull();
     expect(within(auditorView).queryByTestId("add-web-tool-provider-btn")).toBeNull();
     expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
-    expect(within(within(auditorView).getByTestId("web-tools-policy-status-bar")).getByText("已同步")).toBeTruthy();
+    expect(within(within(auditorView).getByTestId("web-tools-policy-status-bar")).queryByText("已同步")).toBeNull();
 
     for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
       const checkbox = within(auditorView).getByLabelText(labelRe) as HTMLInputElement;

@@ -943,7 +943,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         label: isCloudMode
           ? "前往设置管理连接"
           : mcpList.length === 0
-            ? "前往设置添加连接器"
+            ? "添加连接器"
             : "前往设置管理连接器",
         statusText: "",
         enabled: false,
@@ -966,7 +966,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       const manageAction = {
         id: "__manage-plugins-settings__",
         kind: "action" as const,
-        label: "前往设置管理插件",
+        label: "管理插件",
         statusText: "",
         enabled: false,
         onSelect: () => {
@@ -1976,13 +1976,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
               return (
                 <div className="space-y-1.5 p-1">
-                  <div className="px-2 pt-1 text-[11px] text-fg-muted">
-                    暂未配置 MCP 连接器
-                  </div>
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="前往设置添加连接器"
+                    aria-label="添加连接器"
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -1994,7 +1991,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                     } text-accent`}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span>前往设置添加连接器</span>
+                    <span>添加连接器</span>
                   </button>
                 </div>
               );
@@ -2005,13 +2002,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
               return (
                 <div className="space-y-1.5 p-1">
-                  <div className="px-2 pt-1 text-[11px] text-fg-muted">
-                    当前会话未加载插件
-                  </div>
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="前往设置管理插件"
+                    aria-label="管理插件"
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -2023,16 +2017,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                     } text-accent`}
                   >
                     <Settings className="h-3.5 w-3.5 shrink-0" />
-                    <span>前往设置管理插件</span>
+                    <span>管理插件</span>
                   </button>
                 </div>
               );
             })()
-          ) : activeSubMenuItems.length === 0 ? (
-            <div className="px-2.5 py-2 text-fg-muted">
-              当前会话未加载插件
-            </div>
-          ) : (
+          ) : activeSubMenuItems.length === 0 ? null : (
             <div className="space-y-0.5">
               {activeSubMenuItems.map((item, idx) => {
                 const isSubHighlighted = subMenuFocused && safeSubHl === idx;
@@ -2949,7 +2939,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               type="button"
               role="checkbox"
               aria-checked={worktreeChecked}
-              aria-label="Worktree"
+              aria-label="独立工作区"
               data-testid="composer-worktree-toggle"
               disabled={hasActiveSessionWorktree}
               title={
@@ -2966,12 +2956,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 ctxMenu.openContextMenu(e, [
                   {
                     id: "toggle-worktree",
-                    label: pendingSessionUseWorktree ? "关闭 Worktree" : "开启 Worktree",
+                    label: pendingSessionUseWorktree ? "关闭独立工作区" : "开启独立工作区",
                     onSelect: () => setPendingSessionUseWorktree(!pendingSessionUseWorktree)
                   },
                   {
                     id: "worktree-settings",
-                    label: "修改 Worktree 分支前缀...",
+                    label: "修改独立工作区分支前缀...",
                     onSelect: () => openSettings("worktree")
                   }
                 ]);
@@ -2994,7 +2984,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               >
                 {worktreeChecked && <Check className="h-2.5 w-2.5 stroke-[2.75]" />}
               </span>
-              <span>Worktree</span>
+              <span>独立工作区</span>
             </button>
           )}
         </div>
