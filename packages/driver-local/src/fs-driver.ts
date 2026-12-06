@@ -17,6 +17,7 @@ import type {
 import { editTextFileStrict, validateSafeUtf8Text } from "./file-edit.js";
 import { readTextFileWindow } from "./file-read-guard.js";
 import { runRipgrepGlob, runRipgrepSearch } from "./ripgrep.js";
+import { resolveSafeWorkspacePath } from "./workspace-path.js";
 
 const IGNORED_TREE_DIRS = new Set([
   "node_modules",
@@ -53,34 +54,14 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     return new LocalFileSystemDriver(rootPath);
   }
 
-  private resolveSafe(targetPath: string): { abs: string; relPosix: string } {
-    const normalizedInput = targetPath.replaceAll("\\", "/");
-    let candidate: string;
-
-    // 仅当精确的绝对路径位于 rootPath 内时才允许传入
-    if (path.isAbsolute(targetPath) && !normalizedInput.startsWith("/")) {
-      candidate = path.resolve(targetPath);
-    } else if (
-      normalizedInput.toLowerCase().startsWith(this.rootPath.replaceAll("\\", "/").toLowerCase())
-    ) {
-      candidate = path.resolve(targetPath);
-    } else {
-      const stripped = normalizedInput.replace(/^\/+/, "");
-      candidate = path.resolve(this.rootPath, stripped);
-    }
-
-    const rootNorm = process.platform === "win32" ? this.rootPath.toLowerCase() : this.rootPath;
-    const candNorm = process.platform === "win32" ? candidate.toLowerCase() : candidate;
-    const rootPrefix = rootNorm.endsWith(path.sep) ? rootNorm : `${rootNorm}${path.sep}`;
-    if (candNorm !== rootNorm && !candNorm.startsWith(rootPrefix)) {
-      throw new Error(`Path traversal denied outside workspace root: ${targetPath}`);
-    }
-
-    const rel = path.relative(this.rootPath, candidate).replaceAll("\\", "/");
-    return {
-      abs: candidate,
-      relPosix: rel ? `/${rel}` : "/"
-    };
+  private resolveSafe(
+    targetPath: string,
+    options?: { allowWorkspaceAlias?: boolean }
+  ): { abs: string; relPosix: string } {
+    return resolveSafeWorkspacePath(this.rootPath, targetPath, {
+      traversalErrorPrefix: "Path traversal denied outside workspace root",
+      allowWorkspaceAlias: options?.allowWorkspaceAlias
+    });
   }
 
   async lsInfo(dirPath: string): Promise<FileEntryInfo[]> {
@@ -146,7 +127,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
       if (validationErr) {
         return { error: validationErr };
       }
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content, "utf8");
       return { path: relPosix };
@@ -161,7 +142,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
    */
   async writeBinary(filePath: string, content: Uint8Array): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content);
       return { path: relPosix };
@@ -247,7 +228,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
 
   async exists(filePath: string): Promise<boolean> {
     try {
-      const { abs } = this.resolveSafe(filePath);
+      const { abs } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.access(abs);
       return true;
     } catch {
@@ -278,7 +259,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
    */
   async delete(filePath: string): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.rm(abs, { force: true });
       return { path: relPosix };
     } catch (err) {

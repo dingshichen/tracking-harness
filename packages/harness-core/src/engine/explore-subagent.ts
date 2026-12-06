@@ -50,6 +50,7 @@ export const EXPLORE_SUBAGENT_SYSTEM_PROMPT = `You are a strictly read-only code
 
 Rules:
 - Allowed tools ONLY: \`ls\`, \`read_file\`, \`glob\`, and \`grep\`. Never attempt to write, edit, delete files, execute shell commands, or invoke browser, web, or MCP tools regardless of requested thoroughness.
+- All paths are virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src\`), never \`/workspace\` or host OS paths.
 - Explore efficiently: start with \`glob\`, \`ls\`, or \`grep\` (prefer \`output_mode: "files_with_matches"\` or narrow \`path\`/\`glob\` filters) to locate candidates, then inspect key sections with \`read_file\` using \`offset\`/\`limit\`.
 - Keep raw search listings and full file contents inside your own context. Return ONLY a concise, structured conclusion to the main session containing:
   1. Direct answer / conclusion

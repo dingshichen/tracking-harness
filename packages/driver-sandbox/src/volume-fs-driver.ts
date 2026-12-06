@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   editTextFileStrict,
   readTextFileWindow,
+  resolveSafeWorkspacePath,
   runRipgrepGlob,
   runRipgrepSearch,
   validateSafeUtf8Text
@@ -46,23 +47,14 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
     return new SandboxVolumeFsDriver(rootPath);
   }
 
-  private resolveSafe(targetPath: string): { abs: string; relPosix: string } {
-    const normalizedInput = targetPath.replaceAll("\\", "/");
-    let candidate: string;
-    if (normalizedInput.toLowerCase().startsWith(this.rootPath.replaceAll("\\", "/").toLowerCase())) {
-      candidate = path.resolve(targetPath);
-    } else {
-      candidate = path.resolve(this.rootPath, normalizedInput.replace(/^\/+/, ""));
-    }
-
-    const rootNorm = process.platform === "win32" ? this.rootPath.toLowerCase() : this.rootPath;
-    const candNorm = process.platform === "win32" ? candidate.toLowerCase() : candidate;
-    const rootPrefix = rootNorm.endsWith(path.sep) ? rootNorm : `${rootNorm}${path.sep}`;
-    if (candNorm !== rootNorm && !candNorm.startsWith(rootPrefix)) {
-      throw new Error(`Sandbox path traversal denied: ${targetPath}`);
-    }
-    const rel = path.relative(this.rootPath, candidate).replaceAll("\\", "/");
-    return { abs: candidate, relPosix: rel ? `/${rel}` : "/" };
+  private resolveSafe(
+    targetPath: string,
+    options?: { allowWorkspaceAlias?: boolean }
+  ): { abs: string; relPosix: string } {
+    return resolveSafeWorkspacePath(this.rootPath, targetPath, {
+      traversalErrorPrefix: "Sandbox path traversal denied",
+      allowWorkspaceAlias: options?.allowWorkspaceAlias
+    });
   }
 
   async lsInfo(dirPath: string): Promise<FileEntryInfo[]> {
@@ -126,7 +118,7 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
       if (validationErr) {
         return { error: validationErr };
       }
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content, "utf8");
       return { path: relPosix };
@@ -141,7 +133,7 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
    */
   async writeBinary(filePath: string, content: Uint8Array): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.mkdir(path.dirname(abs), { recursive: true });
       await fs.writeFile(abs, content);
       return { path: relPosix };
@@ -227,7 +219,7 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
 
   async exists(filePath: string): Promise<boolean> {
     try {
-      const { abs } = this.resolveSafe(filePath);
+      const { abs } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.access(abs);
       return true;
     } catch {
@@ -258,7 +250,7 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
    */
   async delete(filePath: string): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
       await fs.rm(abs, { force: true });
       return { path: relPosix };
     } catch (err) {

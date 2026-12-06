@@ -48,6 +48,7 @@ import {
   buildContextSnapshot,
   BUILTIN_MODEL_CATALOG,
   createChatModel,
+  createDiffTrackerMiddleware,
   createEnhancedFilesystemMiddleware,
   createHarnessCompositeBackend,
   DeterministicMockChatModel,
@@ -8171,4 +8172,183 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await new Promise<void>((resolve) => mcpToolServer?.close(() => resolve()));
     }
   }, 30_000);
+
+  it("normalizes /workspace alias and host paths across grep, read/edit tracker, diff tracker, and plan permissions", async () => {
+    const baseDriver = createInMemoryDriver();
+    const hostRoot =
+      process.platform === "win32"
+        ? "D:\\Project\\private\\tracking_harness"
+        : "/srv/tracking_harness";
+
+    await baseDriver.fs.setRootPath(hostRoot);
+    baseDriver.files.clear();
+    baseDriver.files.set(
+      "/src/memory.ts",
+      "export const botMemory = 'memory_content';\nexport function getMemoryCandidates() { return []; }\n"
+    );
+    baseDriver.files.set("/foo.ts", "export const alpha = 1;\n");
+
+    const fsDriver: IFileSystemDriver = {
+      ...baseDriver.fs,
+      grepDetailed: async (pattern, dirPath, _glob, options) => {
+        if (dirPath === "/workspace") {
+          return {
+            matches: [],
+            truncated: false,
+            error: `Target path does not exist or cannot be accessed: /workspace`
+          };
+        }
+        const regex = new RegExp(pattern);
+        const matches: GrepMatch[] = [];
+        for (const [p, body] of baseDriver.files.entries()) {
+          if (dirPath && dirPath !== "/" && !p.startsWith(dirPath)) continue;
+          body.split("\n").forEach((line, idx) => {
+            if (regex.test(line)) matches.push({ path: p, line: idx + 1, text: line });
+          });
+        }
+        const max = options?.maxMatches ?? 200;
+        return {
+          matches: matches.slice(0, max),
+          truncated: matches.length > max
+        };
+      },
+      grepRaw: async (pattern, dirPath) => {
+        if (dirPath === "/workspace") {
+          return "Target path does not exist or cannot be accessed: /workspace";
+        }
+        const regex = new RegExp(pattern);
+        const matches: GrepMatch[] = [];
+        for (const [p, body] of baseDriver.files.entries()) {
+          body.split("\n").forEach((line, idx) => {
+            if (regex.test(line)) matches.push({ path: p, line: idx + 1, text: line });
+          });
+        }
+        return matches;
+      }
+    };
+
+    const skillBackend = new SkillVirtualBackend({
+      listSkills: async () => [
+        {
+          id: "demo-skill",
+          name: "Demo Skill",
+          description: "Skill desc",
+          scope: "project",
+          path: "/skills/demo-skill/SKILL.md",
+          enabled: true,
+          tokensEstimate: 10
+        }
+      ],
+      readSkillFile: async (rel) =>
+        rel === "/demo-skill/SKILL.md" ? "# Skill\nmemory_content\n" : null
+    });
+    const inlineGrepSkill = await skillBackend.grep("(?i)memory_content", "/");
+    expect(inlineGrepSkill.error).toBeUndefined();
+    expect(inlineGrepSkill.matches).toHaveLength(1);
+
+    const composite = createHarnessCompositeBackend(fsDriver, baseDriver.shell);
+    const mw = createEnhancedFilesystemMiddleware({ backend: composite });
+    const toolsByName = new Map((mw.tools ?? []).map((t) => [t.name, t]));
+    const grepTool = toolsByName.get("grep")!;
+    const readTool = toolsByName.get("read_file")!;
+    const editTool = toolsByName.get("edit_file")!;
+    const runtime = { toolCall: { id: "tc_ws" }, state: {}, config: {}, context: {}, store: null, writer: null };
+
+    // 1. 复现用户的 /workspace grep 入参：必须映射为 / 且不返回 ENOENT
+    const grepRes = await grepTool.invoke(
+      {
+        path: "/workspace",
+        pattern: "memory_content|botMemory|getMemoryCandidates|sa_memory_update|updateBotMemory|AGENTS\\.md",
+        glob: "*.{ts,tsx,sql,md}",
+        head_limit: 80,
+        output_mode: "content",
+        max_count: 80
+      },
+      runtime
+    );
+    const grepText =
+      typeof grepRes === "string"
+        ? grepRes
+        : String((grepRes as { content?: unknown }).content ?? "");
+    expect(grepText).toContain("/src/memory.ts:1:");
+
+    // 2. read_file("/workspace/foo.ts") 后可以直接 edit_file("/foo.ts") 或 edit_file("/workspace/foo.ts")
+    const readRes = await readTool.invoke({ file_path: "/workspace/foo.ts" }, runtime);
+    expect(JSON.stringify(readRes)).toContain("alpha = 1");
+
+    const editRes = await editTool.invoke(
+      {
+        file_path: "/foo.ts",
+        old_string: "alpha = 1",
+        new_string: "alpha = 2",
+        replace_all: false
+      },
+      runtime
+    );
+    expect(String((editRes as { content?: unknown }).content)).toContain("Successfully replaced 1");
+    expect(baseDriver.files.get("/foo.ts")).toContain("alpha = 2");
+
+    // 3. 宿主机绝对路径读 -> DiffTrackerMiddleware 记录与编辑均使用规范路径 /foo.ts
+    const hostAbsFile =
+      process.platform === "win32" ? `${hostRoot}\\foo.ts` : `${hostRoot}/foo.ts`;
+    await readTool.invoke({ file_path: hostAbsFile }, runtime);
+    const recordedEvents: HarnessEvent[] = [];
+    const diffMw = createDiffTrackerMiddleware(fsDriver, (ev) => recordedEvents.push(ev));
+    await (diffMw as { wrapToolCall: Function }).wrapToolCall(
+      {
+        toolCall: {
+          id: "tc_diff_edit",
+          name: "edit_file",
+          args: {
+            file_path: "/workspace/foo.ts",
+            old_string: "alpha = 2",
+            new_string: "alpha = 3"
+          }
+        }
+      },
+      async () =>
+        editTool.invoke(
+          {
+            file_path: "/workspace/foo.ts",
+            old_string: "alpha = 2",
+            new_string: "alpha = 3",
+            replace_all: false
+          },
+          runtime
+        )
+    );
+    expect(recordedEvents).toHaveLength(1);
+    expect(recordedEvents[0]?.type).toBe("diff.recorded");
+    if (recordedEvents[0]?.type === "diff.recorded") {
+      expect(recordedEvents[0].diff.filePath).toBe("/foo.ts");
+      expect(recordedEvents[0].diff.afterContent).toContain("alpha = 3");
+    }
+
+    // 4. plan 模式下，工作区外路径（如 /C:/Windows/evil.txt）与非 /plans/** 路径仍被权限拦截
+    const planMw = createEnhancedFilesystemMiddleware({
+      backend: composite,
+      permissions: [
+        { operations: ["write"], paths: ["/plans/**"], mode: "allow" },
+        { operations: ["write"], paths: ["/**"], mode: "deny" }
+      ]
+    });
+    const planWrite = (planMw.tools ?? []).find((t) => t.name === "write_file")!;
+    const blockedOutside = await planWrite.invoke(
+      { file_path: "C:\\Windows\\evil.txt", content: "bad" },
+      runtime
+    );
+    expect(String((blockedOutside as { content?: unknown }).content)).toContain("permission denied");
+
+    const blockedRoot = await planWrite.invoke(
+      { file_path: "/workspace/src/blocked.ts", content: "bad" },
+      runtime
+    );
+    expect(String((blockedRoot as { content?: unknown }).content)).toContain("permission denied");
+
+    const allowedPlan = await planWrite.invoke(
+      { file_path: "/plans/design.md", content: "# Plan" },
+      runtime
+    );
+    expect(String((allowedPlan as { content?: unknown }).content)).toContain("Successfully wrote");
+  });
 });

@@ -36,6 +36,76 @@ import {
 } from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
 
+function escapesRootViaDotDot(relPath: string): boolean {
+  let depth = 0;
+  for (const segment of relPath.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (depth === 0) return true;
+      depth -= 1;
+    } else {
+      depth += 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * 将工具传入的虚拟路径、工作区内绝对路径或 `/workspace` 沙箱别名统一归一化为以 `/` 为工作区根的规范路径。
+ * 若工作区根下确实存在真实 `workspace` 文件或目录，或调用显式关闭别名（如 `write`/`delete`），则保留 `/workspace`。
+ *
+ * @author ding.shichen
+ */
+export async function normalizeWorkspaceVirtualPath(
+  rawPath: string,
+  fsDriver: Pick<IFileSystemDriver, "getRootPath" | "exists">,
+  options?: { allowWorkspaceAlias?: boolean }
+): Promise<string> {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "/";
+
+  const rawSlashed = trimmed.replaceAll("\\", "/");
+  const unprefixed = /^\/+[A-Za-z]:(?:\/|$)/.test(rawSlashed)
+    ? rawSlashed.replace(/^\/+/, "")
+    : rawSlashed;
+
+  const rootPosix = fsDriver.getRootPath().replaceAll("\\", "/").replace(/\/+$/, "") || "/";
+  const isWinRoot = /^[A-Za-z]:(?:\/|$)/.test(rootPosix);
+  const isWinInput = /^[A-Za-z]:(?:\/|$)/.test(unprefixed);
+
+  const rootCmp = isWinRoot ? rootPosix.toLowerCase() : rootPosix;
+  const inputCmp = isWinRoot ? unprefixed.toLowerCase() : unprefixed;
+
+  if (rootPosix !== "/" && (inputCmp === rootCmp || inputCmp.startsWith(`${rootCmp}/`))) {
+    const tail = unprefixed.slice(rootPosix.length);
+    if (!escapesRootViaDotDot(tail)) {
+      return normalizePosixPath(tail || "/");
+    }
+    return unprefixed.startsWith("/") ? unprefixed : `/${unprefixed}`;
+  }
+
+  if (isWinInput) {
+    return unprefixed.startsWith("/") ? unprefixed : `/${unprefixed}`;
+  }
+
+  const hasLeadingSlash = rawSlashed.startsWith("/");
+  const normalized = normalizePosixPath(rawSlashed);
+  if (
+    options?.allowWorkspaceAlias !== false &&
+    hasLeadingSlash &&
+    (normalized === "/workspace" || normalized.startsWith("/workspace/"))
+  ) {
+    const hasRealWorkspace =
+      (await fsDriver.exists("/workspace").catch(() => false)) ||
+      (normalized !== "/workspace" && (await fsDriver.exists(normalized).catch(() => false)));
+    if (!hasRealWorkspace) {
+      return normalized.slice("/workspace".length) || "/";
+    }
+  }
+
+  return normalized;
+}
+
 /**
  * 将平台无关的 IFileSystemDriver 和 IShellDriver 接入 Deep Agents SandboxBackendProtocolV2。
  */
@@ -51,9 +121,21 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     this.id = `${fsDriver.id}:${shellDriver.id}`;
   }
 
+  /**
+   * 结合底层文件系统驱动的工作区根目录与真实文件探测，归一化虚拟路径。
+   *
+   * @author ding.shichen
+   */
+  async normalizePath(
+    rawPath: string,
+    options?: { allowWorkspaceAlias?: boolean }
+  ): Promise<string> {
+    return normalizeWorkspaceVirtualPath(rawPath, this.fsDriver, options);
+  }
+
   async ls(dirPath: string): Promise<LsResult> {
     try {
-      const normalized = normalizePosixPath(dirPath);
+      const normalized = await this.normalizePath(dirPath, { allowWorkspaceAlias: true });
       const entries = await this.fsDriver.lsInfo(normalized);
       const files: FileInfo[] = entries.map((e) => ({
         path: e.path,
@@ -69,7 +151,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
-      const normalized = normalizePosixPath(filePath);
+      const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
       const binaryMime = inferBinaryMimeTypeFromFilename(normalized);
       if (binaryMime && this.fsDriver.readBinary) {
         const bytes = await this.fsDriver.readBinary(normalized);
@@ -110,7 +192,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     filePath: string,
     options: ReadTextWindowOptions = {}
   ): Promise<ReadTextWindowResult> {
-    const normalized = normalizePosixPath(filePath);
+    const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
     if (this.fsDriver.readWindow) {
       return this.fsDriver.readWindow(normalized, options);
     }
@@ -161,7 +243,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
    * @author ding.shichen
    */
   async readBinaryBytes(filePath: string): Promise<Uint8Array | null> {
-    const normalized = normalizePosixPath(filePath);
+    const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
     if (this.fsDriver.readBinary) {
       return this.fsDriver.readBinary(normalized);
     }
@@ -170,7 +252,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
-      const normalized = normalizePosixPath(filePath);
+      const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
       const binaryMime = inferBinaryMimeTypeFromFilename(normalized);
       if (binaryMime && this.fsDriver.readBinary) {
         const bytes = await this.fsDriver.readBinary(normalized);
@@ -204,7 +286,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     return Promise.all(
       paths.map(async (rawPath): Promise<FileDownloadResponse> => {
         try {
-          const normalized = normalizePosixPath(rawPath);
+          const normalized = await this.normalizePath(rawPath, { allowWorkspaceAlias: true });
           if (this.fsDriver.readBinary) {
             const bytes = await this.fsDriver.readBinary(normalized);
             return { path: rawPath, content: bytes, error: null };
@@ -235,7 +317,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     return Promise.all(
       files.map(async ([rawPath, bytes]): Promise<FileUploadResponse> => {
         try {
-          const normalized = normalizePosixPath(rawPath);
+          const normalized = await this.normalizePath(rawPath, { allowWorkspaceAlias: false });
           const res = this.fsDriver.writeBinary
             ? await this.fsDriver.writeBinary(normalized, bytes)
             : await this.fsDriver.write(normalized, this.textDecoder.decode(bytes));
@@ -260,7 +342,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   }
 
   async write(filePath: string, content: string): Promise<WriteResult> {
-    const normalized = normalizePosixPath(filePath);
+    const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: false });
     const res = await this.fsDriver.write(normalized, content);
     return {
       error: res.error,
@@ -275,7 +357,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     newString: string,
     replaceAll = false
   ): Promise<EditResult> {
-    const normalized = normalizePosixPath(filePath);
+    const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
     const res = await this.fsDriver.edit(normalized, oldString, newString, replaceAll);
     return {
       error: res.error,
@@ -292,8 +374,9 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     maxCount?: number | null
   ): Promise<GrepResult> {
     try {
+      const targetPath = await this.normalizePath(path ?? "/", { allowWorkspaceAlias: true });
       if (this.fsDriver.grepDetailed) {
-        const res = await this.fsDriver.grepDetailed(pattern, path ?? "/", glob ?? null, {
+        const res = await this.fsDriver.grepDetailed(pattern, targetPath, glob ?? null, {
           maxMatches: maxCount ?? undefined
         });
         if (res.error) {
@@ -308,7 +391,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
           ...(res.truncated ? { truncated: true } : {})
         };
       }
-      const res = await this.fsDriver.grepRaw(pattern, path ?? "/", glob ?? null);
+      const res = await this.fsDriver.grepRaw(pattern, targetPath, glob ?? null);
       if (typeof res === "string") {
         return { error: res };
       }
@@ -336,10 +419,11 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     glob?: string | null,
     options?: GrepSearchOptions
   ): Promise<GrepSearchResult> {
+    const targetPath = await this.normalizePath(path ?? "/", { allowWorkspaceAlias: true });
     if (this.fsDriver.grepDetailed) {
-      return this.fsDriver.grepDetailed(pattern, path ?? "/", glob ?? null, options);
+      return this.fsDriver.grepDetailed(pattern, targetPath, glob ?? null, options);
     }
-    const fallback = await this.grep(pattern, path, glob, options?.maxMatches);
+    const fallback = await this.grep(pattern, targetPath, glob, options?.maxMatches);
     return {
       matches: fallback.matches ?? [],
       truncated: Boolean(fallback.truncated),
@@ -349,7 +433,8 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 
   async glob(pattern: string, path = "/"): Promise<GlobResult> {
     try {
-      const entries = await this.fsDriver.globInfo(pattern, normalizePosixPath(path));
+      const normalized = await this.normalizePath(path, { allowWorkspaceAlias: true });
+      const entries = await this.fsDriver.globInfo(pattern, normalized);
       const files: FileInfo[] = entries.map((e) => ({
         path: e.path,
         is_dir: e.isDir,
@@ -371,7 +456,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     path = "/",
     options?: GlobSearchOptions
   ): Promise<GlobSearchResult> {
-    const normalized = normalizePosixPath(path);
+    const normalized = await this.normalizePath(path, { allowWorkspaceAlias: true });
     if (this.fsDriver.globDetailed) {
       return this.fsDriver.globDetailed(pattern, normalized, options);
     }
@@ -422,6 +507,18 @@ function inferSkillMimeType(filePath: string): string {
   if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "text/markdown";
   if (lower.endsWith(".json")) return "application/json";
   return "text/plain";
+}
+
+function compileVirtualGrepRegex(pattern: string): RegExp {
+  try {
+    return new RegExp(pattern, "i");
+  } catch (err) {
+    const inlineFlagMatch = pattern.match(/^\(\?[imsux-]+\)(.*)$/i);
+    if (inlineFlagMatch) {
+      return new RegExp(inlineFlagMatch[1] ?? "", "i");
+    }
+    throw err;
+  }
 }
 
 function globToRegExp(pattern: string): RegExp {
@@ -672,7 +769,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
         return { matches: [] };
       }
 
-      const regex = new RegExp(pattern, "i");
+      const regex = compileVirtualGrepRegex(pattern);
       const globRegex = glob ? globToRegExp(glob) : null;
       const matches: GrepMatch[] = [];
       const candidateFiles = await this.collectSkillFiles(skills, targetSeg);
@@ -1007,17 +1104,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     try {
       const matches: GrepMatch[] = [];
       const active = await this.source.listMemoryFiles();
-      let regex: RegExp;
-      try {
-        regex = new RegExp(pattern, "i");
-      } catch (err) {
-        const inlineFlagMatch = pattern.match(/^\(\?[imsux-]+\)(.*)$/i);
-        if (inlineFlagMatch) {
-          regex = new RegExp(inlineFlagMatch[1] ?? "", "i");
-        } else {
-          return { error: err instanceof Error ? err.message : String(err) };
-        }
-      }
+      const regex = compileVirtualGrepRegex(pattern);
       const globRegex = glob ? globToRegExp(glob) : null;
       const targetNorm = targetPath ? normalizePosixPath(targetPath) : "/";
 
@@ -1078,6 +1165,24 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
   }
 }
 
+const DRIVER_SANDBOX_BACKEND_MAP = new WeakMap<object, DriverSandboxBackend>();
+
+/**
+ * 关联经过 `CompositeBackend` 适配包装后的对象与底层 `DriverSandboxBackend` 实例，
+ * 使增强文件系统中间件可穿透适配器访问 `normalizePath`、`readWindow`、`readBinaryBytes` 与 `globDetailed`。
+ *
+ * @author ding.shichen
+ */
+export function resolveDriverSandboxBackend(backend: unknown): DriverSandboxBackend | null {
+  if (backend instanceof DriverSandboxBackend) {
+    return backend;
+  }
+  if (typeof backend === "object" && backend !== null) {
+    return DRIVER_SANDBOX_BACKEND_MAP.get(backend) ?? null;
+  }
+  return null;
+}
+
 /**
  * 构建组合式 Deep Agents backend：
  * - default：DriverSandboxBackend（工作区文件系统 + shell 执行）
@@ -1113,5 +1218,11 @@ export function createHarnessCompositeBackend(
     routes["/skills/"] = new SkillVirtualBackend(skillsSource);
   }
 
-  return new CompositeBackend(workspaceBackend, routes);
+  const composite = new CompositeBackend(workspaceBackend, routes);
+  const [adaptedDefault] = composite.resolveBackendForPath("/");
+  if (typeof adaptedDefault === "object" && adaptedDefault !== null) {
+    DRIVER_SANDBOX_BACKEND_MAP.set(adaptedDefault, workspaceBackend);
+  }
+  DRIVER_SANDBOX_BACKEND_MAP.set(composite, workspaceBackend);
+  return composite;
 }

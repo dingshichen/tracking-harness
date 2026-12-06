@@ -593,4 +593,33 @@ describe("driver-sandbox", () => {
     await new Promise((r) => setTimeout(r, 950));
     await expect(fs.access(markerPath)).rejects.toThrow();
   }, 15_000);
+
+  it("maps /workspace alias in non-/workspace sandbox roots while preserving real workspace/ writes and traversal blocks", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-alias-"));
+    tmpDirs.push(base);
+
+    const fsDriver = new SandboxVolumeFsDriver(base);
+    await fs.mkdir(path.join(base, "app"), { recursive: true });
+    await fs.writeFile(path.join(base, "app", "index.ts"), "export const botMemory = 1;\n", "utf8");
+
+    const grepAlias = await fsDriver.grepDetailed("botMemory", "/workspace", "*.ts");
+    expect(grepAlias.error).toBeUndefined();
+    expect(grepAlias.matches.map((m) => m.path)).toEqual(["/app/index.ts"]);
+
+    expect(await fsDriver.read("/workspace/app/index.ts")).toContain("botMemory");
+    expect(await fsDriver.exists("/workspace")).toBe(false);
+
+    const writeReal = await fsDriver.write("/workspace/only.ts", "export const realWs = 2;\n");
+    expect(writeReal.error).toBeUndefined();
+    expect(writeReal.path).toBe("/workspace/only.ts");
+    expect(await fsDriver.exists("/workspace")).toBe(true);
+
+    const grepReal = await fsDriver.grepDetailed("botMemory|realWs", "/workspace");
+    expect(grepReal.error).toBeUndefined();
+    expect(grepReal.matches.map((m) => m.path)).toEqual(["/workspace/only.ts"]);
+
+    await expect(fsDriver.read("/workspace/../../etc/passwd")).rejects.toThrow(
+      /Sandbox path traversal denied/
+    );
+  });
 });
