@@ -51,7 +51,8 @@ import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { LoginView } from "../components/LoginView.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { OrgShareModal, OrgSharePreviewModal } from "../components/OrgShareModals.js";
-import { SettingsMcpSection } from "../components/SettingsMcpPluginsSections.js";
+import { SettingsMcpSection, SettingsPluginsSection } from "../components/SettingsMcpPluginsSections.js";
+import { searchSettings } from "../components/settings/settings-registry.js";
 import { InstructionsAndMemoryPanel } from "../components/settings/SettingsPanels.js";
 import {
   resolveSessionControlRole,
@@ -28235,6 +28236,206 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
         toastMessage: realToast,
         mcpWarnings: [],
         settingsModalOpen: false
+      });
+    }
+  });
+
+  it("strips residual custom mcpServerIds in cloud plugins UI/search, clears MCP caches on mode switch, and omits MCP labels in cloud presets (#375)", async () => {
+    const residualServer: HarnessSettings["mcpServers"][number] = {
+      id: "local-stdio-secret",
+      name: "My Local Stdio",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "secret-local-mcp"],
+      enabled: true,
+      toolCount: 1
+    };
+    const pluginWithResidual = {
+      id: "pl-residual-ui",
+      name: "前端能力包",
+      description: "",
+      enabled: true,
+      skills: ["skill-a"],
+      mcpServerIds: ["local-stdio-secret"]
+    };
+    const updatedPluginsSpy = vi.fn(async (_params: unknown) => ({
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto" as const,
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [{ ...pluginWithResidual, mcpServerIds: [] }],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    }));
+
+    const listMcpOAuthSpy = vi.fn(async () => []);
+    const realToast = useHarnessStore.getState().toastMessage;
+    const realCcClient = useHarnessStore.getState().controlCenterClient;
+    const realClient = useHarnessStore.getState().client;
+    const realInit = useHarnessStore.getState().init;
+    const realPlatformBridge = useHarnessStore.getState().platformBridge;
+
+    try {
+      useHarnessStore.setState({
+        init: vi.fn(async () => {}),
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        connected: true,
+        toastMessage: null,
+        mcpCapabilitiesByServer: {
+          "local-stdio-secret": {
+            serverId: "local-stdio-secret",
+            serverName: "My Local Stdio",
+            enabled: true,
+            resources: [],
+            prompts: [],
+            discoveredAt: "2026-12-06T00:00:00.000Z"
+          }
+        },
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [residualServer],
+          plugins: [pluginWithResidual],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        },
+        skills: [
+          {
+            id: "skill-a",
+            name: "Skill A",
+            description: "测试技能",
+            scope: "global",
+            path: "/skills/skill-a/SKILL.md",
+            enabled: true,
+            tokensEstimate: 120
+          }
+        ],
+        memories: [],
+        presets: [
+          {
+            id: "preset-cloud-1",
+            name: "云端预设",
+            workspaceRoots: [],
+            connectorIds: [],
+            permissionMode: "auto",
+            createdAt: "2026-12-06T00:00:00.000Z"
+          }
+        ],
+        client: {
+          call: vi.fn(async (method: string, params: unknown) => {
+            if (method === "settings.update") {
+              return updatedPluginsSpy(params);
+            }
+            return {};
+          }),
+          subscribe: vi.fn(() => () => {}),
+          uploadFile: vi.fn(),
+          setBaseUrl: vi.fn(),
+          getBaseUrl: () => "http://127.0.0.1:17721",
+          getTerminalWsUrl: () => "ws://127.0.0.1:17721/ws/terminal/s1"
+        } as never,
+        controlCenterClient: {
+          ...realCcClient,
+          getAccessToken: () => "tok-cloud-375",
+          getEffectiveCatalog: vi.fn(async () => ({
+            models: [],
+            defaultModelId: null,
+            policy: null,
+            mcpCatalog: [],
+            webTools: null
+          })),
+          listMcpOAuthConnections: listMcpOAuthSpy
+        } as never
+      });
+
+      // 1) 云端插件列表与编辑保存自动剔除残留自定义 mcpServerIds
+      render(<SettingsPluginsSection modalOpen={true} embedded />);
+      const card = screen.getByTestId("plugin-item-pl-residual-ui");
+      expect(card.textContent).toContain("1 个 Skill");
+      expect(card.textContent).not.toMatch(/MCP|连接/);
+
+      fireEvent.click(within(card).getByRole("button", { name: "编辑插件 前端能力包" }));
+      fireEvent.click(screen.getByRole("button", { name: "更新插件" }));
+      await waitFor(() => {
+        expect(updatedPluginsSpy).toHaveBeenCalledTimes(1);
+      });
+      const submittedParams = updatedPluginsSpy.mock.calls[0]?.[0] as unknown as {
+        plugins: Array<{ mcpServerIds: string[] }>;
+      };
+      expect(submittedParams.plugins[0]?.mcpServerIds).toEqual([]);
+      cleanup();
+
+      // 2) searchSettings 在云端搜插件不暴露残留自定义 MCP 数量
+      const searchRes = searchSettings("前端能力包", {
+        isControlCenterMode: true,
+        isDesktop: false,
+        hasSettings: true,
+        isCloudMode: true,
+        settings: useHarnessStore.getState().settings,
+        effectiveCatalog: null,
+        skills: [],
+        memories: []
+      });
+      const pluginHit = searchRes.hits.find((h) => h.id === "dyn-plugin-pl-residual-ui");
+      expect(pluginHit?.description).toBe("插件能力包（1 Skills）");
+      expect(pluginHit?.description).not.toMatch(/MCP|连接/);
+
+      // 3) refreshControlCenterData 在云端不发起多余 listMcpOAuthConnections；切入云端清空 mcpCapabilitiesByServer 且不弹 toast
+      await act(async () => {
+        await useHarnessStore.getState().refreshControlCenterData();
+      });
+      expect(listMcpOAuthSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: "local-daemon",
+          toastMessage: null,
+          mcpCapabilitiesByServer: {
+            "local-stdio-secret": {
+              serverId: "local-stdio-secret",
+              serverName: "My Local Stdio",
+              enabled: true,
+              resources: [],
+              prompts: [],
+              discoveredAt: "2026-12-06T00:00:00.000Z"
+            }
+          },
+          platformBridge: createBrowserPlatformBridge({
+            isDesktop: true,
+            platform: "windows",
+            supportsCloudSessions: true
+          })
+        });
+      });
+      await act(async () => {
+        await useHarnessStore.getState().switchExecutionMode("cloud");
+      });
+      expect(useHarnessStore.getState().mcpCapabilitiesByServer).toEqual({});
+      expect(useHarnessStore.getState().toastMessage).toBeNull();
+    } finally {
+      useHarnessStore.setState({
+        init: realInit,
+        platformBridge: realPlatformBridge,
+        executionMode: "cloud",
+        toastMessage: realToast,
+        controlCenterClient: realCcClient,
+        client: realClient,
+        mcpCapabilitiesByServer: {},
+        presets: []
       });
     }
   });

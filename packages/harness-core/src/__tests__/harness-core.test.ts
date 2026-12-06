@@ -8229,7 +8229,16 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
         autocompactThresholdRatio: 0.82,
         autocompactBufferRatio: 0.15,
         mcpServers: [residualStdio, residualHttp],
-        plugins: [],
+        plugins: [
+          {
+            id: "residual-plugin",
+            name: "Residual Plugin",
+            description: "含残留连接与技能",
+            enabled: true,
+            skills: ["sk-residual"],
+            mcpServerIds: ["residual-stdio", "residual-http"]
+          }
+        ],
         disabledSkillIds: [],
         disabledMemoryPaths: [],
         activeGatewayId: "local",
@@ -8280,9 +8289,10 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       });
       cloudEngine.setManagedContext(cloudCtx);
 
-      // 读取设置静默隐藏残留自定义项且不读取工作区 mcp.json
+      // 读取设置静默隐藏残留自定义项且剥离插件中自定义 mcpServerIds，不读取工作区 mcp.json
       const clientSettings = await cloudEngine.getSettings();
       expect(clientSettings.mcpServers).toEqual([]);
+      expect(clientSettings.plugins[0]?.mcpServerIds).toEqual([]);
       expect(clientSettings.workspaceMcpIssues).toBeUndefined();
 
       // 任何写入/测试/启停/能力探测均严格拒绝且不执行命令或外连
@@ -8312,6 +8322,40 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await expect(
         cloudEngine.getMcpPrompt({ serverId: "residual-http", name: "p" })
       ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+      await expect(
+        cloudEngine.updateSettings({
+          plugins: [
+            {
+              id: "p-bad",
+              name: "Bad Plugin",
+              description: "",
+              enabled: true,
+              skills: [],
+              mcpServerIds: ["residual-stdio"]
+            }
+          ]
+        })
+      ).rejects.toThrow(/云端仅支持使用封装好的一键连接/);
+
+      // 即使存在启用态残留自定义 MCP，纯 Skill 插件与 syncSettingsToSpace 同步场景必须正常工作且不触发残留执行
+      const skillPluginUpdated = await cloudEngine.updateSettings({
+        systemInstructions: "仅修改指令",
+        plugins: [
+          {
+            id: "p-skill",
+            name: "Skill Pack",
+            description: "仅关联 Skill",
+            enabled: true,
+            skills: ["sk1"],
+            mcpServerIds: []
+          }
+        ]
+      });
+      expect(skillPluginUpdated.systemInstructions).toBe("仅修改指令");
+      expect(skillPluginUpdated.mcpServers).toEqual([]);
+      expect(skillPluginUpdated.plugins.find((p) => p.id === "p-skill")?.mcpServerIds).toEqual([]);
+      expect(httpProbeHits).toBe(0);
+      await expect(fs.access(probeMarker)).rejects.toThrow();
 
       // 修改普通设置不阻塞，且启动普通云端会话绝不执行残留命令/HTTP或发 mcp.warning
       const normalUpdated = await cloudEngine.updateSettings({ systemInstructions: "仅修改指令" });

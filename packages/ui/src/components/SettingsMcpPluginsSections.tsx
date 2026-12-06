@@ -2129,12 +2129,20 @@ export const SettingsPluginsSection: React.FC<{
 
   const openEditForm = (pl: PluginConfig) => {
     const discoveredSet = new Set(skills.map((s) => s.id));
+    const allowedMcpIds =
+      executionMode === "cloud"
+        ? new Set(filterCloudAllowedMcpServers(settings?.mcpServers ?? []).map((s) => s.id))
+        : null;
     setEditingPluginId(pl.id);
     setName(pl.name);
     setDescription(pl.description);
     setSelectedSkills(pl.skills.filter((id) => discoveredSet.has(id)));
     setCustomSkillsInput(pl.skills.filter((id) => !discoveredSet.has(id)).join(", "));
-    setSelectedMcps([...pl.mcpServerIds]);
+    setSelectedMcps(
+      allowedMcpIds
+        ? pl.mcpServerIds.filter((id) => allowedMcpIds.has(id))
+        : [...pl.mcpServerIds]
+    );
     setEnabled(pl.enabled);
     setError(null);
     setFormOpen(true);
@@ -2165,6 +2173,7 @@ export const SettingsPluginsSection: React.FC<{
   const mcpServers = isCloudMode
     ? filterCloudAllowedMcpServers(settings.mcpServers ?? [])
     : (settings.mcpServers ?? []);
+  const allowedMcpIdSet = isCloudMode ? new Set(mcpServers.map((s) => s.id)) : null;
   const showConnectorPicker = !isCloudMode || mcpServers.length > 0;
 
   const handleSave = async () => {
@@ -2178,6 +2187,9 @@ export const SettingsPluginsSection: React.FC<{
       .map((s) => s.trim())
       .filter(Boolean);
     const mergedSkills = Array.from(new Set([...selectedSkills, ...extraSkills]));
+    const effectiveSelectedMcps = allowedMcpIdSet
+      ? selectedMcps.filter((id) => allowedMcpIdSet.has(id))
+      : selectedMcps;
     const existingIds = new Set(plugins.map((p) => p.id));
     const id = editingPluginId ?? createSlugId(trimmedName, existingIds, "plugin");
 
@@ -2191,13 +2203,13 @@ export const SettingsPluginsSection: React.FC<{
         description:
           description.trim() ||
           (isCloudMode
-            ? selectedMcps.length > 0
-              ? `${mergedSkills.length} 个 Skill、${selectedMcps.length} 个连接`
+            ? effectiveSelectedMcps.length > 0
+              ? `${mergedSkills.length} 个 Skill、${effectiveSelectedMcps.length} 个连接`
               : `${mergedSkills.length} 个 Skill`
-            : `${mergedSkills.length} 个 Skill、${selectedMcps.length} 个连接器`),
+            : `${mergedSkills.length} 个 Skill、${effectiveSelectedMcps.length} 个连接器`),
         enabled,
         skills: mergedSkills,
-        mcpServerIds: selectedMcps
+        mcpServerIds: effectiveSelectedMcps
       });
       resetForm();
       setFeedback({
@@ -2521,9 +2533,14 @@ export const SettingsPluginsSection: React.FC<{
                   <span
                     className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                   >
-                    {isCloudMode && pl.mcpServerIds.length === 0
-                      ? `${pl.skills.length} 个 Skill`
-                      : `${pl.skills.length} 个 Skill · ${pl.mcpServerIds.length} 个 ${isCloudMode ? "连接" : "MCP"}`}
+                    {(() => {
+                      const visibleMcpCount = allowedMcpIdSet
+                        ? pl.mcpServerIds.filter((id) => allowedMcpIdSet.has(id)).length
+                        : pl.mcpServerIds.length;
+                      return isCloudMode && visibleMcpCount === 0
+                        ? `${pl.skills.length} 个 Skill`
+                        : `${pl.skills.length} 个 Skill · ${visibleMcpCount} 个 ${isCloudMode ? "连接" : "MCP"}`;
+                    })()}
                   </span>
                 </div>
                 {pl.description && (

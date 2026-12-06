@@ -268,9 +268,8 @@ export async function createControlPlaneServer(
     workspaceId: string,
     ctxOptions?: { requiredModelId?: string }
   ): Promise<string> => {
-    const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
+    const [catalog, webTools, llmToken] = await Promise.all([
       providerModelService.getEffectiveCatalog(orgId, userId),
-      orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
       webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
       authService.issueLlmExecutionToken({ orgId, userId, workspaceId })
     ]);
@@ -297,7 +296,7 @@ export async function createControlPlaneServer(
       models,
       defaultModelId,
       policy: catalog.policy,
-      mcpCatalog,
+      mcpCatalog: [],
       webTools
     };
     return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
