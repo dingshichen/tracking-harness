@@ -541,6 +541,18 @@ export class RuntimeDataService {
     }));
   }
 
+  async findUserBotRoutineBotId(
+    orgId: string,
+    ownerUserId: string,
+    routineId: string
+  ): Promise<string | null> {
+    const res = await this.db.query<{ bot_id: string | null }>(
+      "SELECT bot_id FROM cc_routines WHERE id = $1 AND org_id = $2 AND owner_user_id = $3 AND bot_id IS NOT NULL LIMIT 1",
+      [routineId, orgId, ownerUserId]
+    );
+    return res.rows[0]?.bot_id ?? null;
+  }
+
   async isUserBotRoutine(orgId: string, ownerUserId: string, routineId: string): Promise<boolean> {
     const res = await this.db.query<{ id: string }>(
       "SELECT id FROM cc_routines WHERE id = $1 AND org_id = $2 AND owner_user_id = $3 AND bot_id IS NOT NULL",

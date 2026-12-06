@@ -24550,6 +24550,10 @@ async function main() {
 
         // 在普通工作台会话按 Ctrl+O 切至 summary，切回 Bot DM 后视图密度不影响 Bot (#364)
         await chatsSec38.locator(`[data-session-id="${direct38.id}"]`).click();
+        await page38
+          .locator('[data-testid="workbench-header-title"]')
+          .filter({ hasText: "工作台对照38" })
+          .waitFor({ state: "visible", timeout: 15_000 });
         const mainCol38 = page38.locator('[data-testid="main-conversation-column"]');
         await mainCol38.waitFor({ state: "visible", timeout: 8_000 });
         for (let step = 0; step < 3; step += 1) {
@@ -24569,6 +24573,10 @@ async function main() {
 
         // 恢复工作台视图密度为 normal 以保持视觉走查干净
         await chatsSec38.locator(`[data-session-id="${direct38.id}"]`).click();
+        await page38
+          .locator('[data-testid="workbench-header-title"]')
+          .filter({ hasText: "工作台对照38" })
+          .waitFor({ state: "visible", timeout: 10_000 });
         for (let step = 0; step < 3; step += 1) {
           const curDensity = (await mainCol38.getAttribute("data-view-density"))?.trim().toLowerCase() ?? "";
           if (curDensity === "normal") break;
