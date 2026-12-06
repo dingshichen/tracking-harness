@@ -895,4 +895,206 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     expect(serialized).not.toContain("TopSecretEphemeralPrompt107");
     expect(serialized).not.toContain("BlockedPrompt107");
   }, 20_000);
+
+  it("updates org providers via PATCH /api/admin/providers/:providerId, handles direct<->env credential transitions, and toggles availability", async () => {
+    const upstream = await startMockLlmUpstream();
+    cleanups.push(() => upstream.close());
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-prov-edit-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const prevEnvKey = process.env.TH_TEST_ROTATED_ENV_KEY;
+    process.env.TH_TEST_ROTATED_ENV_KEY = "sk-from-env-secret-8888";
+
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      if (prevEnvKey === undefined) delete process.env.TH_TEST_ROTATED_ENV_KEY;
+      else process.env.TH_TEST_ROTATED_ENV_KEY = prevEnvKey;
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Provider Edit Lab",
+          email: "owner@edit.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const createdProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Initial Org OpenAI",
+          type: "openai",
+          baseUrl: upstream.baseUrl,
+          apiKey: "sk-initial-key-1111",
+          remark: "initial"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: createdProv.id,
+        modelKey: "gpt-4o-mini",
+        label: "Editable Model",
+        enabled: true
+      })
+    });
+    expect(modelRes.status).toBe(200);
+    const createdModel = (await modelRes.json()) as ControlModelSummary;
+
+    // 1. 仅更新名称与备注时应保留原有脱敏密钥
+    const patchMetaRes = await fetch(`${baseUrl}/api/admin/providers/${createdProv.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        name: "Renamed Org OpenAI",
+        remark: "updated remark"
+      })
+    });
+    expect(patchMetaRes.status).toBe(200);
+    const renamed = (await patchMetaRes.json()) as ControlProviderSummary;
+    expect(renamed.name).toBe("Renamed Org OpenAI");
+    expect(renamed.remark).toBe("updated remark");
+    expect(renamed.apiKeyMasked).toBe("sk-i...1111");
+
+    // 2. 从直接 API Key 切换至环境变量 apiKeyEnv 时，必须清空旧加密密钥并实际使用环境变量
+    const patchEnvRes = await fetch(`${baseUrl}/api/admin/providers/${createdProv.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        apiKey: "",
+        apiKeyEnv: "TH_TEST_ROTATED_ENV_KEY"
+      })
+    });
+    expect(patchEnvRes.status).toBe(200);
+    const envSwitched = (await patchEnvRes.json()) as ControlProviderSummary;
+    expect(envSwitched.apiKeyMasked).toBeNull();
+    expect(envSwitched.apiKeyEnv).toBe("TH_TEST_ROTATED_ENV_KEY");
+    expect(envSwitched.hasApiKey).toBe(true);
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+    expect(runtimeCtx.models[0]?.providerName).toBe("Renamed Org OpenAI");
+
+    const envGatewayRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${createdModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: false,
+          messages: [{ role: "user", content: "hi" }]
+        })
+      }
+    );
+    expect(envGatewayRes.status).toBe(200);
+    expect(upstream.receivedHeaders[upstream.receivedHeaders.length - 1]?.authorization).toBe(
+      "Bearer sk-from-env-secret-8888"
+    );
+
+    // 3. 停用供应商后，有效目录应隐藏其模型且网关拒绝调用；重新启用后恢复
+    const disableRes = await fetch(`${baseUrl}/api/admin/providers/${createdProv.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({ enabled: false })
+    });
+    expect(disableRes.status).toBe(200);
+    expect(((await disableRes.json()) as ControlProviderSummary).enabled).toBe(false);
+
+    const catalogAfterDisable = (await (
+      await fetch(`${baseUrl}/api/me/catalog`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as { models: unknown[] };
+    expect(catalogAfterDisable.models).toHaveLength(0);
+
+    const blockedRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${createdModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: false,
+          messages: [{ role: "user", content: "hi" }]
+        })
+      }
+    );
+    expect(blockedRes.status).toBe(403);
+
+    // 4. 重新启用并切回新的直接填写密钥，同时切换为 mock 时自动清空地址与密钥
+    await fetch(`${baseUrl}/api/admin/providers/${createdProv.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        enabled: true,
+        apiKey: "sk-rotated-direct-2222",
+        apiKeyEnv: ""
+      })
+    });
+    const toMockRes = await fetch(`${baseUrl}/api/admin/providers/${createdProv.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({ type: "mock" })
+    });
+    expect(toMockRes.status).toBe(200);
+    const mockProv = (await toMockRes.json()) as ControlProviderSummary;
+    expect(mockProv.type).toBe("mock");
+    expect(mockProv.baseUrl).toBeNull();
+    expect(mockProv.apiKeyMasked).toBeNull();
+    expect(mockProv.apiKeyEnv).toBeNull();
+
+    const auditDump = await cp.db.query<{ action: string; detail_json: unknown }>(
+      `SELECT action, detail_json FROM cc_audit_logs WHERE action = 'provider.org.update'`
+    );
+    expect(auditDump.rows.length).toBeGreaterThanOrEqual(4);
+    const auditSerialized = JSON.stringify(auditDump.rows);
+    expect(auditSerialized).not.toContain("sk-initial-key-1111");
+    expect(auditSerialized).not.toContain("sk-rotated-direct-2222");
+    expect(auditSerialized).not.toContain("sk-from-env-secret-8888");
+  }, 15_000);
 });

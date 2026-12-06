@@ -24,6 +24,7 @@ export function resolveProviderCredentialsPayload(input: {
   apiKey: string;
   apiKeyEnv: string;
   existing?: ProviderConfig;
+  clearExistingKey?: boolean;
 }): { apiKey?: string; apiKeyEnv?: string } {
   if (input.providerType === "mock") {
     return { apiKey: undefined, apiKeyEnv: undefined };
@@ -45,7 +46,9 @@ export function resolveProviderCredentialsPayload(input: {
 
   const trimmedKey = input.apiKey.trim();
   const existingDirectKey =
-    input.existing && !input.existing.apiKeyEnv ? input.existing.apiKey : undefined;
+    !input.clearExistingKey && input.existing && !input.existing.apiKeyEnv
+      ? input.existing.apiKey
+      : undefined;
   return {
     apiKey: trimmedKey || existingDirectKey || undefined,
     apiKeyEnv: undefined
@@ -64,6 +67,8 @@ export interface ProviderKeySourceFieldProps {
   onApiKeyEnvChange: (value: string) => void;
   isEditing?: boolean;
   hasExistingDirectKey?: boolean;
+  clearExistingKey?: boolean;
+  onToggleClearExistingKey?: () => void;
   apiKeyAriaLabel: string;
   apiKeyEnvAriaLabel: string;
   keySourceGroupAriaLabel?: string;
@@ -86,6 +91,8 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
   onApiKeyEnvChange,
   isEditing = false,
   hasExistingDirectKey = false,
+  clearExistingKey = false,
+  onToggleClearExistingKey,
   apiKeyAriaLabel,
   apiKeyEnvAriaLabel,
   keySourceGroupAriaLabel = "API Key 来源"
@@ -95,11 +102,28 @@ export const ProviderKeySourceField: React.FC<ProviderKeySourceFieldProps> = ({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="text-[11px] text-fg-secondary">
-          {keySource === "env"
-            ? "环境变量（apiKeyEnv）"
-            : `API Key${isEditing && hasExistingDirectKey ? "（留空则保留当前密钥）" : ""}`}
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-[11px] text-fg-secondary">
+            {keySource === "env"
+              ? "环境变量（apiKeyEnv）"
+              : `API Key${
+                  isEditing && hasExistingDirectKey
+                    ? clearExistingKey
+                      ? "（保存后将清空当前密钥）"
+                      : "（留空则保留当前密钥）"
+                    : ""
+                }`}
+          </label>
+          {keySource === "direct" && isEditing && hasExistingDirectKey && onToggleClearExistingKey && (
+            <button
+              type="button"
+              onClick={onToggleClearExistingKey}
+              className="text-[11px] font-medium text-fg-muted hover:text-fg"
+            >
+              {clearExistingKey ? "撤销清空" : "清空密钥"}
+            </button>
+          )}
+        </div>
         <div
           role="radiogroup"
           aria-label={keySourceGroupAriaLabel}

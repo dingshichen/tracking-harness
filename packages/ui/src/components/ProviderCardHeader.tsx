@@ -18,6 +18,7 @@ export interface ProviderCardHeaderProps {
   totalCount: number;
   isExpanded: boolean;
   isFetching: boolean;
+  isEditing?: boolean;
   ariaSubject: "provider" | "custom provider";
   onToggleExpand: () => void;
   onToggleEnabled: (enabled: boolean) => void;
@@ -38,6 +39,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
   totalCount,
   isExpanded,
   isFetching,
+  isEditing = false,
   ariaSubject,
   onToggleExpand,
   onToggleEnabled,
@@ -137,14 +139,16 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
         </Button>
 
         <Button
-          variant="ghost"
-          size="icon"
+          variant={isEditing ? "soft" : "secondary"}
+          size="xs"
+          active={isEditing}
           title={`编辑${subjectLabel}`}
           aria-label={`编辑${subjectLabel} ${provider.name}`}
           onClick={onEdit}
-          className="shrink-0 text-fg"
+          className="shrink-0 gap-1 whitespace-nowrap px-2"
         >
-          <Pencil className="h-3.5 w-3.5" />
+          <Pencil className="h-3 w-3" />
+          <span>编辑</span>
         </Button>
 
         <Button

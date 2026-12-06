@@ -1292,6 +1292,136 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
 
     cleanup();
 
+    // 3.5 Desktop 自定义供应商编辑表单原地展开在目标卡片内，Esc 仅取消编辑不关闭 SettingsModal，
+    //     且修改名称/协议类型会同步更新下属本地模型的 providerName 与 provider
+    let storeEditSettings: HarnessSettings = {
+      ...baseSettings,
+      providers: [
+        {
+          id: "local_prov_alpha",
+          name: "Alpha Proxy",
+          type: "openai",
+          baseUrl: "https://alpha.example.com/v1",
+          apiKey: "sk-alpha-1234",
+          enabled: true,
+          scope: "local",
+          managed: false
+        }
+      ],
+      models: [
+        {
+          id: "local_prov_alpha::gpt-4o",
+          providerId: "local_prov_alpha",
+          providerName: "Alpha Proxy",
+          provider: "openai",
+          model: "gpt-4o",
+          label: "GPT-4o",
+          enabled: true,
+          supportsVision: true,
+          supportsReasoning: false,
+          supportedReasoningEfforts: [],
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: [],
+          scope: "local",
+          managed: false
+        }
+      ]
+    };
+    const editClientMock = {
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "settings.update") {
+          const patch = params as Partial<HarnessSettings>;
+          storeEditSettings = { ...storeEditSettings, ...patch };
+          return storeEditSettings;
+        }
+        if (method === "modelCatalog.list") return { items: [], vendors: [], syncStatus: null };
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: editClientMock as never,
+      platformBridge: createBrowserPlatformBridge({ isDesktop: true, platform: "windows" }),
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u-edit-1",
+        email: "dev@edit.test",
+        displayName: "Dev",
+        platformRole: "user",
+        status: "active",
+        createdAt: new Date().toISOString()
+      },
+      executionMode: "local-daemon",
+      settingsModalOpen: true,
+      settingsFocusSection: "providers",
+      settings: storeEditSettings,
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          systemInstructionsPrefix: ""
+        },
+        defaultModelId: ""
+      }
+    });
+
+    render(<SettingsModal />);
+    const settingsDialog = screen.getByRole("dialog", { name: "设置" });
+    const alphaCard = await within(settingsDialog).findByTestId("local-provider-local_prov_alpha");
+    const editBtn = within(alphaCard).getByRole("button", { name: "编辑自定义供应商 Alpha Proxy" });
+    expect(editBtn.textContent).toContain("编辑");
+    fireEvent.click(editBtn);
+
+    // 编辑表单原地出现在该供应商卡片内；按 Esc 仅收起编辑表单，不关闭整个设置弹窗
+    const inlineForm = within(alphaCard).getByTestId("provider-form-local_prov_alpha");
+    expect(within(inlineForm).getByText("编辑本地自定义供应商")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(within(alphaCard).queryByTestId("provider-form-local_prov_alpha")).toBeNull();
+    });
+    expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
+
+    // 再次点击编辑，修改名称、协议类型与 Base URL 并保存，同步更新模型 providerName/provider
+    fireEvent.click(within(alphaCard).getByRole("button", { name: "编辑自定义供应商 Alpha Proxy" }));
+    const activeForm = within(alphaCard).getByTestId("provider-form-local_prov_alpha");
+    selectCustomSelectOption(within(activeForm).getByLabelText("自定义供应商协议类型"), "anthropic");
+    fireEvent.change(within(activeForm).getByLabelText("自定义供应商名称"), {
+      target: { value: "Alpha Claude Relay" }
+    });
+    fireEvent.change(within(activeForm).getByLabelText("自定义供应商 Base URL"), {
+      target: { value: "https://claude-relay.example.com" }
+    });
+    fireEvent.click(within(activeForm).getByRole("button", { name: "保存供应商" }));
+
+    await waitFor(() => {
+      expect(within(alphaCard).queryByTestId("provider-form-local_prov_alpha")).toBeNull();
+      expect(within(settingsDialog).getByText("Alpha Claude Relay")).toBeTruthy();
+    });
+    const updatedStoreSettings = useHarnessStore.getState().settings!;
+    expect(updatedStoreSettings.providers[0]).toMatchObject({
+      id: "local_prov_alpha",
+      name: "Alpha Claude Relay",
+      type: "anthropic",
+      baseUrl: "https://claude-relay.example.com",
+      apiKey: "sk-alpha-1234"
+    });
+    expect(updatedStoreSettings.models[0]).toMatchObject({
+      providerId: "local_prov_alpha",
+      providerName: "Alpha Claude Relay",
+      provider: "anthropic"
+    });
+
+    cleanup();
+
     // 4. 通用本地供应商表单（非中控认证模式）同样支持 apiKeyEnv 切换与 env 徽章展示
     let savedSettings: HarnessSettings = { ...baseSettings, providers: [] };
     const fakeClient = {

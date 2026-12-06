@@ -10667,7 +10667,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       ? localProviders.map((p) => (p.id === provider.id ? nextLocalProvider : p))
       : [...localProviders, nextLocalProvider];
     const nextLocalModels = localModels.map((m) =>
-      m.providerId === provider.id ? { ...m, provider: provider.type } : m
+      m.providerId === provider.id
+        ? { ...m, provider: provider.type, providerName: provider.name }
+        : m
     );
     const activeModelId = pickNextActiveModelId({
       ...settings,

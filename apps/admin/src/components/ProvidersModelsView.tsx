@@ -17,6 +17,7 @@ import type {
   ControlModelSummary,
   ControlModelUpsertInput,
   ControlProviderSummary,
+  ControlProviderUpsertInput,
   DiscoveredModel,
   LlmProviderId,
   ModelCatalogEntry,
@@ -38,6 +39,7 @@ import {
 import { AdminModal, InlineConfirmAction, PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
+import { OrgProviderEditorForm } from "./OrgProviderEditorForm.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
   { id: "openai", label: "OpenAI / 兼容协议", placeholderUrl: "https://api.openai.com/v1" },
@@ -98,6 +100,7 @@ export const ProvidersModelsView: React.FC<{
   const [catalogEntries, setCatalogEntries] = useState<ModelCatalogEntry[]>([]);
   const [catalogSyncStatus, setCatalogSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [editingProvider, setEditingProvider] = useState<ControlProviderSummary | null>(null);
   const [modelModal, setModelModal] = useState<ModelModalState | null>(null);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
   const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
@@ -145,7 +148,7 @@ export const ProvidersModelsView: React.FC<{
   }, []);
 
   useEffect(() => {
-    if (!formOpen || !canWrite) return;
+    if (!formOpen || !canWrite || Boolean(editingProvider) || Boolean(modelModal)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       if (e.key === "Escape") {
@@ -155,7 +158,7 @@ export const ProvidersModelsView: React.FC<{
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [formOpen, canWrite]);
+  }, [formOpen, canWrite, editingProvider, modelModal]);
 
   const handleCreateProvider = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,6 +225,57 @@ export const ProvidersModelsView: React.FC<{
     });
   };
 
+  const handleOpenEditProvider = (prov: ControlProviderSummary) => {
+    if (!canWrite) return;
+    setFormOpen(false);
+    setConfirmDeleteProviderId(null);
+    setEditingProvider(prov);
+  };
+
+  const handleUpdateProvider = async (patch: Partial<ControlProviderUpsertInput>) => {
+    if (!canWrite || !editingProvider) return;
+    const targetId = editingProvider.id;
+    setError(null);
+    try {
+      const updated = await client.updateProvider(targetId, patch);
+      setCheckResults((prev) => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      setDiscoveredByProvider((prev) => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      setEditingProvider(null);
+      await load();
+      toast.success(`已更新组织供应商「${updated.name}」`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
+      throw err;
+    }
+  };
+
+  const handleToggleProviderEnabled = async (prov: ControlProviderSummary) => {
+    if (!canWrite) return;
+    await providerBusy.run(prov.id, async () => {
+      setError(null);
+      try {
+        const nextEnabled = !prov.enabled;
+        const updated = await client.updateProvider(prov.id, { enabled: nextEnabled });
+        await load();
+        toast.success(`已${updated.enabled ? "启用" : "停用"}组织供应商「${updated.name}」`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        toast.error(msg);
+      }
+    });
+  };
+
   const handleDeleteProvider = async (providerId: string) => {
     if (!canWrite) return;
     const targetName = providers.find((p) => p.id === providerId)?.name ?? providerId;
@@ -230,6 +284,7 @@ export const ProvidersModelsView: React.FC<{
       try {
         await client.deleteProvider(providerId);
         setConfirmDeleteProviderId((prev) => (prev === providerId ? null : prev));
+        if (editingProvider?.id === providerId) setEditingProvider(null);
         if (modelModal?.provider.id === providerId) setModelModal(null);
         await load();
         toast.success(`已删除组织供应商「${targetName}」`);
@@ -946,12 +1001,21 @@ export const ProvidersModelsView: React.FC<{
                     <KeyRound className="h-3.5 w-3.5 text-accent" />
                     <span className="font-semibold">{prov.name}</span>
                     <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
+                    {!prov.enabled && <StatusBadge tone="neutral" label="已停用" />}
                     {prov.apiKeyMasked && <StatusBadge tone="accent" label={prov.apiKeyMasked} />}
                     {prov.apiKeyEnv && (
                       <StatusBadge tone="neutral" label={`环境变量:${prov.apiKeyEnv}`} />
                     )}
                     {prov.baseUrl && (
                       <span className="font-code text-[11px] text-fg-muted">{prov.baseUrl}</span>
+                    )}
+                    {prov.remark && (
+                      <span
+                        className="max-w-56 truncate text-[11px] text-fg-muted"
+                        title={prov.remark}
+                      >
+                        {prov.remark}
+                      </span>
                     )}
                     {check && (
                       <StatusBadge
@@ -980,6 +1044,27 @@ export const ProvidersModelsView: React.FC<{
                         className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
                       >
                         拉取模型
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`admin-provider-toggle-btn-${prov.id}`}
+                        disabled={provBusy}
+                        onClick={() => void handleToggleProviderEnabled(prov)}
+                        className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                      >
+                        {prov.enabled ? "停用" : "启用"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`admin-provider-edit-btn-${prov.id}`}
+                        aria-label={`编辑供应商 ${prov.name}`}
+                        title="编辑供应商"
+                        disabled={provBusy}
+                        onClick={() => handleOpenEditProvider(prov)}
+                        className="flex items-center gap-1 rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>编辑</span>
                       </button>
                       <InlineConfirmAction
                         confirming={confirmDeleteProviderId === prov.id}
@@ -1228,6 +1313,23 @@ export const ProvidersModelsView: React.FC<{
             );
           })}
         </div>
+      )}
+
+      {canWrite && editingProvider && (
+        <AdminModal
+          open
+          data-testid="admin-provider-editor-modal"
+          title={`编辑组织供应商 · ${editingProvider.name}`}
+          subtitle={formatProviderTypeLabel(editingProvider.type)}
+          onClose={() => setEditingProvider(null)}
+        >
+          <OrgProviderEditorForm
+            key={editingProvider.id}
+            provider={editingProvider}
+            onSubmit={handleUpdateProvider}
+            onCancel={() => setEditingProvider(null)}
+          />
+        </AdminModal>
       )}
 
       {canWrite && modelModal && (
