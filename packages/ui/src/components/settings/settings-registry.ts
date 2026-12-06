@@ -641,10 +641,14 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
     });
   }
 
+  const allowedMcpIds = new Set(visibleMcpServers.map((s) => s.id));
   for (const plugin of ctx.settings?.plugins ?? []) {
     const id = `dyn-plugin-${plugin.id}`;
     if (seen.has(id)) continue;
     seen.add(id);
+    const pluginMcpCount = ctx.isCloudMode
+      ? plugin.mcpServerIds.filter((mcpId) => allowedMcpIds.has(mcpId)).length
+      : plugin.mcpServerIds.length;
     items.push({
       id,
       menuId: "plugins",
@@ -652,7 +656,9 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
       title: plugin.name,
       description:
         plugin.description ||
-        `插件能力包（${plugin.skills.length} Skills · ${plugin.mcpServerIds.length} ${ctx.isCloudMode ? "连接" : "连接器"}）`,
+        (ctx.isCloudMode && pluginMcpCount === 0
+          ? `插件能力包（${plugin.skills.length} Skills）`
+          : `插件能力包（${plugin.skills.length} Skills · ${pluginMcpCount} ${ctx.isCloudMode ? "连接" : "连接器"}）`),
       keywords: [plugin.name, plugin.description, ...plugin.skills, "plugin", "插件"],
       badge: "插件"
     });

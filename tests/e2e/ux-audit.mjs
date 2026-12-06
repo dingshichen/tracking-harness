@@ -1407,6 +1407,31 @@ async function main() {
           throw new Error(`云端 mcp.upsert 传入自定义 MCP 应被硬拦截，实际返回: ${JSON.stringify(blockedUpsertJson)}`);
         }
 
+        const blockedMcpUpdateRes = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "e2e-375-block-mcp-update",
+            method: "mcp.update",
+            params: {
+              id: "e2e-blocked",
+              name: "Blocked",
+              transport: "stdio",
+              command: "npx",
+              args: [],
+              enabled: true
+            }
+          })
+        });
+        const blockedMcpUpdateJson = await blockedMcpUpdateRes.json();
+        if (!blockedMcpUpdateJson.error) {
+          throw new Error(`云端 mcp.update 传入自定义 MCP 应被硬拦截，实际返回: ${JSON.stringify(blockedMcpUpdateJson)}`);
+        }
+
         const getAfterRes = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
           headers: {

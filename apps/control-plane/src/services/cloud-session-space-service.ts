@@ -4,7 +4,6 @@ import {
   filterCloudAllowedMcpServers,
   HarnessSettingsSchema,
   hasDisallowedCloudMcpServers,
-  isCloudOneClickMcpServer,
   normalizeHarnessSettings,
   restoreMaskedMcpSecrets,
   type ActiveCloudSessionItem,
@@ -1392,48 +1391,44 @@ export class CloudSessionSpaceService {
             restoreMaskedMcpSecrets(incoming, existingMcpById.get(incoming.id))
           )
         : current.mcpServers;
-
-    const baseForPlugins = (() => {
-      if (patch.plugins === undefined) return restoredMcpServers;
-      const merged = [...restoredMcpServers];
+    let nextMcpServers = restoredMcpServers;
+    let nextDisabledSkillIds = patch.disabledSkillIds ?? current.disabledSkillIds;
+    if (patch.plugins !== undefined) {
+      const allowedMcpServers = [...filterCloudAllowedMcpServers(restoredMcpServers, validationOpts)];
       for (const activeSrv of activeOneClick) {
-        if (!merged.some((s) => s.id === activeSrv.id)) {
-          merged.push(activeSrv);
+        if (!allowedMcpServers.some((s) => s.id === activeSrv.id)) {
+          allowedMcpServers.push(activeSrv);
         }
       }
-      return merged;
-    })();
-
-    const synced =
-      patch.plugins !== undefined
-        ? syncSettingsForPluginTransition(
-            current.plugins,
-            patch.plugins,
-            baseForPlugins,
-            patch.disabledSkillIds ?? current.disabledSkillIds
-          )
-        : null;
-    if (patch.plugins !== undefined) {
-      const nextMcpList = synced ? synced.mcpServers : baseForPlugins;
-      const hasDisallowedPluginTarget =
-        patch.plugins.some((pl) =>
-          pl.mcpServerIds.some(
-            (id) =>
-              !activeIdSet.has(id) ||
-              !nextMcpList.some((s) => s.id === id && isCloudOneClickMcpServer(s, validationOpts))
-          )
-        ) || nextMcpList.some((s) => s.enabled && !isCloudOneClickMcpServer(s, validationOpts));
+      const allowedMcpIdSet = new Set(
+        allowedMcpServers.filter((s) => activeIdSet.has(s.id)).map((s) => s.id)
+      );
+      const hasDisallowedPluginTarget = patch.plugins.some((pl) =>
+        pl.mcpServerIds.some((id) => !allowedMcpIdSet.has(id))
+      );
       if (hasDisallowedPluginTarget) {
         throw new HttpError(403, "CLOUD_CUSTOM_MCP_DISABLED", CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
+      const synced = syncSettingsForPluginTransition(
+        current.plugins,
+        patch.plugins,
+        allowedMcpServers,
+        nextDisabledSkillIds
+      );
+      const syncedAllowedById = new Map(synced.mcpServers.map((s) => [s.id, s]));
+      const nextById = new Map(restoredMcpServers.map((s) => [s.id, s]));
+      for (const [id, syncedSrv] of syncedAllowedById.entries()) {
+        const existing = nextById.get(id);
+        nextById.set(id, existing ? { ...existing, enabled: syncedSrv.enabled } : syncedSrv);
+      }
+      nextMcpServers = Array.from(nextById.values());
+      nextDisabledSkillIds = synced.disabledSkillIds;
     }
     const parsed = HarnessSettingsSchema.parse({
       ...current,
       ...patch,
-      mcpServers: synced ? synced.mcpServers : restoredMcpServers,
-      disabledSkillIds: synced
-        ? synced.disabledSkillIds
-        : (patch.disabledSkillIds ?? current.disabledSkillIds),
+      mcpServers: nextMcpServers,
+      disabledSkillIds: nextDisabledSkillIds,
       ...(patch.worktreePreferences
         ? {
             worktreePreferences: {

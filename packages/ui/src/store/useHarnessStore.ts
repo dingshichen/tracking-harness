@@ -3,6 +3,7 @@ import {
   classifyLibraryCategoryFromPath,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   extractLeadingSlashSkillToken,
+  filterCloudAllowedMcpServers,
   formatSessionExport,
   getEnabledModels,
   inferMimeTypeFromFilename,
@@ -1949,7 +1950,8 @@ function buildHydrationPatchFromBucket(
     sessionSyncConflict: null,
     dismissedSyncBannerSessionId: null,
     backgroundRefreshError: null,
-    deepLinkError: null
+    deepLinkError: null,
+    mcpCapabilitiesByServer: {}
   };
 
   if (!cachedBucket) {
@@ -3789,11 +3791,23 @@ async function executeControlCenterSignIn(
 function buildPresetFromCurrentState(
   state: Pick<
     HarnessUiState,
-    "environment" | "settings" | "sessions" | "activeSessionId" | "pendingSessionPermissionMode"
+    | "environment"
+    | "settings"
+    | "sessions"
+    | "activeSessionId"
+    | "pendingSessionPermissionMode"
+    | "executionMode"
   >,
   meta: { id: string; name: string; createdAt: string }
 ): EnvironmentPreset {
-  const { environment, settings, sessions, activeSessionId, pendingSessionPermissionMode } = state;
+  const {
+    environment,
+    settings,
+    sessions,
+    activeSessionId,
+    pendingSessionPermissionMode,
+    executionMode
+  } = state;
   if (!environment) {
     throw new Error("当前运行环境信息尚未就绪。");
   }
@@ -3809,11 +3823,15 @@ function buildPresetFromCurrentState(
       : environment.activeRoot
         ? [environment.activeRoot]
         : [];
+  const visibleServers =
+    executionMode === "cloud"
+      ? filterCloudAllowedMcpServers(settings?.mcpServers ?? [])
+      : (settings?.mcpServers ?? []);
   return {
     id: meta.id,
     name: meta.name,
     workspaceRoots,
-    connectorIds: (settings?.mcpServers ?? []).filter((s) => s.enabled).map((s) => s.id),
+    connectorIds: visibleServers.filter((s) => s.enabled).map((s) => s.id),
     permissionMode,
     createdAt: meta.createdAt
   };
@@ -3824,11 +3842,15 @@ async function syncPresetMcpConnectors(
   set: (partial: Partial<HarnessUiState>) => void,
   preset: EnvironmentPreset
 ): Promise<void> {
-  const { client } = get();
+  const { client, executionMode } = get();
   const currentSettings = get().settings;
   if (!currentSettings) return;
   const desiredIds = new Set(preset.connectorIds);
-  const changedServers = (currentSettings.mcpServers ?? []).filter(
+  const candidateServers =
+    executionMode === "cloud"
+      ? filterCloudAllowedMcpServers(currentSettings.mcpServers ?? [])
+      : (currentSettings.mcpServers ?? []);
+  const changedServers = candidateServers.filter(
     (srv) => srv.enabled !== desiredIds.has(srv.id)
   );
   if (changedServers.length === 0) return;
@@ -4633,6 +4655,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? controlCenterClient.getMe().catch(() => null)
         : Promise.resolve(null);
     const mcpOAuthPromise =
+      get().executionMode !== "cloud" &&
       typeof controlCenterClient.listMcpOAuthConnections === "function"
         ? controlCenterClient.listMcpOAuthConnections().catch(() => null)
         : Promise.resolve(null);

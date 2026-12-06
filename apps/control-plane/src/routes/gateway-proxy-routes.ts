@@ -328,6 +328,62 @@ const READONLY_EMPTY_LIST_METHODS = new Set([
   "trace.listRuns"
 ]);
 
+const CLOUD_BLOCKED_WS_MCP_METHODS = new Set([
+  "mcp.upsert",
+  "mcp.add",
+  "mcp.update",
+  "mcp.delete",
+  "mcp.toggle",
+  "mcp.test",
+  "mcp.listCapabilities",
+  "mcp.readResource",
+  "mcp.getPrompt"
+]);
+
+/**
+ * 校验客户端经由 WebSocket `/ws` 发往云端沙箱的 JSON-RPC 帧是否触及自定义连接或受限 MCP 操作。
+ * 命中时网关直接拦截拒绝，防止绕过 HTTP `/rpc` 校验直达沙箱实例。
+ * @author ding.shichen
+ */
+function checkBlockedCloudWsRpcFrame(raw: string): { id: unknown; message: string } | null {
+  let msg: unknown;
+  try {
+    msg = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+    return null;
+  }
+  const obj = msg as { id?: unknown; method?: unknown; params?: unknown };
+  const method = typeof obj.method === "string" ? obj.method : "";
+  if (!method) return null;
+  const rpcId = obj.id ?? null;
+
+  if (CLOUD_BLOCKED_WS_MCP_METHODS.has(method)) {
+    return { id: rpcId, message: CLOUD_CUSTOM_MCP_DISABLED_REASON };
+  }
+  if (method === "settings.update" && obj.params && typeof obj.params === "object") {
+    const paramsObj = obj.params as { mcpServers?: unknown; plugins?: unknown };
+    if (paramsObj.mcpServers !== undefined) {
+      return { id: rpcId, message: CLOUD_CUSTOM_MCP_DISABLED_REASON };
+    }
+    if (Array.isArray(paramsObj.plugins)) {
+      const hasMcpTarget = paramsObj.plugins.some(
+        (pl) =>
+          pl &&
+          typeof pl === "object" &&
+          Array.isArray((pl as { mcpServerIds?: unknown }).mcpServerIds) &&
+          (pl as { mcpServerIds: unknown[] }).mcpServerIds.length > 0
+      );
+      if (hasMcpTarget) {
+        return { id: rpcId, message: CLOUD_CUSTOM_MCP_DISABLED_REASON };
+      }
+    }
+  }
+  return null;
+}
+
 async function buildEncodedRuntimeContext(
   deps: GatewayProxyDeps,
   orgId: string,
@@ -336,9 +392,8 @@ async function buildEncodedRuntimeContext(
   reqHost?: string,
   proto?: string
 ): Promise<string> {
-  const [catalog, mcpCatalog, webTools, llmToken, effectiveCloudMcp] = await Promise.all([
+  const [catalog, webTools, llmToken, effectiveCloudMcp] = await Promise.all([
     deps.providerModelService.getEffectiveCatalog(orgId, userId),
-    deps.orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
     deps.webToolsService.getManagedRuntimeConfig(
       orgId,
       deps.resolveWebToolsGatewayUrl(reqHost, proto)
@@ -364,7 +419,7 @@ async function buildEncodedRuntimeContext(
     models: catalog.models,
     defaultModelId: catalog.defaultModelId,
     policy: catalog.policy,
-    mcpCatalog,
+    mcpCatalog: [],
     webTools,
     ...(enabledCloudConnections.length > 0 ? { cloudConnections: enabledCloudConnections } : {}),
     ...(allowedEndpoints ? { cloudOneClickEndpoints: allowedEndpoints } : {})
@@ -448,11 +503,17 @@ function hydrateManagedSettings(
     ? base.activeModelId
     : (catalog.defaultModelId ?? managedModels.find((m) => m.enabled)?.id ?? base.activeModelId);
 
+  const allowedMcpServers =
+    effectiveCloudMcpServers ?? filterCloudAllowedMcpServers(base.mcpServers);
+  const allowedMcpIdSet = new Set(allowedMcpServers.map((s) => s.id));
+
   return {
     ...base,
-    mcpServers: (effectiveCloudMcpServers ?? filterCloudAllowedMcpServers(base.mcpServers)).map(
-      redactMcpServerConfig
-    ),
+    mcpServers: allowedMcpServers.map(redactMcpServerConfig),
+    plugins: base.plugins.map((pl) => ({
+      ...pl,
+      mcpServerIds: pl.mcpServerIds.filter((id) => allowedMcpIdSet.has(id))
+    })),
     providers: Array.from(providerMap.values()),
     models: managedModels,
     permissionMode,
@@ -535,7 +596,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (method === "provider.fetchModels" || method === "provider.upsert" || method === "provider.delete") {
       return sendJsonRpcError(reply, rpcId, -32602, "Custom providers are disabled in cloud sandbox mode.");
     }
-    if (method === "mcp.upsert" || method === "mcp.add" || method === "mcp.delete") {
+    if (
+      method === "mcp.upsert" ||
+      method === "mcp.add" ||
+      method === "mcp.update" ||
+      method === "mcp.delete"
+    ) {
       return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
 
@@ -2275,6 +2341,22 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
       clientSocket.on("message", (buf) => {
         const msg = buf.toString();
+        const blockedWsRpc = checkBlockedCloudWsRpcFrame(msg);
+        if (blockedWsRpc) {
+          if (clientSocket.readyState === 1) {
+            clientSocket.send(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: blockedWsRpc.id,
+                error: {
+                  code: -32602,
+                  message: blockedWsRpc.message
+                }
+              })
+            );
+          }
+          return;
+        }
         if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
           upstreamWs.send(msg);
         } else {

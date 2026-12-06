@@ -286,9 +286,8 @@ export async function createControlPlaneServer(
     ctxOptions?: { requiredModelId?: string; allowCloudConnections?: boolean }
   ): Promise<string> => {
     const allowCloudConnections = ctxOptions?.allowCloudConnections !== false;
-    const [catalog, mcpCatalog, webTools, llmToken, effectiveCloudConnections] = await Promise.all([
+    const [catalog, webTools, llmToken, effectiveCloudConnections] = await Promise.all([
       providerModelService.getEffectiveCatalog(orgId, userId),
-      orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
       webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
       authService.issueLlmExecutionToken({
         orgId,
@@ -325,7 +324,7 @@ export async function createControlPlaneServer(
       models,
       defaultModelId,
       policy: catalog.policy,
-      mcpCatalog,
+      mcpCatalog: [],
       webTools,
       ...(allowCloudConnections && enabledCloudConnections.length > 0
         ? { cloudConnections: enabledCloudConnections }

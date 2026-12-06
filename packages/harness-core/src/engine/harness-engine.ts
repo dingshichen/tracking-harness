@@ -702,14 +702,24 @@ export class HarnessEngine {
   }
 
   private redactSettingsForClient(settings: HarnessSettings): HarnessSettings {
-    const validationOpts = this.getCloudOneClickValidationOptions();
-    const visibleMcpServers = this.isCloudManagedSandbox()
+    const isCloud = this.isCloudManagedSandbox();
+    const validationOpts = isCloud ? this.getCloudOneClickValidationOptions() : undefined;
+    const visibleMcpServers = isCloud
       ? filterCloudAllowedMcpServers(settings.mcpServers, validationOpts)
       : settings.mcpServers;
+    const allowedMcpIdSet = isCloud ? new Set(visibleMcpServers.map((s) => s.id)) : null;
     return {
       ...settings,
       mcpServers: visibleMcpServers.map(redactMcpServerConfig),
-      ...(this.isCloudManagedSandbox() ? { workspaceMcpIssues: undefined } : {})
+      ...(allowedMcpIdSet
+        ? {
+            plugins: settings.plugins.map((pl) => ({
+              ...pl,
+              mcpServerIds: pl.mcpServerIds.filter((id) => allowedMcpIdSet.has(id))
+            })),
+            workspaceMcpIssues: undefined
+          }
+        : {})
     };
   }
 
@@ -1052,52 +1062,66 @@ export class HarnessEngine {
 
     let pluginSyncChanged = false;
     if (sanitizedPatch.plugins !== undefined) {
-      const pluginSynced = syncSettingsForPluginTransition(
-        current.plugins,
-        nextPlugins,
-        nextMergedMcpServers,
-        nextDisabledSkillIds
-      );
-      nextMergedMcpServers = pluginSynced.mcpServers;
-      nextDisabledSkillIds = pluginSynced.disabledSkillIds;
-      pluginSyncChanged = pluginSynced.changedMcpOrSkills;
-
       if (isCloudSandbox) {
-        const hasDisallowedPluginTarget =
-          nextPlugins.some((pl) =>
-            pl.mcpServerIds.some(
-              (id) =>
-                !nextMergedMcpServers.some(
-                  (s) => s.id === id && isCloudOneClickMcpServer(s, cloudValidationOpts)
-                )
-            )
-          ) ||
-          nextMergedMcpServers.some(
-            (s) => s.enabled && !isCloudOneClickMcpServer(s, cloudValidationOpts)
-          );
+        const allowedCloudMcp = filterCloudAllowedMcpServers(
+          nextMergedMcpServers,
+          cloudValidationOpts
+        );
+        const allowedCloudIdSet = new Set(allowedCloudMcp.map((s) => s.id));
+        const hasDisallowedPluginTarget = nextPlugins.some((pl) =>
+          pl.mcpServerIds.some((id) => !allowedCloudIdSet.has(id))
+        );
         if (hasDisallowedPluginTarget) {
           throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
         }
-      }
-
-      const syncedById = new Map(nextMergedMcpServers.map((s) => [s.id, s]));
-      nextUserMcpServers = nextUserMcpServers.map((u) => {
-        const matched = syncedById.get(u.id);
-        return matched ? { ...u, enabled: matched.enabled } : u;
-      });
-      for (const [pid, projectBase] of projectById.entries()) {
-        if (prevUserMcpById.has(pid)) continue;
-        const matched = syncedById.get(pid);
-        if (!matched) continue;
-        const computed = computeProjectMcpOverride(
-          projectBase,
-          matched,
-          nextProjectOverrides[pid]
+        const pluginSynced = syncSettingsForPluginTransition(
+          current.plugins,
+          nextPlugins,
+          allowedCloudMcp,
+          nextDisabledSkillIds
         );
-        if (computed) {
-          nextProjectOverrides[pid] = computed;
-        } else {
-          delete nextProjectOverrides[pid];
+        const syncedAllowedById = new Map(pluginSynced.mcpServers.map((s) => [s.id, s]));
+        nextMergedMcpServers = nextMergedMcpServers.map((s) => {
+          const matched = syncedAllowedById.get(s.id);
+          return matched ? { ...s, enabled: matched.enabled } : s;
+        });
+        nextDisabledSkillIds = pluginSynced.disabledSkillIds;
+        pluginSyncChanged = pluginSynced.changedMcpOrSkills;
+
+        nextUserMcpServers = nextUserMcpServers.map((u) => {
+          const matched = syncedAllowedById.get(u.id);
+          return matched ? { ...u, enabled: matched.enabled } : u;
+        });
+      } else {
+        const pluginSynced = syncSettingsForPluginTransition(
+          current.plugins,
+          nextPlugins,
+          nextMergedMcpServers,
+          nextDisabledSkillIds
+        );
+        nextMergedMcpServers = pluginSynced.mcpServers;
+        nextDisabledSkillIds = pluginSynced.disabledSkillIds;
+        pluginSyncChanged = pluginSynced.changedMcpOrSkills;
+
+        const syncedById = new Map(nextMergedMcpServers.map((s) => [s.id, s]));
+        nextUserMcpServers = nextUserMcpServers.map((u) => {
+          const matched = syncedById.get(u.id);
+          return matched ? { ...u, enabled: matched.enabled } : u;
+        });
+        for (const [pid, projectBase] of projectById.entries()) {
+          if (prevUserMcpById.has(pid)) continue;
+          const matched = syncedById.get(pid);
+          if (!matched) continue;
+          const computed = computeProjectMcpOverride(
+            projectBase,
+            matched,
+            nextProjectOverrides[pid]
+          );
+          if (computed) {
+            nextProjectOverrides[pid] = computed;
+          } else {
+            delete nextProjectOverrides[pid];
+          }
         }
       }
     }
@@ -1106,7 +1130,11 @@ export class HarnessEngine {
       this.isCloudSandboxMcpPolicyActive() &&
       (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)
     ) {
-      for (const srv of nextMergedMcpServers) {
+      const serversToCheck =
+        isCloudSandbox && sanitizedPatch.mcpServers === undefined
+          ? filterCloudAllowedMcpServers(nextMergedMcpServers)
+          : nextMergedMcpServers;
+      for (const srv of serversToCheck) {
         if (!isCloudSandbox && !srv.enabled) continue;
         const prev = prevMergedMcpById.get(srv.id);
         const needsCheck =
@@ -1245,7 +1273,7 @@ export class HarnessEngine {
       }
     }
     const persisted = await this.driver.persistence.settings.save(merged);
-    if (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined) {
+    if (!isCloudSandbox && (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)) {
       await this.saveProjectMcpOverrides(workspaceRoot, nextProjectOverrides);
     }
     if (persisted.autoArchivePolicy?.enabled) {

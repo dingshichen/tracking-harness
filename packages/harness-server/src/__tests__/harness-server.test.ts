@@ -3772,6 +3772,13 @@ describe("harness-server (HTTP RPC + WS + SSE offline replay)", () => {
         ),
       "client A WS and SSE receive takeover.resolved(aborted)"
     );
+
+    await waitUntil(async () => {
+      const det = (await rpc("session.get", { sessionId }, clientAHeaders, 8)).result as {
+        session: { status: string };
+      };
+      return det.session.status === "idle";
+    }, "session idle after aborted takeover");
   }, 25_000);
 
   it("broadcasts control.transferred on original device reclaim and rejects displaced client over WS/SSE (#212)", async () => {
