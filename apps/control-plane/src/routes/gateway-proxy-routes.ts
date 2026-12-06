@@ -1874,7 +1874,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const asset = await deps.superagentOrchestrator.botDirectory.getBotAvatarAsset(
       ctx.activeOrg.id,
       ctx.user.id,
-      avatarId
+      avatarId,
+      {
+        allowOrgAdminOrAuditor:
+          ctx.orgRole === "org_admin" ||
+          ctx.orgRole === "auditor" ||
+          ctx.user.platformRole === "platform_admin"
+      }
     );
     reply.header("Content-Type", asset.mimeType);
     reply.header("X-Content-Type-Options", "nosniff");

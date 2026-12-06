@@ -18,6 +18,7 @@ import { assertOrgRole, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
+import type { BotDirectoryService } from "../chat/bot-directory-service.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
@@ -36,6 +37,7 @@ export interface AdminRoutesDeps {
   orgUserService: OrgUserService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
+  botDirectoryService?: BotDirectoryService;
   sandboxUpgradeService?: SandboxUpgradeService;
   lifecycle?: ControlPlaneLifecycleController;
   providerModelService: ProviderModelService;
@@ -206,6 +208,97 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       sourceIp: ctx.sourceIp
     });
     return { revoked };
+  });
+
+  // --- 组织内 Bot 名单与管理员处置 ---
+  app.get("/api/admin/bots", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botDirectoryService) {
+      return { items: [], total: 0 };
+    }
+    const q = (req.query ?? {}) as {
+      query?: string;
+      ownerUserId?: string;
+      status?: string;
+      limit?: string;
+      offset?: string;
+    };
+    const status = q.status === "active" || q.status === "disabled" ? q.status : undefined;
+    const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
+    return deps.botDirectoryService.listOrgBotsPaginated(ctx.activeOrg.id, {
+      query: q.query,
+      ownerUserId: q.ownerUserId,
+      status,
+      limit,
+      offset
+    });
+  });
+
+  app.get("/api/admin/bots/:botId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botDirectoryService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botDirectoryService.getOrgBotProfile(ctx.activeOrg.id, botId);
+  });
+
+  app.post("/api/admin/bots/:botId/disable", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botDirectoryService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botDirectoryService.setBotStatusAsAdmin(
+      ctx.activeOrg.id,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      botId,
+      "disabled"
+    );
+  });
+
+  app.post("/api/admin/bots/:botId/enable", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botDirectoryService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botDirectoryService.setBotStatusAsAdmin(
+      ctx.activeOrg.id,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      botId,
+      "active"
+    );
+  });
+
+  app.delete("/api/admin/bots/:botId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botDirectoryService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botDirectoryService.deleteBotAsAdmin(
+      ctx.activeOrg.id,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      botId
+    );
   });
 
   // --- 会话空间与实例治理 ---

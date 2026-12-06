@@ -634,6 +634,7 @@ export async function createControlPlaneServer(
     orgUserService,
     workspaceService,
     cloudSessionSpaceService,
+    botDirectoryService: superagentOrchestrator.botDirectory,
     sandboxUpgradeService,
     lifecycle,
     providerModelService,

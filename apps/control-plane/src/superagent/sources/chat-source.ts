@@ -6,6 +6,7 @@ import type { BotDirectoryService } from "../../chat/bot-directory-service.js";
 import type { ChatEventStore } from "../../chat/chat-event-store.js";
 import {
   formatMessagePreview,
+  isBotDisabled,
   mapBotAvatar,
   type BotRow,
   type ChatSessionRow
@@ -57,7 +58,7 @@ export async function buildChatTriggersForMessage(params: {
   let mentions = new Set<string>();
   if (session.kind === "bot_dm" && session.bot_id) {
     const res = await db.query<Pick<BotRow, "id" | "name">>(
-      "SELECT id, name FROM cc_bots WHERE id = $1 LIMIT 1",
+      "SELECT id, name FROM cc_bots WHERE id = $1 AND status = 'active' LIMIT 1",
       [session.bot_id]
     );
     bots = res.rows;
@@ -65,7 +66,7 @@ export async function buildChatTriggersForMessage(params: {
     const res = await db.query<{ id: string; name: string; participant_type: "user" | "bot" }>(
       `SELECT p.participant_id AS id, p.participant_type, COALESCE(b.name, u.display_name) AS name
        FROM cc_session_participants p
-       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
+       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id AND b.status = 'active'
        LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
        WHERE p.session_id = $1 AND (b.id IS NOT NULL OR u.id IS NOT NULL)`,
       [session.id]
@@ -160,6 +161,9 @@ export function createChatChannelDeliverer(deps: {
     const bot = await deps.botDirectory.getBotRow(input.botId);
     if (!bot) {
       return { ok: false, permanent: true, reason: "Bot deleted" };
+    }
+    if (isBotDisabled(bot)) {
+      return { ok: false, permanent: true, reason: "Bot disabled by admin" };
     }
 
     if (session.kind === "group") {
