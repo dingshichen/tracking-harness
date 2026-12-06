@@ -2231,4 +2231,190 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       container.querySelector('[data-tool-call-id="tc-415-cmd-2"]')?.getAttribute("data-tool-status")
     ).toBe("complete");
   });
+
+  it("跨消息重复 tool.started 与同 runId 统计胶囊在回放和实时流路径下自动去重 (#415)", async () => {
+    const sessReplay = makeSessionSummary("sess-415-replay", "Replay Duplicate Tools");
+    const sessLive = makeSessionSummary("sess-415-live", "Live Duplicate Tools");
+    const ts = "2026-12-06T10:00:00.000Z";
+
+    const traceRun = {
+      runId: "run-415",
+      sessionId: sessReplay.id,
+      traceLevel: "summary" as const,
+      status: "completed" as const,
+      userPromptPreview: "Run git status",
+      startedAt: ts,
+      endedAt: ts,
+      totalDurationMs: 1200,
+      activeDurationMs: 900,
+      waitDurationMs: 300,
+      llmCallCount: 2,
+      llmDurationMs: 700,
+      toolCallCount: 1,
+      toolDurationMs: 25,
+      payloadBytes: 0,
+      modelLabel: "Mock Agent",
+      source: "mock" as const
+    };
+
+    const replayEvents: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: sessReplay.id,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "message.user", messageId: "u-415", content: "Run git status", attachments: [] }
+      },
+      {
+        seq: 2,
+        sessionId: sessReplay.id,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-dup-exec",
+          toolName: "execute",
+          args: { command: "git status" },
+          category: "shell",
+          messageId: "ast-415-1"
+        }
+      },
+      {
+        seq: 3,
+        sessionId: sessReplay.id,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-dup-exec",
+          toolName: "execute",
+          args: { command: "git status" },
+          category: "shell",
+          messageId: "ast-415-2"
+        }
+      },
+      {
+        seq: 4,
+        sessionId: sessReplay.id,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-dup-exec",
+          toolName: "execute",
+          result: "clean",
+          durationMs: 25,
+          isError: false,
+          messageId: "ast-415-2"
+        }
+      },
+      {
+        seq: 5,
+        sessionId: sessReplay.id,
+        runId: "run-415",
+        timestamp: ts,
+        event: {
+          type: "message.completed",
+          messageId: "ast-415-2",
+          content: "Done."
+        }
+      },
+      {
+        seq: 6,
+        sessionId: sessReplay.id,
+        runId: "run-415",
+        timestamp: ts,
+        event: { type: "session.status", status: "idle" }
+      }
+    ];
+
+    const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get" && params?.sessionId === sessReplay.id) {
+        return {
+          session: sessReplay,
+          events: replayEvents,
+          todos: [],
+          diffs: [],
+          artifacts: []
+        };
+      }
+      if (method === "trace.listRuns") {
+        return { runs: [traceRun] };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sessReplay, sessLive],
+      activeSessionId: sessLive.id,
+      activeSessionStatus: "running",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0,
+      traceRuns: []
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 实时流路径：跨消息重复收到同一 toolCallId 的 tool.started 不追加副本，收到 tool.completed 后变为完成态
+    act(() => {
+      for (const env of replayEvents.slice(0, 3)) {
+        useHarnessStore.getState().applyEventEnvelope({
+          ...env,
+          sessionId: sessLive.id
+        });
+      }
+    });
+
+    const liveTools = useHarnessStore.getState().messages.flatMap((m) => m.toolCalls);
+    expect(liveTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
+    expect(liveTools[0]?.status).toBe("running");
+
+    act(() => {
+      for (const env of replayEvents.slice(3)) {
+        useHarnessStore.getState().applyEventEnvelope({
+          ...env,
+          sessionId: sessLive.id
+        });
+      }
+    });
+
+    const completedLiveTools = useHarnessStore.getState().messages.flatMap((m) => m.toolCalls);
+    expect(completedLiveTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
+    expect(completedLiveTools[0]?.status).toBe("complete");
+
+    // 2. 回放路径：历史日志中跨消息的重复 tool.started 自动去重，且同 runId 仅显示 1 枚统计胶囊
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessReplay.id, false);
+    });
+    act(() => {
+      useHarnessStore.setState({ traceRuns: [traceRun] });
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("msg-trace-summary-pill")).toHaveLength(1);
+    });
+    const replayedTools = useHarnessStore.getState().messages.flatMap((m) => m.toolCalls);
+    expect(replayedTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
+    expect(replayedTools[0]?.status).toBe("complete");
+    for (const toggle of screen.getAllByTestId("agent-activity-toggle")) {
+      if (toggle.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(toggle);
+      }
+    }
+    expect(screen.queryByText(/正在执行命令/)).toBeNull();
+    const executeCapsules = container.querySelectorAll('[data-tool-name="execute"]');
+    expect(executeCapsules).toHaveLength(1);
+    expect(executeCapsules[0]?.getAttribute("data-tool-status")).toBe("complete");
+    expect(container.querySelectorAll('[data-testid="msg-trace-summary-pill"]')).toHaveLength(1);
+  });
 });
