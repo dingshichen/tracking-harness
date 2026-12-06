@@ -18,8 +18,6 @@ import {
 import {
   createMiddleware,
   modelFallbackMiddleware,
-  todoListMiddleware,
-  toolCallLimitMiddleware,
   type HITLRequest,
   type InterruptOnConfig
 } from "langchain";
@@ -155,6 +153,15 @@ import {
 } from "../middleware/execution-tracer.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { createToolPermissionMiddleware } from "../middleware/tool-permissions.js";
+import {
+  createHarnessTodoListMiddleware,
+  createToolCallLimitMiddleware,
+  extractTodosFromUpdateValue,
+  extractTodosFromWriteTodosToolCompletion,
+  normalizeRawTodos,
+  reconcileTodosOnRunCompletion,
+  serializeTodosSignature
+} from "../middleware/todo-sync.js";
 import { createWebToolsMiddleware } from "../middleware/web-tools.js";
 import { HarnessTraceLogger } from "../trace/trace-logger.js";
 import {
@@ -217,6 +224,12 @@ export interface HarnessEngineOptions {
   webToolsFetchImpl?: typeof fetch;
   /** 可选显式注入的追踪双通道日志器。 */
   traceLogger?: HarnessTraceLogger;
+  /** 可选业务工具调用限额配置（默认 threadLimit=200、runLimit=40，`write_todos` 豁免）。 */
+  toolCallLimit?: {
+    threadLimit?: number;
+    runLimit?: number;
+    exemptRunLimit?: number;
+  };
 }
 
 interface PendingInterruptInfo {
@@ -234,7 +247,7 @@ interface ResolvedModelExecutionTarget {
 
 const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
 - Keep responses concise, structured, and verified against actual tool outputs.
-- Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress.
+- Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress. Whenever a step completes or transitions to the next step, call \`write_todos\` immediately (you may batch it once in the same turn alongside your next action tool call) to mark finished items \`completed\` and advance the active item to \`in_progress\`; before writing your final response, reconcile every created todo item so no finished work remains stuck in \`in_progress\` or \`pending\`.
 - When you need to understand repository structure, locate implementations, or run multi-step searches before editing files (especially when not confident the first query will hit), delegate read-only investigation to the \`explore\` subagent via \`task\` (optionally noting depth \`quick\`, \`medium\` [default], or \`very thorough\`) so raw searches stay isolated from the main conversation; keep file modifications, shell commands, or multi-step implementation in the main agent or \`general-purpose\`, and use \`code-reviewer\` for diff/code review.
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
@@ -326,6 +339,11 @@ export class HarnessEngine {
   private readonly mcpSecurityPolicy?: McpSecurityPolicy;
   private readonly webToolsFetchImpl?: typeof fetch;
   private readonly traceLogger: HarnessTraceLogger;
+  private readonly toolCallLimit: {
+    threadLimit: number;
+    runLimit: number;
+    exemptRunLimit: number;
+  };
   private readonly activeRunTracers = new Map<string, RunExecutionTracer>();
   private localUsageWriteQueue: Promise<void> = Promise.resolve();
 
@@ -345,6 +363,11 @@ export class HarnessEngine {
       new HarnessTraceLogger({
         logFilePath: defaultTraceLogPath
       });
+    this.toolCallLimit = {
+      threadLimit: options.toolCallLimit?.threadLimit ?? 200,
+      runLimit: options.toolCallLimit?.runLimit ?? 40,
+      exemptRunLimit: options.toolCallLimit?.exemptRunLimit ?? 20
+    };
     this.modelFactoryOptions = options.modelFactoryOptions ?? {};
     this.storeAdapter = new DriverLangGraphStore(this.driver.persistence.kvStore);
     const normalizedDefaults = normalizeHarnessSettings({
@@ -4060,11 +4083,31 @@ export class HarnessEngine {
       let accumulatedText = "";
       let accumulatedReasoning = "";
       const toolStartTimes = new Map<string, number>();
+      const effectiveExistingEvents = resolveEffectiveEvents(existingEvents);
       const completedToolCallIds = new Set<string>(
-        resolveEffectiveEvents(existingEvents).flatMap((env) =>
+        effectiveExistingEvents.flatMap((env) =>
           env.event.type === "tool.completed" ? [env.event.toolCallId] : []
         )
       );
+      let latestTodos: TodoItem[] = [];
+      for (const env of effectiveExistingEvents) {
+        if (env.event.type === "todo.updated") {
+          latestTodos = env.event.items;
+        }
+      }
+      let todosTouchedInRun = false;
+      let executedToolInRun = false;
+      let lastEmittedTodosSignature = serializeTodosSignature(latestTodos);
+      const emitTodosIfChanged = async (items: TodoItem[]): Promise<void> => {
+        const nextSignature = serializeTodosSignature(items);
+        if (nextSignature === lastEmittedTodosSignature) return;
+        latestTodos = items;
+        lastEmittedTodosSignature = nextSignature;
+        await this.emitEvent(sessionId, runId, {
+          type: "todo.updated",
+          items
+        });
+      };
       const activeTaskToolCallIds: string[] = [];
       const toolAssembler = new ToolCallStreamAssembler();
       const thinkParser = new ThinkTagStreamParser();
@@ -4190,6 +4233,15 @@ export class HarnessEngine {
           messageId: assistantMessageId,
           ...(parentToolCallId ? { parentToolCallId } : {})
         });
+        if (!parentToolCallId && toolMsg.name === "write_todos" && toolMsg.status !== "error") {
+          todosTouchedInRun = true;
+          const completedTodos = extractTodosFromWriteTodosToolCompletion(toolMsg, resolvedArgs);
+          if (completedTodos !== null) {
+            await emitTodosIfChanged(completedTodos);
+          }
+        } else if (!parentToolCallId && toolMsg.status !== "error") {
+          executedToolInRun = true;
+        }
       };
 
       try {
@@ -4356,26 +4408,10 @@ export class HarnessEngine {
                     }
                   }
                 }
-                if ("todos" in nodeVal) {
-                  const rawTodos = (
-                    nodeVal as { todos?: Array<{ content: string; status: string }> }
-                  ).todos;
-                  if (Array.isArray(rawTodos)) {
-                    const mapped: TodoItem[] = rawTodos.map((t, i) => ({
-                      id: `todo_${i}`,
-                      content: t.content,
-                      status:
-                        t.status === "completed" ||
-                        t.status === "in_progress" ||
-                        t.status === "cancelled"
-                          ? t.status
-                          : "pending"
-                    }));
-                    await this.emitEvent(sessionId, runId, {
-                      type: "todo.updated",
-                      items: mapped
-                    });
-                  }
+                const updatedTodos = extractTodosFromUpdateValue(nodeVal);
+                if (updatedTodos !== null) {
+                  todosTouchedInRun = true;
+                  await emitTodosIfChanged(updatedTodos);
                 }
               }
             }
@@ -4433,9 +4469,40 @@ export class HarnessEngine {
       }
 
       if (!sawInterrupt && !controller.signal.aborted) {
-        const stateSnapshot = await agent.graph
+        let stateSnapshot = await agent.graph
           .getState({ configurable: { thread_id: sessionId } })
           .catch(() => null);
+        const snapshotTodos = normalizeRawTodos(
+          (stateSnapshot?.values as { todos?: unknown } | undefined)?.todos
+        );
+        if (snapshotTodos !== null && (snapshotTodos.length > 0 || latestTodos.length > 0)) {
+          await emitTodosIfChanged(snapshotTodos);
+        }
+        if (emittedAssistantMessage && (todosTouchedInRun || executedToolInRun)) {
+          const reconciledTodos = reconcileTodosOnRunCompletion(latestTodos);
+          if (reconciledTodos) {
+            await emitTodosIfChanged(reconciledTodos);
+            const updatedConfig = await agent.graph
+              .updateState(
+                { configurable: { thread_id: sessionId } },
+                {
+                  todos: reconciledTodos.map((item) => ({
+                    content: item.content,
+                    status: item.status === "cancelled" ? "completed" : item.status
+                  }))
+                }
+              )
+              .catch(() => null);
+            if (updatedConfig) {
+              const refreshedSnapshot = await agent.graph
+                .getState({ configurable: { thread_id: sessionId } })
+                .catch(() => null);
+              if (refreshedSnapshot) {
+                stateSnapshot = refreshedSnapshot;
+              }
+            }
+          }
+        }
         const checkpointId =
           typeof stateSnapshot?.config?.configurable?.checkpoint_id === "string"
             ? stateSnapshot.config.configurable.checkpoint_id
@@ -5111,8 +5178,13 @@ export class HarnessEngine {
         )
       }),
       dynamicAssetsRefreshMiddleware,
-      todoListMiddleware(),
-      toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
+      createHarnessTodoListMiddleware(),
+      createToolCallLimitMiddleware({
+        threadLimit: this.toolCallLimit.threadLimit,
+        runLimit: this.toolCallLimit.runLimit,
+        exemptToolNames: ["write_todos"],
+        exemptRunLimit: this.toolCallLimit.exemptRunLimit
+      }),
       ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
       createAutoCompactionMiddleware({
         model,
@@ -6362,8 +6434,13 @@ export class HarnessEngine {
           this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch
         )
       }),
-      todoListMiddleware(),
-      toolCallLimitMiddleware({ threadLimit: 200, runLimit: 40, exitBehavior: "continue" }),
+      createHarnessTodoListMiddleware(),
+      createToolCallLimitMiddleware({
+        threadLimit: this.toolCallLimit.threadLimit,
+        runLimit: this.toolCallLimit.runLimit,
+        exemptToolNames: ["write_todos"],
+        exemptRunLimit: this.toolCallLimit.exemptRunLimit
+      }),
       createAutoCompactionMiddleware({
         model,
         totalTokens: modelConfig.contextWindowTokens,

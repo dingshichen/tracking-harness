@@ -2582,10 +2582,14 @@ const AssistantMessageRow: React.FC = () => {
 
 export const LiveTodoStrip: React.FC = () => {
   const todos = useHarnessStore((s) => s.todos);
+  const activeSessionStatus = useHarnessStore((s) => s.activeSessionStatus);
   const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const [expanded, setExpanded] = useState(true);
   const contentId = React.useId();
   if (isImSession || todos.length === 0) return null;
+
+  const isRunning = activeSessionStatus === "running";
+  const completedCount = todos.filter((t) => t.status === "completed").length;
 
   return (
     <div data-live-todo-container className="min-w-0 shrink-0 px-6 pb-3">
@@ -2609,7 +2613,7 @@ export const LiveTodoStrip: React.FC = () => {
             className="ml-auto flex min-h-6 shrink-0 items-center gap-1 rounded-md px-1.5 py-1 transition hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
           >
             <span className="text-[10px]">
-              已完成 {todos.filter((t) => t.status === "completed").length}/{todos.length}
+              已完成 {completedCount}/{todos.length}
             </span>
             {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
           </button>
@@ -2621,17 +2625,35 @@ export const LiveTodoStrip: React.FC = () => {
             data-todo-list
           >
             {todos.map((todo) => (
-              <div key={todo.id} className="flex min-w-0 items-start gap-2 text-[12px] leading-5">
+              <div
+                key={todo.id}
+                data-todo-status={todo.status}
+                className="flex min-w-0 items-start gap-2 text-[12px] leading-5"
+              >
                 {todo.status === "completed" ? (
                   <CheckCircle2 className="mt-[3px] h-3.5 w-3.5 shrink-0 text-diff-add-fg" />
+                ) : todo.status === "cancelled" ? (
+                  <XCircle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-fg-muted" />
                 ) : todo.status === "in_progress" ? (
-                  <Loader2 className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-accent" />
+                  isRunning ? (
+                    <Loader2
+                      data-todo-spinner="active"
+                      className="mt-[3px] h-3.5 w-3.5 shrink-0 animate-spin text-accent"
+                    />
+                  ) : (
+                    <Clock
+                      data-todo-spinner="paused"
+                      className="mt-[3px] h-3.5 w-3.5 shrink-0 text-warn"
+                    />
+                  )
                 ) : (
                   <Circle className="mt-[3px] h-3.5 w-3.5 shrink-0 text-fg-muted" />
                 )}
                 <span
                   className={`min-w-0 break-words ${
-                    todo.status === "completed" ? "line-through text-fg-muted" : "text-fg"
+                    todo.status === "completed" || todo.status === "cancelled"
+                      ? "line-through text-fg-muted"
+                      : "text-fg"
                   }`}
                 >
                   {todo.content}
