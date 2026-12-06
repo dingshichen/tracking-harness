@@ -657,7 +657,7 @@ describe("apps/admin Control Center Console", () => {
 
   it.each([
     ["Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "windows.exe"],
-    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", "macos.dmg"],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)", null],
     ["Mozilla/5.0 (X11; Linux x86_64)", null]
   ])("shows a supported desktop download on the login page for %s", async (userAgent, file) => {
     const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);

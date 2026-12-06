@@ -11,8 +11,7 @@
     "build:tauri:bundle": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json",
     "build": "pnpm build:renderer",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "pack:windows": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles nsis",
-    "pack:macos": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles dmg"
+    "pack:windows": "pnpm build:renderer && tauri build --config src-tauri/tauri.conf.json --bundles nsis"
   },
   "dependencies": {
     "@novnc/novnc": "^1.7.0",
