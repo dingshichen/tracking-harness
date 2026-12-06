@@ -29,6 +29,7 @@ import {
   isSafeMcpEnvReferenceValue,
   isSensitiveMcpEntry,
   isSensitiveMcpKey,
+  type CloudConnectionStatus,
   type McpCatalogTemplate,
   type McpOAuthStatus,
   type McpServerConfig,
@@ -37,7 +38,7 @@ import {
   type OrgMcpCatalogItem,
   type PluginConfig
 } from "@tracking-harness/protocol";
-import { Button, Select } from "../primitives/index.js";
+import { Button, Input, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
 
@@ -231,63 +232,260 @@ export interface CloudOneClickConnectionItem {
   id: string;
   name: string;
   connected: boolean;
+  status?: CloudConnectionStatus;
   accountLabel?: string;
   busy?: boolean;
+  errorText?: string | null;
+  patFallbackAvailable?: boolean;
   onConnect?: () => void;
   onDisconnect?: () => void;
+  onSubmitPat?: (token: string) => Promise<void> | void;
 }
 
 /**
- * 云端一键连接展示区：列表为空时保持安静，不展示任何空态说明或自定义表单入口；
- * 存在封装连接时，未连接显示操作按钮，已连接仅安静展示名称或账号，不暴露传输方式、命令、地址或令牌字段。
+ * 云端一键连接展示区：
+ * - 未连接首屏只显示一键连接按钮，不出现个人访问令牌、客户端编号、地址、命令或说明文字；
+ * - 个人访问令牌仅作为授权进行中或失败后的退路按需展开；
+ * - 已连接时保持安静，仅展示所连账号与断开入口，断开时执行简洁后果确认；
+ * - 全程不出现「已同步」「MCP」「远程服务」「连接器」等字眼。
  *
  * @author ding.shichen
  */
 export const CloudOneClickConnectionsView: React.FC<{
   connections: readonly CloudOneClickConnectionItem[];
 }> = ({ connections }) => {
+  const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
+  const [patOpenById, setPatOpenById] = useState<Record<string, boolean>>({});
+  const [patDraftById, setPatDraftById] = useState<Record<string, string>>({});
+  const [patBusyById, setPatBusyById] = useState<Record<string, boolean>>({});
+  const [patErrorById, setPatErrorById] = useState<Record<string, string | null>>({});
+
+  useEffect(() => {
+    const connectedIds = new Set(connections.filter((c) => c.connected).map((c) => c.id));
+    setConfirmDisconnectId((prev) => (prev && connectedIds.has(prev) ? prev : null));
+    setPatOpenById((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of connectedIds) {
+        if (next[id]) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [connections]);
+
   if (connections.length === 0) {
     return <div data-testid="cloud-connections-list" />;
   }
+
+  const handlePatSubmit = async (item: CloudOneClickConnectionItem) => {
+    if (!item.onSubmitPat) return;
+    const raw = (patDraftById[item.id] ?? "").trim();
+    if (!raw) {
+      setPatErrorById((prev) => ({ ...prev, [item.id]: "请输入个人访问令牌。" }));
+      return;
+    }
+    setPatBusyById((prev) => ({ ...prev, [item.id]: true }));
+    setPatErrorById((prev) => ({ ...prev, [item.id]: null }));
+    try {
+      await item.onSubmitPat(raw);
+      setPatDraftById((prev) => ({ ...prev, [item.id]: "" }));
+      setPatOpenById((prev) => ({ ...prev, [item.id]: false }));
+    } catch (err) {
+      setPatErrorById((prev) => ({
+        ...prev,
+        [item.id]: err instanceof Error ? err.message : "连接失败，请检查令牌后重试。"
+      }));
+    } finally {
+      setPatBusyById((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
+
   return (
     <div data-testid="cloud-connections-list" className="space-y-2">
-      {connections.map((item) => (
-        <div
-          key={item.id}
-          data-testid={`cloud-connection-item-${item.id}`}
-          className="flex items-center justify-between gap-3 rounded-xl border border-subtle bg-sidebar px-3.5 py-2.5"
-        >
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-xs font-medium text-fg">{item.name}</div>
-            {item.connected && item.accountLabel && (
-              <div className="mt-0.5 truncate text-[11px] text-fg-secondary">
-                {item.accountLabel}
+      {connections.map((item) => {
+        const effStatus: CloudConnectionStatus =
+          item.status ?? (item.connected ? "connected" : "disconnected");
+        const isConnected = effStatus === "connected" || item.connected;
+        const isExpired = effStatus === "expired";
+        const isPending = effStatus === "pending";
+        const isConfirmingDisconnect = isConnected && confirmDisconnectId === item.id;
+        const isPatOpen = !isConnected && Boolean(patOpenById[item.id]);
+        const showPatFallbackTrigger =
+          !isConnected &&
+          !isPatOpen &&
+          Boolean(item.patFallbackAvailable && item.onSubmitPat) &&
+          (isPending || effStatus === "error" || Boolean(item.errorText));
+        const patBusy = Boolean(patBusyById[item.id]);
+        const patError = patErrorById[item.id];
+
+        return (
+          <div
+            key={item.id}
+            data-testid={`cloud-connection-item-${item.id}`}
+            className="space-y-2.5 rounded-xl border border-subtle bg-sidebar px-3.5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-medium text-fg">{item.name}</div>
+                {isConnected && item.accountLabel && (
+                  <div className="mt-0.5 truncate text-[11px] text-fg-secondary">
+                    {item.accountLabel}
+                  </div>
+                )}
+                {isExpired && (
+                  <div className="mt-0.5 truncate text-[11px] text-status-warn-fg">
+                    {item.accountLabel ? `${item.accountLabel} · 授权已失效` : "授权已失效"}
+                  </div>
+                )}
+                {!isConnected && !isExpired && item.errorText && (
+                  <div className="mt-0.5 break-words text-[11px] text-danger">
+                    {item.errorText}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {showPatFallbackTrigger && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid={`cloud-connection-pat-fallback-btn-${item.id}`}
+                    disabled={item.busy || patBusy}
+                    onClick={() => {
+                      setPatErrorById((prev) => ({ ...prev, [item.id]: null }));
+                      setPatOpenById((prev) => ({ ...prev, [item.id]: true }));
+                    }}
+                  >
+                    使用个人访问令牌
+                  </Button>
+                )}
+
+                {isConnected ? (
+                  item.onDisconnect ? (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      data-testid={`cloud-connection-disconnect-${item.id}`}
+                      disabled={item.busy || isConfirmingDisconnect}
+                      onClick={() => setConfirmDisconnectId(item.id)}
+                    >
+                      断开
+                    </Button>
+                  ) : null
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    data-testid={
+                      isExpired
+                        ? `cloud-connection-reconnect-${item.id}`
+                        : `cloud-connection-connect-${item.id}`
+                    }
+                    disabled={item.busy || patBusy}
+                    onClick={item.onConnect}
+                  >
+                    {item.busy ? "连接中..." : isExpired ? "重新连接" : `连接 ${item.name}`}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {isConfirmingDisconnect && (
+              <div
+                data-testid={`cloud-connection-disconnect-confirm-${item.id}`}
+                className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2.5"
+              >
+                <span className="text-[11px] text-fg-secondary">
+                  断开后，你的对话和自己的 Bot 将无法继续访问 {item.name}。
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={item.busy}
+                    onClick={() => setConfirmDisconnectId(null)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    variant="dangerSolid"
+                    size="xs"
+                    data-testid={`cloud-connection-confirm-disconnect-${item.id}`}
+                    disabled={item.busy}
+                    onClick={() => {
+                      setConfirmDisconnectId(null);
+                      item.onDisconnect?.();
+                    }}
+                  >
+                    确认断开
+                  </Button>
+                </div>
               </div>
             )}
-          </div>
-          {item.connected ? (
-            item.onDisconnect ? (
-              <Button
-                variant="secondary"
-                size="xs"
-                disabled={item.busy}
-                onClick={item.onDisconnect}
+
+            {isPatOpen && (
+              <form
+                data-testid={`cloud-connection-pat-panel-${item.id}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handlePatSubmit(item);
+                }}
+                className="space-y-2 border-t border-subtle pt-2.5"
               >
-                断开
-              </Button>
-            ) : null
-          ) : (
-            <Button
-              variant="primary"
-              size="xs"
-              disabled={item.busy}
-              onClick={item.onConnect}
-            >
-              连接 {item.name}
-            </Button>
-          )}
-        </div>
-      ))}
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="password"
+                    surface="elevated"
+                    controlSize="xs"
+                    fullWidth
+                    autoComplete="off"
+                    aria-label={`${item.name} 个人访问令牌`}
+                    data-testid={`cloud-connection-pat-input-${item.id}`}
+                    placeholder="输入个人访问令牌"
+                    value={patDraftById[item.id] ?? ""}
+                    disabled={patBusy}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPatDraftById((prev) => ({ ...prev, [item.id]: val }));
+                      if (patError) {
+                        setPatErrorById((prev) => ({ ...prev, [item.id]: null }));
+                      }
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={patBusy}
+                    onClick={() => {
+                      setPatOpenById((prev) => ({ ...prev, [item.id]: false }));
+                      setPatDraftById((prev) => ({ ...prev, [item.id]: "" }));
+                      setPatErrorById((prev) => ({ ...prev, [item.id]: null }));
+                    }}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="xs"
+                    data-testid={`cloud-connection-pat-submit-${item.id}`}
+                    disabled={patBusy}
+                  >
+                    {patBusy ? "连接中..." : "确认连接"}
+                  </Button>
+                </div>
+                {patError && (
+                  <div className="break-words text-[11px] text-danger">{patError}</div>
+                )}
+              </form>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -308,7 +506,12 @@ export const SettingsMcpSection: React.FC<{
     effectiveCatalog,
     mcpOAuthConnections,
     mcpCapabilitiesByServer,
+    cloudConnections: storeCloudConnections,
     loadMcpOAuthConnections,
+    loadCloudConnections,
+    startCloudConnectionOAuth,
+    connectCloudConnectionPat,
+    disconnectCloudConnection,
     loadMcpCapabilities,
     startMcpOAuthFlow,
     completeMcpOAuthCallback,
@@ -357,6 +560,8 @@ export const SettingsMcpSection: React.FC<{
   const [oauthBusyById, setOauthBusyById] = useState<Record<string, boolean>>({});
   const [pendingOAuthStateById, setPendingOAuthStateById] = useState<Record<string, string>>({});
   const [manualOAuthCodeById, setManualOAuthCodeById] = useState<Record<string, string>>({});
+  const [cloudBusyById, setCloudBusyById] = useState<Record<string, boolean>>({});
+  const [cloudErrorById, setCloudErrorById] = useState<Record<string, string | null>>({});
 
   const mcpSectionRef = useRef<HTMLElement>(null);
   const addMcpButtonRef = useRef<HTMLButtonElement>(null);
@@ -575,26 +780,45 @@ export const SettingsMcpSection: React.FC<{
     setMcpFormOpen(true);
   };
 
+  const hasExternalCloudConnections = cloudConnections !== undefined;
+
   useEffect(() => {
     if (!modalOpen) {
       resetMcpForm();
       setTemplatesOpen(false);
       setMcpFeedback(null);
       setExpandedCapsById({});
+      setCloudBusyById({});
+      setCloudErrorById({});
       return;
     }
-    if (authStatus === "authenticated" && executionMode !== "cloud") {
-      void loadMcpOAuthConnections();
-    }
-    if (settingsFocusSection === "mcp") {
-      clearSettingsFocusSection();
-      mcpSectionRef.current?.scrollIntoView?.({ block: "nearest" });
-      if (executionMode !== "cloud") {
-        if ((settings?.mcpServers ?? []).length === 0) {
-          openAddMcpForm();
-        } else {
-          addMcpButtonRef.current?.focus();
+    if (authStatus === "authenticated") {
+      if (executionMode === "cloud") {
+        if (!hasExternalCloudConnections) {
+          void loadCloudConnections();
         }
+      } else {
+        void loadMcpOAuthConnections();
+      }
+    }
+  }, [
+    modalOpen,
+    authStatus,
+    executionMode,
+    hasExternalCloudConnections,
+    loadCloudConnections,
+    loadMcpOAuthConnections
+  ]);
+
+  useEffect(() => {
+    if (!modalOpen || settingsFocusSection !== "mcp") return;
+    clearSettingsFocusSection();
+    mcpSectionRef.current?.scrollIntoView?.({ block: "nearest" });
+    if (executionMode !== "cloud") {
+      if ((settings?.mcpServers ?? []).length === 0) {
+        openAddMcpForm();
+      } else {
+        addMcpButtonRef.current?.focus();
       }
     }
   }, [modalOpen, settingsFocusSection, settings?.mcpServers?.length, executionMode, clearSettingsFocusSection]);
@@ -606,9 +830,74 @@ export const SettingsMcpSection: React.FC<{
     }
   }, [mcpFormOpen]);
 
-  if (!settings) return null;
-
   if (executionMode === "cloud") {
+    const resolvedCloudItems: readonly CloudOneClickConnectionItem[] =
+      cloudConnections !== undefined
+        ? cloudConnections
+        : authStatus === "authenticated"
+          ? (storeCloudConnections.length > 0
+              ? storeCloudConnections
+              : [
+                  {
+                    id: "github" as const,
+                    name: "GitHub",
+                    status: "disconnected" as const,
+                    connected: false,
+                    accountLabel: null,
+                    accountLogin: null,
+                    accountName: null,
+                    accountAvatarUrl: null,
+                    authMethod: null,
+                    oauthAvailable: true,
+                    patFallbackAvailable: true,
+                    lastError: null,
+                    updatedAt: null
+                  }
+                ]
+            ).map((conn) => ({
+              id: conn.id,
+              name: conn.name,
+              connected: conn.connected,
+              status: conn.status,
+              accountLabel: conn.accountLabel ?? undefined,
+              busy: Boolean(cloudBusyById[conn.id]),
+              errorText: cloudErrorById[conn.id] ?? conn.lastError ?? null,
+              patFallbackAvailable: conn.patFallbackAvailable,
+              onConnect: () => {
+                setCloudBusyById((prev) => ({ ...prev, [conn.id]: true }));
+                setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
+                void startCloudConnectionOAuth(conn.id)
+                  .catch((err) => {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    setCloudErrorById((prev) => ({ ...prev, [conn.id]: msg }));
+                  })
+                  .finally(() => {
+                    setCloudBusyById((prev) => ({ ...prev, [conn.id]: false }));
+                  });
+              },
+              onDisconnect: () => {
+                setCloudBusyById((prev) => ({ ...prev, [conn.id]: true }));
+                setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
+                void disconnectCloudConnection(conn.id)
+                  .then(() => {
+                    showToast(`已断开 ${conn.name}`);
+                  })
+                  .catch((err) => {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    setCloudErrorById((prev) => ({ ...prev, [conn.id]: msg }));
+                  })
+                  .finally(() => {
+                    setCloudBusyById((prev) => ({ ...prev, [conn.id]: false }));
+                  });
+              },
+              onSubmitPat: async (token: string) => {
+                setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
+                await connectCloudConnectionPat(conn.id, token);
+                showToast(`已连接 ${conn.name}`);
+              }
+            }))
+          : [];
+
     return (
       <section
         ref={mcpSectionRef}
@@ -621,10 +910,12 @@ export const SettingsMcpSection: React.FC<{
             : "space-y-3 pt-4 outline-none border-t border-subtle"
         } ${highlightedAnchor === "mcp-connectors" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
       >
-        <CloudOneClickConnectionsView connections={cloudConnections ?? []} />
+        <CloudOneClickConnectionsView connections={resolvedCloudItems} />
       </section>
     );
   }
+
+  if (!settings) return null;
 
   const mcpServers = settings.mcpServers ?? [];
   const workspaceMcpIssues = settings.workspaceMcpIssues ?? [];

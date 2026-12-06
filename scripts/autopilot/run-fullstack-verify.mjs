@@ -12,6 +12,7 @@
  */
 
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -250,6 +251,137 @@ function closeServerSocket(server) {
 }
 
 /**
+ * 启动本地 E2E Mock GitHub OAuth / User / MCP 服务，供全栈校验真实完成一键连接闭环而无外网依赖。
+ * @author ding.shichen
+ */
+async function startMockGitHubOAuthServer() {
+  const oauthToken = "gho_e2e_mock_oauth_token_379";
+  const server = http.createServer((req, res) => {
+    const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (parsedUrl.pathname === "/login/oauth/authorize" && req.method === "GET") {
+      const redirectUri = parsedUrl.searchParams.get("redirect_uri") || "";
+      const state = parsedUrl.searchParams.get("state") || "";
+      if (!redirectUri || !state) {
+        res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Missing redirect_uri or state");
+        return;
+      }
+      const target = new URL(redirectUri);
+      target.searchParams.set("code", "e2e_gh_oauth_code_379");
+      target.searchParams.set("state", state);
+      res.writeHead(302, { Location: target.toString() });
+      res.end();
+      return;
+    }
+
+    if (parsedUrl.pathname === "/login/oauth/access_token" && req.method === "POST") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          access_token: oauthToken,
+          token_type: "bearer",
+          scope: "repo read:org read:user"
+        })
+      );
+      return;
+    }
+
+    if (parsedUrl.pathname === "/user" && req.method === "GET") {
+      const auth = String(req.headers.authorization ?? "");
+      if (auth !== `Bearer ${oauthToken}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "Unauthorized" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          login: "octocat-e2e",
+          name: "Octocat E2E",
+          avatar_url: null
+        })
+      );
+      return;
+    }
+
+    if (parsedUrl.pathname === "/mcp" || parsedUrl.pathname === "/mcp/") {
+      const auth = String(req.headers.authorization ?? "");
+      if (auth !== `Bearer ${oauthToken}`) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(405, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null }));
+        return;
+      }
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const msg = raw ? JSON.parse(raw) : {};
+        if (msg.method === "notifications/initialized" || msg.id === undefined) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        if (msg.method === "initialize") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocolVersion: "2024-11-05",
+                capabilities: { tools: {} },
+                serverInfo: { name: "mock-github-e2e", version: "1.0.0" }
+              }
+            })
+          );
+          return;
+        }
+        if (msg.method === "tools/list") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                tools: [
+                  {
+                    name: "github_search_repos",
+                    description: "Search GitHub repositories",
+                    inputSchema: { type: "object", properties: { q: { type: "string" } } }
+                  }
+                ]
+              }
+            })
+          );
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }));
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("Not Found");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Failed to bind mock GitHub OAuth server");
+  }
+  return {
+    origin: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise((resolve) => server.close(() => resolve()))
+  };
+}
+
+/**
  * 并发安全地分配 5 个隔离且非 Chromium 禁用的本地可用端口（server/controlPlane/web/desktop/admin）。
  * 先同时占用 5 个监听句柄避免操作系统复分配同一端口，随后统一释放供子服务监听。
  * @author ding.shichen
@@ -311,6 +443,7 @@ async function main() {
 
   let e2eReport = null;
   let dockerProbe = null;
+  let mockGitHub = null;
   const serviceLogs = { server: [], controlPlane: [], web: [], desktop: [], admin: [] };
 
   try {
@@ -353,6 +486,7 @@ async function main() {
     const canBootStack = fs.existsSync(daemonEntry) && fs.existsSync(gatewayEntry) && (coreBuildOk || opts.mode === "qa");
 
     if (canBootStack) {
+      mockGitHub = await startMockGitHubOAuthServer();
       const spawnManaged = (label, cmd, args, spawnOpts) => {
         const child = spawn(cmd, args, {
           ...spawnOpts,
@@ -411,6 +545,12 @@ async function main() {
           CONTROL_PLANE_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
           CONTROL_PLANE_PORTAL_URL: `http://127.0.0.1:${ports.admin}`,
           CONTROL_PLANE_ALLOWED_REDIRECT_ORIGINS: `http://127.0.0.1:${ports.web},http://127.0.0.1:${ports.desktop}`,
+          GITHUB_OAUTH_CLIENT_ID: "e2e-github-client-379",
+          GITHUB_OAUTH_CLIENT_SECRET: "e2e-github-secret-379",
+          GITHUB_OAUTH_AUTHORIZE_URL: `${mockGitHub.origin}/login/oauth/authorize`,
+          GITHUB_OAUTH_TOKEN_URL: `${mockGitHub.origin}/login/oauth/access_token`,
+          GITHUB_API_BASE_URL: mockGitHub.origin,
+          GITHUB_MCP_URL: `${mockGitHub.origin}/mcp/`,
           SANDBOX_DATA_ROOT: path.join(tempRoot, "sandbox-volumes"),
           SANDBOX_RUNTIME: "local-process"
         }
@@ -521,6 +661,9 @@ async function main() {
   } finally {
     for (const child of children) {
       killTree(child);
+    }
+    if (mockGitHub) {
+      await mockGitHub.close().catch(() => {});
     }
     try {
       fs.rmSync(tempRoot, { recursive: true, force: true });

@@ -33,7 +33,9 @@ import { HttpError } from "../errors.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { RoutineScheduler } from "../scheduler.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { CloudConnectionService } from "../services/cloud-connection-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
+import type { McpOAuthService } from "../services/mcp-oauth-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
@@ -185,6 +187,8 @@ export interface GatewayProxyDeps {
   webToolsService: WebToolsService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
+  cloudConnectionService?: CloudConnectionService;
+  mcpOAuthService?: McpOAuthService;
   scheduler: RoutineScheduler;
   connections: ActiveConnectionRegistry;
   waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
@@ -332,15 +336,23 @@ async function buildEncodedRuntimeContext(
   reqHost?: string,
   proto?: string
 ): Promise<string> {
-  const [catalog, mcpCatalog, webTools, llmToken] = await Promise.all([
+  const [catalog, mcpCatalog, webTools, llmToken, effectiveCloudMcp] = await Promise.all([
     deps.providerModelService.getEffectiveCatalog(orgId, userId),
     deps.orgMcpCatalogService.listCatalog(orgId, { enabledOnly: true }),
     deps.webToolsService.getManagedRuntimeConfig(
       orgId,
       deps.resolveWebToolsGatewayUrl(reqHost, proto)
     ),
-    deps.authService.issueLlmExecutionToken({ orgId, userId, workspaceId: spaceKey })
+    deps.authService.issueLlmExecutionToken({
+      orgId,
+      userId,
+      workspaceId: spaceKey,
+      allowCloudConnections: true
+    }),
+    deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId)
   ]);
+  const enabledCloudConnections = effectiveCloudMcp.filter((srv) => srv.enabled);
+  const allowedEndpoints = deps.cloudConnectionService?.getAllowedEndpointsMap();
   const ctx: ManagedRuntimeContext = {
     managed: true,
     allowLocalCustomProviders: false,
@@ -353,7 +365,9 @@ async function buildEncodedRuntimeContext(
     defaultModelId: catalog.defaultModelId,
     policy: catalog.policy,
     mcpCatalog,
-    webTools
+    webTools,
+    ...(enabledCloudConnections.length > 0 ? { cloudConnections: enabledCloudConnections } : {}),
+    ...(allowedEndpoints ? { cloudOneClickEndpoints: allowedEndpoints } : {})
   };
   return Buffer.from(JSON.stringify(ctx), "utf8").toString("base64url");
 }
@@ -383,7 +397,8 @@ function buildForwardHeaders(
 
 function hydrateManagedSettings(
   base: HarnessSettings,
-  catalog: Awaited<ReturnType<ProviderModelService["getEffectiveCatalog"]>>
+  catalog: Awaited<ReturnType<ProviderModelService["getEffectiveCatalog"]>>,
+  effectiveCloudMcpServers?: McpServerConfig[]
 ): HarnessSettings {
   const providerMap = new Map<string, ProviderConfig>();
   const managedModels: ModelConfig[] = catalog.models.map((item) => {
@@ -435,7 +450,9 @@ function hydrateManagedSettings(
 
   return {
     ...base,
-    mcpServers: filterCloudAllowedMcpServers(base.mcpServers).map(redactMcpServerConfig),
+    mcpServers: (effectiveCloudMcpServers ?? filterCloudAllowedMcpServers(base.mcpServers)).map(
+      redactMcpServerConfig
+    ),
     providers: Array.from(providerMap.values()),
     models: managedModels,
     permissionMode,
@@ -1023,7 +1040,16 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
         deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id)
       ]);
-      return sendJsonRpcResult(reply, rpcId, hydrateManagedSettings(settings, catalog));
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        settings
+      );
+      return sendJsonRpcResult(
+        reply,
+        rpcId,
+        hydrateManagedSettings(settings, catalog, effectiveCloudMcp)
+      );
     }
 
     if (method === "settings.update") {
@@ -1031,6 +1057,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
         deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id)
       ]);
+      const validationOpts = deps.cloudConnectionService?.getValidationOptions();
       const rawPatch = params as unknown as HarnessSettingsPatch;
       if (
         rawPatch.permissionMode !== undefined &&
@@ -1046,8 +1073,8 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
       if (rawPatch.mcpServers !== undefined) {
         if (
-          hasDisallowedCloudMcpServers(rawPatch.mcpServers) ||
-          hasDisallowedCloudMcpServers(current.mcpServers)
+          hasDisallowedCloudMcpServers(rawPatch.mcpServers, validationOpts) ||
+          hasDisallowedCloudMcpServers(current.mcpServers, validationOpts)
         ) {
           return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
         }
@@ -1067,6 +1094,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       } catch (err) {
         return sendRpcException(reply, rpcId, err);
       }
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        saved
+      );
       if (targetSessionId) {
         const runningEndpoint = await deps.cloudSessionSpaceService
           .getRunningSessionSpaceEndpoint(targetSessionId)
@@ -1081,11 +1113,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             proto
           );
           await deps.cloudSessionSpaceService
-            .syncSettingsToSpace(runningEndpoint, saved, runtimeCtxB64)
+            .syncSettingsToSpace(
+              runningEndpoint,
+              { ...saved, mcpServers: effectiveCloudMcp },
+              runtimeCtxB64
+            )
             .catch(() => {});
         }
       }
-      return sendJsonRpcResult(reply, rpcId, hydrateManagedSettings(saved, catalog));
+      return sendJsonRpcResult(
+        reply,
+        rpcId,
+        hydrateManagedSettings(saved, catalog, effectiveCloudMcp)
+      );
     }
 
     // 3b. 账号级连接管理与连通探测（云端仅允许封装好的一键连接，严禁自定义连接配置与执行）
@@ -1094,32 +1134,46 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         ctx.activeOrg.id,
         ctx.user.id
       );
-      return sendJsonRpcResult(
-        reply,
-        rpcId,
-        filterCloudAllowedMcpServers(current.mcpServers).map(redactMcpServerConfig)
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        current
       );
+      return sendJsonRpcResult(reply, rpcId, effectiveCloudMcp.map(redactMcpServerConfig));
     }
 
     if (method === "mcp.toggle") {
       const srvId = typeof params.id === "string" ? params.id : "";
       const enabled = Boolean(params.enabled);
+      const validationOpts = deps.cloudConnectionService?.getValidationOptions();
       const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
         ctx.activeOrg.id,
         ctx.user.id
       );
-      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+      if (hasDisallowedCloudMcpServers(current.mcpServers, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
-      const target = current.mcpServers.find((s) => s.id === srvId);
-      if (!target || !isCloudOneClickMcpServer(target)) {
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        current
+      );
+      const target = effectiveCloudMcp.find((s) => s.id === srvId);
+      if (!target || !isCloudOneClickMcpServer(target, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
-      const nextServers = current.mcpServers.map((s) => (s.id === srvId ? { ...s, enabled } : s));
+      const nextServers = current.mcpServers.some((s) => s.id === srvId)
+        ? current.mcpServers.map((s) => (s.id === srvId ? { ...s, enabled } : s))
+        : [...current.mcpServers, { ...target, enabled }];
       const saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
         ctx.activeOrg.id,
         ctx.user.id,
         { mcpServers: nextServers }
+      );
+      const nextEffective = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        saved
       );
       if (targetSessionId) {
         const runningEndpoint = await deps.cloudSessionSpaceService
@@ -1135,78 +1189,129 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             proto
           );
           await deps.cloudSessionSpaceService
-            .syncSettingsToSpace(runningEndpoint, saved, runtimeCtxB64)
+            .syncSettingsToSpace(
+              runningEndpoint,
+              { ...saved, mcpServers: nextEffective },
+              runtimeCtxB64
+            )
             .catch(() => {});
         }
       }
-      const toggled = saved.mcpServers.find((s) => s.id === srvId);
+      const toggled = nextEffective.find((s) => s.id === srvId);
       return sendJsonRpcResult(reply, rpcId, toggled ? redactMcpServerConfig(toggled) : null);
     }
 
     if (method === "mcp.test") {
+      const validationOpts = deps.cloudConnectionService?.getValidationOptions();
       const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
         ctx.activeOrg.id,
         ctx.user.id
       );
-      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+      if (hasDisallowedCloudMcpServers(current.mcpServers, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        current
+      );
       const inlineSrv =
         params.server && typeof params.server === "object"
           ? (params.server as McpServerConfig)
           : null;
       const srvId = typeof params.id === "string" ? params.id : inlineSrv?.id;
-      const existing = srvId ? current.mcpServers.find((s) => s.id === srvId) : undefined;
+      const existing = srvId ? effectiveCloudMcp.find((s) => s.id === srvId) : undefined;
       const targetSrv = inlineSrv ?? existing;
-      if (!targetSrv || !isCloudOneClickMcpServer(targetSrv)) {
+      if (!targetSrv || !existing || !isCloudOneClickMcpServer(targetSrv, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
-      const { result } = await mcpManager.testConnectionWithAssets(targetSrv);
+      const { result } = await mcpManager.testConnectionWithAssets(targetSrv, 15_000, {
+        resolveOAuthHeader: async (srv) => {
+          const resolved = await deps.mcpOAuthService?.resolveRuntimeAccessToken(
+            ctx.activeOrg.id,
+            ctx.user.id,
+            srv.id
+          );
+          return resolved?.connected ? resolved.authorizationHeader : null;
+        }
+      });
       return sendJsonRpcResult(reply, rpcId, result);
     }
 
     if (method === "mcp.listCapabilities") {
+      const validationOpts = deps.cloudConnectionService?.getValidationOptions();
       const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
         ctx.activeOrg.id,
         ctx.user.id
       );
-      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+      if (hasDisallowedCloudMcpServers(current.mcpServers, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        current
+      );
       const filterId = typeof params.serverId === "string" ? params.serverId : undefined;
       if (filterId) {
-        const matched = current.mcpServers.find((s) => s.id === filterId);
-        if (!matched || !isCloudOneClickMcpServer(matched)) {
+        const matched = effectiveCloudMcp.find((s) => s.id === filterId);
+        if (!matched || !isCloudOneClickMcpServer(matched, validationOpts)) {
           return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
         }
       }
-      const candidates = filterCloudAllowedMcpServers(current.mcpServers).filter((s) => {
+      const candidates = filterCloudAllowedMcpServers(effectiveCloudMcp, validationOpts).filter((s) => {
         if (!s.enabled) return false;
         if (filterId && s.id !== filterId) return false;
         return true;
       });
+      const resolveOAuthHeader = async (srv: McpServerConfig) => {
+        const resolved = await deps.mcpOAuthService?.resolveRuntimeAccessToken(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          srv.id
+        );
+        return resolved?.connected ? resolved.authorizationHeader : null;
+      };
       const snapshots = await Promise.all(
-        candidates.map((srv) => mcpManager.discoverServerCapabilities(srv))
+        candidates.map((srv) =>
+          mcpManager.discoverServerCapabilities(srv, 15_000, { resolveOAuthHeader })
+        )
       );
       return sendJsonRpcResult(reply, rpcId, snapshots);
     }
 
     if (method === "mcp.readResource" || method === "mcp.getPrompt") {
+      const validationOpts = deps.cloudConnectionService?.getValidationOptions();
       const current = await deps.cloudSessionSpaceService.getUserCloudSettingsRaw(
         ctx.activeOrg.id,
         ctx.user.id
       );
-      if (hasDisallowedCloudMcpServers(current.mcpServers)) {
+      if (hasDisallowedCloudMcpServers(current.mcpServers, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
+      const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+        ctx.activeOrg.id,
+        ctx.user.id,
+        current
+      );
       const srvId = typeof params.serverId === "string" ? params.serverId : "";
-      const srv = current.mcpServers.find((s) => s.id === srvId);
-      if (!srv || !isCloudOneClickMcpServer(srv)) {
+      const srv = effectiveCloudMcp.find((s) => s.id === srvId);
+      if (!srv || !isCloudOneClickMcpServer(srv, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
+      const resolveOAuthHeader = async (target: McpServerConfig) => {
+        const resolved = await deps.mcpOAuthService?.resolveRuntimeAccessToken(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          target.id
+        );
+        return resolved?.connected ? resolved.authorizationHeader : null;
+      };
       try {
         if (method === "mcp.readResource") {
-          const data = await mcpManager.readServerResource(srv, String(params.uri ?? ""));
+          const data = await mcpManager.readServerResource(srv, String(params.uri ?? ""), 15_000, {
+            resolveOAuthHeader
+          });
           return sendJsonRpcResult(reply, rpcId, data);
         }
         const data = await mcpManager.getServerPrompt(
@@ -1214,7 +1319,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           String(params.name ?? ""),
           params.arguments && typeof params.arguments === "object"
             ? (params.arguments as Record<string, string>)
-            : undefined
+            : undefined,
+          15_000,
+          { resolveOAuthHeader }
         );
         return sendJsonRpcResult(reply, rpcId, data);
       } catch (err) {
@@ -1376,7 +1483,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
           deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id)
         ]);
-        const hydrated = hydrateManagedSettings(rawSettings, catalog);
+        const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+          ctx.activeOrg.id,
+          ctx.user.id,
+          rawSettings
+        );
+        const hydrated = hydrateManagedSettings(rawSettings, catalog, effectiveCloudMcp);
         const requestedModelId = typeof params.modelId === "string" ? params.modelId : hydrated.activeModelId;
         const resolvedModel =
           hydrated.models.find((m) => m.id === requestedModelId && m.enabled) ??

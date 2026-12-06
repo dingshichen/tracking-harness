@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,7 @@ import type {
   BotTicketDetail,
   ControlProviderSummary,
   HarnessEventEnvelope,
+  ManagedRuntimeContext,
   OrganizationSummary,
   SessionDetail,
   SessionSummary
@@ -102,7 +104,17 @@ async function waitForCondition<T>(
   return last;
 }
 
-async function setupSuperagentCluster(options?: { botDecisionReminderAfterMs?: number }) {
+async function setupSuperagentCluster(options?: {
+  botDecisionReminderAfterMs?: number;
+  githubConnection?: {
+    clientId?: string;
+    clientSecret?: string;
+    authorizeUrl?: string;
+    tokenUrl?: string;
+    apiBaseUrl?: string;
+    mcpUrl?: string;
+  };
+}) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sa-"));
   const db = await createPgliteDatabase();
   await runControlPlaneMigrations(db);
@@ -118,7 +130,8 @@ async function setupSuperagentCluster(options?: { botDecisionReminderAfterMs?: n
     superagentEffectPollIntervalMs: 80,
     ...(options?.botDecisionReminderAfterMs !== undefined
       ? { botDecisionReminderAfterMs: options.botDecisionReminderAfterMs }
-      : {})
+      : {}),
+    ...(options?.githubConnection ? { githubConnection: options.githubConnection } : {})
   });
   const baseUrl = await cp.listen(0, "127.0.0.1");
 
@@ -241,6 +254,7 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(files).toContain("0017_superagent_engine.sql");
     expect(files).toContain("0018_user_dm_sessions.sql");
     expect(files).toContain("0019_bot_admin_status.sql");
+    expect(files).toContain("0020_cloud_one_click_connections.sql");
 
     for (const file of files) {
       const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
@@ -270,6 +284,16 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(sql19).toContain("status");
     expect(sql19).toContain("disabled_at");
     expect(sql19).toContain("disabled_by_user_id");
+
+    const sql20 = await fs.readFile(
+      path.join(migrationsDir, "0020_cloud_one_click_connections.sql"),
+      "utf8"
+    );
+    expect(sql20).toContain("ding.shichen");
+    expect(sql20).toContain("provider_id");
+    expect(sql20).toContain("auth_method");
+    expect(sql20).toContain("account_login");
+    expect(sql20).toContain("loopback_uri");
   });
 
   it("supports Router/Worker org model stratification, Bot CRUD/sharing/avatar ACL, idempotent DM creation, and P0 group/preference fixes", async () => {
@@ -2901,4 +2925,335 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(ensureSpy).not.toHaveBeenCalled();
     ensureSpy.mockRestore();
   }, 40_000);
+
+  it("injects user GitHub connection strictly to owned Bot Workers and blocks Router, shared Bots, and non-owner followups (#379)", async () => {
+    const alicePat = "ghp_alice_owned_bot_secret_379";
+    const bobPat = "ghp_bob_personal_secret_379";
+    const ghMockServer = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/user" && req.method === "GET") {
+        const auth = String(req.headers.authorization ?? "");
+        if (auth === `Bearer ${alicePat}`) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ login: "alice-gh", name: "Alice GH" }));
+          return;
+        }
+        if (auth === `Bearer ${bobPat}`) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ login: "bob-gh", name: "Bob GH" }));
+          return;
+        }
+        res.writeHead(401);
+        res.end("Unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => ghMockServer.listen(0, "127.0.0.1", () => resolve()));
+    const ghAddr = ghMockServer.address();
+    if (!ghAddr || typeof ghAddr === "string") throw new Error("Failed to bind ghMockServer");
+    const mockGhOrigin = `http://127.0.0.1:${ghAddr.port}`;
+    const mockGhMcpUrl = `${mockGhOrigin}/mcp/`;
+
+    const originalFetch = globalThis.fetch;
+    const capturedCalls: Array<{
+      endpoint: "router/deliver" | "worker/launch" | "worker/deliver";
+      payload: Record<string, unknown>;
+      runtimeContext?: ManagedRuntimeContext;
+    }> = [];
+    type FetchInput = Parameters<typeof fetch>[0];
+    type FetchInit = Parameters<typeof fetch>[1];
+    const decodeRuntimeHeader = (
+      headers: NonNullable<FetchInit>["headers"] | undefined
+    ): ManagedRuntimeContext | undefined => {
+      if (!headers) return undefined;
+      let raw = "";
+      if (typeof (headers as { get?: unknown }).get === "function") {
+        raw = ((headers as { get: (k: string) => string | null }).get("x-harness-runtime-context") ?? "");
+      } else if (Array.isArray(headers)) {
+        const hit = headers.find(([k]) => String(k).toLowerCase() === "x-harness-runtime-context");
+        raw = hit?.[1] ?? "";
+      } else {
+        for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+          if (k.toLowerCase() === "x-harness-runtime-context" && typeof v === "string") {
+            raw = v;
+            break;
+          }
+        }
+      }
+      if (!raw) return undefined;
+      try {
+        return JSON.parse(Buffer.from(raw, "base64").toString("utf8")) as ManagedRuntimeContext;
+      } catch {
+        return undefined;
+      }
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: FetchInput, init?: FetchInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (
+          url.includes("/internal/superagent/router/deliver") ||
+          url.includes("/internal/superagent/worker/launch") ||
+          url.includes("/internal/superagent/worker/deliver")
+        ) {
+          const endpoint = url.includes("/router/deliver")
+            ? "router/deliver"
+            : url.includes("/worker/launch")
+              ? "worker/launch"
+              : "worker/deliver";
+          if (typeof init?.body === "string") {
+            capturedCalls.push({
+              endpoint,
+              payload: JSON.parse(init.body) as Record<string, unknown>,
+              runtimeContext: decodeRuntimeHeader(init.headers)
+            });
+          }
+        }
+        return originalFetch(input as Parameters<typeof originalFetch>[0], init);
+      });
+
+    try {
+      const { baseUrl, alice, bob } = await setupSuperagentCluster({
+        githubConnection: {
+          apiBaseUrl: mockGhOrigin,
+          mcpUrl: mockGhMcpUrl
+        }
+      });
+
+      // Alice 与 Bob 各自连接自己的 GitHub
+      const aliceConnRes = await fetch(`${baseUrl}/api/me/cloud-connections/github/pat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${alice.accessToken}`
+        },
+        body: JSON.stringify({ token: alicePat })
+      });
+      expect(aliceConnRes.status).toBe(200);
+
+      const bobConnRes = await fetch(`${baseUrl}/api/me/cloud-connections/github/pat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bob.accessToken}`
+        },
+        body: JSON.stringify({ token: bobPat })
+      });
+      expect(bobConnRes.status).toBe(200);
+
+      // Alice 创建自己拥有的 Bot，并分享给 Bob
+      const { bot: aliceBot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        alice.accessToken,
+        "bot.create",
+        { name: "代码助手", instructions: "只处理研发任务" }
+      );
+      await rpcCall<BotDetail>(baseUrl, alice.accessToken, "bot.update", {
+        botId: aliceBot.id,
+        shareScope: "users",
+        sharedUserIds: [bob.user.id]
+      });
+      const bobSharedBot = await rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", {
+        botId: aliceBot.id
+      });
+      expect(bobSharedBot.isOwner).toBe(false);
+
+      // 场景 1：Alice 本人触发自有 Bot -> Router 不注入连接；Worker 获得 alice-gh 且令牌可解析出 alicePat
+      const aliceSend = await rpcCall<{ messageId: string; threadRootId: string }>(
+        baseUrl,
+        alice.accessToken,
+        "session.send",
+        {
+          sessionId: aliceBot.dmSessionId,
+          content: "[sa-task] 帮我查看 PR"
+        }
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<BotTicketCard[]>(baseUrl, alice.accessToken, "bot.ticket.list", {
+            sessionId: aliceBot.dmSessionId
+          }),
+        (list) => list.length >= 1 && list.every((t) => t.state === "completed")
+      );
+
+      const routerCall = capturedCalls.find((c) => c.endpoint === "router/deliver");
+      expect(routerCall).toBeDefined();
+      const routerRt = routerCall?.runtimeContext;
+      expect(routerRt?.llmToken).toBeTruthy();
+      expect(routerRt?.cloudConnections ?? []).toEqual([]);
+      const routerResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${routerRt?.llmToken ?? ""}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await routerResolveRes.json()).toMatchObject({
+        connected: false,
+        authorizationHeader: null
+      });
+
+      const ownerLaunch = capturedCalls.find(
+        (c) =>
+          c.endpoint === "worker/launch" &&
+          String(c.payload.text ?? "").includes("帮我查看 PR")
+      );
+      expect(ownerLaunch).toBeDefined();
+      expect(ownerLaunch?.payload.connections).toEqual([
+        expect.objectContaining({
+          id: "github",
+          name: "GitHub",
+          transport: "streamable_http",
+          url: mockGhMcpUrl,
+          templateId: "cloud-one-click:github",
+          enabled: true
+        })
+      ]);
+      const ownerWorkerRt = ownerLaunch?.runtimeContext;
+      expect(ownerWorkerRt?.cloudConnections?.map((c) => c.id)).toEqual(["github"]);
+      const ownerResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${ownerWorkerRt?.llmToken ?? ""}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await ownerResolveRes.json()).toMatchObject({
+        connected: true,
+        authorizationHeader: `Bearer ${alicePat}`
+      });
+
+      // 场景 2：Bob 在分享给他的 aliceBot 私聊触发 Worker -> 绝不获得 Alice 或 Bob 的 GitHub 连接
+      capturedCalls.length = 0;
+      await rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: bobSharedBot.dmSessionId,
+        content: "[sa-task] 检查共享任务"
+      });
+      await waitForCondition(
+        () =>
+          rpcCall<BotTicketCard[]>(baseUrl, bob.accessToken, "bot.ticket.list", {
+            sessionId: bobSharedBot.dmSessionId
+          }),
+        (list) => list.length >= 1 && list.every((t) => t.state === "completed")
+      );
+
+      const sharedLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch");
+      expect(sharedLaunch).toBeDefined();
+      expect(sharedLaunch?.payload.connections).toEqual([]);
+      const sharedWorkerRt = sharedLaunch?.runtimeContext;
+      expect(sharedWorkerRt?.cloudConnections ?? []).toEqual([]);
+      const sharedResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${sharedWorkerRt?.llmToken ?? ""}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await sharedResolveRes.json()).toMatchObject({
+        connected: false,
+        authorizationHeader: null
+      });
+
+      // 场景 3：同一群聊中，Alice 先触发 aliceBot 后 Bob 话题追问 -> deliver 也不得带任何 GitHub 连接
+      const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+        kind: "group",
+        title: "GitHub 隔离测试群",
+        participantBotIds: [aliceBot.id],
+        participantUserIds: [bob.user.id]
+      });
+      capturedCalls.length = 0;
+      const groupAliceMsg = await rpcCall<{ messageId: string }>(
+        baseUrl,
+        alice.accessToken,
+        "session.send",
+        {
+          sessionId: group.id,
+          content: `@${aliceBot.name} [sa-task] 发起群任务`
+        }
+      );
+      await waitForCondition(
+        () =>
+          rpcCall<BotTicketCard[]>(baseUrl, alice.accessToken, "bot.ticket.list", {
+            sessionId: group.id
+          }),
+        (list) => list.length >= 1 && list.every((t) => t.state === "completed")
+      );
+      const groupOwnerLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch");
+      expect(groupOwnerLaunch?.payload.connections).toEqual([
+        expect.objectContaining({ id: "github", url: mockGhMcpUrl, templateId: "cloud-one-click:github" })
+      ]);
+
+      capturedCalls.length = 0;
+      await rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: group.id,
+        replyToMessageId: groupAliceMsg.messageId,
+        content: "我也来追问一句"
+      });
+      await waitForCondition(
+        async () => capturedCalls.filter((c) => c.endpoint === "worker/deliver"),
+        (list) => list.length >= 1
+      );
+      const nonOwnerDeliver = capturedCalls.find((c) => c.endpoint === "worker/deliver")!;
+      expect(nonOwnerDeliver.payload.connections).toEqual([]);
+      const deliverRt = nonOwnerDeliver.runtimeContext;
+      expect(deliverRt?.cloudConnections ?? []).toEqual([]);
+      const deliverResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${deliverRt?.llmToken ?? ""}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await deliverResolveRes.json()).toMatchObject({
+        connected: false,
+        authorizationHeader: null
+      });
+
+      // 场景 4：Bob 自己的 Bot 正常获得 bob-gh
+      const { bot: bobOwnBot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        bob.accessToken,
+        "bot.create",
+        { name: "Bob 自有 Bot", instructions: "使用 Bob GitHub" }
+      );
+      capturedCalls.length = 0;
+      await rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: bobOwnBot.dmSessionId,
+        content: "[sa-task] 查询 Bob 仓库"
+      });
+      await waitForCondition(
+        () =>
+          rpcCall<BotTicketCard[]>(baseUrl, bob.accessToken, "bot.ticket.list", {
+            sessionId: bobOwnBot.dmSessionId
+          }),
+        (list) => list.length >= 1 && list.every((t) => t.state === "completed")
+      );
+      const bobOwnLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch");
+      expect(bobOwnLaunch?.payload.connections).toEqual([
+        expect.objectContaining({ id: "github", url: mockGhMcpUrl, templateId: "cloud-one-click:github" })
+      ]);
+      const bobOwnResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${bobOwnLaunch?.runtimeContext?.llmToken ?? ""}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await bobOwnResolveRes.json()).toMatchObject({
+        connected: true,
+        authorizationHeader: `Bearer ${bobPat}`
+      });
+      expect(aliceSend.messageId).toBeTruthy();
+    } finally {
+      fetchSpy.mockRestore();
+      await new Promise<void>((resolve) => ghMockServer.close(() => resolve()));
+    }
+  }, 45_000);
 });

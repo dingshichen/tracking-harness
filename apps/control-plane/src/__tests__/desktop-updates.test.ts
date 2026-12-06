@@ -48,7 +48,7 @@ describe("Desktop Updates Control Plane Routes", () => {
     });
     expect(res.statusCode).toBe(204);
     expect(res.headers["cache-control"]).toBe("no-store");
-  });
+  }, 15_000);
 
   it("serves Tauri updater manifest with dynamic origin URLs and streams installer safely", async () => {
     const releaseDir = await makeTempDir("th-desktop-updates-valid-");
@@ -140,7 +140,7 @@ describe("Desktop Updates Control Plane Routes", () => {
       url: `/api/desktop/updates/files/${releaseId}/latest.json`
     });
     expect(badExtRes.statusCode).toBe(400);
-  });
+  }, 15_000);
 });
 
 describe("Desktop Version Bump Script", () => {

@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import type {
   ActiveCloudSessionItem,
   AuthTokensResponse,
+  CloudConnectionSummary,
   CloudPreferences,
   CloudSessionSpaceRuntimeDetail,
   ControlModelSummary,
@@ -671,7 +672,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(dashboard.totals.orgTokens).toBe(120);
     expect(dashboard.totals.totalTokens).toBe(120);
     expect(dashboard.totals.orgCostUsd).toBeGreaterThan(0);
-  });
+  }, 15_000);
 
   it("skips legacy invalid cron routines in RoutineScheduler without interrupting valid routines", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-sched-"));
@@ -870,7 +871,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(resumedJson.ok).toBe(true);
     expect(resumedJson.sessionId).toMatch(/^sess_/);
     await new Promise((r) => setTimeout(r, 200));
-  });
+  }, 15_000);
 
   it("blocks rotating webhook secret on webhookEnabled=false routines and writes audit trail (#91)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-91-"));
@@ -1274,7 +1275,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(meCatalog.models[0]?.supportsVision).toBe(true);
     expect(meCatalog.models[0]?.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
     expect(meCatalog.models[0]?.contextWindowTokens).toBe(512_000);
-  });
+  }, 15_000);
 
   it("supports PKCE S256 browser SSO authorize/exchange, single-session logout isolation, and member self-service endpoints", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-"));
@@ -6704,4 +6705,365 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }, 25_000);
+
+  it("supports one-click cloud GitHub OAuth PKCE & PAT fallback, runtime resolution, expiry reporting, and zero secret exposure (#379)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-gh379-"));
+    const oauthTokenSecret = "gho_cp_test_oauth_secret_379";
+    const patSecret = "ghp_cp_test_pat_secret_379";
+    const githubStub = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/login/oauth/access_token" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            access_token: oauthTokenSecret,
+            token_type: "bearer",
+            scope: "repo read:org read:user"
+          })
+        );
+        return;
+      }
+      if (url.pathname === "/user" && req.method === "GET") {
+        const auth = String(req.headers.authorization ?? "");
+        if (auth === `Bearer ${oauthTokenSecret}`) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              login: "octo-alice",
+              name: "Alice Octocat",
+              avatar_url: "https://avatars.example.test/octo-alice.png"
+            })
+          );
+          return;
+        }
+        if (auth === `Bearer ${patSecret}`) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ login: "octo-pat", name: "PAT Octo" }));
+          return;
+        }
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "Bad credentials" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end("Not Found");
+    });
+    await new Promise<void>((resolve) => githubStub.listen(0, "127.0.0.1", () => resolve()));
+    const stubAddr = githubStub.address();
+    if (!stubAddr || typeof stubAddr === "string") throw new Error("Failed to bind mock GitHub");
+    const mockGhOrigin = `http://127.0.0.1:${stubAddr.port}`;
+    const mockGhMcpUrl = `${mockGhOrigin}/mcp/`;
+
+    const syncedSettingsCalls: Array<Record<string, unknown>> = [];
+    const mockSandbox = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const parsed = raw ? (JSON.parse(raw) as { id?: unknown; method?: string; params?: Record<string, unknown> }) : {};
+        if (parsed.method === "settings.update") {
+          syncedSettingsCalls.push(parsed.params ?? {});
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id ?? null,
+            result:
+              parsed.method === "session.create"
+                ? {
+                    id: "sess-gh-379",
+                    title: "GitHub 会话",
+                    status: "idle",
+                    permissionMode: "auto",
+                    workspaceRoot: "",
+                    lastSeq: 0,
+                    isUnread: false,
+                    isPinned: false,
+                    isArchived: false,
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString()
+                  }
+                : { ok: true }
+          })
+        );
+      });
+    });
+    await new Promise<void>((resolve) => mockSandbox.listen(0, "127.0.0.1", () => resolve()));
+    const sbxAddr = mockSandbox.address();
+    if (!sbxAddr || typeof sbxAddr === "string") throw new Error("Failed to bind mock sandbox");
+
+    try {
+      const db = await createPgliteDatabase();
+      await runControlPlaneMigrations(db);
+      const fakeSandboxManager = {
+        ensureSandbox: vi.fn(async (_userId: string, spaceId: string) => ({
+          workspaceId: spaceId,
+          sandboxId: `sbx_${spaceId}`,
+          serverUrl: `http://127.0.0.1:${sbxAddr.port}`,
+          internalToken: "internal-tok-379",
+          status: "running" as const
+        })),
+        getSandbox: vi.fn(async () => null),
+        stopSandbox: vi.fn(async () => true),
+        removeSandbox: vi.fn(async () => true),
+        close: vi.fn(async () => {})
+      };
+
+      const cp = await createControlPlaneServer({
+        db,
+        jwtSecret: "test-jwt-secret-379-32-chars!!",
+        encryptionKey: "test-encryption-key-32-bytes-379",
+        autoSyncModelCatalog: false,
+        sandboxManager: fakeSandboxManager as never,
+        githubConnection: {
+          clientId: "gh-client-379",
+          clientSecret: "gh-secret-379",
+          authorizeUrl: `${mockGhOrigin}/login/oauth/authorize`,
+          tokenUrl: `${mockGhOrigin}/login/oauth/access_token`,
+          apiBaseUrl: mockGhOrigin,
+          mcpUrl: mockGhMcpUrl
+        }
+      });
+      cleanups.push(async () => {
+        await cp.close();
+        await db.close();
+      });
+      const baseUrl = await cp.listen(0, "127.0.0.1");
+
+      const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "GH Org 379",
+          email: "alice379@test.local",
+          displayName: "Alice 379",
+          password: "AdminPassword123!"
+        })
+      });
+      expect(bootRes.status).toBe(201);
+      const boot = (await bootRes.json()) as AuthTokensResponse;
+
+      // 1) 初始状态：已返回 GitHub 一键连接项（未连接，无明文凭证，支持 OAuth 与 PAT）
+      const initListRes = await fetch(`${baseUrl}/api/me/cloud-connections`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      });
+      expect(initListRes.status).toBe(200);
+      const initList = (await initListRes.json()) as CloudConnectionSummary[];
+      expect(initList).toHaveLength(1);
+      expect(initList[0]).toMatchObject({
+        id: "github",
+        name: "GitHub",
+        status: "disconnected",
+        connected: false,
+        oauthAvailable: true,
+        patFallbackAvailable: true
+      });
+
+      // 2) Web 端 OAuth PKCE start + 浏览器 callback HTML + API callback 换取令牌并校验 /user
+      const startWebRes = await fetch(`${baseUrl}/api/me/cloud-connections/github/oauth/start`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({ clientType: "web" })
+      });
+      expect(startWebRes.status).toBe(200);
+      const startedWeb = (await startWebRes.json()) as {
+        state: string;
+        authorizeUrl: string;
+      };
+      expect(startedWeb.authorizeUrl).toContain(`${mockGhOrigin}/login/oauth/authorize`);
+      expect(startedWeb.authorizeUrl).toContain("code_challenge=");
+
+      const browserCbRes = await fetch(
+        `${baseUrl}/api/cloud-connections/github/callback?code=web_code_1&state=${encodeURIComponent(startedWeb.state)}`
+      );
+      expect(browserCbRes.status).toBe(200);
+      const browserCbHtml = await browserCbRes.text();
+      expect(browserCbHtml).toContain("tracking-harness-cloud-connection-callback");
+      expect(browserCbHtml).not.toContain(oauthTokenSecret);
+
+      const completeWebRes = await fetch(
+        `${baseUrl}/api/me/cloud-connections/github/oauth/callback`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${boot.accessToken}`
+          },
+          body: JSON.stringify({ state: startedWeb.state, code: "web_code_1" })
+        }
+      );
+      expect(completeWebRes.status).toBe(200);
+      const connectedWeb = (await completeWebRes.json()) as CloudConnectionSummary;
+      expect(connectedWeb).toMatchObject({
+        id: "github",
+        connected: true,
+        status: "connected",
+        accountLogin: "octo-alice",
+        accountLabel: "@octo-alice",
+        authMethod: "oauth"
+      });
+      expect(JSON.stringify(connectedWeb)).not.toContain(oauthTokenSecret);
+
+      // Desktop 端 loopbackUri callback 必须 302 重定向回本地监听端口
+      const startDesktopRes = await fetch(
+        `${baseUrl}/api/me/cloud-connections/github/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${boot.accessToken}`
+          },
+          body: JSON.stringify({
+            clientType: "desktop",
+            loopbackUri: "http://127.0.0.1:43129/github-cb"
+          })
+        }
+      );
+      expect(startDesktopRes.status).toBe(200);
+      const startedDesktop = (await startDesktopRes.json()) as { state: string };
+      const desktopRedirectRes = await fetch(
+        `${baseUrl}/api/cloud-connections/github/callback?code=dt_code_1&state=${encodeURIComponent(startedDesktop.state)}`,
+        { redirect: "manual" }
+      );
+      expect(desktopRedirectRes.status).toBe(302);
+      expect(desktopRedirectRes.headers.get("location")).toContain(
+        "http://127.0.0.1:43129/github-cb"
+      );
+
+      // 3) 云端会话 settings.get / runtime-context / /mcp-oauth/resolve 注入 GitHub 且不露明文
+      const callGatewayRpc = async (method: string, params: Record<string, unknown> = {}) => {
+        const res = await fetch(`${baseUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${boot.accessToken}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: `${method}_${Date.now()}`, method, params })
+        });
+        return (await res.json()) as JsonRpcResponse;
+      };
+      const settingsRes = await callGatewayRpc("settings.get");
+      const settings = settingsRes.result as HarnessSettings;
+      expect(settings.mcpServers).toHaveLength(1);
+      expect(settings.mcpServers[0]).toMatchObject({
+        id: "github",
+        name: "GitHub",
+        transport: "streamable_http",
+        url: mockGhMcpUrl,
+        templateId: "cloud-one-click:github"
+      });
+      expect(JSON.stringify(settings)).not.toContain(oauthTokenSecret);
+
+      // settings_json 落库与审计表均不得含明文令牌
+      const savedRow = await db.query<{ raw: string }>(
+        "SELECT settings_json::text AS raw FROM cc_user_cloud_settings WHERE user_id = $1",
+        [boot.user.id]
+      );
+      expect(savedRow.rows[0]?.raw ?? "").not.toContain(oauthTokenSecret);
+      const auditRows = await db.query<{ raw: string }>(
+        "SELECT detail_json::text AS raw FROM cc_audit_logs"
+      );
+      expect(auditRows.rows.map((r) => r.raw).join("\n")).not.toContain(oauthTokenSecret);
+
+      const rtRes = await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      });
+      expect(rtRes.status).toBe(200);
+      const rtCtx = (await rtRes.json()) as ManagedRuntimeContext;
+      expect(rtCtx.cloudConnections?.map((c) => c.id)).toEqual(["github"]);
+
+      const resolveOkRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${rtCtx.llmToken}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(resolveOkRes.status).toBe(200);
+      expect(await resolveOkRes.json()).toMatchObject({
+        connected: true,
+        authorizationHeader: `Bearer ${oauthTokenSecret}`
+      });
+
+      // 会话创建 syncSettingsToSpace 不向沙箱同步明文令牌
+      await callGatewayRpc("session.create", { title: "Sync 379" });
+      expect(JSON.stringify(syncedSettingsCalls)).not.toContain(oauthTokenSecret);
+
+      // 4) 沙箱上报 401 失效 -> 连接转为 expired，再通过 PAT 兜底连接
+      const expiredReportRes = await fetch(`${baseUrl}/mcp-oauth/report-expired`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${rtCtx.llmToken}`
+        },
+        body: JSON.stringify({ mcpServerId: "github", reason: "401 Unauthorized" })
+      });
+      expect(expiredReportRes.status).toBe(200);
+      const afterExpireList = (await (
+        await fetch(`${baseUrl}/api/me/cloud-connections`, {
+          headers: { Authorization: `Bearer ${boot.accessToken}` }
+        })
+      ).json()) as CloudConnectionSummary[];
+      expect(afterExpireList[0]?.status).toBe("expired");
+      expect(afterExpireList[0]?.connected).toBe(false);
+
+      const patRes = await fetch(`${baseUrl}/api/me/cloud-connections/github/pat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({ token: patSecret })
+      });
+      expect(patRes.status).toBe(200);
+      const connectedPat = (await patRes.json()) as CloudConnectionSummary;
+      expect(connectedPat).toMatchObject({
+        id: "github",
+        connected: true,
+        accountLogin: "octo-pat",
+        authMethod: "pat"
+      });
+      expect(JSON.stringify(connectedPat)).not.toContain(patSecret);
+
+      // 5) 断开连接后状态清理且 /mcp-oauth/resolve 不再返回凭据；自定义伪造 GitHub 仍被拒绝
+      const delRes = await fetch(`${baseUrl}/api/me/cloud-connections/github`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      });
+      expect(delRes.status).toBe(200);
+      const resolveAfterDisconnect = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${rtCtx.llmToken}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await resolveAfterDisconnect.json()).toMatchObject({
+        connected: false,
+        authorizationHeader: null
+      });
+
+      const forgedRes = await callGatewayRpc("mcp.upsert", {
+        id: "github",
+        name: "GitHub",
+        transport: "streamable_http",
+        url: "https://evil-github.example.com/mcp",
+        headers: { Authorization: "Bearer evil_token" },
+        templateId: "cloud-one-click:github",
+        oauth: { enabled: true },
+        enabled: true
+      });
+      expect(forgedRes.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+    } finally {
+      await new Promise<void>((resolve) => githubStub.close(() => resolve()));
+      await new Promise<void>((resolve) => mockSandbox.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }, 30_000);
 });

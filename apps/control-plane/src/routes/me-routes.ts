@@ -13,6 +13,7 @@ import type { AuthService } from "../auth/auth-service.js";
 import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { CloudConnectionService } from "../services/cloud-connection-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
@@ -33,6 +34,7 @@ export interface MeRoutesDeps {
   webToolsService: WebToolsService;
   quotaUsageService: QuotaUsageService;
   auditService?: AuditService;
+  cloudConnectionService?: CloudConnectionService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolvePublicWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolvePublicMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
@@ -201,22 +203,27 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       typeof req.headers["x-forwarded-proto"] === "string"
         ? req.headers["x-forwarded-proto"]
         : "http";
-    const [catalog, mcpCatalog, webTools] = await Promise.all([
+    const [catalog, mcpCatalog, webTools, cloudConnections] = await Promise.all([
       deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
       deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true }),
       deps.webToolsService.getManagedRuntimeConfig(
         ctx.activeOrg.id,
         deps.resolvePublicWebToolsGatewayUrl(req.headers.host, proto)
-      )
+      ),
+      deps.cloudConnectionService
+        ? deps.cloudConnectionService.getActiveCloudMcpServersForUser(ctx.activeOrg.id, ctx.user.id)
+        : Promise.resolve([])
     ]);
     const llmToken = await deps.authService.issueLlmExecutionToken(
       {
         orgId: ctx.activeOrg.id,
         userId: ctx.user.id,
-        workspaceId
+        workspaceId,
+        allowCloudConnections: true
       },
       ttlSec
     );
+    const allowedEndpoints = deps.cloudConnectionService?.getAllowedEndpointsMap();
     return {
       managed: true,
       allowLocalCustomProviders: true,
@@ -230,7 +237,9 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       defaultModelId: catalog.defaultModelId,
       policy: catalog.policy,
       mcpCatalog,
-      webTools
+      webTools,
+      ...(cloudConnections.length > 0 ? { cloudConnections } : {}),
+      ...(allowedEndpoints ? { cloudOneClickEndpoints: allowedEndpoints } : {})
     };
   });
 

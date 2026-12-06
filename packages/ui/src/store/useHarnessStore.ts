@@ -28,6 +28,9 @@ import {
   type BotTicketCard,
   type BotTicketDetail,
   type ClarifyingQuestion,
+  type CloudConnectionProviderId,
+  type CloudConnectionSummary,
+  type CompleteCloudConnectionOAuthInput,
   type ContextSnapshot,
   type CreateOrgShareInput,
   type DiscoveredModel,
@@ -87,6 +90,7 @@ import {
   type SkillImportFileEntry,
   type SkillSummary,
   type SsoExchangeRequest,
+  type StartCloudConnectionOAuthResponse,
   type StartMcpOAuthInput,
   type StartMcpOAuthResponse,
   type TodoItem,
@@ -949,6 +953,8 @@ export interface HarnessUiState {
   sharedPreviewDetail: OrgShareDetail | null;
   mcpOAuthConnections: McpOAuthConnectionSummary[];
   mcpOAuthLoading: boolean;
+  cloudConnections: CloudConnectionSummary[];
+  cloudConnectionsLoading: boolean;
 
   // 历史记录导航（< >）
   navHistory: string[];
@@ -1383,6 +1389,21 @@ export interface HarnessUiState {
   completeMcpOAuthCallback: (input: { state: string; code: string }) => Promise<McpOAuthConnectionSummary>;
   refreshMcpOAuthConnection: (mcpServerId: string) => Promise<McpOAuthConnectionSummary>;
   revokeMcpOAuthConnection: (mcpServerId: string) => Promise<void>;
+  loadCloudConnections: () => Promise<void>;
+  startCloudConnectionOAuth: (
+    providerId: CloudConnectionProviderId
+  ) => Promise<StartCloudConnectionOAuthResponse>;
+  completeCloudConnectionOAuth: (
+    providerId: CloudConnectionProviderId,
+    input: CompleteCloudConnectionOAuthInput
+  ) => Promise<CloudConnectionSummary>;
+  connectCloudConnectionPat: (
+    providerId: CloudConnectionProviderId,
+    token: string
+  ) => Promise<CloudConnectionSummary>;
+  disconnectCloudConnection: (
+    providerId: CloudConnectionProviderId
+  ) => Promise<CloudConnectionSummary>;
   savePreset: (name: string) => Promise<EnvironmentPreset | null>;
   renamePreset: (presetId: string, name: string) => Promise<EnvironmentPreset | null>;
   updatePresetFromCurrent: (presetId: string) => Promise<EnvironmentPreset | null>;
@@ -3491,6 +3512,8 @@ const UNAUTHENTICATED_AUTH_RESET = {
   sharedPreviewDetail: null as OrgShareDetail | null,
   mcpOAuthConnections: [] as McpOAuthConnectionSummary[],
   mcpOAuthLoading: false,
+  cloudConnections: [] as CloudConnectionSummary[],
+  cloudConnectionsLoading: false,
   cloudSyncStatus: "synced" as SessionSyncStatus,
   cloudSyncError: null as string | null,
   lastCloudSyncedAt: null as string | null,
@@ -3922,6 +3945,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   sharedPreviewDetail: null,
   mcpOAuthConnections: [],
   mcpOAuthLoading: false,
+  cloudConnections: [],
+  cloudConnectionsLoading: false,
 
   navHistory: [],
   navCursor: -1,
@@ -4611,6 +4636,10 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       typeof controlCenterClient.listMcpOAuthConnections === "function"
         ? controlCenterClient.listMcpOAuthConnections().catch(() => null)
         : Promise.resolve(null);
+    const cloudConnectionsPromise =
+      typeof controlCenterClient.listCloudConnections === "function"
+        ? controlCenterClient.listCloudConnections().catch(() => null)
+        : Promise.resolve(null);
     const activeSessionsPromise =
       typeof controlCenterClient.listActiveSessions === "function"
         ? controlCenterClient.listActiveSessions().catch(() => null)
@@ -4620,16 +4649,25 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         ? controlCenterClient.getCloudPreferences().catch(() => null)
         : Promise.resolve(null);
 
-    const [catalog, activeSessionsRes, cloudPrefsRes, usageRes, quotasRes, meRes, mcpOAuthRes] =
-      await Promise.all([
-        controlCenterClient.getEffectiveCatalog(),
-        activeSessionsPromise,
-        cloudPrefsPromise,
-        usagePromise,
-        quotasPromise,
-        mePromise,
-        mcpOAuthPromise
-      ]);
+    const [
+      catalog,
+      activeSessionsRes,
+      cloudPrefsRes,
+      usageRes,
+      quotasRes,
+      meRes,
+      mcpOAuthRes,
+      cloudConnectionsRes
+    ] = await Promise.all([
+      controlCenterClient.getEffectiveCatalog(),
+      activeSessionsPromise,
+      cloudPrefsPromise,
+      usagePromise,
+      quotasPromise,
+      mePromise,
+      mcpOAuthPromise,
+      cloudConnectionsPromise
+    ]);
 
     set({
       workspaces: [],
@@ -4642,6 +4680,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         : {}),
       ...(Array.isArray(quotasRes) ? { myQuotas: quotasRes } : {}),
       ...(Array.isArray(mcpOAuthRes) ? { mcpOAuthConnections: mcpOAuthRes } : {}),
+      ...(Array.isArray(cloudConnectionsRes) ? { cloudConnections: cloudConnectionsRes } : {}),
       ...(meRes?.user
         ? {
             currentUser: meRes.user,
@@ -4839,6 +4878,159 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }));
   },
 
+  loadCloudConnections: async () => {
+    const { controlCenterClient } = get();
+    if (
+      !controlCenterClient.getAccessToken() ||
+      typeof controlCenterClient.listCloudConnections !== "function"
+    ) {
+      return;
+    }
+    set({ cloudConnectionsLoading: true });
+    try {
+      const list = await controlCenterClient.listCloudConnections();
+      set({ cloudConnections: list, cloudConnectionsLoading: false });
+    } catch {
+      set({ cloudConnectionsLoading: false });
+    }
+  },
+
+  startCloudConnectionOAuth: async (providerId) => {
+    const { controlCenterClient, platformBridge } = get();
+    if (typeof controlCenterClient.startCloudConnectionOAuth !== "function") {
+      throw new Error("当前环境不支持一键连接。");
+    }
+
+    const useDesktopLoopback = Boolean(
+      platformBridge?.isDesktop &&
+        platformBridge.startSsoLoopback &&
+        platformBridge.awaitSsoLoopback &&
+        platformBridge.openExternalUrl
+    );
+
+    if (useDesktopLoopback && platformBridge) {
+      const loopback = await platformBridge.startSsoLoopback!();
+      let res: StartCloudConnectionOAuthResponse;
+      try {
+        res = await controlCenterClient.startCloudConnectionOAuth(providerId, {
+          clientType: "desktop",
+          loopbackUri: loopback.redirectUri
+        });
+      } catch (err) {
+        await platformBridge.cancelSsoLoopback?.().catch(() => {});
+        throw err;
+      }
+      set((s) => ({
+        cloudConnections: [
+          res.connection,
+          ...s.cloudConnections.filter((c) => c.id !== res.connection.id)
+        ]
+      }));
+      await platformBridge.openExternalUrl!(res.authorizeUrl);
+      void (async () => {
+        try {
+          const cb = await platformBridge.awaitSsoLoopback!(res.state, 300_000);
+          if (cb.error) {
+            get().showToast(`连接 ${res.connection.name} 失败：${cb.errorDescription || cb.error}`);
+            await get().loadCloudConnections();
+            return;
+          }
+          if (cb.code && cb.state === res.state) {
+            await get().completeCloudConnectionOAuth(providerId, {
+              state: cb.state,
+              code: cb.code
+            });
+            get().showToast(`已连接 ${res.connection.name}`);
+          }
+        } catch {
+          // 忽略超时或用户取消回环监听
+        } finally {
+          await platformBridge.cancelSsoLoopback?.().catch(() => {});
+        }
+      })();
+      return res;
+    }
+
+    const res = await controlCenterClient.startCloudConnectionOAuth(providerId, {
+      clientType: "web"
+    });
+    set((s) => ({
+      cloudConnections: [
+        res.connection,
+        ...s.cloudConnections.filter((c) => c.id !== res.connection.id)
+      ]
+    }));
+    if (typeof window !== "undefined" && typeof window.open === "function") {
+      const width = 640;
+      const height = 760;
+      const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+      const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+      const popup = window.open(
+        res.authorizeUrl,
+        "tracking-harness-cloud-connection",
+        `popup=yes,width=${width},height=${height},left=${left},top=${top}`
+      );
+      if (!popup) {
+        throw new Error("授权窗口被浏览器拦截，请允许弹窗后重试，或使用个人访问令牌。");
+      }
+    }
+    return res;
+  },
+
+  completeCloudConnectionOAuth: async (providerId, input) => {
+    const { controlCenterClient, connected, executionMode, client } = get();
+    if (typeof controlCenterClient.completeCloudConnectionOAuth !== "function") {
+      throw new Error("当前环境不支持完成连接授权。");
+    }
+    const conn = await controlCenterClient.completeCloudConnectionOAuth(providerId, input);
+    set((s) => ({
+      cloudConnections: [conn, ...s.cloudConnections.filter((c) => c.id !== conn.id)]
+    }));
+    if (connected && executionMode === "cloud") {
+      await client
+        .call("settings.get")
+        .then((nextSettings) => set({ settings: nextSettings }))
+        .catch(() => {});
+    }
+    return conn;
+  },
+
+  connectCloudConnectionPat: async (providerId, token) => {
+    const { controlCenterClient, connected, executionMode, client } = get();
+    if (typeof controlCenterClient.connectCloudConnectionPat !== "function") {
+      throw new Error("当前环境不支持个人访问令牌连接。");
+    }
+    const conn = await controlCenterClient.connectCloudConnectionPat(providerId, token);
+    set((s) => ({
+      cloudConnections: [conn, ...s.cloudConnections.filter((c) => c.id !== conn.id)]
+    }));
+    if (connected && executionMode === "cloud") {
+      await client
+        .call("settings.get")
+        .then((nextSettings) => set({ settings: nextSettings }))
+        .catch(() => {});
+    }
+    return conn;
+  },
+
+  disconnectCloudConnection: async (providerId) => {
+    const { controlCenterClient, connected, executionMode, client } = get();
+    if (typeof controlCenterClient.disconnectCloudConnection !== "function") {
+      throw new Error("当前环境不支持断开连接。");
+    }
+    const conn = await controlCenterClient.disconnectCloudConnection(providerId);
+    set((s) => ({
+      cloudConnections: [conn, ...s.cloudConnections.filter((c) => c.id !== conn.id)]
+    }));
+    if (connected && executionMode === "cloud") {
+      await client
+        .call("settings.get")
+        .then((nextSettings) => set({ settings: nextSettings }))
+        .catch(() => {});
+    }
+    return conn;
+  },
+
   loadAccountUsageData: async (range) => {
     const { controlCenterClient, client, executionMode, connected } = get();
     if (!controlCenterClient.getAccessToken()) return;
@@ -4974,6 +5166,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       sharedPreviewError: null,
       sharedPreviewDetail: null,
       mcpOAuthConnections: [],
+      cloudConnections: [],
       mcpCapabilitiesByServer: {},
       mcpCapabilitiesLoadingByServer: {},
       ...(executionMode === "cloud"
@@ -12466,14 +12659,24 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   }
 }));
 
-// 监听浏览器弹窗回传的远程 MCP OAuth 2.0 授权码
+// 监听浏览器弹窗回传的远程 MCP OAuth 2.0 与云端一键连接授权码
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("message", (event: MessageEvent) => {
     const payload = event.data as
-      | { type?: unknown; code?: unknown; state?: unknown; error?: unknown }
+      | {
+          type?: unknown;
+          providerId?: unknown;
+          code?: unknown;
+          state?: unknown;
+          error?: unknown;
+        }
       | null
       | undefined;
-    if (!payload || payload.type !== "tracking-harness-mcp-oauth-callback") return;
+    if (!payload) return;
+    const isLegacyMcpOAuth = payload.type === "tracking-harness-mcp-oauth-callback";
+    const isCloudConnection = payload.type === "tracking-harness-cloud-connection-callback";
+    if (!isLegacyMcpOAuth && !isCloudConnection) return;
+
     const state = useHarnessStore.getState();
     if (state.authStatus !== "authenticated") return;
     try {
@@ -12482,13 +12685,37 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
     } catch {
       return;
     }
+
     const errText = typeof payload.error === "string" ? payload.error.trim() : "";
+    const code = typeof payload.code === "string" ? payload.code.trim() : "";
+    const oauthState = typeof payload.state === "string" ? payload.state.trim() : "";
+
+    if (isCloudConnection) {
+      const providerId = payload.providerId === "github" ? "github" : null;
+      if (!providerId) return;
+      if (errText) {
+        state.showToast(`连接 GitHub 失败：${errText}`);
+        void state.loadCloudConnections();
+        return;
+      }
+      if (!code || !oauthState) return;
+      void state
+        .completeCloudConnectionOAuth(providerId, { code, state: oauthState })
+        .then(() => {
+          useHarnessStore.getState().showToast("已连接 GitHub");
+        })
+        .catch((err) => {
+          useHarnessStore
+            .getState()
+            .showToast(err instanceof Error ? err.message : "连接 GitHub 失败");
+        });
+      return;
+    }
+
     if (errText) {
       state.showToast(`MCP OAuth 2.0 授权失败：${errText}`);
       return;
     }
-    const code = typeof payload.code === "string" ? payload.code.trim() : "";
-    const oauthState = typeof payload.state === "string" ? payload.state.trim() : "";
     if (!code || !oauthState) return;
     void state
       .completeMcpOAuthCallback({ code, state: oauthState })

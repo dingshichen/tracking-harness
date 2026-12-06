@@ -1915,7 +1915,13 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         <div
           ref={subMenuRef}
           role="menu"
-          aria-label={subMenu === "connectors" ? "连接器子菜单" : "插件子菜单"}
+          aria-label={
+            subMenu === "connectors"
+              ? isCloudMode
+                ? "连接子菜单"
+                : "连接器子菜单"
+              : "插件子菜单"
+          }
           data-testid={`composer-plus-submenu-${subMenu}`}
           className="slim-scroll w-56 rounded-2xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
           style={{ position: "fixed", left: subCoords.left, top: subCoords.top, zIndex: 46, maxWidth: "calc(100vw - 16px)", maxHeight: subCoords.maxHeight ? `${subCoords.maxHeight}px` : "calc(100vh - 16px)", overflowY: "auto" }}
@@ -2015,7 +2021,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                     key={item.id}
                     type="button"
                     role="menuitem"
-                    aria-label={subMenu === "connectors" ? `切换连接器 ${item.label}` : undefined}
+                    aria-label={
+                      subMenu === "connectors"
+                        ? `${isCloudMode ? "切换连接" : "切换连接器"} ${item.label}`
+                        : undefined
+                    }
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);

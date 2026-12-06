@@ -28153,10 +28153,14 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
       fireEvent.click(mcpNav);
       const mcpSection = within(dialog).getByTestId("settings-mcp-section");
       expect(within(dialog).getByRole("heading", { name: "连接" })).toBeTruthy();
-      expect(within(mcpSection).getByTestId("cloud-connections-list").textContent).toBe("");
+      const cloudList = within(mcpSection).getByTestId("cloud-connections-list");
+      expect(cloudList.textContent).toContain("GitHub");
+      expect(within(cloudList).getByRole("button", { name: "连接 GitHub" })).toBeTruthy();
+      expect(within(cloudList).queryAllByRole("textbox")).toHaveLength(0);
       expect(within(dialog).queryByRole("button", { name: "添加连接器" })).toBeNull();
       expect(within(dialog).queryByRole("button", { name: "浏览 MCP 模板" })).toBeNull();
       expect(within(dialog).queryByText(/暂无连接|请先添加|云端不支持自定义|暂未配置 MCP 连接器/)).toBeNull();
+      expect(mcpSection.textContent).not.toMatch(/个人访问令牌|已同步|MCP|远程服务|连接器|OAuth|Streamable HTTP|使用说明|Client ID/);
       expect(within(dialog).queryByText("My Local Stdio")).toBeNull();
 
       // 搜索设置不暴露残留自定义连接
@@ -28228,6 +28232,11 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
       expect(linearRow.textContent).toContain("octocat@375.dev");
       expect(linearRow.textContent).not.toMatch(/Stdio|Streamable HTTP|SSE|https?:\/\/|Token|令牌|命令/);
       fireEvent.click(within(linearRow).getByRole("button", { name: "断开" }));
+      expect(disconnectSpy).not.toHaveBeenCalled();
+      expect(screen.getByTestId("cloud-connection-disconnect-confirm-linear").textContent).toContain(
+        "断开后，你的对话和自己的 Bot 将无法继续访问 Linear。"
+      );
+      fireEvent.click(within(linearRow).getByTestId("cloud-connection-confirm-disconnect-linear"));
       expect(disconnectSpy).toHaveBeenCalledTimes(1);
     } finally {
       useHarnessStore.setState({
@@ -28344,5 +28353,259 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
     });
     rerender(<RightInspector platformBridge={bridge} />);
     expect(within(screen.getByTestId("inspector-context-panel")).getAllByText("MCP 工具").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("supports cloud one-click GitHub OAuth flow, quiet connected state, consequence-only disconnect confirmation, and PAT fallback on error (#379)", async () => {
+    const prevState = useHarnessStore.getState();
+    const fakePopup = { focus: vi.fn(), closed: false } as unknown as Window;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(fakePopup);
+    const startOAuthMock = vi.fn(async () => ({
+      providerId: "github" as const,
+      state: "oauth_state_379",
+      authorizeUrl: "https://github.com/login/oauth/authorize?state=oauth_state_379",
+      clientType: "web" as const,
+      connection: {
+        id: "github" as const,
+        name: "GitHub",
+        status: "pending" as const,
+        connected: false,
+        accountLabel: null,
+        accountLogin: null,
+        accountName: null,
+        accountAvatarUrl: null,
+        authMethod: null,
+        oauthAvailable: true,
+        patFallbackAvailable: true,
+        lastError: null,
+        updatedAt: null
+      }
+    }));
+    const completeOAuthMock = vi.fn(async () => ({
+      id: "github" as const,
+      name: "GitHub",
+      status: "connected" as const,
+      connected: true,
+      accountLabel: "@octocat-379",
+      accountLogin: "octocat-379",
+      accountName: "Octocat 379",
+      accountAvatarUrl: null,
+      authMethod: "oauth" as const,
+      oauthAvailable: true,
+      patFallbackAvailable: true,
+      lastError: null,
+      updatedAt: "2026-12-06T00:00:00Z"
+    }));
+    const patMock = vi.fn(async (_providerId: "github", _token: string) => ({
+      id: "github" as const,
+      name: "GitHub",
+      status: "connected" as const,
+      connected: true,
+      accountLabel: "@octocat-pat",
+      accountLogin: "octocat-pat",
+      accountName: null,
+      accountAvatarUrl: null,
+      authMethod: "pat" as const,
+      oauthAvailable: true,
+      patFallbackAvailable: true,
+      lastError: null,
+      updatedAt: "2026-12-06T00:01:00Z"
+    }));
+    const disconnectMock = vi.fn(async () => ({
+      id: "github" as const,
+      name: "GitHub",
+      status: "disconnected" as const,
+      connected: false,
+      accountLabel: null,
+      accountLogin: null,
+      accountName: null,
+      accountAvatarUrl: null,
+      authMethod: null,
+      oauthAvailable: true,
+      patFallbackAvailable: true,
+      lastError: null,
+      updatedAt: null
+    }));
+    const listMock = vi.fn(async () => [
+      {
+        id: "github" as const,
+        name: "GitHub",
+        status: "disconnected" as const,
+        connected: false,
+        accountLabel: null,
+        accountLogin: null,
+        accountName: null,
+        accountAvatarUrl: null,
+        authMethod: null,
+        oauthAvailable: true,
+        patFallbackAvailable: true,
+        lastError: null,
+        updatedAt: null
+      }
+    ]);
+    const rpcCallSpy = vi.fn(async (method: string) => {
+      if (method === "settings.get") {
+        return {
+          ...prevState.settings,
+          mcpServers: [
+            {
+              id: "github",
+              name: "GitHub",
+              transport: "streamable_http" as const,
+              url: "https://api.githubcopilot.com/mcp/",
+              templateId: "cloud-one-click:github",
+              enabled: true,
+              toolCount: 0
+            }
+          ]
+        };
+      }
+      return undefined;
+    });
+
+    try {
+      act(() => {
+        useHarnessStore.setState({
+          authStatus: "authenticated",
+          executionMode: "cloud",
+          connected: true,
+          controlCenterUrl: "http://127.0.0.1:17721",
+          controlCenterClient: {
+            ...prevState.controlCenterClient,
+            getAccessToken: vi.fn(() => "tok-379"),
+            listCloudConnections: listMock,
+            startCloudConnectionOAuth: startOAuthMock,
+            completeCloudConnectionOAuth: completeOAuthMock,
+            connectCloudConnectionPat: patMock,
+            disconnectCloudConnection: disconnectMock
+          } as unknown as ControlCenterClient,
+          client: {
+            ...prevState.client,
+            call: rpcCallSpy
+          } as unknown as HarnessRpcClient,
+          cloudConnections: [
+            {
+              id: "github",
+              name: "GitHub",
+              status: "disconnected",
+              connected: false,
+              accountLabel: null,
+              accountLogin: null,
+              accountName: null,
+              accountAvatarUrl: null,
+              authMethod: null,
+              oauthAvailable: true,
+              patFallbackAvailable: true,
+              lastError: null,
+              updatedAt: null
+            }
+          ]
+        });
+      });
+
+      const { container } = render(<SettingsMcpSection modalOpen={true} embedded={true} />);
+      const section = screen.getByTestId("settings-mcp-section");
+
+      // 1) 初始界面只出现一个主动作按钮「连接 GitHub」，无输入表单、无 PAT 兜底、无内部术语或使用说明
+      expect(screen.getByRole("button", { name: "连接 GitHub" })).toBeTruthy();
+      expect(container.querySelectorAll("input")).toHaveLength(0);
+      expect(screen.queryByTestId("cloud-connection-pat-fallback-btn-github")).toBeNull();
+      expect(section.textContent).not.toMatch(
+        /个人访问令牌|已同步|MCP|远程服务|连接器|OAuth|Streamable HTTP|Client ID|使用说明|安装 Skill/
+      );
+
+      // 2) 点击「连接 GitHub」触发 Web OAuth（不得带 noopener）并在收到回调后静默展示 @octocat-379
+      fireEvent.click(screen.getByRole("button", { name: "连接 GitHub" }));
+      await waitFor(() => expect(startOAuthMock).toHaveBeenCalledWith("github", { clientType: "web" }));
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(String(openSpy.mock.calls[0]?.[2] ?? "")).not.toContain("noopener");
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: "http://127.0.0.1:17721",
+            data: {
+              type: "tracking-harness-cloud-connection-callback",
+              providerId: "github",
+              state: "oauth_state_379",
+              code: "gh_auth_code_379"
+            }
+          })
+        );
+      });
+
+      await waitFor(() =>
+        expect(completeOAuthMock).toHaveBeenCalledWith("github", {
+          state: "oauth_state_379",
+          code: "gh_auth_code_379"
+        })
+      );
+      await waitFor(() => expect(rpcCallSpy).toHaveBeenCalledWith("settings.get"));
+
+      const row = screen.getByTestId("cloud-connection-item-github");
+      expect(row.textContent).toContain("@octocat-379");
+      expect(row.textContent).toContain("断开");
+      expect(row.textContent).not.toMatch(/已同步|MCP|远程服务|连接器|OAuth|Streamable HTTP/);
+
+      // 3) 断开前仅陈述后果的二次确认：先点取消，再点确认断开
+      fireEvent.click(within(row).getByTestId("cloud-connection-disconnect-github"));
+      const confirmBox = within(row).getByTestId("cloud-connection-disconnect-confirm-github");
+      expect(confirmBox.textContent).toContain("断开后，你的对话和自己的 Bot 将无法继续访问 GitHub。");
+      fireEvent.click(within(confirmBox).getByRole("button", { name: "取消" }));
+      expect(disconnectMock).not.toHaveBeenCalled();
+
+      fireEvent.click(within(row).getByTestId("cloud-connection-disconnect-github"));
+      fireEvent.click(within(row).getByTestId("cloud-connection-confirm-disconnect-github"));
+      await waitFor(() => expect(disconnectMock).toHaveBeenCalledWith("github"));
+      await waitFor(() => expect(screen.getByRole("button", { name: "连接 GitHub" })).toBeTruthy());
+
+      // 4) 失效与错误态：expired 显示「重新连接」，error/pending 允许展开 PAT 兜底（password 掩码输入框）
+      act(() => {
+        useHarnessStore.setState({
+          cloudConnections: [
+            {
+              id: "github",
+              name: "GitHub",
+              status: "expired",
+              connected: false,
+              accountLabel: "@octocat-379",
+              accountLogin: "octocat-379",
+              accountName: null,
+              accountAvatarUrl: null,
+              authMethod: "oauth",
+              oauthAvailable: true,
+              patFallbackAvailable: true,
+              lastError: "GitHub 授权已失效，请重新连接。",
+              updatedAt: "2026-12-06T00:00:00Z"
+            }
+          ]
+        });
+      });
+      await waitFor(() => expect(screen.getByRole("button", { name: "重新连接" })).toBeTruthy());
+
+      const patTrigger = screen.getByTestId("cloud-connection-pat-fallback-btn-github");
+      fireEvent.click(patTrigger);
+      const patInput = screen.getByTestId("cloud-connection-pat-input-github") as HTMLInputElement;
+      expect(patInput.type).toBe("password");
+      const fakePatValue = "ghp_ui_test_secret_token_379";
+      fireEvent.change(patInput, { target: { value: fakePatValue } });
+      fireEvent.click(screen.getByTestId("cloud-connection-pat-submit-github"));
+      await waitFor(() => expect(patMock).toHaveBeenCalledWith("github", fakePatValue));
+      await waitFor(() =>
+        expect(screen.getByTestId("cloud-connection-item-github").textContent).toContain("@octocat-pat")
+      );
+      expect(container.textContent).not.toContain(fakePatValue);
+    } finally {
+      openSpy.mockRestore();
+      act(() => {
+        useHarnessStore.setState({
+          controlCenterClient: prevState.controlCenterClient,
+          client: prevState.client,
+          cloudConnections: prevState.cloudConnections,
+          executionMode: prevState.executionMode,
+          authStatus: prevState.authStatus,
+          connected: prevState.connected
+        });
+      });
+    }
   });
 });

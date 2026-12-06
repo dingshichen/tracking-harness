@@ -34,6 +34,7 @@ export const McpCapabilitiesPanel: React.FC<McpCapabilitiesPanelProps> = ({
   onPromptApplied
 }) => {
   const {
+    executionMode,
     mcpCapabilitiesByServer,
     mcpCapabilitiesLoadingByServer,
     loadMcpCapabilities,
@@ -41,6 +42,7 @@ export const McpCapabilitiesPanel: React.FC<McpCapabilitiesPanelProps> = ({
     applyMcpPrompt,
     showToast
   } = useHarnessStore();
+  const isCloudMode = executionMode === "cloud";
 
   const snapshot = mcpCapabilitiesByServer[server.id];
   const loading = Boolean(mcpCapabilitiesLoadingByServer[server.id]);
@@ -170,7 +172,7 @@ export const McpCapabilitiesPanel: React.FC<McpCapabilitiesPanelProps> = ({
         <button
           type="button"
           title="刷新资源与提示词"
-          aria-label={`刷新连接器 ${server.name} 的资源与提示词`}
+          aria-label={`${isCloudMode ? "刷新连接" : "刷新连接器"} ${server.name} 的资源与提示词`}
           disabled={loading || !server.enabled}
           onClick={() => void handleRefresh()}
           className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] hover:bg-hover disabled:opacity-50 text-fg-secondary"

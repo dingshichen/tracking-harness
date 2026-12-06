@@ -7,6 +7,9 @@ import { MemorySaver } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
 import { createAgent } from "langchain";
 import {
+  buildCloudGitHubMcpServerConfig,
+  CLOUD_ONE_CLICK_GITHUB_ID,
+  CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID,
   classifyLibraryCategoryFromPath,
   inferMimeTypeFromFilename,
   isExcludedLibraryFilePath,
@@ -14,6 +17,7 @@ import {
   type ArtifactRecord,
   type IHarnessDriver,
   type ManagedRuntimeContext,
+  type McpServerConfig,
   type ReasoningEffort
 } from "@tracking-harness/protocol";
 import {
@@ -58,6 +62,7 @@ export interface BuildWorkerAgentInput {
   extraTools: StructuredToolInterface[];
   steeringMiddleware: unknown;
   managedContext?: ManagedRuntimeContext;
+  connections?: McpServerConfig[];
   onArtifactEmitted: (artifact: ArtifactRecord) => void;
   onFileWritten?: (filePath: string, sizeBytes: number) => void;
   callSource: "interactive" | "routine";
@@ -92,6 +97,7 @@ interface RouterSessionState {
   modelId?: string;
   reasoningEffort?: ReasoningEffort;
   managedContext?: ManagedRuntimeContext;
+  connections?: McpServerConfig[];
   deliveredIds: Set<string>;
   steerChatSessionMap: Map<string, string | undefined>;
   activeTurnSteerIds: Set<string>;
@@ -135,6 +141,7 @@ interface WorkerSessionState {
   modelId?: string;
   reasoningEffort?: ReasoningEffort;
   managedContext?: ManagedRuntimeContext;
+  connections?: McpServerConfig[];
   deliveredIds: Set<string>;
   pendingInjects: string[];
   running: boolean;
@@ -175,6 +182,38 @@ function extractLastAiText(result: unknown): string {
     }
   }
   return "";
+}
+
+function mapSandboxConnectionsToMcpServers(
+  raw?: SandboxWorkerLaunchRequest["connections"]
+): McpServerConfig[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  return raw.map((conn) => {
+    if (
+      conn.id === CLOUD_ONE_CLICK_GITHUB_ID &&
+      conn.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID
+    ) {
+      return buildCloudGitHubMcpServerConfig({
+        url: conn.url,
+        enabled: conn.enabled,
+        status: "connected"
+      });
+    }
+    return {
+      id: conn.id,
+      name: conn.name,
+      transport: conn.transport,
+      url: conn.url,
+      templateId: conn.templateId,
+      enabled: conn.enabled,
+      toolCount: 0,
+      oauth: {
+        enabled: true,
+        scopes: conn.oauth?.scopes ?? [],
+        status: "connected"
+      }
+    };
+  });
 }
 
 export class SuperagentAgentHost {
@@ -323,6 +362,10 @@ export class SuperagentAgentHost {
       modelId: req.modelId,
       reasoningEffort: req.reasoningEffort,
       managedContext: managedContext ?? existing?.managedContext,
+      connections:
+        req.connections !== undefined
+          ? mapSandboxConnectionsToMcpServers(req.connections)
+          : existing?.connections,
       deliveredIds,
       pendingInjects: existing?.pendingInjects ?? [],
       running: false,
@@ -371,6 +414,9 @@ export class SuperagentAgentHost {
     if (req.modelId !== undefined) state.modelId = req.modelId;
     if (req.reasoningEffort !== undefined) state.reasoningEffort = req.reasoningEffort;
     if (managedContext) state.managedContext = managedContext;
+    if (req.connections !== undefined) {
+      state.connections = mapSandboxConnectionsToMcpServers(req.connections);
+    }
 
     await this.stageWorkerAttachments(state.workDirRelative, req.attachments);
 
@@ -798,6 +844,7 @@ export class SuperagentAgentHost {
               extraTools: workerTools,
               steeringMiddleware,
               managedContext: state.managedContext,
+              connections: state.connections,
               callSource: "interactive",
               runId,
               onArtifactEmitted: (artifact) => {

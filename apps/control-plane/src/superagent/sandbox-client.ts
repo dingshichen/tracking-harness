@@ -26,7 +26,7 @@ export interface SandboxClientDeps {
     orgId: string,
     userId: string,
     workspaceId: string,
-    opts?: { requiredModelId?: string }
+    opts?: { requiredModelId?: string; allowCloudConnections?: boolean }
   ) => Promise<string>;
   resolveBotRoleModels: (orgId: string) => Promise<{
     router: { modelId: string; reasoningEffort?: ReasoningEffort };
@@ -118,7 +118,8 @@ export class SuperagentSandboxClient {
       bot.owner_user_id,
       models.router.modelId,
       "/internal/superagent/router/deliver",
-      body
+      body,
+      { allowCloudConnections: false }
     );
   }
 
@@ -126,7 +127,8 @@ export class SuperagentSandboxClient {
     bot: BotRow,
     billingUserId: string,
     input: Omit<SandboxWorkerLaunchRequest, "botId" | "callback" | "modelId" | "reasoningEffort">,
-    humanPriority = false
+    humanPriority = false,
+    options?: { allowCloudConnections?: boolean }
   ): Promise<{ accepted: boolean; deduplicated?: boolean }> {
     const models = await this.deps.resolveBotRoleModels(bot.org_id);
     if (!this.hasFreeWorkerSlot(bot.id, input.ticketId, models.maxWorkers, humanPriority)) {
@@ -147,7 +149,8 @@ export class SuperagentSandboxClient {
         billingUserId || bot.owner_user_id,
         models.worker.modelId,
         "/internal/superagent/worker/launch",
-        body
+        body,
+        { allowCloudConnections: options?.allowCloudConnections === true }
       );
     } catch (err) {
       this.releaseWorkerSlot(bot.id, input.ticketId);
@@ -159,7 +162,8 @@ export class SuperagentSandboxClient {
     bot: BotRow,
     billingUserId: string,
     input: Omit<SandboxWorkerDeliverRequest, "botId" | "callback" | "modelId" | "reasoningEffort">,
-    humanPriority = false
+    humanPriority = false,
+    options?: { allowCloudConnections?: boolean }
   ): Promise<{ accepted: boolean; deliveredInputIds: string[] }> {
     const models = await this.deps.resolveBotRoleModels(bot.org_id);
     if (!this.hasFreeWorkerSlot(bot.id, input.ticketId, models.maxWorkers, humanPriority)) {
@@ -179,7 +183,8 @@ export class SuperagentSandboxClient {
       billingUserId || bot.owner_user_id,
       models.worker.modelId,
       "/internal/superagent/worker/deliver",
-      body
+      body,
+      { allowCloudConnections: options?.allowCloudConnections === true }
     );
   }
 
@@ -248,7 +253,8 @@ export class SuperagentSandboxClient {
     billingUserId: string,
     requiredModelId: string,
     endpointPath: string,
-    body: unknown
+    body: unknown,
+    options?: { allowCloudConnections?: boolean }
   ): Promise<T> {
     const callOnce = async (): Promise<Response> => {
       await this.deps.waitForSpaceUpgrade?.(bot.runtime_space_id);
@@ -261,7 +267,10 @@ export class SuperagentSandboxClient {
         bot.org_id,
         billingUserId,
         bot.runtime_space_id,
-        { requiredModelId }
+        {
+          requiredModelId,
+          allowCloudConnections: options?.allowCloudConnections === true
+        }
       );
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
