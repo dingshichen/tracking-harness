@@ -20,7 +20,12 @@ import {
   SessionSummarySchema,
   classifyLibraryCategoryFromArtifactKind,
   classifyLibraryCategoryFromPath,
-  isExcludedLibraryFilePath
+  collapseLatestFinalArtifacts,
+  collapseLatestFinalFiles,
+  filterFinalArtifacts,
+  isExcludedLibraryFilePath,
+  isFinalArtifact,
+  isFinalProducedFile
 } from "../index.js";
 
 /**
@@ -326,5 +331,138 @@ describe("superagent bot & group chat protocol contracts", () => {
     });
     expect(producedEv.type === "bot.file.produced" && producedEv.ticketId).toBe("tkt_362");
     expect(producedEv.type === "bot.file.produced" && producedEv.file.ticketId).toBe("tkt_362");
+
+    // #388 终稿与中间文件标记、稳定交付身份收敛（不靠文件名猜测）
+    const fileEv = HarnessEventSchema.parse({
+      type: "file.produced",
+      messageId: "msg_ast_388",
+      file: {
+        fileId: "file_388_1",
+        path: "/tmp-draft.md",
+        name: "tmp-draft.md",
+        category: "page",
+        deliveryRole: "final",
+        deliverableId: "deliv_388",
+        source: "bot_produced",
+        createdAt: "2026-12-06T00:00:00.000Z"
+      }
+    });
+    expect(fileEv.type === "file.produced" && fileEv.file.deliveryRole).toBe("final");
+
+    const scratchArtifact = {
+      artifactId: "art_scratch",
+      title: "final-report-lookalike",
+      kind: "markdown" as const,
+      content: "scratch",
+      version: 1,
+      deliveryRole: "intermediate" as const,
+      deliverableId: "deliv_scratch",
+      createdAt: "2026-12-06T00:00:00.000Z"
+    };
+    const v1Final = {
+      artifactId: "art_v1",
+      title: "tmp-v1",
+      kind: "html" as const,
+      content: "<h1>v1</h1>",
+      version: 1,
+      deliveryRole: "final" as const,
+      deliverableId: "deliv_board",
+      createdAt: "2026-12-06T00:01:00.000Z"
+    };
+    const v2FinalRenamed = {
+      artifactId: "art_v2",
+      title: "最终经营看板",
+      kind: "html" as const,
+      content: "<h1>v2</h1>",
+      version: 2,
+      deliveryRole: "final" as const,
+      deliverableId: "deliv_board",
+      createdAt: "2026-12-06T00:02:00.000Z"
+    };
+    const otherFinal = {
+      artifactId: "art_other",
+      title: "接口文档",
+      kind: "markdown" as const,
+      content: "# API",
+      version: 1,
+      deliveryRole: "final" as const,
+      deliverableId: "deliv_api",
+      createdAt: "2026-12-06T00:03:00.000Z"
+    };
+
+    expect(isFinalArtifact(scratchArtifact)).toBe(false);
+    expect(isFinalArtifact(v1Final)).toBe(true);
+    expect(
+      collapseLatestFinalArtifacts([scratchArtifact, v1Final, v2FinalRenamed, otherFinal]).map(
+        (a) => a.artifactId
+      )
+    ).toEqual(["art_v2", "art_other"]);
+    expect(
+      filterFinalArtifacts([scratchArtifact, v1Final, v2FinalRenamed, otherFinal]).map(
+        (a) => a.artifactId
+      )
+    ).toEqual(["art_v1", "art_v2", "art_other"]);
+    // 若同一 deliverableId 先标 final 后被撤回为 intermediate，应一并收起
+    expect(
+      collapseLatestFinalArtifacts([
+        v1Final,
+        { ...v2FinalRenamed, deliveryRole: "intermediate" as const }
+      ])
+    ).toEqual([]);
+
+    const collapsedFiles = collapseLatestFinalFiles([
+      {
+        fileId: "f_upload",
+        path: "/.tracking-harness/uploads/user-spec.md",
+        name: "user-spec.md",
+        category: "page" as const,
+        deliveryRole: "intermediate" as const,
+        source: "user_upload" as const,
+        createdAt: "2026-12-06T00:00:00.000Z"
+      },
+      {
+        fileId: "f_scratch",
+        path: "/final-lookalike.md",
+        name: "final-lookalike.md",
+        category: "page" as const,
+        deliveryRole: "intermediate" as const,
+        deliverableId: "deliv_tmp",
+        source: "bot_produced" as const,
+        createdAt: "2026-12-06T00:01:00.000Z"
+      },
+      {
+        fileId: "f_v1",
+        path: "/tmp-draft.md",
+        name: "tmp-draft.md",
+        category: "page" as const,
+        deliveryRole: "final" as const,
+        deliverableId: "deliv_doc",
+        source: "bot_produced" as const,
+        createdAt: "2026-12-06T00:02:00.000Z"
+      },
+      {
+        fileId: "f_v2",
+        path: "/q4-final.md",
+        name: "q4-final.md",
+        category: "page" as const,
+        deliveryRole: "final" as const,
+        deliverableId: "deliv_doc",
+        source: "bot_produced" as const,
+        createdAt: "2026-12-06T00:03:00.000Z"
+      },
+      {
+        fileId: "f_other",
+        path: "/metrics.csv",
+        name: "metrics.csv",
+        category: "file" as const,
+        deliveryRole: "final" as const,
+        deliverableId: "deliv_csv",
+        source: "bot_produced" as const,
+        createdAt: "2026-12-06T00:04:00.000Z"
+      }
+    ]);
+    expect(isFinalProducedFile({ deliveryRole: "intermediate", source: "user_upload" })).toBe(true);
+    expect(isFinalProducedFile({ deliveryRole: "intermediate", source: "bot_produced" })).toBe(false);
+    expect(collapsedFiles.map((f) => f.fileId)).toEqual(["f_upload", "f_v2", "f_other"]);
   });
 });

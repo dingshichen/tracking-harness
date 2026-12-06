@@ -9002,4 +9002,71 @@ describe("MCP env/headers redaction, connection test, sandbox policy & plugin en
       await new Promise<void>((resolve) => stubServer.close(() => resolve()));
     }
   }, 30_000);
+
+  it("distinguishes intermediate and final deliverables via explicit markers and deliver_file (#388)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+    await enableMockProviderAndModel(engine);
+
+    const session = await engine.createSession({ title: "Deliverable Marker Test" });
+
+    // 1. 同回合先写名为 /final-lookalike.md 的 intermediate 与 intermediate artifact，再修订同 deliverableId 的终稿与看板
+    await engine.sendMessage({
+      sessionId: session.id,
+      content: "[demo-deliverables-388]"
+    });
+    await waitForStatus(engine, session.id, "idle");
+
+    const detail = await engine.getSessionDetail(session.id);
+    type FileProducedEnvelope = HarnessEventEnvelope & {
+      event: Extract<HarnessEventEnvelope["event"], { type: "file.produced" }>;
+    };
+    const fileProducedEvents = detail.events.filter(
+      (e): e is FileProducedEnvelope => e.event.type === "file.produced"
+    );
+
+    const intermediateEv = fileProducedEvents.find(
+      (e) => e.event.file.path === "/final-lookalike.md"
+    );
+    expect(intermediateEv?.event.file.deliveryRole).toBe("intermediate");
+
+    const v1ReportEv = fileProducedEvents.find((e) => e.event.file.path === "/tmp-v1.md");
+    const v2ReportEv = fileProducedEvents.find((e) => e.event.file.path === "/q4-summary.md");
+    expect(v1ReportEv?.event.file.deliveryRole).toBe("final");
+    expect(v1ReportEv?.event.file.deliverableId).toBe("deliv_388_report");
+    expect(v2ReportEv?.event.file.deliveryRole).toBe("final");
+    expect(v2ReportEv?.event.file.deliverableId).toBe("deliv_388_report");
+
+    // 过程草稿虽有 artifact.emitted 事件留痕，但 detail.artifacts 仅返回终稿且同 deliverableId 跨标题保持版本递增
+    expect(detail.artifacts.some((a) => a.title === "过程草稿")).toBe(false);
+    const boardArtifacts = detail.artifacts.filter(
+      (a) => a.deliverableId === "deliv_388_board"
+    );
+    expect(boardArtifacts.map((a) => `${a.title}:v${a.version}`)).toEqual([
+      "项目看板 v1:v1",
+      "项目总览看板:v2"
+    ]);
+
+    // 2. 通过 deliver_file 将既有文件标记为 final 交付物
+    const rawDeliver = await engine.sendMessage({
+      sessionId: session.id,
+      content:
+        '[call-tool:deliver_file:{"file_path":"/final-lookalike.md","deliverable_id":"deliv_promoted","title":"转正交付报告"}]'
+    });
+    expect(rawDeliver.runId).toBeTruthy();
+    await waitForStatus(engine, session.id, "idle");
+
+    const afterPromote = await engine.getSessionDetail(session.id);
+    const promotedEv = afterPromote.events.find(
+      (e) =>
+        e.event.type === "file.produced" &&
+        e.event.file.deliverableId === "deliv_promoted"
+    );
+    expect(promotedEv?.event.type).toBe("file.produced");
+    if (promotedEv?.event.type === "file.produced") {
+      expect(promotedEv.event.file.deliveryRole).toBe("final");
+      expect(promotedEv.event.file.name).toBe("转正交付报告");
+      expect(promotedEv.event.file.path).toBe("/final-lookalike.md");
+    }
+  });
 });

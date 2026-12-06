@@ -69,7 +69,8 @@ const WORKER_EXECUTION_SECTION = `[Worker 执行职责]
      * ready：任务已验证完成，summary 写清关键结论、修改点与验证结果。
      * progress：阶段性进展或需要人拍板时；若需人确认具体问题，填入 human_action（单次只问一个具体问题）及可选 question_for_trigger_id，提问后可继续做不依赖该答案的工作。
      * blocked / failed：遇到无法自行解决的阻碍或失败时如实汇报，不要掩盖或绕过限制。
-     * dropped：确认无需处理（如已解决、无法复现）时安静收尾。`;
+     * dropped：确认无需处理（如已解决、无法复现）时安静收尾。
+   - 交付物与过程文件规范：普通 write_file / edit_file 默认视为过程文件（intermediate），不会打扰对话；只有最终交给用户查看的交付物才通过 emit_artifact（默认 final）、deliver_file、write_file(delivery_role="final") 或 sa_report(state="ready", deliverables=[...]) 标明，修订同一交付物时请复用稳定 deliverable_id。`;
 
 export function buildRouterSystemPrompt(params: {
   botId: string;

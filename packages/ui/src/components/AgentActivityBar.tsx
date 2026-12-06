@@ -266,6 +266,14 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : title
           ? `生成了产物「${truncateInline(title, 24)}」`
           : "生成了产物";
+    case "deliver_file":
+      return active
+        ? fileTarget
+          ? `正在交付文件 ${fileTarget}`
+          : "正在交付文件"
+        : fileTarget
+          ? `交付了文件 ${fileTarget}`
+          : "交付了文件";
     case "task":
       return active
         ? subTarget
@@ -328,6 +336,8 @@ export function formatToolCompactCompletedAction(tc: UiToolCallRecord): string {
       return host ? `访问了 ${host}` : "访问了网页";
     case "emit_artifact":
       return "生成了产物";
+    case "deliver_file":
+      return fileTarget ? `交付了 ${fileTarget}` : "交付了文件";
     case "task":
       return "运行了子任务";
     default: {
@@ -348,6 +358,8 @@ function formatToolFailedSummary(tc: UiToolCallRecord): string {
   switch (tc.toolName) {
     case "write_file":
       return fileTarget ? `写入 ${fileTarget} 失败` : "写入文件失败";
+    case "deliver_file":
+      return fileTarget ? `交付 ${fileTarget} 失败` : "交付文件失败";
     case "edit_file":
       return fileTarget ? `编辑 ${fileTarget} 失败` : "编辑文件失败";
     case "read_file":

@@ -3,6 +3,7 @@ import { Forward } from "lucide-react";
 import {
   inferMimeTypeFromFilename,
   isMarkdownFilename,
+  type ArtifactDeliveryRole,
   type ArtifactRecord,
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
@@ -135,6 +136,8 @@ export interface ChatArtifactCardProps {
   primaryAriaLabel?: string;
   attachmentId?: string;
   attachmentKind?: string;
+  deliverableId?: string;
+  deliveryRole?: ArtifactDeliveryRole;
 }
 
 /**
@@ -159,7 +162,9 @@ export const ChatArtifactCard: React.FC<ChatArtifactCardProps> = ({
   primaryTitle,
   primaryAriaLabel,
   attachmentId,
-  attachmentKind
+  attachmentKind,
+  deliverableId,
+  deliveryRole
 }) => {
   const client = useHarnessStore((s) => s.client);
   const [preview, setPreview] = useState<WorkspaceFilePreviewResult | null>(null);
@@ -203,6 +208,8 @@ export const ChatArtifactCard: React.FC<ChatArtifactCardProps> = ({
       data-artifact-card-source={sourceKind}
       data-attachment-id={attachmentId}
       data-attachment-kind={attachmentKind}
+      data-deliverable-id={deliverableId}
+      data-delivery-role={deliveryRole}
       title={primaryTitle ?? title}
       className="group/card relative flex w-[264px] max-w-full min-w-0 items-center gap-1 rounded-xl border border-subtle bg-elevated pr-1.5 transition hover:border-strong hover:bg-hover"
     >

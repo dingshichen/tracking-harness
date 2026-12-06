@@ -3534,4 +3534,110 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
       await new Promise<void>((resolve) => ghMockServer.close(() => resolve()));
     }
   }, 45_000);
+
+  it("filters intermediate files and collapses same-deliverable revisions in control-plane session.get for bot_dm and group (#388)", async () => {
+    const { cp, baseUrl, db, tempDir, alice, bob } = await setupSuperagentCluster();
+    const { bot } = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "终稿收敛助手",
+      instructions: "输出最终报告并收起草稿"
+    });
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "交付物收敛群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+
+    // 用户先在 Bot 私聊上传附件（无论命名如何，始终保留）
+    const upRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: bot.dmSessionId,
+        name: "draft-user-input.txt",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from("用户上传输入材料", "utf8").toString("base64")
+      })
+    });
+    expect(upRes.status).toBe(200);
+    const userAtt = (await upRes.json()) as AttachmentRef;
+
+    // Bot 私聊触发多阶段产出：先写 /final-note.md 中间文件与中间 artifact，再修订同 deliverableId 的终稿与看板
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: bot.dmSessionId,
+      content: "[bot-deliver-multi-388] 整理第四季度材料",
+      attachments: [userAtt]
+    });
+    const dmDetail = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+          sessionId: bot.dmSessionId
+        }),
+      (d) =>
+        Boolean(d.libraryFiles?.some((f) => f.name === "q4-final-report.md")) &&
+        d.artifacts.some((a) => a.title === "第四季度总览看板")
+    );
+
+    // 1. 中间文件哪怕叫 final-note.md 也不在默认 libraryFiles 与 artifacts 中
+    expect(dmDetail.libraryFiles?.some((f) => f.name === "final-note.md")).toBe(false);
+    expect(dmDetail.artifacts.some((a) => a.title === "过程草稿")).toBe(false);
+    // 2. 同一 deliverableId (bot_deliv_report) 改名后只留最后一版 q4-final-report.md，不留 tmp-v1.md
+    expect(dmDetail.libraryFiles?.some((f) => f.name === "tmp-v1.md")).toBe(false);
+    expect(dmDetail.libraryFiles?.some((f) => f.name === "q4-final-report.md")).toBe(true);
+    // 3. 用户上传附件原样保留
+    expect(dmDetail.libraryFiles?.some((f) => f.path === userAtt.path)).toBe(true);
+    // 4. 群聊触发同样规则，并验证 sa_report.deliverables 收敛标记与事件流装配
+    await rpcCall(baseUrl, bob.accessToken, "session.send", {
+      sessionId: group.id,
+      content: `@${bot.name} [sa-deliver-multi-388] 输出群交付物`
+    });
+    const groupDetail = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+          sessionId: group.id
+        }),
+      (d) =>
+        Boolean(d.libraryFiles?.some((f) => f.name === "q4-final-report.md")) &&
+        d.artifacts.some((a) => a.title === "第四季度总览看板")
+    );
+    expect(groupDetail.libraryFiles?.some((f) => f.name === "final-note.md")).toBe(false);
+    expect(groupDetail.libraryFiles?.some((f) => f.name === "tmp-v1.md")).toBe(false);
+    expect(groupDetail.artifacts.some((a) => a.title === "过程草稿")).toBe(false);
+
+    // 在沙箱磁盘写入真实文件并追加终稿标记事件，校验多不同 deliverableId 在群资料库中可同时保留
+    const botSpaceRow = await db.query<{ runtime_space_id: string }>(
+      "SELECT runtime_space_id FROM cc_bots WHERE id = $1",
+      [bot.id]
+    );
+    const extraDiskPath = path.join(
+      tempDir,
+      "sandboxes",
+      botSpaceRow.rows[0]!.runtime_space_id,
+      "work/t_extra/extra-tmp-name.csv"
+    );
+    await fs.mkdir(path.dirname(extraDiskPath), { recursive: true });
+    await fs.writeFile(extraDiskPath, "col1,col2\n1,2\n", "utf8");
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_direct_388", {
+      type: "bot.file.produced",
+      file: {
+        fileId: "file_extra_final_388",
+        path: "/work/t_extra/extra-tmp-name.csv",
+        name: "extra-tmp-name.csv",
+        category: "file",
+        botId: bot.id,
+        deliveryRole: "final",
+        deliverableId: "bot_deliv_csv",
+        source: "bot_produced",
+        createdAt: new Date().toISOString()
+      }
+    });
+    const groupWithExtra = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(groupWithExtra.libraryFiles?.some((f) => f.name === "extra-tmp-name.csv")).toBe(true);
+    expect(groupWithExtra.libraryFiles?.some((f) => f.name === "q4-final-report.md")).toBe(true);
+  }, 45_000);
 });

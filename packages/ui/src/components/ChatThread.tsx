@@ -41,11 +41,18 @@ import type {
   FileDiffRecord
 } from "@tracking-harness/protocol";
 import {
+  classifyLibraryCategoryFromPath,
+  collapseLatestFinalArtifacts,
+  collapseLatestFinalFiles,
+  filterFinalArtifacts,
   getEnabledModels,
   inferMimeTypeFromFilename,
   isCloudOneClickMcpServer,
   isExcludedLibraryFilePath,
-  normalizeLibraryFilePath
+  normalizeLibraryFilePath,
+  resolveArtifactDeliverableKey,
+  resolveFileDeliverableKey,
+  type SessionLibraryFileRecord
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
@@ -2275,12 +2282,15 @@ const AssistantMessageRow: React.FC = () => {
 
       {/* Inline Diff Pills & Unified Artifact Cards */}
       {(() => {
-        const artifactCountByTitle = new Map<string, number>();
-        for (const art of sessionArtifacts) {
-          artifactCountByTitle.set(art.title, (artifactCountByTitle.get(art.title) ?? 0) + 1);
+        const finalArtifacts = collapseLatestFinalArtifacts(artifacts);
+        const visibleSessionArtifacts = filterFinalArtifacts(sessionArtifacts);
+        const artifactCountByKey = new Map<string, number>();
+        for (const art of visibleSessionArtifacts) {
+          const k = resolveArtifactDeliverableKey(art);
+          artifactCountByKey.set(k, (artifactCountByKey.get(k) ?? 0) + 1);
         }
         const coveredPaths = new Set<string>();
-        for (const art of artifacts) {
+        for (const art of finalArtifacts) {
           if (art.filePath) {
             const norm = normalizeLibraryFilePath(art.filePath);
             if (norm) coveredPaths.add(norm);
@@ -2294,32 +2304,14 @@ const AssistantMessageRow: React.FC = () => {
           return true;
         });
 
-        const writableFileCards: Array<{
-          key: string;
-          path: string;
-          name: string;
-          mimeType?: string;
-          sizeBytes?: number;
-        }> = [];
-        const seenWrittenPaths = new Set<string>();
-
-        if (isImSession) {
-          for (const pf of producedFiles) {
-            const norm = normalizeLibraryFilePath(pf.path);
-            if (!norm || isExcludedLibraryFilePath(norm)) continue;
-            if (coveredPaths.has(norm) || seenWrittenPaths.has(norm)) continue;
-            seenWrittenPaths.add(norm);
-            writableFileCards.push({
-              key: `produced:${pf.fileId}:${norm}`,
-              path: norm,
-              name: pf.name,
-              mimeType: pf.mimeType,
-              sizeBytes: pf.sizeBytes
-            });
-          }
-        } else {
+        const candidateProduced: SessionLibraryFileRecord[] = [];
+        if (!isImSession) {
           for (const tc of storeMsg?.toolCalls ?? []) {
-            if (tc.toolName !== "write_file" || tc.status !== "complete" || tc.isError) continue;
+            if (tc.status !== "complete" || tc.isError) continue;
+            const isExplicitFinalWrite =
+              tc.toolName === "write_file" && tc.args?.delivery_role === "final";
+            const isDeliverFile = tc.toolName === "deliver_file";
+            if (!isExplicitFinalWrite && !isDeliverFile) continue;
             const args = tc.args ?? {};
             const rawPath =
               typeof args.file_path === "string"
@@ -2333,20 +2325,41 @@ const AssistantMessageRow: React.FC = () => {
                       : "";
             const norm = normalizeLibraryFilePath(rawPath);
             if (!norm || isExcludedLibraryFilePath(norm)) continue;
-            if (coveredPaths.has(norm) || seenWrittenPaths.has(norm)) continue;
-            seenWrittenPaths.add(norm);
             const baseName = norm.split("/").filter(Boolean).pop() || norm;
-            writableFileCards.push({
-              key: `written:${tc.toolCallId}:${norm}`,
+            const explicitTitle =
+              isDeliverFile && typeof args.title === "string" && args.title.trim()
+                ? args.title.trim()
+                : baseName;
+            const deliverableId =
+              typeof args.deliverable_id === "string" && args.deliverable_id.trim()
+                ? args.deliverable_id.trim()
+                : undefined;
+            const mimeType = inferMimeTypeFromFilename(baseName);
+            candidateProduced.push({
+              fileId: `written:${tc.toolCallId}:${norm}`,
               path: norm,
-              name: baseName,
-              mimeType: inferMimeTypeFromFilename(baseName)
+              name: explicitTitle,
+              category: classifyLibraryCategoryFromPath(norm, mimeType),
+              mimeType,
+              deliveryRole: "final",
+              ...(deliverableId ? { deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: storeMsg?.createdAt ?? ""
             });
           }
         }
+        for (const pf of producedFiles) {
+          candidateProduced.push({
+            ...pf,
+            source: pf.source ?? "bot_produced"
+          });
+        }
+        const writableFileCards = collapseLatestFinalFiles(candidateProduced).filter(
+          (wf) => !coveredPaths.has(normalizeLibraryFilePath(wf.path))
+        );
 
         const hasCards =
-          artifacts.length > 0 ||
+          finalArtifacts.length > 0 ||
           openableAssistantAttachments.length > 0 ||
           writableFileCards.length > 0;
         if (visibleDiffs.length === 0 && !hasCards) return null;
@@ -2376,13 +2389,16 @@ const AssistantMessageRow: React.FC = () => {
                 data-testid="assistant-message-artifacts"
                 className="flex w-full flex-wrap items-start gap-2"
               >
-                {artifacts.map((a) => {
-                  const showVer = a.version > 1 || (artifactCountByTitle.get(a.title) ?? 0) > 1;
+                {finalArtifacts.map((a) => {
+                  const delivKey = resolveArtifactDeliverableKey(a);
+                  const showVer = a.version > 1 || (artifactCountByKey.get(delivKey) ?? 0) > 1;
                   return (
                     <ChatArtifactCard
-                      key={a.artifactId}
+                      key={`artifact:${delivKey}`}
                       sourceKind="artifact"
                       pillKind="artifact"
+                      deliverableId={a.deliverableId}
+                      deliveryRole={a.deliveryRole ?? "final"}
                       title={a.title}
                       subtitle={buildArtifactCardSubtitle(a, { showVersion: showVer })}
                       iconName={buildArtifactExportFileName(a)}
@@ -2468,8 +2484,10 @@ const AssistantMessageRow: React.FC = () => {
                   };
                   return (
                     <ChatArtifactCard
-                      key={wf.key}
+                      key={`file:${resolveFileDeliverableKey(wf)}`}
                       sourceKind="produced-file"
+                      deliverableId={wf.deliverableId}
+                      deliveryRole={wf.deliveryRole ?? "final"}
                       title={wf.name}
                       subtitle={buildFileCardSubtitle(wf.name, {
                         mimeType: wf.mimeType,

@@ -20,7 +20,9 @@ import {
   type GrepMatch
 } from "deepagents/browser";
 import {
+  ArtifactDeliveryRoleSchema,
   inferBinaryMimeTypeFromFilename,
+  type ArtifactDeliveryRole,
   type ReadTextWindowResult
 } from "@tracking-harness/protocol";
 import { z } from "zod";
@@ -249,12 +251,21 @@ function doesEditTargetFallInRanges(
   return ranges.some((r) => startLine >= r.start && endLine <= r.end);
 }
 
+export interface FileWrittenNotification {
+  path: string;
+  sizeBytes: number;
+  deliveryRole: ArtifactDeliveryRole;
+  deliverableId?: string;
+  toolCallId?: string;
+}
+
 export interface EnhancedFilesystemMiddlewareOptions {
   backend: BackendProtocolV2 | ((runtime: unknown) => BackendProtocolV2);
   permissions?: FilesystemPermission[];
   tools?: FsToolName[];
   grepMaxCount?: number;
   readTracker?: FileReadStateTracker;
+  onFileWritten?: (info: FileWrittenNotification) => void;
 }
 
 const READ_FILE_DESC = [
@@ -269,6 +280,7 @@ const READ_FILE_DESC = [
 const WRITE_FILE_DESC = [
   "Writes content to a file. Creates the file if it does not exist; overwrites it if it does.",
   "- For existing files, strongly prefer `edit_file` over `write_file` so diffs remain minimal and verifiable.",
+  "- Defaults to `delivery_role=\"intermediate\"` (working scratch/code files stay quiet without surfacing deliverable cards). Set `delivery_role=\"final\"` only when the file itself is a deliverable to present to the user, and reuse `deliverable_id` across revisions.",
   "- Rejects malformed encoding or NUL bytes."
 ].join("\n");
 
@@ -534,6 +546,15 @@ export function createEnhancedFilesystemMiddleware(
             return makeToolError(runtime.toolCall?.id, "write_file", result.error);
           }
           tracker.recordFullRead(normalizedPath);
+          options.onFileWritten?.({
+            path: result.path ?? normalizedPath,
+            sizeBytes: Buffer.byteLength(input.content, "utf8"),
+            deliveryRole: input.delivery_role ?? "intermediate",
+            ...(input.deliverable_id?.trim()
+              ? { deliverableId: input.deliverable_id.trim() }
+              : {}),
+            ...(runtime.toolCall?.id ? { toolCallId: runtime.toolCall.id } : {})
+          });
           const message = new ToolMessage({
             content: `Successfully wrote to '${input.file_path}'`,
             tool_call_id: runtime.toolCall?.id ?? "",
@@ -558,7 +579,15 @@ export function createEnhancedFilesystemMiddleware(
               file_path: z
                 .string()
                 .describe("Virtual path rooted at `/` where the file should be written (e.g., '/src/index.ts'; do not prepend '/workspace' or host drive paths)."),
-              content: z.string().describe("The text content to write to the file.")
+              content: z.string().describe("The text content to write to the file."),
+              delivery_role: ArtifactDeliveryRoleSchema.optional().describe(
+                "Optional delivery role: 'intermediate' (default, scratch/process file) or 'final' (user-facing deliverable)."
+              ),
+              deliverable_id: z
+                .string()
+                .min(1)
+                .optional()
+                .describe("Optional stable deliverable identifier shared across revisions of the same deliverable.")
             })
           )
         }
@@ -620,6 +649,27 @@ export function createEnhancedFilesystemMiddleware(
           if (result.error) {
             return makeToolError(runtime.toolCall?.id, "edit_file", result.error);
           }
+          if (options.onFileWritten) {
+            const rawAfter = await Promise.resolve(resolvedBackend.readRaw(normalizedPath)).catch(
+              () => null
+            );
+            const rawContent = rawAfter?.data?.content;
+            const sizeBytes =
+              typeof rawContent === "string"
+                ? Buffer.byteLength(rawContent, "utf8")
+                : Array.isArray(rawContent)
+                  ? Buffer.byteLength(rawContent.join("\n"), "utf8")
+                  : Buffer.byteLength(input.new_string, "utf8");
+            options.onFileWritten({
+              path: result.path ?? normalizedPath,
+              sizeBytes,
+              deliveryRole: input.delivery_role ?? "intermediate",
+              ...(input.deliverable_id?.trim()
+                ? { deliverableId: input.deliverable_id.trim() }
+                : {}),
+              ...(runtime.toolCall?.id ? { toolCallId: runtime.toolCall.id } : {})
+            });
+          }
           const message = new ToolMessage({
             content: `Successfully replaced ${result.occurrences} occurrence(s) in '${input.file_path}'`,
             tool_call_id: runtime.toolCall?.id ?? "",
@@ -650,7 +700,15 @@ export function createEnhancedFilesystemMiddleware(
                 .boolean()
                 .optional()
                 .default(false)
-                .describe("Whether to replace all occurrences")
+                .describe("Whether to replace all occurrences"),
+              delivery_role: ArtifactDeliveryRoleSchema.optional().describe(
+                "Optional delivery role: 'intermediate' (default) or 'final' (user-facing deliverable)."
+              ),
+              deliverable_id: z
+                .string()
+                .min(1)
+                .optional()
+                .describe("Optional stable deliverable identifier shared across revisions of the same deliverable.")
             })
           )
         }
