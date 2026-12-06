@@ -1544,7 +1544,12 @@ let activeInitTracking: {
   created: Map<string, SessionSummary>;
   deleted: Set<string>;
 } | null = null;
-let inFlightMaterialize: { epoch: number; promise: Promise<string | null> } | null = null;
+let draftMaterializeSeq = 0;
+let inFlightMaterialize: {
+  epoch: number;
+  draftSeq: number;
+  promise: Promise<string | null>;
+} | null = null;
 let optimisticMsgSeq = 0;
 let inFlightOptimisticTurn: {
   epoch: number;
@@ -2195,7 +2200,12 @@ async function materializeDraftSession(
   if (existingId) return existingId;
 
   const startEpoch = serverEpoch;
-  if (inFlightMaterialize && inFlightMaterialize.epoch === startEpoch) {
+  const startDraftSeq = draftMaterializeSeq;
+  if (
+    inFlightMaterialize &&
+    inFlightMaterialize.epoch === startEpoch &&
+    inFlightMaterialize.draftSeq === startDraftSeq
+  ) {
     return inFlightMaterialize.promise;
   }
 
@@ -2244,6 +2254,20 @@ async function materializeDraftSession(
       activeInitTracking.deleted.delete(created.id);
     }
 
+    // 若用户在 session.create 返回前已新建另一个草稿或切换到其他会话，保留后台新建会话继续执行但不劫持当前视图
+    const stillOnSameDraft = startDraftSeq === draftMaterializeSeq && get().activeSessionId === null;
+    if (!stillOnSameDraft) {
+      if (isEphemeral) {
+        void client.call("session.delete", { sessionId: created.id }).catch(() => {});
+        return null;
+      }
+      set((s) => ({
+        sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
+      }));
+      syncCurrentBucketMetaToCache(get());
+      return created.id;
+    }
+
     const draftPresetId = isEphemeral ? null : activePresetId;
     const draftAttachments = pendingAttachments;
     const draftInlineComments = inlineComments;
@@ -2288,7 +2312,7 @@ async function materializeDraftSession(
     return get().activeSessionId ?? created.id;
   })();
 
-  const tracker = { epoch: startEpoch, promise: run };
+  const tracker = { epoch: startEpoch, draftSeq: startDraftSeq, promise: run };
   inFlightMaterialize = tracker;
   try {
     return await run;
@@ -3342,8 +3366,11 @@ function syncDesktopPreventSleep(
   const canPreventSleep = Boolean(
     bridge?.isDesktop && typeof bridge.setPreventSleep === "function"
   );
-  const shouldBeActive =
-    canPreventSleep && state.preventSleepEnabled && state.activeSessionStatus === "running";
+  const hasRunningTask =
+    state.activeSessionStatus === "running" ||
+    (state.executionMode === "local-daemon" &&
+      state.sessions.some((item) => item.status === "running"));
+  const shouldBeActive = canPreventSleep && state.preventSleepEnabled && hasRunningTask;
 
   if (lastSleepBridge && lastSleepBridge !== bridge && lastSleepActive) {
     const prevBridge = lastSleepBridge;
@@ -5335,6 +5362,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     const { client, connected } = get();
     if (!connected || typeof client.call !== "function") return;
     const startEpoch = serverEpoch;
+    const startActionSeq = sessionActionSeq;
+    const startActiveId = get().activeSessionId;
+    const startLastSeenSeq = get().lastSeenSeq;
     try {
       const sessions = await client.call("session.list");
       if (!Array.isArray(sessions) || startEpoch !== serverEpoch) return;
@@ -5348,7 +5378,17 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         clearActiveSubscription();
       }
       set((s) => {
-        const filtered = sessions.filter((item) => !item.isEphemeral);
+        const activeSessionAdvanced =
+          s.activeSessionId !== null &&
+          (startActionSeq !== sessionActionSeq ||
+            (s.activeSessionId === startActiveId && s.lastSeenSeq > startLastSeenSeq));
+        const filtered = sessions
+          .filter((item) => !item.isEphemeral)
+          .map((item) =>
+            activeSessionAdvanced && item.id === s.activeSessionId
+              ? { ...item, status: s.activeSessionStatus }
+              : item
+          );
         const filteredMap = new Map(filtered.map((item) => [item.id, item]));
         const nextActive = s.activeSessionId
           ? filteredMap.get(s.activeSessionId)
@@ -5373,7 +5413,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           activeCloudSessions: nextActiveCloudSessions,
           ...(nextActive
             ? {
-                activeSessionStatus: nextActive.status,
+                ...(activeSessionAdvanced ? {} : { activeSessionStatus: nextActive.status }),
                 activeSessionControl: resolvedActiveControl,
                 ...(resolvedActiveControl?.controllerClientId === s.clientId
                   ? { sessionControlTakenOverBy: null }
@@ -7577,9 +7617,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   createNewSession: async (options) => {
     disposeActiveEphemeralSession(get, set);
     const startEpoch = serverEpoch;
+    draftMaterializeSeq += 1;
     sessionActionSeq += 1;
     selectSessionSeq += 1;
     sideChatReqSeq += 1;
+    inFlightOptimisticTurn = null;
     clearActiveSubscription();
     if (highlightMessageTimer) {
       clearTimeout(highlightMessageTimer);
@@ -7705,6 +7747,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     options?: { backgroundRevalidate?: boolean }
   ) => {
     const reqSeq = ++selectSessionSeq;
+    draftMaterializeSeq += 1;
     sessionActionSeq += 1;
     const startEpoch = serverEpoch;
     const { client } = get();
@@ -9030,6 +9073,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         await get().syncLocalDaemonRuntimeContext();
       }
 
+      const sendEpoch = serverEpoch;
       const activeSessionId = await ensureActiveSessionId(get, set, { title: initialTitle });
       if (!activeSessionId) {
         clearOptimisticPlaceholders();
@@ -9039,7 +9083,11 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       optimisticHandle.targetSessionId = activeSessionId;
       const { client, pendingAttachments } = get();
       const attachmentsToSend =
-        pendingAttachments.length > 0 ? pendingAttachments : preSessionAttachments;
+        get().activeSessionId === activeSessionId
+          ? pendingAttachments.length > 0
+            ? pendingAttachments
+            : preSessionAttachments
+          : preSessionAttachments;
 
       if (get().activeSessionId === activeSessionId) {
         set({ sessionError: null });
@@ -9138,9 +9186,20 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           });
         }
       } else {
+        if (!isImConversation && sendEpoch === serverEpoch) {
+          set((s) => ({
+            sessions: s.sessions.map((item) =>
+              item.id === activeSessionId && item.status === "idle"
+                ? { ...item, status: "running" as const }
+                : item
+            )
+          }));
+        }
         try {
           const updatedList = await client.call("session.list");
-          set({ sessions: updatedList.filter((item) => !item.isEphemeral) });
+          if (sendEpoch === serverEpoch && Array.isArray(updatedList)) {
+            set({ sessions: updatedList.filter((item) => !item.isEphemeral) });
+          }
         } catch {
           // 列表刷新失败不回滚已成功发送的消息
         }
@@ -12766,6 +12825,8 @@ subscribeSystemTheme((nextTheme) => {
 useHarnessStore.subscribe((state, prev) => {
   if (
     state.activeSessionStatus !== prev.activeSessionStatus ||
+    state.sessions !== prev.sessions ||
+    state.executionMode !== prev.executionMode ||
     state.preventSleepEnabled !== prev.preventSleepEnabled ||
     state.platformBridge !== prev.platformBridge
   ) {

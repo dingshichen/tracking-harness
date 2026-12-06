@@ -445,7 +445,7 @@ async function readWorkspaceFileBinary(
 async function resolveRpcFs(driver: IHarnessDriver, sessionId?: string): Promise<IFileSystemDriver> {
   if (sessionId) {
     const session = await driver.persistence.sessions.get(sessionId);
-    if (session && session.workspaceRoot !== driver.fs.getRootPath() && driver.fs.withRootPath) {
+    if (session && driver.fs.withRootPath) {
       return driver.fs.withRootPath(session.workspaceRoot);
     }
   }
