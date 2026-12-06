@@ -2172,4 +2172,90 @@ describe("driver-local", () => {
       await driver.close();
     }
   }, 15_000);
+
+  it("maps /workspace virtual mount alias safely without hijacking real workspace directories or weakening traversal checks", async () => {
+    const root = await makeTempWorkspace();
+    const fsDriver = new LocalFileSystemDriver(root);
+
+    await fs.mkdir(path.join(root, "src"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "src", "memory.ts"),
+      "export const botMemory = 'memory_content';\n",
+      "utf8"
+    );
+    await fs.writeFile(path.join(root, "AGENTS.md"), "# Agent Rules\n", "utf8");
+
+    // 1. 无真实 workspace 目录时，读/搜/列/编辑均将 /workspace 与 /workspace/... 映射至工作区根
+    const grepRoot = await fsDriver.grepDetailed(
+      "memory_content|botMemory|AGENTS\\.md",
+      "/workspace",
+      "*.{ts,tsx,sql,md}"
+    );
+    expect(grepRoot.error).toBeUndefined();
+    expect(grepRoot.matches.map((m) => m.path).sort()).toEqual(["/src/memory.ts"]);
+
+    const grepSub = await fsDriver.grepDetailed("botMemory", "/workspace/src");
+    expect(grepSub.error).toBeUndefined();
+    expect(grepSub.matches).toHaveLength(1);
+    expect(grepSub.matches[0]?.path).toBe("/src/memory.ts");
+
+    const globAlias = await fsDriver.globDetailed("**/*.ts", "/workspace");
+    expect(globAlias.entries.map((e) => e.path)).toEqual(["/src/memory.ts"]);
+
+    const lsAlias = await fsDriver.lsInfo("/workspace");
+    expect(lsAlias.some((e) => e.name === "AGENTS.md" && e.path === "/AGENTS.md")).toBe(true);
+
+    const readAlias = await fsDriver.read("/workspace/src/memory.ts");
+    expect(readAlias).toContain("botMemory");
+
+    const statAlias = await fsDriver.stat("/workspace");
+    expect(statAlias.path).toBe("/");
+    expect(statAlias.isDir).toBe(true);
+
+    const editAlias = await fsDriver.edit(
+      "/workspace/src/memory.ts",
+      "memory_content",
+      "updated_memory"
+    );
+    expect(editAlias.error).toBeUndefined();
+    expect(editAlias.path).toBe("/src/memory.ts");
+    expect(await fsDriver.read("/src/memory.ts")).toContain("updated_memory");
+
+    // 2. 同前缀非子目录虚拟路径不得被误判越界，工作区内绝对路径（含前导 / 的盘符路径）应可正常解析
+    const rootBasename = path.basename(root);
+    const siblingVirtualPath = `/${rootBasename}-extra/file.ts`;
+    const writtenSibling = await fsDriver.write(siblingVirtualPath, "export const sibling = 1;\n");
+    expect(writtenSibling.error).toBeUndefined();
+    expect(writtenSibling.path).toBe(siblingVirtualPath);
+
+    const absTarget = path.join(root, "src", "memory.ts");
+    expect(await fsDriver.read(absTarget)).toContain("updated_memory");
+    if (process.platform === "win32") {
+      const slashedWinAbs = `/${absTarget.replaceAll("\\", "/")}`;
+      expect(await fsDriver.read(slashedWinAbs)).toContain("updated_memory");
+    }
+
+    // 3. write / exists 不静默剥离 /workspace，避免误改根或妨碍创建真实 workspace/ 目录
+    expect(await fsDriver.exists("/workspace")).toBe(false);
+    const writeRealWs = await fsDriver.write("/workspace/nested.ts", "export const nested = true;\n");
+    expect(writeRealWs.error).toBeUndefined();
+    expect(writeRealWs.path).toBe("/workspace/nested.ts");
+    expect(await fsDriver.exists("/workspace")).toBe(true);
+
+    // 4. 工作区根下存在真实 workspace/ 目录时，读/搜/列必须指向真实 workspace/ 而非根
+    const realWsGrep = await fsDriver.grepDetailed("nested|updated_memory", "/workspace");
+    expect(realWsGrep.error).toBeUndefined();
+    expect(realWsGrep.matches.map((m) => m.path)).toEqual(["/workspace/nested.ts"]);
+
+    const realWsLs = await fsDriver.lsInfo("/workspace");
+    expect(realWsLs.map((e) => e.path)).toEqual(["/workspace/nested.ts"]);
+    expect(await fsDriver.read("/workspace/nested.ts")).toContain("nested = true");
+
+    // 5. 越界防护：/workspace/../../outside.txt 与工作区外绝对路径仍严格拒绝
+    await expect(fsDriver.read("/workspace/../../outside.txt")).rejects.toThrow(
+      /Path traversal denied/
+    );
+    const outsideAbs = path.resolve(root, "..", "outside-forbidden.txt");
+    await expect(fsDriver.read(outsideAbs)).rejects.toThrow(/Path traversal denied/);
+  });
 });

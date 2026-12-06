@@ -24,7 +24,10 @@ import {
   type ReadTextWindowResult
 } from "@tracking-harness/protocol";
 import { z } from "zod";
-import { DriverSandboxBackend } from "../backends/driver-backend-adapter.js";
+import {
+  DriverSandboxBackend,
+  resolveDriverSandboxBackend
+} from "../backends/driver-backend-adapter.js";
 import { prepareImageForModel, preparePdfForModel } from "../backends/media-file-reader.js";
 import { normalizePosixPath } from "../utils/id.js";
 
@@ -149,6 +152,25 @@ function resolveRouteTarget(
   return { routedBackend: backend, routedPath: normalized };
 }
 
+/**
+ * 通过底层工作区后端将工具入参路径统一转换为规范虚拟路径，确保权限校验、读状态追踪与路由命中同一口径。
+ *
+ * @author ding.shichen
+ */
+async function resolveCanonicalToolPath(
+  backend: BackendProtocolV2,
+  rawPath: string,
+  options?: { allowWorkspaceAlias?: boolean }
+): Promise<string> {
+  const { routedBackend } = resolveRouteTarget(backend, "/");
+  const driverBackend =
+    resolveDriverSandboxBackend(routedBackend) ?? resolveDriverSandboxBackend(backend);
+  if (driverBackend) {
+    return driverBackend.normalizePath(rawPath, options);
+  }
+  return normalizePosixPath(rawPath);
+}
+
 function formatLineNumberedWindow(content: string, startLine: number): string {
   if (!content) return "";
   const lines = content.split("\n");
@@ -261,12 +283,14 @@ const GREP_DESC = [
   "Searches file contents using the official ripgrep (`rg`) regular expression engine.",
   "- Supports full ripgrep regex syntax in `pattern`; invalid regex returns an actionable syntax diagnostic rather than empty results.",
   "- Respects `.gitignore` and shares ignore rules (`node_modules`, `.git`, `dist`, etc.) with `glob`. When `path` points directly to a specific file, that file is still searched even if gitignored.",
+  "- Paths are virtual paths rooted at `/` (the workspace root, e.g. `/` or `/src`), NOT `/workspace` or host filesystem paths.",
   "- Always prefer `grep` over running `rg` through `execute`."
 ].join("\n");
 
 const GLOB_DESC = [
   "Finds files matching a glob pattern, sorted by modification time (most recent first).",
   "- Shares the exact same `.gitignore` and ignore rules as `grep`.",
+  "- Base `path` is a virtual path rooted at `/` (the workspace root), NOT `/workspace` or host filesystem paths.",
   "- Returns a truncation notice when results exceed the limit."
 ].join("\n");
 
@@ -315,19 +339,22 @@ export function createEnhancedFilesystemMiddleware(
         pages
       } = input;
 
-      const normalizedPath = normalizePosixPath(file_path);
+      const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, file_path, {
+        allowWorkspaceAlias: true
+      });
       const permErr = checkFsPermission(options.permissions, "read", normalizedPath);
       if (permErr) {
         return makeToolError(runtime.toolCall?.id, "read_file", permErr);
       }
       const { routedBackend, routedPath } = resolveRouteTarget(resolvedBackend, normalizedPath);
+      const driverBackend = resolveDriverSandboxBackend(routedBackend);
       const binaryMime = inferBinaryMimeTypeFromFilename(normalizedPath);
 
       if (binaryMime) {
         let rawBytes: Uint8Array | null = null;
         try {
-          if (routedBackend instanceof DriverSandboxBackend) {
-            rawBytes = await routedBackend.readBinaryBytes(routedPath);
+          if (driverBackend) {
+            rawBytes = await driverBackend.readBinaryBytes(routedPath);
           }
           if (!rawBytes) {
             const rawRes = await resolvedBackend.read(normalizedPath, 0, 1);
@@ -403,8 +430,8 @@ export function createEnhancedFilesystemMiddleware(
 
       let windowRes: ReadTextWindowResult;
       try {
-        if (routedBackend instanceof DriverSandboxBackend) {
-          windowRes = await routedBackend.readWindow(routedPath, {
+        if (driverBackend) {
+          windowRes = await driverBackend.readWindow(routedPath, {
             offset,
             limit,
             allowLarge: allow_large
@@ -462,7 +489,9 @@ export function createEnhancedFilesystemMiddleware(
       schema: z.preprocess(
         normalizeFilePathInput,
         z.object({
-          file_path: z.string().describe("Absolute path to the file to read"),
+          file_path: z
+            .string()
+            .describe("Virtual path rooted at `/` (workspace root, e.g., '/src/index.ts'; do not prepend '/workspace' or host drive paths)"),
           offset: z.coerce
             .number()
             .int()
@@ -493,7 +522,9 @@ export function createEnhancedFilesystemMiddleware(
     ? tool(
         async (input, runtime) => {
           const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-          const normalizedPath = normalizePosixPath(input.file_path);
+          const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
+            allowWorkspaceAlias: false
+          });
           const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
           if (permErr) {
             return makeToolError(runtime.toolCall?.id, "write_file", permErr);
@@ -524,7 +555,9 @@ export function createEnhancedFilesystemMiddleware(
           schema: z.preprocess(
             normalizeFilePathInput,
             z.object({
-              file_path: z.string().describe("Absolute path where the file should be written."),
+              file_path: z
+                .string()
+                .describe("Virtual path rooted at `/` where the file should be written (e.g., '/src/index.ts'; do not prepend '/workspace' or host drive paths)."),
               content: z.string().describe("The text content to write to the file.")
             })
           )
@@ -536,7 +569,9 @@ export function createEnhancedFilesystemMiddleware(
     ? tool(
         async (input, runtime) => {
           const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-          const normalizedPath = normalizePosixPath(input.file_path);
+          const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
+            allowWorkspaceAlias: true
+          });
           const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
           if (permErr) {
             return makeToolError(runtime.toolCall?.id, "edit_file", permErr);
@@ -606,7 +641,9 @@ export function createEnhancedFilesystemMiddleware(
           schema: z.preprocess(
             normalizeFilePathInput,
             z.object({
-              file_path: z.string().describe("Absolute path to the file to edit"),
+              file_path: z
+                .string()
+                .describe("Virtual path rooted at `/` to the file to edit (e.g., '/src/index.ts'; do not prepend '/workspace' or host drive paths)"),
               old_string: z.string().describe("Exact string to replace (must match uniquely unless replace_all=true)"),
               new_string: z.string().describe("Replacement string"),
               replace_all: z
@@ -623,12 +660,15 @@ export function createEnhancedFilesystemMiddleware(
   const enhancedGlobTool = tool(
     async (input, runtime) => {
       const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-      const basePath = normalizePosixPath(input.path ?? "/");
+      const basePath = await resolveCanonicalToolPath(resolvedBackend, input.path ?? "/", {
+        allowWorkspaceAlias: true
+      });
       const { routedBackend, routedPath } = resolveRouteTarget(resolvedBackend, basePath);
+      const driverBackend = resolveDriverSandboxBackend(routedBackend);
 
       try {
-        if (routedBackend instanceof DriverSandboxBackend) {
-          const detailed = await routedBackend.globDetailed(input.pattern, routedPath);
+        if (driverBackend) {
+          const detailed = await driverBackend.globDetailed(input.pattern, routedPath);
           if (detailed.entries.length === 0) {
             return `No files found matching pattern '${input.pattern}'`;
           }
@@ -663,7 +703,10 @@ export function createEnhancedFilesystemMiddleware(
       description: GLOB_DESC,
       schema: z.object({
         pattern: z.string().describe("Glob pattern to match files (e.g., '**/*.ts', '*.md', 'src/**/*.tsx')"),
-        path: z.string().optional().describe("Base directory to search from (default: /)")
+        path: z
+          .string()
+          .optional()
+          .describe("Virtual directory path rooted at `/` to search from (default: '/'; do not use '/workspace')")
       })
     }
   );
@@ -671,7 +714,9 @@ export function createEnhancedFilesystemMiddleware(
   const enhancedGrepTool = tool(
     async (input, runtime) => {
       const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-      const targetPath = normalizePosixPath(input.path ?? "/");
+      const targetPath = await resolveCanonicalToolPath(resolvedBackend, input.path ?? "/", {
+        allowWorkspaceAlias: true
+      });
       const effectiveLimit = input.head_limit ?? input.max_count ?? options.grepMaxCount ?? DEFAULT_GREP_LIMIT;
       const outputMode = input.output_mode ?? "content";
 
@@ -699,7 +744,11 @@ export function createEnhancedFilesystemMiddleware(
       description: GREP_DESC,
       schema: z.object({
         pattern: z.string().describe("Ripgrep regular expression pattern to search for"),
-        path: z.string().optional().default("/").describe("Directory or file path to search (default: /)"),
+        path: z
+          .string()
+          .optional()
+          .default("/")
+          .describe("Virtual directory or file path rooted at `/` to search (default: '/'; do not use '/workspace')"),
         glob: z.string().optional().nullable().default(null).describe("Optional glob filter (e.g., '*.ts')"),
         head_limit: z.coerce
           .number()
@@ -756,7 +805,15 @@ export function createEnhancedFilesystemMiddleware(
                     ? args.path
                     : "";
               if (rawPath) {
-                const normalizedPath = normalizePosixPath(rawPath);
+                const runtime = (request as { runtime?: unknown }).runtime;
+                const normalizedPath =
+                  typeof options.backend === "function" && !runtime
+                    ? normalizePosixPath(rawPath)
+                    : await resolveCanonicalToolPath(
+                        await resolveBackend(options.backend as never, runtime as never),
+                        rawPath,
+                        { allowWorkspaceAlias: false }
+                      );
                 const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
                 if (permErr) {
                   return makeToolError(request.toolCall.id, "delete", permErr);

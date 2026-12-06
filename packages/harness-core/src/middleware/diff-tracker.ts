@@ -1,7 +1,8 @@
 import { createTwoFilesPatch, structuredPatch } from "diff";
 import { createMiddleware } from "langchain";
 import type { HarnessEvent, IFileSystemDriver } from "@tracking-harness/protocol";
-import { createId, normalizePosixPath, nowIso } from "../utils/id.js";
+import { normalizeWorkspaceVirtualPath } from "../backends/driver-backend-adapter.js";
+import { createId, nowIso } from "../utils/id.js";
 
 async function readFullFileSnapshot(
   fsDriver: IFileSystemDriver,
@@ -47,7 +48,9 @@ export function createDiffTrackerMiddleware(
         return handler(request);
       }
 
-      const targetPath = normalizePosixPath(rawPath);
+      const targetPath = await normalizeWorkspaceVirtualPath(rawPath, fsDriver, {
+        allowWorkspaceAlias: name === "edit_file"
+      });
       const beforeSnap = await readFullFileSnapshot(fsDriver, targetPath);
       const beforeContent = beforeSnap.content;
 
