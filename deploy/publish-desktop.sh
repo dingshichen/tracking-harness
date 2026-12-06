@@ -49,7 +49,6 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 bundle_dir=apps/desktop/src-tauri/target/release/bundle/nsis
 rm -rf -- "$bundle_dir"
-pnpm --filter @tracking-harness/protocol... build
 pnpm --filter @tracking-harness/desktop pack:windows
 shopt -s nullglob
 matches=("$bundle_dir"/*.exe)

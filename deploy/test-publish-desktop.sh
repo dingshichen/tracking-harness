@@ -10,9 +10,6 @@ cat > "$work/pnpm" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 printf '%s\n' "$*" >> "${PNPM_LOG:?}"
-if [[ $* == '--filter @tracking-harness/protocol... build' ]]; then
-  exit 0
-fi
 if [[ $* == '--filter @tracking-harness/desktop pack:windows' ]]; then
   if [[ ${MODE:-} != missing ]]; then
     mkdir -p apps/desktop/src-tauri/target/release/bundle/nsis
@@ -45,7 +42,6 @@ bash "$publisher" fake-test
 manifest=$(<"$DESKTOP_RELEASE_DIR/latest/latest.json")
 source_revision=$(printf '%s' "$manifest" | sed -n 's/.*"sourceRevision":"\([0-9a-f]*\)".*/\1/p')
 [[ $manifest == *'"windows":{'* && $manifest != *'"macos":{'* && $source_revision =~ ^[0-9a-f]{40}$ ]]
-grep -Fx -- '--filter @tracking-harness/protocol... build' "$work/pnpm.log"
 grep -Fx -- '--filter @tracking-harness/desktop pack:windows' "$work/pnpm.log"
 rm -- "$DESKTOP_RELEASE_DIR/connected"
 if MODE=missing bash "$publisher" fake-test; then exit 1; fi
