@@ -3858,7 +3858,13 @@ const EmptySessionWelcome: React.FC = () => {
                 disabled={busyPresetId !== null}
                 onClick={() => void handleUsePreset(preset.id)}
                 className={`inline-flex max-w-[200px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] transition hover:bg-hover disabled:opacity-60 border ${isActive ? "bg-accent-soft" : "bg-sidebar"} ${isActive ? "border-accent" : "border-subtle"} ${isActive ? "text-accent" : "text-fg-secondary"}`}
-                title={`${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`}
+                title={
+                  executionMode === "cloud"
+                    ? preset.connectorIds.length > 0
+                      ? `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} 连接`
+                      : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)}`
+                    : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`
+                }
               >
                 <span className="truncate font-medium">{preset.name}</span>
                 <span className="font-code shrink-0 text-[10px] opacity-75">

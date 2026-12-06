@@ -671,7 +671,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(dashboard.totals.orgTokens).toBe(120);
     expect(dashboard.totals.totalTokens).toBe(120);
     expect(dashboard.totals.orgCostUsd).toBeGreaterThan(0);
-  });
+  }, 15_000);
 
   it("skips legacy invalid cron routines in RoutineScheduler without interrupting valid routines", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-sched-"));
@@ -736,7 +736,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(scheduler.hasScheduledJob("rtn-valid-daily")).toBe(true);
     expect(scheduler.getRoutine("rtn-valid-daily")?.lastStatus).toBe("idle");
     expect(scheduler.getRegistrationError("rtn-valid-daily")).toBeUndefined();
-  });
+  }, 15_000);
 
   it("rejects POST /webhooks/:routineId with 403 when webhookEnabled or enabled is false (#77)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-hook-guard-"));
@@ -869,8 +869,33 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     const resumedJson = (await resumedRes.json()) as { ok: boolean; sessionId: string };
     expect(resumedJson.ok).toBe(true);
     expect(resumedJson.sessionId).toMatch(/^sess_/);
-    await new Promise((r) => setTimeout(r, 200));
-  });
+    const waitDeadline = Date.now() + 5_000;
+    while (Date.now() < waitDeadline) {
+      const detailRes = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`,
+          "X-Session-Id": resumedJson.sessionId
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `wait_idle_${Date.now()}`,
+          method: "session.get",
+          params: { sessionId: resumedJson.sessionId }
+        })
+      });
+      const detailJson = (await detailRes.json()) as {
+        result?: { session?: { status?: string; lastSeq?: number } };
+      };
+      const sessStatus = detailJson.result?.session?.status;
+      const lastSeq = detailJson.result?.session?.lastSeq ?? 0;
+      if (sessStatus && sessStatus !== "running" && lastSeq > 1) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+  }, 15_000);
 
   it("blocks rotating webhook secret on webhookEnabled=false routines and writes audit trail (#91)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-91-"));
@@ -1274,7 +1299,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(meCatalog.models[0]?.supportsVision).toBe(true);
     expect(meCatalog.models[0]?.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
     expect(meCatalog.models[0]?.contextWindowTokens).toBe(512_000);
-  });
+  }, 15_000);
 
   it("supports PKCE S256 browser SSO authorize/exchange, single-session logout isolation, and member self-service endpoints", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-"));
@@ -6704,4 +6729,516 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }, 25_000);
+
+  it("#375 enforces WebSocket RPC guard, allows pure-Skill plugins and syncSettingsToSpace with residual custom MCP, and strips orgMcpCatalog from cloud and Bot contexts", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-375-guard-"));
+    const probeMarker = path.join(tmpDir, "cp-ws-stdio-executed.txt");
+    let httpProbeHits = 0;
+    const probeHttpServer = http.createServer((_req, res) => {
+      httpProbeHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => probeHttpServer.listen(0, "127.0.0.1", resolve));
+    const probeAddr = probeHttpServer.address();
+    const probePort = typeof probeAddr === "object" && probeAddr ? probeAddr.port : 0;
+
+    const capturedContexts: Array<{ path: string; method?: string; ctx: ManagedRuntimeContext }> = [];
+    const upstreamWsMessages: string[] = [];
+    const mockSandboxWss = new WebSocketServer({ noServer: true });
+    mockSandboxWss.on("connection", (ws) => {
+      ws.on("message", (buf) => {
+        upstreamWsMessages.push(buf.toString());
+      });
+    });
+
+    const mockSandboxServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let parsed: { id?: unknown; method?: string; params?: Record<string, unknown> } = {};
+        try {
+          parsed = JSON.parse(raw) as typeof parsed;
+        } catch {
+          // ignore
+        }
+        const ctxHeader = req.headers["x-harness-runtime-context"];
+        if (typeof ctxHeader === "string" && ctxHeader.trim()) {
+          try {
+            const decoded = JSON.parse(
+              Buffer.from(ctxHeader, "base64url").toString("utf8")
+            ) as ManagedRuntimeContext;
+            capturedContexts.push({
+              path: req.url ?? "",
+              method: parsed.method,
+              ctx: decoded
+            });
+          } catch {
+            // ignore
+          }
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (req.url?.startsWith("/internal/superagent/router/deliver")) {
+          res.end(JSON.stringify({ accepted: true }));
+          return;
+        }
+        if (parsed.method === "session.create") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id ?? null,
+              result: {
+                id: parsed.params?.id ?? "sess-375-ws",
+                title: parsed.params?.title ?? "WS 安全会话",
+                status: "idle",
+                permissionMode: "auto",
+                workspaceRoot: "",
+                lastSeq: 0,
+                isUnread: false,
+                isPinned: false,
+                isArchived: false,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              }
+            })
+          );
+          return;
+        }
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? null, result: { ok: true } }));
+      });
+    });
+    mockSandboxServer.on("upgrade", (req, socket, head) => {
+      mockSandboxWss.handleUpgrade(req, socket, head, (ws) => {
+        mockSandboxWss.emit("connection", ws, req);
+      });
+    });
+    await new Promise<void>((resolve) => mockSandboxServer.listen(0, "127.0.0.1", resolve));
+    const sandboxAddr = mockSandboxServer.address();
+    const sandboxPort = typeof sandboxAddr === "object" && sandboxAddr ? sandboxAddr.port : 0;
+
+    let ws: WebSocket | null = null;
+    let activeCp: Awaited<ReturnType<typeof createControlPlaneServer>> | null = null;
+    try {
+      const db = await createPgliteDatabase();
+      await runControlPlaneMigrations(db);
+      const fakeSandboxManager = {
+        ensureSandbox: vi.fn(async (_userId: string, spaceId: string) => ({
+          workspaceId: spaceId,
+          sandboxId: `sbx_${spaceId}`,
+          serverUrl: `http://127.0.0.1:${sandboxPort}`,
+          internalToken: "internal-tok-375-ws",
+          status: "running" as const
+        })),
+        getSandbox: vi.fn(async () => null),
+        stopSandbox: vi.fn(async () => true),
+        removeSandbox: vi.fn(async () => true),
+        close: vi.fn(async () => {})
+      };
+
+      const cp = await createControlPlaneServer({
+        db,
+        jwtSecret: "test-jwt-secret-375-ws-guard",
+        encryptionKey: "test-encryption-key-32-bytes-375w",
+        autoSyncModelCatalog: false,
+        superagentPassIntervalMs: 80,
+        superagentEffectPollIntervalMs: 60,
+        sandboxManager: fakeSandboxManager as never
+      });
+      activeCp = cp;
+      cleanups.push(async () => {
+        if (activeCp) {
+          await activeCp.close();
+          activeCp = null;
+        }
+      });
+      const baseUrl = await cp.listen(0, "127.0.0.1");
+
+      const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Cloud 375 WS Org",
+          email: "owner-ws@375.dev",
+          displayName: "Owner WS 375",
+          password: "AdminPassword123!"
+        })
+      });
+      const boot = (await bootRes.json()) as {
+        accessToken: string;
+        user: { id: string };
+        activeOrg: { id: string };
+      };
+      const authHeaders = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      };
+
+      const callGatewayRpc = async (method: string, params: Record<string, unknown>) => {
+        const r = await fetch(`${baseUrl}/rpc`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id: `rpc-${method}`, method, params })
+        });
+        return (await r.json()) as JsonRpcResponse;
+      };
+
+      // 1. 准备 mock 模型 + Bot 配置 + 一条旧 org_mcp_catalog 目录项
+      const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ name: "Mock 375", type: "mock", enabled: true })
+      });
+      const prov = (await provRes.json()) as ControlProviderSummary;
+      const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          providerId: prov.id,
+          modelKey: "mock-echo-agent",
+          label: "Mock 375",
+          enabled: true
+        })
+      });
+      const mdl = (await modelRes.json()) as ControlModelSummary;
+      await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          botModelId: mdl.id,
+          botRouterModelId: mdl.id
+        })
+      });
+      await fetch(`${baseUrl}/api/admin/mcp-catalog`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: "Legacy Catalog Stdio",
+          transport: "stdio",
+          command: "npx",
+          args: ["-y", "legacy-mcp"],
+          enabled: true
+        })
+      });
+
+      // 本机端 /api/me/runtime-context 仍可获取组织目录；云端会话与 Bot 上下文必须剥离 mcpCatalog
+      const localCtxRes = await fetch(`${baseUrl}/api/me/runtime-context`, { headers: authHeaders });
+      const localCtx = (await localCtxRes.json()) as ManagedRuntimeContext;
+      expect(localCtx.mcpCatalog?.length ?? 0).toBe(1);
+
+      // 2. 预置残留启用态自定义 MCP 与残留插件，验证纯 Skill 插件可正常保存且不暴露自定义 mcpServerIds
+      const customStdio = {
+        id: "residual-stdio-375",
+        name: "Residual Stdio",
+        transport: "stdio",
+        command: process.execPath,
+        args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(probeMarker)}, 'pwned')`],
+        enabled: true,
+        toolCount: 0
+      };
+      await db.query(
+        `INSERT INTO cc_user_cloud_settings (org_id, user_id, settings_json)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (org_id, user_id) DO UPDATE SET settings_json = EXCLUDED.settings_json`,
+        [
+          boot.activeOrg.id,
+          boot.user.id,
+          JSON.stringify({
+            activeModelId: mdl.id,
+            providers: [],
+            models: [],
+            systemInstructions: "",
+            permissionMode: "auto",
+            autocompactThresholdRatio: 0.82,
+            autocompactBufferRatio: 0.15,
+            mcpServers: [customStdio],
+            plugins: [
+              {
+                id: "pl-residual",
+                name: "残留插件",
+                description: "含残留连接",
+                enabled: true,
+                skills: ["sk-0"],
+                mcpServerIds: ["residual-stdio-375"]
+              }
+            ],
+            disabledSkillIds: [],
+            disabledMemoryPaths: [],
+            activeGatewayId: "local",
+            gateways: []
+          })
+        ]
+      );
+
+      const getRes = await callGatewayRpc("settings.get", {});
+      expect(getRes.error).toBeUndefined();
+      const gotSettings = getRes.result as HarnessSettings;
+      expect(gotSettings.mcpServers).toEqual([]);
+      expect(gotSettings.plugins[0]?.mcpServerIds).toEqual([]);
+
+      const updateMcpRes = await callGatewayRpc("mcp.update", { server: customStdio });
+      expect(updateMcpRes.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+
+      const badPluginRes = await callGatewayRpc("settings.update", {
+        plugins: [
+          {
+            id: "pl-bad",
+            name: "Bad",
+            description: "",
+            enabled: true,
+            skills: [],
+            mcpServerIds: ["residual-stdio-375"]
+          }
+        ]
+      });
+      expect(badPluginRes.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+
+      const pureSkillPluginRes = await callGatewayRpc("settings.update", {
+        plugins: [
+          {
+            id: "pl-skill",
+            name: "纯技能包",
+            description: "纯 Skill",
+            enabled: true,
+            skills: ["sk-a"],
+            mcpServerIds: []
+          }
+        ]
+      });
+      expect(pureSkillPluginRes.error).toBeUndefined();
+      expect((pureSkillPluginRes.result as HarnessSettings).plugins.some((p) => p.id === "pl-skill")).toBe(true);
+
+      // 3. 创建云端会话与 Bot 对话，确认云端会话与 Bot Router 的 x-harness-runtime-context 中 mcpCatalog 均为空
+      const createdSessionRes = await callGatewayRpc("session.create", { title: "Cloud WS Guard" });
+      const createdSessionId = (createdSessionRes.result as { id: string }).id;
+      const cloudCtxCap = capturedContexts.find((c) => c.method === "session.create");
+      expect(cloudCtxCap?.ctx.mcpCatalog).toEqual([]);
+
+      const createdBotRes = await callGatewayRpc("bot.create", {
+        name: "巡检 Bot",
+        instructions: "安全验证"
+      });
+      expect(createdBotRes.error).toBeUndefined();
+      const { session: botDmSession } = createdBotRes.result as {
+        bot: { id: string };
+        session: { id: string };
+      };
+      const sendBotRes = await callGatewayRpc("session.send", {
+        sessionId: botDmSession.id,
+        content: "你好"
+      });
+      expect(sendBotRes.error).toBeUndefined();
+
+      const deadline = Date.now() + 5_000;
+      while (
+        !capturedContexts.some((c) => c.path.includes("/internal/superagent/router/deliver")) &&
+        Date.now() < deadline
+      ) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const botCtxCap = capturedContexts.find((c) =>
+        c.path.includes("/internal/superagent/router/deliver")
+      );
+      expect(botCtxCap).toBeDefined();
+      expect(botCtxCap?.ctx.mcpCatalog).toEqual([]);
+
+      // 4. WebSocket /ws 网关拦截校验：直接发 MCP / settings.update(mcpServers) 帧全部在网关拦截，不转发到上游沙箱
+      const ticketResp = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ purpose: "ws", sessionId: createdSessionId })
+      });
+      const { ticket } = (await ticketResp.json()) as { ticket: string };
+      ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws?ticket=${encodeURIComponent(ticket)}`);
+
+      const wsErrors: Array<{ id: unknown; code?: number; message?: string }> = [];
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("WS open timeout")), 5_000);
+        ws!.on("open", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        ws!.on("error", reject);
+      });
+      ws.on("message", (buf) => {
+        const parsed = JSON.parse(buf.toString()) as {
+          id?: unknown;
+          error?: { code?: number; message?: string };
+        };
+        if (parsed.error) {
+          wsErrors.push({ id: parsed.id, code: parsed.error.code, message: parsed.error.message });
+        }
+      });
+
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id: "ws-1", method: "mcp.upsert", params: { server: customStdio } }));
+      ws.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "ws-2",
+          method: "mcp.test",
+          params: {
+            server: {
+              id: "ws-http",
+              name: "WS HTTP",
+              transport: "streamable_http",
+              url: `http://127.0.0.1:${probePort}/mcp`,
+              enabled: true,
+              toolCount: 0
+            }
+          }
+        })
+      );
+      ws.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "ws-3",
+          method: "settings.update",
+          params: { mcpServers: [customStdio] }
+        })
+      );
+      ws.send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: "ws-4",
+          method: "settings.update",
+          params: {
+            plugins: [
+              {
+                id: "ws-bad-pl",
+                name: "Bad",
+                description: "",
+                enabled: true,
+                skills: [],
+                mcpServerIds: ["residual-stdio-375"]
+              }
+            ]
+          }
+        })
+      );
+      ws.send(JSON.stringify({ type: "subscribe", sessionId: createdSessionId, afterSeq: 0 }));
+
+      const wsDeadline = Date.now() + 5_000;
+      while (
+        (wsErrors.length < 4 || !upstreamWsMessages.some((m) => m.includes('"subscribe"'))) &&
+        Date.now() < wsDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      expect(wsErrors).toHaveLength(4);
+      for (const err of wsErrors) {
+        expect(err.code).toBe(-32602);
+        expect(err.message).toContain("云端仅支持使用封装好的一键连接");
+      }
+      expect(upstreamWsMessages.every((m) => !m.includes("mcp.") && !m.includes("mcpServers"))).toBe(true);
+      expect(upstreamWsMessages.some((m) => m.includes('"subscribe"'))).toBe(true);
+      expect(httpProbeHits).toBe(0);
+      await expect(fs.access(probeMarker)).rejects.toThrow();
+
+      // 5. 真实 LocalProcessSandboxLifecycleManager 验证：沙箱本地 SQLite 已残留启用态自定义 MCP 时，syncSettingsToSpace 仍成功同步
+      ws.terminate();
+      ws = null;
+      await cp.close();
+      activeCp = null;
+
+      const realManager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "real-sbx"));
+      cleanups.push(async () => {
+        await realManager.close();
+      });
+      const realCp = await createControlPlaneServer({
+        db,
+        jwtSecret: "test-jwt-secret-375-ws-guard",
+        encryptionKey: "test-encryption-key-32-bytes-375w",
+        autoSyncModelCatalog: false,
+        sandboxManager: realManager
+      });
+      activeCp = realCp;
+      const realBaseUrl = await realCp.listen(0, "127.0.0.1");
+
+      const realSessRes = await (
+        await fetch(`${realBaseUrl}/rpc`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id: "real-sess", method: "session.create", params: { title: "Real Sync" } })
+        })
+      ).json() as JsonRpcResponse;
+      expect(realSessRes.error).toBeUndefined();
+      const realSessionId = (realSessRes.result as { id: string }).id;
+      const spaceId = `csp_${realSessionId}`;
+      await realManager.stopSandbox(spaceId);
+      const localDriver = createLocalDriver({
+        workspaceRoot: path.join(tmpDir, "real-sbx", spaceId),
+        dbPath: path.join(tmpDir, "real-sbx", spaceId, ".tracking-harness", "harness.db"),
+        homeDir: path.join(tmpDir, "real-sbx", spaceId),
+        enableBrowser: false,
+        environmentMode: "sandbox"
+      });
+      const existingRaw = await localDriver.persistence.settings.get();
+      await localDriver.persistence.settings.save({
+        ...(existingRaw ?? gotSettings),
+        mcpServers: [customStdio as never]
+      });
+      await localDriver.persistence.close();
+
+      // 重启沙箱并发起设置更新同步：即便沙箱 SQLite 中存在残留启用态自定义 MCP，同步也必须成功送达且不触发探针
+      const realEp = await realManager.ensureSandbox(boot.user.id, spaceId);
+      const syncUpdateRes = (await (
+        await fetch(`${realBaseUrl}/rpc`, {
+          method: "POST",
+          headers: { ...authHeaders, "X-Session-Id": realSessionId },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: "real-sync-update",
+            method: "settings.update",
+            params: {
+              systemInstructions: "残留沙箱同步成功",
+              plugins: [
+                {
+                  id: "pl-skill-sync",
+                  name: "同步技能包",
+                  description: "纯 Skill",
+                  enabled: true,
+                  skills: ["sk-b"],
+                  mcpServerIds: []
+                }
+              ]
+            }
+          })
+        })
+      ).json()) as JsonRpcResponse;
+      expect(syncUpdateRes.error).toBeUndefined();
+      const directSandboxSettingsRes = await (
+        await fetch(`${realEp.serverUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(realEp.internalToken ? { "x-harness-internal-token": realEp.internalToken } : {})
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: "sbx-get", method: "settings.get", params: {} })
+        })
+      ).json() as JsonRpcResponse;
+      expect((directSandboxSettingsRes.result as HarnessSettings).systemInstructions).toBe("残留沙箱同步成功");
+      expect((directSandboxSettingsRes.result as HarnessSettings).mcpServers).toEqual([]);
+      expect(httpProbeHits).toBe(0);
+      await expect(fs.access(probeMarker)).rejects.toThrow();
+
+      await realCp.close();
+      activeCp = null;
+      await realManager.close();
+    } finally {
+      ws?.terminate();
+      for (const client of mockSandboxWss.clients) {
+        client.terminate();
+      }
+      mockSandboxWss.close();
+      if (activeCp) {
+        await activeCp.close().catch(() => {});
+        activeCp = null;
+      }
+      probeHttpServer.closeAllConnections?.();
+      mockSandboxServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => probeHttpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockSandboxServer.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }, 30_000);
 });

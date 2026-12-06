@@ -977,7 +977,12 @@ export const RightInspector: React.FC<{
                     const isBusy = busyPresetId === preset.id;
                     const isRenaming = renamingPresetId === preset.id;
                     const rootTail = formatPresetRootTail(preset.workspaceRoots);
-                    const titleText = `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP · ${preset.workspaceRoots[0] || "默认"}`;
+                    const connectorSummary = isCloudExecution
+                      ? preset.connectorIds.length > 0
+                        ? ` · ${preset.connectorIds.length} 连接`
+                        : ""
+                      : ` · ${preset.connectorIds.length} MCP`;
+                    const titleText = `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)}${connectorSummary} · ${preset.workspaceRoots[0] || "默认"}`;
                     const isTakeoverAwaiting =
     pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
 
@@ -1066,8 +1071,14 @@ export const RightInspector: React.FC<{
                                 className="mt-0.5 flex items-center gap-1.5 truncate text-[10px] text-fg-muted"
                               >
                                 <span className="font-code shrink-0">{formatPermissionModeLabel(preset.permissionMode)}</span>
-                                <span>·</span>
-                                <span className="font-code shrink-0">{preset.connectorIds.length} MCP</span>
+                                {(!isCloudExecution || preset.connectorIds.length > 0) && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="font-code shrink-0">
+                                      {preset.connectorIds.length} {isCloudExecution ? "连接" : "MCP"}
+                                    </span>
+                                  </>
+                                )}
                                 <span>·</span>
                                 <span className="truncate">{rootTail}</span>
                               </div>
