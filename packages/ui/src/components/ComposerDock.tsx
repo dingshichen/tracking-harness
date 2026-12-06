@@ -68,6 +68,7 @@ import {
   formatUploadFailureReason,
   hasDraggableFiles,
   prepareBrowserFileForUpload,
+  preparePickedLocalFileForUpload,
   prepareWorkspaceFileForUpload,
   resolveBrowserUploadFileName,
   shouldPreventPasteDefault,
@@ -1334,11 +1335,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         const picked = await platformBridge.pickFiles();
         await uploadAttachmentBatch(
           picked,
-          async (f) => ({
-            name: f.name,
-            contentBase64: f.contentBase64,
-            mimeType: f.mimeType?.trim() || undefined
-          }),
+          async (f) => preparePickedLocalFileForUpload(f),
           (f) => f.name,
           originSessionId
         );

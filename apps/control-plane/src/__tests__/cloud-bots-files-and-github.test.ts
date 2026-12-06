@@ -817,4 +817,138 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
     expect(groupWithExtra.libraryFiles?.some((f) => f.name === "extra-tmp-name.csv")).toBe(true);
     expect(groupWithExtra.libraryFiles?.some((f) => f.name === "q4-final-report.md")).toBe(true);
   }, 45_000);
+
+  it("rejects empty and >10MB attachments across bot_dm sandbox, fallback table, group, and user_dm (#406)", async () => {
+    const { baseUrl, db, sandboxManager, tempDir, alice, bob } = await setupSuperagentCluster();
+    const botA = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "上传守卫BotA",
+        instructions: "验证私聊沙箱路径"
+      })
+    ).bot;
+    const botB = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "休眠守卫BotB",
+        instructions: "验证未唤醒沙箱前置拦截"
+      })
+    ).bot;
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "上传大小校验群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botA.id]
+    });
+    const userDm = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "user_dm",
+      peerUserId: bob.user.id
+    });
+
+    const spaceRows = await db.query<{ id: string; runtime_space_id: string }>(
+      "SELECT id, runtime_space_id FROM cc_bots WHERE id = ANY($1::text[])",
+      [[botA.id, botB.id]]
+    );
+    const spaceByBot = new Map(spaceRows.rows.map((r) => [r.id, r.runtime_space_id]));
+    const spaceA = spaceByBot.get(botA.id)!;
+    const spaceB = spaceByBot.get(botB.id)!;
+
+    const uploadPost = (sessionId: string, name: string, contentBase64: string, mimeType = "text/plain") =>
+      fetch(`${baseUrl}/upload`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${alice.accessToken}`
+        },
+        body: JSON.stringify({ sessionId, name, mimeType, contentBase64 })
+      });
+
+    const overLimitBase64 = Buffer.alloc(10 * 1024 * 1024 + 1, 0x61).toString("base64");
+
+    // 1. 先向 Bot A 发送合法附件确认走通沙箱成功路径，记录 uploads 既有文件列表
+    const seedRes = await uploadPost(
+      botA.dmSessionId,
+      "seed.txt",
+      Buffer.from("seed-content", "utf8").toString("base64")
+    );
+    expect(seedRes.status).toBe(200);
+    const seedAtt = (await seedRes.json()) as AttachmentRef;
+    expect(seedAtt.path).toContain("/.tracking-harness/uploads/");
+
+    const uploadsDirA = path.join(tempDir, "sandboxes", spaceA, ".tracking-harness", "uploads");
+    const filesBeforeA = await fs.readdir(uploadsDirA);
+    expect(filesBeforeA).toHaveLength(1);
+
+    // 2. Bot A（沙箱已运行，走沙箱路径）拒绝空文件、空白 base64 与 >10MB 附件，且不写入磁盘或库表
+    for (const badEmpty of ["", "   "]) {
+      const emptyRes = await uploadPost(botA.dmSessionId, "empty.txt", badEmpty);
+      expect(emptyRes.status).toBe(400);
+      const emptyJson = (await emptyRes.json()) as { code?: string; error?: string };
+      expect(emptyJson.code).toBe("INVALID_UPLOAD");
+      expect(emptyJson.error).toContain("附件内容不能为空");
+    }
+
+    const bigResA = await uploadPost(botA.dmSessionId, "too-big.bin", overLimitBase64, "application/octet-stream");
+    expect(bigResA.status).toBe(413);
+    const bigJsonA = (await bigResA.json()) as { code?: string; error?: string };
+    expect(bigJsonA.code).toBe("ATTACHMENT_TOO_LARGE");
+    expect(bigJsonA.error).toContain("10 MB");
+
+    expect(await fs.readdir(uploadsDirA)).toEqual(filesBeforeA);
+
+    // 3. 未启动沙箱的 Bot B 在校验失败时不应唤醒沙箱
+    const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
+    try {
+      const emptyResB = await uploadPost(botB.dmSessionId, "empty-b.txt", "");
+      expect(emptyResB.status).toBe(400);
+      expect(((await emptyResB.json()) as { code?: string }).code).toBe("INVALID_UPLOAD");
+
+      const bigResB = await uploadPost(botB.dmSessionId, "big-b.bin", overLimitBase64, "application/octet-stream");
+      expect(bigResB.status).toBe(413);
+      expect(((await bigResB.json()) as { code?: string }).code).toBe("ATTACHMENT_TOO_LARGE");
+
+      expect(ensureSpy.mock.calls.some((call) => call[1] === spaceB)).toBe(false);
+    } finally {
+      ensureSpy.mockRestore();
+    }
+
+    // 4. Bot 私聊沙箱不可达回退路径同样拦截空文件与 >10MB，合法附件仍可写入库表
+    const failEnsureSpy = vi
+      .spyOn(sandboxManager, "ensureSandbox")
+      .mockRejectedValue(new Error("sandbox unreachable"));
+    try {
+      const fbEmptyRes = await uploadPost(botA.dmSessionId, "fb-empty.txt", "");
+      expect(fbEmptyRes.status).toBe(400);
+      expect(((await fbEmptyRes.json()) as { code?: string }).code).toBe("INVALID_UPLOAD");
+
+      const fbBigRes = await uploadPost(botA.dmSessionId, "fb-big.bin", overLimitBase64, "application/octet-stream");
+      expect(fbBigRes.status).toBe(413);
+      expect(((await fbBigRes.json()) as { code?: string }).code).toBe("ATTACHMENT_TOO_LARGE");
+
+      const fbOkRes = await uploadPost(
+        botA.dmSessionId,
+        "fb-ok.txt",
+        Buffer.from("fallback-ok-406", "utf8").toString("base64")
+      );
+      expect(fbOkRes.status).toBe(200);
+      const fbOkAtt = (await fbOkRes.json()) as AttachmentRef;
+      expect(fbOkAtt.path).toMatch(/^\/chat-attachments\/att_/);
+    } finally {
+      failEnsureSpy.mockRestore();
+    }
+
+    // 5. 群聊与人与人私聊同样拒绝空文件与 >10MB
+    for (const sid of [group.id, userDm.id]) {
+      const eRes = await uploadPost(sid, "chat-empty.txt", "");
+      expect(eRes.status).toBe(400);
+      expect(((await eRes.json()) as { code?: string }).code).toBe("INVALID_UPLOAD");
+
+      const bRes = await uploadPost(sid, "chat-big.bin", overLimitBase64, "application/octet-stream");
+      expect(bRes.status).toBe(413);
+      expect(((await bRes.json()) as { code?: string }).code).toBe("ATTACHMENT_TOO_LARGE");
+    }
+
+    const attCountRes = await db.query<{ cnt: string | number }>(
+      "SELECT COUNT(*)::int AS cnt FROM cc_chat_attachments"
+    );
+    expect(Number(attCountRes.rows[0]?.cnt ?? -1)).toBe(1);
+  }, 45_000);
 });

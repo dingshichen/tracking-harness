@@ -17874,7 +17874,7 @@ async function main() {
         await attachBar.getByText("dropped-spec.md", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
         await attachBar.getByText("pasted-shot.png", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
-        // 5) 混合批次部分失败（文件夹 + 超大文件 + 正常文件），不污染 httpErrors，保留成功项
+        // 5) 混合批次部分失败（文件夹 + 空文件 + 超大文件 + 正常文件），不污染 httpErrors，保留成功项
         const [partialOkRes] = await Promise.all([
           wPage.waitForResponse(
             (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
@@ -17883,6 +17883,9 @@ async function main() {
           wPage.evaluate(() => {
             const target = document.querySelector('[data-testid="main-conversation-column"]');
             if (!target) throw new Error("未找到 main-conversation-column");
+            const emptyFile = new File([], "empty-note.txt", {
+              type: "text/plain"
+            });
             const hugeFile = new File([new Uint8Array(10 * 1024 * 1024 + 64)], "huge-video.bin", {
               type: "application/octet-stream"
             });
@@ -17895,13 +17898,19 @@ async function main() {
               value: {
                 types: ["Files"],
                 dropEffect: "none",
-                files: [hugeFile, validFile],
+                files: [emptyFile, hugeFile, validFile],
                 items: [
                   {
                     kind: "file",
                     type: "",
                     webkitGetAsEntry: () => ({ isDirectory: true, name: "docs-dir" }),
                     getAsFile: () => null
+                  },
+                  {
+                    kind: "file",
+                    type: emptyFile.type,
+                    webkitGetAsEntry: () => ({ isDirectory: false, name: emptyFile.name }),
+                    getAsFile: () => emptyFile
                   },
                   {
                     kind: "file",
@@ -17931,6 +17940,8 @@ async function main() {
         if (
           !errText.includes("docs-dir") ||
           !errText.includes("暂不支持拖放文件夹作为附件") ||
+          !errText.includes("empty-note.txt") ||
+          !errText.includes("附件内容不能为空") ||
           !errText.includes("huge-video.bin") ||
           !errText.includes("文件体积超过 10 MB 上限")
         ) {

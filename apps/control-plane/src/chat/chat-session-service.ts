@@ -1296,6 +1296,12 @@ export class ChatSessionService {
     const safeName = path.basename(input.name.trim()) || "attachment";
     const meta = resolveAttachmentMimeAndKind(safeName, input.mimeType);
     const buffer = Buffer.from(input.contentBase64, "base64");
+    if (buffer.length === 0) {
+      throw new HttpError(400, "INVALID_UPLOAD", "附件内容不能为空。");
+    }
+    if (buffer.length > CHAT_ATTACHMENT_MAX_BYTES) {
+      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 10 MB 上限。");
+    }
 
     let targetBot: BotRow | null = null;
     if (row.kind === "bot_dm" && row.bot_id) {
@@ -1332,15 +1338,8 @@ export class ChatSessionService {
           };
         }
       } catch {
-        // 沙箱暂不可达时退化为元数据返回
+        // 沙箱暂不可达时回退写入会话附件表
       }
-    }
-
-    if (buffer.length === 0) {
-      throw new HttpError(400, "INVALID_UPLOAD", "附件内容不能为空。");
-    }
-    if (buffer.length > CHAT_ATTACHMENT_MAX_BYTES) {
-      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "附件大小不能超过 10MB。");
     }
 
     const attId = newId("att");

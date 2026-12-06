@@ -32,6 +32,8 @@ import {
   formatUploadFailureReason,
   hasDraggableFiles,
   prepareBrowserFileForUpload,
+  preparePickedLocalFileForUpload,
+  prepareWorkspaceFileForUpload,
   resolveBrowserUploadFileName,
   shouldPreventPasteDefault
 } from "../utils/attachment-upload.js";
@@ -864,6 +866,18 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     expect(dropBatch.failures[0]).toContain("src-dir");
     expect(dropBatch.failures[0]).toContain("暂不支持拖放文件夹作为附件");
 
+    // 0 字节文件在不调用 arrayBuffer 的情况下快速拦截
+    const emptyFile = new File([], "empty.txt", { type: "text/plain" });
+    const emptyReadSpy = vi.fn(async () => new ArrayBuffer(0));
+    Object.defineProperty(emptyFile, "arrayBuffer", { value: emptyReadSpy });
+    await expect(prepareBrowserFileForUpload(emptyFile)).rejects.toThrow("附件内容不能为空");
+    expect(emptyReadSpy).not.toHaveBeenCalled();
+
+    // size 元信息非 0 但实际读取为空缓冲时同样拦截
+    const deceptiveEmptyFile = new File([new Uint8Array([1])], "deceptive-empty.txt", { type: "text/plain" });
+    Object.defineProperty(deceptiveEmptyFile, "arrayBuffer", { value: async () => new ArrayBuffer(0) });
+    await expect(prepareBrowserFileForUpload(deceptiveEmptyFile)).rejects.toThrow("附件内容不能为空");
+
     // 体积超限在不调用 arrayBuffer 的情况下快速拦截
     const oversizedFile = new File([new Uint8Array([1])], "huge.bin", { type: "application/octet-stream" });
     Object.defineProperty(oversizedFile, "size", { value: MAX_ATTACHMENT_UPLOAD_BYTES + 1 });
@@ -871,6 +885,30 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     Object.defineProperty(oversizedFile, "arrayBuffer", { value: readSpy });
     await expect(prepareBrowserFileForUpload(oversizedFile)).rejects.toThrow("文件体积超过 10 MB 上限");
     expect(readSpy).not.toHaveBeenCalled();
+
+    // 工作区文件与桌面原生 pickFiles 同样校验 0 字节与 10 MB 上限
+    await expect(
+      prepareWorkspaceFileForUpload(
+        {
+          call: vi.fn(async () => ({
+            path: "/docs/empty.md",
+            name: "empty.md",
+            contentBase64: "",
+            sizeBytes: 0
+          })) as never
+        },
+        { path: "/docs/empty.md" }
+      )
+    ).rejects.toThrow("附件内容不能为空");
+    expect(() =>
+      preparePickedLocalFileForUpload({ name: "empty.txt", contentBase64: "" })
+    ).toThrow("附件内容不能为空");
+    expect(() =>
+      preparePickedLocalFileForUpload({
+        name: "too-big.bin",
+        contentBase64: Buffer.alloc(MAX_ATTACHMENT_UPLOAD_BYTES + 1, 0x41).toString("base64")
+      })
+    ).toThrow("文件体积超过 10 MB 上限");
 
     // NotReadableError 转换为中文提示，普通异常消息保留
     const notReadable = new File([new Uint8Array([1])], "locked.png", { type: "image/png" });
@@ -1988,5 +2026,106 @@ describe("对话图片缩略图与附件及文件树点击预览 (#179)", () => 
     expect(errAlert.textContent).toContain("gone.txt");
     expect(errAlert.textContent).toContain("文件不存在或已被移除");
     expect(useHarnessStore.getState().pendingAttachments.length).toBe(countBeforeError);
+  });
+
+  it("前端在拖放与桌面 pickFiles 路径均拦截 0 字节文件并给出一致中文提示 (#406)", async () => {
+    const now = new Date().toISOString();
+    const uploadFile = vi.fn(
+      async (input: { name: string; contentBase64: string; mimeType?: string; sessionId?: string }) => ({
+        id: `att-${input.name}`,
+        kind: "file" as const,
+        name: input.name,
+        path: `/.tracking-harness/uploads/${input.name}`,
+        mimeType: input.mimeType ?? "text/plain",
+        sizeBytes: Buffer.from(input.contentBase64, "base64").byteLength
+      })
+    );
+
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile,
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      pendingAttachments: [],
+      sessionDrafts: {},
+      sessions: [
+        {
+          id: "sess-empty-406",
+          title: "空文件拦截测试",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "sess-empty-406"
+    });
+
+    // 1. 浏览器拖放：0 字节文件 + 正常文件，只上传正常文件并在统一错误条提示空文件
+    const webBridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const firstRender = render(<WorkbenchLayout platformBridge={webBridge} />);
+    const column = screen.getByTestId("main-conversation-column");
+
+    const emptyDropFile = new File([], "empty-drop.txt", { type: "text/plain" });
+    const okBytes = new Uint8Array([111, 107]);
+    const okDropFile = new File([okBytes], "valid-drop.txt", { type: "text/plain" });
+    Object.defineProperty(okDropFile, "arrayBuffer", { value: async () => okBytes.buffer });
+
+    fireEvent.drop(column, {
+      dataTransfer: {
+        types: ["Files"],
+        items: [
+          { kind: "file", type: "text/plain", getAsFile: () => emptyDropFile },
+          { kind: "file", type: "text/plain", getAsFile: () => okDropFile }
+        ],
+        files: [emptyDropFile, okDropFile]
+      }
+    });
+
+    const dropErr = await screen.findByTestId("composer-upload-error");
+    expect(dropErr.textContent).toContain("empty-drop.txt");
+    expect(dropErr.textContent).toContain("附件内容不能为空");
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+    expect(uploadFile.mock.calls[0]?.[0].name).toBe("valid-drop.txt");
+    expect(useHarnessStore.getState().pendingAttachments.map((a) => a.name)).toEqual(["valid-drop.txt"]);
+
+    // 2. 桌面端 pickFiles：0 字节文件同样拦截，只上传有效文件
+    firstRender.unmount();
+    uploadFile.mockClear();
+    useHarnessStore.setState({ pendingAttachments: [] });
+
+    const desktopBridge = {
+      ...createBrowserPlatformBridge({ isDesktop: true, platform: "windows" }),
+      pickFiles: vi.fn(async () => [
+        { name: "desktop-empty.txt", path: "C:\\temp\\desktop-empty.txt", mimeType: "text/plain", contentBase64: "" },
+        {
+          name: "desktop-ok.txt",
+          path: "C:\\temp\\desktop-ok.txt",
+          mimeType: "text/plain",
+          contentBase64: Buffer.from("desktop-ok", "utf8").toString("base64")
+        }
+      ])
+    };
+    render(<WorkbenchLayout platformBridge={desktopBridge} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /添加文件或图片/ }));
+
+    const desktopErr = await screen.findByTestId("composer-upload-error");
+    expect(desktopErr.textContent).toContain("desktop-empty.txt");
+    expect(desktopErr.textContent).toContain("附件内容不能为空");
+    await waitFor(() => {
+      expect(uploadFile).toHaveBeenCalledTimes(1);
+    });
+    expect(uploadFile.mock.calls[0]?.[0].name).toBe("desktop-ok.txt");
+    expect(useHarnessStore.getState().pendingAttachments.map((a) => a.name)).toEqual(["desktop-ok.txt"]);
   });
 });

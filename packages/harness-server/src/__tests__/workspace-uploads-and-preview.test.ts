@@ -1073,4 +1073,94 @@ describe("harness-server workspace files, uploads & preview", () => {
       .map((e) => e.event.diff?.filePath);
     expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/strict-edit.ts"]);
   }, 30_000);
+
+  it("rejects empty and >10MB payloads on POST /upload before writing to disk (#406)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-upload-406-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: path.join(tmpDir, "harness.db"),
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+
+    const createRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "s406", method: "session.create", params: { title: "Upload 406" } })
+    });
+    const sess = ((await createRes.json()) as { result: { id: string } }).result;
+
+    const postUpload = (payload: Record<string, unknown>) =>
+      fetch(`${baseUrl}/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+
+    // 1. 拒绝 0 字节与空白 base64（默认工作区与指定 sessionId 均拦截）
+    for (const targetSession of [undefined, sess.id]) {
+      for (const contentBase64 of ["", "   "]) {
+        const emptyRes = await postUpload({
+          name: "empty.txt",
+          contentBase64,
+          ...(targetSession ? { sessionId: targetSession } : {})
+        });
+        expect(emptyRes.status).toBe(400);
+        const emptyJson = (await emptyRes.json()) as { code?: string; error?: string };
+        expect(emptyJson.code).toBe("INVALID_UPLOAD");
+        expect(emptyJson.error).toContain("附件内容不能为空");
+      }
+
+      // 2. 拒绝 10MB + 1B（绕过前端且在 16MB bodyLimit 内）
+      const overRes = await postUpload({
+        name: "over-10mb.bin",
+        mimeType: "application/octet-stream",
+        contentBase64: Buffer.alloc(10 * 1024 * 1024 + 1, 0x41).toString("base64"),
+        ...(targetSession ? { sessionId: targetSession } : {})
+      });
+      expect(overRes.status).toBe(413);
+      const overJson = (await overRes.json()) as { code?: string; error?: string };
+      expect(overJson.code).toBe("ATTACHMENT_TOO_LARGE");
+      expect(overJson.error).toContain("10 MB");
+    }
+
+    // 3. 超过 Fastify 16MB bodyLimit 亦返回规范 413 中文提示
+    const bodyLimitRes = await server.app.inject({
+      method: "POST",
+      url: "/upload",
+      headers: { "content-type": "application/json" },
+      payload: JSON.stringify({
+        name: "over-body-limit.bin",
+        mimeType: "application/octet-stream",
+        contentBase64: Buffer.alloc(13 * 1024 * 1024, 0x42).toString("base64")
+      })
+    });
+    expect(bodyLimitRes.statusCode).toBe(413);
+    const bodyLimitJson = bodyLimitRes.json() as { code?: string; error?: string };
+    expect(bodyLimitJson.code).toBe("ATTACHMENT_TOO_LARGE");
+    expect(bodyLimitJson.error).toContain("10 MB");
+
+    // 4. 以上拦截均发生在写入磁盘之前
+    await expect(fs.access(path.join(tmpDir, ".tracking-harness", "uploads"))).rejects.toThrow();
+
+    // 5. 恰好 10MB 边界允许成功落盘
+    const exact10Mb = Buffer.alloc(10 * 1024 * 1024, 0x44);
+    const exactRes = await postUpload({
+      name: "exact-10mb.bin",
+      mimeType: "application/octet-stream",
+      contentBase64: exact10Mb.toString("base64"),
+      sessionId: sess.id
+    });
+    expect(exactRes.status).toBe(200);
+    const exactAtt = (await exactRes.json()) as { path: string; sizeBytes?: number };
+    expect(exactAtt.sizeBytes).toBe(exact10Mb.byteLength);
+    const diskBuf = await fs.readFile(path.join(tmpDir, exactAtt.path.replace(/^\/+/, "")));
+    expect(diskBuf.byteLength).toBe(exact10Mb.byteLength);
+  }, 25_000);
 });
