@@ -1,6 +1,10 @@
 import crypto from "node:crypto";
 import {
   DEFAULT_BOT_AVATAR,
+  type AdminBotHealthIssue,
+  type AdminBotProfile,
+  type AdminBotStatus,
+  type AdminBotSummary,
   type BotAvatarInput,
   type BotAvatarUploadResponse,
   type BotDetail,
@@ -9,7 +13,8 @@ import {
   type SessionSummary
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
-import { HttpError, newId, toIso } from "../errors.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
+import { HttpError, newId, toIso, toNullableIso } from "../errors.js";
 import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { ChatEventStore } from "./chat-event-store.js";
@@ -21,6 +26,7 @@ import {
   BOT_AVATAR_PRESET_SET,
   buildBotAvatarUrl,
   detectBotAvatarMime,
+  isBotDisabled,
   mapBotAvatar,
   mapBotDetail,
   mapBotSummary,
@@ -30,11 +36,12 @@ import {
 } from "./types.js";
 
 /**
- * 云端 Bot 目录、头像、分享权限与全局长期记忆管理服务。
+ * 云端 Bot 目录、头像、分享权限、组织级管理员治理与全局长期记忆管理服务。
  * 修复原有表名错误（cc_user_cloud_preferences）与并发重复创建私聊会话竞态。
  * @author ding.shichen
  */
 export interface BotDirectoryHooks {
+  onBotDisabled?: (botId: string, dmSessionIds: string[]) => Promise<void> | void;
   onBotDeleted?: (botId: string, dmSessionIds: string[], routineIds: string[]) => Promise<void> | void;
   onSessionsRevoked?: (sessionIds: string[], userIds: string[]) => void;
 }
@@ -128,6 +135,7 @@ export class BotDirectoryService {
       `SELECT b.*
        FROM cc_bots b
        WHERE b.org_id = $1
+         AND b.status = 'active'
          AND (
            b.owner_user_id = $2
            OR b.share_scope = 'org'
@@ -189,6 +197,9 @@ export class BotDirectoryService {
     }
     if (!(await this.canUserAccessBot(row, userId))) {
       throw new HttpError(403, "FORBIDDEN", "无权访问该 Bot。");
+    }
+    if (isBotDisabled(row)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用。");
     }
     const dmSessionId = await this.ensureUserBotDmSession(orgId, userId, row);
     const sharedUserIds =
@@ -256,7 +267,8 @@ export class BotDirectoryService {
   async getBotAvatarAsset(
     orgId: string,
     viewerUserId: string,
-    avatarId: string
+    avatarId: string,
+    options?: { allowOrgAdminOrAuditor?: boolean }
   ): Promise<{ mimeType: string; buffer: Buffer }> {
     const cleanId = avatarId.trim();
     if (!BOT_AVATAR_ID_RE.test(cleanId)) {
@@ -270,30 +282,32 @@ export class BotDirectoryService {
     if (!asset) {
       throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到对应的 Bot 头像。");
     }
-    if (!asset.bot_id) {
-      if (asset.owner_user_id !== viewerUserId) {
-        throw new HttpError(403, "FORBIDDEN", "无权查看该头像。");
-      }
-    } else {
-      const bot = await this.getBotRow(asset.bot_id);
-      if (!bot) throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到对应的 Bot 头像。");
-      let allowed = await this.canUserAccessBot(bot, viewerUserId);
-      if (!allowed) {
-        const coGroupRes = await this.db.query<{ present: number }>(
-          `SELECT 1 AS present
-           FROM cc_session_participants pu
-           JOIN cc_session_participants pb
-             ON pb.session_id = pu.session_id
-            AND pb.participant_type = 'bot'
-            AND pb.participant_id = $2
-           WHERE pu.participant_type = 'user' AND pu.participant_id = $1
-           LIMIT 1`,
-          [viewerUserId, bot.id]
-        );
-        allowed = Boolean(coGroupRes.rows[0]);
-      }
-      if (!allowed) {
-        throw new HttpError(403, "FORBIDDEN", "无权查看该头像。");
+    if (!options?.allowOrgAdminOrAuditor) {
+      if (!asset.bot_id) {
+        if (asset.owner_user_id !== viewerUserId) {
+          throw new HttpError(403, "FORBIDDEN", "无权查看该头像。");
+        }
+      } else {
+        const bot = await this.getBotRow(asset.bot_id);
+        if (!bot) throw new HttpError(404, "AVATAR_NOT_FOUND", "未找到对应的 Bot 头像。");
+        let allowed = await this.canUserAccessBot(bot, viewerUserId);
+        if (!allowed) {
+          const coGroupRes = await this.db.query<{ present: number }>(
+            `SELECT 1 AS present
+             FROM cc_session_participants pu
+             JOIN cc_session_participants pb
+               ON pb.session_id = pu.session_id
+              AND pb.participant_type = 'bot'
+              AND pb.participant_id = $2
+             WHERE pu.participant_type = 'user' AND pu.participant_id = $1
+             LIMIT 1`,
+            [viewerUserId, bot.id]
+          );
+          allowed = Boolean(coGroupRes.rows[0]);
+        }
+        if (!allowed) {
+          throw new HttpError(403, "FORBIDDEN", "无权查看该头像。");
+        }
       }
     }
     return { mimeType: asset.mime_type, buffer: Buffer.from(asset.data_base64, "base64") };
@@ -425,6 +439,9 @@ export class BotDirectoryService {
     }
     if (existing.owner_user_id !== actor.userId) {
       throw new HttpError(403, "FORBIDDEN", "只有 Bot 创建者可以修改定义、头像、记忆与分享设置。");
+    }
+    if (isBotDisabled(existing)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法修改。");
     }
 
     const nextShareScope: BotShareScope = patch.shareScope ?? existing.share_scope ?? "private";
@@ -598,14 +615,15 @@ export class BotDirectoryService {
 
   async deleteBot(
     orgId: string,
-    actor: { userId: string; email: string },
-    botId: string
+    actor: { userId: string; email: string; sourceIp?: string },
+    botId: string,
+    options?: { allowOrgAdmin?: boolean }
   ): Promise<{ deleted: boolean }> {
     const row = await this.getBotRow(botId);
     if (!row || row.org_id !== orgId) {
       return { deleted: false };
     }
-    if (row.owner_user_id !== actor.userId) {
+    if (!options?.allowOrgAdmin && row.owner_user_id !== actor.userId) {
       throw new HttpError(403, "FORBIDDEN", "只有 Bot 创建者可以删除该 Bot。");
     }
 
@@ -670,11 +688,333 @@ export class BotDirectoryService {
       action: "bot.delete",
       targetType: "bot",
       targetId: row.id,
+      sourceIp: actor.sourceIp,
       result: "success",
-      detail: { name: row.name, removedDmSessions: dmSessionIds.length }
+      detail: {
+        name: row.name,
+        ownerUserId: row.owner_user_id,
+        removedDmSessions: dmSessionIds.length,
+        deletedByAdmin: Boolean(options?.allowOrgAdmin && row.owner_user_id !== actor.userId)
+      }
     });
 
     return { deleted: true };
+  }
+
+  /**
+   * 中控管理后台分页检索组织内全部 Bot 名单（默认按最新创建排序，支持按名称与所属人/状态筛选）。
+   * 仅返回治理与名单所需基础字段，绝不返回长期记忆或运行空间/模型等引擎字段。
+   * @author ding.shichen
+   */
+  async listOrgBotsPaginated(
+    orgId: string,
+    query: {
+      query?: string;
+      ownerUserId?: string;
+      status?: AdminBotStatus;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<{ items: AdminBotSummary[]; total: number }> {
+    const clauses = ["b.org_id = $1"];
+    const params: unknown[] = [orgId];
+
+    if (query.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
+      clauses.push(`b.name ILIKE $${params.length} ESCAPE '\\'`);
+    }
+    if (query.ownerUserId?.trim()) {
+      params.push(query.ownerUserId.trim());
+      clauses.push(`b.owner_user_id = $${params.length}`);
+    }
+    if (query.status === "active" || query.status === "disabled") {
+      params.push(query.status);
+      clauses.push(`b.status = $${params.length}`);
+    }
+
+    const whereSql = `WHERE ${clauses.join(" AND ")}`;
+    const countRes = await this.db.query<{ cnt: string | number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM cc_bots b
+       ${whereSql}`,
+      params
+    );
+    const total = Number(countRes.rows[0]?.cnt ?? 0);
+
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 20, maxLimit: 100 }
+    );
+    params.push(limit, offset);
+
+    type AdminBotRow = BotRow & {
+      owner_display_name: string;
+      owner_email: string;
+      owner_bot_count: number | string;
+    };
+    const res = await this.db.query<AdminBotRow>(
+      `SELECT b.id, b.org_id, b.owner_user_id, b.name, b.runtime_space_id,
+              b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id,
+              b.status, b.created_at, b.updated_at,
+              u.display_name AS owner_display_name,
+              u.email AS owner_email,
+              COALESCE(ob.owner_bot_count, 0)::int AS owner_bot_count
+       FROM cc_bots b
+       JOIN cc_users u ON u.id = b.owner_user_id
+       LEFT JOIN (
+         SELECT owner_user_id, COUNT(*)::int AS owner_bot_count
+         FROM cc_bots
+         WHERE org_id = $1
+         GROUP BY owner_user_id
+       ) ob ON ob.owner_user_id = b.owner_user_id
+       ${whereSql}
+       ORDER BY b.created_at DESC, b.id DESC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
+      params
+    );
+
+    const activeBotIds = res.rows.filter((r) => !isBotDisabled(r)).map((r) => r.id);
+    const healthMap = await this.resolveAdminBotsHealthIssues(res.rows, activeBotIds);
+
+    return {
+      items: res.rows.map((row) => ({
+        id: row.id,
+        orgId: row.org_id,
+        name: row.name,
+        avatar: mapBotAvatar(row),
+        ownerUserId: row.owner_user_id,
+        ownerDisplayName: row.owner_display_name || row.owner_email || row.owner_user_id,
+        ownerEmail: row.owner_email,
+        ownerBotCount: Number(row.owner_bot_count ?? 0),
+        status: isBotDisabled(row) ? "disabled" : "active",
+        healthIssue: healthMap.get(row.id) ?? null,
+        createdAt: toIso(row.created_at),
+        updatedAt: toIso(row.updated_at)
+      })),
+      total
+    };
+  }
+
+  /**
+   * 中控管理后台查看单个 Bot 只读资料（仅名称、所属人、职责与可见范围，绝不暴露长期记忆与引擎字段）。
+   * @author ding.shichen
+   */
+  async getOrgBotProfile(orgId: string, botId: string): Promise<AdminBotProfile> {
+    type AdminBotProfileRow = BotRow & {
+      owner_display_name: string;
+      owner_email: string;
+      owner_bot_count: number | string;
+    };
+    const res = await this.db.query<AdminBotProfileRow>(
+      `SELECT b.id, b.org_id, b.owner_user_id, b.name, b.instructions, b.share_scope,
+              b.runtime_space_id, b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id,
+              b.status, b.disabled_at, b.created_at, b.updated_at,
+              u.display_name AS owner_display_name,
+              u.email AS owner_email,
+              COALESCE(ob.owner_bot_count, 0)::int AS owner_bot_count
+       FROM cc_bots b
+       JOIN cc_users u ON u.id = b.owner_user_id
+       LEFT JOIN (
+         SELECT owner_user_id, COUNT(*)::int AS owner_bot_count
+         FROM cc_bots
+         WHERE org_id = $1
+         GROUP BY owner_user_id
+       ) ob ON ob.owner_user_id = b.owner_user_id
+       WHERE b.id = $2 AND b.org_id = $1
+       LIMIT 1`,
+      [orgId, botId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
+    }
+
+    const healthMap = await this.resolveAdminBotsHealthIssues(
+      [row],
+      isBotDisabled(row) ? [] : [row.id]
+    );
+
+    return {
+      id: row.id,
+      orgId: row.org_id,
+      name: row.name,
+      avatar: mapBotAvatar(row),
+      ownerUserId: row.owner_user_id,
+      ownerDisplayName: row.owner_display_name || row.owner_email || row.owner_user_id,
+      ownerEmail: row.owner_email,
+      ownerBotCount: Number(row.owner_bot_count ?? 0),
+      status: isBotDisabled(row) ? "disabled" : "active",
+      healthIssue: healthMap.get(row.id) ?? null,
+      instructions: row.instructions ?? "",
+      shareScope: row.share_scope ?? "private",
+      disabledAt: isBotDisabled(row) ? toNullableIso(row.disabled_at) : null,
+      createdAt: toIso(row.created_at),
+      updatedAt: toIso(row.updated_at)
+    };
+  }
+
+  /**
+   * 组织管理员代为停用或重新启用 Bot。
+   * 停用后成员侧不再可见/可聊，群聊不处理其新消息，且创建者不可自行解开。
+   * @author ding.shichen
+   */
+  async setBotStatusAsAdmin(
+    orgId: string,
+    actor: { userId: string; email: string; sourceIp?: string },
+    botId: string,
+    status: AdminBotStatus
+  ): Promise<AdminBotProfile> {
+    const row = await this.getBotRow(botId);
+    if (!row || row.org_id !== orgId) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
+    }
+
+    if (status === "disabled") {
+      const dmRes = await this.db.query<{ id: string }>(
+        "SELECT id FROM cc_cloud_sessions WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2",
+        [orgId, row.id]
+      );
+      const dmSessionIds = dmRes.rows.map((r) => r.id);
+
+      await this.db.transaction(async (tx) => {
+        await tx.query(
+          `UPDATE cc_bots
+           SET status = 'disabled',
+               disabled_at = COALESCE(disabled_at, NOW()),
+               disabled_by_user_id = $1,
+               updated_at = NOW()
+           WHERE id = $2 AND org_id = $3`,
+          [actor.userId, row.id, orgId]
+        );
+        await tx.query(
+          `UPDATE sa_bot_runtime
+           SET paused = TRUE, updated_at = NOW()
+           WHERE bot_id = $1`,
+          [row.id]
+        );
+        if (dmSessionIds.length > 0) {
+          await tx.query(
+            `UPDATE cc_user_cloud_preferences
+             SET last_active_session_id = NULL, updated_at = NOW()
+             WHERE org_id = $1 AND last_active_session_id = ANY($2::text[])`,
+            [orgId, dmSessionIds]
+          );
+        }
+      });
+
+      if (dmSessionIds.length > 0) {
+        const dmPartRes = await this.db.query<{ session_id: string; participant_id: string }>(
+          `SELECT session_id, participant_id FROM cc_session_participants
+           WHERE session_id = ANY($1::text[]) AND participant_type = 'user'`,
+          [dmSessionIds]
+        );
+        for (const p of dmPartRes.rows) {
+          this.eventStore.revokeSessionSubscriber(p.session_id, p.participant_id);
+        }
+      }
+
+      await this.hooks?.onBotDisabled?.(row.id, dmSessionIds);
+      await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
+
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "bot.disable",
+        targetType: "bot",
+        targetId: row.id,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { name: row.name, ownerUserId: row.owner_user_id }
+      });
+    } else {
+      await this.db.transaction(async (tx) => {
+        await tx.query(
+          `UPDATE cc_bots
+           SET status = 'active',
+               disabled_at = NULL,
+               disabled_by_user_id = NULL,
+               updated_at = NOW()
+           WHERE id = $1 AND org_id = $2`,
+          [row.id, orgId]
+        );
+        await tx.query(
+          `UPDATE sa_bot_runtime
+           SET paused = FALSE, updated_at = NOW()
+           WHERE bot_id = $1`,
+          [row.id]
+        );
+      });
+
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "bot.enable",
+        targetType: "bot",
+        targetId: row.id,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { name: row.name, ownerUserId: row.owner_user_id }
+      });
+    }
+
+    return this.getOrgBotProfile(orgId, row.id);
+  }
+
+  /**
+   * 组织管理员代为永久删除 Bot（与创建者删除效果一致：级联移除私聊对话与群聊成员）。
+   * @author ding.shichen
+   */
+  async deleteBotAsAdmin(
+    orgId: string,
+    actor: { userId: string; email: string; sourceIp?: string },
+    botId: string
+  ): Promise<{ deleted: boolean }> {
+    return this.deleteBot(orgId, actor, botId, { allowOrgAdmin: true });
+  }
+
+  private async resolveAdminBotsHealthIssues(
+    rows: Array<{ id: string; runtime_space_id: string; status?: string | null }>,
+    activeBotIds: string[]
+  ): Promise<Map<string, AdminBotHealthIssue | null>> {
+    const out = new Map<string, AdminBotHealthIssue | null>();
+    if (activeBotIds.length === 0) {
+      return out;
+    }
+
+    const [sandboxes, errRes] = await Promise.all([
+      this.sandboxManager.listSandboxes().catch(() => []),
+      this.db
+        .query<{ bot_id: string }>(
+          `SELECT DISTINCT bot_id FROM sa_effects
+           WHERE bot_id = ANY($1::text[]) AND last_error IS NOT NULL
+           UNION
+           SELECT DISTINCT bot_id FROM sa_tickets
+           WHERE bot_id = ANY($1::text[]) AND ended IS NULL AND delivery_error IS NOT NULL`,
+          [activeBotIds]
+        )
+        .catch(() => ({ rows: [] as Array<{ bot_id: string }> }))
+    ]);
+
+    const sandboxBySpace = new Map(sandboxes.map((s) => [s.workspaceId, s]));
+    const erroredBots = new Set(errRes.rows.map((r) => r.bot_id));
+
+    for (const row of rows) {
+      if (isBotDisabled(row)) {
+        out.set(row.id, null);
+        continue;
+      }
+      const sb = sandboxBySpace.get(row.runtime_space_id);
+      if (sb?.status === "error") {
+        out.set(row.id, "offline");
+      } else if (erroredBots.has(row.id)) {
+        out.set(row.id, "error");
+      } else {
+        out.set(row.id, null);
+      }
+    }
+    return out;
   }
 
   private async resolveAvatarForWrite(

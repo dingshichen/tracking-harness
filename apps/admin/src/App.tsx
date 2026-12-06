@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import {
   Activity,
   BarChart3,
+  Bot,
   Box,
   ChevronDown,
   Cpu,
@@ -48,6 +49,7 @@ import {
 import { AdminLoginView } from "./components/AdminLoginView.js";
 import { AdminToastProvider } from "./components/AdminToast.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
+import { BotsView } from "./components/BotsView.js";
 import { McpCatalogView } from "./components/McpCatalogView.js";
 import { MyProfileView } from "./components/MyProfileView.js";
 import { MyResourcesView } from "./components/MyResourcesView.js";
@@ -68,6 +70,7 @@ export type AdminTabId =
   | "my-resources"
   | "overview"
   | "users"
+  | "bots"
   | "workspaces"
   | "providers"
   | "mcp-catalog"
@@ -94,6 +97,7 @@ const PERSONAL_NAV_ITEMS: NavItem[] = [
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "overview", section: "admin", label: "总览", icon: LayoutDashboard, allowedRoles: ["org_admin", "auditor"] },
   { id: "users", section: "admin", label: "用户与角色", icon: Users, allowedRoles: ["org_admin", "auditor"] },
+  { id: "bots", section: "admin", label: "Bot", icon: Bot, allowedRoles: ["org_admin", "auditor"] },
   { id: "workspaces", section: "admin", label: "会话空间", icon: Box, allowedRoles: ["org_admin", "auditor"] },
   { id: "providers", section: "admin", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
   { id: "mcp-catalog", section: "admin", label: "MCP 目录", icon: Plug, allowedRoles: ["org_admin", "auditor"] },
@@ -163,6 +167,11 @@ const AdminPortalRoot: React.FC<{
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTabId | null>(() => readInitialTabFromLocation());
   const [inspectWorkspaceId, setInspectWorkspaceId] = useState<string | null>(null);
+  const [botOwnerFilter, setBotOwnerFilter] = useState<{
+    userId: string;
+    displayName: string;
+    email: string;
+  } | null>(null);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadPersistedAdminTheme()
   );
@@ -206,6 +215,7 @@ const AdminPortalRoot: React.FC<{
           setCurrentSessionId(null);
           setActiveTab(null);
           setInspectWorkspaceId(null);
+          setBotOwnerFilter(null);
           setAuthState("unauthenticated");
         }
       }),
@@ -309,6 +319,7 @@ const AdminPortalRoot: React.FC<{
     setCurrentSessionId(null);
     setActiveTab(null);
     setInspectWorkspaceId(null);
+    setBotOwnerFilter(null);
     setAuthState("unauthenticated");
   };
 
@@ -344,6 +355,7 @@ const AdminPortalRoot: React.FC<{
     const saved = loadPersistedAdminSession();
     if (!saved?.refreshToken) return;
     const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
+    setBotOwnerFilter(null);
     applyTokens(nextTokens);
   };
 
@@ -483,7 +495,12 @@ const AdminPortalRoot: React.FC<{
         active={active}
         disableTransition
         aria-current={active ? "page" : undefined}
-        onClick={() => setActiveTab(item.id)}
+        onClick={() => {
+          if (item.id === "bots") {
+            setBotOwnerFilter(null);
+          }
+          setActiveTab(item.id);
+        }}
         className="justify-start gap-2.5 px-3"
       >
         <Icon className="h-4 w-4 shrink-0" />
@@ -619,7 +636,21 @@ const AdminPortalRoot: React.FC<{
           {currentTab === "my-resources" && <MyResourcesView client={client} />}
           {hasAdminAccess && currentTab === "overview" && <OverviewView client={client} />}
           {hasAdminAccess && currentTab === "users" && (
-            <UsersView client={client} canWrite={canWrite} />
+            <UsersView
+              client={client}
+              canWrite={canWrite}
+              onInspectUserBots={(member) => {
+                setBotOwnerFilter({
+                  userId: member.userId,
+                  displayName: member.displayName,
+                  email: member.email
+                });
+                setActiveTab("bots");
+              }}
+            />
+          )}
+          {hasAdminAccess && currentTab === "bots" && (
+            <BotsView client={client} canWrite={canWrite} initialOwner={botOwnerFilter} />
           )}
           {hasAdminAccess && currentTab === "workspaces" && (
             <WorkspacesView

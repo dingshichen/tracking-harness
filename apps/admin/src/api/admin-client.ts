@@ -1,4 +1,7 @@
 import type {
+  AdminBotProfile,
+  AdminBotStatus,
+  AdminBotSummary,
   AdminOverviewStats,
   AuditLogRecord,
   AuthBootstrapRequest,
@@ -598,6 +601,55 @@ export class AdminControlCenterClient {
   revokeSession(sessionId: string): Promise<{ revoked: boolean }> {
     return this.rawRequest<{ revoked: boolean }>(
       `/api/admin/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    );
+  }
+
+  // --- 组织内 Bot 名单与处置 ---
+  listBots(params?: {
+    query?: string;
+    ownerUserId?: string;
+    status?: AdminBotStatus;
+    limit?: number;
+    offset?: number;
+  }): Promise<PaginatedListResponse<AdminBotSummary>> {
+    const qs = new URLSearchParams();
+    if (params?.query?.trim()) qs.set("query", params.query.trim());
+    if (params?.ownerUserId?.trim()) qs.set("ownerUserId", params.ownerUserId.trim());
+    if (params?.status) qs.set("status", params.status);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<PaginatedListResponse<AdminBotSummary>>(
+      `/api/admin/bots${suffix}`,
+      { method: "GET" }
+    );
+  }
+
+  getBotProfile(botId: string): Promise<AdminBotProfile> {
+    return this.rawRequest<AdminBotProfile>(
+      `/api/admin/bots/${encodeURIComponent(botId)}`,
+      { method: "GET" }
+    );
+  }
+
+  disableBot(botId: string): Promise<AdminBotProfile> {
+    return this.rawRequest<AdminBotProfile>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/disable`,
+      { method: "POST" }
+    );
+  }
+
+  enableBot(botId: string): Promise<AdminBotProfile> {
+    return this.rawRequest<AdminBotProfile>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/enable`,
+      { method: "POST" }
+    );
+  }
+
+  deleteBot(botId: string): Promise<{ deleted: boolean }> {
+    return this.rawRequest<{ deleted: boolean }>(
+      `/api/admin/bots/${encodeURIComponent(botId)}`,
       { method: "DELETE" }
     );
   }

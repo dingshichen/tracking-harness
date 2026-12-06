@@ -30,8 +30,19 @@ export interface BotRow extends Record<string, unknown> {
   avatar_preset_id?: string | null;
   avatar_color?: string | null;
   avatar_asset_id?: string | null;
+  status?: "active" | "disabled";
+  disabled_at?: unknown;
+  disabled_by_user_id?: string | null;
   created_at: unknown;
   updated_at: unknown;
+}
+
+/**
+ * 判断 Bot 是否已被组织管理员停用。
+ * @author ding.shichen
+ */
+export function isBotDisabled(row: { status?: string | null }): boolean {
+  return row.status === "disabled";
 }
 
 export interface BotAvatarRow extends Record<string, unknown> {

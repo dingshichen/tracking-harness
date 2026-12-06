@@ -32,6 +32,7 @@ interface MemberRow extends Record<string, unknown> {
   org_role: OrgRole;
   user_status: UserStatus;
   member_status: UserStatus;
+  bot_count?: number | string | null;
   last_login_at: unknown;
   created_at: unknown;
 }
@@ -47,6 +48,7 @@ function mapMemberRow(row: MemberRow): OrgMemberSummary {
     orgRole: row.org_role,
     userStatus: row.user_status,
     memberStatus: row.member_status,
+    botCount: Number(row.bot_count ?? 0),
     lastLoginAt: toNullableIso(row.last_login_at),
     createdAt: toIso(row.created_at)
   };
@@ -280,9 +282,16 @@ export class OrgUserService {
       `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
               u.platform_role, m.role AS org_role,
               u.status AS user_status, m.status AS member_status,
+              COALESCE(bc.bot_count, 0)::int AS bot_count,
               u.last_login_at, m.created_at
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
+       LEFT JOIN (
+         SELECT owner_user_id, COUNT(*)::int AS bot_count
+         FROM cc_bots
+         WHERE org_id = $1
+         GROUP BY owner_user_id
+       ) bc ON bc.owner_user_id = m.user_id
        WHERE m.org_id = $1
        ORDER BY m.created_at DESC, m.id DESC`,
       [orgId]
@@ -353,9 +362,16 @@ export class OrgUserService {
       `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
               u.platform_role, m.role AS org_role,
               u.status AS user_status, m.status AS member_status,
+              COALESCE(bc.bot_count, 0)::int AS bot_count,
               u.last_login_at, m.created_at
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
+       LEFT JOIN (
+         SELECT owner_user_id, COUNT(*)::int AS bot_count
+         FROM cc_bots
+         WHERE org_id = $1
+         GROUP BY owner_user_id
+       ) bc ON bc.owner_user_id = m.user_id
        ${whereSql}
        ORDER BY m.created_at DESC, m.id DESC
        LIMIT $${params.length - 1} OFFSET $${params.length}`,
@@ -642,9 +658,16 @@ export class OrgUserService {
         `SELECT m.id, m.org_id, m.user_id, u.email, u.display_name,
                 u.platform_role, m.role AS org_role,
                 u.status AS user_status, m.status AS member_status,
+                COALESCE(bc.bot_count, 0)::int AS bot_count,
                 u.last_login_at, m.created_at
          FROM cc_org_memberships m
          JOIN cc_users u ON u.id = m.user_id
+         LEFT JOIN (
+           SELECT owner_user_id, COUNT(*)::int AS bot_count
+           FROM cc_bots
+           WHERE org_id = $1
+           GROUP BY owner_user_id
+         ) bc ON bc.owner_user_id = m.user_id
          WHERE m.org_id = $1 AND m.user_id = $2`,
         [orgId, targetUserId]
       );

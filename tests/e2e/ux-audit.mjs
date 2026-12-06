@@ -14320,6 +14320,37 @@ async function main() {
           await sessionConfirm.cancel();
         }
 
+        await adminPage
+          .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
+          .locator('[data-testid^="user-bot-count-"]')
+          .waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage
+          .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
+          .locator('[data-testid^="user-bot-count-"]')
+          .click();
+        await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await assertSingleActiveNav("Bot");
+        await assertAdminViewTelemetry("Bots");
+        await nav.getByRole("button", { name: "Bot", exact: true }).click();
+        await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        if ((await adminPage.locator('[data-testid^="admin-bot-row-"]').count()) > 0) {
+          await adminPage
+            .locator('[data-testid^="admin-bot-row-"]')
+            .first()
+            .getByRole("button", { name: "查看资料" })
+            .click();
+          await adminPage.locator('[data-testid="admin-bot-profile-panel"]').waitFor({ state: "visible", timeout: 10_000 });
+          const botDeleteConfirm = await assertInlineConfirmFlow(
+            "Bots Delete",
+            adminPage.locator('button[aria-label^="删除 Bot "]'),
+            '[data-testid^="bot-delete-confirm-"]',
+            /删除 Bot/
+          );
+          await botDeleteConfirm.cancel();
+        } else {
+          await adminPage.locator('[data-testid="bots-empty-state"]').waitFor({ state: "visible", timeout: 10_000 });
+        }
+
         await nav.getByText("会话空间").click();
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
@@ -15162,6 +15193,9 @@ async function main() {
 
       await assertRbacActiveNav(memberNav, "我的用量");
       await assertRbacAccountTriggerCompact("");
+      if ((await memberNav.getByRole("button", { name: "Bot", exact: true }).count()) !== 0) {
+        throw new Error("member 角色不应看到“Bot”导航项 (#373)");
+      }
 
       await memberNav.getByText("个人资料与安全").click();
       await rbacPage.locator('[data-testid="portal-my-profile-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -15220,6 +15254,13 @@ async function main() {
         (await rbacPage.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0
       ) {
         throw new Error("auditor 角色在用户会话面板不应看到强踢吊销或确认控件 (#123)");
+      }
+      await nav.getByRole("button", { name: "Bot", exact: true }).click();
+      await rbacPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
+      if (
+        (await rbacPage.locator('button[aria-label^="停用 Bot "], button[aria-label^="启用 Bot "], button[aria-label^="删除 Bot "]').count()) !== 0
+      ) {
+        throw new Error("auditor 角色在 Bot 名单页不应看到停用/启用/删除写按钮 (#373)");
       }
       await nav.getByText("会话空间").click();
       await rbacPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
