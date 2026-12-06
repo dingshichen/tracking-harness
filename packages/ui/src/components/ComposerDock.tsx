@@ -2650,6 +2650,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             data-testid="composer-input"
             aria-label={canControlRunningConversation ? "向运行中的助手发送补充指令" : undefined}
             data-send-shortcut={sendShortcut}
+            cancelOnEscape={false}
             submitMode={canControlRunningConversation ? "none" : sendShortcut === "ctrl_enter" ? "ctrlEnter" : "enter"}
             addAttachmentOnPaste={false}
             placeholder={canControlRunningConversation ? "输入补充指令…" : composerPlaceholder}

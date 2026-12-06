@@ -424,7 +424,7 @@ export async function createHarnessServer(
       if (!session) {
         return reply.status(404).send({ error: "未找到目标会话，无法上传附件。" });
       }
-      if (session.workspaceRoot !== driver.fs.getRootPath() && driver.fs.withRootPath) {
+      if (driver.fs.withRootPath) {
         targetFs = driver.fs.withRootPath(session.workspaceRoot);
       }
     }
