@@ -1,7 +1,7 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { HarnessEvent, RoutineDefinition } from "@tracking-harness/protocol";
-import { buildContextSnapshot, HarnessEngine } from "../index.js";
+import { buildContextSnapshot, DeterministicMockChatModel, HarnessEngine } from "../index.js";
 import { enableMockProviderAndModel, createInMemoryDriver, waitForStatus } from "./helpers/harness-core-helpers.js";
 
 describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", () => {
@@ -531,6 +531,235 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
     expect(delEph.deleted).toBe(true);
     expect(delEph.wasEphemeral).toBe(true);
     expect(deleteThreadSpy).toHaveBeenCalledWith(eph.id);
+  });
+
+  it("resumes multiple sequential execute approvals on one assistantMessageId without duplicate tool.started or duplicated text (#415)", async () => {
+    const driver = createInMemoryDriver();
+    const scriptedModel = new DeterministicMockChatModel({
+      scriptedResponses: [
+        {
+          content: "我先执行第一个检查命令。",
+          reasoning: "Step 1: run echo one",
+          toolCalls: [{ id: "tc_415_1", name: "execute", args: { command: "echo one" } }]
+        },
+        {
+          content: "接着执行第二个检查命令。",
+          reasoning: "Step 2: run echo two",
+          toolCalls: [{ id: "tc_415_2", name: "execute", args: { command: "echo two" } }]
+        },
+        {
+          content: "两个命令均已执行完成。",
+          reasoning: "All done."
+        }
+      ]
+    });
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => scriptedModel }
+    });
+    await enableMockProviderAndModel(engine);
+    const session = await engine.createSession({ title: "Sequential Approvals #415", permissionMode: "ask" });
+
+    await engine.sendMessage({ sessionId: session.id, content: "请依次执行两个命令" });
+    await waitForStatus(engine, session.id, "awaiting_approval");
+
+    const d1 = await engine.getSessionDetail(session.id);
+    const app1 = [...d1.events].reverse().find((e) => e.event.type === "approval.requested");
+    expect(app1?.event.type).toBe("approval.requested");
+    if (app1?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: session.id,
+        interruptId: app1.event.interruptId,
+        decision: "approve"
+      });
+    }
+
+    await waitForStatus(engine, session.id, "awaiting_approval");
+    const d2 = await engine.getSessionDetail(session.id);
+    const app2 = [...d2.events].reverse().find((e) => e.event.type === "approval.requested");
+    expect(app2?.event.type).toBe("approval.requested");
+    if (app2?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: session.id,
+        interruptId: app2.event.interruptId,
+        decision: "approve"
+      });
+    }
+
+    await waitForStatus(engine, session.id, "idle");
+    const full = await engine.getSessionDetail(session.id);
+
+    const startedIds = full.events
+      .filter((e) => e.event.type === "tool.started")
+      .map((e) => (e.event.type === "tool.started" ? e.event.toolCallId : ""));
+    expect(startedIds).toEqual(["tc_415_1", "tc_415_2"]);
+
+    const completedIds = full.events
+      .filter((e) => e.event.type === "tool.completed")
+      .map((e) => (e.event.type === "tool.completed" ? e.event.toolCallId : ""));
+    expect(completedIds).toEqual(["tc_415_1", "tc_415_2"]);
+
+    const astMsgIds = new Set(
+      full.events.flatMap((e) => {
+        const ev = e.event;
+        if (
+          ev.type === "reasoning.delta" ||
+          ev.type === "token.delta" ||
+          ev.type === "tool.started" ||
+          ev.type === "tool.completed" ||
+          ev.type === "message.completed"
+        ) {
+          return ev.messageId ? [ev.messageId] : [];
+        }
+        return [];
+      })
+    );
+    expect(astMsgIds.size).toBe(1);
+
+    const completedMsgs = full.events.filter((e) => e.event.type === "message.completed");
+    expect(completedMsgs).toHaveLength(1);
+    const finalMsg =
+      completedMsgs[0]?.event.type === "message.completed" ? completedMsgs[0].event : undefined;
+    expect(finalMsg?.content.match(/我先执行第一个检查命令。/g)).toHaveLength(1);
+    expect(finalMsg?.content.match(/接着执行第二个检查命令。/g)).toHaveLength(1);
+    expect(finalMsg?.content.match(/两个命令均已执行完成。/g)).toHaveLength(1);
+    expect(finalMsg?.reasoning?.match(/Step 1: run echo one/g)).toHaveLength(1);
+    expect(finalMsg?.reasoning?.match(/Step 2: run echo two/g)).toHaveLength(1);
+  });
+
+  it("handles edit/reject decisions and restart-restored approval resume without duplicate tool.started (#415)", async () => {
+    const driver = createInMemoryDriver();
+
+    // 1. 审批 edit 与 reject 场景
+    const editRejectModel = new DeterministicMockChatModel({
+      scriptedResponses: [
+        {
+          content: "尝试运行命令 1。",
+          toolCalls: [{ id: "tc_edit_1", name: "execute", args: { command: "echo old" } }]
+        },
+        {
+          content: "尝试运行命令 2。",
+          toolCalls: [{ id: "tc_reject_2", name: "execute", args: { command: "echo dangerous" } }]
+        },
+        {
+          content: "已按审批意见完成。"
+        }
+      ]
+    });
+    const engine1 = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => editRejectModel }
+    });
+    await enableMockProviderAndModel(engine1);
+    const sess1 = await engine1.createSession({ title: "Edit/Reject #415", permissionMode: "ask" });
+
+    await engine1.sendMessage({ sessionId: sess1.id, content: "测试修改与拒绝" });
+    await waitForStatus(engine1, sess1.id, "awaiting_approval");
+    const s1d1 = await engine1.getSessionDetail(sess1.id);
+    const int1 = [...s1d1.events].reverse().find((e) => e.event.type === "approval.requested");
+    if (int1?.event.type === "approval.requested") {
+      await engine1.resumeApproval({
+        sessionId: sess1.id,
+        interruptId: int1.event.interruptId,
+        decision: "edit",
+        editedArgs: { command: "echo edited" }
+      });
+    }
+
+    await waitForStatus(engine1, sess1.id, "awaiting_approval");
+    const s1d2 = await engine1.getSessionDetail(sess1.id);
+    const int2 = [...s1d2.events].reverse().find((e) => e.event.type === "approval.requested");
+    if (int2?.event.type === "approval.requested") {
+      await engine1.resumeApproval({
+        sessionId: sess1.id,
+        interruptId: int2.event.interruptId,
+        decision: "reject",
+        note: "User denied dangerous command"
+      });
+    }
+
+    await waitForStatus(engine1, sess1.id, "idle");
+    const s1Full = await engine1.getSessionDetail(sess1.id);
+    const s1Started = s1Full.events
+      .filter((e) => e.event.type === "tool.started")
+      .map((e) => (e.event.type === "tool.started" ? e.event.toolCallId : ""));
+    expect(s1Started).toEqual(["tc_edit_1", "tc_reject_2"]);
+
+    const s1UpdatedEdit = s1Full.events.find(
+      (e) => e.event.type === "tool.updated" && e.event.toolCallId === "tc_edit_1"
+    );
+    expect(
+      s1UpdatedEdit?.event.type === "tool.updated" ? s1UpdatedEdit.event.args : {}
+    ).toEqual({ command: "echo edited" });
+
+    const s1RejectCompleted = s1Full.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolCallId === "tc_reject_2"
+    );
+    expect(
+      s1RejectCompleted?.event.type === "tool.completed" && s1RejectCompleted.event.isError
+    ).toBe(true);
+
+    // 2. 模拟服务重启：以同一 driver 创建全新 HarnessEngine 实例恢复审批
+    const restartModel = new DeterministicMockChatModel({
+      scriptedResponses: [
+        {
+          content: "重启前发起命令。",
+          toolCalls: [{ id: "tc_restart_1", name: "execute", args: { command: "echo reboot" } }]
+        },
+        {
+          content: "重启恢复执行完成。"
+        }
+      ]
+    });
+    const engineBeforeRestart = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => restartModel }
+    });
+    const sess2 = await engineBeforeRestart.createSession({
+      title: "Restart Resume #415",
+      permissionMode: "ask"
+    });
+    await engineBeforeRestart.sendMessage({ sessionId: sess2.id, content: "测试重启恢复" });
+    await waitForStatus(engineBeforeRestart, sess2.id, "awaiting_approval");
+
+    const preRestartDetail = await engineBeforeRestart.getSessionDetail(sess2.id);
+    const pendingApp = [...preRestartDetail.events]
+      .reverse()
+      .find((e) => e.event.type === "approval.requested");
+    expect(pendingApp?.event.type).toBe("approval.requested");
+
+    const engineAfterRestart = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => restartModel }
+    });
+    if (pendingApp?.event.type === "approval.requested") {
+      await engineAfterRestart.resumeApproval({
+        sessionId: sess2.id,
+        interruptId: pendingApp.event.interruptId,
+        decision: "approve"
+      });
+    }
+    await waitForStatus(engineAfterRestart, sess2.id, "idle");
+    const postRestartDetail = await engineAfterRestart.getSessionDetail(sess2.id);
+    const restartStarted = postRestartDetail.events
+      .filter((e) => e.event.type === "tool.started")
+      .map((e) => (e.event.type === "tool.started" ? e.event.toolCallId : ""));
+    expect(restartStarted).toEqual(["tc_restart_1"]);
+    const restartMsgIds = new Set(
+      postRestartDetail.events.flatMap((e) => {
+        const ev = e.event;
+        if (
+          ev.type === "token.delta" ||
+          ev.type === "tool.started" ||
+          ev.type === "tool.completed" ||
+          ev.type === "message.completed"
+        ) {
+          return ev.messageId ? [ev.messageId] : [];
+        }
+        return [];
+      })
+    );
+    expect(restartMsgIds.size).toBe(1);
   });
 
   it("reuses assistantMessageId across repeated HITL command approvals without duplicating tool.started or reasoning (#415)", async () => {

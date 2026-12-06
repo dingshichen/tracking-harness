@@ -822,6 +822,52 @@ describe("protocol session state machine, events & RPC schemas", () => {
       completedToolEnv
     ]);
     expect(searchDocs.some((d) => d.bodyText.includes("/src/feature.ts"))).toBe(true);
+
+    // 验证跨消息重复 tool.started 在导出时同回合按 toolCallId 去重 (#415)
+    const dupStartedEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 6,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:05.000Z",
+      event: {
+        type: "tool.started",
+        toolCallId: "tc_stream_1",
+        toolName: "write_file",
+        args: { file_path: "/src/feature.ts" },
+        category: "filesystem",
+        messageId: "msg_ast_dup"
+      }
+    });
+    const dupDoneEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 7,
+      sessionId: "sess_stream_1",
+      runId: "run_1",
+      timestamp: "2026-11-28T06:00:06.000Z",
+      event: {
+        type: "tool.completed",
+        toolCallId: "tc_stream_1",
+        toolName: "write_file",
+        result: "ok",
+        durationMs: 10,
+        isError: false,
+        messageId: "msg_ast_dup"
+      }
+    });
+    const jsonExported = formatSessionExport(
+      {
+        session: sessionSummary,
+        events: [startedEnv, dupStartedEnv, dupDoneEnv, msgDoneEnv],
+        todos: [],
+        diffs: [],
+        artifacts: []
+      },
+      "json"
+    );
+    const parsedExport = JSON.parse(jsonExported.content) as {
+      toolCalls: Array<{ toolCallId: string; status: string }>;
+    };
+    expect(parsedExport.toolCalls.filter((t) => t.toolCallId === "tc_stream_1")).toHaveLength(1);
+    expect(parsedExport.toolCalls[0]?.status).toBe("complete");
   });
 
   it("validates remote control default preference, session control state, and takeover RPC/event contracts (#168)", () => {
