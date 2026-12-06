@@ -1,0 +1,603 @@
+// @vitest-environment happy-dom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { type ControlModelSummary, type ControlProviderSummary, type OrganizationSummary } from "@tracking-harness/protocol";
+import {
+  AdminControlCenterClient,
+  resolveDefaultAdminControlCenterUrl,
+  savePersistedAdminSession
+} from "../api/admin-client.js";
+import { App } from "../App.js";
+import {
+  getCustomSelectListbox,
+  selectCustomSelectOption,
+  readCustomSelectOptions,
+  now,
+  makeOrg,
+  makeTokens,
+  makeMockAdminClient,
+  registerAdminCleanup
+} from "./helpers/admin-test-helpers.js";
+
+registerAdminCleanup();
+
+describe("apps/admin providers, model catalog & quotas", () => {
+  it("syncs model catalog, auto-fills capabilities by linking known model, and allows manual overrides", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-catalog"
+    });
+    const upsertModelSpy = vi.fn(async (input) => ({
+      id: "mdl-new-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org" as const,
+      providerType: "openai" as const,
+      providerName: "Enterprise OpenAI",
+      createdAt: now,
+      updatedAt: now,
+      ...input,
+      enabled: input.enabled ?? true,
+      visibility: input.visibility ?? ("org_all" as const),
+      fallbackModelIds: input.fallbackModelIds ?? [],
+      inputPricePerMtok: input.inputPricePerMtok ?? 0,
+      outputPricePerMtok: input.outputPricePerMtok ?? 0,
+      currency: input.currency ?? "USD"
+    }));
+    const syncSpy = vi.fn(async () => ({
+      syncStatus: {
+        lastSyncedAt: now,
+        status: "ok" as const,
+        totalModels: 52,
+        sources: []
+      },
+      total: 52
+    }));
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      upsertModel: upsertModelSpy,
+      syncModelCatalog: syncSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("中控台导航");
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
+    });
+
+    // 1. 触发同步知名模型库
+    fireEvent.click(screen.getByRole("button", { name: "同步模型库" }));
+    await waitFor(() => {
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+    });
+    expect((await screen.findByTestId("admin-toast-viewport")).textContent).toContain("已同步 52 个知名大模型元数据");
+
+    // 2. 展开供应商详情默认不渲染内联空白表单；点击「新增模型」弹出浮动模态框并支持下拉搜索过滤
+    expect(screen.queryByTestId("admin-add-model-form-prov-org-1")).toBeNull();
+    fireEvent.click(screen.getByTestId("admin-provider-add-model-btn-prov-org-1"));
+    const modal = await screen.findByTestId("admin-model-editor-modal");
+    expect(modal.getAttribute("role")).toBe("dialog");
+
+    const addForm = within(modal).getByTestId("admin-add-model-form-prov-org-1");
+    expect(within(addForm).queryByLabelText("搜索知名模型")).toBeNull();
+    expect(within(addForm).queryByLabelText("筛选知名模型厂商")).toBeNull();
+
+    fireEvent.change(within(addForm).getByLabelText("为 prov-org-1 添加模型 ID"), {
+      target: { value: "my-proxy/claude-custom" }
+    });
+
+    // 通过下拉列表内建本地搜索框过滤并选择关联已知大模型
+    const catalogSelect = within(addForm).getByLabelText("选择关联知名模型");
+    fireEvent.click(catalogSelect);
+    const catalogListbox = getCustomSelectListbox(catalogSelect);
+    const searchInput = within(catalogListbox).getByLabelText("过滤关联已知大模型") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "sonnet" } });
+    fireEvent.click(
+      Array.from(catalogListbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+        (el) => el.dataset.value === "anthropic/claude-sonnet-4-5"
+      )!
+    );
+
+    const visionSwitch = within(addForm).getByLabelText("支持读图");
+    const ctxInput = within(addForm).getByLabelText("最大上下文长度") as HTMLInputElement;
+    expect(visionSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(ctxInput.value).toBe("200000");
+
+    // 3. 手动覆写最大上下文长度为 300000 后提交
+    fireEvent.change(ctxInput, { target: { value: "300000" } });
+    fireEvent.click(within(addForm).getByRole("button", { name: "添加模型" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(upsertModelSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "prov-org-1",
+        modelKey: "my-proxy/claude-custom",
+        catalogModelId: "anthropic/claude-sonnet-4-5",
+        supportsVision: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+        contextWindowTokens: 300_000
+      })
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("admin-model-editor-modal")).toBeNull();
+    });
+  });
+
+  it("persists dark theme preference, expands audit detail JSON, and renders quota labels with USD unit and target selectors (#92)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-92"
+    });
+    const upsertQuotaSpy = vi.fn(async (input) => ({
+      id: "q-new-92",
+      orgId: "org-1",
+      targetType: input.targetType,
+      targetId: input.targetId,
+      period: input.period,
+      maxCostUsd: input.maxCostUsd ?? null,
+      maxTotalTokens: input.maxTotalTokens ?? null,
+      enabled: input.enabled ?? true,
+      createdAt: now,
+      updatedAt: now
+    }));
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      upsertQuota: upsertQuotaSpy
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    // 1) 左下账户入口替代常驻用户卡与角色徽章 (#345)，审计页状态徽章使用语义类而非内联样式
+    expect(screen.queryByTestId("sidebar-user-card")).toBeNull();
+    expect(screen.queryByText("组织管理员")).toBeNull();
+    const overviewBtn = within(screen.getByLabelText("中控台导航")).getByText("配额与用量");
+    fireEvent.click(overviewBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
+    });
+    const statusBadge = document.querySelector("[data-status-tone]") as HTMLElement | null;
+    if (statusBadge) {
+      expect(statusBadge.style.backgroundColor).toBe("");
+    }
+
+    // 2) 切换深色主题并刷新（重挂载）校验持久化（#345 位于左下账户菜单内）
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: "深色" }));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("dark");
+
+    cleanup();
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+    expect(screen.getByRole("button", { name: "浅色" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
+
+    // 3) 配额与用量：验证全部字段可见 label、USD 单位与目标对象选择器
+    const nav = screen.getByLabelText("中控台导航");
+    fireEvent.click(within(nav).getByText("配额与用量"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
+    });
+
+    const quotaForm = screen.getByTestId("quota-create-form");
+    const targetTypeSelect = within(quotaForm).getByLabelText("目标维度") as HTMLButtonElement;
+    const targetIdSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
+    expect(within(quotaForm).getByLabelText("周期")).toBeTruthy();
+    expect(within(quotaForm).getByLabelText("费用上限 (USD)")).toBeTruthy();
+    expect(within(quotaForm).getByLabelText("Token 上限")).toBeTruthy();
+    expect(within(quotaForm).getByText("USD")).toBeTruthy();
+    expect(readCustomSelectOptions(targetIdSelect)[0]?.text).toContain("Acme Corp");
+    expect(within(screen.getByTestId("admin-quotas-usage-view")).getByText("Acme Corp")).toBeTruthy();
+
+    // 切换为 user 与 model 维度时自动提供可读下拉选项并提交正确 ID
+    selectCustomSelectOption(targetTypeSelect, "user");
+    const userTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
+    expect(readCustomSelectOptions(userTargetSelect).some((o) => o.text.includes("Alice Admin"))).toBe(true);
+
+    selectCustomSelectOption(targetTypeSelect, "model");
+    const modelTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
+    expect(readCustomSelectOptions(modelTargetSelect).some((o) => o.text.includes("GPT-4o Enterprise"))).toBe(true);
+    selectCustomSelectOption(modelTargetSelect, "m-1");
+    fireEvent.click(within(quotaForm).getByRole("button", { name: "新增配额" }));
+
+    await waitFor(() => {
+      expect(upsertQuotaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetType: "model",
+          targetId: "m-1",
+          period: "monthly",
+          maxCostUsd: 100
+        })
+      );
+    });
+
+    // 4) 审计日志：使用 .slim-scroll 容器、单元格完整 title 与点击展开格式化 JSON
+    fireEvent.click(within(nav).getByText("审计日志"));
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-audit-logs-view")).toBeTruthy();
+    });
+
+    const tableContainer = await screen.findByTestId("audit-logs-table-container");
+    expect(tableContainer.classList.contains("slim-scroll")).toBe(true);
+
+    const detailToggle = screen.getByTestId("audit-detail-toggle-aud-1");
+    expect(detailToggle.getAttribute("title")).toBe('{"scope":"org"}');
+    expect(detailToggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(detailToggle);
+    expect(detailToggle.getAttribute("aria-expanded")).toBe("true");
+    const expandedRow = screen.getByTestId("audit-detail-row-aud-1");
+    expect(expandedRow.textContent).toContain('"scope": "org"');
+    const pre = expandedRow.querySelector("pre");
+    expect(pre?.classList.contains("slim-scroll")).toBe(true);
+
+    fireEvent.click(detailToggle);
+    expect(screen.queryByTestId("audit-detail-row-aud-1")).toBeNull();
+  });
+
+  it("renders ProvidersModelsView loading/empty guide cards, supports Escape close with aria-expanded and success notice, enforces auditor isolation, and keeps sidebar brand readable (#146)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-146-providers"
+    });
+
+    const providerList: ControlProviderSummary[] = [];
+    const createProviderSpy = vi.fn(async (input) => {
+      const created: ControlProviderSummary = {
+        id: "prov-new-146",
+        orgId: "org-1",
+        ownerUserId: null,
+        scope: "org",
+        name: input.name,
+        type: input.type,
+        baseUrl: input.baseUrl ?? null,
+        apiKeyMasked: "sk-****1460",
+        hasApiKey: true,
+        enabled: true,
+        createdAt: now,
+        updatedAt: now
+      };
+      providerList.push(created);
+      return created;
+    });
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => [...providerList]),
+      listModels: vi.fn(async () => []),
+      createProvider: createProviderSpy
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const brand = screen.getByTestId("admin-sidebar-brand");
+    expect(brand.getAttribute("title")).toBe("Acme Corp");
+    expect(within(brand).getByText("Acme Corp")).toBeTruthy();
+    expect(within(brand).queryByText("Tracking Harness")).toBeNull();
+    expect(within(brand).queryByText("中控中心")).toBeNull();
+
+    // 切换到「供应商与模型」验证空态引导卡片
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const emptyCard = await screen.findByTestId("admin-providers-empty");
+    expect(within(emptyCard).getByText("尚未配置任何组织供应商")).toBeTruthy();
+
+    const headerAddBtn = screen.getByTestId("admin-providers-add-btn");
+    expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // 点击空态内联新增按钮展开表单，再按 Escape 收起
+    fireEvent.click(within(emptyCard).getByTestId("admin-providers-empty-add-btn"));
+    expect(headerAddBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("添加组织级模型供应商")).toBeTruthy();
+    expect(screen.queryByTestId("admin-providers-empty")).toBeNull();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByText("添加组织级模型供应商")).toBeNull();
+      expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    // 再次展开表单并创建供应商，验证成功提示条
+    fireEvent.click(headerAddBtn);
+    fireEvent.change(screen.getByLabelText("组织供应商名称"), {
+      target: { value: "企业 OpenAI 主线路" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存供应商" }));
+
+    await waitFor(() => {
+      expect(createProviderSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
+        "已添加组织供应商「企业 OpenAI 主线路」"
+      );
+      expect(screen.getByTestId("admin-provider-card-prov-new-146")).toBeTruthy();
+    });
+
+    // 验证只读审计员在空态下仅见只读提示且不渲染任何写操作按钮
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-146-providers"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listProviders: vi.fn(async () => []),
+      listModels: vi.fn(async () => [])
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const auditorEmpty = await screen.findByTestId("admin-providers-empty");
+    expect(within(auditorEmpty).getByText(/请联系组织管理员添加并发布可用模型/)).toBeTruthy();
+    expect(screen.queryByTestId("admin-providers-add-btn")).toBeNull();
+    expect(screen.queryByTestId("admin-providers-empty-add-btn")).toBeNull();
+    expect(screen.queryByRole("button", { name: /新增组织供应商/ })).toBeNull();
+  });
+
+  it("supports multi-select granted users via DropdownButton without closing on pick", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-dropdown"
+    });
+    let currentModels: ControlModelSummary[] = [
+      {
+        id: "m-1",
+        providerId: "prov-org-1",
+        orgId: "org-1",
+        ownerUserId: null,
+        scope: "org",
+        providerType: "openai",
+        providerName: "Enterprise OpenAI",
+        modelKey: "gpt-4o",
+        label: "GPT-4o Enterprise",
+        enabled: true,
+        reasoningEffort: "high",
+        contextWindowTokens: 128000,
+        maxOutputTokens: 16384,
+        temperature: 0.2,
+        fallbackModelIds: [],
+        inputPricePerMtok: 2.5,
+        outputPricePerMtok: 10,
+        currency: "USD",
+        visibility: "org_all",
+        grantedUserIds: [],
+        createdAt: "2026-04-01T00:00:00.000Z",
+        updatedAt: "2026-04-01T00:00:00.000Z"
+      }
+    ];
+    const upsertModelSpy = vi.fn(async (input: { visibility?: "org_all" | "selected_users"; grantedUserIds?: string[] }) => {
+      currentModels = [
+        {
+          ...currentModels[0]!,
+          visibility: input.visibility ?? currentModels[0]!.visibility,
+          grantedUserIds: input.grantedUserIds ?? currentModels[0]!.grantedUserIds ?? []
+        }
+      ];
+      return currentModels[0]!;
+    });
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listModels: vi.fn(async () => currentModels),
+      upsertModel: upsertModelSpy as AdminControlCenterClient["upsertModel"]
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    const nav = screen.getByLabelText("中控台导航");
+    fireEvent.click(within(nav).getByText("供应商与模型"));
+    const providersView = await screen.findByTestId("admin-providers-view");
+
+    const visibilitySelect = within(providersView).getByLabelText("gpt-4o 可见范围");
+    selectCustomSelectOption(visibilitySelect, "selected_users");
+
+    const membersTrigger = await within(providersView).findByRole("button", {
+      name: "gpt-4o 授权成员"
+    });
+    expect(membersTrigger.textContent).toContain("选择授权成员");
+
+    fireEvent.click(membersTrigger);
+    const membersMenu = screen.getByRole("menu", { name: "gpt-4o 授权成员列表" });
+    fireEvent.click(within(membersMenu).getByRole("menuitemcheckbox", { name: "org_admin@acme.dev" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          visibility: "selected_users",
+          grantedUserIds: ["u-org_admin"]
+        })
+      );
+      expect(membersTrigger.textContent).toContain("已授权 1 人");
+    });
+
+    // 多选模式下菜单保持展开，可连续勾选第二位成员
+    const openMenu = screen.getByRole("menu", { name: "gpt-4o 授权成员列表" });
+    fireEvent.click(within(openMenu).getByRole("menuitemcheckbox", { name: "member@acme.dev" }));
+
+    await waitFor(() => {
+      expect(upsertModelSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          visibility: "selected_users",
+          grantedUserIds: ["u-org_admin", "u-member"]
+        })
+      );
+      expect(membersTrigger.textContent).toContain("已授权 2 人");
+    });
+  });
+
+  it("configures organization-wide Bot running model in ProvidersModelsView and enforces auditor read-only isolation", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-bot-model"
+    });
+
+    const prov: ControlProviderSummary = {
+      id: "prov-bot-1",
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      name: "OpenAI 主线路",
+      type: "openai",
+      baseUrl: "https://api.openai.com/v1",
+      apiKeyMasked: "sk-****8888",
+      hasApiKey: true,
+      enabled: true,
+      createdAt: now,
+      updatedAt: now
+    };
+    const modelA: ControlModelSummary = {
+      id: "mod-bot-a",
+      providerId: prov.id,
+      orgId: "org-1",
+      ownerUserId: null,
+      scope: "org",
+      providerType: "openai",
+      providerName: prov.name,
+      modelKey: "gpt-5.2",
+      label: "GPT-5.2",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      reasoningEffort: "high",
+      contextWindowTokens: 128_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModelIds: [],
+      inputPricePerMtok: 0,
+      outputPricePerMtok: 0,
+      currency: "USD",
+      visibility: "org_all",
+      createdAt: now,
+      updatedAt: now
+    };
+    let currentOrg = makeOrg();
+    const updateOrgSpy = vi.fn(
+      async (patch: {
+        botModelId?: string | null;
+        botReasoningEffort?: string | null;
+        botRouterModelId?: string | null;
+        botRouterReasoningEffort?: string | null;
+        botMaxWorkers?: number;
+      }) => {
+        currentOrg = {
+          ...currentOrg,
+          botModelId: patch.botModelId ?? null,
+          botReasoningEffort: (patch.botReasoningEffort ?? null) as OrganizationSummary["botReasoningEffort"],
+          botRouterModelId: patch.botRouterModelId ?? null,
+          botRouterReasoningEffort: (patch.botRouterReasoningEffort ??
+            null) as OrganizationSummary["botRouterReasoningEffort"],
+          botMaxWorkers: patch.botMaxWorkers ?? currentOrg.botMaxWorkers ?? 3
+        };
+        return currentOrg;
+      }
+    );
+
+    const adminClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => [prov]),
+      listModels: vi.fn(async () => [modelA]),
+      getOrganization: vi.fn(async () => currentOrg),
+      updateOrganization: updateOrgSpy as AdminControlCenterClient["updateOrganization"]
+    });
+
+    render(<App initialClient={adminClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const botModelCard = await screen.findByTestId("admin-bot-model-card");
+    const selectTrigger = within(botModelCard).getByTestId("admin-bot-model-select");
+    const opts = readCustomSelectOptions(selectTrigger);
+    expect(opts.some((o) => o.value === "mod-bot-a" && o.text.includes("GPT-5.2"))).toBe(true);
+
+    // 选择执行模型、推理强度（「最高」）、调度模型与并行上限并保存
+    fireEvent.click(selectTrigger);
+    const listbox = getCustomSelectListbox(selectTrigger);
+    const targetOpt = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')).find(
+      (el) => el.dataset.value === "mod-bot-a"
+    )!;
+    fireEvent.click(targetOpt);
+
+    const botEffortSelect = within(botModelCard).getByTestId("admin-bot-reasoning-effort-select");
+    expect(readCustomSelectOptions(botEffortSelect).some((o) => o.value === "max" && o.text === "最高")).toBe(true);
+    selectCustomSelectOption(botEffortSelect, "max");
+
+    const routerSelect = within(botModelCard).getByTestId("admin-bot-router-model-select");
+    selectCustomSelectOption(routerSelect, "mod-bot-a");
+    const routerEffortSelect = within(botModelCard).getByTestId("admin-bot-router-reasoning-effort-select");
+    selectCustomSelectOption(routerEffortSelect, "low");
+
+    const maxWorkersInput = within(botModelCard).getByTestId("admin-bot-max-workers-input") as HTMLInputElement;
+    fireEvent.change(maxWorkersInput, { target: { value: "6" } });
+
+    fireEvent.click(within(botModelCard).getByTestId("admin-bot-model-save-btn"));
+
+    await waitFor(() => {
+      expect(updateOrgSpy).toHaveBeenCalledWith({
+        botModelId: "mod-bot-a",
+        botReasoningEffort: "max",
+        botRouterModelId: "mod-bot-a",
+        botRouterReasoningEffort: "low",
+        botMaxWorkers: 6
+      });
+      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 运行模型")).toBeTruthy();
+      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 调度模型")).toBeTruthy();
+      expect(within(botModelCard).getByText("推理：最高")).toBeTruthy();
+      expect(within(botModelCard).getByText("并发上限：6")).toBeTruthy();
+    });
+
+    // 审计员仅只读查看，不可保存
+    cleanup();
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-auditor-bot-model"
+    });
+    const auditorClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+      listProviders: vi.fn(async () => [prov]),
+      listModels: vi.fn(async () => [modelA]),
+      getOrganization: vi.fn(async () => currentOrg)
+    });
+    render(<App initialClient={auditorClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const auditorCard = await screen.findByTestId("admin-bot-model-card");
+    expect((within(auditorCard).getByTestId("admin-bot-model-select") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(auditorCard).getByTestId("admin-bot-reasoning-effort-select") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(auditorCard).getByTestId("admin-bot-router-model-select") as HTMLButtonElement).disabled).toBe(true);
+    expect((within(auditorCard).getByTestId("admin-bot-max-workers-input") as HTMLInputElement).disabled).toBe(true);
+    expect(within(auditorCard).queryByTestId("admin-bot-model-save-btn")).toBeNull();
+  });
+});

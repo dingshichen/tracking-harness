@@ -65,10 +65,10 @@ git rev-parse --git-dir --git-common-dir --show-toplevel
 ### 3. 分析、实现修复与补充回归测试
 1. 仔细研读 Issue 描述、验收标准、关联截图与 `AGENTS.md` 架构约束；
 2. 遵循最小必要改动原则实施修复或 UX 精细打磨（若涉及 UI 体验，同时兼顾浅/深双主题与 `1440px` / `1024px` 视口）；
-3. **必须补充自动化回归测试**：
-   - 中控后端/权限/配额/迁移问题：在 `apps/control-plane/src/__tests__/control-plane.test.ts` 增加集成用例（基于 PGlite）；
-   - 中控管理台 UI/RBAC 问题：在 `apps/admin/src/__tests__/admin.test.tsx` 增加组件与权限断言；
-   - 工作台登录/BYOK/共享 UI 问题：在 `packages/ui/src/__tests__/ui.test.tsx` 或对应包的 `src/__tests__/` 增加 Vitest 用例；
+3. **必须补充自动化回归测试**（按功能/业务域写入对应测试文件或新建独立领域测试文件，复用 `src/__tests__/helpers/`，禁止把不同领域用例堆入单一测试文件）：
+   - 中控后端/权限/配额/迁移问题：在 `apps/control-plane/src/__tests__/` 对应领域测试文件（或新建领域文件，基于 PGlite）增加集成用例；
+   - 中控管理台 UI/RBAC 问题：在 `apps/admin/src/__tests__/` 对应领域测试文件（或新建领域文件）增加组件与权限断言；
+   - 工作台登录/BYOK/共享 UI 问题：在 `packages/ui/src/__tests__/` 或对应包的 `src/__tests__/` 对应领域测试文件（或新建领域文件）增加 Vitest 用例；
    - 端到端/视觉交互/RBAC 问题：在 `tests/e2e/ux-audit.mjs`（含场景 16/16b）增加对应断言或遥测校验。
 
 ### 4. 全栈复验与视觉自审（最多 3 轮熔断）

@@ -15,9 +15,9 @@ pnpm test
 
 多数共享包通过 `dist/` 导出，首次安装后先构建；修改共享包后，重新构建再验证依赖它的应用。`@tracking-harness/ui` 则直接导出源码。仓库没有独立 lint 脚本，静态检查用 `pnpm typecheck`。
 
-- `pnpm test:watch`：监听模式。根 `vitest.config.ts` 汇总十个项目（含 `packages/superagent-core`、`apps/admin` 与 `apps/control-plane`），不包含桌面壳。测试与源码同放在各项目的 `src/__tests__/`；现有套件不需要真实模型凭据或启动 Docker。
-- 单文件：`pnpm test packages/protocol/src/__tests__/protocol.test.ts`。
-- 单用例：`pnpm test packages/protocol/src/__tests__/protocol.test.ts -t 'enforces valid session status transitions'`。
+- `pnpm test:watch`：监听模式。根 `vitest.config.ts` 汇总十个项目（含 `packages/superagent-core`、`apps/admin` 与 `apps/control-plane`），不包含桌面壳。测试与源码同放在各项目的 `src/__tests__/`，并按功能/业务域分文件组织，共享夹具与 mock 抽离至 `src/__tests__/helpers/`；新增用例请优先追加至对应领域测试文件或新建独立领域测试文件，避免将无关测试堆入同一大文件造成 PR 冲突。现有套件不需要真实模型凭据或启动 Docker。
+- 单文件：`pnpm test packages/protocol/src/__tests__/session-and-rpc.test.ts`。
+- 单用例：`pnpm test packages/protocol/src/__tests__/session-and-rpc.test.ts -t 'enforces valid session status transitions'`。
 
 ## 本地运行
 

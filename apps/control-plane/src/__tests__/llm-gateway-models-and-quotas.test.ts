@@ -1,0 +1,898 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type {
+  AuthTokensResponse,
+  ControlModelSummary,
+  ControlProviderSummary,
+  JsonRpcResponse,
+  ManagedRuntimeContext,
+  UsageDashboardStats,
+  WorkspaceSummary
+} from "@tracking-harness/protocol";
+import {
+  createControlPlaneServer,
+  createPgliteDatabase,
+  LocalProcessSandboxLifecycleManager,
+  runControlPlaneMigrations
+} from "../index.js";
+import { cleanups, registerControlPlaneCleanup, startMockLlmUpstream } from "./helpers/control-plane-helpers.js";
+
+registerControlPlaneCleanup();
+
+describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () => {
+  it("disables personal BYOK endpoints, proxies org LLM requests with hard quota & usage accounting, and protects cloud sandboxes", async () => {
+    const upstream = await startMockLlmUpstream();
+    cleanups.push(() => upstream.close());
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-llm-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "LLM Lab",
+          email: "owner@lab.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "dev@lab.test",
+        displayName: "Dev",
+        password: "Password123!",
+        orgRole: "member"
+      })
+    });
+
+    const devAuth = (await (
+      await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "dev@lab.test", password: "Password123!" })
+      })
+    ).json()) as AuthTokensResponse;
+
+    // 1. 管理员登记组织 OpenAI 供应商并启用模型，核对明文密钥绝不下发
+    const orgProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Org OpenAI",
+          type: "openai",
+          baseUrl: upstream.baseUrl,
+          apiKey: "sk-org-secret-9999"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+    expect(orgProv.apiKeyMasked).toBe("sk-o...9999");
+    expect((orgProv as unknown as { apiKey?: string }).apiKey).toBeUndefined();
+
+    const orgModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: orgProv.id,
+          modelKey: "gpt-4o-mini",
+          label: "Org GPT-4o Mini",
+          inputPricePerMtok: 1.5,
+          outputPricePerMtok: 6.0,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    // 设置组织级硬配额 100 tokens
+    await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "org",
+        targetId: boot.activeOrg.id,
+        period: "monthly",
+        maxTotalTokens: 100,
+        enabled: true
+      })
+    });
+
+    // 2. 中控个人 BYOK 接口已全面下线（Web 不允许自定义供应商，Desktop 本地直连不经过中控）
+    for (const [method, endpoint, body] of [
+      ["GET", "/api/me/providers", undefined],
+      [
+        "POST",
+        "/api/me/providers",
+        JSON.stringify({ name: "Disallowed", type: "openai", apiKey: "sk-nope" })
+      ],
+      ["POST", "/api/me/providers/fetch-models", JSON.stringify({ type: "openai", apiKey: "sk-nope" })],
+      ["GET", "/api/me/models", undefined],
+      [
+        "POST",
+        "/api/me/models",
+        JSON.stringify({ providerId: "prov-1", modelKey: "gpt-4o", label: "Nope" })
+      ]
+    ] as const) {
+      const deniedRes = await fetch(`${baseUrl}${endpoint}`, {
+        method,
+        headers: {
+          ...(body ? { "Content-Type": "application/json" } : {}),
+          Authorization: `Bearer ${devAuth.accessToken}`
+        },
+        body
+      });
+      expect(deniedRes.status).toBe(403);
+      const errJson = (await deniedRes.json()) as { code: string };
+      expect(errJson.code).toBe("PERSONAL_PROVIDERS_DISABLED");
+    }
+
+    // 3. 普通用户拿到运行时上下文中的短时 llmToken（仅含组织模型，且允许 Desktop 本地自定义直连）
+    const prevInternalOverride = process.env.CONTROL_PLANE_INTERNAL_URL;
+    process.env.CONTROL_PLANE_INTERNAL_URL = "http://control-plane-docker-internal:17721";
+    let runtimeCtx: {
+      allowLocalCustomProviders: boolean;
+      tokenExpiresAt?: string;
+      llmGatewayBaseUrl: string;
+      llmToken: string;
+      models: Array<{ id: string }>;
+    };
+    try {
+      runtimeCtx = (await (
+        await fetch(`${baseUrl}/api/me/runtime-context`, {
+          headers: { Authorization: `Bearer ${devAuth.accessToken}` }
+        })
+      ).json()) as typeof runtimeCtx;
+    } finally {
+      if (prevInternalOverride === undefined) delete process.env.CONTROL_PLANE_INTERNAL_URL;
+      else process.env.CONTROL_PLANE_INTERNAL_URL = prevInternalOverride;
+    }
+
+    expect(runtimeCtx.allowLocalCustomProviders).toBe(true);
+    expect(typeof runtimeCtx.tokenExpiresAt).toBe("string");
+    expect(runtimeCtx.models.map((m) => m.id)).toEqual([orgModel.id]);
+    // Desktop /api/me/runtime-context 不受容器内网 CONTROL_PLANE_INTERNAL_URL 污染
+    expect(runtimeCtx.llmGatewayBaseUrl).toBe(`${baseUrl}/llm`);
+
+    // 第一次调用组织模型（流式 SSE 返回 120 tokens）
+    const firstOrgCall = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${orgModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: true,
+          messages: [{ role: "user", content: "hi" }]
+        })
+      }
+    );
+    expect(firstOrgCall.status).toBe(200);
+    const sseText = await firstOrgCall.text();
+    expect(sseText).toContain("Hello ");
+    expect(sseText).toContain("world!");
+    // 上游收到的必须是真实加密存储的 org key，绝不能是短时 llmToken
+    expect(upstream.receivedHeaders[upstream.receivedHeaders.length - 1]?.authorization).toBe(
+      "Bearer sk-org-secret-9999"
+    );
+
+    // 第二次调用组织模型 -> 120 >= 100 触发硬配额 402 QUOTA_EXCEEDED
+    const secondOrgCall = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${orgModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: false,
+          messages: [{ role: "user", content: "hi again" }]
+        })
+      }
+    );
+    expect(secondOrgCall.status).toBe(402);
+    const quotaErr = (await secondOrgCall.json()) as { code: string };
+    expect(quotaErr.code).toBe("QUOTA_EXCEEDED");
+
+    // 4. 云端沙箱 RPC 强约束：禁止通过 settings.update 或 provider.fetchModels 写入/拉取自定义供应商
+    const sbxFetchRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "sbx_fetch_deny",
+          method: "provider.fetchModels",
+          params: { type: "openai", apiKey: "sk-evil" }
+        })
+      })
+    ).json()) as { error?: { message: string } };
+    expect(sbxFetchRes.error?.message).toMatch(/disabled in cloud sandbox mode/);
+
+    const sbxUpdateRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "sbx_update_strip",
+          method: "settings.update",
+          params: {
+            providers: [{ id: "rogue", name: "Rogue", type: "openai", apiKey: "sk-evil", enabled: true }]
+          }
+        })
+      })
+    ).json()) as { result?: { providers: Array<{ id: string }> } };
+    expect(sbxUpdateRes.result?.providers.map((p) => p.id)).toEqual([orgProv.id]);
+
+    // 5. 用量看板统计组织模型用量
+    const dashboard = (await (
+      await fetch(`${baseUrl}/api/admin/usage/dashboard?range=today`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as UsageDashboardStats;
+    expect(dashboard.totals.orgTokens).toBe(120);
+    expect(dashboard.totals.totalTokens).toBe(120);
+    expect(dashboard.totals.orgCostUsd).toBeGreaterThan(0);
+  }, 15_000);
+
+  it("migrates cc_model_catalog, enforces RBAC on sync, matches aliases, and persists model capabilities", async () => {
+    const db = await createPgliteDatabase();
+    await runControlPlaneMigrations(db);
+    // 幂等执行检查
+    const secondRun = await runControlPlaneMigrations(db);
+    expect(secondRun).toEqual([]);
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("models.dev")) {
+        return new Response(
+          JSON.stringify({
+            anthropic: {
+              id: "anthropic",
+              name: "Anthropic",
+              models: {
+                "claude-sonnet-4-6": {
+                  id: "claude-sonnet-4-6",
+                  name: "Claude Sonnet 4.6",
+                  reasoning: true,
+                  modalities: { input: ["text", "image"], output: ["text"] },
+                  limit: { context: 1_000_000, output: 64_000 },
+                  cost: { input: 3, output: 15 }
+                }
+              }
+            }
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    };
+
+    const server = await createControlPlaneServer({
+      db,
+      jwtSecret: "test-jwt-secret-catalog",
+      encryptionKey: "test-encryption-key-32-bytes-cat",
+      fetchImpl: fakeFetch,
+      autoSyncModelCatalog: false
+    });
+    cleanups.push(async () => {
+      await server.close();
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const adminAuth = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Catalog Org",
+          email: "admin@catalog.dev",
+          displayName: "Catalog Admin",
+          password: "AdminPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "member@catalog.dev",
+        displayName: "Member",
+        password: "MemberPassword123!",
+        orgRole: "member"
+      })
+    });
+    const memberAuth = (await (
+      await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "member@catalog.dev",
+          password: "MemberPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    // 1. 普通成员可查询目录与模糊匹配，但禁止触发全量同步 (403)
+    const listBefore = (await (
+      await fetch(`${baseUrl}/api/model-catalog?query=claude`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as { items: Array<{ id: string }>; syncStatus: { status: string } };
+    expect(listBefore.items.some((i) => i.id === "anthropic/claude-sonnet-4-5")).toBe(true);
+    expect(listBefore.syncStatus.status).toBe("idle");
+
+    const deniedSync = await fetch(`${baseUrl}/api/admin/model-catalog/sync`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+    });
+    expect(deniedSync.status).toBe(403);
+
+    // 2. 管理员触发同步 -> 写入 cc_model_catalog 并记录审计日志
+    const okSyncRes = await fetch(`${baseUrl}/api/admin/model-catalog/sync`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(okSyncRes.status).toBe(200);
+    const syncPayload = (await okSyncRes.json()) as {
+      syncStatus: { status: string };
+      total: number;
+    };
+    expect(syncPayload.syncStatus.status).toBe("ok");
+    expect(syncPayload.total).toBeGreaterThan(45);
+
+    const matchRes = (await (
+      await fetch(
+        `${baseUrl}/api/model-catalog/match?modelKey=${encodeURIComponent("relay/claude-sonnet-4-6")}&providerType=anthropic`,
+        { headers: { Authorization: `Bearer ${memberAuth.accessToken}` } }
+      )
+    ).json()) as { matches: Array<{ entry: { id: string; contextWindowTokens: number } }> };
+    expect(matchRes.matches[0]?.entry.id).toBe("anthropic/claude-sonnet-4-6");
+    expect(matchRes.matches[0]?.entry.contextWindowTokens).toBe(1_000_000);
+
+    // 3. 创建供应商并发布关联/自定义能力字段的模型 -> 透传至 /api/me/catalog
+    const prov = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ name: "Relay Anthropic", type: "anthropic" })
+      })
+    ).json()) as { id: string };
+
+    const upserted = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: prov.id,
+          modelKey: "relay/claude-sonnet-4-6",
+          label: "Sonnet 4.6 Custom",
+          catalogModelId: "anthropic/claude-sonnet-4-6",
+          supportsVision: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "medium", "high"],
+          reasoningEffort: "high",
+          contextWindowTokens: 512_000,
+          maxOutputTokens: 32_000
+        })
+      })
+    ).json()) as {
+      catalogModelId: string;
+      supportsVision: boolean;
+      supportsReasoning: boolean;
+      supportedReasoningEfforts: string[];
+      contextWindowTokens: number;
+    };
+    expect(upserted.catalogModelId).toBe("anthropic/claude-sonnet-4-6");
+    expect(upserted.supportsVision).toBe(true);
+    expect(upserted.supportsReasoning).toBe(true);
+    expect(upserted.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
+    expect(upserted.contextWindowTokens).toBe(512_000);
+
+    const meCatalog = (await (
+      await fetch(`${baseUrl}/api/me/catalog`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as { models: Array<typeof upserted> };
+    expect(meCatalog.models[0]?.supportsVision).toBe(true);
+    expect(meCatalog.models[0]?.supportedReasoningEfforts).toEqual(["low", "medium", "high"]);
+    expect(meCatalog.models[0]?.contextWindowTokens).toBe(512_000);
+  }, 15_000);
+
+  it("#103 persists org deniedTools policy, enforces RBAC, exposes via /api/me/catalog & runtime-context, and allows reasoningEffort='off'", async () => {
+    const db = await createPgliteDatabase();
+    await runControlPlaneMigrations(db);
+    // 确保幂等重跑 0005 静态 DDL 不报错
+    const secondRun = await runControlPlaneMigrations(db);
+    expect(secondRun).toEqual([]);
+
+    const server = await createControlPlaneServer({
+      db,
+      jwtSecret: "test-jwt-secret-103-policy",
+      encryptionKey: "test-encryption-key-32-bytes-103",
+      autoSyncModelCatalog: false
+    });
+    cleanups.push(async () => {
+      await server.close();
+    });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    const adminAuth = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Policy Guard Org",
+          email: "admin@policy103.dev",
+          displayName: "Policy Admin",
+          password: "AdminPassword123!"
+        })
+      })
+    ).json()) as { accessToken: string };
+
+    // 创建 auditor 与 member 用于验证 RBAC
+    for (const [email, orgRole] of [
+      ["auditor@policy103.dev", "auditor"],
+      ["member@policy103.dev", "member"]
+    ] as const) {
+      const createRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName: orgRole,
+          password: "UserPassword123!",
+          orgRole
+        })
+      });
+      expect(createRes.status).toBe(201);
+    }
+
+    const loginRole = async (email: string) =>
+      (await (
+        await fetch(`${baseUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password: "UserPassword123!" })
+        })
+      ).json()) as { accessToken: string };
+
+    const auditorAuth = await loginRole("auditor@policy103.dev");
+    const memberAuth = await loginRole("member@policy103.dev");
+
+    // 1. member 与只读 auditor 严禁修改组织工具黑名单（403）
+    for (const badToken of [memberAuth.accessToken, auditorAuth.accessToken]) {
+      const forbiddenRes = await fetch(`${baseUrl}/api/admin/organization`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${badToken}`
+        },
+        body: JSON.stringify({ deniedTools: ["execute"] })
+      });
+      expect(forbiddenRes.status).toBe(403);
+    }
+
+    // 2. org_admin 更新 deniedTools（含空白/重复模式归一化）与 allowedPermissionModes
+    const patchRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        defaultPermissionMode: "ask",
+        allowedPermissionModes: ["ask", "code"],
+        deniedTools: [" execute ", "mcp__danger_*", "execute", "delete"]
+      })
+    });
+    expect(patchRes.status).toBe(200);
+    const updatedOrg = (await patchRes.json()) as {
+      defaultPermissionMode: string;
+      allowedPermissionModes: string[];
+      deniedTools: string[];
+    };
+    expect(updatedOrg.defaultPermissionMode).toBe("ask");
+    expect(updatedOrg.allowedPermissionModes).toEqual(["ask", "code"]);
+    expect(updatedOrg.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
+
+    // 3. 普通成员通过 /api/me/catalog 与 /api/me/runtime-context 获取最新策略下发
+    const meCatalog = (await (
+      await fetch(`${baseUrl}/api/me/catalog`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as {
+      policy: {
+        defaultPermissionMode: string;
+        allowedPermissionModes: string[];
+        deniedTools: string[];
+      };
+    };
+    expect(meCatalog.policy.defaultPermissionMode).toBe("ask");
+    expect(meCatalog.policy.allowedPermissionModes).toEqual(["ask", "code"]);
+    expect(meCatalog.policy.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
+
+    const meRuntimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
+      })
+    ).json()) as {
+      policy: { deniedTools: string[] };
+    };
+    expect(meRuntimeCtx.policy.deniedTools).toEqual(["execute", "mcp__danger_*", "delete"]);
+
+    // 4. org.update 写入审计日志
+    const auditLogs = (await (
+      await fetch(`${baseUrl}/api/admin/audit-logs?action=org.update`, {
+        headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+      })
+    ).json()) as { items: Array<{ action: string; result: string; detailJson?: { deniedTools?: string[] } }> };
+    expect(
+      auditLogs.items.some(
+        (i) =>
+          i.action === "org.update" &&
+          i.result === "success" &&
+          Array.isArray(i.detailJson?.deniedTools)
+      )
+    ).toBe(true);
+
+    // 5. CHECK 约束放行 reasoningEffort = "off" 创建组织托管模型
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        name: "Mock Fast Org Provider",
+        type: "mock",
+        enabled: true
+      })
+    });
+    expect(provRes.status).toBe(201);
+    const prov = (await provRes.json()) as { id: string };
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Fast Off",
+        enabled: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high"],
+        reasoningEffort: "off",
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 8_192,
+        temperature: 0.2
+      })
+    });
+    expect(modelRes.status).toBe(200);
+    const createdModel = (await modelRes.json()) as { reasoningEffort: string };
+    expect(createdModel.reasoningEffort).toBe("off");
+
+    // 6. CHECK 约束放行 reasoningEffort = "max"（最高）并持久化生图、生视频能力与参数
+    const mediaModelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-media-max",
+        label: "Mock Media Max",
+        enabled: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+        reasoningEffort: "max",
+        supportsImageGeneration: true,
+        imageGenerationConfig: {
+          defaultResolution: "1024x1024",
+          defaultAspectRatio: "1:1",
+          defaultQuality: "hd",
+          maxCount: 4
+        },
+        supportsVideoGeneration: true,
+        videoGenerationConfig: {
+          defaultResolution: "1080p",
+          defaultAspectRatio: "16:9",
+          defaultDurationSeconds: 10,
+          defaultFps: 30
+        },
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 16_384,
+        temperature: 0.2
+      })
+    });
+    expect(mediaModelRes.status).toBe(200);
+    const savedMediaModel = (await mediaModelRes.json()) as {
+      reasoningEffort: string;
+      supportedReasoningEfforts: string[];
+      supportsImageGeneration: boolean;
+      imageGenerationConfig: { defaultResolution?: string; defaultQuality?: string; maxCount?: number } | null;
+      supportsVideoGeneration: boolean;
+      videoGenerationConfig: { defaultResolution?: string; defaultDurationSeconds?: number; defaultFps?: number } | null;
+    };
+    expect(savedMediaModel.reasoningEffort).toBe("max");
+    expect(savedMediaModel.supportedReasoningEfforts).toContain("max");
+    expect(savedMediaModel.supportsImageGeneration).toBe(true);
+    expect(savedMediaModel.imageGenerationConfig).toMatchObject({
+      defaultResolution: "1024x1024",
+      defaultQuality: "hd",
+      maxCount: 4
+    });
+    expect(savedMediaModel.supportsVideoGeneration).toBe(true);
+    expect(savedMediaModel.videoGenerationConfig).toMatchObject({
+      defaultResolution: "1080p",
+      defaultDurationSeconds: 10,
+      defaultFps: 30
+    });
+  }, 15_000);
+
+  it("audits ephemeral session lifecycle & enforces LLM quota + llm.invoke audit without leaking secrets or prompts (#107)", async () => {
+    const upstream = await startMockLlmUpstream();
+    cleanups.push(() => upstream.close());
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-107-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Compliance Lab",
+          email: "owner@comp.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "dev@comp.test",
+        displayName: "Dev",
+        password: "Password123!",
+        orgRole: "member"
+      })
+    });
+
+    const devAuth = (await (
+      await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "dev@comp.test", password: "Password123!" })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const orgProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Org OpenAI",
+          type: "openai",
+          baseUrl: upstream.baseUrl,
+          apiKey: "sk-org-secret-107"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const orgModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: orgProv.id,
+          modelKey: "gpt-4o-mini",
+          label: "Compliance Model",
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "org",
+        targetId: boot.activeOrg.id,
+        period: "monthly",
+        maxTotalTokens: 100,
+        enabled: true
+      })
+    });
+
+    const devWs = (await (
+      await fetch(`${baseUrl}/api/me/workspaces`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`
+        },
+        body: JSON.stringify({ name: "EphemeralAuditWs" })
+      })
+    ).json()) as WorkspaceSummary;
+
+    const ephCreateRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`,
+          "X-Workspace-Id": devWs.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1071,
+          method: "session.create",
+          params: { title: "中控审计临时会话", isEphemeral: true }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    const ephSession = ephCreateRes.result as { id: string; isEphemeral?: boolean };
+    expect(ephSession.isEphemeral).toBe(true);
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${devAuth.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const firstCall = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${orgModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`,
+          "X-Workspace-Id": devWs.id,
+          "X-Tracking-Session-Id": ephSession.id,
+          "X-Tracking-Session-Ephemeral": "1"
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: true,
+          messages: [{ role: "user", content: "TopSecretEphemeralPrompt107" }]
+        })
+      }
+    );
+    expect(firstCall.status).toBe(200);
+    await firstCall.text();
+
+    const blockedCall = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${orgModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`,
+          "X-Workspace-Id": devWs.id,
+          "X-Tracking-Session-Id": ephSession.id,
+          "X-Tracking-Session-Ephemeral": "1"
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          stream: false,
+          messages: [{ role: "user", content: "BlockedPrompt107" }]
+        })
+      }
+    );
+    expect(blockedCall.status).toBe(402);
+
+    const ephDelRes = (await (
+      await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${devAuth.accessToken}`,
+          "X-Workspace-Id": devWs.id
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1072,
+          method: "session.delete",
+          params: { sessionId: ephSession.id }
+        })
+      })
+    ).json()) as JsonRpcResponse;
+    expect(ephDelRes.result).toEqual({ deleted: true, wasEphemeral: true });
+
+    const auditDump = await cp.db.query<{
+      action: string;
+      result: string;
+      detail_json: unknown;
+    }>(`SELECT action, result, detail_json FROM cc_audit_logs`);
+    const actions = auditDump.rows.map((r) => `${r.action}:${r.result}`);
+    expect(actions).toContain("session.ephemeral.create:success");
+    expect(actions).toContain("session.ephemeral.cleanup:success");
+    expect(actions).toContain("llm.invoke:success");
+    expect(actions).toContain("llm.invoke:denied");
+
+    const serialized = JSON.stringify(auditDump.rows);
+    expect(serialized).not.toContain("sk-org-secret-107");
+    expect(serialized).not.toContain("TopSecretEphemeralPrompt107");
+    expect(serialized).not.toContain("BlockedPrompt107");
+  }, 20_000);
+});
