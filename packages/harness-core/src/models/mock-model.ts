@@ -537,6 +537,14 @@ export class DeterministicMockChatModel extends BaseChatModel {
           };
         }
         if (this.boundToolNames.includes("sa_report")) {
+          const cleanOutput =
+            toolName === "read_file"
+              ? fullToolOutput
+                  .replace(/^@@[^\n]*@@\n?/, "")
+                  .replace(/^\d+\t/gm, "")
+                  .trim()
+                  .slice(0, 120)
+              : toolOutput.slice(0, 120);
           return {
             content: "",
             toolCalls: [
@@ -544,7 +552,10 @@ export class DeterministicMockChatModel extends BaseChatModel {
                 name: "sa_report",
                 args: {
                   state: "ready",
-                  summary: `已完成操作（${toolName}）：${toolOutput.slice(0, 120)}`
+                  summary:
+                    toolName === "read_file"
+                      ? `读取附件：${cleanOutput}`
+                      : `已完成操作（${toolName}）：${cleanOutput}`
                 }
               }
             ]
@@ -1043,6 +1054,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
             lowerTxt.includes("[sa-handback]") ||
             lowerTxt.includes("[sa-write:") ||
             lowerTxt.includes("[bot-write:") ||
+            lowerTxt.includes("[sa-read-attachment]") ||
             lowerTxt.includes("[sa-artifact") ||
             lowerTxt.includes("[bot-artifact") ||
             txt.includes("帮我") ||
@@ -1296,6 +1308,28 @@ export class DeterministicMockChatModel extends BaseChatModel {
             }
           ]
         };
+      }
+
+      if (lowerTrig.includes("[sa-read-attachment]") && this.boundToolNames.includes("read_file")) {
+        const rawAttachments = Array.isArray(triggerObj?.attachments)
+          ? (triggerObj.attachments as Array<{ path?: unknown }>)
+          : [];
+        const firstPath = rawAttachments.find(
+          (item) => typeof item?.path === "string" && item.path.trim().length > 0
+        )?.path;
+        if (typeof firstPath === "string") {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                name: "read_file",
+                args: {
+                  file_path: firstPath.trim()
+                }
+              }
+            ]
+          };
+        }
       }
 
       const artifactMatch = trigText.match(

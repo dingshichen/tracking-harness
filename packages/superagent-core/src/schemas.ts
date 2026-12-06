@@ -146,6 +146,14 @@ export const SandboxRouterStopRequestSchema = z.object({
   reason: z.string().optional()
 });
 
+export const SandboxStagedAttachmentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  localPath: z.string().min(1),
+  mimeType: z.string().optional(),
+  contentBase64: z.string()
+});
+
 export const SandboxWorkerLaunchRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
@@ -155,6 +163,7 @@ export const SandboxWorkerLaunchRequestSchema = z.object({
   title: z.string().min(1),
   messageId: z.string().min(1),
   text: z.string().min(1),
+  attachments: z.array(SandboxStagedAttachmentSchema).optional(),
   removeInboxIds: z.array(z.string()).optional(),
   modelId: z.string().min(1).optional(),
   reasoningEffort: z.enum(["off", "low", "medium", "high", "xhigh", "max"]).optional(),
@@ -176,6 +185,7 @@ export const SandboxWorkerDeliverRequestSchema = z.object({
       })
     )
     .min(1),
+  attachments: z.array(SandboxStagedAttachmentSchema).optional(),
   modelId: z.string().min(1).optional(),
   reasoningEffort: z.enum(["off", "low", "medium", "high", "xhigh", "max"]).optional(),
   callback: SuperagentCallbackConfigSchema
@@ -266,6 +276,7 @@ export type SuperagentCallbackConfig = z.infer<typeof SuperagentCallbackConfigSc
 export type SandboxDeliveryMode = z.infer<typeof SandboxDeliveryModeSchema>;
 export type SandboxRouterDeliverRequest = z.infer<typeof SandboxRouterDeliverRequestSchema>;
 export type SandboxRouterStopRequest = z.infer<typeof SandboxRouterStopRequestSchema>;
+export type SandboxStagedAttachment = z.infer<typeof SandboxStagedAttachmentSchema>;
 export type SandboxWorkerLaunchRequest = z.infer<typeof SandboxWorkerLaunchRequestSchema>;
 export type SandboxWorkerDeliverRequest = z.infer<typeof SandboxWorkerDeliverRequestSchema>;
 export type SandboxWorkerStopRequest = z.infer<typeof SandboxWorkerStopRequestSchema>;
