@@ -578,7 +578,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
         ],
         policy: {
           defaultPermissionMode: "auto" as const,
-          allowedPermissionModes: ["code", "ask", "plan", "auto"] as ("code" | "ask" | "plan" | "auto")[],
+          allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"] as ("accept_edits" | "manual" | "plan" | "auto")[],
           systemInstructionsPrefix: ""
         },
         defaultModelId: "org-m-1"
@@ -694,7 +694,7 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       slug: "engineering",
       status: "active" as const,
       defaultPermissionMode: "auto" as const,
-      allowedPermissionModes: ["ask", "auto"] as ("ask" | "auto")[],
+      allowedPermissionModes: ["manual", "auto"] as ("manual" | "auto")[],
       maxSandboxes: 10,
       maxRunningSandboxes: 5,
       maxRunningSessionSpaces: 5,
@@ -1222,7 +1222,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
           systemInstructionsPrefix: ""
         },
         defaultModelId: ""
@@ -1367,7 +1367,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
           systemInstructionsPrefix: ""
         },
         defaultModelId: ""
@@ -1715,7 +1715,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     // 2. 切换环境后覆盖更新 Alpha Renamed，应保留名称与 ID，更新目录/权限/MCP
     await act(async () => {
       await useHarnessStore.getState().mountFolder("/repo/gamma");
-      await useHarnessStore.getState().setPermissionMode("code");
+      await useHarnessStore.getState().setPermissionMode("accept_edits");
       await useHarnessStore.getState().toggleMcpServer("context7", false);
       await useHarnessStore.getState().toggleMcpServer("github", true);
     });
@@ -1723,7 +1723,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     await waitFor(() => {
       const updated = serverPresets.find((p) => p.id === "preset-alpha-1");
       expect(updated?.workspaceRoots).toEqual(["/repo/gamma"]);
-      expect(updated?.permissionMode).toBe("code");
+      expect(updated?.permissionMode).toBe("accept_edits");
       expect(updated?.connectorIds).toEqual(["github"]);
     });
 
@@ -1747,7 +1747,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
     await waitFor(() => {
       expect(useHarnessStore.getState().activePresetId).toBe("preset-alpha-1");
       expect(useHarnessStore.getState().environment?.activeRoot).toBe("/repo/gamma");
-      expect(useHarnessStore.getState().pendingSessionPermissionMode).toBe("code");
+      expect(useHarnessStore.getState().pendingSessionPermissionMode).toBe("accept_edits");
     });
     expect(useHarnessStore.getState().sessions.length).toBe(1);
 
@@ -1759,7 +1759,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       const state = useHarnessStore.getState();
       expect(state.sessions.length).toBe(2);
       const active = state.sessions.find((s) => s.id === state.activeSessionId);
-      expect(active?.permissionMode).toBe("code");
+      expect(active?.permissionMode).toBe("accept_edits");
       expect(active?.workspaceRoot).toBe("/repo/gamma");
     });
   });

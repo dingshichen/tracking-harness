@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  PermissionModeSchema,
   ReasoningEffortSchema,
   SessionKindSchema,
   SessionParticipantSchema,
@@ -131,7 +132,7 @@ export const SessionSummarySchema = z.object({
   lastMessagePreview: z.string().optional(),
   participants: z.array(SessionParticipantSchema).optional(),
   status: SessionStatusSchema,
-  permissionMode: z.enum(["ask", "plan", "code", "auto"]).default("auto"),
+  permissionMode: PermissionModeSchema.default("auto"),
   workspaceRoot: z.string(),
   modelId: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),

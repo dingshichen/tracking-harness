@@ -1145,7 +1145,7 @@ describe("HarnessEngine MCP secrets, OAuth, sandbox policy, resources & plugins"
         ...orgDeniedManagedBase,
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["auto", "ask"],
+          allowedPermissionModes: ["auto", "manual"],
           deniedTools: ["*__read_mcp_resource"],
           systemInstructionsPrefix: "",
           mcpPolicy: {
@@ -1171,7 +1171,7 @@ describe("HarnessEngine MCP secrets, OAuth, sandbox policy, resources & plugins"
         allowLocalCustomProviders: false,
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["auto", "ask"],
+          allowedPermissionModes: ["auto", "manual"],
           deniedTools: ["*__read_mcp_resource"],
           systemInstructionsPrefix: "",
           mcpPolicy: {

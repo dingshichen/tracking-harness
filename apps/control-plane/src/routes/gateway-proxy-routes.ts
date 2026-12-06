@@ -4,8 +4,11 @@ import {
   CLOUD_CUSTOM_MCP_DISABLED_REASON,
   filterCloudAllowedMcpServers,
   formatSessionExport,
+  getPermissionModeLabel,
   hasDisallowedCloudMcpServers,
   isCloudOneClickMcpServer,
+  normalizeAllowedPermissionModes,
+  normalizePermissionMode,
   redactMcpServerConfig,
   RpcMethodSchemas,
   TerminalIdSchema,
@@ -489,13 +492,17 @@ function hydrateManagedSettings(
     };
   });
 
-  const allowedModes = catalog.policy?.allowedPermissionModes;
-  let permissionMode = base.permissionMode;
+  const allowedModes = catalog.policy?.allowedPermissionModes
+    ? normalizeAllowedPermissionModes(catalog.policy.allowedPermissionModes)
+    : undefined;
+  let permissionMode = normalizePermissionMode(base.permissionMode);
   if (allowedModes && allowedModes.length > 0 && !allowedModes.includes(permissionMode)) {
+    const policyDefault = catalog.policy?.defaultPermissionMode
+      ? normalizePermissionMode(catalog.policy.defaultPermissionMode)
+      : undefined;
     permissionMode =
-      catalog.policy?.defaultPermissionMode &&
-      allowedModes.includes(catalog.policy.defaultPermissionMode)
-        ? catalog.policy.defaultPermissionMode
+      policyDefault && allowedModes.includes(policyDefault)
+        ? policyDefault
         : allowedModes[0]!;
   }
 
@@ -1125,16 +1132,24 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       ]);
       const validationOpts = deps.cloudConnectionService?.getValidationOptions();
       const rawPatch = params as unknown as HarnessSettingsPatch;
+      const normalizedPatchMode =
+        rawPatch.permissionMode !== undefined
+          ? normalizePermissionMode(rawPatch.permissionMode)
+          : undefined;
+      const allowedModes = catalog.policy?.allowedPermissionModes
+        ? normalizeAllowedPermissionModes(catalog.policy.allowedPermissionModes)
+        : undefined;
       if (
-        rawPatch.permissionMode !== undefined &&
-        catalog.policy?.allowedPermissionModes &&
-        !catalog.policy.allowedPermissionModes.includes(rawPatch.permissionMode)
+        normalizedPatchMode !== undefined &&
+        allowedModes &&
+        allowedModes.length > 0 &&
+        !allowedModes.includes(normalizedPatchMode)
       ) {
         return sendJsonRpcError(
           reply,
           rpcId,
           -32602,
-          `组织安全策略禁止使用「${rawPatch.permissionMode}」权限模式。`
+          `组织安全策略禁止使用「${getPermissionModeLabel(normalizedPatchMode)}」权限模式。`
         );
       }
       if (rawPatch.mcpServers !== undefined) {
@@ -1147,6 +1162,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
       const sanitizedPatch: HarnessSettingsPatch = {
         ...rawPatch,
+        ...(normalizedPatchMode !== undefined ? { permissionMode: normalizedPatchMode } : {}),
         providers: undefined,
         models: undefined
       };

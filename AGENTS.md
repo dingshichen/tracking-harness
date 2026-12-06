@@ -54,11 +54,11 @@ pnpm test
 2. **禁止事项**
    - 禁止面向用户的纯英文普通界面文案（按钮、标题、标签、占位符、空态提示、表单校验、Toast、系统通知、`aria-label`、`title`）。
    - 禁止中英双语重复拼写（如 `"总览 Overview"`、`"审计日志 Audit Logs"`、`"前往浏览器登录 (Continue in Browser)"`、`"切换到并排视图 (Split)"`、`"auditor (只读)"`、`"org（组织）"`、`"不支持读图 (Vision)"`）。
-   - 禁止在界面直接裸露原始英文枚举值（如 `org_admin`、`auditor`、`member`、`platform_admin`、`active`、`disabled`、`running`、`stopped`、`success`、`denied`、`failed`、`ok`、`quota_rejected`、`summary`/`normal`/`verbose`、`low`/`medium`/`high`/`xhigh`/`max`、`auto`/`ask`/`plan`/`code`、`daily`/`monthly`、`personal_byok`）；协议/数据库内部枚举保持不变，展示层必须映射为中文。
+   - 禁止在界面直接裸露原始英文枚举值（如 `org_admin`、`auditor`、`member`、`platform_admin`、`active`、`disabled`、`running`、`stopped`、`success`、`denied`、`failed`、`ok`、`quota_rejected`、`summary`/`normal`/`verbose`、`low`/`medium`/`high`/`xhigh`/`max`、`auto`/`manual`/`accept_edits`/`plan`/`bypass_permissions`、`daily`/`monthly`、`personal_byok`）；协议/数据库内部枚举保持不变，展示层必须映射为中文。
    - HTML 根文档统一使用 `<html lang="zh-CN">`，前端日期/时间格式化统一使用 `"zh-CN"` locale（如 `toLocaleString("zh-CN")`、`toLocaleDateString("zh-CN", ...)`）。
 3. **跨端统一中文映射口径（`packages/ui` 与 `apps/admin` 必须严格一致）**
    - **角色**：`platform_admin` → `平台管理员`，`org_admin` → `组织管理员`，`auditor` → `审计员（只读）`，`member` → `普通成员`，`user` → `普通用户`。
-   - **权限模式**：`auto` → `自动`，`ask` → `询问`，`plan` → `规划`，`code` → `编码`；策略锁定后缀 → `（策略已锁定）`。
+   - **权限模式**：`auto` → `自动`，`manual` → `手动确认`，`accept_edits` → `自动接受编辑`，`plan` → `规划`，`bypass_permissions` → `跳过权限`；策略锁定后缀 → `（策略已锁定）`。
    - **视图密度**：`summary` → `摘要`，`normal` → `标准`，`verbose` → `详细`。
    - **推理强度**：`off` → `关闭`（下拉首项 `关闭（快速）`），`low` → `低`，`medium` → `中`，`high` → `高`，`xhigh` → `极高`，`max` → `最高`。
    - **上下文分类**：`messages` → `对话消息`，`mcp_tools` → `MCP 工具`，`system_tools` → `系统工具`，`system_prompt` → `系统提示词`，`skills` → `Skills`，`memory_files` → `记忆文件`，`autocompact_buffer` → `自动压缩预留`，`free_space` → `可用空间`。

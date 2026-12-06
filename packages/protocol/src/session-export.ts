@@ -7,7 +7,7 @@ import type {
   TokenUsageSummary,
   TurnCheckpoint
 } from "./events.js";
-import type { AttachmentRef, EnvironmentInfo } from "./models.js";
+import { getPermissionModeLabel, type AttachmentRef, type EnvironmentInfo } from "./models.js";
 import type { SessionDetail } from "./rpc.js";
 import type { SessionSummary } from "./state-machine.js";
 
@@ -92,13 +92,6 @@ export interface SessionExportJsonPayload {
   environment?: EnvironmentInfo;
   events: HarnessEventEnvelope[];
 }
-
-const PERMISSION_MODE_ZH: Record<string, string> = {
-  auto: "自动",
-  ask: "询问",
-  plan: "规划",
-  code: "编码"
-};
 
 const ARTIFACT_KIND_ZH: Record<string, string> = {
   markdown: "Markdown 文档",
@@ -486,7 +479,7 @@ export function formatSessionExport(
   lines.push(`- **创建时间**: ${detail.session.createdAt}`);
   lines.push(`- **更新时间**: ${detail.session.updatedAt}`);
   lines.push(
-    `- **权限模式**: ${PERMISSION_MODE_ZH[detail.session.permissionMode] ?? detail.session.permissionMode}`
+    `- **权限模式**: ${getPermissionModeLabel(detail.session.permissionMode)}`
   );
   if (detail.session.modelId) {
     lines.push(`- **模型**: \`${detail.session.modelId}\``);

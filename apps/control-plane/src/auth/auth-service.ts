@@ -3,7 +3,10 @@ import { jwtVerify, SignJWT } from "jose";
 import {
   DEFAULT_MCP_SECURITY_POLICY,
   McpSecurityPolicySchema,
+  normalizeAllowedPermissionModes,
+  normalizePermissionMode,
   normalizeToolRulePatternList,
+  PERMISSION_MODES,
   type AuthBootstrapRequest,
   type AuthLoginRequest,
   type AuthMeResponse,
@@ -158,7 +161,10 @@ function parseMcpPolicy(raw: unknown): McpSecurityPolicy {
 }
 
 export function mapOrgRow(row: OrgRow): OrganizationSummary {
-  const allowed = toStringArray(row.allowed_permission_modes) as PermissionMode[];
+  const allowed = normalizeAllowedPermissionModes(toStringArray(row.allowed_permission_modes));
+  const safeAllowed: PermissionMode[] = allowed.length > 0 ? allowed : [...PERMISSION_MODES];
+  const normalizedDefault = normalizePermissionMode(row.default_permission_mode);
+  const safeDefault = safeAllowed.includes(normalizedDefault) ? normalizedDefault : safeAllowed[0]!;
   const deniedTools = normalizeToolRulePatternList(toStringArray(row.denied_tools));
   const maxRetainedSessionSpaces = Number(
     row.max_retained_session_spaces ?? Math.max(Number(row.max_sandboxes ?? 20), 20)
@@ -172,8 +178,8 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     slug: row.slug,
     name: row.name,
     status: row.status,
-    defaultPermissionMode: row.default_permission_mode,
-    allowedPermissionModes: allowed.length > 0 ? allowed : ["ask", "plan", "code", "auto"],
+    defaultPermissionMode: safeDefault,
+    allowedPermissionModes: safeAllowed,
     deniedTools,
     maxSandboxes: Number(row.max_sandboxes),
     maxRunningSandboxes: Number(row.max_running_sandboxes),

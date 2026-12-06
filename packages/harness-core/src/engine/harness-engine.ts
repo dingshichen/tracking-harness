@@ -1,4 +1,5 @@
 import path from "node:path";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import {
   copyCheckpoint,
@@ -37,15 +38,18 @@ import {
   filterFinalArtifacts,
   formatSessionExport,
   getEnabledModels,
+  getPermissionModeLabel,
   hasDisallowedCloudMcpServers,
   inferImageMimeTypeFromFilename,
   inferMimeTypeFromFilename,
   isCloudOneClickMcpServer,
   isExcludedLibraryFilePath,
   mergeProjectAndUserMcpServers,
+  normalizeAllowedPermissionModes,
   normalizeAutoArchiveDays,
   normalizeHarnessSettings,
   normalizeLibraryFilePath,
+  normalizePermissionMode,
   normalizeToolPermissionRules,
   normalizeToolRulePatternList,
   normalizeTracePolicy,
@@ -164,7 +168,18 @@ import {
   RunExecutionTracer
 } from "../middleware/execution-tracer.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
-import { createToolPermissionMiddleware } from "../middleware/tool-permissions.js";
+import {
+  createToolPermissionMiddleware,
+  type ToolApprovalInterruptPayload,
+  type ToolApprovalResumePayload,
+  type ToolPermissionMiddlewareOptions
+} from "../middleware/tool-permissions.js";
+import {
+  createPlanModeMiddleware,
+  EXIT_PLAN_MODE_TOOL_NAME,
+  type PlanApprovalInterruptPayload,
+  type PlanApprovalResumePayload
+} from "../middleware/plan-mode.js";
 import {
   createHarnessTodoListMiddleware,
   createToolCallLimitMiddleware,
@@ -242,11 +257,19 @@ export interface HarnessEngineOptions {
     runLimit?: number;
     exemptRunLimit?: number;
   };
+  /** 可选 Auto 模式第二层权限分类器模型（默认复用当前会话低延迟模型；测试可注入自定义 mock）。 */
+  autoClassifierModel?: BaseChatModel | null;
+  /** 可选 Auto 模式分类器超时毫秒数（默认 12000ms）。 */
+  autoClassifierTimeoutMs?: number;
 }
 
 interface PendingInterruptInfo {
   interruptId: string;
+  interruptIds?: string[];
   kind: "approval" | "clarification" | "takeover";
+  approvalKind?: "tool" | "plan";
+  approvalSource?: "custom" | "hitl";
+  toolName?: string;
   hitlToolCount?: number;
   hitlToolNames?: string[];
   traceRunId?: string;
@@ -289,7 +312,8 @@ const DEFAULT_SYSTEM_TOOL_NAMES = [
   "browser_snapshot",
   "browser_request_takeover",
   "emit_artifact",
-  "deliver_file"
+  "deliver_file",
+  EXIT_PLAN_MODE_TOOL_NAME
 ] as const;
 
 const WEB_TOOL_NAMES = ["web_search", "web_fetch"] as const;
@@ -339,6 +363,9 @@ export class HarnessEngine {
   private readonly superagentHost: SuperagentAgentHost;
   private readonly activeAgents = new Map<string, DeepAgent>();
   private readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
+  private readonly sessionAllowedTools = new Map<string, Set<string>>();
+  private readonly sessionApprovalCaches = new Map<string, Map<string, ToolApprovalInterruptPayload>>();
+  private readonly sessionLivePermissionModes = new Map<string, PermissionMode>();
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
   private readonly sessionControllers = new Map<string, SessionControlState>();
   private readonly resolvedControlLookups = new Set<string>();
@@ -364,10 +391,14 @@ export class HarnessEngine {
     exemptRunLimit: number;
   };
   private readonly activeRunTracers = new Map<string, RunExecutionTracer>();
+  private readonly autoClassifierModel?: BaseChatModel | null;
+  private readonly autoClassifierTimeoutMs?: number;
   private localUsageWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(options: HarnessEngineOptions) {
     this.driver = options.driver;
+    this.autoClassifierModel = options.autoClassifierModel;
+    this.autoClassifierTimeoutMs = options.autoClassifierTimeoutMs;
     this.allowLocalCustomProviders =
       options.allowLocalCustomProviders ?? (this.driver.mode === "local");
     this.mcpSecurityPolicy = options.mcpSecurityPolicy;
@@ -566,13 +597,21 @@ export class HarnessEngine {
     return drained;
   }
 
-  private assertPermissionModeAllowed(mode: PermissionMode): void {
-    const allowed = this.managedContext?.managed
+  private getAllowedPermissionModes(): PermissionMode[] | undefined {
+    const raw = this.managedContext?.managed
       ? this.managedContext.policy?.allowedPermissionModes
       : undefined;
-    if (allowed && allowed.length > 0 && !allowed.includes(mode)) {
+    if (!raw || raw.length === 0) return undefined;
+    const normalized = normalizeAllowedPermissionModes(raw);
+    return normalized.length > 0 ? normalized : undefined;
+  }
+
+  private assertPermissionModeAllowed(mode: PermissionMode | string): void {
+    const normalizedMode = normalizePermissionMode(mode);
+    const allowed = this.getAllowedPermissionModes();
+    if (allowed && allowed.length > 0 && !allowed.includes(normalizedMode)) {
       throw new Error(
-        `Permission mode "${mode}" is disabled by organization policy (allowed: ${allowed.join(", ")}).`
+        `Permission mode "${normalizedMode}" is disabled by organization policy (allowed: ${allowed.join(", ")}).`
       );
     }
   }
@@ -661,12 +700,17 @@ export class HarnessEngine {
       combinedModels = [...managedModels, ...localModels];
     }
 
-    const allowedModes = ctx.policy?.allowedPermissionModes;
-    let permissionMode = base.permissionMode;
+    const allowedModes = ctx.policy?.allowedPermissionModes
+      ? normalizeAllowedPermissionModes(ctx.policy.allowedPermissionModes)
+      : undefined;
+    let permissionMode = normalizePermissionMode(base.permissionMode);
     if (allowedModes && allowedModes.length > 0 && !allowedModes.includes(permissionMode)) {
+      const policyDefault = ctx.policy?.defaultPermissionMode
+        ? normalizePermissionMode(ctx.policy.defaultPermissionMode)
+        : undefined;
       permissionMode =
-        ctx.policy?.defaultPermissionMode && allowedModes.includes(ctx.policy.defaultPermissionMode)
-          ? ctx.policy.defaultPermissionMode
+        policyDefault && allowedModes.includes(policyDefault)
+          ? policyDefault
           : allowedModes[0]!;
     }
 
@@ -2007,7 +2051,7 @@ export class HarnessEngine {
       id: sessionId,
       title: input.title?.trim() || (isEphemeral ? "临时对话" : "新对话"),
       status: "idle",
-      permissionMode: input.permissionMode ?? settings.permissionMode,
+      permissionMode: normalizePermissionMode(input.permissionMode ?? settings.permissionMode),
       workspaceRoot: resolvedWorkspaceRoot,
       modelId: (input.modelId || settings.activeModelId) || undefined,
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
@@ -2094,6 +2138,9 @@ export class HarnessEngine {
       this.deletedSessionIds.add(sid);
       this.activeAgents.delete(sid);
       this.sessionReadTrackers.delete(sid);
+      this.sessionAllowedTools.delete(sid);
+      this.sessionApprovalCaches.delete(sid);
+      this.sessionLivePermissionModes.delete(sid);
       this.pendingInterrupts.delete(sid);
       this.sessionControllers.delete(sid);
       this.resolvedControlLookups.delete(sid);
@@ -2302,7 +2349,11 @@ export class HarnessEngine {
       ) {
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
+          interruptIds: [ev.interruptId],
           kind: "approval",
+          approvalKind: ev.kind ?? "tool",
+          approvalSource: "custom",
+          toolName: ev.toolName,
           hitlToolCount: 1,
           hitlToolNames: [ev.toolName],
           traceRunId: env.runId,
@@ -2676,6 +2727,9 @@ export class HarnessEngine {
     this.steeringMailbox.clear(sessionId);
     this.activeAgents.delete(sessionId);
     this.sessionReadTrackers.delete(sessionId);
+    this.sessionAllowedTools.delete(sessionId);
+    this.sessionApprovalCaches.delete(sessionId);
+    this.sessionLivePermissionModes.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
     this.sessionControllers.delete(sessionId);
     this.resolvedControlLookups.delete(sessionId);
@@ -2855,20 +2909,34 @@ export class HarnessEngine {
     modelId?: string;
     reasoningEffort?: ReasoningEffort | null;
   }): Promise<SessionSummary> {
-    if (input.permissionMode) {
-      this.assertPermissionModeAllowed(input.permissionMode);
+    const normalizedMode =
+      input.permissionMode !== undefined ? normalizePermissionMode(input.permissionMode) : undefined;
+    if (normalizedMode) {
+      this.assertPermissionModeAllowed(normalizedMode);
     }
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (!session) {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
+    const previousMode = normalizePermissionMode(session.permissionMode);
+    const nextMode = normalizedMode ?? previousMode;
     this.activeAgents.delete(input.sessionId);
-    return this.driver.persistence.sessions.update(input.sessionId, {
-      permissionMode: input.permissionMode ?? session.permissionMode,
+    this.sessionLivePermissionModes.set(input.sessionId, nextMode);
+    const updated = await this.driver.persistence.sessions.update(input.sessionId, {
+      permissionMode: nextMode,
       modelId: input.modelId ?? session.modelId,
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       updatedAt: nowIso()
     });
+    if (nextMode !== previousMode) {
+      await this.emitEvent(input.sessionId, "mode", {
+        type: "session.permission_mode_changed",
+        permissionMode: nextMode,
+        previousPermissionMode: previousMode,
+        reason: `执行模式已切换为「${getPermissionModeLabel(nextMode)}」`
+      });
+    }
+    return updated;
   }
 
   async mountWorkspace(sessionId: string | undefined, rootPath: string): Promise<EnvironmentInfo> {
@@ -3342,6 +3410,8 @@ export class HarnessEngine {
     decision: "approve" | "edit" | "reject";
     editedArgs?: Record<string, unknown>;
     note?: string;
+    rememberForSession?: boolean;
+    switchPermissionMode?: PermissionMode;
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{ resumed: boolean }> {
@@ -3350,6 +3420,13 @@ export class HarnessEngine {
       "approval",
       input.interruptId
     );
+    const normalizedSwitchMode =
+      input.switchPermissionMode !== undefined
+        ? normalizePermissionMode(input.switchPermissionMode)
+        : undefined;
+    if (normalizedSwitchMode && input.decision !== "reject") {
+      this.assertPermissionModeAllowed(normalizedSwitchMode);
+    }
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (session) {
       await this.assertAndMaybeClaimControl(session, input.clientId, input.deviceLabel, {
@@ -3361,25 +3438,39 @@ export class HarnessEngine {
     existingTracer?.markInterruptResolved();
     const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
 
-    const count = Math.max(1, pending.hitlToolCount ?? 1);
-    const decisions = Array.from({ length: count }, (_, idx) =>
-      input.decision === "approve"
-        ? { type: "approve" }
-        : input.decision === "edit"
-          ? {
-              type: "edit",
-              editedAction: {
-                name: pending.hitlToolNames?.[idx] ?? pending.hitlToolNames?.[0] ?? "tool",
-                args: input.editedArgs ?? {}
+    let command: Command;
+    if (pending.approvalSource === "custom") {
+      const resumePayload: ToolApprovalResumePayload & PlanApprovalResumePayload = {
+        decision: input.decision,
+        ...(input.editedArgs ? { editedArgs: input.editedArgs } : {}),
+        ...(input.note ? { note: input.note } : {}),
+        ...(input.rememberForSession ? { rememberForSession: true } : {}),
+        ...(normalizedSwitchMode ? { switchPermissionMode: normalizedSwitchMode } : {})
+      };
+      const ids = pending.interruptIds ?? [pending.interruptId];
+      command = new Command({
+        resume:
+          ids.length > 1
+            ? Object.fromEntries(ids.map((id) => [id, resumePayload]))
+            : resumePayload
+      });
+    } else {
+      const count = Math.max(1, pending.hitlToolCount ?? 1);
+      const decisions = Array.from({ length: count }, (_, idx) =>
+        input.decision === "approve"
+          ? { type: "approve" }
+          : input.decision === "edit"
+            ? {
+                type: "edit",
+                editedAction: {
+                  name: pending.hitlToolNames?.[idx] ?? pending.hitlToolNames?.[0] ?? "tool",
+                  args: input.editedArgs ?? {}
+                }
               }
-            }
-          : { type: "reject", message: input.note ?? "Rejected by user" }
-    );
-    const command = new Command({
-      resume: {
-        decisions
-      }
-    });
+            : { type: "reject", message: input.note ?? "Rejected by user" }
+      );
+      command = new Command({ resume: { decisions } });
+    }
 
     await this.transitionStatus(input.sessionId, runId, "running", "Approval resolved");
     void this.executeAgentGraph(input.sessionId, runId, command, {
@@ -4325,11 +4416,16 @@ export class HarnessEngine {
         tracer.start();
       }
 
+      const editedToolArgs = new Map<string, Record<string, unknown>>();
       const { agent, existingEvents, cleanupMcp } = await this.buildAgentForSession(
         session,
         settings,
         modelTarget,
-        { runId: tracer.runId, activeSkillId: meta?.activeSkillId }
+        {
+          runId: tracer.runId,
+          activeSkillId: meta?.activeSkillId,
+          onToolArgsEdited: (toolCallId, args) => editedToolArgs.set(toolCallId, args)
+        }
       );
       const turnUserMessageId =
         meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
@@ -4515,7 +4611,15 @@ export class HarnessEngine {
           activeTaskToolCallIds.splice(taskIdx, 1);
         }
         const started = toolStartTimes.get(callId) ?? Date.now();
-        const resolvedArgs = toolAssembler.getResolvedArgs(callId);
+        const editedArgs = editedToolArgs.get(callId);
+        if (editedArgs) {
+          editedToolArgs.delete(callId);
+          await emitToolStreamActions(
+            [{ kind: "updated", toolCallId: callId, toolName: toolMsg.name ?? "tool", args: editedArgs }],
+            parentToolCallId
+          );
+        }
+        const resolvedArgs = editedArgs ?? toolAssembler.getResolvedArgs(callId);
         await this.emitEvent(sessionId, runId, {
           type: "tool.completed",
           toolCallId: callId,
@@ -4993,7 +5097,85 @@ export class HarnessEngine {
       return;
     }
 
-    // 标准的 LangChain HumanInTheLoopMiddleware HITLRequest
+    if (val && val.kind === "plan_approval") {
+      const payload = val as unknown as PlanApprovalInterruptPayload;
+      const allIds = items
+        .map((item) => (item as { id?: string } | undefined)?.id)
+        .filter((id): id is string => Boolean(id));
+      this.pendingInterrupts.set(sessionId, {
+        interruptId,
+        interruptIds: allIds.length > 0 ? allIds : [interruptId],
+        kind: "approval",
+        approvalKind: "plan",
+        approvalSource: "custom",
+        toolName: payload.toolName,
+        traceRunId,
+        ...interruptTurnContext
+      });
+      activeTracer?.markInterruptStarted(interruptId, "approval", payload.planTitle);
+      await this.transitionStatus(
+        sessionId,
+        runId,
+        "awaiting_approval",
+        `等待确认实施计划：${payload.planTitle}`
+      );
+      await this.emitEvent(sessionId, runId, {
+        type: "approval.requested",
+        interruptId,
+        toolName: payload.toolName,
+        args: payload.args,
+        description: payload.description,
+        allowedDecisions: ["approve", "reject"],
+        kind: "plan",
+        planTitle: payload.planTitle,
+        ...(payload.planFilePath ? { planFilePath: payload.planFilePath } : {}),
+        planContent: payload.planContent,
+        canAllowForSession: false,
+        suggestSwitchMode: payload.suggestSwitchMode,
+        availableTargetModes: payload.availableTargetModes
+      });
+      return;
+    }
+
+    if (val && val.kind === "tool_approval") {
+      const payload = val as unknown as ToolApprovalInterruptPayload;
+      const allIds = items
+        .map((item) => (item as { id?: string } | undefined)?.id)
+        .filter((id): id is string => Boolean(id));
+      this.pendingInterrupts.set(sessionId, {
+        interruptId,
+        interruptIds: allIds.length > 0 ? allIds : [interruptId],
+        kind: "approval",
+        approvalKind: "tool",
+        approvalSource: "custom",
+        toolName: payload.toolName,
+        traceRunId,
+        ...interruptTurnContext
+      });
+      activeTracer?.markInterruptStarted(interruptId, "approval", payload.toolName);
+      await this.transitionStatus(
+        sessionId,
+        runId,
+        "awaiting_approval",
+        `Approval required for ${payload.toolName}`
+      );
+      await this.emitEvent(sessionId, runId, {
+        type: "approval.requested",
+        interruptId,
+        toolName: payload.toolName,
+        args: payload.args,
+        description: payload.description,
+        allowedDecisions: ["approve", "edit", "reject"],
+        kind: "tool",
+        ...(payload.riskReason ? { riskReason: payload.riskReason } : {}),
+        riskSource: payload.riskSource,
+        canAllowForSession: payload.canAllowForSession,
+        ...(payload.suggestSwitchMode ? { suggestSwitchMode: payload.suggestSwitchMode } : {})
+      });
+      return;
+    }
+
+    // 标准的 LangChain HumanInTheLoopMiddleware HITLRequest（兼容兜底）
     const hitl = val as unknown as HITLRequest | undefined;
     const firstAction = hitl?.actionRequests?.[0];
     const hitlCount = hitl?.actionRequests?.length ?? 1;
@@ -5003,6 +5185,9 @@ export class HarnessEngine {
     this.pendingInterrupts.set(sessionId, {
       interruptId,
       kind: "approval",
+      approvalKind: "tool",
+      approvalSource: "hitl",
+      toolName: firstAction?.name,
       hitlToolCount: hitlCount,
       ...(hitlToolNames?.length ? { hitlToolNames } : {}),
       traceRunId,
@@ -5064,7 +5249,11 @@ export class HarnessEngine {
     session: SessionSummary,
     settings: HarnessSettings,
     primaryTarget: ResolvedModelExecutionTarget,
-    options?: { runId?: string; activeSkillId?: string }
+    options?: {
+      runId?: string;
+      activeSkillId?: string;
+      onToolArgsEdited?: ToolPermissionMiddlewareOptions["onToolArgsEdited"];
+    }
   ): Promise<{
     agent: DeepAgent;
     model: ReturnType<typeof createChatModel>;
@@ -5376,37 +5565,60 @@ export class HarnessEngine {
       permissionMode: session.permissionMode
     });
 
-    const permissions: FilesystemPermission[] =
-      session.permissionMode === "plan"
+    const initialPermissionMode = normalizePermissionMode(session.permissionMode);
+    this.sessionLivePermissionModes.set(session.id, initialPermissionMode);
+    const getLivePermissionMode = (): PermissionMode =>
+      this.sessionLivePermissionModes.get(session.id) ?? initialPermissionMode;
+    const getAllowedModes = (): PermissionMode[] | undefined => this.getAllowedPermissionModes();
+    const getSessionAllowedSet = (): Set<string> => {
+      let set = this.sessionAllowedTools.get(session.id);
+      if (!set) {
+        set = new Set<string>();
+        this.sessionAllowedTools.set(session.id, set);
+      }
+      return set;
+    };
+    const applyLiveModeSwitch = async (nextMode: PermissionMode, reason: string): Promise<void> => {
+      const normalizedNext = normalizePermissionMode(nextMode);
+      this.assertPermissionModeAllowed(normalizedNext);
+      const prevMode = getLivePermissionMode();
+      this.sessionLivePermissionModes.set(session.id, normalizedNext);
+      if (prevMode === normalizedNext) return;
+      await this.driver.persistence.sessions.update(session.id, {
+        permissionMode: normalizedNext,
+        updatedAt: nowIso()
+      });
+      await this.emitEvent(session.id, "mode", {
+        type: "session.permission_mode_changed",
+        permissionMode: normalizedNext,
+        previousPermissionMode: prevMode,
+        reason
+      });
+    };
+
+    const getDynamicFsPermissions = (): FilesystemPermission[] =>
+      getLivePermissionMode() === "plan"
         ? [
             { operations: ["write"], paths: ["/plans/**"], mode: "allow" },
             { operations: ["write"], paths: ["/**"], mode: "deny" }
           ]
         : [];
-    const candidateToolNames = new Set<string>([
-      ...DEFAULT_SYSTEM_TOOL_NAMES,
-      ...WEB_TOOL_NAMES,
-      ...mcpToolset.tools.map((t) => t.name),
-      ...normalizedRules.allow.filter((p) => !p.includes("*")),
-      ...normalizedRules.ask.filter((p) => !p.includes("*")),
-      ...normalizedRules.deny.filter((p) => !p.includes("*")),
-      ...(skillAllowedTools ?? []).filter((p) => !p.includes("*"))
-    ]);
-    const interruptOnMap: Record<string, boolean | InterruptOnConfig> = {};
-    for (const toolName of candidateToolNames) {
-      const { decision } = resolveToolPermissionDecision(
-        toolName,
-        session.permissionMode,
-        normalizedRules,
-        orgDeniedTools,
-        skillAllowedTools
-      );
-      if (decision === "ask") {
-        interruptOnMap[toolName] = true;
-      }
-    }
-    const interruptOn: Record<string, boolean | InterruptOnConfig> | undefined =
-      Object.keys(interruptOnMap).length > 0 ? interruptOnMap : undefined;
+
+    const classifierModel: BaseChatModel | null =
+      this.autoClassifierModel !== undefined
+        ? this.autoClassifierModel
+        : modelConfig.provider === "mock"
+          ? null
+          : createChatModel(
+              {
+                ...modelConfig,
+                reasoningEffort: "off",
+                temperature: 0,
+                maxOutputTokens: Math.min(modelConfig.maxOutputTokens, 256)
+              },
+              this.createModelFactoryOptionsForTarget(primaryTarget, session.id, callSource, isEphemeral)
+            );
+    const interruptOn: Record<string, boolean | InterruptOnConfig> | undefined = undefined;
 
     const enabledModels = getEnabledModels(settings);
     const fallbackModels = modelConfig.fallbackModels
@@ -5538,10 +5750,68 @@ export class HarnessEngine {
       memoriesSource
     );
 
+    const getSessionApprovalCache = (): Map<string, ToolApprovalInterruptPayload> => {
+      let cache = this.sessionApprovalCaches.get(session.id);
+      if (!cache) {
+        cache = new Map<string, ToolApprovalInterruptPayload>();
+        this.sessionApprovalCaches.set(session.id, cache);
+      }
+      return cache;
+    };
     const customMiddlewares = [
+      createToolPermissionMiddleware({
+        getPermissionMode: getLivePermissionMode,
+        rules: normalizedRules,
+        orgDeniedTools,
+        skillAllowedTools,
+        activeSkillName: selectedSkill?.id,
+        getSessionAllowedTools: getSessionAllowedSet,
+        getAllowedPermissionModes: getAllowedModes,
+        approvalCache: getSessionApprovalCache(),
+        classifierModel,
+        classifierTimeoutMs: this.autoClassifierTimeoutMs,
+        onToolArgsEdited: options?.onToolArgsEdited,
+        onApprovalGranted: async ({ toolName, rememberForSession, switchPermissionMode }) => {
+          if (rememberForSession) {
+            getSessionAllowedSet().add(toolName);
+          }
+          if (switchPermissionMode) {
+            await applyLiveModeSwitch(
+              switchPermissionMode,
+              `审批通过并切换为「${getPermissionModeLabel(switchPermissionMode)}」`
+            );
+          }
+        }
+      }),
+      createPlanModeMiddleware({
+        getPermissionMode: getLivePermissionMode,
+        getAllowedPermissionModes: getAllowedModes,
+        readPlanFile: async (planPath) => {
+          const cleaned = planPath.replaceAll("\\", "/").replace(/^\/+/, "");
+          if (!cleaned || cleaned.includes("..")) return null;
+          const virtualPath = `/${cleaned}`;
+          for (const candidate of [virtualPath, cleaned]) {
+            try {
+              const raw = await sessionFs.readRaw(candidate);
+              if (Array.isArray(raw.content)) {
+                return raw.content.join("\n");
+              }
+            } catch {
+              // 尝试下一种路径格式
+            }
+          }
+          return null;
+        },
+        onPlanApproved: async (targetMode) => {
+          await applyLiveModeSwitch(
+            targetMode,
+            `计划已批准，执行模式切换为「${getPermissionModeLabel(targetMode)}」`
+          );
+        }
+      }),
       createEnhancedFilesystemMiddleware({
         backend: compositeBackend,
-        permissions,
+        getPermissions: getDynamicFsPermissions,
         readTracker: this.getSessionReadTracker(session.id),
         onFileWritten: (info) => {
           const norm = normalizeLibraryFilePath(info.path);
@@ -5565,15 +5835,8 @@ export class HarnessEngine {
           });
         }
       }),
-      createToolPermissionMiddleware({
-        permissionMode: session.permissionMode,
-        rules: normalizedRules,
-        orgDeniedTools,
-        skillAllowedTools,
-        activeSkillName: selectedSkill?.id
-      }),
       createExploreTaskGuardMiddleware(),
-      createPlanTaskGuardMiddleware({ permissionMode: session.permissionMode }),
+      createPlanTaskGuardMiddleware({ getPermissionMode: getLivePermissionMode }),
       createWebToolsMiddleware({
         webTools: this.managedContext?.managed ? this.managedContext.webTools : undefined,
         llmToken: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
@@ -6258,6 +6521,9 @@ export class HarnessEngine {
   ): Promise<void> {
     this.activeAgents.delete(sessionId);
     this.sessionReadTrackers.delete(sessionId);
+    this.sessionAllowedTools.delete(sessionId);
+    this.sessionApprovalCaches.delete(sessionId);
+    this.sessionLivePermissionModes.delete(sessionId);
     this.pendingInterrupts.delete(sessionId);
     this.steeringMailbox.clear(sessionId);
     this.sessionControllers.delete(sessionId);
@@ -6905,9 +7171,10 @@ export class HarnessEngine {
           : undefined
       }),
       createToolPermissionMiddleware({
-        permissionMode: "auto",
+        permissionMode: "bypass_permissions",
         rules: normalizedRules,
-        orgDeniedTools
+        orgDeniedTools,
+        enableInteractiveApproval: false
       }),
       createWebToolsMiddleware({
         webTools: effectiveCtx?.managed ? effectiveCtx.webTools : undefined,
@@ -7141,7 +7408,7 @@ function classifyToolCategory(toolName: string): ToolCategory {
   if (toolName === "execute") return "shell";
   if (toolName === "web_search" || toolName === "web_fetch") return "web";
   if (toolName.startsWith("browser_")) return "browser";
-  if (toolName === "write_todos") return "planning";
+  if (toolName === "write_todos" || toolName === EXIT_PLAN_MODE_TOOL_NAME) return "planning";
   if (toolName === "task") return "subagent";
   if (toolName.includes("__")) return "mcp";
   return "system";

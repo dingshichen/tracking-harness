@@ -276,29 +276,29 @@ describe("protocol control center, models, routines & permissions schemas", () =
     ).toEqual({ decision: "deny", source: "user-deny" });
 
     // ask 模式下 allowlist 放行，未配置工具按默认策略询问
-    expect(resolveToolPermissionDecision("write_file", "ask", rules, [])).toEqual({
+    expect(resolveToolPermissionDecision("write_file", "manual", rules, [])).toEqual({
       decision: "allow",
       source: "user-allow"
     });
-    expect(resolveToolPermissionDecision("edit_file", "ask", rules, [])).toEqual({
+    expect(resolveToolPermissionDecision("edit_file", "manual", rules, [])).toEqual({
       decision: "ask",
       source: "mode-default"
     });
-    expect(resolveToolPermissionDecision("mcp__docs_search", "ask", rules, [])).toEqual({
+    expect(resolveToolPermissionDecision("mcp__docs_search", "manual", rules, [])).toEqual({
       decision: "allow",
       source: "user-allow"
     });
-    expect(resolveToolPermissionDecision("mcp__other_tool", "ask", rules, [])).toEqual({
+    expect(resolveToolPermissionDecision("mcp__other_tool", "manual", rules, [])).toEqual({
       decision: "ask",
       source: "mode-default"
     });
 
     // code / auto 下 user-ask 触发审批，未命中的默认放行
-    expect(resolveToolPermissionDecision("browser_click", "code", rules, [])).toEqual({
+    expect(resolveToolPermissionDecision("browser_click", "accept_edits", rules, [])).toEqual({
       decision: "ask",
       source: "user-ask"
     });
-    expect(resolveToolPermissionDecision("write_file", "code", { allow: [], ask: [], deny: [] }, [])).toEqual({
+    expect(resolveToolPermissionDecision("write_file", "accept_edits", { allow: [], ask: [], deny: [] }, [])).toEqual({
       decision: "allow",
       source: "mode-default"
     });

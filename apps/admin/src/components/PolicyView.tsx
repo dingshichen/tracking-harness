@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import {
+  normalizeAllowedPermissionModes,
+  normalizePermissionMode,
   normalizeToolRulePatternList,
+  PERMISSION_MODE_METADATA,
+  PERMISSION_MODES,
   type OrganizationSummary,
   type PermissionMode
 } from "@tracking-harness/protocol";
@@ -11,7 +15,7 @@ import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 
-const ALL_MODES: PermissionMode[] = ["code", "ask", "plan", "auto"];
+const ALL_MODES: PermissionMode[] = [...PERMISSION_MODES];
 const SUGGESTED_SENSITIVE_TOOLS = ["execute", "delete", "edit_file", "write_file", "browser_*", "web_*", "mcp__*"];
 
 interface PolicyDraftSnapshot {
@@ -27,10 +31,11 @@ interface PolicyDraftSnapshot {
 }
 
 function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
-  const allowed = ALL_MODES.filter((m) => org.allowedPermissionModes.includes(m));
+  const allowed = normalizeAllowedPermissionModes(org.allowedPermissionModes);
   const safeAllowed = allowed.length > 0 ? allowed : [...ALL_MODES];
-  const safeDefault = safeAllowed.includes(org.defaultPermissionMode)
-    ? org.defaultPermissionMode
+  const normalizedDefault = normalizePermissionMode(org.defaultPermissionMode);
+  const safeDefault = safeAllowed.includes(normalizedDefault)
+    ? normalizedDefault
     : safeAllowed[0]!;
   return {
     name: org.name.trim(),
@@ -326,20 +331,26 @@ export const PolicyView: React.FC<{
                   允许使用的权限模式
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {ALL_MODES.map((m) => {
+                  {PERMISSION_MODE_METADATA.map((meta) => {
+                    const m = meta.value;
                     const checked = allowedModes.includes(m);
                     const label = formatPermissionModeLabel(m);
+                    const activeClass = meta.dangerous
+                      ? "bg-status-danger-bg text-danger border-danger/30"
+                      : "bg-accent-soft text-accent border-subtle";
                     return (
                       <button
                         key={m}
                         type="button"
                         disabled={!canWrite}
+                        title={meta.description}
+                        data-testid={`policy-mode-toggle-${m}`}
                         onClick={() => toggleAllowedMode(m)}
-                        className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 ${
+                        className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 border ${
                           checked
-                            ? "bg-accent-soft text-accent"
-                            : "bg-sidebar text-fg-secondary hover:bg-hover"
-                        } border border-subtle`}
+                            ? activeClass
+                            : "bg-sidebar text-fg-secondary hover:bg-hover border-subtle"
+                        }`}
                       >
                         {checked ? `✓ ${label}` : label}
                       </button>

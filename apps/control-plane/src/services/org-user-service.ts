@@ -1,6 +1,8 @@
 import {
   DEFAULT_MCP_SECURITY_POLICY,
   McpSecurityPolicySchema,
+  normalizeAllowedPermissionModes,
+  normalizePermissionMode,
   normalizeToolRulePatternList,
   type CreateOrgUserInput,
   type McpSecurityPolicy,
@@ -136,11 +138,18 @@ export class OrgUserService {
     actor: { userId: string; email: string; sourceIp?: string }
   ): Promise<OrganizationSummary> {
     const current = await this.getOrganization(orgId);
-    const nextAllowed =
+    const normalizedPatchAllowed =
       patch.allowedPermissionModes && patch.allowedPermissionModes.length > 0
-        ? Array.from(new Set(patch.allowedPermissionModes))
+        ? normalizeAllowedPermissionModes(patch.allowedPermissionModes)
+        : [];
+    const nextAllowed =
+      normalizedPatchAllowed.length > 0
+        ? normalizedPatchAllowed
         : current.allowedPermissionModes;
-    let nextDefault = patch.defaultPermissionMode ?? current.defaultPermissionMode;
+    let nextDefault =
+      patch.defaultPermissionMode !== undefined
+        ? normalizePermissionMode(patch.defaultPermissionMode)
+        : current.defaultPermissionMode;
     if (!nextAllowed.includes(nextDefault)) {
       nextDefault = nextAllowed[0]!;
     }

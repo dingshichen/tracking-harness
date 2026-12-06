@@ -1,9 +1,10 @@
-import type {
-  OrgRole,
-  PermissionMode,
-  ReasoningEffort,
-  SessionStatus,
-  ViewDensity
+import {
+  getPermissionModeLabel,
+  type OrgRole,
+  type PermissionMode,
+  type ReasoningEffort,
+  type SessionStatus,
+  type ViewDensity
 } from "@tracking-harness/protocol";
 
 /**
@@ -12,18 +13,7 @@ import type {
  */
 
 export function formatPermissionModeLabel(mode: PermissionMode | string): string {
-  switch (mode) {
-    case "auto":
-      return "自动";
-    case "ask":
-      return "询问";
-    case "plan":
-      return "规划";
-    case "code":
-      return "编码";
-    default:
-      return mode;
-  }
+  return getPermissionModeLabel(mode);
 }
 
 export function formatViewDensityLabel(density: ViewDensity | string): string {

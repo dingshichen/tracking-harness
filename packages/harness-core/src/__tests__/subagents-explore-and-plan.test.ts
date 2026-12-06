@@ -561,8 +561,8 @@ describe("HarnessEngine read-only explore & plan subagents", () => {
       scenario = "unauthorized_calls";
       rootStep = 0;
       exploreStep = 0;
-      await engine.updateSettings({ permissionMode: "ask" });
-      const s2 = await engine.createSession({ title: "Explore Guard", permissionMode: "ask" });
+      await engine.updateSettings({ permissionMode: "manual" });
+      const s2 = await engine.createSession({ title: "Explore Guard", permissionMode: "manual" });
       await engine.sendMessage({ sessionId: s2.id, content: "测试 explore 越权拦截" });
       await waitForStatus(engine, s2.id, "idle");
 
@@ -1338,8 +1338,8 @@ describe("HarnessEngine read-only explore & plan subagents", () => {
         }
       }
 
-      // 4. 非规划模式（auto / ask / code 以及从 plan 切换回 auto）不可见且不可派发 plan
-      for (const nonPlanMode of ["auto", "ask", "code"] as const) {
+      // 4. 非规划模式（auto / manual / accept_edits / bypass_permissions 以及从 plan 切换回 auto）不可见且不可派发 plan
+      for (const nonPlanMode of ["auto", "manual", "accept_edits", "bypass_permissions"] as const) {
         scenario = "force_dispatch_plan";
         rootStep = 0;
         const countBefore = planExecutionCount;

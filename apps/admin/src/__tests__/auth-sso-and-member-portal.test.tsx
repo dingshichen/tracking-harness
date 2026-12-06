@@ -224,7 +224,7 @@ describe("apps/admin auth, SSO & member portal", () => {
         ],
         policy: {
           defaultPermissionMode: "auto" as const,
-          allowedPermissionModes: ["ask", "auto", "plan"] as ("ask" | "auto" | "plan")[],
+          allowedPermissionModes: ["manual", "auto", "plan"] as ("manual" | "auto" | "plan")[],
           systemInstructionsPrefix: "Follow policy."
         }
       }))

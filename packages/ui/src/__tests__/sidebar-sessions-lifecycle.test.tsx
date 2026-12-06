@@ -1112,7 +1112,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
         slug: "acme",
         status: "active",
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 2,
         maxRunningSessionSpaces: 2,
@@ -1138,7 +1138,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
       models: [],
       policy: {
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
         systemInstructionsPrefix: ""
       },
       defaultModelId: ""
@@ -1152,7 +1152,7 @@ describe("packages/ui init() 与 bootstrapControlCenter() 并发竞态防护 (#9
       tokenExpiresAt: new Date(Date.now() + 900_000).toISOString(),
       policy: {
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
         systemInstructionsPrefix: ""
       },
       models: []
@@ -1515,7 +1515,7 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
       id: "sess-wt-ui",
       title: "Worktree Feature Task",
       status: "idle",
-      permissionMode: "code",
+      permissionMode: "accept_edits",
       workspaceRoot: "/worktrees/sess-wt-ui",
       worktree: {
         path: "/worktrees/sess-wt-ui",

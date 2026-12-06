@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { createLocalDriver } from "../index.js";
 import {
@@ -182,7 +183,7 @@ describe("driver-local SQLite persistence, sessions & FTS5 search", () => {
       name: "Frontend Review",
       workspaceRoots: [root],
       connectorIds: ["context7", "github"],
-      permissionMode: "ask",
+      permissionMode: "manual",
       createdAt: "2026-11-24T00:02:00.000Z"
     });
     await driver1.close();
@@ -192,7 +193,7 @@ describe("driver-local SQLite persistence, sessions & FTS5 search", () => {
       const list = await driver2.persistence.settings.listPresets();
       expect(list.map((p) => p.id)).toEqual(["preset-2", "preset-1"]);
       expect(list.find((p) => p.id === "preset-1")?.connectorIds).toEqual(["context7", "github"]);
-      expect(list.find((p) => p.id === "preset-1")?.permissionMode).toBe("ask");
+      expect(list.find((p) => p.id === "preset-1")?.permissionMode).toBe("manual");
 
       expect(await driver2.persistence.settings.deletePreset("preset-1")).toBe(true);
       expect(await driver2.persistence.settings.deletePreset("preset-1")).toBe(false);
@@ -789,5 +790,46 @@ describe("driver-local SQLite persistence, sessions & FTS5 search", () => {
     expect(await driver.persistence.sessions.get(eph.id)).toBeNull();
     expect(await driver.persistence.events.readAfter(eph.id, 0)).toHaveLength(0);
     expect(await driver.persistence.sessions.get(regular.id)).not.toBeNull();
+  });
+
+  it("normalizes legacy ask/code permission_mode rows from existing SQLite databases (#414)", async () => {
+    const ws = await makeTempWorkspace();
+    const dbPath = path.join(ws, "legacy-modes.db");
+
+    const driver1 = createTrackedDriver({ workspaceRoot: ws, dbPath, enableBrowser: false });
+    const now = new Date().toISOString();
+    await driver1.persistence.sessions.create({
+      id: "sess-legacy-ask",
+      title: "Legacy Ask",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    await driver1.persistence.sessions.create({
+      id: "sess-legacy-code",
+      title: "Legacy Code",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: ws,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    });
+    await driver1.close();
+
+    // 模拟升级前 SQLite 里遗留的 ask 与 code 值
+    const rawDb = trackSqliteDb(new Database(dbPath));
+    rawDb.prepare("UPDATE sessions SET permission_mode = 'ask' WHERE id = 'sess-legacy-ask'").run();
+    rawDb.prepare("UPDATE sessions SET permission_mode = 'code' WHERE id = 'sess-legacy-code'").run();
+    rawDb.close();
+
+    const driver2 = createTrackedDriver({ workspaceRoot: ws, dbPath, enableBrowser: false });
+    const sAsk = await driver2.persistence.sessions.get("sess-legacy-ask");
+    const sCode = await driver2.persistence.sessions.get("sess-legacy-code");
+    expect(sAsk?.permissionMode).toBe("manual");
+    expect(sCode?.permissionMode).toBe("accept_edits");
   });
 });

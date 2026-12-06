@@ -310,7 +310,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       name,
       status: "active" as const,
       defaultPermissionMode: "auto" as const,
-      allowedPermissionModes: ["code", "ask", "plan", "auto"] as PermissionMode[],
+      allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"] as PermissionMode[],
       maxSandboxes: 5,
       maxRunningSandboxes: 2,
       maxRunningSessionSpaces: 2,
@@ -497,7 +497,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       models: [],
       policy: {
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
         systemInstructionsPrefix: ""
       }
     });
@@ -609,7 +609,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         ],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["code", "ask", "plan", "auto"],
+          allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
           systemInstructionsPrefix: ""
         }
       },
@@ -767,7 +767,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         name: "Acme Alpha",
         status: "active",
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["code", "ask", "plan", "auto"],
+        allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
         maxSandboxes: 5,
         maxRunningSandboxes: 2,
         maxRunningSessionSpaces: 2,
@@ -967,7 +967,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["code", "ask", "plan", "auto"],
+          allowedPermissionModes: ["accept_edits", "manual", "plan", "auto"],
           systemInstructionsPrefix: ""
         }
       }

@@ -20,6 +20,8 @@ export * from "./middleware/enhanced-filesystem.js";
 export * from "./middleware/browser-takeover.js";
 export * from "./middleware/artifact-emitter.js";
 export * from "./middleware/tool-permissions.js";
+export * from "./middleware/auto-permission-classifier.js";
+export * from "./middleware/plan-mode.js";
 export * from "./middleware/todo-sync.js";
 export * from "./middleware/web-tools.js";
 export * from "./middleware/execution-tracer.js";

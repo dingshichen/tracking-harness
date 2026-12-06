@@ -53,7 +53,7 @@ describe("apps/admin security policy & MCP catalog", () => {
         defaultModelId: undefined,
         policy: {
           defaultPermissionMode: "auto" as const,
-          allowedPermissionModes: ["ask", "auto", "plan"] as OrganizationSummary["allowedPermissionModes"],
+          allowedPermissionModes: ["manual", "auto", "plan"] as OrganizationSummary["allowedPermissionModes"],
           deniedTools: ["delete", "execute"],
           systemInstructionsPrefix: "Follow corporate policy."
         }
@@ -210,7 +210,7 @@ describe("apps/admin security policy & MCP catalog", () => {
     const initialOrg: OrganizationSummary = {
       ...makeOrg(),
       defaultPermissionMode: "auto",
-      allowedPermissionModes: ["ask", "plan", "auto"],
+      allowedPermissionModes: ["manual", "plan", "auto"],
       deniedTools: ["delete"],
       mcpPolicy: { ...DEFAULT_MCP_SECURITY_POLICY }
     };
@@ -256,12 +256,12 @@ describe("apps/admin security policy & MCP catalog", () => {
 
     // 3. 取消勾选当前默认模式 auto，验证默认权限模式下拉框仅剩允许项并自动联动切换
     const defaultSelect = within(policyView).getByLabelText("默认权限模式") as HTMLButtonElement;
-    expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["ask", "plan", "auto"]);
+    expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["auto", "manual", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("auto");
 
     fireEvent.click(within(policyView).getByRole("button", { name: "✓ 自动" }));
-    expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["ask", "plan"]);
-    expect(defaultSelect.getAttribute("data-value")).toBe("ask");
+    expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["manual", "plan"]);
+    expect(defaultSelect.getAttribute("data-value")).toBe("manual");
 
     // 4. 修改系统前置提示词并保存，验证右上角通知弹出且脏态归零
     fireEvent.change(within(policyView).getByLabelText("组织强制前置系统提示词约束"), {
@@ -271,8 +271,8 @@ describe("apps/admin security policy & MCP catalog", () => {
     await waitFor(() => {
       expect(updateOrgSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          defaultPermissionMode: "ask",
-          allowedPermissionModes: ["ask", "plan"],
+          defaultPermissionMode: "manual",
+          allowedPermissionModes: ["manual", "plan"],
           systemInstructionsPrefix: "严格遵守组织安全红线"
         })
       );

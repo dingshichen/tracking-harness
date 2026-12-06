@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from "react";
 import { Check, Lock, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import {
+  normalizePermissionMode,
   normalizeToolPermissionRules,
   normalizeToolRulePatternList,
+  PERMISSION_MODE_METADATA,
   type PermissionMode,
   type ToolPermissionDecision
 } from "@tracking-harness/protocol";
@@ -10,12 +12,12 @@ import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Button, Card, Input, Select } from "../primitives/index.js";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 
-const ALL_MODES: Array<{ value: PermissionMode; label: string; hint: string }> = [
-  { value: "auto", label: "自动", hint: "除非被规则拦截，否则自动执行工作区与内置工具。" },
-  { value: "ask", label: "询问", hint: "写入、删除、Shell、浏览器与 MCP 工具均需人工审批确认。" },
-  { value: "plan", label: "规划", hint: "仅允许写入 /plans/** 目录，运行命令前会先提示确认。" },
-  { value: "code", label: "编码", hint: "完整编码权限，可搭配个人询问或拒绝护栏规则。" }
-];
+const ALL_MODES: Array<{ value: PermissionMode; label: string; hint: string }> =
+  PERMISSION_MODE_METADATA.map((item) => ({
+    value: item.value,
+    label: item.label,
+    hint: item.description
+  }));
 
 const SUGGESTED_PATTERNS = ["write_file", "edit_file", "execute", "delete", "browser_*", "web_search", "web_fetch", "web_*", "mcp__*"];
 
@@ -41,7 +43,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     key: "ask",
     shortLabel: "询问",
     title: "始终询问",
-    description: "即使处于编码或自动模式，调用匹配工具前仍暂停等待人工审批。",
+    description: "即使处于自动或自动接受编辑模式，调用匹配工具前仍暂停等待人工审批。",
     placeholder: "例如 execute, browser_*",
     badgeClass: "bg-elevated text-fg border border-strong"
   },
@@ -93,7 +95,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
 
   if (!settings) return null;
 
-  const currentDefaultMode = settings.permissionMode ?? "auto";
+  const currentDefaultMode = normalizePermissionMode(settings.permissionMode ?? "auto");
 
   const handleDefaultModeChange = async (nextMode: PermissionMode) => {
     setFeedback(null);
@@ -260,7 +262,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
               <span>组织策略禁用列表（只读）</span>
             </div>
             <span className="text-[10px] text-fg-muted">
-              在询问 / 编码 / 自动 / 规划模式下均强制生效
+              在全部执行模式下均强制生效，无法绕过
             </span>
           </div>
           {orgDeniedTools.length > 0 ? (

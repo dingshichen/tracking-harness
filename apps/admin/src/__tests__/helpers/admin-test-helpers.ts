@@ -76,7 +76,7 @@ export function makeOrg(): OrganizationSummary {
     name: "Acme Corp",
     status: "active",
     defaultPermissionMode: "auto",
-    allowedPermissionModes: ["ask", "auto", "plan"],
+    allowedPermissionModes: ["manual", "auto", "plan"],
     maxSandboxes: 20,
     maxRunningSandboxes: 10,
     maxRunningSessionSpaces: 10,

@@ -721,7 +721,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
         name: "Acme",
         status: "active",
         defaultPermissionMode: "auto",
-        allowedPermissionModes: ["ask", "auto"],
+        allowedPermissionModes: ["manual", "auto"],
         maxSandboxes: 10,
         maxRunningSandboxes: 5,
         maxRunningSessionSpaces: 5,

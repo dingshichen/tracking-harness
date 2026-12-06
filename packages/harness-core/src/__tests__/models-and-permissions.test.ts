@@ -179,7 +179,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       defaultModelId: "mdl_org_1",
       policy: {
         defaultPermissionMode: "plan",
-        allowedPermissionModes: ["ask", "plan"],
+        allowedPermissionModes: ["manual", "plan"],
         systemInstructionsPrefix: "Always obey enterprise compliance rules."
       }
     });
@@ -198,7 +198,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
     ).rejects.toThrow(/disabled in cloud sandbox mode/);
 
     const updated = await engine.updateSettings({
-      permissionMode: "ask",
+      permissionMode: "manual",
       providers: [{ id: "rogue", name: "Rogue", type: "openai", apiKey: "sk-evil", enabled: true }],
       models: [
         {
@@ -218,7 +218,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
 
     expect(updated.models.map((m) => m.id)).toEqual(["mdl_org_1"]);
     expect(updated.providers.every((p) => p.managed === true && p.apiKey === undefined)).toBe(true);
-    expect(updated.permissionMode).toBe("ask");
+    expect(updated.permissionMode).toBe("manual");
 
     await expect(engine.createSession({ permissionMode: "auto" })).rejects.toThrow(
       /disabled by organization policy/
@@ -329,7 +329,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
         defaultModelId: "mdl_org_1",
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "plan", "code", "auto"],
+          allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
           systemInstructionsPrefix: ""
         }
       });
@@ -993,8 +993,8 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       ],
       defaultModelId: "mdl-org-mock",
       policy: {
-        defaultPermissionMode: "ask",
-        allowedPermissionModes: ["ask", "code", "auto"],
+        defaultPermissionMode: "manual",
+        allowedPermissionModes: ["manual", "accept_edits", "auto"],
         deniedTools: ["delete"],
         systemInstructionsPrefix: ""
       }
@@ -1008,7 +1008,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
         deny: []
       }
     });
-    const askSess = await engine.createSession({ permissionMode: "ask" });
+    const askSess = await engine.createSession({ permissionMode: "manual" });
     await engine.sendMessage({ sessionId: askSess.id, content: "[write:/allowed-ask.txt] ok" });
     await waitForStatus(engine, askSess.id, "idle");
     expect(driver.files.get("/allowed-ask.txt")).toContain("[write:/allowed-ask.txt]");
@@ -1023,7 +1023,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
         deny: []
       }
     });
-    const codeSess = await engine.createSession({ permissionMode: "code" });
+    const codeSess = await engine.createSession({ permissionMode: "accept_edits" });
     await engine.sendMessage({ sessionId: codeSess.id, content: "[write:/code-ask.txt] check" });
     await waitForStatus(engine, codeSess.id, "awaiting_approval");
     const codeDetail = await engine.getSessionDetail(codeSess.id);

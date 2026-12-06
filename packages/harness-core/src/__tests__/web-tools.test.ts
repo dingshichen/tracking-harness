@@ -298,8 +298,8 @@ describe("harness-core web tools middleware & engine integration", () => {
   });
 
   it("allows web_search/web_fetch in ask mode by default and respects org deniedTools & user rules", () => {
-    expect(resolveToolPermissionDecision("web_search", "ask").decision).toBe("allow");
-    expect(resolveToolPermissionDecision("web_fetch", "ask").decision).toBe("allow");
+    expect(resolveToolPermissionDecision("web_search", "manual").decision).toBe("allow");
+    expect(resolveToolPermissionDecision("web_fetch", "manual").decision).toBe("allow");
     expect(
       resolveToolPermissionDecision("web_fetch", "auto", null, ["web_*"]).decision
     ).toBe("deny");

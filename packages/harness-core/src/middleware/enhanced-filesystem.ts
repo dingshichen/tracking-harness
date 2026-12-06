@@ -262,6 +262,7 @@ export interface FileWrittenNotification {
 export interface EnhancedFilesystemMiddlewareOptions {
   backend: BackendProtocolV2 | ((runtime: unknown) => BackendProtocolV2);
   permissions?: FilesystemPermission[];
+  getPermissions?: () => readonly FilesystemPermission[] | undefined;
   tools?: FsToolName[];
   grepMaxCount?: number;
   readTracker?: FileReadStateTracker;
@@ -321,6 +322,8 @@ export function createEnhancedFilesystemMiddleware(
   options: EnhancedFilesystemMiddlewareOptions
 ) {
   const tracker = options.readTracker ?? new FileReadStateTracker();
+  const resolvePermissions = (): readonly FilesystemPermission[] | undefined =>
+    options.getPermissions ? options.getPermissions() : options.permissions;
   // 底层 createFilesystemMiddleware 禁止在支持 execute 的 CompositeBackend 上接收含 "/**" 的路径规则；
   // 所有文件读写/编辑/删除权限均由本增强中间件的 checkFsPermission 统一强制校验，配合上层 execute 审批规则。
   const baseMiddleware = createFilesystemMiddleware({
@@ -354,7 +357,7 @@ export function createEnhancedFilesystemMiddleware(
       const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, file_path, {
         allowWorkspaceAlias: true
       });
-      const permErr = checkFsPermission(options.permissions, "read", normalizedPath);
+      const permErr = checkFsPermission(resolvePermissions(), "read", normalizedPath);
       if (permErr) {
         return makeToolError(runtime.toolCall?.id, "read_file", permErr);
       }
@@ -537,7 +540,7 @@ export function createEnhancedFilesystemMiddleware(
           const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
             allowWorkspaceAlias: false
           });
-          const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
+          const permErr = checkFsPermission(resolvePermissions(), "write", normalizedPath);
           if (permErr) {
             return makeToolError(runtime.toolCall?.id, "write_file", permErr);
           }
@@ -601,7 +604,7 @@ export function createEnhancedFilesystemMiddleware(
           const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
             allowWorkspaceAlias: true
           });
-          const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
+          const permErr = checkFsPermission(resolvePermissions(), "write", normalizedPath);
           if (permErr) {
             return makeToolError(runtime.toolCall?.id, "edit_file", permErr);
           }
@@ -851,10 +854,11 @@ export function createEnhancedFilesystemMiddleware(
 
   const originalWrapToolCall = baseMiddleware.wrapToolCall;
   const wrappedDeleteGuard =
-    options.permissions && options.permissions.length > 0
+    options.getPermissions || (options.permissions && options.permissions.length > 0)
       ? {
           wrapToolCall: (async (request, handler) => {
-            if (request.toolCall.name === "delete") {
+            const currentPermissions = resolvePermissions();
+            if (request.toolCall.name === "delete" && currentPermissions && currentPermissions.length > 0) {
               const args = request.toolCall.args as Record<string, unknown> | undefined;
               const rawPath =
                 typeof args?.file_path === "string"
@@ -872,7 +876,7 @@ export function createEnhancedFilesystemMiddleware(
                         rawPath,
                         { allowWorkspaceAlias: false }
                       );
-                const permErr = checkFsPermission(options.permissions, "write", normalizedPath);
+                const permErr = checkFsPermission(currentPermissions, "write", normalizedPath);
                 if (permErr) {
                   return makeToolError(request.toolCall.id, "delete", permErr);
                 }

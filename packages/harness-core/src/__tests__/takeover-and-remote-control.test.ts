@@ -531,7 +531,7 @@ describe("HarnessEngine browser/desktop takeover & remote control transfer", () 
     // 6. awaiting_approval 下往返收回控制权：B 接管 -> A 收回 -> B 审批被拒 -> A 审批完成
     const approvalSess = await engine.createSession({
       title: "Reclaim Approval Mutex 212",
-      permissionMode: "ask"
+      permissionMode: "manual"
     });
     await engine.sendMessage({
       sessionId: approvalSess.id,

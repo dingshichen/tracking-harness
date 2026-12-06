@@ -44,7 +44,7 @@ describe("UI web tools display and settings", () => {
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["auto", "ask"],
+          allowedPermissionModes: ["auto", "manual"],
           deniedTools: [],
           systemInstructionsPrefix: ""
         },
@@ -108,7 +108,7 @@ describe("UI web tools display and settings", () => {
         models: [],
         policy: {
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["auto", "ask"],
+          allowedPermissionModes: ["auto", "manual"],
           deniedTools: [],
           systemInstructionsPrefix: ""
         },

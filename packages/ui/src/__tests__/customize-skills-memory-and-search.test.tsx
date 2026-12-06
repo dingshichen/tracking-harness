@@ -1203,8 +1203,8 @@ describe("Customize Skills & Memory (#98)", () => {
         models: [],
         defaultModelId: undefined,
         policy: {
-          defaultPermissionMode: "ask",
-          allowedPermissionModes: ["ask", "code"],
+          defaultPermissionMode: "manual",
+          allowedPermissionModes: ["manual", "accept_edits"],
           deniedTools: ["execute", "mcp__danger_*"],
           systemInstructionsPrefix: ""
         }
@@ -1214,7 +1214,7 @@ describe("Customize Skills & Memory (#98)", () => {
         providers: [],
         models: [],
         systemInstructions: "",
-        permissionMode: "ask",
+        permissionMode: "manual",
         toolPermissionRules: { allow: [], ask: [], deny: [] },
         autocompactThresholdRatio: 0.82,
         autocompactBufferRatio: 0.15,
@@ -1233,15 +1233,17 @@ describe("Customize Skills & Memory (#98)", () => {
     const section = screen.getByTestId("settings-permissions-section");
     expect(section).toBeTruthy();
 
-    // 组织禁止 auto / plan，只允许 ask / code
+    // 组织禁止 auto / plan / bypass_permissions，只允许 manual / accept_edits
     const defaultSelect = within(section).getByTestId(
       "settings-default-permission-mode"
     ) as HTMLButtonElement;
     const defaultOpts = readCustomSelectOptions(defaultSelect);
     const autoOpt = defaultOpts.find((o) => o.value === "auto");
-    const codeOpt = defaultOpts.find((o) => o.value === "code");
+    const acceptEditsOpt = defaultOpts.find((o) => o.value === "accept_edits");
+    const bypassOpt = defaultOpts.find((o) => o.value === "bypass_permissions");
     expect(autoOpt?.disabled).toBe(true);
-    expect(codeOpt?.disabled).toBe(false);
+    expect(acceptEditsOpt?.disabled).toBe(false);
+    expect(bypassOpt?.disabled).toBe(true);
 
     // 展示只读组织黑名单
     const orgDeniedBox = within(section).getByTestId("settings-org-denied-tools");
@@ -1774,7 +1776,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       name: "Org 246",
       status: "active" as const,
       defaultPermissionMode: "auto" as const,
-      allowedPermissionModes: ["ask", "plan", "code", "auto"] as PermissionMode[],
+      allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"] as PermissionMode[],
       maxSandboxes: 10,
       maxRunningSandboxes: 5,
       maxRunningSessionSpaces: 5,
@@ -1986,7 +1988,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
           slug: "rd-eff",
           status: "active",
           defaultPermissionMode: "auto",
-          allowedPermissionModes: ["ask", "auto", "plan", "code"],
+          allowedPermissionModes: ["manual", "auto", "plan", "accept_edits"],
           maxSandboxes: 5,
           maxRunningSandboxes: 3,
           maxRunningSessionSpaces: 3,

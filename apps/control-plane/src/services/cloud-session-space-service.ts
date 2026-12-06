@@ -3,8 +3,11 @@ import {
   CLOUD_CUSTOM_MCP_DISABLED_REASON,
   filterCloudAllowedMcpServers,
   HarnessSettingsSchema,
+  getPermissionModeLabel,
   hasDisallowedCloudMcpServers,
+  normalizeAllowedPermissionModes,
   normalizeHarnessSettings,
+  normalizePermissionMode,
   restoreMaskedMcpSecrets,
   type ActiveCloudSessionItem,
   type CloudOneClickMcpValidationOptions,
@@ -95,7 +98,7 @@ function mapRowToSessionSummary(row: CloudSessionRow): SessionSummary {
     ...(row.bot_id ? { botId: row.bot_id } : {}),
     ...(row.last_message_preview ? { lastMessagePreview: row.last_message_preview } : {}),
     status: (row.session_status || "idle") as SessionStatus,
-    permissionMode: row.permission_mode || "auto",
+    permissionMode: normalizePermissionMode(row.permission_mode),
     workspaceRoot: "",
     ...(row.model_id ? { modelId: row.model_id } : {}),
     ...(row.reasoning_effort ? { reasoningEffort: row.reasoning_effort } : {}),
@@ -541,7 +544,7 @@ export class CloudSessionSpaceService {
     const internalToken = randomTokenHex(32);
     const encryptedToken = encryptSecret(internalToken, this.encryptionKey);
     const title = input.title?.trim() || (isEphemeral ? "临时对话" : "新对话");
-    const permissionMode = input.permissionMode ?? "auto";
+    const permissionMode = normalizePermissionMode(input.permissionMode ?? "auto");
 
     await this.db.transaction(async (tx) => {
       const orgRes = await tx.query<{
@@ -549,13 +552,27 @@ export class CloudSessionSpaceService {
         max_running_session_spaces: number;
         sandbox_image: string;
         default_permission_mode: PermissionMode;
+        allowed_permission_modes: unknown;
       }>(
-        `SELECT max_retained_session_spaces, max_running_session_spaces, sandbox_image, default_permission_mode
+        `SELECT max_retained_session_spaces, max_running_session_spaces, sandbox_image, default_permission_mode, allowed_permission_modes
          FROM cc_organizations WHERE id = $1`,
         [orgId]
       );
       const org = orgRes.rows[0];
       if (!org) throw new HttpError(404, "ORG_NOT_FOUND", "组织不存在。");
+
+      const orgAllowedModes = Array.isArray(org.allowed_permission_modes)
+        ? normalizeAllowedPermissionModes(org.allowed_permission_modes)
+        : [];
+      const requestedMode =
+        input.permissionMode !== undefined ? normalizePermissionMode(input.permissionMode) : undefined;
+      if (requestedMode && orgAllowedModes.length > 0 && !orgAllowedModes.includes(requestedMode)) {
+        throw new HttpError(
+          403,
+          "PERMISSION_MODE_FORBIDDEN",
+          `组织安全策略禁止使用「${getPermissionModeLabel(requestedMode)}」权限模式。`
+        );
+      }
 
       const retainedRes = await tx.query<{ cnt: string | number }>(
         `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
@@ -596,7 +613,7 @@ export class CloudSessionSpaceService {
           orgId,
           owner.userId,
           title,
-          input.permissionMode ?? org.default_permission_mode ?? permissionMode,
+          normalizePermissionMode(input.permissionMode ?? org.default_permission_mode ?? permissionMode),
           input.modelId ?? null,
           input.reasoningEffort ?? null,
           !isEphemeral && input.groupId ? input.groupId : null,
