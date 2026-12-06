@@ -252,6 +252,21 @@ describe("superagent bot & group chat protocol contracts", () => {
       }).kind
     ).toBe("user_dm");
     expect(
+      SessionSummarySchema.parse({
+        id: "sess_user_dm_ro",
+        title: "已停用成员",
+        kind: "user_dm",
+        participants: [{ type: "user", id: "usr_self", name: "我" }],
+        status: "idle",
+        permissionMode: "auto",
+        workspaceRoot: "",
+        lastSeq: 2,
+        readOnly: true,
+        createdAt: "2026-12-05T00:00:00.000Z",
+        updatedAt: "2026-12-05T00:00:00.000Z"
+      }).readOnly
+    ).toBe(true);
+    expect(
       RoutineDefinitionSchema.parse({
         id: "rtn_1",
         name: "日报",

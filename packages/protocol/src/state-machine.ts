@@ -136,6 +136,11 @@ export const SessionSummarySchema = z.object({
   modelId: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   lastSeq: z.number().int().nonnegative().default(0),
+  /**
+   * 会话是否为只读状态（如对方成员已禁用的现有一对一会话，允许查看历史记录但不可发送新消息）。
+   * @author ding.shichen
+   */
+  readOnly: z.boolean().optional(),
   isUnread: z.boolean().optional(),
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),

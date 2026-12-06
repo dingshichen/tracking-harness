@@ -58,18 +58,79 @@ export function isTextPreviewableAttachment(name: string, mimeType: string): boo
   return TEXT_PREVIEW_EXT_RE.test(name);
 }
 
+interface RawSessionParticipantRow extends Record<string, unknown> {
+  session_id: string;
+  participant_type: "user" | "bot";
+  participant_id: string;
+  added_by_user_id: string | null;
+  user_name: string | null;
+  user_status: string | null;
+  member_status: string | null;
+  bot_name: string | null;
+  bot_status: string | null;
+  avatar_kind: string | null;
+  avatar_preset_id: string | null;
+  avatar_color: string | null;
+  avatar_asset_id: string | null;
+}
+
+function isActiveParticipantRow(r: RawSessionParticipantRow): boolean {
+  if (r.participant_type === "user") {
+    return Boolean(r.user_name) && r.user_status === "active" && r.member_status === "active";
+  }
+  return Boolean(r.bot_name) && r.bot_status === "active";
+}
+
+function resolveUserDmPeerRow(
+  rawRows: readonly RawSessionParticipantRow[],
+  viewerUserId: string
+): RawSessionParticipantRow | undefined {
+  return rawRows.find((r) => r.participant_type === "user" && r.participant_id !== viewerUserId);
+}
+
 function resolveChatSessionTitle(
   row: ChatSessionRow,
-  participants: readonly SessionParticipant[],
+  rawRows: readonly RawSessionParticipantRow[],
   viewerUserId: string
 ): string {
   if (row.kind === "user_dm") {
-    const peer = participants.find((p) => p.type === "user" && p.id !== viewerUserId);
-    if (peer?.name) {
-      return peer.name;
+    const peer = resolveUserDmPeerRow(rawRows, viewerUserId);
+    if (peer?.user_name) {
+      return peer.user_name;
     }
   }
   return row.title;
+}
+
+function isUserDmReadOnly(
+  row: ChatSessionRow,
+  rawRows: readonly RawSessionParticipantRow[],
+  viewerUserId: string
+): boolean {
+  if (row.kind !== "user_dm") return false;
+  const peer = resolveUserDmPeerRow(rawRows, viewerUserId);
+  return !peer || !isActiveParticipantRow(peer);
+}
+
+function mapActiveParticipants(
+  rawRows: readonly RawSessionParticipantRow[],
+  opts?: { viewerUserId?: string; groupOwnerUserId?: string; alwaysIncludeCanRemove?: boolean }
+): SessionParticipant[] {
+  return rawRows.filter(isActiveParticipantRow).map((r) => {
+    const canRemove =
+      Boolean(opts?.groupOwnerUserId) &&
+      Boolean(opts?.viewerUserId) &&
+      !(r.participant_type === "user" && r.participant_id === opts?.viewerUserId) &&
+      (opts?.groupOwnerUserId === opts?.viewerUserId ||
+        r.added_by_user_id === opts?.viewerUserId);
+    return {
+      type: r.participant_type,
+      id: r.participant_id,
+      name: r.participant_type === "user" ? r.user_name! : r.bot_name!,
+      ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
+      ...(opts?.alwaysIncludeCanRemove || opts?.viewerUserId ? { canRemove } : {})
+    };
+  });
 }
 
 /**
@@ -359,7 +420,7 @@ export class ChatSessionService {
       `SELECT m.user_id, u.display_name
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
-       WHERE m.org_id = $1 AND m.status = 'active' AND m.user_id = ANY($2::text[])`,
+       WHERE m.org_id = $1 AND m.status = 'active' AND u.status = 'active' AND m.user_id = ANY($2::text[])`,
       [orgId, userIds]
     );
     if (memberRes.rows.length !== userIds.length) {
@@ -464,8 +525,10 @@ export class ChatSessionService {
 
     if (addUsers.length > 0) {
       const check = await this.db.query<{ user_id: string }>(
-        `SELECT user_id FROM cc_org_memberships
-         WHERE org_id = $1 AND status = 'active' AND user_id = ANY($2::text[])`,
+        `SELECT m.user_id
+         FROM cc_org_memberships m
+         JOIN cc_users u ON u.id = m.user_id
+         WHERE m.org_id = $1 AND m.status = 'active' AND u.status = 'active' AND m.user_id = ANY($2::text[])`,
         [orgId, addUsers]
       );
       if (check.rows.length !== addUsers.length) {
@@ -693,57 +756,61 @@ export class ChatSessionService {
     return { deleted: true };
   }
 
+  private async queryRawParticipants(sessionIds: string[]): Promise<RawSessionParticipantRow[]> {
+    if (sessionIds.length === 0) return [];
+    const res = await this.db.query<RawSessionParticipantRow>(
+      `SELECT p.session_id, p.participant_type, p.participant_id, p.added_by_user_id,
+              u.display_name AS user_name,
+              u.status AS user_status,
+              m.status AS member_status,
+              b.name AS bot_name,
+              b.status AS bot_status,
+              b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id
+       FROM cc_session_participants p
+       JOIN cc_cloud_sessions s ON s.id = p.session_id
+       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
+       LEFT JOIN cc_org_memberships m
+         ON p.participant_type = 'user' AND m.org_id = s.org_id AND m.user_id = p.participant_id
+       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
+       WHERE p.session_id = ANY($1::text[])
+       ORDER BY (p.participant_type = 'user') DESC, p.created_at ASC`,
+      [sessionIds]
+    );
+    return res.rows;
+  }
+
+  private async isUserDmPeerActive(
+    orgId: string,
+    sessionId: string,
+    viewerUserId: string
+  ): Promise<boolean> {
+    const res = await this.db.query<{ user_id: string }>(
+      `SELECT p.participant_id AS user_id
+       FROM cc_session_participants p
+       JOIN cc_users u ON u.id = p.participant_id
+       JOIN cc_org_memberships m ON m.org_id = $1 AND m.user_id = p.participant_id
+       WHERE p.session_id = $2
+         AND p.participant_type = 'user'
+         AND p.participant_id <> $3
+         AND u.status = 'active'
+         AND m.status = 'active'
+       LIMIT 1`,
+      [orgId, sessionId, viewerUserId]
+    );
+    return Boolean(res.rows[0]);
+  }
+
   async listParticipants(
     sessionId: string,
     opts?: { viewerUserId?: string; groupOwnerUserId?: string }
   ): Promise<SessionParticipant[]> {
-    const res = await this.db.query<{
-      participant_type: "user" | "bot";
-      participant_id: string;
-      added_by_user_id: string | null;
-      user_name: string | null;
-      bot_name: string | null;
-      avatar_kind: string | null;
-      avatar_preset_id: string | null;
-      avatar_color: string | null;
-      avatar_asset_id: string | null;
-    }>(
-      `SELECT p.participant_type, p.participant_id, p.added_by_user_id,
-              u.display_name AS user_name,
-              b.name AS bot_name,
-              b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id
-       FROM cc_session_participants p
-       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
-       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
-       WHERE p.session_id = $1
-       ORDER BY (p.participant_type = 'user') DESC, p.created_at ASC`,
-      [sessionId]
-    );
-    return res.rows
-      .filter((r) => (r.participant_type === "user" ? Boolean(r.user_name) : Boolean(r.bot_name)))
-      .map((r) => {
-        const canRemove =
-          Boolean(opts?.groupOwnerUserId) &&
-          Boolean(opts?.viewerUserId) &&
-          !(r.participant_type === "user" && r.participant_id === opts?.viewerUserId) &&
-          (opts?.groupOwnerUserId === opts?.viewerUserId ||
-            r.added_by_user_id === opts?.viewerUserId);
-        return {
-          type: r.participant_type,
-          id: r.participant_id,
-          name: r.participant_type === "user" ? r.user_name! : r.bot_name!,
-          ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
-          ...(opts?.viewerUserId ? { canRemove } : {})
-        };
-      });
+    const rawRows = await this.queryRawParticipants([sessionId]);
+    return mapActiveParticipants(rawRows, opts);
   }
 
   async buildChatSessionSummary(row: ChatSessionRow, viewerUserId: string): Promise<SessionSummary> {
-    const [participants, myStateRes] = await Promise.all([
-      this.listParticipants(row.id, {
-        viewerUserId,
-        groupOwnerUserId: row.kind === "group" ? row.owner_user_id : undefined
-      }),
+    const [rawRows, myStateRes] = await Promise.all([
+      this.queryRawParticipants([row.id]),
       this.db.query<{
         is_unread: boolean;
         is_pinned: boolean;
@@ -757,6 +824,11 @@ export class ChatSessionService {
         [row.id, viewerUserId]
       )
     ]);
+    const participants = mapActiveParticipants(rawRows, {
+      viewerUserId,
+      groupOwnerUserId: row.kind === "group" ? row.owner_user_id : undefined
+    });
+    const readOnly = isUserDmReadOnly(row, rawRows, viewerUserId);
     const mine = myStateRes.rows[0];
     const lastSeq = Number(row.last_seq ?? 0);
     const clearedBeforeSeq = Math.max(0, Number(mine?.cleared_before_seq ?? 0));
@@ -764,7 +836,7 @@ export class ChatSessionService {
       lastSeq > clearedBeforeSeq && row.last_message_preview ? row.last_message_preview : undefined;
     return {
       id: row.id,
-      title: resolveChatSessionTitle(row, participants, viewerUserId),
+      title: resolveChatSessionTitle(row, rawRows, viewerUserId),
       kind: row.kind,
       ...(row.bot_id ? { botId: row.bot_id } : {}),
       ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
@@ -774,6 +846,7 @@ export class ChatSessionService {
       permissionMode: "auto",
       workspaceRoot: "",
       lastSeq,
+      ...(readOnly ? { readOnly: true } : {}),
       isUnread: Boolean(mine?.is_unread ?? false),
       isPinned: Boolean(mine?.is_pinned ?? false),
       isArchived: Boolean(mine?.is_archived ?? false),
@@ -824,61 +897,30 @@ export class ChatSessionService {
     if (res.rows.length === 0) return [];
 
     const sessionIds = res.rows.map((r) => r.id);
-    const partRes = await this.db.query<{
-      session_id: string;
-      participant_type: "user" | "bot";
-      participant_id: string;
-      added_by_user_id: string | null;
-      user_name: string | null;
-      bot_name: string | null;
-      avatar_kind: string | null;
-      avatar_preset_id: string | null;
-      avatar_color: string | null;
-      avatar_asset_id: string | null;
-    }>(
-      `SELECT p.session_id, p.participant_type, p.participant_id, p.added_by_user_id,
-              u.display_name AS user_name, b.name AS bot_name,
-              b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id
-       FROM cc_session_participants p
-       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
-       LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id
-       WHERE p.session_id = ANY($1::text[])
-       ORDER BY (p.participant_type = 'user') DESC, p.created_at ASC`,
-      [sessionIds]
-    );
+    const partRows = await this.queryRawParticipants(sessionIds);
 
-    const ownerBySession = new Map(
-      res.rows.map((r) => [r.id, r.kind === "group" ? r.owner_user_id : undefined])
-    );
-    const partBySession = new Map<string, SessionParticipant[]>();
-    for (const r of partRes.rows) {
-      const name = r.participant_type === "user" ? r.user_name : r.bot_name;
-      if (!name) continue;
-      const list = partBySession.get(r.session_id) ?? [];
-      const groupOwner = ownerBySession.get(r.session_id);
-      const canRemove =
-        Boolean(groupOwner) &&
-        !(r.participant_type === "user" && r.participant_id === userId) &&
-        (groupOwner === userId || r.added_by_user_id === userId);
-      list.push({
-        type: r.participant_type,
-        id: r.participant_id,
-        name,
-        ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
-        canRemove
-      });
-      partBySession.set(r.session_id, list);
+    const rawBySession = new Map<string, RawSessionParticipantRow[]>();
+    for (const r of partRows) {
+      const bucket = rawBySession.get(r.session_id) ?? [];
+      bucket.push(r);
+      rawBySession.set(r.session_id, bucket);
     }
 
     return res.rows.map((row) => {
-      const participants = partBySession.get(row.id) ?? [];
+      const rawRows = rawBySession.get(row.id) ?? [];
+      const participants = mapActiveParticipants(rawRows, {
+        viewerUserId: userId,
+        groupOwnerUserId: row.kind === "group" ? row.owner_user_id : undefined,
+        alwaysIncludeCanRemove: true
+      });
+      const readOnly = isUserDmReadOnly(row, rawRows, userId);
       const lastSeq = Number(row.last_seq ?? 0);
       const clearedBeforeSeq = Math.max(0, Number(row.my_cleared_before_seq ?? 0));
       const visiblePreview =
         lastSeq > clearedBeforeSeq && row.last_message_preview ? row.last_message_preview : undefined;
       return {
         id: row.id,
-        title: resolveChatSessionTitle(row, participants, userId),
+        title: resolveChatSessionTitle(row, rawRows, userId),
         kind: row.kind,
         ...(row.bot_id ? { botId: row.bot_id } : {}),
         ...(row.owner_user_id ? { ownerUserId: row.owner_user_id } : {}),
@@ -888,6 +930,7 @@ export class ChatSessionService {
         permissionMode: "auto",
         workspaceRoot: "",
         lastSeq,
+        ...(readOnly ? { readOnly: true } : {}),
         isUnread: Boolean(row.my_unread),
         isPinned: Boolean(row.my_pinned),
         isArchived: Boolean(row.my_archived),
@@ -1083,6 +1126,12 @@ export class ChatSessionService {
       userId: sender.userId,
       orgId
     });
+    if (row.kind === "user_dm") {
+      const peerActive = await this.isUserDmPeerActive(orgId, row.id, sender.userId);
+      if (!peerActive) {
+        throw new HttpError(403, "PEER_DISABLED", "对方已停用，无法发送新消息。");
+      }
+    }
     const text = input.content.trim();
     const attachments = input.attachments ?? [];
     if (!text && attachments.length === 0) {
@@ -1210,6 +1259,12 @@ export class ChatSessionService {
       userId: actor.userId,
       orgId
     });
+    if (row.kind === "user_dm") {
+      const peerActive = await this.isUserDmPeerActive(orgId, row.id, actor.userId);
+      if (!peerActive) {
+        throw new HttpError(403, "PEER_DISABLED", "对方已停用，无法发送新消息。");
+      }
+    }
     const safeName = path.basename(input.name.trim()) || "attachment";
     const meta = resolveAttachmentMimeAndKind(safeName, input.mimeType);
     const buffer = Buffer.from(input.contentBase64, "base64");
