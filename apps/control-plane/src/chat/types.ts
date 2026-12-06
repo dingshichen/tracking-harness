@@ -69,6 +69,7 @@ export interface ChatSessionRow extends Record<string, unknown> {
   is_unread?: boolean;
   is_pinned?: boolean;
   is_archived?: boolean;
+  is_muted?: boolean;
   created_at: unknown;
   updated_at: unknown;
 }

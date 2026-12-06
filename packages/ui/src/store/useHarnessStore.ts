@@ -5,6 +5,7 @@ import {
   collapseLatestFinalFiles,
   DEFAULT_WORKTREE_BRANCH_PREFIX,
   extractLeadingSlashSkillToken,
+  extractMentionedNames,
   filterCloudAllowedMcpServers,
   filterFinalArtifacts,
   formatSessionExport,
@@ -35,6 +36,8 @@ import {
   type BotTicketAttention,
   type BotTicketCard,
   type BotTicketDetail,
+  type ChatNotificationEvent,
+  type ChatNotificationKind,
   type ClarifyingQuestion,
   type CloudConnectionProviderId,
   type CloudConnectionSummary,
@@ -149,6 +152,7 @@ import type {
 import {
   applyFontScaleToDocument,
   applyThemeToDocument,
+  buildChatNotificationPayload,
   buildTaskNotificationPayload,
   dispatchPlatformNotification,
   isWorkbenchWindowFocused,
@@ -158,6 +162,7 @@ import {
   readScopedActiveSessionId,
   readStoredUiPrefs,
   resolveEffectiveTheme,
+  shouldDispatchChatNotification,
   subscribeSystemTheme,
   UI_PREF_KEYS,
   UI_PREFS_KEY,
@@ -1224,6 +1229,7 @@ export interface HarnessUiState {
   highlightMessageTemporarily: (messageId: string) => void;
   toggleSessionUnread: (sessionId: string) => Promise<void>;
   toggleSessionPin: (sessionId: string) => Promise<void>;
+  toggleSessionMute: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   moveSessionToGroup: (sessionId: string, groupId: string | null) => Promise<void>;
   toggleSessionArchive: (
@@ -1535,6 +1541,7 @@ export interface HarnessUiState {
   stopBotTicket: (botId: string, ticketId: string, reason?: string) => Promise<void>;
   retryBotTicket: (botId: string, ticketId: string) => Promise<void>;
   unsubscribeBotThread: (botId: string, thread: string) => Promise<void>;
+  handleChatNotificationEvent: (event: ChatNotificationEvent) => void;
   applyEventEnvelope: (env: HarnessEventEnvelope) => void;
 }
 
@@ -1562,6 +1569,20 @@ let workspacePrefSeq = 0;
 let cloudBotRefreshSeq = 0;
 const deletingBotIds = new Set<string>();
 const deletedBotIds = new Set<string>();
+const dispatchedChatNotificationKeys = new Set<string>();
+function markChatNotificationDispatched(dedupeKey: string): boolean {
+  if (!dedupeKey || dispatchedChatNotificationKeys.has(dedupeKey)) {
+    return false;
+  }
+  dispatchedChatNotificationKeys.add(dedupeKey);
+  if (dispatchedChatNotificationKeys.size > 500) {
+    const oldest = dispatchedChatNotificationKeys.values().next().value;
+    if (oldest !== undefined) {
+      dispatchedChatNotificationKeys.delete(oldest);
+    }
+  }
+  return true;
+}
 let activeInitTracking: {
   seq: number;
   epoch: number;
@@ -4879,6 +4900,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     cloudBotRefreshSeq += 1;
     deletingBotIds.clear();
     deletedBotIds.clear();
+    dispatchedChatNotificationKeys.clear();
     serverEpoch += 1;
     activeInitTracking = null;
     sideChatReqSeq += 1;
@@ -5561,6 +5583,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     cloudBotRefreshSeq += 1;
     deletingBotIds.clear();
     deletedBotIds.clear();
+    dispatchedChatNotificationKeys.clear();
     serverEpoch += 1;
     const currentSwitchSeq = ++switchExecutionModeSeq;
     activeInitTracking = null;
@@ -8469,6 +8492,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
               updatedAt: detail.session.updatedAt,
               ...(detail.session.control ? { control: detail.session.control } : {}),
               isUnread: wasUnread ? false : item.isUnread,
+              ...(detail.session.isMuted !== undefined ? { isMuted: detail.session.isMuted } : {}),
               worktree: detail.session.worktree
             };
           });
@@ -8560,6 +8584,22 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }));
     syncCurrentBucketMetaToCache(get());
     showToast(nextPinned ? "已置顶对话" : "已取消置顶");
+  },
+
+  toggleSessionMute: async (sessionId: string) => {
+    const { client, sessions, showToast } = get();
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target || !isBotOrGroupSession(target)) return;
+    const nextMuted = !target.isMuted;
+    const updated = await client.call("session.update", {
+      sessionId,
+      isMuted: nextMuted
+    });
+    set((s) => ({
+      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
+    }));
+    syncCurrentBucketMetaToCache(get());
+    showToast(nextMuted ? "已开启免打扰" : "已关闭免打扰");
   },
 
   renameSession: async (sessionId: string, title: string) => {
@@ -11818,6 +11858,71 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   },
 
+  handleChatNotificationEvent: (event: ChatNotificationEvent) => {
+    const state = get();
+    const currentUserId = state.currentUser?.id;
+    const isSelfSender = Boolean(
+      event.senderKind === "user" && currentUserId && event.senderId === currentUserId
+    );
+    if (isSelfSender) return;
+
+    const windowFocused = isWorkbenchWindowFocused();
+    const isViewingConversation =
+      windowFocused &&
+      state.executionMode === "cloud" &&
+      state.activeSessionId === event.sessionId;
+
+    const existingSession = state.sessions.find((item) => item.id === event.sessionId);
+    if (state.executionMode === "cloud") {
+      if (existingSession && !isViewingConversation) {
+        set((s) => ({
+          sessions: s.sessions.map((item) =>
+            item.id === event.sessionId
+              ? {
+                  ...item,
+                  isUnread: true,
+                  updatedAt: event.timestamp || item.updatedAt
+                }
+              : item
+          )
+        }));
+      } else if (!existingSession && state.connected) {
+        void state.refreshSessions();
+      }
+    }
+
+    const effectiveMuted = Boolean(existingSession ? existingSession.isMuted : event.isMuted);
+    if (
+      !shouldDispatchChatNotification({
+        notificationsEnabled: state.notificationsEnabled,
+        isMuted: effectiveMuted,
+        isSelfSender,
+        windowFocused,
+        isViewingConversation
+      })
+    ) {
+      return;
+    }
+
+    const dedupeKey = event.id || `${event.sessionId}:${event.seq}`;
+    if (!markChatNotificationDispatched(dedupeKey)) {
+      return;
+    }
+
+    const resolvedTitle = existingSession?.title || event.sessionTitle;
+    void dispatchPlatformNotification(
+      state.platformBridge,
+      buildChatNotificationPayload({
+        kind: event.kind,
+        sessionId: event.sessionId,
+        sessionKind: event.sessionKind,
+        sessionTitle: resolvedTitle,
+        senderName: event.senderName,
+        seq: event.seq
+      })
+    );
+  },
+
   applyEventEnvelope: (env: HarnessEventEnvelope) => {
     const state = get();
     if (env.sessionId !== state.activeSessionId) return;
@@ -13021,6 +13126,93 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
 
     const afterState = get();
+    const targetSession =
+      afterState.sessions.find((item) => item.id === env.sessionId) ??
+      (afterState.activeEphemeralSession?.id === env.sessionId
+        ? afterState.activeEphemeralSession
+        : undefined);
+    const isImSession = isBotOrGroupSession(targetSession);
+
+    if (!env.replay && isImSession && targetSession) {
+      const imSessionKind = targetSession.kind as "bot_dm" | "user_dm" | "group";
+      const currentUserId = afterState.currentUser?.id;
+      const currentUserName = afterState.currentUser?.displayName?.trim().toLowerCase() ?? "";
+      const windowFocused = isWorkbenchWindowFocused();
+      const isViewingConversation =
+        windowFocused && afterState.activeSessionId === env.sessionId;
+      const participantNames = (targetSession.participants ?? [])
+        .map((p) => p.name)
+        .filter(Boolean);
+
+      let chatNotifyKind: ChatNotificationKind | null = null;
+      let chatSenderName: string | undefined;
+      let isSelfSender = false;
+
+      if (ev.type === "message.user" && ev.sender?.kind === "user") {
+        isSelfSender = Boolean(currentUserId && ev.sender.id === currentUserId);
+        chatSenderName = ev.sender.name;
+        if (imSessionKind === "user_dm") {
+          chatNotifyKind = "user_dm_message";
+        } else if (imSessionKind === "group") {
+          const mentioned = extractMentionedNames(ev.content, participantNames);
+          const isMentioned =
+            mentioned.has("所有人") || (Boolean(currentUserName) && mentioned.has(currentUserName));
+          chatNotifyKind = isMentioned ? "group_mention" : "group_message";
+        }
+      } else if (ev.type === "message.completed" && ev.sender?.kind === "bot") {
+        chatSenderName = ev.sender.name || targetSession.title;
+        if (imSessionKind === "group") {
+          const mentioned = extractMentionedNames(ev.content, participantNames);
+          const isMentioned =
+            mentioned.has("所有人") || (Boolean(currentUserName) && mentioned.has(currentUserName));
+          chatNotifyKind = isMentioned
+            ? "group_mention"
+            : ev.ticketId
+              ? "bot_result"
+              : "bot_reply";
+        } else if (imSessionKind === "bot_dm") {
+          chatNotifyKind = ev.ticketId ? "bot_result" : "bot_reply";
+        }
+      } else if (ev.type === "bot.attention.requested") {
+        if (!ev.attention.recipientUserId || ev.attention.recipientUserId === currentUserId) {
+          chatSenderName = ev.attention.botName || targetSession.title;
+          if (imSessionKind === "bot_dm" || imSessionKind === "group") {
+            chatNotifyKind = "bot_result";
+          }
+        }
+      }
+
+      if (
+        chatNotifyKind &&
+        shouldDispatchChatNotification({
+          notificationsEnabled: afterState.notificationsEnabled,
+          isMuted: Boolean(targetSession.isMuted),
+          isSelfSender,
+          windowFocused,
+          isViewingConversation
+        })
+      ) {
+        const dedupeKey = `${env.sessionId}:${env.seq}`;
+        if (markChatNotificationDispatched(dedupeKey)) {
+          void dispatchPlatformNotification(
+            afterState.platformBridge,
+            buildChatNotificationPayload({
+              kind: chatNotifyKind,
+              sessionId: env.sessionId,
+              sessionKind: imSessionKind,
+              sessionTitle:
+                imSessionKind === "user_dm"
+                  ? chatSenderName || targetSession.title
+                  : targetSession.title,
+              senderName: chatSenderName,
+              seq: env.seq
+            })
+          );
+        }
+      }
+      return;
+    }
+
     let notifyKind: TaskNotificationKind | null = null;
     let notifyDetail: string | undefined;
 

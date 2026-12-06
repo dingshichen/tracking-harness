@@ -1,4 +1,4 @@
-import type { AttachmentRef, BotTicketAttention } from "@tracking-harness/protocol";
+import { extractMentionedNames, type AttachmentRef, type BotTicketAttention } from "@tracking-harness/protocol";
 import { key, type ChannelRef, type Trigger } from "@tracking-harness/superagent-core";
 import type { ControlPlaneDatabase } from "../../db/client.js";
 import { newId } from "../../errors.js";
@@ -20,26 +20,6 @@ import type { OutboxChannelDeliverer } from "../outbox.js";
  * - 写侧将 Outbox 消息落入 cc_chat_events（带 threadRootId、ticketId），并在 attention 时同步发出结构化提问卡片事件。
  * @author ding.shichen
  */
-function escapesRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function mentionedNames(content: string, participantNames: string[]): Set<string> {
-  if (!content.includes("@")) return new Set();
-  const names = [...new Set([...participantNames, "所有人"].map((name) => name.trim()).filter(Boolean))];
-  // 先取同一 @ 后匹配的最长成员名，再判断词尾，避免把长名回退为短名。
-  const alternatives = names.sort((a, b) => b.length - a.length).map(escapesRegex).join("|");
-  const mentions = new Set<string>();
-  for (const match of content.matchAll(new RegExp(`@(${alternatives})`, "gi"))) {
-    const name = match[1]!.toLowerCase();
-    const tail = content.slice(match.index + match[0].length);
-    if (/^(?:$|[\s,，。！？!?:：;；)）\]】])/.test(tail) || (name !== "所有人" && /^\p{Script=Han}/u.test(tail))) {
-      mentions.add(name);
-    }
-  }
-  return mentions;
-}
-
 export async function buildChatTriggersForMessage(params: {
   db: ControlPlaneDatabase;
   session: ChatSessionRow;
@@ -74,7 +54,7 @@ export async function buildChatTriggersForMessage(params: {
       [session.id, session.org_id]
     );
     bots = res.rows.filter((p) => p.participant_type === "bot");
-    if (bots.length > 0) mentions = mentionedNames(content, res.rows.map((p) => p.name));
+    if (bots.length > 0) mentions = extractMentionedNames(content, res.rows.map((p) => p.name));
   }
 
   if (bots.length === 0) return [];
