@@ -182,6 +182,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     init,
     bootstrapControlCenter,
     authStatus,
+    activeOrg,
+    controlCenterClient,
     executionMode,
     refreshSessions,
     refreshActiveCloudSessions,
@@ -312,6 +314,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       document.removeEventListener("visibilitychange", syncRemoteState);
     };
   }, [authStatus, connected, executionMode, refreshActiveCloudSessions, refreshSessions]);
+
+  useEffect(() => {
+    if (
+      authStatus !== "authenticated" ||
+      !currentUser?.id ||
+      typeof controlCenterClient.subscribeChatNotifications !== "function"
+    ) {
+      return;
+    }
+    return controlCenterClient.subscribeChatNotifications((event) => {
+      useHarnessStore.getState().handleChatNotificationEvent(event);
+    });
+  }, [authStatus, activeOrg?.id, currentUser?.id, controlCenterClient]);
 
   const hasBackgroundActiveLocalSession = useMemo(
     () =>

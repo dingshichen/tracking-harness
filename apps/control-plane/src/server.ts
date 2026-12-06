@@ -476,6 +476,7 @@ export async function createControlPlaneServer(
       urlPath.startsWith("/health") ||
       urlPath.startsWith("/internal/ops/") ||
       urlPath.startsWith("/events/") ||
+      urlPath === "/api/me/chat-notifications/stream" ||
       urlPath === "/ws" ||
       urlPath.startsWith("/ws/") ||
       urlPath.startsWith("/vnc/");

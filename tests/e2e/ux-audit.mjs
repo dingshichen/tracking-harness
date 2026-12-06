@@ -7653,7 +7653,7 @@ async function main() {
         await selectCustomOption(
           page,
           page.locator('[data-select-trigger="true"][aria-label="执行权限模式"]'),
-          "ask"
+          "manual"
         );
         await sendPrompt(page, "[write:/remote-approval-173.md] 跨设备审批门禁验证");
 
@@ -25310,6 +25310,304 @@ async function main() {
         }
         for (const bId of createdBotIds40) {
           await rpcCloud40("bot.delete", { botId: bId }, "40-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 41. Issue #402：开启系统通知后，群聊、一对一与 Bot 对话的新消息/点名/跟进结果离屏提醒及单场免打扰
+    await runScenario(scenarios, "41-chat-notifications-and-mute-402", async () => {
+      const rpcCloud41 = async (method, params = {}, id = `41-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`41 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix41 = Date.now();
+      const peerCreds41 = {
+        email: `e2e-peer-402-${suffix41}@tracking-harness.dev`,
+        displayName: "林协同402",
+        password: "PeerPass402!",
+        orgRole: "member"
+      };
+      let ctx41 = null;
+      const createdBotIds41 = [];
+      const createdSessionIds41 = [];
+
+      try {
+        const createPeerRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(peerCreds41)
+        });
+        if (!createPeerRes.ok) {
+          throw new Error(`41 创建成员失败: HTTP ${createPeerRes.status}`);
+        }
+        const peerUser = await createPeerRes.json();
+        const peerUserId41 = peerUser.userId || peerUser.id;
+
+        const peerLoginRes = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: peerCreds41.email, password: peerCreds41.password })
+        });
+        if (!peerLoginRes.ok) {
+          throw new Error(`41 成员登录失败: HTTP ${peerLoginRes.status}`);
+        }
+        const peerAuth41 = await peerLoginRes.json();
+
+        const botCreated41 = await rpcCloud41(
+          "bot.create",
+          { name: "哨兵助手402", instructions: "快速响应并送回结果" },
+          "41-create-bot"
+        );
+        createdBotIds41.push(botCreated41.bot.id);
+        const botDmSessionId41 = botCreated41.session.id;
+
+        const groupCreated41 = await rpcCloud41(
+          "session.create",
+          {
+            kind: "group",
+            title: "值班协同群402",
+            participantUserIds: [peerUserId41],
+            participantBotIds: [botCreated41.bot.id]
+          },
+          "41-create-group"
+        );
+        const groupSessionId41 = groupCreated41.id;
+        createdSessionIds41.push(groupSessionId41);
+
+        const userDmCreated41 = await rpcCloud41(
+          "session.create",
+          { kind: "user_dm", peerUserId: peerUserId41 },
+          "41-create-user-dm"
+        );
+        const userDmSessionId41 = userDmCreated41.id;
+
+        ctx41 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page41 = await ctx41.newPage();
+        attachListeners(page41, "web-41-chat-notifications");
+
+        await page41.addInitScript(() => {
+          window.__thNotifyLog = [];
+          window.__thWindowFocused = true;
+          Object.defineProperty(document, "hasFocus", {
+            configurable: true,
+            value: () => Boolean(window.__thWindowFocused)
+          });
+          class StubNotification {
+            static permission = "granted";
+            static async requestPermission() {
+              return "granted";
+            }
+            constructor(title, options = {}) {
+              this.title = title;
+              this.body = options.body || "";
+              this.tag = options.tag || "";
+              window.__thNotifyLog.push({ title: this.title, body: this.body, tag: this.tag });
+            }
+            close() {}
+          }
+          window.Notification = StubNotification;
+        });
+
+        await page41.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page41.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup41] = await Promise.all([
+          ctx41.waitForEvent("page", { timeout: 15_000 }),
+          page41.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup41.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup41.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup41.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup41.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup41.locator('button[type="submit"]').click();
+        await page41.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebar41 = page41.locator('aside[aria-label="左侧导航栏"]');
+        await sidebar41.locator(`[data-session-id="${groupSessionId41}"]`).waitFor({ state: "visible", timeout: 10_000 });
+        await sidebar41.locator(`[data-session-id="${groupSessionId41}"] button`).first().click();
+        await page41.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("值班协同群402"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await page41.waitForTimeout(300);
+
+        // 1) 前台正在看该群聊时来消息：不得弹窗提醒
+        await rpcCloud41(
+          "session.send",
+          { sessionId: groupSessionId41, content: "SECRET_FOREGROUND_TEXT 前台查看消息" },
+          "41-fg-msg",
+          peerAuth41.accessToken
+        );
+        await page41.waitForFunction(
+          () => (document.body?.innerText || "").includes("前台查看消息"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        const fgCount = await page41.evaluate(() => window.__thNotifyLog.length);
+        if (fgCount !== 0) {
+          throw new Error(`41 前台正在查看对话时不应弹出系统通知，实际收到 ${fgCount} 条`);
+        }
+
+        // 2) 切换为非前台状态：群聊新消息、@点名、一对一新消息、Bot 私聊回复均应收到简洁提醒且不含正文
+        await page41.evaluate(() => {
+          window.__thWindowFocused = false;
+        });
+
+        await rpcCloud41(
+          "session.send",
+          { sessionId: groupSessionId41, content: "SECRET_GROUP_PLAIN_402 请看下群公告" },
+          "41-bg-group-msg",
+          peerAuth41.accessToken
+        );
+        await rpcCloud41(
+          "session.send",
+          { sessionId: groupSessionId41, content: `@${e2eCredentials.displayName || "Admin"} SECRET_GROUP_MENTION_402 麻烦确认` },
+          "41-bg-group-mention",
+          peerAuth41.accessToken
+        );
+        await rpcCloud41(
+          "session.send",
+          { sessionId: userDmSessionId41, content: "SECRET_DM_402 今晚按时发布" },
+          "41-bg-dm-msg",
+          peerAuth41.accessToken
+        );
+        await rpcCloud41(
+          "session.send",
+          { sessionId: botDmSessionId41, content: "你好，请简要打个招呼" },
+          "41-bg-bot-ask"
+        );
+
+        await page41.waitForFunction(
+          () => Array.isArray(window.__thNotifyLog) && window.__thNotifyLog.length >= 4,
+          undefined,
+          { timeout: 25_000 }
+        );
+        const notifyLog41 = await page41.evaluate(() => window.__thNotifyLog);
+        const notifyTextAll = JSON.stringify(notifyLog41);
+        if (
+          notifyTextAll.includes("SECRET_GROUP_PLAIN_402") ||
+          notifyTextAll.includes("SECRET_GROUP_MENTION_402") ||
+          notifyTextAll.includes("SECRET_DM_402") ||
+          notifyTextAll.includes("任务完成") ||
+          notifyTextAll.includes("等待确认")
+        ) {
+          throw new Error(`41 通知正文或用词违反克制规范: ${notifyTextAll}`);
+        }
+        if (
+          !notifyLog41.some((n) => n.title === "值班协同群402" && n.body === "林协同402 发来新消息") ||
+          !notifyLog41.some((n) => n.title === "值班协同群402" && n.body === "林协同402 提到了你") ||
+          !notifyLog41.some((n) => n.title === "林协同402" && n.body === "在私聊中发来新消息") ||
+          !notifyLog41.some((n) => n.title === "哨兵助手402" && /私聊/.test(n.body))
+        ) {
+          throw new Error(`41 未收齐四类通知提醒: ${notifyTextAll}`);
+        }
+
+        // 3) 恢复前台并通过侧栏右键对一对一开启免打扰，验证图标持久化、免打扰不弹通知但保留未读圆点、取消后恢复
+        await page41.evaluate(() => {
+          window.__thWindowFocused = true;
+          window.__thNotifyLog = [];
+        });
+        const dmRow41 = sidebar41.locator(`[data-session-id="${userDmSessionId41}"]`);
+        await dmRow41.waitFor({ state: "visible", timeout: 10_000 });
+        await dmRow41.click({ button: "right" });
+        const menu41 = page41.locator('div[role="menu"][aria-label="上下文菜单"]');
+        await menu41.waitFor({ state: "visible", timeout: 5_000 });
+        await menu41.getByText("免打扰", { exact: true }).click();
+        await dmRow41.locator(`[data-testid="im-session-muted-${userDmSessionId41}"]`).waitFor({ state: "visible", timeout: 5_000 });
+
+        // 切换到群聊并清空该一对一未读后，再后台发送消息验证免打扰不弹窗但未读圆点照常亮起
+        await sidebar41.locator(`[data-session-id="${userDmSessionId41}"] button`).first().click();
+        await page41.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("林协同402"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await dmRow41.locator('[aria-label="未读"]').waitFor({ state: "detached", timeout: 5_000 });
+        await sidebar41.locator(`[data-session-id="${groupSessionId41}"] button`).first().click();
+        await page41.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("值班协同群402"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        await page41.evaluate(() => {
+          window.__thWindowFocused = false;
+          window.__thNotifyLog = [];
+        });
+        await rpcCloud41(
+          "session.send",
+          { sessionId: userDmSessionId41, content: "免打扰测试静音期间消息" },
+          "41-muted-dm-msg",
+          peerAuth41.accessToken
+        );
+        await dmRow41.locator('[aria-label="未读"]').waitFor({ state: "visible", timeout: 10_000 });
+        await page41.waitForTimeout(300);
+        const mutedCount = await page41.evaluate(() => window.__thNotifyLog.length);
+        if (mutedCount !== 0) {
+          throw new Error(`41 免打扰会话仍弹出 ${mutedCount} 条通知`);
+        }
+
+        // 打开右侧详情检查免打扰开关并截图（浅色 + 深色）
+        if ((await page41.locator('[data-testid="im-right-panel"]').count()) === 0) {
+          await sidebar41.getByRole("button", { name: "打开/关闭右侧栏" }).click();
+          await page41.locator('[data-testid="im-right-panel"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await page41.locator('[data-testid="header-im-details-trigger"]').click();
+        await page41.locator('[data-testid="im-detail-mute-toggle"]').waitFor({ state: "visible", timeout: 5_000 });
+
+        await setWorkbenchTheme(page41, "light");
+        await page41.waitForTimeout(150);
+        const lightTelemetry41 = await collectDomTelemetry(page41);
+        const lightShot41 = await snap(page41, "41a-chat-notifications-mute-light.png");
+
+        await setWorkbenchTheme(page41, "dark");
+        await page41.waitForTimeout(150);
+        const darkShot41 = await snap(page41, "41b-chat-notifications-mute-dark.png");
+
+        // 取消免打扰后恢复提醒
+        await dmRow41.click({ button: "right" });
+        await menu41.waitFor({ state: "visible", timeout: 5_000 });
+        await menu41.getByText("取消免打扰", { exact: true }).click();
+        await dmRow41.locator(`[data-testid="im-session-muted-${userDmSessionId41}"]`).waitFor({ state: "detached", timeout: 5_000 });
+        await rpcCloud41(
+          "session.send",
+          { sessionId: userDmSessionId41, content: "取消免打扰后恢复通知" },
+          "41-unmuted-dm-msg",
+          peerAuth41.accessToken
+        );
+        await page41.waitForFunction(
+          () => Array.isArray(window.__thNotifyLog) && window.__thNotifyLog.some((n) => n.title === "林协同402"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        return {
+          lightShot: lightShot41,
+          darkShot: darkShot41,
+          telemetry: lightTelemetry41
+        };
+      } finally {
+        if (ctx41) await ctx41.close().catch(() => {});
+        for (const sid of createdSessionIds41) {
+          await rpcCloud41("session.delete", { sessionId: sid }, "41-clean-session").catch(() => {});
+        }
+        for (const bId of createdBotIds41) {
+          await rpcCloud41("bot.delete", { botId: bId }, "41-clean-bot").catch(() => {});
         }
       }
     });

@@ -360,7 +360,7 @@ export const AppearancePreferencesSection: React.FC<{
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <Bell className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
-                <span className="text-xs font-medium text-fg">任务状态通知</span>
+                <span className="text-xs font-medium text-fg">系统通知</span>
                 {!isDesktop && (
                   <span
                     data-testid="browser-notification-permission-badge"
@@ -384,7 +384,7 @@ export const AppearancePreferencesSection: React.FC<{
                 )}
               </div>
               <p className="text-[11px] leading-snug text-fg-muted">
-                当窗口失焦且助手需要审批、澄清、浏览器接管、执行完成或失败时发送提醒。
+                窗口不在前台时，提醒新消息、被点名、Bot 回复以及任务待处理或结束。
               </p>
               {!isDesktop && notificationsEnabled && browserPermission === "default" && (
                 <Button
@@ -414,7 +414,7 @@ export const AppearancePreferencesSection: React.FC<{
               checked={notificationsEnabled}
               tone={!isDesktop && browserPermission === "denied" ? "warn" : "accent"}
               onCheckedChange={() => void handleToggleNotifications()}
-              aria-label="开启异步任务状态通知"
+              aria-label="开启系统通知"
               data-testid="setting-notifications-toggle"
             />
           </div>

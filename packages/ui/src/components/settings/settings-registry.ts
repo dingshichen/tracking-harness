@@ -331,9 +331,9 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: "appearance-notifications",
     menuId: "appearance",
     anchorId: "appearance-notifications",
-    title: "任务状态通知",
-    description: "窗口失焦且助手需要审批、澄清、接管或执行完成时发送提醒。",
-    keywords: ["notification", "alert", "bell", "通知", "提醒", "桌面通知"]
+    title: "系统通知",
+    description: "窗口不在前台时，提醒新消息、被点名、Bot 回复以及任务待处理或结束。",
+    keywords: ["notification", "alert", "bell", "mute", "通知", "提醒", "桌面通知", "系统通知", "任务状态通知", "免打扰"]
   },
   {
     id: "appearance-prevent-sleep",

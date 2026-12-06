@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  BellOff,
   BookOpen,
   Check,
   ChevronDown,
@@ -224,6 +225,7 @@ export const LeftSidebar: React.FC = () => {
     createNewSession,
     toggleSessionUnread,
     toggleSessionPin,
+    toggleSessionMute,
     renameSession,
     moveSessionToGroup,
     toggleSessionArchive,
@@ -676,6 +678,19 @@ export const LeftSidebar: React.FC = () => {
           void toggleSessionPin(item.id);
         }
       },
+      ...(isImSession
+        ? [
+            {
+              id: "session-mute",
+              label: item.isMuted ? "取消免打扰" : "免打扰",
+              shortcut: "M",
+              shortcutKey: "m",
+              onSelect: () => {
+                void toggleSessionMute(item.id);
+              }
+            }
+          ]
+        : []),
       ...(ownedBot && executionMode === "cloud"
         ? [{ id: "bot-edit", label: "修改", onSelect: () => openBotDialog(ownedBot) }]
         : []),
@@ -887,6 +902,9 @@ export const LeftSidebar: React.FC = () => {
           } else if (k === "p") {
             e.preventDefault();
             void toggleSessionPin(item.id);
+          } else if (k === "m" && isImSession) {
+            e.preventDefault();
+            void toggleSessionMute(item.id);
           } else if (k === "r" && item.kind !== "bot_dm" && item.kind !== "user_dm") {
             e.preventDefault();
             setRenamingSessionId(item.id);
@@ -964,8 +982,15 @@ export const LeftSidebar: React.FC = () => {
         }
         mainTrailing={
           <>
-            {isImSession && (item.isPinned || item.isUnread) && (
+            {isImSession && (item.isPinned || item.isMuted || item.isUnread) && (
               <span className="ml-auto mt-1.5 flex shrink-0 items-center gap-1">
+                {item.isMuted && (
+                  <BellOff
+                    data-testid={`im-session-muted-${item.id}`}
+                    aria-label="已免打扰"
+                    className="h-3 w-3 shrink-0 text-fg-muted"
+                  />
+                )}
                 {item.isPinned && (
                   <Pin
                     data-testid={`im-session-pinned-${item.id}`}

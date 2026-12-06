@@ -396,6 +396,7 @@ export type SessionUpdatePatch = Partial<
     | "isUnread"
     | "isPinned"
     | "isArchived"
+    | "isMuted"
     | "updatedAt"
   >
 > & {
