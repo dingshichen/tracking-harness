@@ -280,15 +280,19 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     expect(searchInput.value).toBe("");
     expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
 
-    // 4. 英文别名搜索 “worktree” 并按 Enter 跳转至对应菜单
+    // 4. 本机模式下英文别名搜索“worktree”并按 Enter 跳转至对应菜单
+    act(() => {
+      useHarnessStore.setState({ executionMode: "local-daemon" });
+    });
+    rerender(<SettingsModal />);
     fireEvent.change(searchInput, { target: { value: "worktree" } });
-    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("2");
+    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("1");
     expect(within(dialog).getByTestId("settings-search-hit-worktree-preferences")).toBeTruthy();
     fireEvent.keyDown(searchInput, { key: "Enter" });
     expect(searchInput.value).toBe("");
     expect(within(dialog).getByTestId("settings-worktree-preferences-section")).toBeTruthy();
 
-    // 5. 本机模式下动态实体名搜索：输入已配置的连接器名称 “Context7” 并点击结果直达 MCP 菜单
+    // 5. 动态实体名搜索：输入已配置的连接器名称 “Context7” 并点击结果直达 MCP 菜单
     act(() => {
       useHarnessStore.setState({ executionMode: "local-daemon" });
     });
@@ -379,6 +383,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
       authStatus: "unauthenticated",
       currentUser: null,
       settings: createTestSettings(),
+      executionMode: "local-daemon",
       settingsModalOpen: true,
       viewDensity: "normal"
     });
@@ -409,8 +414,8 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     fireEvent.click(hit);
     expect(within(dialog).getByTestId("settings-appearance-section")).toBeTruthy();
 
-    // 通过搜索 "remote control" 直达 Git Worktree 中的默认允许远程接管开关 (#168)
-    fireEvent.change(searchInput, { target: { value: "remote control" } });
+    // 通过搜索“远程接管”直达独立工作区中的默认允许远程接管开关 (#168)
+    fireEvent.change(searchInput, { target: { value: "远程接管" } });
     const rcHit = within(dialog).getByTestId("settings-search-hit-remote-control-default");
     fireEvent.click(rcHit);
     expect(within(dialog).getByTestId("settings-worktree-preferences-section")).toBeTruthy();
@@ -439,6 +444,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
       authStatus: "unauthenticated",
       currentUser: null,
       settings: createTestSettings(),
+      executionMode: "local-daemon",
       settingsModalOpen: true,
       updateSettings: updateSettingsSpy as never
     });

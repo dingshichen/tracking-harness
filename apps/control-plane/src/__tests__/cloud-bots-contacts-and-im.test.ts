@@ -477,4 +477,231 @@ describe("Super-agent Cloud Bot contacts directory, user_dm & IM history isolati
     );
     expect(bobStillReads.contentBase64).toBe(SAMPLE_PNG_BASE64);
   }, 30_000);
+
+  it("excludes disabled bots and disabled members from group participants and locks existing user_dm to read-only while preserving history (#381)", async () => {
+    const { baseUrl, adminAuth, alice, bob } = await setupSuperagentCluster();
+
+    const createCarolRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "carol381@test.local",
+        displayName: "王五",
+        password: "UserPass123!",
+        orgRole: "member"
+      })
+    });
+    expect(createCarolRes.status).toBe(201);
+    const carolLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "carol381@test.local", password: "UserPass123!" })
+    });
+    expect(carolLoginRes.status).toBe(200);
+    const carol = (await carolLoginRes.json()) as AuthTokensResponse;
+
+    const botA = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "值班助手A",
+        instructions: "协助值班"
+      })
+    ).bot;
+    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
+      botId: botA.id,
+      shareScope: "org"
+    });
+    const botB = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, bob.accessToken, "bot.create", {
+        name: "Bob助手B",
+        instructions: "协助核对"
+      })
+    ).bot;
+    await rpcCall(baseUrl, bob.accessToken, "bot.update", {
+      botId: botB.id,
+      shareScope: "org"
+    });
+
+    // 由 Bob 发起与 Alice 的一对一，并互发消息与附件
+    const userDm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
+      kind: "user_dm",
+      peerUserId: alice.user.id
+    });
+    const dmUploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${bob.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: userDm.id,
+        name: "bob-history.png",
+        mimeType: "image/png",
+        contentBase64: SAMPLE_PNG_BASE64
+      })
+    });
+    expect(dmUploadRes.status).toBe(200);
+    const dmAtt = (await dmUploadRes.json()) as AttachmentRef;
+
+    await rpcCall(baseUrl, bob.accessToken, "session.send", {
+      sessionId: userDm.id,
+      content: "Bob 私聊历史记录",
+      attachments: [dmAtt]
+    });
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: userDm.id,
+      content: "Alice 收到历史记录"
+    });
+
+    // 建群拉入 Alice、Bob、王五、botA、botB，并产生历史消息
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "停用成员与Bot隔离群",
+      participantUserIds: [bob.user.id, carol.user.id],
+      participantBotIds: [botA.id, botB.id]
+    });
+    await rpcCall(baseUrl, bob.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "Bob 在群里的历史发言"
+    });
+
+    // 停用 botA 并禁用 Bob（同时连带停用 botB）
+    const disableBotRes = await fetch(`${baseUrl}/api/admin/bots/${botA.id}/disable`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(disableBotRes.status).toBe(200);
+    const disableBobRes = await fetch(`${baseUrl}/api/admin/users/${bob.user.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ status: "disabled" })
+    });
+    expect(disableBobRes.status).toBe(200);
+
+    // 1) session.list：停用 Bot 私聊消失；群成员不含停用 Bot 与禁用成员；已有 user_dm 保留且标 readOnly=true 且标题仍为 Bob 姓名「李四」
+    const aliceSessions = await rpcCall<SessionSummary[]>(baseUrl, alice.accessToken, "session.list");
+    expect(aliceSessions.some((s) => s.kind === "bot_dm" && (s.botId === botA.id || s.botId === botB.id))).toBe(false);
+
+    const listedGroup = aliceSessions.find((s) => s.id === group.id);
+    expect(listedGroup).toBeTruthy();
+    expect(listedGroup?.participants?.map((p) => `${p.type}:${p.id}`).sort()).toEqual(
+      [`user:${alice.user.id}`, `user:${carol.user.id}`].sort()
+    );
+
+    const listedUserDm = aliceSessions.find((s) => s.id === userDm.id);
+    expect(listedUserDm).toBeTruthy();
+    expect(listedUserDm?.title).toBe("李四");
+    expect(listedUserDm?.readOnly).toBe(true);
+    expect(listedUserDm?.participants?.map((p) => p.id)).toEqual([alice.user.id]);
+
+    // 2) session.get：群聊与 user_dm 均完整保留历史消息与附件预览，同时成员列表不含禁用对象
+    const groupDetail = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(groupDetail.session.participants?.map((p) => `${p.type}:${p.id}`).sort()).toEqual(
+      [`user:${alice.user.id}`, `user:${carol.user.id}`].sort()
+    );
+    expect(
+      groupDetail.events.some(
+        (env) => env.event.type === "message.user" && env.event.content === "Bob 在群里的历史发言"
+      )
+    ).toBe(true);
+
+    const dmDetail = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: userDm.id
+    });
+    expect(dmDetail.session.title).toBe("李四");
+    expect(dmDetail.session.readOnly).toBe(true);
+    expect(dmDetail.session.participants?.map((p) => p.id)).toEqual([alice.user.id]);
+    expect(
+      dmDetail.events.some(
+        (env) => env.event.type === "message.user" && env.event.content === "Bob 私聊历史记录"
+      )
+    ).toBe(true);
+
+    const dmPreview = await rpcCall<{ kind: string; contentBase64?: string }>(
+      baseUrl,
+      alice.accessToken,
+      "workspace.previewFile",
+      { sessionId: userDm.id, path: dmAtt.path }
+    );
+    expect(dmPreview.kind).toBe("image");
+    expect(dmPreview.contentBase64).toBe(SAMPLE_PNG_BASE64);
+
+    // 3) 拒绝向对方已禁用的 user_dm 发送新消息或上传新附件，拒绝拉入禁用成员/停用 Bot
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: userDm.id,
+        content: "禁用后不应发出"
+      })
+    ).rejects.toThrow(/无法发送新消息/);
+
+    const blockedUploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: userDm.id,
+        name: "blocked.png",
+        mimeType: "image/png",
+        contentBase64: SAMPLE_PNG_BASE64
+      })
+    });
+    expect(blockedUploadRes.status).toBe(403);
+
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.updateParticipants", {
+        sessionId: group.id,
+        addUserIds: [bob.user.id]
+      })
+    ).rejects.toThrow(/已禁用/);
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.updateParticipants", {
+        sessionId: group.id,
+        addBotIds: [botA.id]
+      })
+    ).rejects.toThrow(/停用/);
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.create", {
+        kind: "user_dm",
+        peerUserId: bob.user.id
+      })
+    ).rejects.toThrow();
+
+    // 4) 管理员重新启用 Bob 后，已有 user_dm 解除只读且群成员自动恢复 Bob（停用的 Bot 仍排除）
+    const enableBobRes = await fetch(`${baseUrl}/api/admin/users/${bob.user.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ status: "active" })
+    });
+    expect(enableBobRes.status).toBe(200);
+
+    const restoredDetail = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: userDm.id
+    });
+    expect(restoredDetail.session.readOnly).toBeUndefined();
+    expect(restoredDetail.session.participants?.map((p) => p.id).sort()).toEqual(
+      [alice.user.id, bob.user.id].sort()
+    );
+    const restoredGroup = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(restoredGroup.session.participants?.map((p) => `${p.type}:${p.id}`).sort()).toEqual(
+      [`user:${alice.user.id}`, `user:${bob.user.id}`, `user:${carol.user.id}`].sort()
+    );
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: userDm.id,
+      content: "恢复启用后正常发送"
+    });
+  }, 40_000);
 });

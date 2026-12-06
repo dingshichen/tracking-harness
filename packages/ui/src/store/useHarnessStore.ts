@@ -5953,6 +5953,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         };
       });
       syncCurrentBucketMetaToCache(get());
+      if (get().executionMode === "cloud") {
+        void get().refreshCloudBotsAndMembers();
+      }
       if (!connected && get().cloudSyncStatus === "synced") {
         get().showToast("已重新连接云端工作区");
       }
@@ -8586,6 +8589,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
                 ? { lastMessagePreview: detail.session.lastMessagePreview }
                 : {}),
               ...(detail.session.participants ? { participants: detail.session.participants } : {}),
+              ...(detail.session.readOnly ? { readOnly: true } : { readOnly: undefined }),
               workspaceRoot: detail.session.workspaceRoot,
               updatedAt: detail.session.updatedAt,
               ...(detail.session.control ? { control: detail.session.control } : {}),
@@ -9285,6 +9289,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     }
   ) => {
     const preState = get();
+    if (resolveActiveSession(preState)?.readOnly) {
+      return false;
+    }
     const offlineLocked =
       preState.executionMode === "cloud" &&
       (preState.cloudSyncStatus === "offline" ||
@@ -9632,6 +9639,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
         });
       }
       get().showToast(`发送消息失败：${message}`);
+      if (currentActiveSessForSend?.kind === "user_dm") {
+        void get().refreshSessions().catch(() => {});
+      }
       return false;
     }
   },
@@ -11885,7 +11895,9 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   },
 
   sendThreadReply: async (rootMessageId, content) => {
-    const { activeSessionId, client } = get();
+    const state = get();
+    if (resolveActiveSession(state)?.readOnly) return false;
+    const { activeSessionId, client } = state;
     const trimmed = content.trim();
     if (!activeSessionId || !rootMessageId || !trimmed) return false;
     await client.call("session.send", {

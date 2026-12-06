@@ -25681,6 +25681,421 @@ async function main() {
       }
     });
 
+    // 42. Issue #381：被停用的 Bot 和被禁用的成员不再出现在点名、添加成员、转发目标与群成员名单中，现有一对一保留历史并仅置输入框不可用
+    await runScenario(scenarios, "42-disabled-bot-and-member-im-381", async () => {
+      const rpcCloud41 = async (method, params = {}, id = `41-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`41 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix41 = Date.now();
+      const chenCreds41 = {
+        email: `e2e-chen-381-${suffix41}@tracking-harness.dev`,
+        displayName: "陈同事381",
+        password: "MemberPass381!",
+        orgRole: "member"
+      };
+      const linCreds41 = {
+        email: `e2e-lin-381-${suffix41}@tracking-harness.dev`,
+        displayName: "林同事381",
+        password: "MemberPass381!",
+        orgRole: "member"
+      };
+
+      let ctx41 = null;
+      const createdBotIds41 = [];
+      const createdSessionIds41 = [];
+      const createdUserIds41 = [];
+
+      try {
+        const createUser41 = async (creds) => {
+          const res = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${e2eAuth.accessToken}`
+            },
+            body: JSON.stringify(creds)
+          });
+          if (!res.ok) {
+            throw new Error(`41 创建成员失败 (${creds.displayName}): HTTP ${res.status}`);
+          }
+          const user = await res.json();
+          const uid = user.userId || user.id;
+          createdUserIds41.push(uid);
+          return uid;
+        };
+
+        const chenUserId41 = await createUser41(chenCreds41);
+        const linUserId41 = await createUser41(linCreds41);
+
+        const linLoginRes41 = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: linCreds41.email, password: linCreds41.password })
+        });
+        if (!linLoginRes41.ok) {
+          throw new Error(`41 林同事登录失败: HTTP ${linLoginRes41.status}`);
+        }
+        const linAuth41 = await linLoginRes41.json();
+
+        const activeBotCreated41 = await rpcCloud41(
+          "bot.create",
+          { name: "值班助手381", instructions: "负责日常值班协同" },
+          "41-create-active-bot"
+        );
+        createdBotIds41.push(activeBotCreated41.bot.id);
+
+        const disabledBotCreated41 = await rpcCloud41(
+          "bot.create",
+          { name: "下线助手381", instructions: "即将停用的历史助手" },
+          "41-create-disabled-bot"
+        );
+        createdBotIds41.push(disabledBotCreated41.bot.id);
+
+        const meRes41 = await fetch(`${controlPlaneUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        const meJson41 = await meRes41.json();
+        const myUserId41 = meJson41?.user?.id || "";
+        if (!myUserId41) {
+          throw new Error(`41 获取当前用户 ID 失败: ${JSON.stringify(meJson41)}`);
+        }
+
+        // 由待禁用成员「林同事381」发起与主账号的 user_dm 并互发历史消息
+        const linDm41 = await rpcCloud41(
+          "session.create",
+          { kind: "user_dm", peerUserId: myUserId41 },
+          "41-create-user-dm",
+          linAuth41.accessToken
+        );
+        createdSessionIds41.push(linDm41.id);
+        await rpcCloud41(
+          "session.send",
+          { sessionId: linDm41.id, content: "请核对 381 一对一历史纪要" },
+          "41-send-dm-hist-1",
+          linAuth41.accessToken
+        );
+        await rpcCloud41(
+          "session.send",
+          { sessionId: linDm41.id, content: "好的，我先记下来" },
+          "41-send-dm-hist-2"
+        );
+
+        // 创建群聊包含陈同事、林同事、值班助手、下线助手，并发送群内历史消息与附件
+        const groupCreated41 = await rpcCloud41(
+          "session.create",
+          {
+            kind: "group",
+            title: "停用排除群381",
+            participantUserIds: [chenUserId41, linUserId41],
+            participantBotIds: [activeBotCreated41.bot.id, disabledBotCreated41.bot.id]
+          },
+          "41-create-group"
+        );
+        const groupSessionId41 = groupCreated41.id;
+        createdSessionIds41.push(groupSessionId41);
+
+        const groupUploadRes41 = await fetch(`${controlPlaneUrl}/upload`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            sessionId: groupSessionId41,
+            name: "project-brief-381.txt",
+            contentBase64: Buffer.from("381 群历史文档内容", "utf8").toString("base64"),
+            mimeType: "text/plain"
+          })
+        });
+        if (!groupUploadRes41.ok) {
+          throw new Error(`41 群上传历史附件失败: HTTP ${groupUploadRes41.status}`);
+        }
+        const groupAtt41 = await groupUploadRes41.json();
+        await rpcCloud41(
+          "session.send",
+          { sessionId: groupSessionId41, content: "林同事381 的群内历史发言" },
+          "41-send-grp-hist-lin",
+          linAuth41.accessToken
+        );
+        await rpcCloud41(
+          "session.send",
+          {
+            sessionId: groupSessionId41,
+            content: "群内共享文档已归档",
+            attachments: [groupAtt41]
+          },
+          "41-send-grp-hist-file"
+        );
+
+        ctx41 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page41 = await ctx41.newPage();
+        attachListeners(page41, "web-41-disabled-im");
+        await page41.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page41.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup41] = await Promise.all([
+          ctx41.waitForEvent("page", { timeout: 15_000 }),
+          page41.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup41.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup41.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup41.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup41.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup41.locator('button[type="submit"]').click();
+        await page41.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebar41 = page41.locator('aside[aria-label="左侧导航栏"]');
+        const groupBtn41 = sidebar41.locator(`[data-session-id="${groupSessionId41}"] button`).first();
+        await groupBtn41.waitFor({ state: "visible", timeout: 15_000 });
+        await groupBtn41.click();
+        await page41.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("停用排除群381"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        // 先打开一次转发弹层缓存旧 Bot/成员名单，随后在服务端停用「下线助手381」与禁用「林同事381」
+        const firstFwdBtn41 = page41.locator('[data-testid="artifact-card-forward-btn"]').first();
+        await firstFwdBtn41.waitFor({ state: "visible", timeout: 10_000 });
+        await firstFwdBtn41.click();
+        const preFwd41 = page41.getByTestId("forward-artifact-popover");
+        await preFwd41.waitFor({ state: "visible", timeout: 5_000 });
+        await preFwd41.getByTestId(`forward-target-bot-${disabledBotCreated41.bot.id}`).waitFor({ state: "visible", timeout: 5_000 });
+        await page41.keyboard.press("Escape");
+        await preFwd41.waitFor({ state: "hidden", timeout: 5_000 });
+
+        const disableBotRes41 = await fetch(
+          `${controlPlaneUrl}/api/admin/bots/${encodeURIComponent(disabledBotCreated41.bot.id)}/disable`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+          }
+        );
+        if (!disableBotRes41.ok) {
+          throw new Error(`41 停用 Bot 失败: HTTP ${disableBotRes41.status}`);
+        }
+        const disableUserRes41 = await fetch(
+          `${controlPlaneUrl}/api/admin/users/${encodeURIComponent(linUserId41)}`,
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${e2eAuth.accessToken}`
+            },
+            body: JSON.stringify({ status: "disabled" })
+          }
+        );
+        if (!disableUserRes41.ok) {
+          throw new Error(`41 禁用成员失败: HTTP ${disableUserRes41.status}`);
+        }
+
+        // 1) 切到群聊「成员」页：已停用 Bot 与已禁用成员被剔除，无「已停用」标签，历史消息仍保留
+        await page41.locator('[data-testid="header-group-members-btn"]').click();
+        const membersPane41 = page41.getByTestId("im-right-panel-members");
+        await membersPane41.waitFor({ state: "visible", timeout: 8_000 });
+        await page41.waitForFunction(
+          ({ dBotId, dUserId }) => {
+            const pane = document.querySelector('[data-testid="im-right-panel-members"]');
+            return (
+              Boolean(pane) &&
+              !pane.querySelector(`[data-testid="group-member-row-bot-${dBotId}"]`) &&
+              !pane.querySelector(`[data-testid="group-member-row-user-${dUserId}"]`)
+            );
+          },
+          { dBotId: disabledBotCreated41.bot.id, dUserId: linUserId41 },
+          { timeout: 10_000 }
+        );
+        const membersCheck41 = await page41.evaluate(
+          ({ aBotId, aUserId }) => {
+            const pane = document.querySelector('[data-testid="im-right-panel-members"]');
+            return {
+              hasActiveBot: Boolean(pane?.querySelector(`[data-testid="group-member-row-bot-${aBotId}"]`)),
+              hasActiveUser: Boolean(pane?.querySelector(`[data-testid="group-member-row-user-${aUserId}"]`)),
+              text: pane?.textContent || "",
+              bodyText: document.body?.innerText || ""
+            };
+          },
+          { aBotId: activeBotCreated41.bot.id, aUserId: chenUserId41 }
+        );
+        if (
+          !membersCheck41.hasActiveBot ||
+          !membersCheck41.hasActiveUser ||
+          membersCheck41.text.includes("已停用") ||
+          membersCheck41.text.includes("已禁用") ||
+          !membersCheck41.bodyText.includes("林同事381 的群内历史发言")
+        ) {
+          throw new Error(`41 群成员名单或历史消息断言失败: ${JSON.stringify(membersCheck41)}`);
+        }
+
+        // 2) 添加成员候选不含已停用 Bot 与已禁用成员
+        const addBtn41 = page41.getByTestId("group-members-add-toggle-btn");
+        if ((await addBtn41.count()) > 0) {
+          await addBtn41.click();
+          const addList41 = page41.getByTestId("group-members-add-list");
+          await addList41.waitFor({ state: "visible", timeout: 5_000 });
+          const addText41 = (await addList41.textContent()) || "";
+          if (addText41.includes("下线助手381") || addText41.includes("林同事381")) {
+            throw new Error(`41 添加成员列表仍含已停用对象: ${addText41}`);
+          }
+          await page41.locator('button[aria-label="收起候选成员列表"]').click();
+        }
+
+        // 3) 群聊 @ 点名菜单不含已停用 Bot 与已禁用成员
+        const composer41 = page41.getByTestId("composer-input");
+        await composer41.click();
+        await composer41.fill("@");
+        const mentionMenu41 = page41.getByTestId("group-mention-menu");
+        await mentionMenu41.waitFor({ state: "visible", timeout: 5_000 });
+        const mentionText41 = (await mentionMenu41.textContent()) || "";
+        if (
+          !mentionText41.includes("陈同事381") ||
+          !mentionText41.includes("值班助手381") ||
+          mentionText41.includes("林同事381") ||
+          mentionText41.includes("下线助手381")
+        ) {
+          throw new Error(`41 群聊 @ 点名名单断言失败: ${mentionText41}`);
+        }
+        await composer41.fill("");
+
+        // 4) 转发目标即使此前打开过也不会缓存残留已停用 Bot 或已禁用成员
+        await page41.locator('[data-testid="artifact-card-forward-btn"]').first().click();
+        const fwdPop41 = page41.getByTestId("forward-artifact-popover");
+        await fwdPop41.waitFor({ state: "visible", timeout: 5_000 });
+        await page41.waitForFunction(
+          ({ dBotId, dUserId }) => {
+            const pop = document.querySelector('[data-testid="forward-artifact-popover"]');
+            return (
+              Boolean(pop) &&
+              !pop.querySelector(`[data-testid="forward-target-bot-${dBotId}"]`) &&
+              !pop.querySelector(`[data-testid="forward-target-user-${dUserId}"]`)
+            );
+          },
+          { dBotId: disabledBotCreated41.bot.id, dUserId: linUserId41 },
+          { timeout: 8_000 }
+        );
+        const fwdCheck41 = await page41.evaluate(
+          ({ aBotId, aUserId }) => {
+            const pop = document.querySelector('[data-testid="forward-artifact-popover"]');
+            return {
+              hasActiveBot: Boolean(pop?.querySelector(`[data-testid="forward-target-bot-${aBotId}"]`)),
+              hasActiveUser: Boolean(pop?.querySelector(`[data-testid="forward-target-user-${aUserId}"]`)),
+              text: pop?.textContent || ""
+            };
+          },
+          { aBotId: activeBotCreated41.bot.id, aUserId: chenUserId41 }
+        );
+        if (
+          !fwdCheck41.hasActiveBot ||
+          !fwdCheck41.hasActiveUser ||
+          fwdCheck41.text.includes("下线助手381") ||
+          fwdCheck41.text.includes("林同事381")
+        ) {
+          throw new Error(`41 转发目标名单断言失败: ${JSON.stringify(fwdCheck41)}`);
+        }
+        await page41.keyboard.press("Escape");
+        await fwdPop41.waitFor({ state: "hidden", timeout: 5_000 });
+
+        await setWorkbenchTheme(page41, "light");
+        await page41.waitForTimeout(150);
+        const lightTelemetry41 = await collectDomTelemetry(page41);
+        if (lightTelemetry41.horizontalOverflowPx > 0 || lightTelemetry41.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`41 浅色群成员页遥测异常: ${JSON.stringify(lightTelemetry41)}`);
+        }
+        const lightShot41 = await snap(page41, "41a-disabled-im-group-members-light.png");
+
+        // 5) 刷新页面验证侧栏不再出现已停用 Bot 私聊，现有一对一仍保留且打开只读看记录
+        await page41.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        await sidebar41.locator(`[data-session-id="${linDm41.id}"]`).waitFor({ state: "visible", timeout: 15_000 });
+        if ((await sidebar41.locator(`[data-session-id="${disabledBotCreated41.session.id}"]`).count()) !== 0) {
+          throw new Error("41 侧栏仍残留已停用 Bot 的私聊入口");
+        }
+
+        await sidebar41.locator(`[data-session-id="${linDm41.id}"] button`).first().click();
+        await page41.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim() === "林同事381",
+          undefined,
+          { timeout: 10_000 }
+        );
+        await page41.waitForFunction(
+          () => (document.body?.innerText || "").includes("请核对 381 一对一历史纪要"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        await setWorkbenchTheme(page41, "dark");
+        await page41.waitForTimeout(150);
+        const roAudit41 = await page41.evaluate(() => {
+          const input = document.querySelector('[data-testid="composer-input"]');
+          const attachBtn = document.querySelector('[data-testid="composer-attach-btn"]');
+          const sendBtn = document.querySelector('button[aria-label="发送消息"]');
+          const capsule = document.querySelector('[data-testid="composer-capsule"] [data-readonly="true"]');
+          const mainText = document.querySelector("main")?.innerText || document.body?.innerText || "";
+          return {
+            inputDisabled: input instanceof HTMLTextAreaElement ? input.disabled : false,
+            inputPlaceholder: input instanceof HTMLTextAreaElement ? input.placeholder : null,
+            attachDisabled: attachBtn instanceof HTMLButtonElement ? attachBtn.disabled : false,
+            sendDisabled: sendBtn instanceof HTMLButtonElement ? sendBtn.disabled : false,
+            hasReadOnlyAttr: Boolean(capsule),
+            hasForbiddenCopy: /该成员已被禁用|无法发送|对方已停用|已停用/.test(mainText),
+            hasHistory: mainText.includes("请核对 381 一对一历史纪要") && mainText.includes("好的，我先记下来")
+          };
+        });
+        if (
+          !roAudit41.inputDisabled ||
+          roAudit41.inputPlaceholder !== "" ||
+          !roAudit41.attachDisabled ||
+          !roAudit41.sendDisabled ||
+          !roAudit41.hasReadOnlyAttr ||
+          roAudit41.hasForbiddenCopy ||
+          !roAudit41.hasHistory
+        ) {
+          throw new Error(`41 已禁用成员只读一对一断言失败: ${JSON.stringify(roAudit41)}`);
+        }
+
+        const darkTelemetry41 = await collectDomTelemetry(page41);
+        if (darkTelemetry41.horizontalOverflowPx > 0 || darkTelemetry41.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`41 深色只读一对一遥测异常: ${JSON.stringify(darkTelemetry41)}`);
+        }
+        const darkShot41 = await snap(page41, "41b-disabled-im-dm-readonly-dark.png");
+
+        return {
+          lightShot: lightShot41,
+          darkShot: darkShot41,
+          telemetry: darkTelemetry41
+        };
+      } finally {
+        if (ctx41) await ctx41.close().catch(() => {});
+        for (const sid of createdSessionIds41) {
+          await rpcCloud41("session.delete", { sessionId: sid }, "41-clean-session").catch(() => {});
+        }
+        for (const bId of createdBotIds41) {
+          await rpcCloud41("bot.delete", { botId: bId }, "41-clean-bot").catch(() => {});
+        }
+        for (const uId of createdUserIds41) {
+          await fetch(`${controlPlaneUrl}/api/admin/users/${encodeURIComponent(uId)}`, {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${e2eAuth.accessToken}`
+            },
+            body: JSON.stringify({ status: "disabled" })
+          }).catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

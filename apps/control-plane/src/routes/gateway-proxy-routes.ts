@@ -31,6 +31,7 @@ import {
 import WebSocket from "ws";
 import { extractBearerToken, extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import { isBotDisabled } from "../chat/types.js";
 import { sha256Hex } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
@@ -547,6 +548,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (!record) {
       return reply.status(404).send({ ok: false, error: `Routine not found: ${routineId}` });
     }
+    if (record.botId && deps.superagentOrchestrator) {
+      const bot = await deps.superagentOrchestrator.botDirectory.getBotRow(record.botId);
+      if (!bot || isBotDisabled(bot)) {
+        return reply.status(403).send({ ok: false, error: "该例行任务所属 Bot 已被停用。" });
+      }
+    }
     if (!record.enabled) {
       return reply.status(403).send({ ok: false, error: "Routine is paused or disabled." });
     }
@@ -563,6 +570,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       const triggered = await deps.scheduler.triggerRoutine(routineId, "webhook");
       return { ok: true, ...triggered };
     } catch (err) {
+      if (err instanceof HttpError) {
+        return reply.status(err.statusCode).send({ ok: false, error: err.message });
+      }
       const msg = err instanceof Error ? err.message : String(err);
       const lower = msg.toLowerCase();
       const statusCode = lower.includes("disabled") || lower.includes("paused") ? 403 : 400;
@@ -1449,12 +1459,22 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
 
       if (method === "routine.upsert" && typeof params.id === "string") {
-        const isBot = await deps.runtimeDataService.isUserBotRoutine(
+        const botId = await deps.runtimeDataService.findUserBotRoutineBotId(
           ctx.activeOrg.id,
           ctx.user.id,
           params.id
         );
-        if (isBot) {
+        if (botId) {
+          if (deps.superagentOrchestrator) {
+            const bot = await deps.superagentOrchestrator.botDirectory.getBotRow(botId);
+            if (!bot || isBotDisabled(bot)) {
+              return sendRpcException(
+                reply,
+                rpcId,
+                new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法修改或启用其例行任务。")
+              );
+            }
+          }
           const saved = await deps.runtimeDataService.upsertUserBotRoutine(
             ctx.activeOrg.id,
             ctx.user.id,
@@ -1493,8 +1513,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             params.trigger === "cron" || params.trigger === "webhook"
               ? params.trigger
               : "manual";
-          const res = await deps.scheduler.triggerRoutine(params.id, trig, ctx.user.id);
-          return sendJsonRpcResult(reply, rpcId, res);
+          try {
+            const res = await deps.scheduler.triggerRoutine(params.id, trig, ctx.user.id);
+            return sendJsonRpcResult(reply, rpcId, res);
+          } catch (err) {
+            return sendRpcException(reply, rpcId, err);
+          }
         }
       }
 

@@ -311,11 +311,45 @@ export const BotGroupRightPanel: React.FC<{
     };
   }, [client, librarySessionId, latestFinishedTicket]);
 
-  // 切换到群聊「成员」页时刷新可用成员名单
+  // 切换到群聊「成员」页时刷新可用成员名单与当前群成员列表
   useEffect(() => {
     if (!rightInspectorOpen || !isGroupSession || activeTab !== "members") return;
     void refreshCloudBotsAndMembers();
-  }, [activeSession?.id, activeTab, isGroupSession, refreshCloudBotsAndMembers, rightInspectorOpen]);
+    const sid = activeSession?.id;
+    if (!sid) return;
+    let cancelled = false;
+    void client
+      .call("session.get", { sessionId: sid, limit: 1 })
+      .then((detail) => {
+        if (cancelled) return;
+        const freshSession = detail?.session;
+        if (
+          !freshSession ||
+          freshSession.id !== sid ||
+          !Array.isArray(freshSession.participants)
+        ) {
+          return;
+        }
+        useHarnessStore.setState((s) => {
+          const current = s.sessions.find((item) => item.id === sid);
+          if (
+            !current ||
+            JSON.stringify(current.participants ?? []) === JSON.stringify(freshSession.participants)
+          ) {
+            return s;
+          }
+          return {
+            sessions: s.sessions.map((item) =>
+              item.id === sid ? { ...item, participants: freshSession.participants } : item
+            )
+          };
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession?.id, activeTab, client, isGroupSession, refreshCloudBotsAndMembers, rightInspectorOpen]);
 
   // 点击面板内其他位置时收起按需弹出的行操作/退出菜单
   useEffect(() => {

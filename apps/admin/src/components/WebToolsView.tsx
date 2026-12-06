@@ -839,16 +839,7 @@ export const WebToolsView: React.FC<{
                     策略草稿尚未保存，点击右侧「保存配置」后同步下发
                   </span>
                 </>
-              ) : (
-                <>
-                  <StatusBadge tone="neutral" label="已同步" />
-                  <span className="text-fg-secondary">
-                    {canWrite
-                      ? "当前组织联网策略已与工作区运行时同步"
-                      : "当前组织联网策略已与工作区运行时同步（只读模式）"}
-                  </span>
-                </>
-              )}
+              ) : null}
             </div>
 
             {canWrite && (
@@ -1141,18 +1132,7 @@ export const WebToolsView: React.FC<{
           </form>
         )}
 
-        {providers.length === 0 ? (
-          (!formOpen || !canWrite) && (
-            <div
-              data-testid="web-tool-providers-empty"
-              className="rounded-xl py-8 text-center text-xs text-fg-muted"
-            >
-              {canWrite
-                ? "暂未配置联网工具供应商。点击右上角「新增联网供应商」接入 DeepSeek 网页搜索与抓取 API。"
-                : "当前组织暂未配置联网工具供应商，请联系组织管理员添加。"}
-            </div>
-          )
-        ) : (
+            {providers.length === 0 ? null : (
           <div className="space-y-2.5">
             {providers.map((item) => {
               const meta = WEB_TOOLS_PROVIDER_CATALOG.find((c) => c.type === item.type);

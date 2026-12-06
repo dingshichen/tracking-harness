@@ -69,7 +69,7 @@ export const WorktreePreferencesSection: React.FC<{
       });
       setFeedback({
         ok: true,
-        text: `Git Worktree 与接管偏好已保存：分支前缀 ${validation.normalized}，新建会话${defaultUseDraft ? "默认启用" : "按需启用"}独立 Worktree，${allowRemoteControlDraft ? "默认允许" : "默认关闭"}远程接管。`
+        text: `独立工作区与接管偏好已保存：分支前缀 ${validation.normalized}，新建会话${defaultUseDraft ? "默认启用" : "按需启用"}独立工作区，${allowRemoteControlDraft ? "默认允许" : "默认关闭"}远程接管。`
       });
     } catch (err) {
       setFeedback({
@@ -93,7 +93,7 @@ export const WorktreePreferencesSection: React.FC<{
     ) {
       setFeedback({
         ok: true,
-        text: `当前已处于默认配置（前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，按需启用 Worktree，默认允许远程接管）。`
+        text: `当前已处于默认配置（前缀 ${DEFAULT_WORKTREE_BRANCH_PREFIX}，按需启用独立工作区，默认允许远程接管）。`
       });
       return;
     }
@@ -138,7 +138,7 @@ export const WorktreePreferencesSection: React.FC<{
           {!embedded ? (
             <h3 className="flex items-center gap-1.5 text-sm font-semibold">
               <GitBranch className="h-3.5 w-3.5 text-accent" />
-              <span>Git Worktree 隔离偏好</span>
+              <span>独立工作区偏好</span>
             </h3>
           ) : (
             <h3 className="text-xs font-semibold text-fg">隔离策略与分支前缀</h3>
@@ -175,7 +175,7 @@ export const WorktreePreferencesSection: React.FC<{
               htmlFor="worktree-prefix-input"
               className="text-xs font-medium text-fg"
             >
-              Git Worktree 默认分支前缀
+              独立工作区默认分支前缀
             </label>
             <Badge tone="elevated" size="xs" mono className="border-0 text-fg-muted">
               默认 {DEFAULT_WORKTREE_BRANCH_PREFIX}
@@ -186,7 +186,7 @@ export const WorktreePreferencesSection: React.FC<{
             id="worktree-prefix-input"
             data-testid="worktree-prefix-input"
             type="text"
-            aria-label="Git Worktree 默认分支前缀"
+            aria-label="独立工作区默认分支前缀"
             aria-invalid={!validation.valid}
             aria-describedby={!validation.valid ? "worktree-prefix-error" : undefined}
             placeholder={DEFAULT_WORKTREE_BRANCH_PREFIX}
@@ -225,7 +225,7 @@ export const WorktreePreferencesSection: React.FC<{
         >
           <div className="min-w-0 space-y-1">
             <div className="text-xs font-medium text-fg">
-              新建会话默认启用独立 Worktree
+              新建会话默认启用独立工作区
             </div>
             <p className="text-[10.5px] leading-snug text-fg-muted">
               当挂载了 Git 仓库时，新建对话默认开启独立目录与隔离分支，避免多会话并发修改互相覆盖。
@@ -234,7 +234,7 @@ export const WorktreePreferencesSection: React.FC<{
           <Switch
             checked={defaultUseDraft}
             disabled={busy}
-            aria-label="新建会话默认启用独立 Git Worktree"
+            aria-label="新建会话默认启用独立工作区"
             data-testid="default-worktree-toggle"
             onCheckedChange={(next) => {
               setDefaultUseDraft(next);

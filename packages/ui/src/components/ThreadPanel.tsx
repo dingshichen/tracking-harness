@@ -199,7 +199,10 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
     isTicketActivelyRunning(t)
   );
 
+  const isSessionReadOnly = Boolean(activeSession?.readOnly);
+
   const handleSend = async () => {
+    if (isSessionReadOnly) return;
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setSending(true);
@@ -413,7 +416,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
           rows={2}
           aria-label="回复当前话题"
           data-testid="im-thread-reply-input"
-          disabled={sending}
+          disabled={sending || isSessionReadOnly}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -431,7 +434,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
             size="xs"
             aria-label="发送话题回复"
             data-testid="im-thread-reply-send-btn"
-            disabled={sending || !draft.trim()}
+            disabled={sending || isSessionReadOnly || !draft.trim()}
             onClick={() => void handleSend()}
           >
             {sending ? (

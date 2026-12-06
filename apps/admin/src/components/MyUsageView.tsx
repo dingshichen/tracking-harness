@@ -117,8 +117,8 @@ export const MyUsageView: React.FC<{
       )}
 
       <PanelCard
-        title={`配额使用进度 (${quotas.length})`}
-        subtitle="展示适用于您当前账号与所属组织的实时配额限制"
+        title="配额使用进度"
+        subtitle={undefined}
       >
         {quotas.length === 0 ? (
           <div className="py-4 text-center text-xs text-fg-muted">
@@ -183,11 +183,7 @@ export const MyUsageView: React.FC<{
       {dashboard && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <PanelCard title="按模型统计">
-            {dashboard.byModel.length === 0 ? (
-              <div className="py-4 text-center text-xs text-fg-muted">
-                暂无模型调用记录
-              </div>
-            ) : (
+            {dashboard.byModel.length === 0 ? null : (
               <div className="space-y-2">
                 {dashboard.byModel.map((item) => (
                   <div
@@ -211,11 +207,7 @@ export const MyUsageView: React.FC<{
           </PanelCard>
 
           <PanelCard title="按工作区统计">
-            {dashboard.byWorkspace.length === 0 ? (
-              <div className="py-4 text-center text-xs text-fg-muted">
-                暂无工作区调用记录
-              </div>
-            ) : (
+            {dashboard.byWorkspace.length === 0 ? null : (
               <div className="space-y-2">
                 {dashboard.byWorkspace.map((item) => (
                   <div
@@ -240,12 +232,8 @@ export const MyUsageView: React.FC<{
         </div>
       )}
 
-      <PanelCard title={`近期个人调用流水 (${logs.length})`}>
-        {logs.length === 0 ? (
-          <div className="py-6 text-center text-xs text-fg-muted">
-            暂无调用明细日志
-          </div>
-        ) : (
+      <PanelCard title="近期个人调用流水">
+        {logs.length === 0 ? null : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>

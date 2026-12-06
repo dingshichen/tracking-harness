@@ -354,7 +354,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
     });
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
     const auditorEmpty = await screen.findByTestId("admin-providers-empty");
-    expect(within(auditorEmpty).getByText(/请联系组织管理员添加并发布可用模型/)).toBeTruthy();
+    expect(auditorEmpty.textContent).not.toMatch(/请联系组织管理员|可用模型/);
     expect(screen.queryByTestId("admin-providers-add-btn")).toBeNull();
     expect(screen.queryByTestId("admin-providers-empty-add-btn")).toBeNull();
     expect(screen.queryByRole("button", { name: /新增组织供应商/ })).toBeNull();

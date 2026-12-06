@@ -1110,6 +1110,7 @@ const UserMessageRow: React.FC = () => {
     !activeSessionId || isRunning || isAwaitingInterruptStatus(activeSessionStatus);
 
   const isImSession = isBotOrGroupSession(activeSession);
+  const isReadOnlySession = Boolean(activeSession?.readOnly);
   const isGroupChat = executionMode === "cloud" && activeSession?.kind === "group";
   const isUserDmChat = executionMode === "cloud" && activeSession?.kind === "user_dm";
   const isOtherMember = Boolean(
@@ -1174,6 +1175,7 @@ const UserMessageRow: React.FC = () => {
     : "";
 
   const triggerQuoteReply = (selectedSnippet?: string) => {
+    if (isReadOnlySession) return;
     const resolvedName =
       senderDisplayName ||
       (isOtherMember ? (isUserDmChat ? activeSession?.title || "成员" : "成员") : currentUser?.displayName || "我");
@@ -1249,17 +1251,21 @@ const UserMessageRow: React.FC = () => {
                 void copyTextToClipboard(selected, showToast);
               }
             },
-            {
-              id: "msg-user-quote-sel",
-              label: isImSession ? "引用" : "引用到输入框",
-              onSelect: () => {
-                if (isImSession) {
-                  triggerQuoteReply(selected);
-                } else {
-                  insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
-                }
-              }
-            },
+            ...(!isReadOnlySession
+              ? [
+                  {
+                    id: "msg-user-quote-sel",
+                    label: isImSession ? "引用" : "引用到输入框",
+                    onSelect: () => {
+                      if (isImSession) {
+                        triggerQuoteReply(selected);
+                      } else {
+                        insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+                      }
+                    }
+                  }
+                ]
+              : []),
             { id: "msg-user-div", type: "divider" },
             {
               id: "msg-user-copy-all",
@@ -1281,18 +1287,22 @@ const UserMessageRow: React.FC = () => {
                 void copyTextToClipboard(msgText, showToast, "已复制消息");
               }
             },
-            {
-              id: "msg-user-quote",
-              label: isImSession ? "引用" : "引用到输入框",
-              disabled: isImSession ? !msgText && attachments.length === 0 : !msgText,
-              onSelect: () => {
-                if (isImSession) {
-                  triggerQuoteReply();
-                } else {
-                  insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
-                }
-              }
-            }
+            ...(!isReadOnlySession
+              ? [
+                  {
+                    id: "msg-user-quote",
+                    label: isImSession ? "引用" : "引用到输入框",
+                    disabled: isImSession ? !msgText && attachments.length === 0 : !msgText,
+                    onSelect: () => {
+                      if (isImSession) {
+                        triggerQuoteReply();
+                      } else {
+                        insertIntoComposer(`> ${msgText.replace(/\n/g, "\n> ")}\n\n`, "append");
+                      }
+                    }
+                  }
+                ]
+              : [])
           ]);
           return;
         }
@@ -1580,16 +1590,18 @@ const UserMessageRow: React.FC = () => {
           />
           {isImSession && !storeMessage?.optimistic && (
             <>
-              <button
-                type="button"
-                data-testid={`msg-action-quote-${message.id}`}
-                aria-label="引用消息"
-                onClick={() => triggerQuoteReply()}
-                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-              >
-                <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>引用</span>
-              </button>
+              {!isReadOnlySession && (
+                <button
+                  type="button"
+                  data-testid={`msg-action-quote-${message.id}`}
+                  aria-label="引用消息"
+                  onClick={() => triggerQuoteReply()}
+                  className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                >
+                  <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>引用</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid={`msg-action-thread-${message.id}`}
@@ -1854,13 +1866,16 @@ const AssistantMessageRow: React.FC = () => {
   const imTimeText = isImSession
     ? formatImMessageTime(storeMsg?.createdAt ?? message.createdAt)
     : "";
+  const isReadOnlySession = Boolean(activeSession?.readOnly);
   const canQuoteImMessage = Boolean(
     isImSession &&
+      !isReadOnlySession &&
       !storeMsg?.optimistic &&
       !storeMsg?.isNotice &&
       (Boolean(assistantCopyText) || Boolean(storeMsg?.artifacts?.length))
   );
   const triggerQuoteReply = (selectedSnippet?: string) => {
+    if (isReadOnlySession) return;
     const resolvedName =
       botSenderName || (activeSession?.kind === "bot_dm" ? activeSession.title : "") || "Bot";
     const snippet = formatReplySnippet(
@@ -1921,17 +1936,21 @@ const AssistantMessageRow: React.FC = () => {
                   void copyTextToClipboard(selected, showToast);
                 }
               },
-              {
-                id: "msg-ast-quote",
-                label: isImSession ? "引用" : "引用到输入框",
-                onSelect: () => {
-                  if (isImSession) {
-                    triggerQuoteReply(selected);
-                  } else {
-                    insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
-                  }
-                }
-              },
+              ...(isImSession && isReadOnlySession
+                ? []
+                : [
+                    {
+                      id: "msg-ast-quote",
+                      label: isImSession ? "引用" : "引用到输入框",
+                      onSelect: () => {
+                        if (isImSession) {
+                          triggerQuoteReply(selected);
+                        } else {
+                          insertIntoComposer(`> ${selected.replace(/\n/g, "\n> ")}\n\n`, "append");
+                        }
+                      }
+                    }
+                  ]),
               ...(isImSession
                 ? []
                 : [
@@ -1977,16 +1996,18 @@ const AssistantMessageRow: React.FC = () => {
               }
             },
             ...(isImSession
-              ? [
-                  {
-                    id: "msg-ast-quote-full",
-                    label: "引用",
-                    disabled: !canQuoteImMessage,
-                    onSelect: () => {
-                      triggerQuoteReply();
+              ? isReadOnlySession
+                ? []
+                : [
+                    {
+                      id: "msg-ast-quote-full",
+                      label: "引用",
+                      disabled: !canQuoteImMessage,
+                      onSelect: () => {
+                        triggerQuoteReply();
+                      }
                     }
-                  }
-                ]
+                  ]
               : [
                   {
                     id: "msg-ast-side-open",
@@ -2542,16 +2563,18 @@ const AssistantMessageRow: React.FC = () => {
           />
           {isImSession && !storeMsg?.optimistic && !storeMsg?.isNotice && (
             <>
-              <button
-                type="button"
-                data-testid={`msg-action-quote-${message.id}`}
-                aria-label="引用消息"
-                onClick={() => triggerQuoteReply()}
-                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-              >
-                <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>引用</span>
-              </button>
+              {!isReadOnlySession && (
+                <button
+                  type="button"
+                  data-testid={`msg-action-quote-${message.id}`}
+                  aria-label="引用消息"
+                  onClick={() => triggerQuoteReply()}
+                  className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                >
+                  <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>引用</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid={`msg-action-thread-${message.id}`}
@@ -4161,7 +4184,7 @@ const EmptySessionWelcome: React.FC = () => {
                     ? preset.connectorIds.length > 0
                       ? `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} 连接`
                       : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)}`
-                    : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`
+                    : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} 连接`
                 }
               >
                 <span className="truncate font-medium">{preset.name}</span>
