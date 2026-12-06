@@ -94,10 +94,10 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
 
   const dialogTitle =
     mode === "delete"
-      ? "删除对话并清理 Worktree"
+      ? "删除对话并清理独立工作区"
       : mode === "archive"
-        ? "归档对话并清理 Worktree"
-        : "清理独立 Git Worktree";
+        ? "归档对话并清理独立工作区"
+        : "清理独立工作区";
 
   const confirmButtonText = submitting
     ? mode === "delete"
@@ -180,15 +180,15 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
         <p className="leading-relaxed text-fg-secondary">
           {mode === "delete" ? (
             <>
-              即将永久删除对话「<strong className="text-fg">{session.title}</strong>」，该会话绑定了独立 Git Worktree：
+              即将永久删除对话「<strong className="text-fg">{session.title}</strong>」，该会话绑定了独立工作区：
             </>
           ) : mode === "archive" ? (
             <>
-              即将归档对话「<strong className="text-fg">{session.title}</strong>」，可同步清理关联的独立 Git Worktree：
+              即将归档对话「<strong className="text-fg">{session.title}</strong>」，可同步清理关联的独立工作区：
             </>
           ) : (
             <>
-              即将移除对话「<strong className="text-fg">{session.title}</strong>」绑定的独立 Git Worktree，并将该会话还原至主仓库根目录：
+              即将移除对话「<strong className="text-fg">{session.title}</strong>」绑定的独立工作区，并将该会话还原至主仓库根目录：
             </>
           )}
         </p>
@@ -221,7 +221,7 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
             className="flex items-center gap-2 rounded-xl px-3 py-2 text-[11px] bg-sidebar text-fg-secondary"
           >
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>正在检查 Git Worktree 未提交变更与未合并提交...</span>
+            <span>正在检查独立工作区未提交变更与未合并提交...</span>
           </div>
         )}
 
@@ -230,7 +230,7 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
             role="alert"
             className="rounded-xl px-3 py-2 text-[11px] bg-diff-del-bg border border-diff-del-fg text-diff-del-fg"
           >
-            检查 Worktree 状态失败：{statusError}
+            检查独立工作区状态失败：{statusError}
           </div>
         )}
 
@@ -240,7 +240,7 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
               <div
                 className="rounded-xl px-3 py-2 text-[11px] bg-sidebar border border-subtle text-fg-secondary"
               >
-                该 Worktree 目录已不在磁盘中，确认后将自动执行 <code className="font-code">git worktree prune</code> 清理 Git 注册条目。
+                该独立工作区目录已不在磁盘中，确认后将自动清理关联记录。
               </div>
             )}
 
@@ -252,7 +252,7 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
-                  检测到 <strong>{status.dirtyCount}</strong> 项未提交变更，清理 Worktree 将永久丢弃工作区中的未暂存/未提交修改。
+                  检测到 <strong>{status.dirtyCount}</strong> 项未提交变更，清理独立工作区将永久丢弃工作区中的未暂存/未提交修改。
                 </span>
               </div>
             )}
@@ -312,7 +312,7 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
                 onChange={(e) => setCleanupChecked(e.target.checked)}
               />
               <span className="text-fg">
-                同时安全清理该会话绑定的独立 Git Worktree
+                同时安全清理该会话绑定的独立工作区
               </span>
             </label>
           )}

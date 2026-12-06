@@ -948,11 +948,7 @@ export const ProvidersModelsView: React.FC<{
             </div>
             <div className="max-w-md space-y-1">
               <div className="text-sm font-semibold">尚未配置任何组织供应商</div>
-              <p className="text-xs leading-relaxed text-fg-secondary">
-                {canWrite
-                  ? "配置组织级模型供应商后，可检测上游连通性、拉取模型列表并按全员或指定成员范围发布到工作台使用。"
-                  : "当前组织尚未配置任何模型供应商，请联系组织管理员添加并发布可用模型。"}
-              </p>
+              <div className="text-xs leading-relaxed text-fg-secondary" />
             </div>
             {canWrite && (
               <button
@@ -1089,7 +1085,7 @@ export const ProvidersModelsView: React.FC<{
                     {discovered.length > 0 && canWrite && (
                       <div className="rounded-xl bg-sidebar p-2.5 text-xs">
                         <div className="mb-1.5 text-[11px] font-medium text-fg-secondary">
-                          从上游发现 {discovered.length} 个模型（点击发布到组织目录）：
+                          从上游发现 {discovered.length} 个模型
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {discovered.map((dm) => {
@@ -1143,7 +1139,7 @@ export const ProvidersModelsView: React.FC<{
                     {provModels.length === 0 ? (
                       <div className="rounded-xl bg-sidebar px-3 py-4 text-center text-[11px] text-fg-muted">
                         {canWrite
-                          ? "该供应商暂未发布模型，可点击「新增模型」配置或先「拉取模型」"
+                          ? null
                           : "该供应商暂未发布模型"}
                       </div>
                     ) : (

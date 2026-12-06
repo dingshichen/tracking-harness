@@ -41,7 +41,7 @@ import {
  * @author ding.shichen
  */
 export interface BotDirectoryHooks {
-  onBotDisabled?: (botId: string, dmSessionIds: string[]) => Promise<void> | void;
+  onBotDisabled?: (botId: string, dmSessionIds: string[], routineIds: string[]) => Promise<void> | void;
   onBotDeleted?: (botId: string, dmSessionIds: string[], routineIds: string[]) => Promise<void> | void;
   onSessionsRevoked?: (sessionIds: string[], userIds: string[]) => void;
 }
@@ -952,7 +952,7 @@ export class BotDirectoryService {
     );
     const dmSessionIds = dmRes.rows.map((r) => r.id);
 
-    const transitioned = await this.db.transaction(async (tx) => {
+    const { transitioned, routineIds } = await this.db.transaction(async (tx) => {
       if (options?.skipIfAlreadyDisabled) {
         const upd = await tx.query<{ id: string }>(
           `UPDATE cc_bots
@@ -965,7 +965,7 @@ export class BotDirectoryService {
           [actor.userId, row.id, orgId]
         );
         if (upd.rows.length === 0) {
-          return false;
+          return { transitioned: false, routineIds: [] as string[] };
         }
       } else {
         await tx.query(
@@ -984,6 +984,20 @@ export class BotDirectoryService {
          WHERE bot_id = $1`,
         [row.id]
       );
+      const routineRes = await tx.query<{ id: string }>(
+        "SELECT id FROM cc_routines WHERE org_id = $1 AND bot_id = $2",
+        [orgId, row.id]
+      );
+      const collectedRoutineIds = routineRes.rows.map((r) => r.id);
+      await tx.query(
+        `UPDATE cc_routines
+         SET enabled = FALSE,
+             webhook_enabled = FALSE,
+             updated_at = NOW()
+         WHERE org_id = $1 AND bot_id = $2
+           AND (enabled = TRUE OR webhook_enabled = TRUE)`,
+        [orgId, row.id]
+      );
       if (dmSessionIds.length > 0) {
         await tx.query(
           `UPDATE cc_user_cloud_preferences
@@ -992,7 +1006,7 @@ export class BotDirectoryService {
           [orgId, dmSessionIds]
         );
       }
-      return true;
+      return { transitioned: true, routineIds: collectedRoutineIds };
     });
 
     if (!transitioned) {
@@ -1010,7 +1024,7 @@ export class BotDirectoryService {
       }
     }
 
-    await this.hooks?.onBotDisabled?.(row.id, dmSessionIds);
+    await this.hooks?.onBotDisabled?.(row.id, dmSessionIds, routineIds);
     await this.sandboxManager.stopSandbox(row.runtime_space_id).catch(() => {});
 
     await this.audit.record({

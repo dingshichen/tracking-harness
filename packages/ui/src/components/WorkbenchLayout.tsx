@@ -871,6 +871,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     (event: ClipboardEvent | React.ClipboardEvent<HTMLDivElement>) => {
       const nativeEvent = "nativeEvent" in event ? event.nativeEvent : event;
       if (handledPasteEvents.has(nativeEvent)) return;
+      if (resolveActiveSession(useHarnessStore.getState())?.readOnly) return;
       if (hasOpenModalRef.current || document.querySelector('[data-modal-backdrop="true"]')) return;
       if (!composerAttachmentIngressRef.current) return;
 
@@ -912,7 +913,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, [handleWorkbenchPaste]);
 
   const handleConversationDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
-    if (hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
+    if (activeSession?.readOnly || hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current += 1;
@@ -920,7 +921,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   };
 
   const handleConversationDragOver = (e: React.DragEvent<HTMLDivElement>) => {
-    if (hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
+    if (activeSession?.readOnly || hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.dataTransfer) {
@@ -944,7 +945,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const handleConversationDrop = (e: React.DragEvent<HTMLDivElement>) => {
     dragDepthRef.current = 0;
     setIsFileDragOver(false);
-    if (hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
+    if (activeSession?.readOnly || hasOpenModal || !hasDraggableFiles(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     const extracted = extractFilesFromDataTransfer(e.dataTransfer);

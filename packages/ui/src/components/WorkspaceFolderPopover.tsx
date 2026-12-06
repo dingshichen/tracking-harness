@@ -164,7 +164,7 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
 
   const triggerTitle = useMemo(() => {
     if (activeSession?.worktree) {
-      return `工作目录：${activeSession.worktree.repoRoot}（当前 Worktree：${activeSession.worktree.path}）`;
+      return `工作目录：${activeSession.worktree.repoRoot}（当前独立工作区：${activeSession.worktree.path}）`;
     }
     return currentDisplayRoot ? `工作目录：${currentDisplayRoot}` : "选择工作目录";
   }, [activeSession?.worktree, currentDisplayRoot]);

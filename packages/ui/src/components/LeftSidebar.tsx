@@ -455,6 +455,7 @@ export const LeftSidebar: React.FC = () => {
   }, [executionMode]);
 
   const liveBotIdSet = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
+  const liveUserIdSet = useMemo(() => new Set(orgMembers.map((m) => m.userId)), [orgMembers]);
 
   useEffect(() => {
     setSelectedGroupBotIds((prev) => {
@@ -462,6 +463,13 @@ export const LeftSidebar: React.FC = () => {
       return next.length === prev.length ? prev : next;
     });
   }, [liveBotIdSet]);
+
+  useEffect(() => {
+    setSelectedGroupUserIds((prev) => {
+      const next = prev.filter((id) => liveUserIdSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [liveUserIdSet]);
 
   const groupChatCandidates = useMemo<
     Array<{ key: string; kind: "bot" | "user"; id: string; name: string; avatar?: BotAvatar }>
@@ -2559,7 +2567,8 @@ export const LeftSidebar: React.FC = () => {
               e.preventDefault();
               if (groupChatSubmitting) return;
               const activeBotIds = selectedGroupBotIds.filter((id) => liveBotIdSet.has(id));
-              if (selectedGroupUserIds.length === 0 && activeBotIds.length === 0) {
+              const activeUserIds = selectedGroupUserIds.filter((id) => liveUserIdSet.has(id));
+              if (activeUserIds.length === 0 && activeBotIds.length === 0) {
                 setGroupChatError("请至少选择一位成员");
                 return;
               }
@@ -2569,7 +2578,7 @@ export const LeftSidebar: React.FC = () => {
                 try {
                   await createCloudGroupSession({
                     title: groupChatTitleDraft.trim() || undefined,
-                    participantUserIds: selectedGroupUserIds,
+                    participantUserIds: activeUserIds,
                     participantBotIds: activeBotIds
                   });
                   setGroupChatDialogOpen(false);

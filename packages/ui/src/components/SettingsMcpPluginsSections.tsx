@@ -1350,9 +1350,7 @@ export const SettingsMcpSection: React.FC<{
           ) : (
             <h3 className="text-xs font-semibold text-fg">已配置连接器</h3>
           )}
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            接入本地 Stdio 命令或远程 SSE / Streamable HTTP MCP 服务，支持环境变量、请求头配置与实时连通性测试。
-          </p>
+          <p className="mt-0.5 text-[11px] text-fg-secondary" />
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
@@ -2051,15 +2049,7 @@ export const SettingsMcpSection: React.FC<{
         </div>
       )}
 
-      {mcpServers.length === 0 ? (
-        !mcpFormOpen && (
-          <div
-            className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
-          >
-            暂未配置 MCP 连接器，点击「添加连接器」即可接入本地 Stdio 或远程 HTTP/SSE 服务。
-          </div>
-        )
-      ) : (
+      {mcpServers.length > 0 && (
         <div className="space-y-2">
           {mcpServers.map((srv) => {
             const detailLine =
@@ -2364,7 +2354,7 @@ export const SettingsMcpSection: React.FC<{
 
 /**
  * Settings 弹窗内的 Plugins（轻量化能力包）管理面板：
- * 支持将一组 Skills 与 MCP Connectors 打包为可一键启停的插件，并与引擎及 Context Monitor 同步生效。
+ * 支持将一组 Skills 与连接打包为可一键启停的插件，并保持配置同步生效。
  *
  * @author ding.shichen
  */
@@ -2562,11 +2552,7 @@ export const SettingsPluginsSection: React.FC<{
           ) : (
             <h3 className="text-xs font-semibold text-fg">能力包列表</h3>
           )}
-          {!isCloudMode && (
-            <p className="mt-0.5 text-[11px] text-fg-secondary">
-              将多个 Skills 与 MCP 连接器打包为可一键启停的能力包，并与引擎和上下文监控同步生效。
-            </p>
-          )}
+          {!isCloudMode && null}
         </div>
         {!formOpen && (
           <button
@@ -2694,11 +2680,7 @@ export const SettingsPluginsSection: React.FC<{
                     ? `已关联连接（${selectedMcps.length}）`
                     : `已关联 MCP 连接器（${selectedMcps.length}）`}
                 </div>
-                {mcpServers.length === 0 ? (
-                  <div className="text-[11px] text-fg-muted">
-                    请先在上方添加 MCP 连接器再关联到此插件。
-                  </div>
-                ) : (
+                {mcpServers.length > 0 && (
                   <div className="slim-scroll max-h-36 space-y-1 overflow-y-auto">
                     {mcpServers.map((srv) => {
                       const checked = selectedMcps.includes(srv.id);
@@ -2743,7 +2725,7 @@ export const SettingsPluginsSection: React.FC<{
                 ? showConnectorPicker
                   ? "启用插件（同步关联的 Skills 与连接）"
                   : "启用插件（同步关联的 Skills）"
-                : "启用插件（同步关联的 Skills 与 MCP 连接器）"}
+                : "启用插件"}
             </span>
           </label>
 
@@ -2789,15 +2771,7 @@ export const SettingsPluginsSection: React.FC<{
         </div>
       )}
 
-      {plugins.length === 0 ? (
-        !formOpen && !isCloudMode ? (
-          <div
-            className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
-          >
-            暂未配置插件，点击「添加插件」即可将 Skills 与 MCP 连接器打包管理。
-          </div>
-        ) : null
-      ) : (
+      {plugins.length === 0 ? null : (
         <div className="space-y-2">
           {plugins.map((pl) => (
             <div

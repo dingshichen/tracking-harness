@@ -119,7 +119,13 @@ export class RoutineScheduler {
       webhook_secret_hash: string | null;
       enabled: boolean;
       last_status: "idle" | "running" | "success" | "error";
-    }>("SELECT * FROM cc_routines WHERE enabled = TRUE");
+    }>(
+      `SELECT r.*
+       FROM cc_routines r
+       LEFT JOIN cc_bots b ON b.id = r.bot_id
+       WHERE r.enabled = TRUE
+         AND (r.bot_id IS NULL OR b.status = 'active')`
+    );
 
     for (const row of res.rows) {
       const runAtIso =

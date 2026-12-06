@@ -528,6 +528,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
   const isCloudImSession = isBotOrGroupSession(activeSession);
   const isGroupChatSession = activeSession?.kind === "group";
+  const isSessionReadOnly = Boolean(activeSession?.readOnly);
   const canRunSlashWhileAwaiting =
     !isCloudImSession && isAwaitingInterrupt && isLocalSlashCommand(inputValue);
   const canRunSlashWhileRemoteReadOnly =
@@ -627,6 +628,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     !switchingExecutionMode &&
     !isSwitchingSessionDetail;
   const sendDisabled =
+    isSessionReadOnly ||
     isRunning ||
     switchingExecutionMode ||
     isSwitchingSessionDetail ||
@@ -651,7 +653,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         ? `请先在接管画面完成验证或登录，再交还继续。${slashHintSuffix}`
         : `等待你在上方回答澄清问题后继续。${slashHintSuffix}`;
   const composerPlaceholder =
-    isAwaitingInterrupt && awaitingKind === "takeover"
+    isSessionReadOnly
+      ? ""
+      : isAwaitingInterrupt && awaitingKind === "takeover"
       ? "请先处理上方的待确认提示..."
       : controlRole === "taken_over"
         ? "已在其他设备被接管，请先重新接管此会话..."
@@ -686,7 +690,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const focusComposerInput = useCallback((moveCaretToEnd = false) => {
     const applyFocus = () => {
       const el = inputRef.current;
-      if (!el) return;
+      if (!el || el.disabled) return;
       el.focus({ preventScroll: true });
       if (moveCaretToEnd) {
         const len = el.value.length;
@@ -696,7 +700,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     applyFocus();
     queueMicrotask(() => {
       const el = inputRef.current;
-      if (!el) return;
+      if (!el || el.disabled) return;
       if (document.activeElement !== el || moveCaretToEnd) {
         applyFocus();
       }
@@ -763,6 +767,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   // 响应外部区域（对话引用、代码块、文件树 @路径）向输入框插入文本
   useEffect(() => {
     if (!pendingComposerInsertion) return;
+    if (isSessionReadOnly) {
+      clearPendingComposerInsertion();
+      return;
+    }
     const { text, mode } = pendingComposerInsertion;
     const nextText =
       mode === "replace" || !inputValue.trim()
@@ -774,6 +782,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   }, [
     pendingComposerInsertion,
     inputValue,
+    isSessionReadOnly,
     setComposerText,
     clearPendingComposerInsertion,
     focusComposerInput
@@ -943,7 +952,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         label: isCloudMode
           ? "前往设置管理连接"
           : mcpList.length === 0
-            ? "前往设置添加连接器"
+            ? "添加连接器"
             : "前往设置管理连接器",
         statusText: "",
         enabled: false,
@@ -966,7 +975,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       const manageAction = {
         id: "__manage-plugins-settings__",
         kind: "action" as const,
-        label: "前往设置管理插件",
+        label: "管理插件",
         statusText: "",
         enabled: false,
         onSelect: () => {
@@ -1220,6 +1229,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   };
 
   const canStartAttachmentUpload = (originSessionId: string | null): boolean => {
+    if (isSessionReadOnly) {
+      return false;
+    }
     if (isCloudOfflineReadOnly) {
       if (getEffectiveSessionId() === originSessionId) {
         setUploadError("当前网络已离线，恢复连接后再上传附件。");
@@ -1310,6 +1322,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   const handlePickFiles = async () => {
     closePlusMenu();
+    if (isSessionReadOnly) {
+      return;
+    }
     if (platformBridge.pickFiles) {
       const originSessionId = getEffectiveSessionId();
       setUploadError(null);
@@ -1535,6 +1550,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const runPreSendChecks = (e: {
     preventDefault: () => void;
   }): "blocked" | "attachment-only" | "text" => {
+    if (isSessionReadOnly) {
+      e.preventDefault();
+      return "blocked";
+    }
     if (isRunning || sendingAttachmentsRef.current.has(currentSessionKey)) {
       e.preventDefault();
       return "blocked";
@@ -1976,13 +1995,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
               return (
                 <div className="space-y-1.5 p-1">
-                  <div className="px-2 pt-1 text-[11px] text-fg-muted">
-                    暂未配置 MCP 连接器
-                  </div>
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="前往设置添加连接器"
+                    aria-label="添加连接器"
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -1994,7 +2010,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                     } text-accent`}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span>前往设置添加连接器</span>
+                    <span>添加连接器</span>
                   </button>
                 </div>
               );
@@ -2005,13 +2021,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
               return (
                 <div className="space-y-1.5 p-1">
-                  <div className="px-2 pt-1 text-[11px] text-fg-muted">
-                    当前会话未加载插件
-                  </div>
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="前往设置管理插件"
+                    aria-label="管理插件"
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -2023,16 +2036,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                     } text-accent`}
                   >
                     <Settings className="h-3.5 w-3.5 shrink-0" />
-                    <span>前往设置管理插件</span>
+                    <span>管理插件</span>
                   </button>
                 </div>
               );
             })()
-          ) : activeSubMenuItems.length === 0 ? (
-            <div className="px-2.5 py-2 text-fg-muted">
-              当前会话未加载插件
-            </div>
-          ) : (
+          ) : activeSubMenuItems.length === 0 ? null : (
             <div className="space-y-0.5">
               {activeSubMenuItems.map((item, idx) => {
                 const isSubHighlighted = subMenuFocused && safeSubHl === idx;
@@ -2518,7 +2527,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       )}
 
       {/* #361 Bot 与群聊引用回复条（置于输入框上方，可一键取消，不写入 > 引用符） */}
-      {isCloudImSession && composerReplyTarget && (
+      {isCloudImSession && !isSessionReadOnly && composerReplyTarget && (
         <div
           data-testid="composer-reply-bar"
           className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
@@ -2646,14 +2655,15 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
           data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
+          data-readonly={isSessionReadOnly ? "true" : undefined}
           data-drag-active={effectiveDropActive ? "true" : "false"}
           className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${
             effectiveDropActive
               ? "border-accent ring-2 ring-accent/25"
-              : isAwaitingInterrupt
+              : isSessionReadOnly || isAwaitingInterrupt
                 ? "border-subtle"
                 : "border-strong"
-          }`}
+          }${isSessionReadOnly ? " opacity-60" : ""}`}
         >
           {isCloudImSession ? (
             <button
@@ -2661,8 +2671,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               data-testid="composer-attach-btn"
               aria-label="添加文件或图片"
               title="添加文件或图片 (Ctrl+U)"
+              disabled={isSessionReadOnly}
               onClick={() => void handlePickFiles()}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover text-fg-secondary hover:text-fg"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent text-fg-secondary hover:text-fg"
             >
               <Paperclip className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -2687,14 +2698,21 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
           <ComposerPrimitive.Input
             ref={inputRef}
-            autoFocus
+            autoFocus={!isSessionReadOnly}
+            disabled={isSessionReadOnly}
             data-testid="composer-input"
             aria-label={canControlRunningConversation ? "向运行中的助手发送补充指令" : undefined}
             data-send-shortcut={sendShortcut}
             cancelOnEscape={false}
             submitMode={canControlRunningConversation ? "none" : sendShortcut === "ctrl_enter" ? "ctrlEnter" : "enter"}
             addAttachmentOnPaste={false}
-            placeholder={canControlRunningConversation ? "输入补充指令…" : composerPlaceholder}
+            placeholder={
+              isSessionReadOnly
+                ? ""
+                : canControlRunningConversation
+                  ? "输入补充指令…"
+                  : composerPlaceholder
+            }
             rows={1}
             onChange={(e) => {
               if (syncedDraftKeyRef.current === currentDraftKey) {
@@ -2727,7 +2745,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               }
             }}
             onContextMenu={(e) => {
-              if (!ctxMenu) return;
+              if (!ctxMenu || isSessionReadOnly) return;
               const target = e.currentTarget;
               ctxMenu.openContextMenu(
                 e,
@@ -2761,7 +2779,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 })
               );
             }}
-            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none text-fg"
+            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none text-fg disabled:cursor-not-allowed"
           />
 
           <div ref={stopMenuRootRef} className="relative flex shrink-0 items-center gap-2">
@@ -2949,7 +2967,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               type="button"
               role="checkbox"
               aria-checked={worktreeChecked}
-              aria-label="Worktree"
+              aria-label="独立工作区"
               data-testid="composer-worktree-toggle"
               disabled={hasActiveSessionWorktree}
               title={
@@ -2966,12 +2984,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                 ctxMenu.openContextMenu(e, [
                   {
                     id: "toggle-worktree",
-                    label: pendingSessionUseWorktree ? "关闭 Worktree" : "开启 Worktree",
+                    label: pendingSessionUseWorktree ? "关闭独立工作区" : "开启独立工作区",
                     onSelect: () => setPendingSessionUseWorktree(!pendingSessionUseWorktree)
                   },
                   {
                     id: "worktree-settings",
-                    label: "修改 Worktree 分支前缀...",
+                    label: "修改独立工作区分支前缀...",
                     onSelect: () => openSettings("worktree")
                   }
                 ]);
@@ -2994,7 +3012,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               >
                 {worktreeChecked && <Check className="h-2.5 w-2.5 stroke-[2.75]" />}
               </span>
-              <span>Worktree</span>
+              <span>独立工作区</span>
             </button>
           )}
         </div>

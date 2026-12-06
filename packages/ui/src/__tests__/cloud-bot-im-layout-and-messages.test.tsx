@@ -656,7 +656,9 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
 
       fireEvent.click(within(libList).getByText("notes.md"));
       const inlineFilePreview = await screen.findByTestId("im-library-file-preview");
-      expect(inlineFilePreview.textContent).toContain("内联预览正文");
+      await waitFor(() => {
+        expect(inlineFilePreview.textContent).toContain("内联预览正文");
+      });
       expect(screen.queryByTestId("file-preview-modal")).toBeNull();
 
       fireEvent.keyDown(window, { key: "Escape" });
@@ -1331,6 +1333,328 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
         composerText: "",
         composerReplyTarget: null,
         highlightedMessageId: null
+      });
+    }
+  });
+
+  it("refreshes group members to hide disabled bots/members and keeps read-only user_dm history without extra copy (#381)", async () => {
+    const origState = useHarnessStore.getState();
+    const origClient = origState.client;
+    const origCcClient = origState.controlCenterClient;
+    const origBootstrap = origState.bootstrapControlCenter;
+    const origRefresh = origState.refreshCloudBotsAndMembers;
+    const origShowToast = origState.showToast;
+    const nowIso = "2026-12-06T10:00:00.000Z";
+
+    const grpSession: SessionSummary = {
+      id: "sess_grp_381",
+      title: "成员剔除测试群",
+      kind: "group",
+      ownerUserId: "usr_me",
+      participants: [
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "user", id: "usr_active_381", name: "陈同事" },
+        { type: "user", id: "usr_disabled_381", name: "已禁用同事" },
+        { type: "bot", id: "bot_active_381", name: "值班助手" },
+        { type: "bot", id: "bot_disabled_381", name: "下线助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const readOnlyUserDm: SessionSummary = {
+      id: "sess_dm_ro_381",
+      title: "已禁用同事",
+      kind: "user_dm",
+      participants: [{ type: "user", id: "usr_me", name: "张三" }],
+      readOnly: true,
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+
+    const filteredGroupSession: SessionSummary = {
+      ...grpSession,
+      participants: [
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "user", id: "usr_active_381", name: "陈同事", canRemove: true },
+        { type: "bot", id: "bot_active_381", name: "值班助手", canRemove: true }
+      ]
+    };
+
+    const callSpy = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
+      if (method === "session.list") {
+        return [filteredGroupSession, readOnlyUserDm];
+      }
+      if (method === "bot.list") {
+        return [
+          {
+            id: "bot_active_381",
+            name: "值班助手",
+            instructions: "负责巡检",
+            dmSessionId: "sess_bot_active_381",
+            isOwner: true,
+            shareScope: "org",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          },
+          {
+            id: "bot_candidate_381",
+            name: "新入群助手",
+            instructions: "可添加",
+            dmSessionId: "sess_bot_candidate_381",
+            isOwner: true,
+            shareScope: "org",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          }
+        ];
+      }
+      if (method === "session.get") {
+        if (params.sessionId === grpSession.id) {
+          return {
+            session: filteredGroupSession,
+            events: [
+              {
+                seq: 1,
+                sessionId: grpSession.id,
+                runId: "run_1",
+                timestamp: nowIso,
+                event: {
+                  type: "message.user",
+                  messageId: "msg_grp_u_1",
+                  content: "已禁用同事历史发言",
+                  attachments: [],
+                  sender: { kind: "user", id: "usr_disabled_381", name: "已禁用同事" }
+                }
+              },
+              {
+                seq: 2,
+                sessionId: grpSession.id,
+                runId: "run_2",
+                timestamp: nowIso,
+                event: {
+                  type: "message.completed",
+                  messageId: "msg_grp_b_1",
+                  content: "下线助手历史产出",
+                  sender: { kind: "bot", id: "bot_disabled_381", name: "下线助手" }
+                }
+              }
+            ],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            tickets: [],
+            pendingAttentions: [],
+            libraryFiles: [],
+            hasMoreEvents: false
+          } satisfies SessionDetail;
+        }
+        return {
+          session: readOnlyUserDm,
+          events: [
+            {
+              seq: 1,
+              sessionId: readOnlyUserDm.id,
+              runId: "run_dm_1",
+              timestamp: nowIso,
+              event: {
+                type: "message.user",
+                messageId: "msg_dm_u_1",
+                content: "上次周报发你了",
+                attachments: [],
+                sender: { kind: "user", id: "usr_disabled_381", name: "已禁用同事" }
+              }
+            },
+            {
+              seq: 2,
+              sessionId: readOnlyUserDm.id,
+              runId: "run_dm_2",
+              timestamp: nowIso,
+              event: {
+                type: "message.user",
+                messageId: "msg_dm_u_2",
+                content: "收到，谢谢",
+                attachments: [],
+                sender: { kind: "user", id: "usr_me", name: "张三" }
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          tickets: [],
+          pendingAttentions: [],
+          libraryFiles: [],
+          hasMoreEvents: false
+        } satisfies SessionDetail;
+      }
+      if (method === "session.thread.get") {
+        return {
+          rootEvent: {
+            seq: 1,
+            sessionId: readOnlyUserDm.id,
+            runId: "run_dm_1",
+            timestamp: nowIso,
+            event: {
+              type: "message.user",
+              messageId: "msg_dm_u_1",
+              content: "上次周报发你了",
+              attachments: [],
+              sender: { kind: "user", id: "usr_disabled_381", name: "已禁用同事" }
+            }
+          },
+          events: [],
+          tickets: []
+        };
+      }
+      return {};
+    });
+
+    const listOrgMembersSpy = vi.fn(async () => [
+      { userId: "usr_active_381", displayName: "陈同事" },
+      { userId: "usr_candidate_381", displayName: "新同事" }
+    ]);
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      connected: true,
+      rightInspectorOpen: true,
+      imRightPanelTab: "details",
+      settings: baseSettings,
+      currentUser: {
+        id: "usr_me",
+        email: "zhangsan@test.dev",
+        displayName: "张三",
+        platformRole: "user",
+        status: "active",
+        createdAt: nowIso
+      },
+      sessions: [grpSession, readOnlyUserDm],
+      activeSessionId: null,
+      bots: [],
+      orgMembers: [],
+      bootstrapControlCenter: vi.fn(async () => {}),
+      showToast: vi.fn(),
+      controlCenterClient: Object.assign(
+        Object.create(Object.getPrototypeOf(origCcClient)),
+        origCcClient,
+        {
+          listOrgMembers: listOrgMembersSpy,
+          getBaseUrl: () => "http://127.0.0.1:17721"
+        }
+      ) as never,
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never
+    });
+
+    try {
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(grpSession.id, true);
+      });
+
+      render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      // 1) 群聊切到「成员」页：自动刷新群成员与组织目录，移除已停用 Bot 和禁用成员且不留状态标签，历史消息照常保留
+      fireEvent.click(screen.getByTestId("im-right-tab-members"));
+      const membersPane = await screen.findByTestId("im-right-panel-members");
+      await waitFor(() => {
+        expect(within(membersPane).queryByTestId("group-member-row-bot-bot_disabled_381")).toBeNull();
+        expect(within(membersPane).queryByTestId("group-member-row-user-usr_disabled_381")).toBeNull();
+      });
+      expect(within(membersPane).getByTestId("group-member-row-user-usr_active_381")).toBeTruthy();
+      expect(within(membersPane).getByTestId("group-member-row-bot-bot_active_381")).toBeTruthy();
+      expect(membersPane.textContent).not.toMatch(/已停用|已禁用/);
+      expect(screen.getByText("已禁用同事历史发言")).toBeTruthy();
+      expect(screen.getByText("下线助手历史产出")).toBeTruthy();
+
+      // 2) 添加成员列表与 @ 点名均不含已停用 Bot / 禁用成员
+      fireEvent.click(screen.getByTestId("group-members-add-toggle-btn"));
+      const addList = await screen.findByTestId("group-members-add-list");
+      expect(within(addList).getByTestId("group-add-bot-bot_candidate_381")).toBeTruthy();
+      expect(within(addList).getByTestId("group-add-user-usr_candidate_381")).toBeTruthy();
+      expect(within(addList).queryByTestId("group-add-bot-bot_disabled_381")).toBeNull();
+      expect(within(addList).queryByTestId("group-add-user-usr_disabled_381")).toBeNull();
+
+      const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      fireEvent.change(composerInput, { target: { value: "@" } });
+      const mentionMenu = await screen.findByTestId("group-mention-menu");
+      expect(within(mentionMenu).getByTestId("group-mention-option-陈同事")).toBeTruthy();
+      expect(within(mentionMenu).getByTestId("group-mention-option-值班助手")).toBeTruthy();
+      expect(within(mentionMenu).queryByTestId("group-mention-option-已禁用同事")).toBeNull();
+      expect(within(mentionMenu).queryByTestId("group-mention-option-下线助手")).toBeNull();
+      fireEvent.change(composerInput, { target: { value: "" } });
+
+      // 3) 打开与已禁用成员的现有一对一：保留侧栏和历史记录，无说明文案或横幅，输入框与发送/附件均不可用
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(readOnlyUserDm.id, true);
+      });
+      const sidebar = document.querySelector('aside[aria-label="左侧导航栏"]') as HTMLElement;
+      expect(within(sidebar).getByText("已禁用同事")).toBeTruthy();
+      expect(screen.getByTestId("workbench-header-title").textContent).toBe("已禁用同事");
+      expect(screen.getByText("上次周报发你了")).toBeTruthy();
+      expect(screen.getByText("收到，谢谢")).toBeTruthy();
+
+      expect(document.body.textContent).not.toMatch(/该成员已被禁用|无法发送|对方已停用|已停用/);
+
+      const roInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      const roAttachBtn = screen.getByTestId("composer-attach-btn") as HTMLButtonElement;
+      const roSendBtn = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
+      expect(roInput.disabled).toBe(true);
+      expect(roInput.placeholder).toBe("");
+      expect(roAttachBtn.disabled).toBe(true);
+      expect(roSendBtn.disabled).toBe(true);
+      expect(document.querySelector('[data-readonly="true"]')).toBeTruthy();
+
+      // 悬停动作隐藏引用但保留话题查看；打开话题抽屉后回复输入框同样不可用
+      expect(screen.queryByTestId("msg-action-quote-msg_dm_u_1")).toBeNull();
+      fireEvent.click(screen.getByTestId("msg-action-thread-msg_dm_u_1"));
+      const threadReplyInput = (await screen.findByTestId("im-thread-reply-input")) as HTMLTextAreaElement;
+      const threadReplyBtn = screen.getByTestId("im-thread-reply-send-btn") as HTMLButtonElement;
+      expect(threadReplyInput.disabled).toBe(true);
+      expect(threadReplyBtn.disabled).toBe(true);
+
+      const sendCallsBefore = callSpy.mock.calls.filter(([m]) => m === "session.send").length;
+      const sentMain = await useHarnessStore.getState().sendMessage("不应发送");
+      const sentThread = await useHarnessStore.getState().sendThreadReply("msg_dm_u_1", "不应回复");
+      expect(sentMain).toBe(false);
+      expect(sentThread).toBe(false);
+      expect(callSpy.mock.calls.filter(([m]) => m === "session.send")).toHaveLength(sendCallsBefore);
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        connected: false,
+        client: origClient,
+        controlCenterClient: origCcClient,
+        bootstrapControlCenter: origBootstrap,
+        refreshCloudBotsAndMembers: origRefresh,
+        showToast: origShowToast,
+        sessions: [],
+        activeSessionId: null,
+        bots: [],
+        orgMembers: [],
+        messages: [],
+        activeThreadRootId: null,
+        activeThreadRootEvent: null,
+        activeThreadEvents: [],
+        composerText: "",
+        composerReplyTarget: null
       });
     }
   });

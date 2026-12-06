@@ -160,8 +160,8 @@ export class SuperagentOrchestrator {
     });
 
     this.botDirectory = new BotDirectoryService(db, sandboxManager, audit, this.eventStore, {
-      onBotDisabled: async (botId, dmSessionIds) => {
-        await this.handleBotDisabled(botId, dmSessionIds);
+      onBotDisabled: async (botId, dmSessionIds, routineIds) => {
+        await this.handleBotDisabled(botId, dmSessionIds, routineIds);
       },
       onBotDeleted: async (botId, dmSessionIds, routineIds) => {
         const bot = await this.botDirectory.getBotRow(botId);
@@ -891,8 +891,11 @@ export class SuperagentOrchestrator {
   async enqueueRoutineDue(input: RoutineDuePayload): Promise<{ sessionId: string; runId: string }> {
     const runId = newId("run");
     const bot = await this.botDirectory.getBotRow(input.botId);
-    if (!bot || isBotDisabled(bot)) {
-      return { sessionId: input.targetSessionId, runId };
+    if (!bot) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
+    }
+    if (isBotDisabled(bot)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被停用，无法触发例行任务。");
     }
     const firedAt = new Date().toISOString();
     const trigger = buildRoutineTrigger(input, firedAt);
@@ -1992,7 +1995,28 @@ export class SuperagentOrchestrator {
    * 组织管理员停用 Bot 时收敛其进行中工单、挂起线程与待发送队列，并切断实时会话订阅。
    * @author ding.shichen
    */
-  private async handleBotDisabled(botId: string, dmSessionIds: string[]): Promise<void> {
+  private async handleBotDisabled(
+    botId: string,
+    dmSessionIds: string[],
+    routineIds: string[] = []
+  ): Promise<void> {
+    const disabledRoutinesRes = await this.db.query<{ id: string }>(
+      `UPDATE cc_routines
+       SET enabled = FALSE,
+           webhook_enabled = FALSE,
+           updated_at = NOW()
+       WHERE bot_id = $1
+         AND (enabled = TRUE OR webhook_enabled = TRUE)
+       RETURNING id`,
+      [botId]
+    );
+    const routineIdSet = new Set<string>([
+      ...routineIds,
+      ...disabledRoutinesRes.rows.map((r) => r.id)
+    ]);
+    if (routineIdSet.size > 0) {
+      this.options.onRoutinesDisabled?.(Array.from(routineIdSet));
+    }
     const bot = await this.botDirectory.getBotRow(botId);
     const repo = this.getRepo(botId);
     const openTickets = await repo.tickets.open();

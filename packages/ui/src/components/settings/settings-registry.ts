@@ -115,7 +115,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "账户与安全",
     title: "账户与安全",
-    description: "管理个人显示名称、所属组织切换与当前账号的活跃设备会话。",
+    description: "",
     Icon: User,
     controlCenterOnly: true
   },
@@ -124,7 +124,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "用量与配额",
     title: "用量与配额",
-    description: "查看中控网关配额消耗、模型调用明细、桌面端本地用量及请求日志。",
+    description: "",
     Icon: BarChart3,
     controlCenterOnly: true
   },
@@ -133,7 +133,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "模型与供应商",
     title: "模型与供应商",
-    description: "管理组织托管模型、联网工具、自定义模型供应商与模型目录。",
+    description: "",
     Icon: Cpu
   },
   {
@@ -141,7 +141,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "权限与规则",
     title: "权限与规则",
-    description: "配置默认执行权限模式与按工具粒度的允许 / 询问 / 拒绝规则（支持 * 通配符）。",
+    description: "",
     Icon: Shield
   },
   {
@@ -149,15 +149,15 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "对话与上下文",
     title: "对话与上下文",
-    description: "配置上下文窗口自动压缩触发阈值、预留缓冲与会话自动归档策略。",
+    description: "",
     Icon: MessageSquare
   },
   {
     id: "worktree",
     groupId: "workspace",
-    label: "Git Worktree",
-    title: "Git Worktree",
-    description: "配置在 Git 仓库下新建对话时的独立分支前缀、默认隔离策略与远程接管默认开关。",
+    label: "独立工作区",
+    title: "独立工作区",
+    description: "",
     Icon: GitBranch
   },
   {
@@ -165,7 +165,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "网关与连接",
     title: "网关与连接",
-    description: "查看中控认证连接摘要或配置远程网关 / 本地守护进程服务地址。",
+    description: "",
     Icon: Server
   },
   {
@@ -173,7 +173,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "指令与记忆",
     title: "指令与记忆",
-    description: "编写全局自定义系统指令，在线查看、编辑或启停工作区记忆文件（AGENTS.md / MEMORY.md）。",
+    description: "",
     Icon: FileText
   },
   {
@@ -181,7 +181,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "Skills",
     title: "Skills",
-    description: "按项目级与全局作用域管理已发现的 Skills，支持启停与只读预览 SKILL.md。",
+    description: "",
     Icon: BookOpen
   },
   {
@@ -189,7 +189,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "MCP 连接器",
     title: "MCP 连接器",
-    description: "接入 Stdio、SSE 或 Streamable HTTP MCP 服务，管理模板库、OAuth 授权与连通性测试。",
+    description: "",
     Icon: Plug
   },
   {
@@ -197,7 +197,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "插件",
     title: "插件",
-    description: "将多个 Skills 与 MCP 连接器打包为可一键启停的轻量化能力包。",
+    description: "",
     Icon: Blocks
   }
 ];
@@ -233,9 +233,11 @@ function resolveMenuMetaForContext(
 export function getVisibleSettingsMenus(
   ctx: Pick<SettingsVisibilityContext, "isControlCenterMode" | "isCloudMode">
 ): SettingsMenuMeta[] {
-  return SETTINGS_MENUS.filter((m) => !m.controlCenterOnly || ctx.isControlCenterMode).map((m) =>
-    resolveMenuMetaForContext(m, ctx)
-  );
+  return SETTINGS_MENUS.filter(
+    (m) =>
+      (!m.controlCenterOnly || ctx.isControlCenterMode) &&
+      !(ctx.isCloudMode && m.id === "worktree")
+  ).map((m) => resolveMenuMetaForContext(m, ctx));
 }
 
 export function getSettingsMenuMeta(
@@ -486,8 +488,8 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: "worktree-preferences",
     menuId: "worktree",
     anchorId: "worktree-preferences",
-    title: "Git Worktree 隔离偏好",
-    description: "配置 Git 仓库新建会话时的独立分支前缀与默认隔离启用开关。",
+    title: "独立工作区偏好",
+    description: "",
     keywords: ["git", "worktree", "branch", "prefix", "隔离", "分支", "前缀"]
   },
   {
@@ -535,7 +537,7 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "mcp",
     anchorId: "mcp-connectors",
     title: "MCP 连接器与 OAuth 授权",
-    description: "配置 Stdio、SSE 或 Streamable HTTP 连接器、环境变量/请求头及模板库。",
+    description: "",
     keywords: ["mcp", "connector", "stdio", "sse", "http", "oauth", "template", "连接器", "模板", "测试"],
     isVisible: (ctx) => !ctx.isCloudMode
   },
@@ -553,7 +555,7 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "plugins",
     anchorId: "plugins-packs",
     title: "插件与能力包",
-    description: "创建、编辑、启停将多个 Skills 与 MCP 连接器打包组合的插件。",
+    description: "",
     keywords: ["plugin", "plugins", "bundle", "插件", "能力包"],
     isVisible: (ctx) => !ctx.isCloudMode
   },
