@@ -603,7 +603,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     awaitingKind === "approval"
       ? `等待你在上方批准工具执行后继续。${slashHintSuffix}`
       : awaitingKind === "takeover"
-        ? `请先在接管画面完成验证或登录并交还 Agent 后再继续。${slashHintSuffix}`
+        ? `请先在接管画面完成验证或登录，再交还继续。${slashHintSuffix}`
         : `等待你在上方回答澄清问题后继续。${slashHintSuffix}`;
   const composerPlaceholder =
     isAwaitingInterrupt && awaitingKind === "takeover"
@@ -2458,16 +2458,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         <div
           className="mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-accent-soft border border-accent text-fg"
         >
-          <span>
-            {authStatus === "authenticated" && executionMode === "cloud"
-              ? "当前尚未分配可用组织模型，请联系管理员发布模型或前往设置查看。"
-              : "暂未配置可用模型，请先在设置中添加供应商并启用模型。"}
-          </span>
+          <span>暂未配置可用模型</span>
           <button
             type="button"
             onClick={() => {
               setModelWarning(false);
-              setModalOpen("settings", true);
+              openSettings("providers");
             }}
             className="shrink-0 rounded-lg px-2.5 py-1 font-medium text-on-solid bg-accent"
           >

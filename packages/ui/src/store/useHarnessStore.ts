@@ -7136,12 +7136,12 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       }
 
       const msg = environment?.vncAvailable
-        ? "当前未能获取到沙箱桌面 VNC 地址，请稍后重试。"
-        : "当前运行环境未启用远程沙箱桌面（noVNC）。";
+        ? "当前未能获取到远程桌面连接地址，请稍后重试。"
+        : "当前运行环境未启用远程桌面。";
       set({ desktopVncConnecting: false, desktopVncError: msg });
       return null;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "连接沙箱桌面失败，请重试。";
+      const msg = err instanceof Error ? err.message : "连接远程桌面失败，请重试。";
       set({ desktopVncConnecting: false, desktopVncError: msg });
       return null;
     }

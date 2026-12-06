@@ -58,7 +58,6 @@ import {
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
-  formatPermissionModeLabel,
   formatSandboxStatusLabel,
   formatSessionStatusLabel,
   formatSessionTitleForDisplay
@@ -504,7 +503,10 @@ export const LeftSidebar: React.FC = () => {
     ? `账户菜单：${accountDisplayName} · ${environmentSubLabel}`
     : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
-  const canUseWorktree = isEnvironmentGitRepo(environment);
+  const canUseWorktree =
+    executionMode !== "cloud" &&
+    environment?.mode !== "sandbox" &&
+    isEnvironmentGitRepo(environment);
   const canSwitchCloudMode =
     canSwitchCloudExecutionMode(platformBridge) && Boolean(currentUser);
 
@@ -954,7 +956,7 @@ export const LeftSidebar: React.FC = () => {
               >
                 <GitBranch
                   className="h-3 w-3 text-accent"
-                  aria-label="独立 Git Worktree"
+                  aria-label="独立工作区"
                 />
               </span>
             )}
@@ -1187,24 +1189,11 @@ export const LeftSidebar: React.FC = () => {
           />
         </SidebarListRow>
 
-        {!isCollapsed &&
-          (inCloudChatSection ? (
-            groupItems.length > 0 && (
-              <div className="space-y-0.5 pl-2">
-                {groupItems.map(renderSessionRow)}
-              </div>
-            )
-          ) : (
-            <div className="space-y-0.5">
-              {groupItems.length === 0 ? (
-                <div className="px-2.5 py-1 text-[11px] text-fg-muted">
-                  暂无对话
-                </div>
-              ) : (
-                groupItems.map(renderSessionRow)
-              )}
-            </div>
-          ))}
+        {!isCollapsed && groupItems.length > 0 && (
+          <div className={inCloudChatSection ? "space-y-0.5 pl-2" : "space-y-0.5"}>
+            {groupItems.map(renderSessionRow)}
+          </div>
+        )}
       </div>
     );
   };
@@ -1563,59 +1552,54 @@ export const LeftSidebar: React.FC = () => {
           }}
           leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
           actions={
-            executionMode !== "cloud" || canUseWorktree ? (
+            executionMode !== "cloud" ? (
               <>
-                {executionMode !== "cloud" && (
-                  <>
-                    <SidebarRowActionButton
-                      tone="secondary"
-                      data-testid="sidebar-new-ephemeral-session-btn"
-                      aria-label="新建临时会话"
-                      title="新建临时会话"
-                      onClick={() => {
-                        setNewPresetMenuOpen(false);
-                        void createNewSession({ isEphemeral: true });
-                      }}
-                    >
-                      <EyeOff className="h-3.5 w-3.5" />
-                    </SidebarRowActionButton>
-                    {presets.length > 0 && (
-                      <DropdownButton
-                        aria-label="从环境预设新建对话"
-                        menuAriaLabel="新建对话预设列表"
-                        title="从预设新建"
-                        variant="rowAction"
-                        size="iconXs"
-                        hideChevron
-                        open={newPresetMenuOpen}
-                        onOpenChange={setNewPresetMenuOpen}
-                        placement="bottom-end"
-                        triggerClassName="shrink-0"
-                        menuClassName="w-60"
-                        icon={<ChevronDown className="h-3.5 w-3.5" />}
-                        groups={[
-                          {
-                            id: "presets",
-                            label: "选择预设发起对话",
-                            items: presets.map((preset) => ({
-                              id: preset.id,
-                              label: preset.name,
-                              description: `${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`,
-                              ariaLabel: `使用预设 ${preset.name} 新建对话`,
-                              onSelect: () => startSessionWithPreset(preset.id)
-                            }))
-                          }
-                        ]}
-                      />
-                    )}
-                  </>
+                <SidebarRowActionButton
+                  tone="secondary"
+                  data-testid="sidebar-new-ephemeral-session-btn"
+                  aria-label="新建临时会话"
+                  title="新建临时会话"
+                  onClick={() => {
+                    setNewPresetMenuOpen(false);
+                    void createNewSession({ isEphemeral: true });
+                  }}
+                >
+                  <EyeOff className="h-3.5 w-3.5" />
+                </SidebarRowActionButton>
+                {presets.length > 0 && (
+                  <DropdownButton
+                    aria-label="从环境预设新建对话"
+                    menuAriaLabel="新建对话预设列表"
+                    title="从预设新建"
+                    variant="rowAction"
+                    size="iconXs"
+                    hideChevron
+                    open={newPresetMenuOpen}
+                    onOpenChange={setNewPresetMenuOpen}
+                    placement="bottom-end"
+                    triggerClassName="shrink-0"
+                    menuClassName="w-60"
+                    icon={<ChevronDown className="h-3.5 w-3.5" />}
+                    groups={[
+                      {
+                        id: "presets",
+                        label: "选择预设发起对话",
+                        items: presets.map((preset) => ({
+                          id: preset.id,
+                          label: preset.name,
+                          ariaLabel: `使用预设 ${preset.name} 新建对话`,
+                          onSelect: () => startSessionWithPreset(preset.id)
+                        }))
+                      }
+                    ]}
+                  />
                 )}
                 {canUseWorktree && (
                   <SidebarRowActionButton
                     tone="accent"
                     data-testid="sidebar-new-worktree-session-btn"
-                    aria-label="新建 Worktree 对话"
-                    title="新建 Worktree 对话"
+                    aria-label="新建独立工作区对话"
+                    title="新建独立工作区对话"
                     onClick={() => {
                       setNewPresetMenuOpen(false);
                       void createNewSession({ useWorktree: true });
@@ -1806,8 +1790,8 @@ export const LeftSidebar: React.FC = () => {
           );
         })()}
 
-        {isListLoading ? (
-          showListSkeleton ? (
+        {isListLoading &&
+          (showListSkeleton ? (
             <SessionListSkeleton />
           ) : (
             <div
@@ -1819,16 +1803,7 @@ export const LeftSidebar: React.FC = () => {
             >
               <span className="sr-only">加载中</span>
             </div>
-          )
-        ) : (
-          !isCloudGroupedMode &&
-          sessions.length === 0 &&
-          (executionMode !== "local-daemon" || activeCloudSessions.length === 0) && (
-            <div className="px-2.5 py-6 text-center text-xs text-fg-muted">
-              <div>暂无对话记录</div>
-            </div>
-          )
-        )}
+          ))}
 
         {pinnedSessions.length > 0 && (
           <div className="mb-3">
@@ -2275,7 +2250,7 @@ export const LeftSidebar: React.FC = () => {
           >
             <div className="space-y-1.5">
               <label className="block text-[11px] font-medium text-fg-secondary">
-                分组名称
+                名称
               </label>
               <input
                 type="text"
@@ -2283,7 +2258,6 @@ export const LeftSidebar: React.FC = () => {
                 aria-label="分组名称"
                 value={groupNameInput}
                 onChange={(e) => setGroupNameInput(e.target.value)}
-                placeholder="输入分组名称（如：产品架构研究、专项代码重构）"
                 className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
               />
             </div>
@@ -2292,35 +2266,33 @@ export const LeftSidebar: React.FC = () => {
               <>
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-medium text-fg-secondary">
-                    分组简介（可选）
+                    简介
                   </label>
                   <input
                     type="text"
                     aria-label="分组简介"
                     value={groupDescInput}
                     onChange={(e) => setGroupDescInput(e.target.value)}
-                    placeholder="简述该分组的目标或研究范围"
                     className="w-full rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
                   />
                 </div>
 
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-medium text-fg-secondary">
-                    专属系统指令（可选）
+                    指令
                   </label>
                   <textarea
                     rows={4}
                     aria-label="分组专属指令"
                     value={groupInstructionsInput}
                     onChange={(e) => setGroupInstructionsInput(e.target.value)}
-                    placeholder="可选，仅对该分组会话生效"
                     className="w-full resize-y rounded-xl px-3 py-2 text-xs leading-relaxed outline-none bg-composer border border-subtle"
                   />
                 </div>
 
                 <div className="space-y-2">
                   <label className="block text-[11px] font-medium text-fg-secondary">
-                    关联参考资料（工作区文件路径）
+                    参考资料
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -2334,7 +2306,6 @@ export const LeftSidebar: React.FC = () => {
                           addGroupReferencePath(groupRefPathDraft);
                         }
                       }}
-                      placeholder="例如：docs/architecture.md"
                       className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none bg-composer border border-subtle"
                     />
                     <Button
@@ -2355,7 +2326,7 @@ export const LeftSidebar: React.FC = () => {
                       controlSize="sm"
                       fullWidth
                       value=""
-                      placeholder="从当前工作区文件中快速选择..."
+                      placeholder="选择文件"
                       onValueChange={(val) => {
                         if (val) {
                           addGroupReferencePath(val);

@@ -107,7 +107,7 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "常规与外观",
     title: "常规与外观",
-    description: "配置主题外观、正文字号缩放、对话视图密度、消息发送快捷键与后台任务提醒。",
+    description: "",
     Icon: SlidersHorizontal
   },
   {

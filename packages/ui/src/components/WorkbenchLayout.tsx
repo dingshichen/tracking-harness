@@ -952,7 +952,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return (
       <>
         <LoginView platformBridge={platformBridge} />
-        <DesktopUpdateBanner />
+        <DesktopUpdateBanner placement="floating" />
       </>
     );
   }
@@ -1302,6 +1302,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
 
+        <DesktopUpdateBanner placement="workbench" />
+
         {/* Elastic Multi-Panel Workspace Area */}
         <div ref={workspaceRef} className="flex min-h-0 flex-1 overflow-hidden">
           {renderFilesPane && <FileTreePane onAttachFile={handleAttachWorkspaceFile} />}
@@ -1599,7 +1601,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <OrgShareModal />
       <OrgSharePreviewModal />
       <FilePreviewModal />
-      <DesktopUpdateBanner />
       {worktreeCleanupModal && (
         <WorktreeCleanupDialog
           session={worktreeCleanupModal.session}
