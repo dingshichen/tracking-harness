@@ -376,3 +376,37 @@ export function formatBusyReasonLabel(reason: string): string {
       return reason;
   }
 }
+
+export function formatAdminBotStatusLabel(status: string): string {
+  switch (status) {
+    case "active":
+      return "正常";
+    case "disabled":
+      return "已停用";
+    default:
+      return status;
+  }
+}
+
+export function formatAdminBotHealthIssueLabel(issue: string): string {
+  switch (issue) {
+    case "offline":
+      return "掉线";
+    case "error":
+      return "异常";
+    default:
+      return issue;
+  }
+}
+
+export function formatBotShareScopeLabel(scope: string | undefined): string {
+  switch (scope) {
+    case "org":
+      return "全组织";
+    case "users":
+      return "指定成员";
+    case "private":
+    default:
+      return "仅创建者";
+  }
+}

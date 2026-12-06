@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_MCP_SECURITY_POLICY,
+  type AdminBotProfile,
+  type AdminBotSummary,
   type AdminOverviewStats,
   type AuditLogRecord,
   type AuthSessionSummary,
@@ -202,6 +204,7 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
       orgRole: "org_admin",
       userStatus: "active",
       memberStatus: "active",
+      botCount: 1,
       createdAt: now
     },
     {
@@ -214,6 +217,7 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
       orgRole: "member",
       userStatus: "active",
       memberStatus: "active",
+      botCount: 2,
       createdAt: now
     }
   ];
@@ -611,6 +615,56 @@ function makeMockAdminClient(overrides: Partial<AdminControlCenterClient> = {}):
       logs: [],
       total: 0
     })),
+    listBots: vi.fn(async () => ({ items: [] as AdminBotSummary[], total: 0 })),
+    getBotProfile: vi.fn(async (botId: string): Promise<AdminBotProfile> => ({
+      id: botId,
+      orgId: "org-1",
+      name: "Mock Bot",
+      ownerUserId: "u-member",
+      ownerDisplayName: "Carl Member",
+      ownerEmail: "member@acme.dev",
+      ownerBotCount: 1,
+      status: "active",
+      healthIssue: null,
+      instructions: "",
+      shareScope: "private",
+      disabledAt: null,
+      createdAt: now,
+      updatedAt: now
+    })),
+    disableBot: vi.fn(async (botId: string): Promise<AdminBotProfile> => ({
+      id: botId,
+      orgId: "org-1",
+      name: "Mock Bot",
+      ownerUserId: "u-member",
+      ownerDisplayName: "Carl Member",
+      ownerEmail: "member@acme.dev",
+      ownerBotCount: 1,
+      status: "disabled",
+      healthIssue: null,
+      instructions: "",
+      shareScope: "private",
+      disabledAt: now,
+      createdAt: now,
+      updatedAt: now
+    })),
+    enableBot: vi.fn(async (botId: string): Promise<AdminBotProfile> => ({
+      id: botId,
+      orgId: "org-1",
+      name: "Mock Bot",
+      ownerUserId: "u-member",
+      ownerDisplayName: "Carl Member",
+      ownerEmail: "member@acme.dev",
+      ownerBotCount: 1,
+      status: "active",
+      healthIssue: null,
+      instructions: "",
+      shareScope: "private",
+      disabledAt: null,
+      createdAt: now,
+      updatedAt: now
+    })),
+    deleteBot: vi.fn(async () => ({ deleted: true })),
     logout: vi.fn(async () => ({ ok: true })),
     ...overrides
   });
@@ -4167,5 +4221,261 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
       });
     });
     webToolsView.unmount();
+  });
+
+  it("supports org-wide Bots tab, UsersView bot count drill-down, read-only profile, inline disable/delete confirm, immediate enable, and auditor/member RBAC (#373)", async () => {
+    const botStore: AdminBotProfile[] = [
+      {
+        id: "bot-1",
+        orgId: "org-1",
+        name: "巡检官",
+        avatar: { kind: "preset", presetId: "spark", color: "ocean" },
+        ownerUserId: "u-member",
+        ownerDisplayName: "Carl Member",
+        ownerEmail: "member@acme.dev",
+        ownerBotCount: 2,
+        status: "active",
+        healthIssue: null,
+        instructions: "负责核对发布清单与变更记录。",
+        shareScope: "org",
+        disabledAt: null,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "bot-2",
+        orgId: "org-1",
+        name: "值班助手",
+        avatar: { kind: "preset", presetId: "bot", color: "slate" },
+        ownerUserId: "u-member",
+        ownerDisplayName: "Carl Member",
+        ownerEmail: "member@acme.dev",
+        ownerBotCount: 2,
+        status: "active",
+        healthIssue: "offline",
+        instructions: "值班告警分诊。",
+        shareScope: "users",
+        disabledAt: null,
+        createdAt: now,
+        updatedAt: now
+      },
+      {
+        id: "bot-3",
+        orgId: "org-1",
+        name: "归档机器人",
+        avatar: { kind: "preset", presetId: "feather", color: "plum" },
+        ownerUserId: "u-org_admin",
+        ownerDisplayName: "Alice Admin",
+        ownerEmail: "org_admin@acme.dev",
+        ownerBotCount: 1,
+        status: "disabled",
+        healthIssue: null,
+        instructions: "整理历史周报。",
+        shareScope: "private",
+        disabledAt: now,
+        createdAt: now,
+        updatedAt: now
+      }
+    ];
+
+    const listBotsSpy = vi.fn(async (params?: {
+      query?: string;
+      ownerUserId?: string;
+      status?: "active" | "disabled";
+      limit?: number;
+      offset?: number;
+    }) => {
+      let filtered = [...botStore];
+      if (params?.query?.trim()) {
+        const q = params.query.trim().toLowerCase();
+        filtered = filtered.filter((b) => b.name.toLowerCase().includes(q));
+      }
+      if (params?.ownerUserId) {
+        filtered = filtered.filter((b) => b.ownerUserId === params.ownerUserId);
+      }
+      if (params?.status) {
+        filtered = filtered.filter((b) => b.status === params.status);
+      }
+      const offset = params?.offset ?? 0;
+      const limit = params?.limit ?? 20;
+      return {
+        items: filtered.slice(offset, offset + limit).map(({ instructions: _i, shareScope: _s, disabledAt: _d, ...summary }) => summary),
+        total: filtered.length
+      };
+    });
+    const getBotProfileSpy = vi.fn(async (botId: string) => {
+      const found = botStore.find((b) => b.id === botId);
+      if (!found) throw new Error("未找到对应的 Bot。");
+      return { ...found };
+    });
+    const disableBotSpy = vi.fn(async (botId: string) => {
+      const found = botStore.find((b) => b.id === botId)!;
+      found.status = "disabled";
+      found.disabledAt = now;
+      return { ...found };
+    });
+    const enableBotSpy = vi.fn(async (botId: string) => {
+      const found = botStore.find((b) => b.id === botId)!;
+      found.status = "active";
+      found.disabledAt = null;
+      return { ...found };
+    });
+    const deleteBotSpy = vi.fn(async (botId: string) => {
+      const idx = botStore.findIndex((b) => b.id === botId);
+      if (idx >= 0) botStore.splice(idx, 1);
+      return { deleted: true };
+    });
+
+    // 1) 普通成员仍只见个人中心，看不到「Bot」与「用户与角色」
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "refresh-member"
+    });
+    const memberApp = render(
+      <App
+        initialClient={makeMockAdminClient({
+          refreshWithToken: vi.fn(async () => makeTokens("member")),
+          listBots: listBotsSpy as AdminControlCenterClient["listBots"]
+        })}
+      />
+    );
+    await screen.findByTestId("portal-my-usage-view");
+    const memberNav = screen.getByRole("navigation", { name: "中控台导航" });
+    expect(within(memberNav).queryByRole("button", { name: "Bot" })).toBeNull();
+    expect(within(memberNav).queryByRole("button", { name: "用户与角色" })).toBeNull();
+    memberApp.unmount();
+
+    // 2) 组织管理员：在「用户与角色」看到 Bot 数量并点击跳转「Bot」且带上该所属人筛选
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "refresh-admin"
+    });
+    const adminApp = render(
+      <App
+        initialClient={makeMockAdminClient({
+          refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+          listBots: listBotsSpy as AdminControlCenterClient["listBots"],
+          getBotProfile: getBotProfileSpy,
+          disableBot: disableBotSpy,
+          enableBot: enableBotSpy,
+          deleteBot: deleteBotSpy
+        })}
+      />
+    );
+    const adminNav = await screen.findByRole("navigation", { name: "中控台导航" });
+    expect(within(adminNav).getByRole("button", { name: "Bot" })).toBeTruthy();
+
+    fireEvent.click(within(adminNav).getByRole("button", { name: "用户与角色" }));
+    const memberRow = await screen.findByTestId("admin-user-row-u-member");
+    const botCountBtn = within(memberRow).getByTestId("user-bot-count-u-member");
+    expect(botCountBtn.textContent).toBe("2");
+    fireEvent.click(botCountBtn);
+
+    await screen.findByTestId("admin-bots-view");
+    await waitFor(() => {
+      expect(listBotsSpy).toHaveBeenLastCalledWith({
+        query: undefined,
+        ownerUserId: "u-member",
+        status: undefined,
+        limit: 20,
+        offset: 0
+      });
+    });
+
+    // 重置所属人筛选为全部所属人，验证全部状态展示：健康安静（无「空闲」/「正在执行」）、掉线标记、已停用低调标签
+    selectCustomSelectOption(screen.getByLabelText("按所属人筛选 Bot"), "");
+    await screen.findByTestId("admin-bot-row-bot-3");
+    const bot1Row = screen.getByTestId("admin-bot-row-bot-1");
+    expect(within(bot1Row).queryByText("空闲")).toBeNull();
+    expect(within(bot1Row).queryByText("正在执行")).toBeNull();
+    expect(within(bot1Row).queryByText("正常")).toBeNull();
+    expect(within(screen.getByTestId("admin-bot-row-bot-2")).getByText("掉线")).toBeTruthy();
+    const disabledBadge = within(screen.getByTestId("admin-bot-row-bot-3")).getByText("已停用");
+    expect(disabledBadge.getAttribute("data-status-tone")).toBe("neutral");
+
+    // 筛选「已停用」与按名称搜索
+    selectCustomSelectOption(screen.getByLabelText("按状态筛选 Bot"), "disabled");
+    await waitFor(() => {
+      expect(screen.queryByTestId("admin-bot-row-bot-1")).toBeNull();
+      expect(screen.getByTestId("admin-bot-row-bot-3")).toBeTruthy();
+    });
+    selectCustomSelectOption(screen.getByLabelText("按状态筛选 Bot"), "");
+    await screen.findByTestId("admin-bot-row-bot-1");
+
+    // 查看只读资料：不含「长期记忆」「运行空间」「模型」与编辑框
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "查看资料" }));
+    const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
+    expect(within(profilePanel).getByText("负责核对发布清单与变更记录。")).toBeTruthy();
+    expect(within(profilePanel).queryByText(/长期记忆/)).toBeNull();
+    expect(within(profilePanel).queryByText(/运行空间/)).toBeNull();
+    expect(within(profilePanel).queryByRole("textbox")).toBeNull();
+
+    // 行内停用确认（点明名称和所属人，支持 Esc 取消，确认后停用）
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "停用 Bot 巡检官" }));
+    const disableConfirm = screen.getByTestId("bot-disable-confirm-bot-1");
+    expect(disableConfirm.textContent).toContain("巡检官");
+    expect(disableConfirm.textContent).toContain("Carl Member");
+    expect(disableConfirm.textContent).toContain("创建者不能自行解除停用");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("bot-disable-confirm-bot-1")).toBeNull();
+
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "停用 Bot 巡检官" }));
+    fireEvent.click(within(screen.getByTestId("bot-disable-confirm-bot-1")).getByRole("button", { name: "确认停用 Bot 巡检官" }));
+    await waitFor(() => {
+      expect(disableBotSpy).toHaveBeenCalledWith("bot-1");
+    });
+
+    // 启用直接生效，无需二次确认
+    await waitFor(() => {
+      expect(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "启用 Bot 巡检官" })).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "启用 Bot 巡检官" }));
+    await waitFor(() => {
+      expect(enableBotSpy).toHaveBeenCalledWith("bot-1");
+    });
+
+    // 删除行内确认：写明「删除 Bot」、名称、所属人及删定义
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-2")).getByRole("button", { name: "删除 Bot 值班助手" }));
+    const deleteConfirm = screen.getByTestId("bot-delete-confirm-bot-2");
+    expect(deleteConfirm.textContent).toContain("删除 Bot「值班助手」");
+    expect(deleteConfirm.textContent).toContain("Carl Member");
+    expect(deleteConfirm.textContent).toContain("定义");
+    fireEvent.click(within(deleteConfirm).getByRole("button", { name: "确认删除 Bot 值班助手" }));
+    await waitFor(() => {
+      expect(deleteBotSpy).toHaveBeenCalledWith("bot-2");
+    });
+
+    // 搜索无结果呈现安静空态
+    const searchInput = screen.getByLabelText("按名称搜索 Bot") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "不存在的名字" } });
+    fireEvent.submit(searchInput.closest("form")!);
+    const emptyState = await screen.findByTestId("bots-empty-state");
+    expect(emptyState.textContent).toBe("没有匹配的结果");
+    adminApp.unmount();
+
+    // 3) 审计员（只读）：可进「Bot」名单并查看资料，但不可见停用/启用/删除按钮
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "refresh-auditor"
+    });
+    const auditorApp = render(
+      <App
+        initialClient={makeMockAdminClient({
+          refreshWithToken: vi.fn(async () => makeTokens("auditor")),
+          listBots: listBotsSpy as AdminControlCenterClient["listBots"],
+          getBotProfile: getBotProfileSpy
+        })}
+      />
+    );
+    const auditorNav = await screen.findByRole("navigation", { name: "中控台导航" });
+    fireEvent.click(within(auditorNav).getByRole("button", { name: "Bot" }));
+    await screen.findByTestId("admin-bot-row-bot-1");
+    expect(screen.queryByRole("button", { name: /停用 Bot/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /启用 Bot/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /删除 Bot/ })).toBeNull();
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "查看资料" }));
+    const auditorProfile = await screen.findByTestId("admin-bot-profile-panel");
+    expect(within(auditorProfile).queryByRole("button", { name: /在资料页/ })).toBeNull();
+    auditorApp.unmount();
   });
 });

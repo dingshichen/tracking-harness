@@ -60,7 +60,7 @@ import type { CloudSessionSpaceService } from "../services/cloud-session-space-s
 import { BotDirectoryService } from "../chat/bot-directory-service.js";
 import { ChatEventStore } from "../chat/chat-event-store.js";
 import { ChatSessionService } from "../chat/chat-session-service.js";
-import { parseJsonValue, type BotRow } from "../chat/types.js";
+import { isBotDisabled, parseJsonValue, type BotRow } from "../chat/types.js";
 import { SuperagentEffectsQueue } from "./effects.js";
 import { SuperagentOutboxService } from "./outbox.js";
 import { createPgSuperagentRepositories, extractQueryable } from "./pg-repositories.js";
@@ -151,6 +151,9 @@ export class SuperagentOrchestrator {
     });
 
     this.botDirectory = new BotDirectoryService(db, sandboxManager, audit, this.eventStore, {
+      onBotDisabled: async (botId, dmSessionIds) => {
+        await this.handleBotDisabled(botId, dmSessionIds);
+      },
       onBotDeleted: async (botId, dmSessionIds, routineIds) => {
         const bot = await this.botDirectory.getBotRow(botId);
         if (bot) {
@@ -236,6 +239,7 @@ export class SuperagentOrchestrator {
       `SELECT a.ticket_id, a.id AS assignment_id, t.bot_id
        FROM sa_assignments a
        JOIN sa_tickets t ON t.id = a.ticket_id
+       JOIN cc_bots b ON b.id = t.bot_id AND b.status = 'active'
        WHERE a.state = 'running' AND t.ended IS NULL
        ORDER BY t.created_at ASC`
     );
@@ -383,7 +387,7 @@ export class SuperagentOrchestrator {
       maxAttempts: 3,
       run: async (botId, _key, payload) => {
         const bot = await this.botDirectory.getBotRow(botId);
-        if (!bot) return;
+        if (!bot || isBotDisabled(bot)) return;
         const engine = this.getEngine(botId);
         const repo = this.getRepo(botId);
         const candidate = await engine.candidate(payload.triggerId);
@@ -443,7 +447,7 @@ export class SuperagentOrchestrator {
       maxAttempts: 3,
       run: async (botId, _key, payload) => {
         const bot = await this.botDirectory.getBotRow(botId);
-        if (!bot) return;
+        if (!bot || isBotDisabled(bot)) return;
         const repo = this.getRepo(botId);
         const ticket = await repo.tickets.get(payload.ticketId);
         if (!ticket || !liveTicket(ticket)) return;
@@ -515,7 +519,7 @@ export class SuperagentOrchestrator {
       maxAttempts: 5,
       run: async (botId, _key, payload) => {
         const bot = await this.botDirectory.getBotRow(botId);
-        if (!bot) return;
+        if (!bot || isBotDisabled(bot)) return;
         const repo = this.getRepo(botId);
         const engine = this.getEngine(botId);
         const ticket = await repo.tickets.get(payload.ticketId);
@@ -582,7 +586,7 @@ export class SuperagentOrchestrator {
       ordered: true,
       run: async (botId, _key, payload) => {
         const bot = await this.botDirectory.getBotRow(botId);
-        if (!bot) return;
+        if (!bot || isBotDisabled(bot)) return;
         await this.sandboxClient.deliverToRouter(bot, {
           sessionId: "sa-router",
           messageId: payload.requestId,
@@ -600,7 +604,7 @@ export class SuperagentOrchestrator {
       ordered: true,
       run: async (botId, _key, payload) => {
         const bot = await this.botDirectory.getBotRow(botId);
-        if (!bot) return;
+        if (!bot || isBotDisabled(bot)) return;
         await this.sandboxClient.deliverToRouter(bot, {
           sessionId: "sa-router",
           messageId: payload.requestId,
@@ -665,9 +669,15 @@ export class SuperagentOrchestrator {
   private async runPass(): Promise<void> {
     this.effects.kick();
     const res = await this.db.query<{ bot_id: string }>(
-      `SELECT DISTINCT bot_id FROM sa_threads WHERE cardinality(pending) > 0 OR evaluating IS NOT NULL
+      `SELECT DISTINCT t.bot_id
+       FROM sa_threads t
+       JOIN cc_bots b ON b.id = t.bot_id AND b.status = 'active'
+       WHERE cardinality(t.pending) > 0 OR t.evaluating IS NOT NULL
        UNION
-       SELECT DISTINCT bot_id FROM sa_tickets WHERE ended IS NOT NULL AND cardinality(undelivered) > 0`
+       SELECT DISTINCT tk.bot_id
+       FROM sa_tickets tk
+       JOIN cc_bots b ON b.id = tk.bot_id AND b.status = 'active'
+       WHERE tk.ended IS NOT NULL AND cardinality(tk.undelivered) > 0`
     );
     for (const row of res.rows) {
       await this.getEngine(row.bot_id).evaluateDue().catch(() => {});
@@ -751,6 +761,10 @@ export class SuperagentOrchestrator {
 
   async enqueueRoutineDue(input: RoutineDuePayload): Promise<{ sessionId: string; runId: string }> {
     const runId = newId("run");
+    const bot = await this.botDirectory.getBotRow(input.botId);
+    if (!bot || isBotDisabled(bot)) {
+      return { sessionId: input.targetSessionId, runId };
+    }
     const firedAt = new Date().toISOString();
     const trigger = buildRoutineTrigger(input, firedAt);
     await this.getEngine(input.botId).receive(trigger);
@@ -773,6 +787,9 @@ export class SuperagentOrchestrator {
   async handleToolCall(botId: string, req: SuperagentToolCallRequest): Promise<unknown> {
     const bot = await this.botDirectory.getBotRow(botId);
     if (!bot) throw new HttpError(404, "BOT_NOT_FOUND", "Bot 不存在。");
+    if (isBotDisabled(bot)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用。");
+    }
     const engine = this.getEngine(botId);
     const repo = this.getRepo(botId);
 
@@ -1072,6 +1089,12 @@ export class SuperagentOrchestrator {
   async handleFactEvent(botId: string, fact: SuperagentFactEvent): Promise<void> {
     const bot = await this.botDirectory.getBotRow(botId);
     if (!bot) return;
+    if (isBotDisabled(bot)) {
+      if (fact.fact === "turn.ended" || fact.fact === "turn.failed") {
+        this.sandboxClient.releaseWorkerSlot(botId, fact.ticketId, bot.runtime_space_id);
+      }
+      return;
+    }
     const engine = this.getEngine(botId);
     const repo = this.getRepo(botId);
 
@@ -1374,6 +1397,9 @@ export class SuperagentOrchestrator {
     input: { botId: string; ticketId: string }
   ): Promise<BotTicketCard> {
     const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    if (isBotDisabled(bot)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法重试任务。");
+    }
     try {
       const updated = await this.getEngine(bot.id).retryTicket(input.ticketId);
       await this.broadcastTicketUpdate(bot.id, updated);
@@ -1666,7 +1692,7 @@ export class SuperagentOrchestrator {
       this.remindedAttentionIds.add(attKey);
 
       const bot = await this.botDirectory.getBotRow(row.bot_id);
-      if (!bot) continue;
+      if (!bot || isBotDisabled(bot)) continue;
       const recipientUserId = await this.resolveAttentionRecipientUserId(row.bot_id, ticket);
       const sessionIds = new Set<string>();
       for (const ch of ticket.channels) {
@@ -1780,6 +1806,49 @@ export class SuperagentOrchestrator {
       }
     }
     this.effects.kick(true);
+  }
+
+  /**
+   * 组织管理员停用 Bot 时收敛其进行中工单、挂起线程与待发送队列，并切断实时会话订阅。
+   * @author ding.shichen
+   */
+  private async handleBotDisabled(botId: string, dmSessionIds: string[]): Promise<void> {
+    const bot = await this.botDirectory.getBotRow(botId);
+    const repo = this.getRepo(botId);
+    const openTickets = await repo.tickets.open();
+    const engine = this.getEngine(botId);
+    for (const ticket of openTickets) {
+      await engine.stopTicket(ticket.id, "Bot 已被组织管理员停用").catch(() => {});
+    }
+    await this.db.query(
+      `UPDATE sa_threads SET pending = '{}', evaluating = NULL WHERE bot_id = $1`,
+      [botId]
+    );
+    await this.db.query(
+      `DELETE FROM sa_effects WHERE bot_id = $1 AND kind <> 'stop'`,
+      [botId]
+    );
+    await this.db.query(
+      `UPDATE sa_outbox
+       SET status = 'dropped', dropped_reason = 'bot_disabled'
+       WHERE bot_id = $1 AND status = 'pending'`,
+      [botId]
+    );
+    if (bot) {
+      await this.sandboxClient
+        .stopRouter(bot, {
+          evalIds: [],
+          reason: "Bot 已被组织管理员停用"
+        })
+        .catch(() => {});
+      this.sandboxClient.clearBotTimers(bot.runtime_space_id, botId);
+    }
+    this.effects.kick(true);
+    this.enginesByBot.delete(botId);
+    this.reposByBot.delete(botId);
+    if (dmSessionIds.length > 0) {
+      this.options.onSessionsDeleted?.(dmSessionIds);
+    }
   }
 
   private async assertBotViewableByUser(

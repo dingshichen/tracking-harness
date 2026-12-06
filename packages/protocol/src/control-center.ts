@@ -3,6 +3,7 @@ import { ArtifactRecordSchema } from "./events.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   BotAvatarSchema,
+  BotShareScopeSchema,
   DiscoveredModelSchema,
   ImageGenerationConfigSchema,
   LlmProviderIdSchema,
@@ -367,6 +368,7 @@ export const OrgMemberSummarySchema = z.object({
   orgRole: OrgRoleSchema,
   userStatus: UserStatusSchema,
   memberStatus: UserStatusSchema,
+  botCount: z.number().int().nonnegative().optional(),
   lastLoginAt: z.string().nullable().optional(),
   createdAt: z.string()
 });
@@ -1499,3 +1501,48 @@ export const SingleSpaceUpgradeResultSchema = z.object({
   error: z.string().optional()
 });
 export type SingleSpaceUpgradeResult = z.infer<typeof SingleSpaceUpgradeResultSchema>;
+
+/**
+ * 中控台 Bot 治理状态枚举 Schema（正常 / 已停用）。
+ * @author ding.shichen
+ */
+export const AdminBotStatusSchema = z.enum(["active", "disabled"]);
+export type AdminBotStatus = z.infer<typeof AdminBotStatusSchema>;
+
+/**
+ * 中控台 Bot 异常健康标记枚举 Schema（仅在出错或掉线时出现，健康时为 null）。
+ * @author ding.shichen
+ */
+export const AdminBotHealthIssueSchema = z.enum(["error", "offline"]);
+export type AdminBotHealthIssue = z.infer<typeof AdminBotHealthIssueSchema>;
+
+/**
+ * 中控台组织内 Bot 名单摘要数据结构 Schema（不含长期记忆与引擎字段）。
+ * @author ding.shichen
+ */
+export const AdminBotSummarySchema = z.object({
+  id: z.string().min(1),
+  orgId: z.string().min(1),
+  name: z.string().min(1),
+  avatar: BotAvatarSchema.optional(),
+  ownerUserId: z.string().min(1),
+  ownerDisplayName: z.string().min(1),
+  ownerEmail: z.string(),
+  ownerBotCount: z.number().int().nonnegative(),
+  status: AdminBotStatusSchema,
+  healthIssue: AdminBotHealthIssueSchema.nullable().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string()
+});
+export type AdminBotSummary = z.infer<typeof AdminBotSummarySchema>;
+
+/**
+ * 中控台 Bot 只读资料详情数据结构 Schema（仅包含资料字段，不包含长期记忆与引擎字段）。
+ * @author ding.shichen
+ */
+export const AdminBotProfileSchema = AdminBotSummarySchema.extend({
+  instructions: z.string().default(""),
+  shareScope: BotShareScopeSchema.optional(),
+  disabledAt: z.string().nullable().optional()
+});
+export type AdminBotProfile = z.infer<typeof AdminBotProfileSchema>;

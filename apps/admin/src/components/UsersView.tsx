@@ -36,7 +36,8 @@ const SESSION_PAGE_SIZE = 10;
 export const UsersView: React.FC<{
   client: AdminControlCenterClient;
   canWrite: boolean;
-}> = ({ client, canWrite }) => {
+  onInspectUserBots?: (member: OrgMemberSummary) => void;
+}> = ({ client, canWrite, onInspectUserBots }) => {
   const [users, setUsers] = useState<OrgMemberSummary[]>([]);
   const [usersTotal, setUsersTotal] = useState<number | null>(null);
   const [userPage, setUserPage] = useState(1);
@@ -417,6 +418,7 @@ export const UsersView: React.FC<{
                   <th className="py-2 pr-3 font-medium">组织角色</th>
                   <th className="py-2 pr-3 font-medium">平台身份</th>
                   <th className="py-2 pr-3 font-medium">状态</th>
+                  <th className="py-2 pr-3 font-medium">Bot</th>
                   <th className="py-2 pr-3 font-medium">最近登录</th>
                   <th className="py-2 font-medium">操作</th>
                 </tr>
@@ -468,6 +470,23 @@ export const UsersView: React.FC<{
                           tone={u.userStatus === "active" ? "success" : "danger"}
                           label={formatUserStatusLabel(u.userStatus)}
                         />
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        {onInspectUserBots ? (
+                          <button
+                            type="button"
+                            data-testid={`user-bot-count-${u.userId}`}
+                            aria-label={`查看 ${u.displayName} 的 Bot（${u.botCount ?? 0}）`}
+                            onClick={() => onInspectUserBots(u)}
+                            className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
+                          >
+                            {u.botCount ?? 0}
+                          </button>
+                        ) : (
+                          <span data-testid={`user-bot-count-${u.userId}`} className="font-code text-xs text-fg">
+                            {u.botCount ?? 0}
+                          </span>
+                        )}
                       </td>
                       <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
                         {formatDateTime(u.lastLoginAt)}

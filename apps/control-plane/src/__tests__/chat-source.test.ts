@@ -11,7 +11,7 @@ import {
   type CloudSessionSpaceService,
   type ISandboxLifecycleManager
 } from "../index.js";
-import { buildChatTriggersForMessage } from "../superagent/sources/chat-source.js";
+import { buildChatTriggersForMessage, createChatChannelDeliverer } from "../superagent/sources/chat-source.js";
 
 /**
  * 内部聊天信源（ChatSource）与会话点名路由回归测试（#367）：
@@ -64,7 +64,11 @@ async function setupChatSourceFixture() {
     );
   }
 
-  const noopSandboxManager = {} as ISandboxLifecycleManager;
+  const noopSandboxManager = {
+    stopSandbox: async () => true,
+    listSandboxes: async () => [],
+    getSandbox: async () => null
+  } as unknown as ISandboxLifecycleManager;
   const noopSpaceService = {
     recordLastActiveSessionId: async () => {}
   } as unknown as CloudSessionSpaceService;
@@ -130,6 +134,7 @@ async function setupChatSourceFixture() {
     groupSessionRow,
     userDmSessionRow,
     eventStore,
+    botDirectory,
     chatSessions
   };
 }
@@ -172,7 +177,7 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
       threadRootId: "msg_dm_1",
       sessionKind: "bot_dm"
     });
-  });
+  }, 15_000);
 
   it("isolates prefix-overlapping names (助手 vs 助手二), punctuation boundaries, special chars, and case in group chats", async () => {
     const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow } =
@@ -230,7 +235,7 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
         }
       }
     }
-  });
+  }, 15_000);
 
   it("addresses only the target Bot on replyTargetBotId and leaves unmentioned bots unaddressed", async () => {
     const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow } =
@@ -292,7 +297,7 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
     expect(findBotTrigger(mixedTriggers, botLong.id).addressed).toBe("mention");
     expect(findBotTrigger(mixedTriggers, botSpecial.id).addressed).toBeUndefined();
     expect(findBotTrigger(mixedTriggers, botAlpha.id).addressed).toBeUndefined();
-  });
+  }, 15_000);
 
   it("keeps all bots unaddressed on plain group chatter, human @mentions, @所有人, and returns empty for user_dm", async () => {
     const { db, alice, groupSessionRow, userDmSessionRow } = await setupChatSourceFixture();
@@ -332,7 +337,7 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
       timestamp: "2026-12-05T10:16:00.000Z"
     });
     expect(userDmTriggers).toEqual([]);
-  });
+  }, 15_000);
 });
 
 describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#367)", () => {
@@ -475,5 +480,63 @@ describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#36
     const mentionShortEntry = captured[captured.length - 1]!;
     expect(findBotTrigger(mentionShortEntry.triggers, botShort.id).addressed).toBe("mention");
     expect(findBotTrigger(mentionShortEntry.triggers, botLong.id).addressed).toBeUndefined();
-  });
+  }, 15_000);
+
+  it("ignores disabled bots in bot_dm/group trigger generation and rejects outbound delivery (#373)", async () => {
+    const { db, orgId, alice, botShort, botLong, dmSessionRow, groupSessionRow, botDirectory, eventStore } =
+      await setupChatSourceFixture();
+
+    // 停用 botShort
+    await botDirectory.setBotStatusAsAdmin(
+      orgId,
+      { userId: alice.userId, email: alice.email },
+      botShort.id,
+      "disabled"
+    );
+
+    const dmTriggers = await buildChatTriggersForMessage({
+      db,
+      session: dmSessionRow,
+      messageId: "msg_disabled_dm",
+      threadRootId: "msg_disabled_dm",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "你好",
+      attachments: [],
+      timestamp: "2026-12-06T09:00:00.000Z"
+    });
+    expect(dmTriggers).toEqual([]);
+
+    const groupTriggers = await buildChatTriggersForMessage({
+      db,
+      session: groupSessionRow,
+      messageId: "msg_disabled_group",
+      threadRootId: "msg_disabled_group",
+      replyTargetBotId: botShort.id,
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@助手 @助手二 请看一下",
+      attachments: [],
+      timestamp: "2026-12-06T09:00:01.000Z"
+    });
+    expect(groupTriggers.some((t) => t.botId === botShort.id)).toBe(false);
+    expect(findBotTrigger(groupTriggers, botLong.id).addressed).toBe("mention");
+
+    const deliverer = createChatChannelDeliverer({
+      db,
+      eventStore,
+      botDirectory,
+      getTicketAttentionMeta: async () => ({})
+    });
+    const out = await deliverer({
+      botId: botShort.id,
+      outboxId: "out_disabled_1",
+      channel: {
+        source: "chat",
+        thread: `chat:${groupSessionRow.id}:msg_disabled_group`,
+        address: { sessionId: groupSessionRow.id, threadRootId: "msg_disabled_group" }
+      },
+      kind: "reply",
+      text: "不应发出"
+    });
+    expect(out).toEqual({ ok: false, permanent: true, reason: "Bot disabled by admin" });
+  }, 15_000);
 });

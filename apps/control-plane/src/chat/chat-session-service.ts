@@ -28,6 +28,7 @@ import type { ChatEventStore } from "./chat-event-store.js";
 import {
   buildUserDmPairKey,
   formatMessagePreview,
+  isBotDisabled,
   mapBotAvatar,
   type BotRow,
   type ChatSessionRow
@@ -158,6 +159,9 @@ export class ChatSessionService {
         if (!bot || !(await this.botDirectory.canUserAccessBot(bot, actor.userId))) {
           throw new HttpError(403, "FORBIDDEN", "已失去该 Bot 的访问权限。");
         }
+        if (isBotDisabled(bot)) {
+          throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法继续对话。");
+        }
       }
       return row;
     }
@@ -209,6 +213,9 @@ export class ChatSessionService {
     }
     if (!allowed) {
       throw new HttpError(403, "FORBIDDEN", "无权访问该 Bot。");
+    }
+    if (isBotDisabled(bot)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法发起对话。");
     }
     const dmSessionId = await this.botDirectory.ensureUserBotDmSession(orgId, actor.userId, bot);
     const dmRowRes = await this.db.query<ChatSessionRow>(
@@ -371,6 +378,9 @@ export class ChatSessionService {
         if (!(await this.botDirectory.canUserAccessBot(botRow, creator.userId))) {
           throw new HttpError(403, "FORBIDDEN", `无权将 Bot「${botRow.name}」拉入群聊。`);
         }
+        if (isBotDisabled(botRow)) {
+          throw new HttpError(403, "BOT_DISABLED", `Bot「${botRow.name}」已被组织管理员停用，无法加入群聊。`);
+        }
       }
       botRows = botRes.rows;
     }
@@ -471,6 +481,9 @@ export class ChatSessionService {
       for (const b of botRes.rows) {
         if (!(await this.botDirectory.canUserAccessBot(b, actor.userId))) {
           throw new HttpError(403, "FORBIDDEN", `无权将 Bot「${b.name}」拉入群聊。`);
+        }
+        if (isBotDisabled(b)) {
+          throw new HttpError(403, "BOT_DISABLED", `Bot「${b.name}」已被组织管理员停用，无法加入群聊。`);
         }
       }
     }
@@ -790,6 +803,7 @@ export class ChatSessionService {
            s.kind IN ('group', 'user_dm')
            OR (
              b.id IS NOT NULL
+             AND b.status = 'active'
              AND (
                b.owner_user_id = $2
                OR b.share_scope = 'org'
@@ -1191,7 +1205,7 @@ export class ChatSessionService {
       const botRes = await this.db.query<BotRow>(
         `SELECT b.* FROM cc_session_participants p
          JOIN cc_bots b ON b.id = p.participant_id
-         WHERE p.session_id = $1 AND p.participant_type = 'bot'
+         WHERE p.session_id = $1 AND p.participant_type = 'bot' AND b.status = 'active'
          ORDER BY p.created_at ASC LIMIT 1`,
         [row.id]
       );
