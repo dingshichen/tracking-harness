@@ -292,7 +292,7 @@ export type OrgMcpCatalogUpsertInput = z.infer<typeof OrgMcpCatalogUpsertInputSc
  * @author ding.shichen
  */
 export const McpSecurityPolicySchema = z.object({
-  allowCustomMcpInSandbox: z.boolean().default(true),
+  allowCustomMcpInSandbox: z.boolean().default(false),
   allowedTransports: z
     .array(z.enum(["stdio", "sse", "streamable_http"]))
     .min(1)
@@ -304,7 +304,7 @@ export const McpSecurityPolicySchema = z.object({
 export type McpSecurityPolicy = z.infer<typeof McpSecurityPolicySchema>;
 
 export const DEFAULT_MCP_SECURITY_POLICY: McpSecurityPolicy = {
-  allowCustomMcpInSandbox: true,
+  allowCustomMcpInSandbox: false,
   allowedTransports: ["stdio", "sse", "streamable_http"],
   allowedStdioCommands: [],
   blockedStdioCommands: [],
@@ -650,4 +650,53 @@ export function evaluateMcpSandboxPolicy(
   }
 
   return { allowed: true };
+}
+
+export const CLOUD_CUSTOM_MCP_DISABLED_REASON =
+  "云端仅支持使用封装好的一键连接，不支持自定义连接配置。";
+
+/**
+ * 判断连接器配置是否属于产品或组织封装好的云端受控一键连接。
+ * 当前阶段尚未落地具体一键连接实现，统一返回 false，确保云端默认且强制拒绝任何自定义连接。
+ * @author ding.shichen
+ */
+export function isCloudOneClickMcpServer(_server: McpServerConfig): boolean {
+  return false;
+}
+
+/**
+ * 校验单个连接器是否允许进入云端网关与云端沙箱（仅放行受控一键连接）。
+ * @author ding.shichen
+ */
+export function evaluateCloudMcpServer(server: McpServerConfig): {
+  allowed: boolean;
+  reason?: string;
+} {
+  if (isCloudOneClickMcpServer(server)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: CLOUD_CUSTOM_MCP_DISABLED_REASON
+  };
+}
+
+/**
+ * 过滤连接器列表，仅保留允许在云端运行的一键连接。
+ * @author ding.shichen
+ */
+export function filterCloudAllowedMcpServers(
+  servers: readonly McpServerConfig[]
+): McpServerConfig[] {
+  return servers.filter((srv) => isCloudOneClickMcpServer(srv));
+}
+
+/**
+ * 检查连接器列表中是否存在云端不允许的自定义或未封装连接。
+ * @author ding.shichen
+ */
+export function hasDisallowedCloudMcpServers(
+  servers: readonly McpServerConfig[]
+): boolean {
+  return servers.some((srv) => !isCloudOneClickMcpServer(srv));
 }

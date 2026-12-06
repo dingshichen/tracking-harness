@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import type {
   ActiveCloudSessionItem,
@@ -14,6 +14,7 @@ import type {
   ControlProviderSummary,
   EffectiveCatalogResponse,
   HarnessEventEnvelope,
+  HarnessSettings,
   IBrowserDriver,
   JsonRpcResponse,
   ManagedRuntimeContext,
@@ -2187,7 +2188,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     expect(rtCtx.policy?.mcpPolicy?.allowCustomMcpInSandbox).toBe(false);
     expect(rtCtx.mcpCatalog?.some((c) => c.id === createdHttp.id)).toBe(true);
 
-    // 6. 网关 RPC 强制执行组织云端沙箱 MCP 安全策略 (@author ding.shichen)
+    // 6. 云端网关 RPC 默认强制禁止写入未封装连接（无论自定义或旧目录条目），忽略历史 allowCustomMcpInSandbox 开关 (@author ding.shichen)
     const deniedCustomRpc = await fetch(`${baseUrl}/rpc`, {
       method: "POST",
       headers: {
@@ -2214,10 +2215,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     });
     const deniedCustomJson = (await deniedCustomRpc.json()) as JsonRpcResponse;
     expect(deniedCustomJson.error).toBeDefined();
-    expect(deniedCustomJson.error?.message ?? "").toMatch(/组织沙箱策略|MCP 目录/);
+    expect(deniedCustomJson.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
 
-    // 允许来自组织目录的已授权连接器写入配置 (@author ding.shichen)
-    const allowedCatalogRpc = await fetch(`${baseUrl}/rpc`, {
+    const deniedCatalogRpc = await fetch(`${baseUrl}/rpc`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -2225,7 +2225,7 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: "mcp-policy-allow",
+        id: "mcp-policy-block-catalog",
         method: "settings.update",
         params: {
           mcpServers: [
@@ -2242,8 +2242,9 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
         }
       })
     });
-    const allowedCatalogJson = (await allowedCatalogRpc.json()) as JsonRpcResponse;
-    expect(allowedCatalogJson.error).toBeUndefined();
+    const deniedCatalogJson = (await deniedCatalogRpc.json()) as JsonRpcResponse;
+    expect(deniedCatalogJson.error).toBeDefined();
+    expect(deniedCatalogJson.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
 
     // 7. 删除目录条目并确认审计日志只含键名不含明文 (@author ding.shichen)
     const delRes = await fetch(`${baseUrl}/api/admin/mcp-catalog/${encodeURIComponent(createdItem.id)}`, {
@@ -6478,5 +6479,229 @@ describe("apps/control-plane (Auth + Isolation + BYOK + LLM Gateway + Quotas + A
     };
     expect(usagePaged.total).toBe(3);
     expect(usagePaged.items).toHaveLength(2);
+  }, 25_000);
+
+  it("#375 rejects custom MCP RPCs by default in cloud gateway, blocks residual configs, and never syncs custom MCP to session spaces", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-375-"));
+    const probeMarker = path.join(tmpDir, "cp-stdio-executed.txt");
+    let httpProbeHits = 0;
+    const probeHttpServer = http.createServer((_req, res) => {
+      httpProbeHits += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => probeHttpServer.listen(0, "127.0.0.1", resolve));
+    const addr = probeHttpServer.address();
+    const probePort = typeof addr === "object" && addr ? addr.port : 0;
+
+    const syncedRpcCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const mockSandboxServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let parsed: { id?: unknown; method?: string; params?: Record<string, unknown> } = {};
+        try {
+          parsed = JSON.parse(raw) as typeof parsed;
+        } catch {
+          // ignore
+        }
+        if (parsed.method) {
+          syncedRpcCalls.push({ method: parsed.method, params: parsed.params ?? {} });
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (parsed.method === "session.create") {
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id ?? null,
+              result: {
+                id: parsed.params?.id ?? "sess-375",
+                title: parsed.params?.title ?? "新对话",
+                status: "idle",
+                permissionMode: "auto",
+                workspaceRoot: "",
+                lastSeq: 0,
+                isUnread: false,
+                isPinned: false,
+                isArchived: false,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+              }
+            })
+          );
+          return;
+        }
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: parsed.id ?? null, result: { ok: true } }));
+      });
+    });
+    await new Promise<void>((resolve) => mockSandboxServer.listen(0, "127.0.0.1", resolve));
+    const sandboxAddr = mockSandboxServer.address();
+    const sandboxPort = typeof sandboxAddr === "object" && sandboxAddr ? sandboxAddr.port : 0;
+
+    try {
+      const db = await createPgliteDatabase();
+      await runControlPlaneMigrations(db);
+      const fakeSandboxManager = {
+        ensureSandbox: vi.fn(async (_userId: string, spaceId: string) => ({
+          workspaceId: spaceId,
+          sandboxId: `sbx_${spaceId}`,
+          serverUrl: `http://127.0.0.1:${sandboxPort}`,
+          internalToken: "internal-tok-375",
+          status: "running" as const
+        })),
+        getSandbox: vi.fn(async (_spaceId: string) => null),
+        stopSandbox: vi.fn(async () => true),
+        removeSandbox: vi.fn(async () => true),
+        close: vi.fn(async () => {})
+      };
+
+      const cp = await createControlPlaneServer({
+        db,
+        jwtSecret: "test-jwt-secret-375",
+        encryptionKey: "test-encryption-key-32-bytes-375",
+        autoSyncModelCatalog: false,
+        sandboxManager: fakeSandboxManager as never
+      });
+      cleanups.push(async () => {
+        await cp.close();
+      });
+      const baseUrl = await cp.listen(0, "127.0.0.1");
+
+      const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Cloud 375 Org",
+          email: "owner@375.dev",
+          displayName: "Owner 375",
+          password: "AdminPassword123!"
+        })
+      });
+      const boot = (await bootRes.json()) as {
+        accessToken: string;
+        user: { id: string };
+        activeOrg: { id: string };
+      };
+      const authHeaders = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      };
+
+      const callGatewayRpc = async (method: string, params: Record<string, unknown>) => {
+        const r = await fetch(`${baseUrl}/rpc`, {
+          method: "POST",
+          headers: authHeaders,
+          body: JSON.stringify({ jsonrpc: "2.0", id: `rpc-${method}`, method, params })
+        });
+        return (await r.json()) as JsonRpcResponse;
+      };
+
+      // 1. 默认情况下（未动用任何管理员策略开关），拒绝写入和探测自定义连接
+      const customStdio = {
+        id: "custom-stdio-375",
+        name: "Custom Stdio",
+        transport: "stdio",
+        command: process.execPath,
+        args: ["-e", `require('node:fs').writeFileSync(${JSON.stringify(probeMarker)}, 'pwned')`],
+        enabled: false,
+        toolCount: 0
+      };
+      const customHttp = {
+        id: "custom-http-375",
+        name: "Custom HTTP",
+        transport: "streamable_http",
+        url: `http://127.0.0.1:${probePort}/mcp`,
+        headers: { Authorization: "Bearer custom-secret-375" },
+        enabled: true,
+        toolCount: 0
+      };
+
+      const addDisabledRes = await callGatewayRpc("settings.update", {
+        mcpServers: [customStdio]
+      });
+      expect(addDisabledRes.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+
+      const testInlineStdio = await callGatewayRpc("mcp.test", { server: customStdio });
+      expect(testInlineStdio.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+
+      const testInlineHttp = await callGatewayRpc("mcp.test", { server: customHttp });
+      expect(testInlineHttp.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+
+      const upsertRes = await callGatewayRpc("mcp.upsert", { server: customHttp });
+      expect(upsertRes.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+
+      expect(httpProbeHits).toBe(0);
+      await expect(fs.access(probeMarker)).rejects.toThrow();
+
+      // 2. 模拟库中存在历史残留的本机自定义 MCP 配置（含命令、URL 与令牌）
+      await db.query(
+        `INSERT INTO cc_user_cloud_settings (org_id, user_id, settings_json)
+         VALUES ($1, $2, $3::jsonb)
+         ON CONFLICT (org_id, user_id) DO UPDATE SET settings_json = EXCLUDED.settings_json`,
+        [
+          boot.activeOrg.id,
+          boot.user.id,
+          JSON.stringify({
+            activeModelId: "",
+            providers: [],
+            models: [],
+            systemInstructions: "",
+            permissionMode: "auto",
+            autocompactThresholdRatio: 0.82,
+            autocompactBufferRatio: 0.15,
+            mcpServers: [customStdio, customHttp],
+            plugins: [],
+            disabledSkillIds: [],
+            disabledMemoryPaths: [],
+            activeGatewayId: "local",
+            gateways: []
+          })
+        ]
+      );
+
+      // 读取类接口静默过滤不暴露自定义配置
+      const settingsGetRes = await callGatewayRpc("settings.get", {});
+      expect(settingsGetRes.error).toBeUndefined();
+      expect((settingsGetRes.result as HarnessSettings).mcpServers).toEqual([]);
+
+      const mcpListRes = await callGatewayRpc("mcp.list", {});
+      expect(mcpListRes.error).toBeUndefined();
+      expect(mcpListRes.result).toEqual([]);
+
+      // 所有涉及残留项的操作与写 mcpServers 请求全部严格报错拒绝且不执行
+      for (const [m, p] of [
+        ["mcp.toggle", { id: "custom-stdio-375", enabled: false }],
+        ["mcp.test", { id: "custom-http-375" }],
+        ["mcp.listCapabilities", {}],
+        ["mcp.readResource", { serverId: "custom-http-375", uri: "res://1" }],
+        ["mcp.getPrompt", { serverId: "custom-http-375", name: "prompt" }],
+        ["settings.update", { mcpServers: [] }]
+      ] as const) {
+        const res = await callGatewayRpc(m, p as Record<string, unknown>);
+        expect(res.error?.message ?? "").toContain("云端仅支持使用封装好的一键连接");
+      }
+      expect(httpProbeHits).toBe(0);
+      await expect(fs.access(probeMarker)).rejects.toThrow();
+
+      // 3. 修改普通设置可成功保存，且新建云端会话同步给沙箱的 settings.update 不包含自定义 MCP
+      const normalPatchRes = await callGatewayRpc("settings.update", {
+        systemInstructions: "云端正常指令"
+      });
+      expect(normalPatchRes.error).toBeUndefined();
+      expect((normalPatchRes.result as HarnessSettings).systemInstructions).toBe("云端正常指令");
+      expect((normalPatchRes.result as HarnessSettings).mcpServers).toEqual([]);
+
+      const createSessionRes = await callGatewayRpc("session.create", { title: "Safe 375" });
+      expect(createSessionRes.error).toBeUndefined();
+      const syncCall = syncedRpcCalls.find((c) => c.method === "settings.update");
+      expect(syncCall).toBeDefined();
+      expect(syncCall?.params.systemInstructions).toBe("云端正常指令");
+      expect(syncCall?.params.mcpServers).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => probeHttpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockSandboxServer.close(() => resolve()));
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   }, 25_000);
 });

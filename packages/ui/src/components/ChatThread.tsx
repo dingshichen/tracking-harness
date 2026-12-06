@@ -43,6 +43,7 @@ import type {
 import {
   getEnabledModels,
   inferMimeTypeFromFilename,
+  isCloudOneClickMcpServer,
   isExcludedLibraryFilePath,
   normalizeLibraryFilePath
 } from "@tracking-harness/protocol";
@@ -3475,15 +3476,31 @@ export const SessionErrorCard: React.FC = () => {
  */
 export const McpRuntimeWarningCard: React.FC = () => {
   const mcpWarnings = useHarnessStore((s) => s.mcpWarnings);
+  const executionMode = useHarnessStore((s) => s.executionMode);
+  const settings = useHarnessStore((s) => s.settings);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearMcpWarnings = useHarnessStore((s) => s.clearMcpWarnings);
 
-  if (mcpWarnings.length === 0) return null;
+  const isCloudMode = executionMode === "cloud";
+  const visibleWarnings = useMemo(() => {
+    if (!isCloudMode) return mcpWarnings;
+    const serverById = new Map((settings?.mcpServers ?? []).map((srv) => [srv.id, srv]));
+    return mcpWarnings.filter((item) => {
+      const matched = serverById.get(item.serverId);
+      return Boolean(matched && isCloudOneClickMcpServer(matched));
+    });
+  }, [isCloudMode, mcpWarnings, settings?.mcpServers]);
+
+  if (visibleWarnings.length === 0) return null;
 
   const titleText =
-    mcpWarnings.length === 1
-      ? `MCP 连接器「${mcpWarnings[0]!.serverName}」不可用`
-      : `${mcpWarnings.length} 个 MCP 连接器不可用`;
+    visibleWarnings.length === 1
+      ? isCloudMode
+        ? `连接「${visibleWarnings[0]!.serverName}」不可用`
+        : `MCP 连接器「${visibleWarnings[0]!.serverName}」不可用`
+      : isCloudMode
+        ? `${visibleWarnings.length} 个连接不可用`
+        : `${visibleWarnings.length} 个 MCP 连接器不可用`;
 
   return (
     <div
@@ -3502,9 +3519,9 @@ export const McpRuntimeWarningCard: React.FC = () => {
               {titleText}
             </div>
             <ul className="space-y-1 text-[12px] leading-relaxed text-fg">
-              {mcpWarnings.map((item) => (
+              {visibleWarnings.map((item) => (
                 <li key={item.serverId} className="break-words">
-                  {mcpWarnings.length > 1 && (
+                  {visibleWarnings.length > 1 && (
                     <span className="font-medium">{item.serverName}：</span>
                   )}
                   <span>{item.error}</span>

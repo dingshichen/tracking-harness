@@ -13634,7 +13634,7 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
       settings: serverSettings,
       skills: [],
       settingsModalOpen: true,
-      executionMode: "cloud",
+      executionMode: "local-daemon",
       effectiveCatalog: {
         models: [],
         mcpCatalog: [
@@ -13674,7 +13674,6 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
 
     render(<SettingsModal />);
     fireEvent.click(screen.getByTestId("settings-nav-mcp"));
-    expect(screen.getByTestId("mcp-sandbox-policy-banner")).toBeTruthy();
 
     // 1. 打开模板目录并从组织推荐目录一键预填 (@author ding.shichen)
     fireEvent.click(screen.getByRole("button", { name: "浏览 MCP 模板" }));
@@ -27977,6 +27976,223 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       expect(grpSettingsBtn.className).toContain("hover:bg-status-neutral-bg");
     } finally {
       useHarnessStore.setState({ createNewSession: realCreateNewSession });
+    }
+  });
+});
+
+describe("云端连接收口与一键连接展示 (#375)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("enforces cloud connections UI收口, quiet empty state, one-click layout, hidden entrypoints, and local mode preservation (#375)", async () => {
+    const residualCustomServers: HarnessSettings["mcpServers"] = [
+      {
+        id: "local-stdio-secret",
+        name: "My Local Stdio",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "secret-local-mcp"],
+        env: { SECRET_TOKEN: "ghp_••••abcd" },
+        enabled: true,
+        toolCount: 2,
+        lastTestStatus: "error",
+        lastTestError: "spawn failed"
+      }
+    ];
+    const baseSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: residualCustomServers,
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const realToast = useHarnessStore.getState().toastMessage;
+    const callSpy = vi.fn(async (method: string) => {
+      if (method === "settings.get") return baseSettings;
+      return {};
+    });
+
+    try {
+      useHarnessStore.setState({
+        client: {
+          call: callSpy,
+          subscribe: vi.fn(() => () => {}),
+          uploadFile: vi.fn(),
+          setBaseUrl: vi.fn(),
+          getBaseUrl: () => "http://127.0.0.1:17721",
+          getTerminalWsUrl: () => "ws://127.0.0.1:17721/ws/terminal/s1"
+        } as never,
+        init: vi.fn(async () => {}),
+        connected: true,
+        authStatus: "authenticated",
+        currentUser: {
+          id: "u-375",
+          email: "member@375.dev",
+          displayName: "Member 375",
+          platformRole: "user",
+          status: "active",
+          createdAt: "2026-12-06T00:00:00.000Z"
+        },
+        executionMode: "cloud",
+        settingsModalOpen: false,
+        settingsFocusSection: null,
+        leftSidebarOpen: false,
+        rightInspectorOpen: true,
+        environment: {
+          mode: "sandbox",
+          hostLabel: "云端沙箱",
+          platform: "linux",
+          workspaceRoots: [],
+          activeRoot: "",
+          isGitRepo: false,
+          vncAvailable: false
+        },
+        contextSnapshot: {
+          totalTokens: 1_000_000,
+          usedTokens: 100_000,
+          usedPercent: 10,
+          reservedTokens: 150_000,
+          reservedPercent: 15,
+          allocatedTokens: 250_000,
+          allocatedPercent: 25,
+          categories: [
+            { key: "messages", label: "对话消息", tokens: 100_000, percent: 10, color: "#C96442" },
+            { key: "autocompact_buffer", label: "自动压缩预留", tokens: 150_000, percent: 15, color: "#A89F91" },
+            { key: "free_space", label: "可用空间", tokens: 750_000, percent: 75, color: "#E4E1D8" }
+          ],
+          mcpToolsList: [],
+          memoryFilesList: [],
+          skillsList: []
+        },
+        mcpWarnings: [
+          {
+            serverId: "local-stdio-secret",
+            serverName: "My Local Stdio",
+            transport: "stdio",
+            error: "spawn failed"
+          }
+        ],
+        settings: baseSettings,
+        skills: [],
+        memories: [],
+        sessions: [],
+        activeSessionId: null,
+        toastMessage: null
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      const { rerender } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+      // 1) 云端下右侧栏不渲染 MCP 连接器板块与引导，Composer + 菜单不渲染连接器入口，ChatThread 不弹出自定义连接失败卡片
+      expect(screen.queryByTestId("inspector-mcp-toggle")).toBeNull();
+      expect(screen.queryByText("添加 MCP 连接器")).toBeNull();
+      expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+      const plusMenu = screen.getByTestId("composer-plus-menu");
+      expect(within(plusMenu).queryByRole("menuitem", { name: /连接器/ })).toBeNull();
+      fireEvent.keyDown(screen.getByPlaceholderText("输入 / 查看快捷命令"), { key: "Escape" });
+
+      // 2) 打开设置弹窗：菜单名称是「连接」，非「MCP 连接器」，无自定义表单/模板库/空态说明/灰掉按钮/「云端不支持自定义」说明
+      act(() => {
+        useHarnessStore.setState({ settingsModalOpen: true });
+      });
+      rerender(<WorkbenchLayout platformBridge={bridge} />);
+      const dialog = screen.getByRole("dialog", { name: "设置" });
+      const mcpNav = within(dialog).getByTestId("settings-nav-mcp");
+      expect(mcpNav.textContent).toBe("连接");
+      expect(within(dialog).queryByText("MCP 连接器")).toBeNull();
+
+      fireEvent.click(mcpNav);
+      const mcpSection = within(dialog).getByTestId("settings-mcp-section");
+      expect(within(dialog).getByRole("heading", { name: "连接" })).toBeTruthy();
+      expect(within(mcpSection).getByTestId("cloud-connections-list").textContent).toBe("");
+      expect(within(dialog).queryByRole("button", { name: "添加连接器" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "浏览 MCP 模板" })).toBeNull();
+      expect(within(dialog).queryByText(/暂无连接|请先添加|云端不支持自定义|暂未配置 MCP 连接器/)).toBeNull();
+      expect(within(dialog).queryByText("My Local Stdio")).toBeNull();
+
+      // 搜索设置不暴露残留自定义连接
+      const searchInput = within(dialog).getByTestId("settings-search-input");
+      fireEvent.change(searchInput, { target: { value: "My Local Stdio" } });
+      expect(within(dialog).getByTestId("settings-search-empty")).toBeTruthy();
+      fireEvent.change(searchInput, { target: { value: "连接" } });
+      expect(within(dialog).getByTestId("settings-search-hit-cloud-connections")).toBeTruthy();
+      fireEvent.click(within(dialog).getByTestId("settings-search-clear"));
+
+      // 插件页在云端无封装连接时不提示「请先在上方添加 MCP 连接器」
+      fireEvent.click(within(dialog).getByTestId("settings-nav-plugins"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "添加插件" }));
+      expect(within(dialog).queryByText(/请先在上方添加 MCP 连接器/)).toBeNull();
+
+      // 3) 切回本机模式保留完整「MCP 连接器」与自定义能力；从本机切回云端不弹提示 toast
+      act(() => {
+        useHarnessStore.setState({ executionMode: "local-daemon", toastMessage: null });
+      });
+      rerender(<WorkbenchLayout platformBridge={bridge} />);
+      expect(within(dialog).getByTestId("settings-nav-mcp").textContent).toBe("MCP 连接器");
+      fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
+      expect(within(dialog).getByRole("button", { name: "添加连接器" })).toBeTruthy();
+      expect(within(dialog).getByTestId("mcp-item-local-stdio-secret")).toBeTruthy();
+
+      act(() => {
+        useHarnessStore.setState({ executionMode: "cloud" });
+      });
+      rerender(<WorkbenchLayout platformBridge={bridge} />);
+      expect(useHarnessStore.getState().toastMessage).toBeNull();
+      expect(screen.queryByText(/云端不支持自定义/)).toBeNull();
+      cleanup();
+
+      // 4) 云端一键连接展示组件：未连接是按钮，已连接只安静显示账号/名称，不露传输方式/命令/地址/令牌字段
+      const connectSpy = vi.fn();
+      const disconnectSpy = vi.fn();
+      render(
+        <SettingsMcpSection
+          modalOpen={true}
+          cloudConnections={[
+            {
+              id: "github",
+              name: "GitHub",
+              connected: false,
+              onConnect: connectSpy
+            },
+            {
+              id: "linear",
+              name: "Linear",
+              connected: true,
+              accountLabel: "octocat@375.dev",
+              onDisconnect: disconnectSpy
+            }
+          ]}
+        />
+      );
+      const ghRow = screen.getByTestId("cloud-connection-item-github");
+      fireEvent.click(within(ghRow).getByRole("button", { name: "连接 GitHub" }));
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+
+      const linearRow = screen.getByTestId("cloud-connection-item-linear");
+      expect(linearRow.textContent).toContain("Linear");
+      expect(linearRow.textContent).toContain("octocat@375.dev");
+      expect(linearRow.textContent).not.toMatch(/Stdio|Streamable HTTP|SSE|https?:\/\/|Token|令牌|命令/);
+      fireEvent.click(within(linearRow).getByRole("button", { name: "断开" }));
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        toastMessage: realToast,
+        mcpWarnings: [],
+        settingsModalOpen: false
+      });
     }
   });
 });

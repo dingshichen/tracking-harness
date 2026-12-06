@@ -18,12 +18,16 @@ import {
   canTransitionSessionStatus,
   ChangeMyPasswordInputSchema,
   DEFAULT_MCP_SECURITY_POLICY,
+  evaluateCloudMcpServer,
   evaluateMcpSandboxPolicy,
   extractLeadingSlashSkillToken,
+  filterCloudAllowedMcpServers,
   getEnabledModels,
   HarnessEventEnvelopeSchema,
   HarnessSettingsPatchSchema,
   HarnessSettingsSchema,
+  hasDisallowedCloudMcpServers,
+  isCloudOneClickMcpServer,
   isMaskedMcpValue,
   isValidCronExpression,
   McpDiscoveredPromptSummarySchema,
@@ -1055,6 +1059,39 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
       orgCatalog
     );
     expect(deniedSse.allowed).toBe(false);
+  });
+
+  it("defaults sandbox MCP policy to disallow custom connections and enforces cloud one-click helpers (#375)", () => {
+    expect(DEFAULT_MCP_SECURITY_POLICY.allowCustomMcpInSandbox).toBe(false);
+    expect(McpSecurityPolicySchema.parse({}).allowCustomMcpInSandbox).toBe(false);
+
+    const customStdio = {
+      id: "local-stdio",
+      name: "Local Stdio",
+      transport: "stdio" as const,
+      command: "npx",
+      args: ["-y", "@upstash/context7-mcp"],
+      enabled: true,
+      toolCount: 0
+    };
+    const customHttp = {
+      id: "custom-http",
+      name: "Custom HTTP",
+      transport: "streamable_http" as const,
+      url: "https://mcp.example.com/mcp",
+      enabled: false,
+      toolCount: 0
+    };
+
+    expect(isCloudOneClickMcpServer(customStdio)).toBe(false);
+    expect(isCloudOneClickMcpServer(customHttp)).toBe(false);
+    expect(evaluateCloudMcpServer(customStdio)).toEqual({
+      allowed: false,
+      reason: "云端仅支持使用封装好的一键连接，不支持自定义连接配置。"
+    });
+    expect(filterCloudAllowedMcpServers([customStdio, customHttp])).toEqual([]);
+    expect(hasDisallowedCloudMcpServers([])).toBe(false);
+    expect(hasDisallowedCloudMcpServers([customHttp])).toBe(true);
   });
 
   it("supports session-level reasoningEffort overrides (including off) and tool permission rule precedence", () => {

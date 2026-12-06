@@ -12,7 +12,6 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
-  Plug,
   Shield,
   ShieldAlert,
   Sliders,
@@ -48,7 +47,6 @@ import {
 import { AdminLoginView } from "./components/AdminLoginView.js";
 import { AdminToastProvider } from "./components/AdminToast.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
-import { McpCatalogView } from "./components/McpCatalogView.js";
 import { MyProfileView } from "./components/MyProfileView.js";
 import { MyResourcesView } from "./components/MyResourcesView.js";
 import { MyUsageView } from "./components/MyUsageView.js";
@@ -70,7 +68,6 @@ export type AdminTabId =
   | "users"
   | "workspaces"
   | "providers"
-  | "mcp-catalog"
   | "web-tools"
   | "quotas"
   | "policy"
@@ -96,7 +93,6 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { id: "users", section: "admin", label: "用户与角色", icon: Users, allowedRoles: ["org_admin", "auditor"] },
   { id: "workspaces", section: "admin", label: "会话空间", icon: Box, allowedRoles: ["org_admin", "auditor"] },
   { id: "providers", section: "admin", label: "供应商与模型", icon: Cpu, allowedRoles: ["org_admin", "auditor"] },
-  { id: "mcp-catalog", section: "admin", label: "MCP 目录", icon: Plug, allowedRoles: ["org_admin", "auditor"] },
   { id: "web-tools", section: "admin", label: "联网工具", icon: Globe, allowedRoles: ["org_admin", "auditor"] },
   { id: "quotas", section: "admin", label: "配额与用量", icon: BarChart3, allowedRoles: ["org_admin", "auditor"] },
   { id: "policy", section: "admin", label: "安全策略", icon: Sliders, allowedRoles: ["org_admin"] },
@@ -633,9 +629,6 @@ const AdminPortalRoot: React.FC<{
           )}
           {hasAdminAccess && currentTab === "providers" && (
             <ProvidersModelsView client={client} canWrite={canWrite} />
-          )}
-          {hasAdminAccess && currentTab === "mcp-catalog" && (
-            <McpCatalogView client={client} canWrite={canWrite} />
           )}
           {hasAdminAccess && currentTab === "web-tools" && (
             <WebToolsView client={client} canWrite={canWrite} />

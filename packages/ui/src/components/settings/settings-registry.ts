@@ -14,6 +14,7 @@ import {
   User
 } from "lucide-react";
 import {
+  filterCloudAllowedMcpServers,
   findHighlightRanges,
   type EffectiveCatalogResponse,
   type HarnessSettings,
@@ -58,6 +59,7 @@ export interface SettingsVisibilityContext {
   isControlCenterMode: boolean;
   isDesktop: boolean;
   hasSettings: boolean;
+  isCloudMode?: boolean;
 }
 
 export interface SettingsSearchContext extends SettingsVisibilityContext {
@@ -207,14 +209,35 @@ const GROUP_BY_ID = new Map<SettingsGroupId, SettingsGroupMeta>(
   SETTINGS_GROUPS.map((g) => [g.id, g])
 );
 
-export function getVisibleSettingsMenus(
-  ctx: Pick<SettingsVisibilityContext, "isControlCenterMode">
-): SettingsMenuMeta[] {
-  return SETTINGS_MENUS.filter((m) => !m.controlCenterOnly || ctx.isControlCenterMode);
+function resolveMenuMetaForContext(
+  menu: SettingsMenuMeta,
+  ctx?: Pick<SettingsVisibilityContext, "isCloudMode">
+): SettingsMenuMeta {
+  if (menu.id === "mcp" && ctx?.isCloudMode) {
+    return {
+      ...menu,
+      label: "连接",
+      title: "连接",
+      description: ""
+    };
+  }
+  return menu;
 }
 
-export function getSettingsMenuMeta(menuId: SettingsMenuId): SettingsMenuMeta {
-  return MENU_BY_ID.get(menuId) ?? SETTINGS_MENUS[0]!;
+export function getVisibleSettingsMenus(
+  ctx: Pick<SettingsVisibilityContext, "isControlCenterMode" | "isCloudMode">
+): SettingsMenuMeta[] {
+  return SETTINGS_MENUS.filter((m) => !m.controlCenterOnly || ctx.isControlCenterMode).map((m) =>
+    resolveMenuMetaForContext(m, ctx)
+  );
+}
+
+export function getSettingsMenuMeta(
+  menuId: SettingsMenuId,
+  ctx?: Pick<SettingsVisibilityContext, "isCloudMode">
+): SettingsMenuMeta {
+  const found = MENU_BY_ID.get(menuId) ?? SETTINGS_MENUS[0]!;
+  return resolveMenuMetaForContext(found, ctx);
 }
 
 export function getDefaultSettingsMenu(
@@ -485,7 +508,17 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "mcp-connectors",
     title: "MCP 连接器与 OAuth 授权",
     description: "配置 Stdio、SSE 或 Streamable HTTP 连接器、环境变量/请求头及模板库。",
-    keywords: ["mcp", "connector", "stdio", "sse", "http", "oauth", "template", "连接器", "模板", "测试"]
+    keywords: ["mcp", "connector", "stdio", "sse", "http", "oauth", "template", "连接器", "模板", "测试"],
+    isVisible: (ctx) => !ctx.isCloudMode
+  },
+  {
+    id: "cloud-connections",
+    menuId: "mcp",
+    anchorId: "mcp-connectors",
+    title: "连接",
+    description: "管理已接入的一键连接。",
+    keywords: ["connection", "connections", "连接"],
+    isVisible: (ctx) => Boolean(ctx.isCloudMode)
   },
   {
     id: "plugins-packs",
@@ -549,7 +582,11 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
     }
   }
 
-  for (const srv of ctx.settings?.mcpServers ?? []) {
+  const visibleMcpServers = ctx.isCloudMode
+    ? filterCloudAllowedMcpServers(ctx.settings?.mcpServers ?? [])
+    : (ctx.settings?.mcpServers ?? []);
+
+  for (const srv of visibleMcpServers) {
     const id = `dyn-mcp-${srv.id}`;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -558,9 +595,13 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
       menuId: "mcp",
       anchorId: "mcp-connectors",
       title: srv.name,
-      description: srv.description || `MCP 连接器（${srv.transport}）`,
-      keywords: [srv.name, srv.description ?? "", srv.transport, srv.command ?? "", srv.url ?? "", "mcp", "连接器"],
-      badge: "MCP"
+      description: ctx.isCloudMode
+        ? (srv.description || "一键连接")
+        : (srv.description || `MCP 连接器（${srv.transport}）`),
+      keywords: ctx.isCloudMode
+        ? [srv.name, srv.description ?? "", "连接"]
+        : [srv.name, srv.description ?? "", srv.transport, srv.command ?? "", srv.url ?? "", "mcp", "连接器"],
+      badge: ctx.isCloudMode ? "连接" : "MCP"
     });
   }
 
@@ -573,7 +614,9 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
       menuId: "plugins",
       anchorId: "plugins-packs",
       title: plugin.name,
-      description: plugin.description || `插件能力包（${plugin.skills.length} Skills · ${plugin.mcpServerIds.length} 连接器）`,
+      description:
+        plugin.description ||
+        `插件能力包（${plugin.skills.length} Skills · ${plugin.mcpServerIds.length} ${ctx.isCloudMode ? "连接" : "连接器"}）`,
       keywords: [plugin.name, plugin.description, ...plugin.skills, "plugin", "插件"],
       badge: "插件"
     });
@@ -634,19 +677,19 @@ export function searchSettings(
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean);
-  const visibleMenus = new Set(getVisibleSettingsMenus(ctx).map((m) => m.id));
+  const visibleMenus = new Map(getVisibleSettingsMenus(ctx).map((m) => [m.id, m]));
 
   const allItems = [...STATIC_SEARCH_ITEMS, ...buildDynamicSearchItems(ctx)];
   const hits: SettingsSearchHit[] = [];
   const countByMenu: Partial<Record<SettingsMenuId, number>> = {};
 
   for (const item of allItems) {
-    if (!visibleMenus.has(item.menuId)) continue;
+    const menuMeta = visibleMenus.get(item.menuId);
+    if (!menuMeta) continue;
     if (item.isVisible && !item.isVisible(ctx)) continue;
 
-    const menuMeta = MENU_BY_ID.get(item.menuId);
-    const groupMeta = menuMeta ? GROUP_BY_ID.get(menuMeta.groupId) : undefined;
-    if (!menuMeta || !groupMeta) continue;
+    const groupMeta = GROUP_BY_ID.get(menuMeta.groupId);
+    if (!groupMeta) continue;
 
     const titleLower = item.title.toLowerCase();
     const descLower = item.description.toLowerCase();

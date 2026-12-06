@@ -21,6 +21,7 @@ import {
   X
 } from "lucide-react";
 import {
+  filterCloudAllowedMcpServers,
   type ContextAssetItem,
   type EnvironmentPreset
 } from "@tracking-harness/protocol";
@@ -245,7 +246,10 @@ export const RightInspector: React.FC<{
     }
   };
 
-  const mcpServers = settings?.mcpServers ?? [];
+  const rawMcpServers = settings?.mcpServers ?? [];
+  const isCloudExecution = executionMode === "cloud";
+  const mcpServers = isCloudExecution ? filterCloudAllowedMcpServers(rawMcpServers) : rawMcpServers;
+  const showConnectorsSection = !isCloudExecution || mcpServers.length > 0;
   const enabledConnectorIds = useMemo(
     () => new Set(mcpServers.filter((s) => s.enabled).map((s) => s.id)),
     [mcpServers]
@@ -1258,25 +1262,27 @@ export const RightInspector: React.FC<{
 
           {/* Collapsible Asset Inventories */}
           <div className="mt-3 space-y-1 pt-2 border-t border-subtle">
-            <CollapsibleAssetList
-              id="context-assets-mcp"
-              label="MCP 工具"
-              items={contextSnapshot?.mcpToolsList ?? []}
-              expanded={mcpExpanded}
-              onToggle={() => setMcpExpanded((v) => !v)}
-              emptyHint={
-                <div className="space-y-1">
-                  <div>暂无已激活的 MCP 工具，可在设置或 + 菜单中启用连接器。</div>
-                  <button
-                    type="button"
-                    onClick={() => openSettings("mcp")}
-                    className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
-                  >
-                    <span>前往设置配置 MCP</span>
-                  </button>
-                </div>
-              }
-            />
+            {(!isCloudExecution || (contextSnapshot?.mcpToolsList?.length ?? 0) > 0) && (
+              <CollapsibleAssetList
+                id="context-assets-mcp"
+                label="MCP 工具"
+                items={contextSnapshot?.mcpToolsList ?? []}
+                expanded={mcpExpanded}
+                onToggle={() => setMcpExpanded((v) => !v)}
+                emptyHint={
+                  <div className="space-y-1">
+                    <div>暂无已激活的 MCP 工具，可在设置或 + 菜单中启用连接器。</div>
+                    <button
+                      type="button"
+                      onClick={() => openSettings("mcp")}
+                      className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
+                    >
+                      <span>前往设置配置 MCP</span>
+                    </button>
+                  </div>
+                }
+              />
+            )}
             <CollapsibleAssetList
               id="context-assets-memory"
               label="记忆文件"
@@ -1331,136 +1337,146 @@ export const RightInspector: React.FC<{
         </section>
 
         {/* 4. Connectors Section */}
-        <section aria-label="MCP 连接器" className="pt-3 border-t border-subtle">
-          <div className="flex items-center justify-between gap-1">
-            <h3 className="m-0 min-w-0 flex-1">
+        {showConnectorsSection && (
+          <section aria-label={isCloudExecution ? "连接" : "MCP 连接器"} className="pt-3 border-t border-subtle">
+            <div className="flex items-center justify-between gap-1">
+              <h3 className="m-0 min-w-0 flex-1">
+                <button
+                  type="button"
+                  data-testid="inspector-mcp-toggle"
+                  aria-expanded={connectorsSectionExpanded}
+                  aria-controls="inspector-mcp-panel"
+                  title={
+                    connectorsSectionExpanded
+                      ? isCloudExecution
+                        ? "收起连接板块"
+                        : "收起 MCP 连接器板块"
+                      : isCloudExecution
+                        ? "展开连接板块"
+                        : "展开 MCP 连接器板块"
+                  }
+                  onClick={() => setConnectorsSectionExpanded((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-left transition hover:bg-hover"
+                >
+                  <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
+                    <ChevronRight
+                      className={`h-3 w-3 shrink-0 transition-transform ${connectorsSectionExpanded ? "rotate-90" : ""}`}
+                      aria-hidden="true"
+                    />
+                    <span>{isCloudExecution ? "连接" : "MCP 连接器"}</span>
+                  </span>
+                  <span
+                    data-testid="inspector-mcp-count"
+                    className="font-code rounded px-1.5 py-0.5 text-[10px] font-normal bg-hover text-fg"
+                  >
+                    {mcpServers.length > 0 ? `${enabledConnectorIds.size}/${mcpServers.length}` : "0"}
+                  </span>
+                </button>
+              </h3>
               <button
                 type="button"
-                data-testid="inspector-mcp-toggle"
-                aria-expanded={connectorsSectionExpanded}
-                aria-controls="inspector-mcp-panel"
-                title={connectorsSectionExpanded ? "收起 MCP 连接器板块" : "展开 MCP 连接器板块"}
-                onClick={() => setConnectorsSectionExpanded((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-left transition hover:bg-hover"
+                title={isCloudExecution ? "管理连接" : "管理 MCP 连接器"}
+                aria-label={isCloudExecution ? "在设置中管理连接" : "在设置中管理 MCP 连接器"}
+                onClick={() => openSettings("mcp")}
+                className="shrink-0 rounded p-1 transition hover:bg-hover text-fg-muted"
               >
-                <span className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-                  <ChevronRight
-                    className={`h-3 w-3 shrink-0 transition-transform ${connectorsSectionExpanded ? "rotate-90" : ""}`}
-                    aria-hidden="true"
-                  />
-                  <span>MCP 连接器</span>
-                </span>
-                <span
-                  data-testid="inspector-mcp-count"
-                  className="font-code rounded px-1.5 py-0.5 text-[10px] font-normal bg-hover text-fg"
-                >
-                  {mcpServers.length > 0 ? `${enabledConnectorIds.size}/${mcpServers.length}` : "0"}
-                </span>
+                <Settings className="h-3 w-3" />
               </button>
-            </h3>
-            <button
-              type="button"
-              title="管理 MCP 连接器"
-              aria-label="在设置中管理 MCP 连接器"
-              onClick={() => openSettings("mcp")}
-              className="shrink-0 rounded p-1 transition hover:bg-hover text-fg-muted"
-            >
-              <Settings className="h-3 w-3" />
-            </button>
-          </div>
-          {connectorsSectionExpanded && (
-            <div id="inspector-mcp-panel" data-testid="inspector-mcp-panel" className="mt-2">
-              {mcpServers.length === 0 ? (
-                <div
-                  className="space-y-2 rounded-xl p-2.5 text-[11px] bg-elevated border border-dashed border-strong text-fg-muted"
-                >
-                  <div>暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。</div>
-                  <button
-                    type="button"
-                    aria-label="在设置中添加 MCP 连接器"
-                    onClick={() => openSettings("mcp")}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover text-accent border border-subtle bg-sidebar"
+            </div>
+            {connectorsSectionExpanded && (
+              <div id="inspector-mcp-panel" data-testid="inspector-mcp-panel" className="mt-2">
+                {mcpServers.length === 0 ? (
+                  <div
+                    className="space-y-2 rounded-xl p-2.5 text-[11px] bg-elevated border border-dashed border-strong text-fg-muted"
                   >
-                    <Plus className="h-3 w-3" />
-                    <span>添加 MCP 连接器</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {mcpServers.map((srv) => {
-                    const isCapExpanded = Boolean(expandedMcpCapById[srv.id]);
-                    return (
-                      <div key={srv.id} className="space-y-1">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`切换连接器 ${srv.name}`}
-                            title={srv.description || srv.name}
-                            onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
-                            className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span
-                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
-                              >
-                                {srv.name.slice(0, 1).toUpperCase()}
-                              </span>
-                              <span className="truncate text-fg">
-                                {srv.name}
-                              </span>
-                              {srv.scope === "project" && (
-                                <span className="shrink-0 rounded px-1 py-0.5 text-[9px] bg-elevated text-fg-muted border border-subtle">
-                                  项目
-                                </span>
-                              )}
-                            </div>
-                            <span
-                              className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
-                            >
-                              {srv.enabled ? "已启用" : "关闭"}
-                            </span>
-                          </button>
-                          {srv.enabled && (
+                    <div>暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。</div>
+                    <button
+                      type="button"
+                      aria-label="在设置中添加 MCP 连接器"
+                      onClick={() => openSettings("mcp")}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover text-accent border border-subtle bg-sidebar"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>添加 MCP 连接器</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {mcpServers.map((srv) => {
+                      const isCapExpanded = Boolean(expandedMcpCapById[srv.id]);
+                      return (
+                        <div key={srv.id} className="space-y-1">
+                          <div className="flex items-center gap-1">
                             <button
                               type="button"
-                              data-testid={`inspector-mcp-cap-toggle-${srv.id}`}
-                              aria-expanded={isCapExpanded}
-                              aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
-                              title="资源与提示词"
-                              onClick={() => {
-                                const nextOpen = !isCapExpanded;
-                                setExpandedMcpCapById((prev) => ({ ...prev, [srv.id]: nextOpen }));
-                                if (nextOpen && !mcpCapabilitiesByServer[srv.id]) {
-                                  void loadMcpCapabilities(srv.id).catch(() => {});
+                              aria-label={`切换连接器 ${srv.name}`}
+                              title={srv.description || srv.name}
+                              onClick={() => void toggleMcpServer(srv.id, !srv.enabled)}
+                              className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 transition hover:bg-hover"
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                                >
+                                  {srv.name.slice(0, 1).toUpperCase()}
+                                </span>
+                                <span className="truncate text-fg">
+                                  {srv.name}
+                                </span>
+                                {srv.scope === "project" && (
+                                  <span className="shrink-0 rounded px-1 py-0.5 text-[9px] bg-elevated text-fg-muted border border-subtle">
+                                    项目
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                              >
+                                {srv.enabled ? "已启用" : "关闭"}
+                              </span>
+                            </button>
+                            {srv.enabled && (
+                              <button
+                                type="button"
+                                data-testid={`inspector-mcp-cap-toggle-${srv.id}`}
+                                aria-expanded={isCapExpanded}
+                                aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
+                                title="资源与提示词"
+                                onClick={() => {
+                                  const nextOpen = !isCapExpanded;
+                                  setExpandedMcpCapById((prev) => ({ ...prev, [srv.id]: nextOpen }));
+                                  if (nextOpen && !mcpCapabilitiesByServer[srv.id]) {
+                                    void loadMcpCapabilities(srv.id).catch(() => {});
+                                  }
+                                }}
+                                className="shrink-0 rounded p-1 text-fg-muted transition hover:bg-hover hover:text-fg"
+                              >
+                                <ChevronRight
+                                  className={`h-3 w-3 transition-transform ${isCapExpanded ? "rotate-90" : ""}`}
+                                />
+                              </button>
+                            )}
+                          </div>
+                          {srv.enabled && isCapExpanded && (
+                            <McpCapabilitiesPanel
+                              server={srv}
+                              compact
+                              onPromptApplied={() => {
+                                if (compact) {
+                                  setRightInspectorOpen(false);
                                 }
                               }}
-                              className="shrink-0 rounded p-1 text-fg-muted transition hover:bg-hover hover:text-fg"
-                            >
-                              <ChevronRight
-                                className={`h-3 w-3 transition-transform ${isCapExpanded ? "rotate-90" : ""}`}
-                              />
-                            </button>
+                            />
                           )}
                         </div>
-                        {srv.enabled && isCapExpanded && (
-                          <McpCapabilitiesPanel
-                            server={srv}
-                            compact
-                            onPromptApplied={() => {
-                              if (compact) {
-                                setRightInspectorOpen(false);
-                              }
-                            }}
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </aside>
   );

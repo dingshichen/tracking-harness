@@ -288,7 +288,11 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     expect(searchInput.value).toBe("");
     expect(within(dialog).getByTestId("settings-worktree-preferences-section")).toBeTruthy();
 
-    // 5. 动态实体名搜索：输入已配置的连接器名称 “Context7” 并点击结果直达 MCP 菜单
+    // 5. 本机模式下动态实体名搜索：输入已配置的连接器名称 “Context7” 并点击结果直达 MCP 菜单
+    act(() => {
+      useHarnessStore.setState({ executionMode: "local-daemon" });
+    });
+    rerender(<SettingsModal />);
     fireEvent.change(searchInput, { target: { value: "Context7" } });
     const dynHit = within(dialog).getByTestId("settings-search-hit-dyn-mcp-context7-mcp");
     fireEvent.click(dynHit);

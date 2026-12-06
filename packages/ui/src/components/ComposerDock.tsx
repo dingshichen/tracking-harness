@@ -39,6 +39,7 @@ import type {
 } from "@tracking-harness/protocol";
 import {
   BUILTIN_SLASH_COMMAND_NAMES,
+  filterCloudAllowedMcpServers,
   getEnabledModels,
   ReasoningEffortSchema
 } from "@tracking-harness/protocol";
@@ -843,9 +844,24 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         : !paletteDismissed && !plusMenuOpen && slashItems.length > 0
           ? "slash"
           : null;
+  const cloudVisibleConnectors = useMemo(
+    () =>
+      isCloudMode
+        ? filterCloudAllowedMcpServers(settings?.mcpServers ?? [])
+        : (settings?.mcpServers ?? []),
+    [isCloudMode, settings?.mcpServers]
+  );
+
   const visiblePlusItems = useMemo(
-    () => (isCloudImSession ? [] : PLUS_ITEMS.filter((item) => !(isCloudMode && item === "folder"))),
-    [isCloudImSession, isCloudMode]
+    () =>
+      isCloudImSession
+        ? []
+        : PLUS_ITEMS.filter(
+            (item) =>
+              !(isCloudMode && item === "folder") &&
+              !(isCloudMode && item === "connectors" && cloudVisibleConnectors.length === 0)
+          ),
+    [isCloudImSession, isCloudMode, cloudVisibleConnectors.length]
   );
   const menuLength =
     activeMenu === "plus" ? visiblePlusItems.length : activeMenu === "at" ? atCandidates.length : activeMenu === "slash" ? slashItems.length : 0;
@@ -867,7 +883,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
   const activeSubMenuItems = useMemo(() => {
     if (subMenu === "connectors") {
-      const mcpList = settings?.mcpServers ?? [];
+      const mcpList = cloudVisibleConnectors;
       const toggleItems = mcpList.map((srv) => ({
         id: srv.id,
         kind: "toggle" as const,
@@ -879,7 +895,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       const settingsAction = {
         id: mcpList.length === 0 ? "__add-connector-settings__" : "__manage-connectors-settings__",
         kind: "action" as const,
-        label: mcpList.length === 0 ? "前往设置添加连接器" : "前往设置管理连接器",
+        label: isCloudMode
+          ? "前往设置管理连接"
+          : mcpList.length === 0
+            ? "前往设置添加连接器"
+            : "前往设置管理连接器",
         statusText: "",
         enabled: false,
         onSelect: () => {
@@ -914,7 +934,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     return [];
   }, [
     subMenu,
-    settings?.mcpServers,
+    cloudVisibleConnectors,
+    isCloudMode,
     settings?.plugins,
     toggleMcpServer,
     togglePlugin,
@@ -1845,26 +1866,28 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
 
         <div className="my-1 border-t border-subtle" />
 
-        <button
-          ref={connectorsBtnRef}
-          type="button"
-          role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={subMenu === "connectors"}
-          onMouseEnter={() => openSubMenu("connectors", false)}
-          onClick={() => openSubMenu("connectors", true)}
-          className={itemCls(
-            "plus",
-            Math.max(0, visiblePlusItems.indexOf("connectors")),
-            "flex w-full items-center justify-between rounded-xl px-2.5 py-2"
-          )}
-        >
-          <span className="flex items-center gap-2">
-            <Plug className="h-3.5 w-3.5" />
-            <span>连接器</span>
-          </span>
-          <ChevronRight className="h-3.5 w-3.5" />
-        </button>
+        {visiblePlusItems.includes("connectors") && (
+          <button
+            ref={connectorsBtnRef}
+            type="button"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={subMenu === "connectors"}
+            onMouseEnter={() => openSubMenu("connectors", false)}
+            onClick={() => openSubMenu("connectors", true)}
+            className={itemCls(
+              "plus",
+              Math.max(0, visiblePlusItems.indexOf("connectors")),
+              "flex w-full items-center justify-between rounded-xl px-2.5 py-2"
+            )}
+          >
+            <span className="flex items-center gap-2">
+              <Plug className="h-3.5 w-3.5" />
+              <span>{isCloudMode ? "连接" : "连接器"}</span>
+            </span>
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        )}
 
         <button
           ref={pluginsBtnRef}
@@ -1897,7 +1920,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           className="slim-scroll w-56 rounded-2xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
           style={{ position: "fixed", left: subCoords.left, top: subCoords.top, zIndex: 46, maxWidth: "calc(100vw - 16px)", maxHeight: subCoords.maxHeight ? `${subCoords.maxHeight}px` : "calc(100vh - 16px)", overflowY: "auto" }}
         >
-          {subMenu === "connectors" && (settings?.mcpServers ?? []).length === 0 ? (
+          {subMenu === "connectors" && cloudVisibleConnectors.length === 0 ? (
             (() => {
               const addItem = activeSubMenuItems[0];
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;

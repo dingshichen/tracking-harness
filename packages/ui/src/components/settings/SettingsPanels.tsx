@@ -71,7 +71,9 @@ export const SettingsPanelHeader: React.FC<{
 }> = ({ title, description }) => (
   <div className="mb-4 border-b border-subtle pb-3">
     <h3 className="text-sm font-semibold text-fg">{title}</h3>
-    <p className="mt-0.5 text-[11px] text-fg-secondary">{description}</p>
+    {description.trim().length > 0 && (
+      <p className="mt-0.5 text-[11px] text-fg-secondary">{description}</p>
+    )}
   </div>
 );
 

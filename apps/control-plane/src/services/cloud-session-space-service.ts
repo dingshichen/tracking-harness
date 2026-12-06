@@ -1,6 +1,10 @@
 import { syncSettingsForPluginTransition } from "@tracking-harness/harness-core";
 import {
+  CLOUD_CUSTOM_MCP_DISABLED_REASON,
+  filterCloudAllowedMcpServers,
   HarnessSettingsSchema,
+  hasDisallowedCloudMcpServers,
+  isCloudOneClickMcpServer,
   normalizeHarnessSettings,
   restoreMaskedMcpSecrets,
   type ActiveCloudSessionItem,
@@ -1308,6 +1312,14 @@ export class CloudSessionSpaceService {
     patch: HarnessSettingsPatch
   ): Promise<HarnessSettings> {
     const current = await this.getUserCloudSettingsRaw(orgId, userId);
+    if (patch.mcpServers !== undefined) {
+      if (
+        hasDisallowedCloudMcpServers(patch.mcpServers) ||
+        hasDisallowedCloudMcpServers(current.mcpServers)
+      ) {
+        throw new HttpError(403, "CLOUD_CUSTOM_MCP_DISABLED", CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
+    }
     const existingMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
     const restoredMcpServers =
       patch.mcpServers !== undefined
@@ -1324,6 +1336,18 @@ export class CloudSessionSpaceService {
             patch.disabledSkillIds ?? current.disabledSkillIds
           )
         : null;
+    if (patch.plugins !== undefined) {
+      const nextMcpList = synced ? synced.mcpServers : restoredMcpServers;
+      const hasDisallowedPluginTarget =
+        patch.plugins.some((pl) =>
+          pl.mcpServerIds.some(
+            (id) => !nextMcpList.some((s) => s.id === id && isCloudOneClickMcpServer(s))
+          )
+        ) || nextMcpList.some((s) => s.enabled && !isCloudOneClickMcpServer(s));
+      if (hasDisallowedPluginTarget) {
+        throw new HttpError(403, "CLOUD_CUSTOM_MCP_DISABLED", CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
+    }
     const parsed = HarnessSettingsSchema.parse({
       ...current,
       ...patch,
@@ -1382,6 +1406,12 @@ export class CloudSessionSpaceService {
     if (runtimeContextHeader) {
       headers["x-harness-runtime-context"] = runtimeContextHeader;
     }
+    const allowedMcpServers = filterCloudAllowedMcpServers(settings.mcpServers);
+    const allowedMcpIdSet = new Set(allowedMcpServers.map((s) => s.id));
+    const sanitizedPlugins = settings.plugins.map((pl) => ({
+      ...pl,
+      mcpServerIds: pl.mcpServerIds.filter((id) => allowedMcpIdSet.has(id))
+    }));
     await fetch(`${endpoint.serverUrl}/rpc`, {
       method: "POST",
       headers,
@@ -1396,8 +1426,8 @@ export class CloudSessionSpaceService {
           ...(settings.toolPermissionRules ? { toolPermissionRules: settings.toolPermissionRules } : {}),
           autocompactThresholdRatio: settings.autocompactThresholdRatio,
           autocompactBufferRatio: settings.autocompactBufferRatio,
-          mcpServers: settings.mcpServers,
-          plugins: settings.plugins,
+          ...(allowedMcpServers.length > 0 ? { mcpServers: allowedMcpServers } : {}),
+          plugins: sanitizedPlugins,
           disabledSkillIds: settings.disabledSkillIds,
           disabledMemoryPaths: settings.disabledMemoryPaths,
           ...(settings.worktreePreferences ? { worktreePreferences: settings.worktreePreferences } : {}),

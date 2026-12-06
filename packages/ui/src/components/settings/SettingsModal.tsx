@@ -48,12 +48,14 @@ export const SettingsModal: React.FC = () => {
     memories,
     authStatus,
     currentUser,
+    executionMode,
     platformBridge,
     loadAccountUsageData,
     refreshCustomizeAssets
   } = useHarnessStore();
 
   const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
+  const isCloudMode = executionMode === "cloud";
   const isDesktop = Boolean(platformBridge?.isDesktop);
   const hasSettings = Boolean(settings);
 
@@ -207,8 +209,8 @@ export const SettingsModal: React.FC = () => {
   }, [settingsModalOpen, activeMenu, pendingAnchorId]);
 
   const visibleMenus = useMemo(
-    () => getVisibleSettingsMenus({ isControlCenterMode }),
-    [isControlCenterMode]
+    () => getVisibleSettingsMenus({ isControlCenterMode, isCloudMode }),
+    [isControlCenterMode, isCloudMode]
   );
 
   const searchResult = useMemo(
@@ -217,6 +219,7 @@ export const SettingsModal: React.FC = () => {
         isControlCenterMode,
         isDesktop,
         hasSettings,
+        isCloudMode,
         settings,
         effectiveCatalog,
         skills,
@@ -227,6 +230,7 @@ export const SettingsModal: React.FC = () => {
       isControlCenterMode,
       isDesktop,
       hasSettings,
+      isCloudMode,
       settings,
       effectiveCatalog,
       skills,
@@ -241,7 +245,7 @@ export const SettingsModal: React.FC = () => {
   if (!settingsModalOpen) return null;
 
   const isSearching = searchQuery.trim().length > 0;
-  const activeMenuMeta = getSettingsMenuMeta(activeMenu);
+  const activeMenuMeta = getSettingsMenuMeta(activeMenu, { isCloudMode });
 
   const handleSelectMenu = (menuId: SettingsMenuId) => {
     setSearchQuery("");
@@ -416,6 +420,7 @@ export const SettingsModal: React.FC = () => {
             query={searchQuery}
             hits={searchResult.hits}
             activeIndex={activeSearchIndex}
+            isCloudMode={isCloudMode}
             onHoverIndex={setActiveSearchIndex}
             onSelectHit={handleSelectSearchHit}
             onClearSearch={() => {
