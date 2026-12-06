@@ -539,4 +539,60 @@ describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#36
     });
     expect(out).toEqual({ ok: false, permanent: true, reason: "Bot disabled by admin" });
   }, 15_000);
+
+  it("excludes disabled human members from group mention candidate parsing (#381)", async () => {
+    const { db, orgId, alice, botShort, chatSessions } = await setupChatSourceFixture();
+
+    const overlapUserId = "usr_overlap_disabled";
+    await db.query(
+      `INSERT INTO cc_users (id, email, display_name, password_hash, status)
+       VALUES ($1, $2, $3, 'hash_not_used', 'active')`,
+      [overlapUserId, "overlap@chat-source.test", "助手二号"]
+    );
+    await db.query(
+      `INSERT INTO cc_org_memberships (id, org_id, user_id, role, status)
+       VALUES ($1, $2, $3, 'member', 'active')`,
+      [`mem_${overlapUserId}`, orgId, overlapUserId]
+    );
+
+    const overlapGroup = await chatSessions.createGroupSession(orgId, alice, {
+      title: "成员禁用点名隔离群",
+      participantUserIds: [overlapUserId],
+      participantBotIds: [botShort.id]
+    });
+    const groupRowRes = await db.query<ChatSessionRow>(
+      "SELECT * FROM cc_cloud_sessions WHERE id = $1 LIMIT 1",
+      [overlapGroup.id]
+    );
+    const overlapGroupRow = groupRowRes.rows[0]!;
+
+    // 成员「助手二号」处于活跃状态时，@助手二号 优先命中长名人类成员而非前缀 Bot「助手」
+    const activeTriggers = await buildChatTriggersForMessage({
+      db,
+      session: overlapGroupRow,
+      messageId: "msg_overlap_1",
+      threadRootId: "msg_overlap_1",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@助手二号 请帮忙看一下",
+      attachments: [],
+      timestamp: "2026-12-06T10:00:00.000Z"
+    });
+    expect(findBotTrigger(activeTriggers, botShort.id).addressed).toBeUndefined();
+
+    // 成员被禁用后不再纳入群成员点名候选集（既不会干扰活跃 Bot 解析，也不会被当作可 @ 成员）
+    await db.query("UPDATE cc_users SET status = 'disabled' WHERE id = $1", [overlapUserId]);
+    await db.query("UPDATE cc_org_memberships SET status = 'disabled' WHERE user_id = $1", [overlapUserId]);
+
+    const afterDisableTriggers = await buildChatTriggersForMessage({
+      db,
+      session: overlapGroupRow,
+      messageId: "msg_overlap_2",
+      threadRootId: "msg_overlap_2",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@助手二号 请帮忙看一下",
+      attachments: [],
+      timestamp: "2026-12-06T10:00:01.000Z"
+    });
+    expect(findBotTrigger(afterDisableTriggers, botShort.id).addressed).toBe("mention");
+  }, 15_000);
 });

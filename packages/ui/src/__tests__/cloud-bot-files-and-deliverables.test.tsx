@@ -1287,4 +1287,165 @@ describe("cloud bot unified file/attachment cards, library sync & final delivera
       });
     }
   });
+
+  it("refreshes active bots and members when ForwardArtifactPopover reopens so disabled targets are removed (#381)", async () => {
+    const origState = useHarnessStore.getState();
+    const origClient = origState.client;
+    const origCcClient = origState.controlCenterClient;
+    const nowIso = "2026-12-06T10:00:00.000Z";
+
+    const { ForwardArtifactPopover } = await import("../components/ForwardArtifactPopover.js");
+
+    let phase: "before" | "after" = "before";
+    const callMock = vi.fn(async (method: string) => {
+      if (method === "bot.list") {
+        const activeBot = {
+          id: "bot_active_fwd_381",
+          name: "在线转发助手",
+          instructions: "",
+          dmSessionId: "sess_bot_active_fwd",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        const disabledBot = {
+          id: "bot_disabled_fwd_381",
+          name: "停用转发助手",
+          instructions: "",
+          dmSessionId: "sess_bot_disabled_fwd",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+        return phase === "before" ? [activeBot, disabledBot] : [activeBot];
+      }
+      return {};
+    });
+
+    const listOrgMembersMock = vi.fn(async () =>
+      phase === "before"
+        ? [
+            { userId: "usr_active_fwd", displayName: "活跃同事" },
+            { userId: "usr_disabled_fwd", displayName: "待禁用同事" }
+          ]
+        : [{ userId: "usr_active_fwd", displayName: "活跃同事" }]
+    );
+    const listOrgMembersPaginatedMock = vi.fn(async () => {
+      const items = await listOrgMembersMock();
+      return { items, total: items.length };
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      currentUser: {
+        id: "usr_me",
+        email: "me@test.dev",
+        displayName: "我",
+        platformRole: "user",
+        status: "active",
+        createdAt: nowIso
+      },
+      bots: [
+        {
+          id: "bot_active_fwd_381",
+          name: "在线转发助手",
+          instructions: "",
+          dmSessionId: "sess_bot_active_fwd",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        },
+        {
+          id: "bot_disabled_fwd_381",
+          name: "停用转发助手",
+          instructions: "",
+          dmSessionId: "sess_bot_disabled_fwd",
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      ],
+      orgMembers: [
+        { userId: "usr_active_fwd", displayName: "活跃同事" },
+        { userId: "usr_disabled_fwd", displayName: "待禁用同事" }
+      ],
+      sessions: [],
+      client: {
+        call: callMock,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as never,
+      controlCenterClient: Object.assign(
+        Object.create(Object.getPrototypeOf(origCcClient)),
+        origCcClient,
+        {
+          listOrgMembers: listOrgMembersMock,
+          listOrgMembersPaginated: listOrgMembersPaginatedMock
+        }
+      ) as never
+    });
+
+    const anchorEl = document.createElement("button");
+    document.body.appendChild(anchorEl);
+    const anchorRef = { current: anchorEl };
+    const source = {
+      kind: "file" as const,
+      path: "/report.md",
+      name: "report.md",
+      sessionId: "sess_src"
+    };
+
+    try {
+      const { rerender } = render(
+        <ForwardArtifactPopover
+          open={true}
+          anchorRef={anchorRef}
+          source={source}
+          onClose={() => {}}
+        />
+      );
+
+      const pop1 = await screen.findByTestId("forward-artifact-popover");
+      expect(within(pop1).getByTestId("forward-target-bot-bot_active_fwd_381")).toBeTruthy();
+      expect(within(pop1).getByTestId("forward-target-bot-bot_disabled_fwd_381")).toBeTruthy();
+      await waitFor(() => {
+        expect(within(pop1).getByTestId("forward-target-user-usr_disabled_fwd")).toBeTruthy();
+      });
+
+      // 关闭弹层并在服务端停用 Bot 与禁用成员后重新打开：即使本地曾缓存过 bots，仍应刷新并立即移除禁用目标
+      rerender(
+        <ForwardArtifactPopover
+          open={false}
+          anchorRef={anchorRef}
+          source={source}
+          onClose={() => {}}
+        />
+      );
+      phase = "after";
+      rerender(
+        <ForwardArtifactPopover
+          open={true}
+          anchorRef={anchorRef}
+          source={source}
+          onClose={() => {}}
+        />
+      );
+
+      const pop2 = await screen.findByTestId("forward-artifact-popover");
+      await waitFor(() => {
+        expect(within(pop2).queryByTestId("forward-target-bot-bot_disabled_fwd_381")).toBeNull();
+        expect(within(pop2).queryByTestId("forward-target-user-usr_disabled_fwd")).toBeNull();
+      });
+      expect(within(pop2).getByTestId("forward-target-bot-bot_active_fwd_381")).toBeTruthy();
+      expect(within(pop2).getByTestId("forward-target-user-usr_active_fwd")).toBeTruthy();
+    } finally {
+      anchorEl.remove();
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        client: origClient,
+        controlCenterClient: origCcClient,
+        bots: [],
+        orgMembers: [],
+        sessions: []
+      });
+    }
+  });
 });

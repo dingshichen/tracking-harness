@@ -67,9 +67,11 @@ export async function buildChatTriggersForMessage(params: {
       `SELECT p.participant_id AS id, p.participant_type, COALESCE(b.name, u.display_name) AS name
        FROM cc_session_participants p
        LEFT JOIN cc_bots b ON p.participant_type = 'bot' AND b.id = p.participant_id AND b.status = 'active'
-       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
-       WHERE p.session_id = $1 AND (b.id IS NOT NULL OR u.id IS NOT NULL)`,
-      [session.id]
+       LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id AND u.status = 'active'
+       LEFT JOIN cc_org_memberships m
+         ON p.participant_type = 'user' AND m.org_id = $2 AND m.user_id = p.participant_id AND m.status = 'active'
+       WHERE p.session_id = $1 AND (b.id IS NOT NULL OR (u.id IS NOT NULL AND m.user_id IS NOT NULL))`,
+      [session.id, session.org_id]
     );
     bots = res.rows.filter((p) => p.participant_type === "bot");
     if (bots.length > 0) mentions = mentionedNames(content, res.rows.map((p) => p.name));

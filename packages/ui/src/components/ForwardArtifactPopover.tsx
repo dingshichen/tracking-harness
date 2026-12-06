@@ -61,6 +61,8 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const memberReqSeqRef = useRef(0);
   const submittingRef = useRef(false);
+  const orgMembersRef = useRef(orgMembers);
+  orgMembersRef.current = orgMembers;
 
   const [position, setPosition] = useState<{ top: number; left: number }>({
     top: 64,
@@ -123,7 +125,7 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
           nextItems = Array.isArray(page?.items) ? page.items : [];
           nextTotal = typeof page?.total === "number" ? page.total : nextItems.length;
         } else {
-          const fallback = orgMembers.filter((m) => {
+          const fallback = orgMembersRef.current.filter((m) => {
             if (currentUser?.id && m.userId === currentUser.id) return false;
             if (!trimmed) return true;
             return m.displayName.toLowerCase().includes(trimmed.toLowerCase());
@@ -150,7 +152,7 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
         });
       } catch {
         if (seq !== memberReqSeqRef.current) return;
-        const fallback = orgMembers.filter((m) => {
+        const fallback = orgMembersRef.current.filter((m) => {
           if (currentUser?.id && m.userId === currentUser.id) return false;
           if (!trimmed) return true;
           return m.displayName.toLowerCase().includes(trimmed.toLowerCase());
@@ -165,7 +167,7 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
         }
       }
     },
-    [controlCenterClient, currentUser?.id, isCloudMode, orgMembers]
+    [controlCenterClient, currentUser?.id, isCloudMode]
   );
 
   useEffect(() => {
@@ -177,14 +179,12 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
       setSubmittingKey(null);
       return;
     }
-    if (isCloudMode && bots.length === 0) {
-      void refreshCloudBotsAndMembers();
-    }
     if (isCloudMode) {
+      void refreshCloudBotsAndMembers();
       void fetchMembersPage({ query: "", offset: 0, append: false });
     }
     searchInputRef.current?.focus();
-  }, [bots.length, fetchMembersPage, isCloudMode, open, refreshCloudBotsAndMembers]);
+  }, [fetchMembersPage, isCloudMode, open, refreshCloudBotsAndMembers]);
 
   const prevQueryRef = useRef("");
   useEffect(() => {
