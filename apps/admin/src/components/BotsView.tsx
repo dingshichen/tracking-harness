@@ -29,7 +29,6 @@ import {
 import {
   PanelCard,
   StatusBadge,
-  TableEmptyState,
   TablePagination,
   formatDateTime,
   formatPaginatedTitle,
@@ -336,8 +335,6 @@ export const BotsView: React.FC<{
     });
   }
 
-  const hasFilters = Boolean(query.trim() || ownerFilter || statusFilter);
-
   return (
     <div className="space-y-4" data-testid="admin-bots-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -432,13 +429,7 @@ export const BotsView: React.FC<{
         </form>
 
         {bots.length === 0 ? (
-          hasFilters ? (
-            <TableEmptyState testId="bots-empty-state" />
-          ) : (
-            <div data-testid="bots-empty-state" className="py-6 text-center text-xs text-fg-muted">
-              暂无 Bot
-            </div>
-          )
+          <div data-testid="bots-empty-state" className="py-3" />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -765,12 +756,14 @@ export const BotsView: React.FC<{
                   )}
                 </div>
 
-                <div>
-                  <div className="text-[11px] text-fg-muted">职责</div>
-                  <div className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs leading-relaxed text-fg">
-                    {selectedProfile.instructions?.trim() || "未填写"}
+                {selectedProfile.instructions?.trim() && (
+                  <div data-testid="admin-bot-profile-instructions">
+                    <div className="text-[11px] text-fg-muted">职责</div>
+                    <div className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs leading-relaxed text-fg">
+                      {selectedProfile.instructions.trim()}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )
           )}

@@ -128,12 +128,16 @@ export function formatSessionStatusLabel(status: SessionStatus | string): string
   }
 }
 
-export function formatContextCategoryLabel(key: string, fallback?: string): string {
+export function formatContextCategoryLabel(
+  key: string,
+  fallback?: string,
+  options?: { isCloudMode?: boolean }
+): string {
   switch (key) {
     case "messages":
       return "对话消息";
     case "mcp_tools":
-      return "MCP 工具";
+      return options?.isCloudMode ? "连接工具" : "MCP 工具";
     case "system_tools":
       return "系统工具";
     case "system_prompt":

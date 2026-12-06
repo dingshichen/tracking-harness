@@ -221,6 +221,12 @@ function resolveMenuMetaForContext(
       description: ""
     };
   }
+  if (menu.id === "plugins" && ctx?.isCloudMode) {
+    return {
+      ...menu,
+      description: ""
+    };
+  }
   return menu;
 }
 
@@ -548,7 +554,17 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "plugins-packs",
     title: "插件与能力包",
     description: "创建、编辑、启停将多个 Skills 与 MCP 连接器打包组合的插件。",
-    keywords: ["plugin", "plugins", "bundle", "插件", "能力包"]
+    keywords: ["plugin", "plugins", "bundle", "插件", "能力包"],
+    isVisible: (ctx) => !ctx.isCloudMode
+  },
+  {
+    id: "cloud-plugins-packs",
+    menuId: "plugins",
+    anchorId: "plugins-packs",
+    title: "插件与能力包",
+    description: "创建、编辑、启停能力包。",
+    keywords: ["plugin", "plugins", "bundle", "插件", "能力包"],
+    isVisible: (ctx) => Boolean(ctx.isCloudMode)
   }
 ];
 
