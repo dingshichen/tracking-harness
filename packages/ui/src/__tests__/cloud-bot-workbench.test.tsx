@@ -8578,4 +8578,172 @@ describe("cloud bot & group chat workbench UI", () => {
       });
     }
   });
+
+  it("adds user-uploaded attachments in group and bot_dm sessions into right library panel on live message.user (#386)", async () => {
+    const groupSess: SessionSummary = {
+      id: "sess_grp_386",
+      title: "资料库实时群",
+      kind: "group",
+      participants: [
+        { type: "user", id: "u_self", name: "测试用户" },
+        { type: "bot", id: "bot_386", name: "辅助助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-06T08:00:00.000Z",
+      updatedAt: "2026-12-06T08:00:00.000Z"
+    };
+    const botDmSess: SessionSummary = {
+      id: "sess_bot_386",
+      title: "辅助助手",
+      kind: "bot_dm",
+      botId: "bot_386",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: "2026-12-06T08:00:00.000Z",
+      updatedAt: "2026-12-06T08:00:00.000Z"
+    };
+
+    const callMock = vi.fn(async (method: string) => {
+      if (method === "session.get") {
+        return {
+          session: groupSess,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          tickets: [],
+          pendingAttentions: [],
+          libraryFiles: [],
+          hasMoreEvents: false
+        };
+      }
+      if (method === "workspace.previewFile") {
+        return {
+          path: "/chat-attachments/att_grp_386/plan.md",
+          name: "plan.md",
+          kind: "text",
+          mimeType: "text/markdown",
+          sizeBytes: 32,
+          textContent: "# 群附件内容"
+        };
+      }
+      return {};
+    });
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        client: { call: callMock } as never,
+        sessions: [groupSess, botDmSess],
+        activeSessionId: groupSess.id,
+        lastSeenSeq: 0,
+        rightInspectorOpen: true,
+        imRightPanelTab: "library",
+        sessionLibraryFiles: [],
+        sessionLibrarySessionId: groupSess.id,
+        messages: [],
+        artifacts: [],
+        bots: [
+          {
+            id: "bot_386",
+            name: "辅助助手",
+            instructions: "",
+            dmSessionId: botDmSess.id,
+            isOwner: true,
+            status: "idle"
+          } as never
+        ]
+      });
+
+      render(<BotGroupRightPanel platformBridge={defaultBridge} />);
+
+      act(() => {
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 2,
+          sessionId: groupSess.id,
+          runId: "run_grp_386",
+          timestamp: "2026-12-06T08:01:00.000Z",
+          event: {
+            type: "message.user",
+            messageId: "msg_grp_386",
+            content: "上传群附件",
+            attachments: [
+              {
+                id: "att_grp_386",
+                kind: "file",
+                name: "plan.md",
+                path: "/chat-attachments/att_grp_386/plan.md",
+                mimeType: "text/markdown",
+                sizeBytes: 32
+              }
+            ]
+          }
+        });
+      });
+
+      const libPanel = await screen.findByTestId("im-library-list");
+      expect(libPanel.textContent).toContain("plan.md");
+      expect(libPanel.textContent).not.toContain("/chat-attachments/");
+
+      fireEvent.click(within(libPanel).getByText("plan.md"));
+      expect(await screen.findByTestId("im-library-file-preview")).toBeTruthy();
+
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: botDmSess.id,
+          lastSeenSeq: 0,
+          sessionLibraryFiles: [],
+          sessionLibrarySessionId: botDmSess.id,
+          imLibraryPreviewFile: null
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 2,
+          sessionId: botDmSess.id,
+          runId: "run_bot_386",
+          timestamp: "2026-12-06T08:02:00.000Z",
+          event: {
+            type: "message.user",
+            messageId: "msg_bot_386",
+            content: "上传私聊附件",
+            attachments: [
+              {
+                id: "att_bot_386",
+                kind: "file",
+                name: "brief.txt",
+                path: "/.tracking-harness/uploads/173000_brief.txt",
+                mimeType: "text/plain",
+                sizeBytes: 18
+              }
+            ]
+          }
+        });
+      });
+
+      const dmLibPanel = await screen.findByTestId("im-library-list");
+      expect(dmLibPanel.textContent).toContain("brief.txt");
+      expect(dmLibPanel.textContent).not.toContain(".tracking-harness/uploads");
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        client: undefined,
+        sessions: [],
+        activeSessionId: null,
+        lastSeenSeq: 0,
+        rightInspectorOpen: false,
+        sessionLibraryFiles: [],
+        sessionLibrarySessionId: null,
+        imLibraryPreviewFile: null,
+        messages: [],
+        artifacts: [],
+        bots: []
+      });
+    }
+  });
 });

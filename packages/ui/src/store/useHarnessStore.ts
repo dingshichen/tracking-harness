@@ -11539,7 +11539,7 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
           } else if ((ev.attachments?.length ?? 0) > 0) {
             nextPreviewUpdate = "[附件]";
           }
-          if (activeSessSnapshot?.kind === "user_dm" && (ev.attachments?.length ?? 0) > 0) {
+          if (isImActiveSession && (ev.attachments?.length ?? 0) > 0) {
             const baseFiles =
               nextSessionLibrarySessionId === env.sessionId ? nextSessionLibraryFiles : [];
             const fileMap = new Map(

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { key } from "@tracking-harness/superagent-core";
 import { buildChatTriggersForMessage } from "../superagent/sources/chat-source.js";
@@ -2534,5 +2534,371 @@ describe("Super-agent Cloud Bot Engine & Migrations", () => {
     expect(actionsForBotA1).toContain("bot.enable");
     expect(actionsForBotA1).toContain("bot.delete");
     void sandboxManager;
+  }, 40_000);
+
+  it("stores group attachments in cc_chat_attachments without waking bots and stages them only for the addressed bot (#385)", async () => {
+    const { baseUrl, tempDir, db, sandboxManager, alice, bob } = await setupSuperagentCluster();
+    const botResA = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "前哨助手A",
+      instructions: "负责前缀响应"
+    });
+    const botResB = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "复核助手B",
+      instructions: "负责读取附件清单并汇报"
+    });
+    const botA = botResA.bot;
+    const botB = botResB.bot;
+
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "多Bot附件协同群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botA.id, botB.id]
+    });
+
+    const botSpacesRes = await db.query<{ id: string; runtime_space_id: string }>(
+      "SELECT id, runtime_space_id FROM cc_bots WHERE id = ANY($1::text[])",
+      [[botA.id, botB.id]]
+    );
+    const spaceByBot = new Map(botSpacesRes.rows.map((r) => [r.id, r.runtime_space_id]));
+    const spaceA = spaceByBot.get(botA.id)!;
+    const spaceB = spaceByBot.get(botB.id)!;
+
+    const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
+    const secretToken = "CHECKLIST_SECRET_ALPHA_385";
+    const uploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: group.id,
+        name: "release-checklist.md",
+        mimeType: "text/markdown",
+        contentBase64: Buffer.from(`# 上线核对清单\n密语：${secretToken}\n`, "utf8").toString("base64")
+      })
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploadedAtt = (await uploadRes.json()) as AttachmentRef;
+    expect(uploadedAtt.path).toMatch(/^\/chat-attachments\/att_[^/]+\/release-checklist\.md$/);
+    expect(ensureSpy).not.toHaveBeenCalled();
+
+    const attDbRes = await db.query<{ id: string; session_id: string }>(
+      "SELECT id, session_id FROM cc_chat_attachments WHERE id = $1",
+      [uploadedAtt.id]
+    );
+    expect(attDbRes.rows).toHaveLength(1);
+    expect(attDbRes.rows[0]?.session_id).toBe(group.id);
+
+    // 确认未写入任何 Bot 私有工作区
+    for (const spaceId of [spaceA, spaceB]) {
+      const uploadsDir = path.join(tempDir, "sandboxes", spaceId, ".tracking-harness", "uploads");
+      const exists = await fs
+        .access(uploadsDir)
+        .then(() => true)
+        .catch(() => false);
+      expect(exists).toBe(false);
+    }
+
+    ensureSpy.mockClear();
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: group.id,
+      content: `@${botB.name} [sa-read-attachment] 请帮我核对这份清单`,
+      attachments: [uploadedAtt]
+    });
+
+    // 群内另一成员（Bob）可直接预览与读取附件，不唤醒任何 Bot
+    const bobPreview = await rpcCall<{ kind: string; textContent?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.previewFile",
+      { sessionId: group.id, path: uploadedAtt.path }
+    );
+    expect(bobPreview.kind).toBe("text");
+    expect(bobPreview.textContent).toContain(secretToken);
+
+    const bobRead = await rpcCall<{ content: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.readFile",
+      { sessionId: group.id, path: uploadedAtt.path, encoding: "utf8" }
+    );
+    expect(bobRead.content).toContain(secretToken);
+
+    // 仅被点名的 Bot B 执行任务并读到附件内容；Bot A 未被唤醒或拉起沙箱
+    const afterReply = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+          sessionId: group.id
+        }),
+      (detail) =>
+        detail.events.some(
+          (e) =>
+            e.event.type === "message.completed" &&
+            e.event.sender?.kind === "bot" &&
+            e.event.sender.id === botB.id &&
+            e.event.content.includes(secretToken)
+        )
+    );
+    expect(
+      afterReply.events.some(
+        (e) =>
+          e.event.type === "message.completed" &&
+          e.event.sender?.kind === "bot" &&
+          e.event.sender.id === botB.id &&
+          e.event.content.includes(secretToken)
+      )
+    ).toBe(true);
+    expect(ensureSpy.mock.calls.some((call) => call[1] === spaceA)).toBe(false);
+    ensureSpy.mockRestore();
+  }, 40_000);
+
+  it("includes user-uploaded attachments in group and bot_dm libraryFiles and clears them after history reset (#386)", async () => {
+    const { baseUrl, db, alice, bob } = await setupSuperagentCluster();
+    const { bot } = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "资料库测试助手",
+      instructions: "整理文件"
+    });
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "资料库群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+
+    // 1. 群聊用户上传并发出附件 -> 双方资料库可见且可预览
+    const grpUpRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: group.id,
+        name: "group-user-spec.md",
+        mimeType: "text/markdown",
+        contentBase64: Buffer.from("# 群聊用户附件\n内容正文", "utf8").toString("base64")
+      })
+    });
+    expect(grpUpRes.status).toBe(200);
+    const grpAtt = (await grpUpRes.json()) as AttachmentRef;
+    expect(grpAtt.path).toContain("/chat-attachments/");
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "请查收群附件",
+      attachments: [grpAtt]
+    });
+
+    const bobGroupDetail = await rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(bobGroupDetail.libraryFiles?.some((f) => f.path === grpAtt.path)).toBe(true);
+    const grpPreview = await rpcCall<{ kind: string; textContent?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.previewFile",
+      { sessionId: group.id, path: grpAtt.path }
+    );
+    expect(grpPreview.kind).toBe("text");
+    expect(grpPreview.textContent).toContain("群聊用户附件");
+
+    // 2. bot_dm 用户上传（/.tracking-harness/uploads/...）并发出附件 -> 资料库可见且可预览，同时保留 Bot 产出文件
+    const dmUpRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: bot.dmSessionId,
+        name: "dm-user-brief.txt",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from("DM 用户上传文本内容", "utf8").toString("base64")
+      })
+    });
+    expect(dmUpRes.status).toBe(200);
+    const dmAtt = (await dmUpRes.json()) as AttachmentRef;
+    expect(dmAtt.path).toContain("/.tracking-harness/uploads/");
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: bot.dmSessionId,
+      content: "[sa-write:/dm-bot-output.md] 帮我生成对照报告",
+      attachments: [dmAtt]
+    });
+
+    const dmDetail = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+          sessionId: bot.dmSessionId
+        }),
+      (d) =>
+        Boolean(d.libraryFiles?.some((f) => f.path === dmAtt.path)) &&
+        Boolean(d.libraryFiles?.some((f) => f.name === "dm-bot-output.md"))
+    );
+    expect(dmDetail.libraryFiles?.some((f) => f.path === dmAtt.path)).toBe(true);
+    expect(dmDetail.libraryFiles?.some((f) => f.name === "dm-bot-output.md")).toBe(true);
+
+    const dmAttPreview = await rpcCall<{ kind: string; textContent?: string }>(
+      baseUrl,
+      alice.accessToken,
+      "workspace.previewFile",
+      { sessionId: bot.dmSessionId, path: dmAtt.path }
+    );
+    expect(dmAttPreview.kind).toBe("text");
+    expect(dmAttPreview.textContent).toContain("DM 用户上传文本内容");
+
+    // 3. 模拟单向清空历史后，不再返回已清空消息中的用户附件；未清空成员不受影响
+    await db.query(
+      `UPDATE cc_session_participants
+       SET cleared_before_seq = (SELECT last_seq FROM cc_cloud_sessions WHERE id = $1)
+       WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+      [group.id, alice.user.id]
+    );
+    const aliceClearedGroup = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(aliceClearedGroup.libraryFiles ?? []).toHaveLength(0);
+    const bobUnchangedGroup = await rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(bobUnchangedGroup.libraryFiles?.some((f) => f.path === grpAtt.path)).toBe(true);
+  }, 40_000);
+
+  it("never wakes disabled or unrelated stopped group bots when previewing or reading non-db files (#387)", async () => {
+    const { cp, baseUrl, adminAuth, db, sandboxManager, alice, bob } = await setupSuperagentCluster();
+    const { bot: botDisabled } = await rpcCall<{ bot: BotDetail }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "已停用Bot", instructions: "测试停用" }
+    );
+    const { bot: botStopped } = await rpcCall<{ bot: BotDetail }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "休眠Bot", instructions: "测试休眠" }
+    );
+    const { bot: botOwner } = await rpcCall<{ bot: BotDetail }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "归属Bot", instructions: "负责产出文件" }
+    );
+
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "防误唤醒测试群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botDisabled.id, botStopped.id, botOwner.id]
+    });
+
+    // 停用 botDisabled，并确保三个 Bot 沙箱当前均处于 stopped 状态
+    const disableRes = await fetch(`${baseUrl}/api/admin/bots/${botDisabled.id}/disable`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ reason: "测试停用" })
+    });
+    expect(disableRes.status).toBe(200);
+
+    const spaceRows = await db.query<{ id: string; runtime_space_id: string }>(
+      "SELECT id, runtime_space_id FROM cc_bots WHERE id = ANY($1::text[])",
+      [[botDisabled.id, botStopped.id, botOwner.id]]
+    );
+    const spaceMap = new Map(spaceRows.rows.map((r) => [r.id, r.runtime_space_id]));
+    const disabledSpace = spaceMap.get(botDisabled.id)!;
+    const stoppedSpace = spaceMap.get(botStopped.id)!;
+    const ownerSpace = spaceMap.get(botOwner.id)!;
+
+    // 场景 A：历史遗留非 /chat-attachments/ 群聊用户附件（无明确归属 Bot）
+    const legacyPath = "/.tracking-harness/uploads/legacy-387.txt";
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_legacy_387", {
+      type: "message.user",
+      messageId: "msg_legacy_387",
+      content: "旧版附件",
+      attachments: [
+        {
+          id: "att_legacy_387",
+          kind: "file",
+          name: "legacy-387.txt",
+          path: legacyPath,
+          mimeType: "text/plain",
+          sizeBytes: 12
+        }
+      ]
+    });
+
+    const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "workspace.previewFile", {
+        sessionId: group.id,
+        path: legacyPath
+      })
+    ).rejects.toThrow();
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "workspace.readFile", {
+        sessionId: group.id,
+        path: legacyPath
+      })
+    ).rejects.toThrow();
+    expect(ensureSpy).not.toHaveBeenCalled();
+
+    // 场景 B：由 botOwner 明确产出的文件，预览失败/重试只找 botOwner，绝不唤醒 botDisabled 或 botStopped
+    const producedPath = "/work/t1/owner-only.md";
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_owner_387", {
+      type: "bot.file.produced",
+      file: {
+        fileId: "file_owner_387",
+        path: producedPath,
+        name: "owner-only.md",
+        category: "page",
+        botId: botOwner.id,
+        mimeType: "text/markdown",
+        sizeBytes: 32,
+        createdAt: new Date().toISOString()
+      }
+    });
+
+    ensureSpy.mockClear();
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "workspace.previewFile", {
+        sessionId: group.id,
+        path: producedPath
+      })
+    ).rejects.toThrow();
+    expect(ensureSpy.mock.calls.every((call) => call[1] === ownerSpace)).toBe(true);
+    expect(ensureSpy.mock.calls.some((call) => call[1] === disabledSpace)).toBe(false);
+    expect(ensureSpy.mock.calls.some((call) => call[1] === stoppedSpace)).toBe(false);
+
+    // 停用 botOwner 后再尝试预览或读取其产出文件，也不得唤醒 botOwner
+    const disableOwnerRes = await fetch(`${baseUrl}/api/admin/bots/${botOwner.id}/disable`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ reason: "停用归属 Bot" })
+    });
+    expect(disableOwnerRes.status).toBe(200);
+
+    ensureSpy.mockClear();
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "workspace.previewFile", {
+        sessionId: group.id,
+        path: producedPath
+      })
+    ).rejects.toThrow();
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "workspace.readFile", {
+        sessionId: group.id,
+        path: producedPath
+      })
+    ).rejects.toThrow();
+    expect(ensureSpy).not.toHaveBeenCalled();
+    ensureSpy.mockRestore();
   }, 40_000);
 });

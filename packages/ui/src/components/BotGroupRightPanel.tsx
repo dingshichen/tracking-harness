@@ -431,7 +431,12 @@ export const BotGroupRightPanel: React.FC<{
         title: file.name,
         iconName: file.name,
         mimeType: file.mimeType,
-        subtitle: normPath !== `/${file.name}` ? normPath : undefined,
+        subtitle:
+          normPath !== `/${file.name}` &&
+          !normPath.startsWith("/chat-attachments/") &&
+          !normPath.startsWith("/.tracking-harness/uploads/")
+            ? normPath
+            : undefined,
         category: file.category,
         createdAtMs: Date.parse(file.createdAt) || 0,
         forwardSource: {

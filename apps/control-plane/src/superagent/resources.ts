@@ -21,6 +21,10 @@ import {
 } from "@tracking-harness/superagent-core";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import type { ChatEventStore } from "../chat/chat-event-store.js";
+import {
+  CHAT_ATTACHMENT_PATH_RE,
+  isTextPreviewableAttachment
+} from "../chat/chat-session-service.js";
 
 /**
  * 链式召回（Chain of Recall）资源图读取器（sa_read 工具后端）：
@@ -122,6 +126,95 @@ export async function readSuperagentResource(params: {
         one_shot: Boolean(r.one_shot),
         session_id: r.target_session_id
       }))
+    };
+  }
+
+  if (resource.startsWith("attachment/")) {
+    const attId = resource.slice("attachment/".length).trim();
+    if (!attId) throw new Error("缺少附件标识。");
+
+    let expectedSessionId: string | undefined;
+    if (isWorker && workerTicketId) {
+      const ticket = await repo.tickets.get(workerTicketId);
+      if (!ticket) throw new Error("无权读取该附件资源。");
+      const candidateTriggerIds = new Set<string>(ticket.origin.triggerIds);
+      for (const inp of ticket.inputs) {
+        if (inp.kind === "trigger" || inp.kind === "resumed") {
+          candidateTriggerIds.add(inp.triggerId);
+        }
+      }
+      for (const tid of candidateTriggerIds) {
+        const trig = await repo.triggers.get(tid);
+        if (!trig?.attachments?.length) continue;
+        const hit = trig.attachments.some(
+          (a) => a.id === attId || (a.path && CHAT_ATTACHMENT_PATH_RE.exec(a.path)?.[1] === attId)
+        );
+        if (hit) {
+          expectedSessionId = trig.channel?.address?.sessionId || trig.conversation.id;
+          break;
+        }
+      }
+    } else {
+      const trigRes = await db.query<{ payload: string }>(
+        `SELECT payload FROM sa_triggers WHERE bot_id = $1 ORDER BY at DESC LIMIT 200`,
+        [botId]
+      );
+      for (const row of trigRes.rows) {
+        try {
+          const trig = JSON.parse(row.payload) as Trigger;
+          const hit = trig.attachments?.some(
+            (a) => a.id === attId || (a.path && CHAT_ATTACHMENT_PATH_RE.exec(a.path)?.[1] === attId)
+          );
+          if (hit) {
+            expectedSessionId = trig.channel?.address?.sessionId || trig.conversation.id;
+            break;
+          }
+        } catch {
+          // ignore malformed trigger payload
+        }
+      }
+    }
+
+    if (!expectedSessionId) {
+      throw new Error(`无权访问或未找到附件：${attId}`);
+    }
+
+    const attRes = await db.query<{
+      id: string;
+      name: string;
+      mime_type: string;
+      kind: "image" | "file";
+      byte_size: number;
+      data_base64: string;
+    }>(
+      `SELECT id, name, mime_type, kind, byte_size, data_base64
+       FROM cc_chat_attachments
+       WHERE id = $1 AND session_id = $2
+       LIMIT 1`,
+      [attId, expectedSessionId]
+    );
+    const att = attRes.rows[0];
+    if (!att) {
+      throw new Error(`未找到附件记录：${attId}`);
+    }
+    if (isTextPreviewableAttachment(att.name, att.mime_type)) {
+      const text = Buffer.from(att.data_base64, "base64").toString("utf8");
+      return {
+        ...textPage(resource, text, offset, textLimit),
+        attachment_id: att.id,
+        name: att.name,
+        mime_type: att.mime_type,
+        size_bytes: att.byte_size
+      };
+    }
+    return {
+      resource,
+      attachment_id: att.id,
+      name: att.name,
+      kind: att.kind,
+      mime_type: att.mime_type,
+      size_bytes: att.byte_size,
+      note: "二进制或图片附件已同步至 Worker 工作区 /attachments/ 目录。"
     };
   }
 

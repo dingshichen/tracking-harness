@@ -85,9 +85,18 @@ export function isExcludedLibraryFilePath(rawPath: string): boolean {
   const segments = normalized.split("/").filter(Boolean);
   if (segments.length === 0) return true;
 
-  for (const seg of segments) {
+  const isTopLevelUserUpload =
+    segments.length >= 3 &&
+    segments[0]!.toLowerCase() === ".tracking-harness" &&
+    segments[1]!.toLowerCase() === "uploads";
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
     if (seg === "." || seg === "..") return true;
-    if (EXCLUDED_LIBRARY_SEGMENTS.has(seg.toLowerCase())) return true;
+    if (EXCLUDED_LIBRARY_SEGMENTS.has(seg.toLowerCase())) {
+      if (isTopLevelUserUpload && i === 0) continue;
+      return true;
+    }
   }
 
   const topSeg = segments[0]!.toLowerCase();

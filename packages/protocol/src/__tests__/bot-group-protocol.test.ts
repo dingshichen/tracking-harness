@@ -281,6 +281,14 @@ describe("superagent bot & group chat protocol contracts", () => {
     expect(classifyLibraryCategoryFromPath("/report.md")).toBe("page");
     expect(classifyLibraryCategoryFromArtifactKind("html")).toBe("page");
     expect(isExcludedLibraryFilePath("/.tracking-harness/bots/b1/MEMORY.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/.tracking-harness/uploads/1730000_spec.txt")).toBe(false);
+    expect(isExcludedLibraryFilePath("/.tracking-harness/harness.db")).toBe(true);
+    expect(
+      isExcludedLibraryFilePath("/.tracking-harness/uploads/../bots/b1/MEMORY.md")
+    ).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/task1/.tracking-harness/uploads/spec.txt")).toBe(
+      true
+    );
 
     // #362 协议扩展校验：message.completed.attachments 与 bot.file.produced.ticketId
     const completedEv = HarnessEventSchema.parse({

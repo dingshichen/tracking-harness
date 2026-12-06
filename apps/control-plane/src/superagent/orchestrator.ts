@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import type {
   BotTicketAttention,
   BotTicketCard,
@@ -45,6 +46,7 @@ import {
   UserError,
   type Candidate,
   type Repositories,
+  type SandboxStagedAttachment,
   type SuperagentFactEvent,
   type SuperagentToolCallRequest,
   type Ticket,
@@ -59,7 +61,7 @@ import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import { BotDirectoryService } from "../chat/bot-directory-service.js";
 import { ChatEventStore } from "../chat/chat-event-store.js";
-import { ChatSessionService } from "../chat/chat-session-service.js";
+import { CHAT_ATTACHMENT_PATH_RE, ChatSessionService } from "../chat/chat-session-service.js";
 import { isBotDisabled, parseJsonValue, type BotRow } from "../chat/types.js";
 import { SuperagentEffectsQueue } from "./effects.js";
 import { SuperagentOutboxService } from "./outbox.js";
@@ -463,11 +465,19 @@ export class SuperagentOrchestrator {
         }
         const repliedTo = await this.findParentTrigger(repo, botId, originTrigger);
         const asgIdx = ticket.assignments.findIndex((a) => a.id === asg.id);
+        const prepared = await this.prepareTriggerAttachmentsForWorker(bot, [
+          originTrigger,
+          ...batchTriggers,
+          ...(repliedTo ? [repliedTo] : [])
+        ]);
+        const preparedOrigin = prepared.triggers[0]!;
+        const preparedBatch = prepared.triggers.slice(1, 1 + batchTriggers.length);
+        const preparedRepliedTo = repliedTo ? prepared.triggers[1 + batchTriggers.length] : undefined;
         const text = buildWorkerLaunchMessage({
           ticket,
-          primaryTrigger: originTrigger,
-          batchTriggers,
-          repliedTo,
+          primaryTrigger: preparedOrigin,
+          batchTriggers: preparedBatch,
+          repliedTo: preparedRepliedTo,
           assignmentSeq: asgIdx + 1,
           hasInitialHistory: asgIdx > 0
         });
@@ -492,6 +502,9 @@ export class SuperagentOrchestrator {
             title: ticket.title,
             messageId: `assignment:${ticket.id}:${asg.id}`,
             text,
+            ...(prepared.stagedAttachments.length > 0
+              ? { attachments: prepared.stagedAttachments }
+              : {}),
             ...(untakenIds.length ? { removeInboxIds: untakenIds } : {})
           },
           hasHumanWaiting
@@ -527,12 +540,13 @@ export class SuperagentOrchestrator {
         const running = runningAssignment(ticket);
         if (!running) return;
 
-        const messages: Array<{
-          messageId: string;
-          inputId: string;
-          text: string;
-          mode: "steer" | "queue" | "inject";
+        const pendingItems: Array<{
+          input: (typeof ticket.inputs)[number];
+          trig?: Trigger;
+          repliedTo?: Trigger;
+          human: boolean;
         }> = [];
+        const rawTriggers: Trigger[] = [];
         let humanPriority = false;
 
         for (const inputId of ticket.undelivered) {
@@ -542,13 +556,42 @@ export class SuperagentOrchestrator {
           let repliedTo: Trigger | undefined;
           if (input.kind === "trigger") {
             trig = await repo.triggers.get(input.triggerId);
-            if (trig) repliedTo = await this.findParentTrigger(repo, botId, trig);
+            if (trig) {
+              rawTriggers.push(trig);
+              repliedTo = await this.findParentTrigger(repo, botId, trig);
+              if (repliedTo) rawTriggers.push(repliedTo);
+            }
             if (input.human) humanPriority = true;
           }
-          const formatted = formatWorkerInputText({ ticket, input, trigger: trig, repliedTo });
+          pendingItems.push({ input, trig, repliedTo, human: Boolean(input.kind === "trigger" && input.human) });
+        }
+
+        const prepared = await this.prepareTriggerAttachmentsForWorker(bot, rawTriggers);
+        let trigCursor = 0;
+        const messages: Array<{
+          messageId: string;
+          inputId: string;
+          text: string;
+          mode: "steer" | "queue" | "inject";
+        }> = [];
+        for (const item of pendingItems) {
+          let nextTrig = item.trig;
+          let nextRepliedTo = item.repliedTo;
+          if (item.trig) {
+            nextTrig = prepared.triggers[trigCursor++] ?? item.trig;
+            if (item.repliedTo) {
+              nextRepliedTo = prepared.triggers[trigCursor++] ?? item.repliedTo;
+            }
+          }
+          const formatted = formatWorkerInputText({
+            ticket,
+            input: item.input,
+            trigger: nextTrig,
+            repliedTo: nextRepliedTo
+          });
           messages.push({
-            messageId: `input:${input.id}`,
-            inputId: input.id,
+            messageId: `input:${item.input.id}`,
+            inputId: item.input.id,
             text: formatted,
             mode: "steer"
           });
@@ -564,7 +607,10 @@ export class SuperagentOrchestrator {
               ticketId: ticket.id,
               assignmentId: running.id,
               sessionId: `sa-worker-${ticket.id}`,
-              messages
+              messages,
+              ...(prepared.stagedAttachments.length > 0
+                ? { attachments: prepared.stagedAttachments }
+                : {})
             },
             humanPriority
           );
@@ -1849,6 +1895,82 @@ export class SuperagentOrchestrator {
     if (dmSessionIds.length > 0) {
       this.options.onSessionsDeleted?.(dmSessionIds);
     }
+  }
+
+  private async prepareTriggerAttachmentsForWorker(
+    bot: BotRow,
+    triggers: readonly Trigger[]
+  ): Promise<{ triggers: Trigger[]; stagedAttachments: SandboxStagedAttachment[] }> {
+    const requestedSessionByAttId = new Map<string, string>();
+    for (const trig of triggers) {
+      const sessionId = trig.channel?.address?.sessionId || trig.conversation.id;
+      for (const att of trig.attachments ?? []) {
+        if (!att.path) continue;
+        const match = CHAT_ATTACHMENT_PATH_RE.exec(att.path);
+        if (match?.[1] && sessionId) {
+          requestedSessionByAttId.set(match[1], sessionId);
+        }
+      }
+    }
+    if (requestedSessionByAttId.size === 0) {
+      return { triggers: [...triggers], stagedAttachments: [] };
+    }
+
+    const attIds = Array.from(requestedSessionByAttId.keys());
+    const attRes = await this.db.query<{
+      id: string;
+      session_id: string;
+      name: string;
+      mime_type: string;
+      data_base64: string;
+    }>(
+      `SELECT id, session_id, name, mime_type, data_base64
+       FROM cc_chat_attachments
+       WHERE org_id = $1 AND id = ANY($2::text[])`,
+      [bot.org_id, attIds]
+    );
+
+    const stagedByAttId = new Map<string, SandboxStagedAttachment>();
+    for (const row of attRes.rows) {
+      const expectedSessionId = requestedSessionByAttId.get(row.id);
+      if (!expectedSessionId || row.session_id !== expectedSessionId) continue;
+      const safeName =
+        path
+          .basename(row.name)
+          .replace(/[\s/\\:*?"<>|\x00-\x1f]+/g, "_") || "attachment";
+      const localPath = `/attachments/${row.id}_${safeName}`;
+      stagedByAttId.set(row.id, {
+        id: row.id,
+        name: row.name,
+        localPath,
+        mimeType: row.mime_type,
+        contentBase64: row.data_base64
+      });
+    }
+
+    if (stagedByAttId.size === 0) {
+      return { triggers: [...triggers], stagedAttachments: [] };
+    }
+
+    const rewrittenTriggers = triggers.map((trig) => {
+      if (!trig.attachments?.length) return trig;
+      const sessionId = trig.channel?.address?.sessionId || trig.conversation.id;
+      let changed = false;
+      const nextAttachments = trig.attachments.map((att) => {
+        if (!att.path) return att;
+        const match = CHAT_ATTACHMENT_PATH_RE.exec(att.path);
+        const staged = match?.[1] ? stagedByAttId.get(match[1]) : undefined;
+        if (!staged || requestedSessionByAttId.get(staged.id) !== sessionId) return att;
+        changed = true;
+        return { ...att, path: staged.localPath };
+      });
+      return changed ? { ...trig, attachments: nextAttachments } : trig;
+    });
+
+    return {
+      triggers: rewrittenTriggers,
+      stagedAttachments: Array.from(stagedByAttId.values())
+    };
   }
 
   private async assertBotViewableByUser(

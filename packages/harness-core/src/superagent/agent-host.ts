@@ -307,6 +307,7 @@ export class SuperagentAgentHost {
     await this.deps.driver.fs
       .write(`${workDirRelative}/.superagent-ticket`, `${req.ticketId}\n${req.title}\n`)
       .catch(() => {});
+    await this.stageWorkerAttachments(workDirRelative, req.attachments);
 
     const deliveredIds = existing?.deliveredIds ?? new Set<string>();
     const state: WorkerSessionState = {
@@ -370,6 +371,8 @@ export class SuperagentAgentHost {
     if (req.modelId !== undefined) state.modelId = req.modelId;
     if (req.reasoningEffort !== undefined) state.reasoningEffort = req.reasoningEffort;
     if (managedContext) state.managedContext = managedContext;
+
+    await this.stageWorkerAttachments(state.workDirRelative, req.attachments);
 
     const deliveredInputIds: string[] = [];
     for (const msg of req.messages) {
@@ -516,6 +519,30 @@ export class SuperagentAgentHost {
         Promise.allSettled(loops),
         new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
       ]);
+    }
+  }
+
+  private async stageWorkerAttachments(
+    workDirRelative: string,
+    attachments?: SandboxWorkerLaunchRequest["attachments"]
+  ): Promise<void> {
+    if (!attachments?.length) return;
+    for (const att of attachments) {
+      if (!att.localPath || att.localPath.includes("\0")) continue;
+      const norm = normalizeLibraryFilePath(att.localPath);
+      const segments = norm.split("/").filter(Boolean);
+      if (segments.length !== 2 || segments[0] !== "attachments") continue;
+      const fileName = segments[1]!;
+      if (!fileName || fileName === "." || fileName === ".." || fileName.includes("/") || fileName.includes("\\")) {
+        continue;
+      }
+      const targetRel = `${workDirRelative}/attachments/${fileName}`;
+      const buf = Buffer.from(att.contentBase64, "base64");
+      if (this.deps.driver.fs.writeBinary) {
+        await this.deps.driver.fs.writeBinary(targetRel, buf);
+      } else {
+        await this.deps.driver.fs.write(targetRel, buf.toString("utf8"));
+      }
     }
   }
 
