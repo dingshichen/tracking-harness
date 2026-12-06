@@ -264,14 +264,14 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowRight" });
-    expect(screen.getByText("暂未配置 MCP 连接器")).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "添加连接器" })).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "ArrowLeft" });
-    expect(screen.queryByText("暂未配置 MCP 连接器")).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "添加连接器" })).toBeNull();
 
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(screen.getByText("当前会话未加载插件")).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "管理插件" })).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
   });
@@ -365,7 +365,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       fireEvent.keyDown(textarea, { key: "ArrowRight" });
 
       const sub = screen.getByTestId("composer-plus-submenu-connectors");
-      const addItem = within(sub).getByRole("menuitem", { name: "前往设置添加连接器" });
+      const addItem = within(sub).getByRole("menuitem", { name: "添加连接器" });
       expect(addItem.getAttribute("data-highlighted")).toBe("true");
       expect(scrollIntoViewMock).toHaveBeenCalled();
 

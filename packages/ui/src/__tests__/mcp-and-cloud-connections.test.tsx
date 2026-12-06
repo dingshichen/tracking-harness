@@ -156,8 +156,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /连接器/ }));
     const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
-    expect(within(connectorsSubmenu).getByText("暂未配置 MCP 连接器")).toBeTruthy();
-    fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "前往设置添加连接器" }));
+    expect(within(connectorsSubmenu).queryByText("暂未配置 MCP 连接器")).toBeNull();
+    fireEvent.click(within(connectorsSubmenu).getByRole("menuitem", { name: "添加连接器" }));
 
     const reopenedDialog = await screen.findByRole("dialog", { name: "设置" });
     const reopenedNameInput = within(reopenedDialog).getByLabelText("MCP 连接器名称");
@@ -900,7 +900,7 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.click(within(screen.getByTestId("composer-plus-menu")).getByRole("menuitem", { name: /插件/ }));
     const pluginsSub = screen.getByTestId("composer-plus-submenu-plugins");
-    fireEvent.click(within(pluginsSub).getByRole("menuitem", { name: "前往设置管理插件" }));
+    fireEvent.click(within(pluginsSub).getByRole("menuitem", { name: "管理插件" }));
 
     await waitFor(() => {
       expect(screen.getByTestId("settings-plugins-section")).toBeTruthy();
@@ -1115,7 +1115,7 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
       rerender(<WorkbenchLayout platformBridge={bridge} />);
       expect(within(dialog).getByTestId("settings-nav-mcp").textContent).toBe("MCP 连接器");
       fireEvent.click(within(dialog).getByTestId("settings-nav-plugins"));
-      expect(within(dialog).getByTestId("settings-plugins-section").textContent).toContain("引擎");
+      expect(within(dialog).getByTestId("settings-plugins-section").textContent).not.toContain("引擎");
       fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
       expect(within(dialog).getByRole("button", { name: "添加连接器" })).toBeTruthy();
       expect(within(dialog).getByTestId("mcp-item-local-stdio-secret")).toBeTruthy();

@@ -624,7 +624,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
 
               {emptyFetchByProvider[prov.id] && discovered.length === 0 && !providerError && (
                 <div className="mt-2 rounded-lg bg-elevated px-2.5 py-1.5 text-[11px] text-fg-secondary border border-subtle">
-                  供应商返回 0 个模型，可点击「新增模型」手动添加。
+                  供应商返回 0 个模型。
                 </div>
               )}
 
@@ -637,7 +637,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                     >
                       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[11px] font-medium text-fg-secondary">
-                          从上游发现 {discovered.length} 个模型（点击选择添加）：
+                          从上游发现 {discovered.length} 个模型
                         </span>
                         <div className="flex items-center gap-1.5">
                           {discovered.length > 8 && (
@@ -741,8 +741,8 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                   {provModels.length === 0 ? (
                     <div className="rounded-lg bg-elevated px-3 py-2.5 text-center text-[11px] text-fg-muted">
                       {discovered.length > 0
-                        ? "点击上方模型即可添加到列表"
-                        : "点击「获取模型」选择，或点击「新增模型」"}
+                        ? "已发现模型"
+                        : "已添加模型"}
                     </div>
                   ) : filteredModels.length === 0 ? (
                     <div className="py-2 text-center text-[11px] text-fg-muted">

@@ -93,7 +93,7 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
             未找到与“{cleanQuery}”相关的设置项
           </div>
           <p className="text-[11px] text-fg-muted">
-            可尝试搜索「主题」「字号」「压缩」「归档」「权限」「Worktree」「{isCloudMode ? "连接" : "MCP"}」「插件」「配额」。
+            可尝试搜索「主题」「字号」「压缩」「归档」「权限」「独立工作区」「{isCloudMode ? "连接" : "连接器"}」「插件」「配额」。
           </p>
           <button
             type="button"
@@ -136,9 +136,6 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
                     <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-fg-muted border border-subtle">
                       {hit.groupLabel} · {hit.menuLabel}
                     </span>
-                  </div>
-                  <div className="truncate pl-5 text-[11px] text-fg-secondary">
-                    {renderHighlightedText(hit.description, hit.descriptionRanges)}
                   </div>
                 </div>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />

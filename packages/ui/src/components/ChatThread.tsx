@@ -3883,7 +3883,7 @@ const EmptySessionWelcome: React.FC = () => {
                     ? preset.connectorIds.length > 0
                       ? `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} 连接`
                       : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)}`
-                    : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} MCP`
+                    : `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)} · ${preset.connectorIds.length} 连接`
                 }
               >
                 <span className="truncate font-medium">{preset.name}</span>
