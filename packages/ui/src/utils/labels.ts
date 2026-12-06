@@ -171,11 +171,11 @@ export function formatTakeoverReasonLabel(reason: string): string {
 }
 
 /**
- * 格式化人工接管目标界面名称（沙箱浏览器 / 沙箱桌面）。
+ * 格式化人工接管目标界面名称（浏览器 / 远程桌面）。
  * @author ding.shichen
  */
 export function formatTakeoverTargetLabel(target?: "browser" | "desktop"): string {
-  return target === "desktop" ? "沙箱桌面" : "沙箱浏览器";
+  return target === "desktop" ? "远程桌面" : "浏览器";
 }
 
 /**
@@ -187,7 +187,7 @@ export function getTakeoverNextStepHint(
   target: "browser" | "desktop" = "browser"
 ): string {
   if (target === "desktop") {
-    return "未连接沙箱桌面实时画面";
+    return "未连接远程桌面实时画面";
   }
   switch (reason) {
     case "captcha":

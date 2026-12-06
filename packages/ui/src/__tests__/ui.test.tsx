@@ -15,6 +15,7 @@ import type {
   HarnessSettings,
   MemoryFileSummary,
   PermissionMode,
+  ProviderConfig,
   RoutineDefinition,
   SessionGroup,
   SessionSearchParams,
@@ -1081,14 +1082,13 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型
+    // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型，底部保留简洁配置入口
     expect(screen.queryByLabelText("当前模型")).toBeNull();
-    const configureBtn = within(screen.getByTestId("composer-dock")).getByLabelText(
-      "前往设置配置模型"
-    );
+    const composerDock = screen.getByTestId("composer-dock");
+    const configureBtn = within(composerDock).getByLabelText("前往设置配置模型");
     expect(configureBtn).toBeTruthy();
 
-    // 2. 打开 Settings 弹窗，添加 provider 并点击 Save & Fetch Models
+    // 2. 打开 Settings 弹窗，添加 provider 并点击保存并获取模型
     fireEvent.click(configureBtn);
     const dialog = await screen.findByRole("dialog", { name: "设置" });
 
@@ -1103,19 +1103,23 @@ describe("packages/ui Workbench", () => {
     });
     fireEvent.click(within(dialog).getByText("保存并获取模型"));
 
-    // 3. 获取的模型显示在 Settings 中（默认禁用），且仍不出现在聊天选择器中
+    // 3. 获取的模型仅作为候选芯片展示，未自动写入已启用模型，也不会污染未选中的模型行
     await waitFor(() => {
-      expect(within(dialog).getByLabelText("启用模型 gpt-4o")).toBeTruthy();
-      expect(within(dialog).getByLabelText("启用模型 gpt-4o-mini")).toBeTruthy();
+      expect(within(dialog).getByTestId(/discovered-model-chip-.*-gpt-4o$/)).toBeTruthy();
+      expect(within(dialog).getByTestId(/discovered-model-chip-.*-gpt-4o-mini$/)).toBeTruthy();
     });
+    expect(within(dialog).queryByLabelText("启用模型 gpt-4o")).toBeNull();
+    expect(within(dialog).queryByLabelText("启用模型 gpt-4o-mini")).toBeNull();
     expect(screen.queryByLabelText("当前模型")).toBeNull();
 
-    // 4. 仅启用 gpt-4o
-    fireEvent.click(within(dialog).getByLabelText("启用模型 gpt-4o"));
+    // 4. 点击选中 gpt-4o 芯片后，仅将 gpt-4o 添加并激活到对话选择器
+    fireEvent.click(within(dialog).getByTestId(/discovered-model-chip-.*-gpt-4o$/));
 
     await waitFor(() => {
+      expect(within(dialog).getByLabelText("启用模型 gpt-4o")).toBeTruthy();
       expect(screen.getByLabelText("当前模型")).toBeTruthy();
     });
+    expect(within(dialog).queryByLabelText("启用模型 gpt-4o-mini")).toBeNull();
     const modelSelect = screen.getByLabelText("当前模型");
     expect(modelSelect.textContent).toBe("GPT-4o");
     fireEvent.click(modelSelect);
@@ -2191,7 +2195,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     const subMenu = screen.getByRole("menu", { name: "子菜单" });
     fireEvent.click(within(subMenu).getByText("+ 新建分组..."));
     const groupDialog = await screen.findByRole("dialog", { name: "新建分组" });
-    fireEvent.change(within(groupDialog).getByPlaceholderText(/输入分组名称/), {
+    fireEvent.change(within(groupDialog).getByLabelText("分组名称"), {
       target: { value: "日常研发" }
     });
     fireEvent.click(within(groupDialog).getByText("确定"));
@@ -2311,7 +2315,8 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
 
     await waitFor(() => {
       expect(sidebar.querySelector('[data-session-id="sess-only"]')).toBeNull();
-      expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
+      expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
+      expect(within(sidebar).queryByText("暂无对话")).toBeNull();
     });
     expect(useHarnessStore.getState().sessions).toHaveLength(0);
     expect(useHarnessStore.getState().activeSessionId).toBeNull();
@@ -2753,7 +2758,7 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     });
 
     const resumeBtn = screen.getByRole("button", {
-      name: "我已完成，交还 Agent"
+      name: "交还继续"
     }) as HTMLButtonElement;
     const abortBtn = screen.getByRole("button", { name: "取消接管" }) as HTMLButtonElement;
 
@@ -3886,7 +3891,7 @@ describe("packages/ui 冷启动去重与空会话欢迎引导 (#13)", () => {
     expect(useHarnessStore.getState().sessions).toHaveLength(0);
     const sidebar = screen.getByLabelText("左侧导航栏");
     expect(sidebar.querySelectorAll("[data-session-id]")).toHaveLength(0);
-    expect(within(sidebar).getByText("暂无对话记录")).toBeTruthy();
+    expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
 
     // 并发调用仅尾部斜杠差异的相同地址也应复用同一初始化请求
     await Promise.all([
@@ -4851,7 +4856,7 @@ describe("packages/ui BuiltInBrowserPane 可访问性、sandbox 隔离与 noVNC 
     expect(screen.getByRole("button", { name: "收起接管画面" })).toBeTruthy();
     expect(screen.getByTestId("takeover-reason-badge").textContent).toBe("验证码");
     expect(screen.getByTestId("takeover-target-url").textContent).toBe("https://example.com/login");
-    expect(screen.getByRole("button", { name: "我已完成，交还 Agent" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "交还继续" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "取消接管" })).toBeTruthy();
     expect(screen.queryByLabelText("浏览器地址")).toBeNull();
     expect(screen.queryByTitle("内置浏览器")).toBeNull();
@@ -8340,9 +8345,8 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     });
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
-    expect(
-      screen.getByText(/暂未配置(?:可用|已启用的)模型，请先在设置中添加供应商并启用模型。/)
-    ).toBeTruthy();
+    expect(within(screen.getByTestId("composer-dock")).getByText("暂未配置可用模型")).toBeTruthy();
+    expect(screen.queryByText(/请先在设置中添加供应商并启用模型/)).toBeNull();
     expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
 
     // 3. 运行时只可停止，不触发纯附件发送
@@ -9404,9 +9408,29 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
   });
 
   it("ControlCenterProvidersSection blocks custom providers in Web cloud mode and enables local direct providers on Desktop", async () => {
+    const prevActions = {
+      setActiveModel: useHarnessStore.getState().setActiveModel,
+      upsertProvider: useHarnessStore.getState().upsertProvider,
+      fetchProviderModels: useHarnessStore.getState().fetchProviderModels,
+      addCustomModel: useHarnessStore.getState().addCustomModel
+    };
     const setActiveModel = vi.fn(async () => {});
-    const upsertProvider = vi.fn(async () => {});
-    const fetchAndSyncProviderModels = vi.fn(async () => 2);
+    const upsertProvider = vi.fn(async (provider: ProviderConfig) => {
+      const current = useHarnessStore.getState().settings;
+      if (!current) return;
+      const nextProviders = [
+        ...current.providers.filter((item) => item.id !== provider.id),
+        provider
+      ];
+      useHarnessStore.setState({
+        settings: { ...current, providers: nextProviders }
+      });
+    });
+    const fetchProviderModels = vi.fn(async () => [
+      { model: "deepseek-chat", label: "DeepSeek Chat" },
+      { model: "deepseek-reasoner", label: "DeepSeek R1" }
+    ]);
+    const addCustomModel = vi.fn(async () => {});
 
     const baseState = {
       settings: {
@@ -9471,60 +9495,75 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       },
       setActiveModel,
       upsertProvider,
-      fetchAndSyncProviderModels
+      fetchProviderModels,
+      addCustomModel
     };
 
-    // 1. Web Cloud Sandbox 模式：仅展示只读组织模型，严禁出现任何添加自定义供应商入口
-    useHarnessStore.setState({
-      ...baseState,
-      executionMode: "cloud"
-    });
-    render(<ControlCenterProvidersSection />);
-    const webSection = screen.getByTestId("control-center-providers-section");
-    expect(within(webSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
-    expect(within(webSection).getByText("GPT-4o Corp")).toBeTruthy();
-    expect(within(webSection).queryByTestId("local-custom-providers-section")).toBeNull();
-    expect(within(webSection).queryByRole("button", { name: /Add Custom Provider/i })).toBeNull();
+    try {
+      // 1. Web Cloud Sandbox 模式：仅展示只读组织模型，严禁出现任何添加自定义供应商入口
+      useHarnessStore.setState({
+        ...baseState,
+        executionMode: "cloud"
+      });
+      render(<ControlCenterProvidersSection />);
+      const webSection = screen.getByTestId("control-center-providers-section");
+      expect(within(webSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
+      expect(within(webSection).getByText("GPT-4o Corp")).toBeTruthy();
+      expect(within(webSection).queryByTestId("local-custom-providers-section")).toBeNull();
+      expect(within(webSection).queryByRole("button", { name: /Add Custom Provider/i })).toBeNull();
 
-    cleanup();
+      cleanup();
 
-    // 2. Desktop Local Daemon 模式：保留组织模型（走中控网关）并支持本地直连自定义供应商
-    useHarnessStore.setState({
-      ...baseState,
-      executionMode: "local-daemon"
-    });
-    render(<ControlCenterProvidersSection />);
-    const desktopSection = screen.getByTestId("control-center-providers-section");
-    expect(within(desktopSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
-    expect(within(desktopSection).getByTestId("local-custom-providers-section")).toBeTruthy();
+      // 2. Desktop Local Daemon 模式：保留组织模型（走中控网关）并支持本地直连自定义供应商
+      useHarnessStore.setState({
+        ...baseState,
+        executionMode: "local-daemon"
+      });
+      render(<ControlCenterProvidersSection />);
+      const desktopSection = screen.getByTestId("control-center-providers-section");
+      expect(within(desktopSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
+      expect(within(desktopSection).getByTestId("local-custom-providers-section")).toBeTruthy();
 
-    fireEvent.click(within(desktopSection).getByRole("button", { name: "添加自定义供应商" }));
-    selectCustomSelectOption(within(desktopSection).getByLabelText("自定义供应商协议类型"), "deepseek");
-    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商名称"), {
-      target: { value: "My Local DeepSeek" }
-    });
-    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商 Base URL"), {
-      target: { value: "http://127.0.0.1:11434/v1" }
-    });
-    fireEvent.change(within(desktopSection).getByLabelText("自定义供应商 API Key"), {
-      target: { value: "sk-local-key-7890" }
-    });
-    fireEvent.click(within(desktopSection).getByRole("button", { name: "保存并获取模型" }));
+      fireEvent.click(within(desktopSection).getByRole("button", { name: "添加自定义供应商" }));
+      selectCustomSelectOption(within(desktopSection).getByLabelText("自定义供应商协议类型"), "deepseek");
+      fireEvent.change(within(desktopSection).getByLabelText("自定义供应商名称"), {
+        target: { value: "My Local DeepSeek" }
+      });
+      fireEvent.change(within(desktopSection).getByLabelText("自定义供应商 Base URL"), {
+        target: { value: "http://127.0.0.1:11434/v1" }
+      });
+      fireEvent.change(within(desktopSection).getByLabelText("自定义供应商 API Key"), {
+        target: { value: "sk-local-key-7890" }
+      });
+      fireEvent.click(within(desktopSection).getByRole("button", { name: "保存并获取模型" }));
 
-    await waitFor(() => {
-      expect(upsertProvider).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: "My Local DeepSeek",
-          type: "deepseek",
-          baseUrl: "http://127.0.0.1:11434/v1",
-          apiKey: "sk-local-key-7890",
-          enabled: true,
-          scope: "local",
-          managed: false
-        })
+      await waitFor(() => {
+        expect(upsertProvider).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "My Local DeepSeek",
+            type: "deepseek",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            apiKey: "sk-local-key-7890",
+            enabled: true,
+            scope: "local",
+            managed: false
+          })
+        );
+        expect(fetchProviderModels).toHaveBeenCalledTimes(1);
+      });
+      const chatChip = await within(desktopSection).findByTestId(
+        /discovered-model-chip-.*-deepseek-chat$/
       );
-      expect(fetchAndSyncProviderModels).toHaveBeenCalledTimes(1);
-    });
+      fireEvent.click(chatChip);
+      await waitFor(() => {
+        expect(addCustomModel).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ model: "deepseek-chat", enabled: true })
+        );
+      });
+    } finally {
+      useHarnessStore.setState(prevActions);
+    }
   });
 
   it("LeftSidebar hides workspaces and local daemon switcher in Web cloud mode and hides cloud workspaces on Desktop", async () => {
@@ -11457,7 +11496,8 @@ describe("模型目录关联填充、动态推理强度与读图拦截", () => {
     const effortOptionValues = readCustomSelectOptions(gpt4oEffortSelect).map((o) => o.value);
     expect(effortOptionValues).toEqual(["low", "high"]);
 
-    // 4. 在新增自定义模型处输入模型 ID 并关联知名模型 + 手动修改上下文后保存
+    // 4. 点击「+ 新增模型」通过弹窗输入模型 ID 并关联知名模型 + 手动修改上下文后保存
+    fireEvent.click(screen.getByRole("button", { name: "新增模型" }));
     fireEvent.click(screen.getByRole("button", { name: "关联目录与参数" }));
     fireEvent.change(screen.getByLabelText("为 My Proxy 添加自定义模型"), {
       target: { value: "relay/sonnet-custom" }
@@ -13875,7 +13915,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
 
   it("ControlCenterProvidersSection 与通用本地供应商表单支持 apiKeyEnv 切换且不落盘明文密钥", async () => {
     const upsertProvider = vi.fn(async () => {});
-    const fetchAndSyncProviderModels = vi.fn(async () => 1);
+    const fetchProviderModels = vi.fn(async () => [{ model: "gpt-4o", label: "GPT-4o" }]);
     const baseSettings: HarnessSettings = {
       activeModelId: "",
       providers: [
@@ -13903,6 +13943,10 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       gateways: []
     };
 
+    const prevActions2 = {
+      upsertProvider: useHarnessStore.getState().upsertProvider,
+      fetchProviderModels: useHarnessStore.getState().fetchProviderModels
+    };
     useHarnessStore.setState({
       executionMode: "local-daemon",
       settings: baseSettings,
@@ -13916,62 +13960,67 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
         defaultModelId: ""
       },
       upsertProvider,
-      fetchAndSyncProviderModels
+      fetchProviderModels
     });
 
-    render(<ControlCenterProvidersSection />);
-    const section = screen.getByTestId("control-center-providers-section");
+    try {
+      render(<ControlCenterProvidersSection />);
+      const section = screen.getByTestId("control-center-providers-section");
 
-    // 1. 新增时切换到 Env Var (apiKeyEnv)，非法变量名应提示错误并拦截保存
-    fireEvent.click(within(section).getByRole("button", { name: "添加自定义供应商" }));
-    fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
-    fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
-      target: { value: "123-INVALID" }
-    });
-    fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
-    expect(within(section).getByText(/不能以数字开头/)).toBeTruthy();
-    expect(upsertProvider).not.toHaveBeenCalled();
+      // 1. 新增时切换到 Env Var (apiKeyEnv)，非法变量名应提示错误并拦截保存
+      fireEvent.click(within(section).getByRole("button", { name: "添加自定义供应商" }));
+      fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+      fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
+        target: { value: "123-INVALID" }
+      });
+      fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
+      expect(within(section).getByText(/不能以数字开头/)).toBeTruthy();
+      expect(upsertProvider).not.toHaveBeenCalled();
 
-    // 2. 填写合法环境变量名后保存，提交 apiKey: undefined 与 apiKeyEnv
-    fireEvent.change(within(section).getByLabelText("自定义供应商名称"), {
-      target: { value: "Env OpenAI" }
-    });
-    fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
-      target: { value: "OPENAI_LOCAL_KEY" }
-    });
-    fireEvent.click(within(section).getByRole("button", { name: "保存并获取模型" }));
+      // 2. 填写合法环境变量名后保存，提交 apiKey: undefined 与 apiKeyEnv
+      fireEvent.change(within(section).getByLabelText("自定义供应商名称"), {
+        target: { value: "Env OpenAI" }
+      });
+      fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
+        target: { value: "OPENAI_LOCAL_KEY" }
+      });
+      fireEvent.click(within(section).getByRole("button", { name: "保存并获取模型" }));
 
-    await waitFor(() => {
-      expect(upsertProvider).toHaveBeenCalledWith(
-        expect.objectContaining({
-          name: "Env OpenAI",
-          type: "openai",
-          apiKey: undefined,
-          apiKeyEnv: "OPENAI_LOCAL_KEY",
-          scope: "local",
-          managed: false
-        })
-      );
-      expect(fetchAndSyncProviderModels).toHaveBeenCalledTimes(1);
-    });
+      await waitFor(() => {
+        expect(upsertProvider).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "Env OpenAI",
+            type: "openai",
+            apiKey: undefined,
+            apiKeyEnv: "OPENAI_LOCAL_KEY",
+            scope: "local",
+            managed: false
+          })
+        );
+        expect(fetchProviderModels).toHaveBeenCalledTimes(1);
+      });
+      expect(section.textContent).not.toContain("sk-legacy-plaintext");
 
-    // 3. 将已有明文 key 供应商切换为 apiKeyEnv 时，必须显式清零旧明文 apiKey
-    fireEvent.click(within(section).getByRole("button", { name: "编辑自定义供应商 Legacy Direct OpenAI" }));
-    fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
-    fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
-      target: { value: "MIGRATED_ENV_KEY" }
-    });
-    fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
+      // 3. 将已有明文 key 供应商切换为 apiKeyEnv 时，必须显式清零旧明文 apiKey
+      fireEvent.click(within(section).getByRole("button", { name: "编辑自定义供应商 Legacy Direct OpenAI" }));
+      fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+      fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
+        target: { value: "MIGRATED_ENV_KEY" }
+      });
+      fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
 
-    await waitFor(() => {
-      expect(upsertProvider).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          id: "local_prov_existing",
-          apiKey: undefined,
-          apiKeyEnv: "MIGRATED_ENV_KEY"
-        })
-      );
-    });
+      await waitFor(() => {
+        expect(upsertProvider).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            id: "local_prov_existing",
+            apiKey: undefined,
+            apiKeyEnv: "MIGRATED_ENV_KEY"
+          })
+        );
+      });
+    } finally {
+      useHarnessStore.setState(prevActions2);
+    }
 
     cleanup();
 
@@ -18762,7 +18811,8 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     );
     expect(screen.getByTestId("takeover-message").textContent).toContain("请完成验证码校验");
     expect(screen.getByTestId("takeover-cancel-btn").textContent).toContain("取消接管");
-    expect(screen.getByTestId("takeover-complete-btn").textContent).toContain("我已完成，交还 Agent");
+    expect(screen.getByTestId("takeover-complete-btn").textContent).toContain("交还继续");
+    expect(screen.getByTestId("takeover-complete-btn").textContent).not.toContain("Agent");
     expect(screen.queryByText("完成操作后请交还控制权；关闭面板不会结束当前接管。")).toBeNull();
 
     // 仅点击右上角收起面板，绝不能触发 session.resumeTakeover，且不弹收起旁白
@@ -18857,7 +18907,8 @@ describe("沙箱人工接管自动展示、无 VNC 退路、桌面接手与交�
     const guidanceText = screen.getByTestId("takeover-fallback-guidance").textContent ?? "";
     expect(guidanceText).toContain("二次验证");
     expect(guidanceText).not.toContain("请按以下步骤接管");
-    expect(guidanceText).not.toContain("我已完成，交还 Agent");
+    expect(guidanceText).not.toContain("交还继续");
+    expect(guidanceText).not.toContain("Agent");
     expect(guidanceText).not.toContain("取消接管");
     const shotImg = screen.getByTestId("takeover-screenshot") as HTMLImageElement;
     expect(shotImg.getAttribute("src")).toContain("data:image/png;base64,");
@@ -22517,7 +22568,8 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
 
     const completeBtn = screen.getByTestId("takeover-complete-btn") as HTMLButtonElement;
     const cancelBtn = screen.getByTestId("takeover-cancel-btn") as HTMLButtonElement;
-    expect(completeBtn.textContent).toContain("我已完成，交还 Agent");
+    expect(completeBtn.textContent).toContain("交还继续");
+    expect(completeBtn.textContent).not.toContain("Agent");
     expect(cancelBtn.textContent).toContain("取消接管");
     expect(completeBtn.disabled).toBe(false);
     expect(cancelBtn.disabled).toBe(false);
@@ -22732,8 +22784,8 @@ describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () =
       expect(ephemeralBtn.getAttribute("title")).toBe("新建临时会话");
 
       const worktreeNewBtn = screen.getByTestId("sidebar-new-worktree-session-btn");
-      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建 Worktree 对话");
-      expect(worktreeNewBtn.getAttribute("title")).toBe("新建 Worktree 对话");
+      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建独立工作区对话");
+      expect(worktreeNewBtn.getAttribute("title")).toBe("新建独立工作区对话");
       fireEvent.click(worktreeNewBtn);
       expect(createNewSessionSpy).toHaveBeenCalledWith({ useWorktree: true });
       expect(showToastSpy).not.toHaveBeenCalledWith("已开启独立 Git Worktree 草稿会话");
@@ -23109,9 +23161,8 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
 
     // 校验 #166 按钮文案：只允许「我已完成，交还 Agent」与「取消接管」
     const footer = screen.getByTestId("takeover-action-footer");
-    expect(within(footer).getByTestId("takeover-complete-btn").textContent).toContain(
-      "我已完成，交还 Agent"
-    );
+    expect(within(footer).getByTestId("takeover-complete-btn").textContent).toContain("交还继续");
+    expect(within(footer).getByTestId("takeover-complete-btn").textContent).not.toContain("Agent");
     expect(within(footer).getByTestId("takeover-cancel-btn").textContent).toContain("取消接管");
     expect(within(footer).queryByRole("button", { name: "继续" })).toBeNull();
     expect(within(footer).queryByRole("button", { name: "中止" })).toBeNull();
@@ -23584,16 +23635,18 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     useHarnessStore.setState(initialStoreSnapshotUx, true);
   });
 
-  it("getTakeoverNextStepHint 仅返回简短原因，不重复按钮教学文案 (#201)", () => {
+  it("getTakeoverNextStepHint 仅返回简短原因，不重复按钮教学文案 (#201 #399)", () => {
     for (const reason of ["captcha", "login", "mfa", "manual"] as const) {
       const hint = getTakeoverNextStepHint(reason, "browser");
       expect(hint.length).toBeGreaterThan(0);
-      expect(hint).not.toContain("我已完成，交还 Agent");
+      expect(hint).not.toContain("交还继续");
+      expect(hint).not.toContain("Agent");
       expect(hint).not.toContain("取消接管");
     }
     const desktopHint = getTakeoverNextStepHint("manual", "desktop");
-    expect(desktopHint).toContain("未连接沙箱桌面实时画面");
-    expect(desktopHint).not.toContain("我已完成，交还 Agent");
+    expect(desktopHint).toContain("未连接远程桌面实时画面");
+    expect(desktopHint).not.toContain("沙箱桌面");
+    expect(desktopHint).not.toContain("交还继续");
   });
 
   it("接管面板打开时 RightInspector 不渲染重复提示；收起后仅提供单个重开入口 (#206)", () => {
@@ -23838,7 +23891,7 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     expect(groupForm.textContent).not.toContain("系统提示词注入顺序");
     expect(
       within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")
-    ).toBe("可选，仅对该分组会话生效");
+    ).toBeNull();
   });
 
   it("displays skill allowedTools in Customize and allows selecting enabled skills via / palette (#207)", async () => {
@@ -25335,7 +25388,8 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
         expect(screen.getByTestId("sidebar-cloud-groups-section")).toBeTruthy();
         expect(screen.getByTestId("sidebar-cloud-chats-section")).toBeTruthy();
       } else {
-        expect(screen.getByText("暂无对话记录")).toBeTruthy();
+        expect(screen.queryByText("暂无对话记录")).toBeNull();
+        expect(screen.queryByText("暂无对话")).toBeNull();
       }
 
       // 2. 慢查询（>=150ms）：切入重新查询，超过 150ms 后展示列表骨架且无 data-session-id / 同步中
@@ -28808,5 +28862,292 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
         });
       });
     }
+  });
+});
+
+describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)", () => {
+  const snapshot = useHarnessStore.getState();
+
+  afterEach(() => {
+    cleanup();
+    useHarnessStore.setState(snapshot, true);
+  });
+
+  it("keeps empty sidebar and session groups quiet, hides worktree in cloud mode, and keeps preset items/group form concise (#392 #395 #397 #398)", () => {
+    const emptyGroup: SessionGroup = {
+      id: "grp-empty-392",
+      name: "空分组",
+      sortOrder: 0,
+      systemInstructions: "",
+      references: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    const preset: EnvironmentPreset = {
+      id: "preset-398",
+      name: "日常开发",
+      workspaceRoots: ["/repo"],
+      permissionMode: "auto",
+      connectorIds: ["ctx7"],
+      createdAt: new Date().toISOString()
+    };
+
+    // 1. 本地模式：空列表与空分组不显示占位空态；工作区按钮纯中文；环境预设菜单不包含 MCP 与权限模式解释；分组表单无示例与说明长句
+    useHarnessStore.setState({
+      leftSidebarOpen: true,
+      executionMode: "local-daemon",
+      connected: true,
+      sessions: [],
+      sessionsLoading: false,
+      sessionGroups: [emptyGroup],
+      presets: [preset],
+      environment: {
+        hostLabel: "Local",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: ["/repo"],
+        activeRoot: "/repo",
+        isGitRepo: true,
+        gitRepoRoot: "/repo",
+        gitBranch: "main",
+        vncAvailable: false
+      },
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const { rerender } = render(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    const sidebar = screen.getByLabelText("左侧导航栏");
+    expect(within(sidebar).queryByText("暂无对话")).toBeNull();
+    expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
+    expect(within(sidebar).queryByText(/Worktree/)).toBeNull();
+    expect(within(sidebar).getByTestId("sidebar-new-worktree-session-btn").getAttribute("aria-label")).toBe(
+      "新建独立工作区对话"
+    );
+
+    // 打开环境预设菜单（#398）：仅显示预设名称，不拼出 MCP 或权限模式说明
+    fireEvent.click(within(sidebar).getByRole("button", { name: "从环境预设新建对话" }));
+    const presetItem = screen.getByRole("menuitem", { name: "使用预设 日常开发 新建对话" });
+    expect(presetItem.textContent).not.toMatch(/MCP|自动|编码|规划/);
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // 打开新建分组弹窗（#395）：标签克制且无示例 placeholder 与系统指令注入说明
+    fireEvent.contextMenu(sidebar, { clientX: 80, clientY: 160 });
+    fireEvent.click(within(screen.getByRole("menu", { name: "上下文菜单" })).getByText("新建分组"));
+    const groupForm = screen.getByTestId("session-group-dialog-form");
+    expect(groupForm.textContent).not.toContain("将在发送首条消息时自动前置注入");
+    expect(within(groupForm).getByLabelText("分组名称").getAttribute("placeholder")).toBeNull();
+    expect(within(groupForm).getByLabelText("分组简介").getAttribute("placeholder")).toBeNull();
+    expect(within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // 2. 云端模式下完全隐藏独立工作区/Worktree 入口与英文词
+    act(() => {
+      useHarnessStore.setState({ executionMode: "cloud" });
+    });
+    rerender(
+      <ContextMenuProvider>
+        <LeftSidebar />
+      </ContextMenuProvider>
+    );
+    expect(within(sidebar).queryByTestId("sidebar-new-worktree-session-btn")).toBeNull();
+    expect(sidebar.textContent).not.toMatch(/Worktree/i);
+  });
+
+  it("uses quiet empty-model prompts, non-blocking workbench update banner, and human takeover labels (#393 #396 #399)", () => {
+    const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
+    useHarnessStore.setState({
+      platformBridge: bridge,
+      authStatus: "authenticated",
+      executionMode: "local-daemon",
+      connected: true,
+      activeSessionId: "sess-ux-393",
+      activeSessionStatus: "idle",
+      sessions: [
+        {
+          id: "sess-ux-393",
+          title: "测试对话",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/repo",
+          lastSeq: 0,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        }
+      ],
+      messages: [],
+      settings: {
+        activeModelId: "",
+        providers: [],
+        models: [],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      },
+      appUpdateStatus: "ready",
+      availableAppUpdate: { version: "0.2.0", currentVersion: "0.1.0" }
+    });
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // #393: 欢迎区与输入区仅留简洁提示，无配置教学段落
+    const setupRegion = screen.getByRole("region", { name: "模型配置引导" });
+    expect(setupRegion.textContent).toContain("暂未配置可用模型");
+    expect(setupRegion.textContent).not.toMatch(/中控|环境变量|BYOK/);
+
+    // #396: 工作台更新横幅置于内容区顶部流式布局，不固定浮在右下角遮挡输入区
+    const banner = screen.getByTestId("desktop-update-banner");
+    expect(banner.getAttribute("data-update-placement")).toBe("workbench");
+    expect(banner.className).not.toContain("fixed");
+    expect(banner.className).not.toContain("bottom-4");
+
+    cleanup();
+
+    // #399: 接管卡片与内置浏览器视图不露「Agent」「沙箱桌面」
+    act(() => {
+      useHarnessStore.setState({
+        pendingInterrupt: {
+          kind: "takeover",
+          interruptId: "int-399",
+          reason: "login",
+          target: "desktop",
+          url: "https://example.com/sso",
+          message: "请完成登录后继续。"
+        },
+        interruptSubmitting: false,
+        interruptError: null
+      });
+    });
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    expect(screen.getByRole("button", { name: "接手桌面" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "交还继续" })).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Agent|沙箱桌面/);
+  });
+
+  it("adopts Admin discover-chip click-to-add and modal add/edit model UX in desktop providers (#416)", async () => {
+    let localSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [
+        {
+          id: "local_prov_416",
+          name: "Relay OpenAI",
+          type: "openai",
+          baseUrl: "https://relay.example.com/v1",
+          apiKey: "sk-secret-416",
+          enabled: true,
+          scope: "local",
+          managed: false
+        }
+      ],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const clientMock = {
+      call: vi.fn(async (method: string, params?: unknown) => {
+        if (method === "provider.fetchModels") {
+          return {
+            models: [
+              { model: "gpt-4o", label: "GPT-4o", supportsVision: true, contextWindowTokens: 128_000 },
+              { model: "gpt-4.1-mini", label: "GPT-4.1 mini", contextWindowTokens: 128_000 }
+            ]
+          };
+        }
+        if (method === "settings.update") {
+          localSettings = { ...localSettings, ...(params as Partial<HarnessSettings>) };
+          return localSettings;
+        }
+        return {};
+      }),
+      subscribe: vi.fn(() => () => {}),
+      uploadFile: vi.fn(),
+      setBaseUrl: vi.fn(),
+      getBaseUrl: () => "http://127.0.0.1:14310",
+      getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/s1"
+    };
+
+    useHarnessStore.setState({
+      client: clientMock as never,
+      executionMode: "local-daemon",
+      authStatus: "authenticated",
+      connected: true,
+      settings: localSettings,
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto", "ask", "plan", "code"],
+          systemInstructionsPrefix: ""
+        },
+        defaultModelId: ""
+      }
+    });
+
+    render(<ControlCenterProvidersSection />);
+    const card = screen.getByTestId("local-provider-local_prov_416");
+    // 1. 不常驻内联新增模型输入框，且密钥已脱敏显示
+    expect(within(card).queryByPlaceholderText(/手动输入模型 ID/)).toBeNull();
+    expect(within(card).getByText("已添加模型 (0)")).toBeTruthy();
+
+    // 2. 点击「获取模型」仅拉取候选列表，不把未选中模型写入 settings.models
+    fireEvent.click(within(card).getByRole("button", { name: "获取 Relay OpenAI 模型" }));
+    const tray = await within(card).findByTestId("discovered-models-tray-local_prov_416");
+    expect(within(tray).getByTestId("discovered-model-chip-local_prov_416-gpt-4o")).toBeTruthy();
+    expect(within(tray).getByTestId("discovered-model-chip-local_prov_416-gpt-4.1-mini")).toBeTruthy();
+    expect(useHarnessStore.getState().settings?.models ?? []).toHaveLength(0);
+
+    // 3. 点击候选模型芯片将其添加到已添加列表并自动激活
+    fireEvent.click(within(tray).getByTestId("discovered-model-chip-local_prov_416-gpt-4o"));
+    await waitFor(() => {
+      expect(within(card).getByText("已添加模型 (1)")).toBeTruthy();
+      expect(within(card).getByLabelText("启用自定义模型 gpt-4o")).toBeTruthy();
+    });
+    expect(within(card).queryByLabelText("启用自定义模型 gpt-4.1-mini")).toBeNull();
+    expect(within(card).getByText("使用中")).toBeTruthy();
+
+    // 4. 点击「+ 新增模型」通过弹窗添加自定义模型
+    fireEvent.click(within(card).getByTestId("provider-add-model-btn-local_prov_416"));
+    const modal = await screen.findByRole("dialog", { name: "为 Relay OpenAI 新增模型" });
+    fireEvent.change(within(modal).getByLabelText("为 Relay OpenAI 添加自定义模型"), {
+      target: { value: "custom-model-v1" }
+    });
+    fireEvent.click(within(modal).getByRole("button", { name: "添加" }));
+    await waitFor(() => {
+      expect(within(card).getByText("已添加模型 (2)")).toBeTruthy();
+      expect(within(card).getByLabelText("启用自定义模型 custom-model-v1")).toBeTruthy();
+    });
   });
 });

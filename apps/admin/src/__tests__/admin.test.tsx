@@ -36,6 +36,7 @@ import { formatPaginatedTitle } from "../components/AdminPrimitives.js";
 import { AuditLogsView } from "../components/AuditLogsView.js";
 import { BotsView } from "../components/BotsView.js";
 import { McpCatalogView } from "../components/McpCatalogView.js";
+import { OverviewView } from "../components/OverviewView.js";
 import { MyProfileView } from "../components/MyProfileView.js";
 import { MyUsageView } from "../components/MyUsageView.js";
 import { QuotasUsageView } from "../components/QuotasUsageView.js";
@@ -4498,5 +4499,77 @@ describe("apps/admin 安全策略粘性保存栏、状态重置与 MCP 目录高
     expect(within(profilePanel).queryByText("未填写")).toBeNull();
     expect(within(profilePanel).queryByText("职责")).toBeNull();
     populatedView.unmount();
+  });
+
+  it("hides zero error counts and empty model health boilerplate on OverviewView (#394)", async () => {
+    const now = new Date().toISOString();
+    const healthyOverview: AdminOverviewStats = {
+      activeUsers: 2,
+      totalUsers: 2,
+      activeLoginSessions: 1,
+      totalWorkspaces: 2,
+      runningSandboxes: 1,
+      errorSandboxes: 0,
+      runningSessionSpaces: 1,
+      retainedSessionSpaces: 2,
+      errorSessionSpaces: 0,
+      todayUsage: {
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        orgCostUsd: 0,
+        personalByokCostUsd: 0,
+        orgTokens: 0,
+        personalByokTokens: 0
+      },
+      monthUsage: {
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        orgCostUsd: 0,
+        personalByokCostUsd: 0,
+        orgTokens: 0,
+        personalByokTokens: 0
+      },
+      modelHealth: [],
+      quotaWarnings: []
+    };
+
+    const healthyClient = makeMockAdminClient({
+      getOverview: vi.fn(async () => healthyOverview)
+    });
+    const healthyRender = render(
+      <AdminToastProvider>
+        <OverviewView client={healthyClient} />
+      </AdminToastProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId("admin-overview-view")).toBeTruthy());
+    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(screen.queryByText(/异常空间:\s*0/)).toBeNull();
+    expect(screen.queryByText("暂无模型调用记录")).toBeNull();
+    expect(screen.queryByText(/仅展示调用过组织托管模型/)).toBeNull();
+    expect(screen.getByTestId("admin-overview-model-health-empty")).toBeTruthy();
+    healthyRender.unmount();
+
+    const errorClient = makeMockAdminClient({
+      getOverview: vi.fn(async () => ({
+        ...healthyOverview,
+        errorSessionSpaces: 2,
+        errorSandboxes: 2
+      }))
+    });
+    const errorRender = render(
+      <AdminToastProvider>
+        <OverviewView client={errorClient} />
+      </AdminToastProvider>
+    );
+    await waitFor(() => expect(screen.getByTestId("admin-overview-view")).toBeTruthy());
+    expect(screen.getByText("异常空间: 2")).toBeTruthy();
+    errorRender.unmount();
+    void now;
   });
 });

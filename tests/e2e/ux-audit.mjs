@@ -1499,6 +1499,15 @@ async function main() {
       if (normalChecked !== "true") {
         throw new Error(`对话视图密度应默认选中「标准」(normal)，实际 aria-checked=${normalChecked}`);
       }
+      const appearanceText = (await appearance.textContent()) ?? "";
+      if (
+        appearanceText.includes("设置界面外观、对话信息密度") ||
+        appearanceText.includes("精简工具调用详情") ||
+        appearanceText.includes("保留常用操作和结果详情") ||
+        appearanceText.includes("完整展示推理轨迹与原始参数")
+      ) {
+        throw new Error(`外观设置仍存在冗长说明文案 (#400): ${appearanceText}`);
+      }
       const screenshot = await snap(page, "03e-web-settings-appearance.png");
       await closeAnyModal(page);
       await dialog.waitFor({ state: "hidden", timeout: 3_000 });
@@ -5015,8 +5024,12 @@ async function main() {
         if (!guidanceText.includes("验证码")) {
           throw new Error(`无 VNC 退路缺少中文验证码原因: ${guidanceText}`);
         }
-        if (guidanceText.includes("请按以下步骤接管") || guidanceText.includes("我已完成，交还 Agent")) {
-          throw new Error(`人工接管回退卡片仍重复教学或按钮文案: ${guidanceText}`);
+        if (guidanceText.includes("请按以下步骤接管") || guidanceText.includes("交还继续") || guidanceText.includes("Agent")) {
+          throw new Error(`人工接管回退卡片仍重复教学或旧文案 (#399): ${guidanceText}`);
+        }
+        const takeoverPaneText = (await page.locator('[data-testid="browser-takeover-pane"]').textContent()) ?? "";
+        if (takeoverPaneText.includes("Agent") || takeoverPaneText.includes("沙箱桌面")) {
+          throw new Error(`人工接管面板仍出现「Agent」或「沙箱桌面」(#399): ${takeoverPaneText}`);
         }
         if (
           (await page.locator('[data-testid="inspector-takeover-alert"]').count()) > 0 ||
@@ -8499,8 +8512,8 @@ async function main() {
         }
         const completeTextB = (await completeBtnB.textContent()) ?? "";
         const cancelTextB = (await cancelBtnB.textContent()) ?? "";
-        if (!completeTextB.includes("我已完成，交还 Agent") || !cancelTextB.includes("取消接管")) {
-          throw new Error(`21 接管按钮文案不符合 #166: complete=${completeTextB}, cancel=${cancelTextB}`);
+        if (!completeTextB.includes("交还继续") || completeTextB.includes("Agent") || !cancelTextB.includes("取消接管")) {
+          throw new Error(`21 接管按钮文案不符合 #399: complete=${completeTextB}, cancel=${cancelTextB}`);
         }
 
         const deviceBTelemetry = await collectDomTelemetry(pageB);
@@ -10709,12 +10722,19 @@ async function main() {
         await dialog.locator('input[aria-label="自定义供应商 API Key"]').fill("sk-desktop-direct-123");
         await dialog.locator('button:has-text("保存并获取模型")').click();
 
-        const modelCheckbox = dialog.locator('input[aria-label="启用自定义模型 desktop-direct-e2e"]');
+        const localProvCard = dialog.locator('[data-testid^="local-provider-"]', { hasText: "Local Direct Stub" }).first();
+        await localProvCard.waitFor({ state: "visible", timeout: 8_000 });
+        if ((await localProvCard.locator('input[placeholder*="手动输入模型 ID"]').count()) > 0) {
+          throw new Error("15c 供应商卡片内不得常驻手动输入模型表单 (#416)");
+        }
+        const directChip = localProvCard.locator('[data-testid^="discovered-model-chip-"][data-testid$="-desktop-direct-e2e"]').first();
+        await directChip.waitFor({ state: "visible", timeout: 10_000 });
+        await directChip.click();
+        const modelCheckbox = localProvCard.locator('input[aria-label="启用自定义模型 desktop-direct-e2e"]');
         await modelCheckbox.waitFor({ state: "visible", timeout: 10_000 });
         if (!(await modelCheckbox.isChecked())) {
           await modelCheckbox.click();
         }
-        const localProvCard = dialog.locator('[data-testid^="local-provider-"]', { hasText: "Local Direct Stub" }).first();
         const useBtn = localProvCard.getByRole("button", { name: "使用", exact: true });
         await useBtn.waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
         if (await useBtn.isVisible().catch(() => false)) {
@@ -10741,6 +10761,9 @@ async function main() {
           state: "visible",
           timeout: 5_000
         });
+        const envChip = envProvCard.locator('[data-testid^="discovered-model-chip-"][data-testid$="-desktop-direct-e2e"]').first();
+        await envChip.waitFor({ state: "visible", timeout: 10_000 });
+        await envChip.click();
         const envModelCheckbox = envProvCard.locator('input[aria-label="启用自定义模型 desktop-direct-e2e"]');
         await envModelCheckbox.waitFor({ state: "visible", timeout: 10_000 });
         if (!(await envModelCheckbox.isChecked())) {
@@ -12143,14 +12166,14 @@ async function main() {
         // 2) 验证 Save to workspace 一键保存至工作区并同步更新文件树
         await artifactPane.getByRole("button", { name: "保存到工作区", exact: true }).click();
         const deadline15h = Date.now() + 8_000;
-        while (!fs.existsSync(savedScriptPath)) {
-          if (Date.now() > deadline15h) {
-            throw new Error("15h Save to workspace 未在工作区生成 Helper_Script.py");
+        let diskBody = "";
+        while (Date.now() <= deadline15h) {
+          if (fs.existsSync(savedScriptPath)) {
+            diskBody = await fs.promises.readFile(savedScriptPath, "utf8");
+            if (diskBody.includes("def greet(name: str)")) break;
           }
-          await desktopPage.waitForTimeout(200);
+          await desktopPage.waitForTimeout(150);
         }
-
-        const diskBody = await fs.promises.readFile(savedScriptPath, "utf8");
         if (!diskBody.includes("def greet(name: str)")) {
           throw new Error(`工作区保存的 Helper_Script.py 内容异常: ${diskBody}`);
         }
@@ -13908,6 +13931,10 @@ async function main() {
         await adminPage.locator('button[type="submit"]').click();
 
         await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const overviewText = (await adminPage.locator('[data-testid="admin-overview-view"]').textContent()) ?? "";
+        if (overviewText.includes("异常空间: 0") || overviewText.includes("暂无模型调用记录")) {
+          throw new Error(`Admin Overview 仍出现 0 异常提示或空态模板句 (#394): ${overviewText}`);
+        }
         const overviewTelemetry = await collectDomTelemetry(adminPage);
         if (overviewTelemetry.horizontalOverflowPx > 0 || overviewTelemetry.unlabeledVisibleButtonsCount > 0) {
           throw new Error(`Admin Overview 遥测异常: ${JSON.stringify(overviewTelemetry)}`);
@@ -16613,8 +16640,8 @@ async function main() {
         await footer.waitFor({ state: "visible", timeout: 10_000 });
         const completeText = (await footer.locator('[data-testid="takeover-complete-btn"]').textContent())?.trim() ?? "";
         const cancelText = (await footer.locator('[data-testid="takeover-cancel-btn"]').textContent())?.trim() ?? "";
-        if (!completeText.includes("我已完成，交还 Agent")) {
-          throw new Error(`${label} 交还按钮文案不符合 #166: ${completeText}`);
+        if (!completeText.includes("交还继续") || completeText.includes("Agent")) {
+          throw new Error(`${label} 交还按钮文案不符合 #399: ${completeText}`);
         }
         if (!cancelText.includes("取消接管")) {
           throw new Error(`${label} 取消按钮文案不符合 #166: ${cancelText}`);

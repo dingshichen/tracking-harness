@@ -172,32 +172,27 @@ export const FONT_SIZE_PRESET_META: ReadonlyArray<{
 export const VIEW_DENSITY_OPTIONS: ReadonlyArray<{
   id: ViewDensity;
   label: string;
-  description: string;
 }> = [
-  { id: "summary", label: "摘要", description: "精简展示，隐藏常规工具调用与思考过程" },
-  { id: "normal", label: "标准", description: "按需折叠工具胶囊与思考过程（默认）" },
-  { id: "verbose", label: "详细", description: "默认展开工具参数、执行输出与思考过程" }
+  { id: "summary", label: "摘要" },
+  { id: "normal", label: "标准" },
+  { id: "verbose", label: "详细" }
 ];
 
 export const UPDATE_CHECK_MODE_OPTIONS: ReadonlyArray<{
   id: UpdateCheckMode;
   label: string;
-  description: string;
 }> = [
   {
     id: "off",
-    label: "不获取更新提醒",
-    description: "打开应用时不自动检查更新，仅在手动点击时检查"
+    label: "不获取更新提醒"
   },
   {
     id: "notify",
-    label: "仅提醒不下载",
-    description: "打开应用时自动检查更新，发现新版本后提醒你决定是否下载"
+    label: "仅提醒不下载"
   },
   {
     id: "auto",
-    label: "自动更新",
-    description: "打开应用时自动后台下载新版本，就绪后提示你点击重启完成更新"
+    label: "自动更新"
   }
 ];
 

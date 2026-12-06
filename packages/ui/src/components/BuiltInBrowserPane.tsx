@@ -310,7 +310,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
       ? "远程接管 (noVNC)"
       : "人工接管"
     : browserPaneMode === "desktop"
-      ? "沙箱桌面"
+      ? "远程桌面"
       : "内置浏览器";
 
   const isActionBusy = interruptSubmitting || submittingAction !== null;
@@ -372,7 +372,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                     : "text-fg-secondary hover:text-fg"
                 }`}
               >
-                沙箱桌面
+                远程桌面
               </button>
             </div>
           )}
@@ -450,7 +450,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                     : "text-fg-secondary hover:text-fg"
                 }`}
               >
-                沙箱桌面
+                远程桌面
               </button>
             </div>
           </div>
@@ -671,7 +671,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   )}
                   <span>
                     {takeoverSurface === "desktop"
-                      ? "沙箱桌面"
+                      ? "远程桌面"
                       : "未连接实时画面"}
                   </span>
                 </div>
@@ -690,7 +690,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                       {desktopVncConnecting && (
                         <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                       )}
-                      <span>连接沙箱桌面 (noVNC)</span>
+                      <span>连接远程桌面</span>
                     </Button>
                   </div>
                 )}
@@ -759,7 +759,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent">
                 <Monitor className="h-5 w-5" aria-hidden="true" />
               </div>
-              <h2 className="text-sm font-medium text-fg">沙箱桌面接手</h2>
+              <h2 className="text-sm font-medium text-fg">远程桌面</h2>
               <div className="mt-4">
                 <Button
                   variant="primary"
@@ -772,12 +772,12 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   {desktopVncConnecting && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   )}
-                  <span>连接沙箱桌面 (noVNC)</span>
+                  <span>连接远程桌面</span>
                 </Button>
               </div>
               {(!environment?.vncAvailable || !platformBridge.renderTakeoverViewport) && (
                 <p className="mt-2.5 max-w-[280px] text-[11px] text-fg-muted">
-                  当前运行环境未开启沙箱远程桌面（noVNC）。
+                  当前运行环境未开启远程桌面。
                 </p>
               )}
               {desktopVncError && (
@@ -875,7 +875,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               {submittingAction === "resumed" && (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               )}
-              <span>我已完成，交还 Agent</span>
+              <span>交还继续</span>
             </Button>
           </div>
         </footer>

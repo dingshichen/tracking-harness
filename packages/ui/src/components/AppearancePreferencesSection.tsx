@@ -164,9 +164,6 @@ export const AppearancePreferencesSection: React.FC<{
             <Palette className="h-3.5 w-3.5 text-accent" />
             <span>外观与交互偏好</span>
           </h3>
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            配置主题外观、正文字号缩放、对话视图密度、消息发送快捷键与后台任务提醒。
-          </p>
         </div>
       )}
 
@@ -269,16 +266,12 @@ export const AppearancePreferencesSection: React.FC<{
             data-setting-anchor="appearance-view-density"
             className={`flex flex-wrap items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-view-density")}`}
           >
-            <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <Eye className="h-3.5 w-3.5 text-fg-secondary" />
                 <span className="text-xs font-medium text-fg">对话视图密度</span>
                 <span className="font-code text-[10px] text-fg-muted">Ctrl+O</span>
               </div>
-              <p className="text-[11px] leading-snug text-fg-muted">
-                {VIEW_DENSITY_OPTIONS.find((item) => item.id === viewDensity)?.description ??
-                  "按需折叠工具胶囊与思考过程（默认）"}
-              </p>
             </div>
             <div
               role="radiogroup"
@@ -474,7 +467,7 @@ export const AppearancePreferencesSection: React.FC<{
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
-                    <span className="text-xs font-medium text-fg">客户端版本与手动更新</span>
+                    <span className="text-xs font-medium text-fg">当前版本</span>
                     <Badge data-testid="desktop-current-version-badge" tone="soft" size="xs" mono>
                       v{displayAppVersion}
                     </Badge>
@@ -489,26 +482,32 @@ export const AppearancePreferencesSection: React.FC<{
                       </Badge>
                     )}
                   </div>
-                  <p
-                    data-testid="desktop-update-status-text"
-                    className="text-[11px] leading-snug text-fg-muted"
-                  >
-                    {appUpdateStatus === "checking"
-                      ? "正在向中控服务检查最新版本..."
-                      : appUpdateStatus === "downloading"
-                        ? `正在下载 v${availableAppUpdate?.version ?? ""} 更新包并校验签名...`
-                        : appUpdateStatus === "ready"
-                          ? `新版本 v${availableAppUpdate?.version ?? ""} 已下载完成，重启应用后生效。`
-                          : appUpdateStatus === "installing"
-                            ? "正在停止本地服务并安装更新，应用即将重启..."
-                            : appUpdateStatus === "available"
-                              ? `检测到新版本 v${availableAppUpdate?.version ?? ""}，可立即下载并更新。`
-                              : appUpdateStatus === "up_to_date"
-                                ? `当前已是最新版本（v${displayAppVersion}）。`
-                                : appUpdateLastCheckedAt
-                                  ? `上次检查时间：${new Date(appUpdateLastCheckedAt).toLocaleString("zh-CN")}`
-                                  : "可随时手动检查更新，不受自动检查模式限制。"}
-                  </p>
+                  {(appUpdateStatus === "checking" ||
+                    appUpdateStatus === "downloading" ||
+                    appUpdateStatus === "ready" ||
+                    appUpdateStatus === "installing" ||
+                    appUpdateStatus === "available" ||
+                    appUpdateStatus === "up_to_date" ||
+                    Boolean(appUpdateLastCheckedAt)) && (
+                    <p
+                      data-testid="desktop-update-status-text"
+                      className="text-[11px] leading-snug text-fg-muted"
+                    >
+                      {appUpdateStatus === "checking"
+                        ? "正在检查更新..."
+                        : appUpdateStatus === "downloading"
+                          ? `正在下载 v${availableAppUpdate?.version ?? ""}...`
+                          : appUpdateStatus === "ready"
+                            ? `新版本 v${availableAppUpdate?.version ?? ""} 已就绪，重启后生效。`
+                            : appUpdateStatus === "installing"
+                              ? "正在安装更新..."
+                              : appUpdateStatus === "available"
+                                ? `发现新版本 v${availableAppUpdate?.version ?? ""}。`
+                                : appUpdateStatus === "up_to_date"
+                                  ? `已是最新版本（v${displayAppVersion}）。`
+                                  : `上次检查：${new Date(appUpdateLastCheckedAt!).toLocaleString("zh-CN")}`}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -620,10 +619,7 @@ export const AppearancePreferencesSection: React.FC<{
 
             {/* 更新策略三选一 */}
             <div className="space-y-2 py-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-medium text-fg">启动更新模式</span>
-                <span className="text-[10.5px] text-fg-muted">打开客户端时按此模式处理版本更新</span>
-              </div>
+              <div className="text-xs font-medium text-fg">启动更新模式</div>
               <div
                 role="radiogroup"
                 aria-label="启动更新模式"
@@ -639,18 +635,13 @@ export const AppearancePreferencesSection: React.FC<{
                       aria-checked={selected}
                       data-testid={`update-mode-option-${opt.id}`}
                       onClick={() => setUpdateCheckMode(opt.id)}
-                      className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left text-fg transition hover:bg-hover ${
-                        selected ? "border-accent bg-accent-soft" : "border-subtle bg-elevated"
+                      className={`flex items-center justify-center rounded-lg border px-3 py-2 text-center text-xs font-medium transition hover:bg-hover ${
+                        selected
+                          ? "border-accent bg-accent-soft text-accent"
+                          : "border-subtle bg-elevated text-fg"
                       }`}
                     >
-                      <span
-                        className={`text-xs font-semibold ${selected ? "text-accent" : "text-fg"}`}
-                      >
-                        {opt.label}
-                      </span>
-                      <span className="text-[10.5px] leading-snug text-fg-secondary">
-                        {opt.description}
-                      </span>
+                      <span>{opt.label}</span>
                     </button>
                   );
                 })}

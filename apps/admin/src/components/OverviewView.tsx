@@ -59,7 +59,9 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
         </div>
       )}
 
-      {data && (
+      {data && (() => {
+        const errorSpacesCount = data.errorSessionSpaces ?? data.errorSandboxes;
+        return (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard
@@ -71,8 +73,8 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
             <StatCard
               label="运行中 / 保留会话空间"
               value={`${data.runningSessionSpaces ?? data.runningSandboxes} / ${data.retainedSessionSpaces ?? data.totalWorkspaces}`}
-              hint={`异常空间: ${data.errorSessionSpaces ?? data.errorSandboxes}`}
-              tone={(data.errorSessionSpaces ?? data.errorSandboxes) > 0 ? "danger" : "success"}
+              hint={errorSpacesCount > 0 ? `异常空间: ${errorSpacesCount}` : undefined}
+              tone={errorSpacesCount > 0 ? "danger" : "success"}
             />
             <StatCard
               label="今日用量 (Token / 费用)"
@@ -87,14 +89,9 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <PanelCard
-              title="模型网关健康度"
-              subtitle="近 7 天按组织模型统计请求成功率与平均耗时"
-            >
+            <PanelCard title="模型网关健康度">
               {data.modelHealth.length === 0 ? (
-                <div className="py-6 text-center text-xs text-fg-muted">
-                  暂无模型调用记录
-                </div>
+                <div data-testid="admin-overview-model-health-empty" className="py-3" />
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -179,7 +176,8 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
             </PanelCard>
           </div>
         </>
-      )}
+        );
+      })()}
     </div>
   );
 };

@@ -647,7 +647,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
               reason: "manual",
               target: "desktop",
               url: "desktop://sandbox",
-              message: "需要在沙箱桌面中手动操作，请在完成后交还给 Agent。"
+              message: "需要在远程桌面中手动操作，请在完成后交还继续。"
             }
           }
         ]
@@ -665,7 +665,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
               reason: "login",
               target: "browser",
               url: "https://example.com/signin",
-              message: "当前页面需要登录账号，请完成登录后交还给 Agent。"
+              message: "当前页面需要登录账号，请完成登录后交还继续。"
             }
           }
         ]
@@ -683,7 +683,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
               reason: "mfa",
               target: "browser",
               url: "https://example.com/mfa",
-              message: "当前账号需要二次验证，请完成验证后交还给 Agent。"
+              message: "当前账号需要二次验证，请完成验证后交还继续。"
             }
           }
         ]
@@ -701,7 +701,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
               reason: "captcha",
               target: "browser",
               url: "https://example.com/login",
-              message: "当前页面触发验证码拦截，请完成验证后交还给 Agent。"
+              message: "当前页面触发验证码拦截，请完成验证后交还继续。"
             }
           }
         ]

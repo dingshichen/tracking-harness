@@ -3,9 +3,17 @@ import { ChevronDown, ChevronRight, Loader2, Pencil, RefreshCw, Trash2 } from "l
 import type { ProviderConfig } from "@tracking-harness/protocol";
 import { Badge, Button } from "../primitives/index.js";
 
+function maskProviderApiKey(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length <= 8) return "已配置密钥";
+  return `${trimmed.slice(0, 4)}****${trimmed.slice(-4)}`;
+}
+
 export interface ProviderCardHeaderProps {
   provider: ProviderConfig;
   protocolLabel: string;
+  maskedApiKey?: string;
   enabledCount: number;
   totalCount: number;
   isExpanded: boolean;
@@ -25,6 +33,7 @@ export interface ProviderCardHeaderProps {
 export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
   provider,
   protocolLabel,
+  maskedApiKey,
   enabledCount,
   totalCount,
   isExpanded,
@@ -37,6 +46,9 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
   onDelete
 }) => {
   const subjectLabel = ariaSubject === "custom provider" ? "自定义供应商" : "供应商";
+  const resolvedMaskedKey = !provider.apiKeyEnv
+    ? (maskedApiKey ?? maskProviderApiKey(provider.apiKey))
+    : undefined;
   return (
     <div
       data-testid="provider-card-header"
@@ -78,7 +90,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
             {protocolLabel}
           </Badge>
 
-          {provider.apiKeyEnv && (
+          {provider.apiKeyEnv ? (
             <Badge
               tone="soft"
               size="xs"
@@ -88,13 +100,19 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
             >
               env:{provider.apiKeyEnv}
             </Badge>
-          )}
+          ) : resolvedMaskedKey ? (
+            <Badge tone="accent" size="xs" mono className="max-w-full shrink truncate">
+              {resolvedMaskedKey}
+            </Badge>
+          ) : null}
 
-          <span
-            className={`font-code shrink-0 whitespace-nowrap text-[11px] tabular-nums ${enabledCount > 0 ? "text-accent" : "text-fg-muted"}`}
-          >
-            已启用 {enabledCount}/{totalCount}
-          </span>
+          {totalCount > 0 && (
+            <span
+              className={`font-code shrink-0 whitespace-nowrap text-[11px] tabular-nums ${enabledCount > 0 ? "text-accent" : "text-fg-muted"}`}
+            >
+              已启用 {enabledCount}/{totalCount}
+            </span>
+          )}
         </div>
       </div>
 
@@ -105,7 +123,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
         <Button
           variant="primary"
           size="xs"
-          aria-label={`获取 ${provider.name} 模型列表`}
+          aria-label={`获取 ${provider.name} 模型`}
           disabled={isFetching}
           onClick={onFetchModels}
           className="shrink-0 gap-1 whitespace-nowrap px-2.5"
@@ -115,7 +133,7 @@ export const ProviderCardHeader: React.FC<ProviderCardHeaderProps> = ({
           ) : (
             <RefreshCw className="h-3 w-3" />
           )}
-          <span>{isFetching ? "正在获取..." : "获取模型列表"}</span>
+          <span>{isFetching ? "正在获取..." : "获取模型"}</span>
         </Button>
 
         <Button

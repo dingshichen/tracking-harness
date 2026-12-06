@@ -247,4 +247,43 @@ describe("Desktop Auto Update & Settings Preferences", () => {
       expect(screen.getByTestId("setting-update-error").textContent).toContain("无法连接到更新服务器");
     });
   });
+
+  it("keeps app update copy quiet without internal details and places banner safely (#391 #396)", () => {
+    const bridge = createDesktopUpdateBridge();
+    resetUpdaterStore(bridge);
+    const { container } = render(<AppearancePreferencesSection embedded />);
+    const text = container.textContent ?? "";
+    expect(text).toContain("当前版本");
+    expect(text).not.toContain("中控");
+    expect(text).not.toContain("验签");
+    expect(text).not.toContain("校验签名");
+    expect(text).not.toContain("停止本地服务");
+    expect(text).not.toContain("打开客户端时按此模式处理版本更新");
+    expect(screen.queryByText(/检查并提示但不自动下载/)).toBeNull();
+
+    cleanup();
+    useHarnessStore.setState({
+      appUpdateStatus: "installing",
+      availableAppUpdate: { version: "0.1.3", currentVersion: "0.1.0" }
+    });
+    render(<DesktopUpdateBanner placement="workbench" />);
+    const workbenchBanner = screen.getByTestId("desktop-update-banner");
+    expect(workbenchBanner.getAttribute("data-update-placement")).toBe("workbench");
+    expect(workbenchBanner.className).not.toContain("fixed");
+    expect(workbenchBanner.textContent).toContain("正在安装更新...");
+    expect(workbenchBanner.textContent).not.toContain("停止本地服务");
+
+    cleanup();
+    useHarnessStore.setState({
+      appUpdateStatus: "available",
+      availableAppUpdate: { version: "0.1.4", currentVersion: "0.1.0" }
+    });
+    render(<DesktopUpdateBanner placement="floating" />);
+    const floatingBanner = screen.getByTestId("desktop-update-banner");
+    expect(floatingBanner.getAttribute("data-update-placement")).toBe("floating");
+    expect(floatingBanner.className).toContain("fixed");
+    expect(floatingBanner.className).toContain("top-14");
+    expect(floatingBanner.className).toContain("z-30");
+    expect(floatingBanner.className).not.toContain("bottom-4");
+  });
 });
