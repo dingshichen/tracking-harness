@@ -13,6 +13,7 @@ import {
 export * from "./theme.js";
 export type FontSizePreset = "sm" | "md" | "lg" | "xl";
 export type SendShortcutMode = "enter" | "ctrl_enter";
+export type UpdateCheckMode = "off" | "notify" | "auto";
 
 export type TaskNotificationKind =
   | "awaiting_approval"
@@ -30,6 +31,7 @@ export const UI_PREF_KEYS = [
   "sendShortcut",
   "notificationsEnabled",
   "preventSleepEnabled",
+  "updateCheckMode",
   "activeSessionId",
   "viewDensity",
   "leftSidebarOpen",
@@ -177,6 +179,28 @@ export const VIEW_DENSITY_OPTIONS: ReadonlyArray<{
   { id: "verbose", label: "详细", description: "默认展开工具参数、执行输出与思考过程" }
 ];
 
+export const UPDATE_CHECK_MODE_OPTIONS: ReadonlyArray<{
+  id: UpdateCheckMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: "off",
+    label: "不获取更新提醒",
+    description: "打开应用时不自动检查更新，仅在手动点击时检查"
+  },
+  {
+    id: "notify",
+    label: "仅提醒不下载",
+    description: "打开应用时自动检查更新，发现新版本后提醒你决定是否下载"
+  },
+  {
+    id: "auto",
+    label: "自动更新",
+    description: "打开应用时自动后台下载新版本，就绪后提示你点击重启完成更新"
+  }
+];
+
 export function applyFontScaleToDocument(preset: FontSizePreset): void {
   if (typeof document === "undefined") return;
   const factor = FONT_SCALE_FACTORS[preset] ?? FONT_SCALE_FACTORS.md;
@@ -194,6 +218,7 @@ export function parseInitialUiPrefs(
   sendShortcut: SendShortcutMode;
   notificationsEnabled: boolean;
   preventSleepEnabled: boolean;
+  updateCheckMode: UpdateCheckMode;
   recentWorkspaceRoots: string[];
 } {
   const themePreference = parseThemePreference(
@@ -223,6 +248,12 @@ export function parseInitialUiPrefs(
 
   const notificationsEnabled = stored.notificationsEnabled !== false;
   const preventSleepEnabled = stored.preventSleepEnabled !== false;
+  const updateCheckMode: UpdateCheckMode =
+    stored.updateCheckMode === "off" ||
+    stored.updateCheckMode === "notify" ||
+    stored.updateCheckMode === "auto"
+      ? stored.updateCheckMode
+      : "auto";
   const recentWorkspaceRoots = Array.isArray(stored.recentWorkspaceRoots)
     ? mergeRecentWorkspaceRoots(
         [],
@@ -238,6 +269,7 @@ export function parseInitialUiPrefs(
     sendShortcut,
     notificationsEnabled,
     preventSleepEnabled,
+    updateCheckMode,
     recentWorkspaceRoots
   };
 }

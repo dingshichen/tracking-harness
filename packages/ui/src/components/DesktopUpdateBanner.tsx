@@ -1,0 +1,281 @@
+import React, { useState } from "react";
+import { AlertTriangle, ArrowDownToLine, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
+import { Button } from "../primitives/index.js";
+import { useHarnessStore } from "../store/useHarnessStore.js";
+import { ModalBackdrop } from "./Modals.js";
+
+/**
+ * 格式化更新包下载字节数。
+ * @author ding.shichen
+ */
+export function formatUpdateBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * 检查当前桌面端是否存在正在运行的本地任务，避免重启升级意外中断执行中的工作。
+ * @author ding.shichen
+ */
+export function hasRunningLocalTasks(state: {
+  executionMode: "cloud" | "local-daemon";
+  activeSessionStatus: string;
+  sessions: ReadonlyArray<{ status: string }>;
+}): boolean {
+  if (state.executionMode !== "local-daemon") {
+    return false;
+  }
+  if (state.activeSessionStatus === "running") {
+    return true;
+  }
+  return state.sessions.some((session) => session.status === "running");
+}
+
+/**
+ * 重启安装前如检测到运行中的本地任务，弹出二次确认弹窗。
+ * @author ding.shichen
+ */
+export const DesktopUpdateRestartConfirmDialog: React.FC<{
+  version: string;
+  installing: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}> = ({ version, installing, onConfirm, onCancel }) => (
+  <ModalBackdrop
+    title="确认重启并更新"
+    onClose={() => {
+      if (!installing) onCancel();
+    }}
+    maxWidthClass="max-w-md"
+  >
+    <div className="space-y-4">
+      <div className="flex items-start gap-2.5 rounded-lg border border-warn/25 bg-status-warn-bg p-3 text-xs leading-relaxed text-status-warn-fg">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+        <span>
+          当前有本地任务正在运行，立即重启并安装 v{version} 将中断正在执行的任务。确定现在重启更新吗？
+        </span>
+      </div>
+      <div className="flex items-center justify-end gap-2">
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={installing}
+          data-testid="desktop-update-confirm-cancel"
+          onClick={onCancel}
+        >
+          稍后再说
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={installing}
+          data-testid="desktop-update-confirm-restart"
+          onClick={onConfirm}
+        >
+          {installing ? "正在重启更新..." : "继续重启更新"}
+        </Button>
+      </div>
+    </div>
+  </ModalBackdrop>
+);
+
+/**
+ * 桌面端非阻塞右下角更新悬浮卡片（登录前与工作台内均可见）。
+ * 支持展示发现新版、实时下载进度、下载就绪一键重启及本地任务保护确认。
+ *
+ * @author ding.shichen
+ */
+export const DesktopUpdateBanner: React.FC = () => {
+  const {
+    platformBridge,
+    executionMode,
+    activeSessionStatus,
+    sessions,
+    appUpdateStatus,
+    availableAppUpdate,
+    appUpdateProgress,
+    appUpdateError,
+    dismissedAppUpdateVersion,
+    downloadAppUpdate,
+    installAppUpdate,
+    dismissAppUpdatePrompt
+  } = useHarnessStore();
+
+  const [confirmingRestart, setConfirmingRestart] = useState(false);
+
+  if (!platformBridge?.isDesktop || !availableAppUpdate) {
+    return null;
+  }
+
+  const visibleStatuses = new Set(["available", "downloading", "ready", "installing"]);
+  if (!visibleStatuses.has(appUpdateStatus)) {
+    return null;
+  }
+  if (dismissedAppUpdateVersion === availableAppUpdate.version) {
+    return null;
+  }
+
+  const isDownloading = appUpdateStatus === "downloading";
+  const isReady = appUpdateStatus === "ready";
+  const isInstalling = appUpdateStatus === "installing";
+  const percent =
+    typeof appUpdateProgress?.percent === "number"
+      ? Math.max(0, Math.min(100, appUpdateProgress.percent))
+      : null;
+
+  const handleRequestRestart = () => {
+    if (hasRunningLocalTasks({ executionMode, activeSessionStatus, sessions })) {
+      setConfirmingRestart(true);
+      return;
+    }
+    void installAppUpdate();
+  };
+
+  return (
+    <>
+      <aside
+        role="status"
+        aria-live="polite"
+        data-testid="desktop-update-banner"
+        data-update-status={appUpdateStatus}
+        className="fixed right-4 bottom-4 z-[90] w-[min(22rem,calc(100vw-2rem))] rounded-xl border border-strong bg-elevated p-3.5 text-fg shadow-popover"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              {isDownloading || isInstalling ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isReady ? (
+                <RefreshCw className="h-3.5 w-3.5" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-fg">
+                {isReady
+                  ? `新版本 v${availableAppUpdate.version} 已就绪`
+                  : isDownloading
+                    ? `正在下载 v${availableAppUpdate.version}`
+                    : isInstalling
+                      ? `正在安装 v${availableAppUpdate.version}`
+                      : `发现新版本 v${availableAppUpdate.version}`}
+              </div>
+              <div className="font-code text-[10.5px] text-fg-muted">
+                v{availableAppUpdate.currentVersion} → v{availableAppUpdate.version}
+              </div>
+            </div>
+          </div>
+          {!isInstalling && (
+            <button
+              type="button"
+              aria-label="暂不提示此版本"
+              title="稍后提醒"
+              data-testid="desktop-update-banner-dismiss"
+              onClick={dismissAppUpdatePrompt}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted transition hover:bg-hover hover:text-fg"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        {availableAppUpdate.notes && (
+          <p
+            data-testid="desktop-update-banner-notes"
+            className="mt-2 max-h-16 overflow-y-auto whitespace-pre-line rounded-lg bg-sidebar/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-secondary"
+          >
+            {availableAppUpdate.notes}
+          </p>
+        )}
+
+        {isDownloading && (
+          <div className="mt-2.5 space-y-1">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover">
+              <div
+                className="h-full rounded-full bg-accent transition-all duration-150"
+                style={{ width: `${percent ?? 15}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between font-code text-[10.5px] text-fg-muted">
+              <span>
+                {appUpdateProgress?.totalBytes
+                  ? `${formatUpdateBytes(appUpdateProgress.downloadedBytes)} / ${formatUpdateBytes(appUpdateProgress.totalBytes)}`
+                  : appUpdateProgress?.downloadedBytes
+                    ? formatUpdateBytes(appUpdateProgress.downloadedBytes)
+                    : "准备下载..."}
+              </span>
+              <span>{percent !== null ? `${percent}%` : "下载中"}</span>
+            </div>
+          </div>
+        )}
+
+        {appUpdateError && (
+          <p className="mt-2 text-[11px] leading-snug text-danger">{appUpdateError}</p>
+        )}
+
+        <div className="mt-3 flex items-center justify-end gap-2">
+          {appUpdateStatus === "available" && (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="desktop-update-banner-later"
+                onClick={dismissAppUpdatePrompt}
+              >
+                稍后
+              </Button>
+              <Button
+                variant="primary"
+                size="xs"
+                data-testid="desktop-update-banner-download"
+                onClick={() => void downloadAppUpdate()}
+              >
+                <ArrowDownToLine className="mr-1 h-3 w-3" />
+                立即下载
+              </Button>
+            </>
+          )}
+          {isReady && (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="desktop-update-banner-later"
+                onClick={dismissAppUpdatePrompt}
+              >
+                稍后
+              </Button>
+              <Button
+                variant="primary"
+                size="xs"
+                data-testid="desktop-update-banner-restart"
+                onClick={handleRequestRestart}
+              >
+                <RefreshCw className="mr-1 h-3 w-3" />
+                立即重启更新
+              </Button>
+            </>
+          )}
+          {isInstalling && (
+            <span className="text-[11px] text-fg-secondary">正在停止本地服务并安装更新...</span>
+          )}
+        </div>
+      </aside>
+
+      {confirmingRestart && (
+        <DesktopUpdateRestartConfirmDialog
+          version={availableAppUpdate.version}
+          installing={isInstalling}
+          onCancel={() => setConfirmingRestart(false)}
+          onConfirm={() => {
+            setConfirmingRestart(false);
+            void installAppUpdate();
+          }}
+        />
+      )}
+    </>
+  );
+};

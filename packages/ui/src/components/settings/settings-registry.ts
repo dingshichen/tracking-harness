@@ -339,6 +339,28 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     isVisible: (ctx) => ctx.isDesktop
   },
   {
+    id: "appearance-app-update",
+    menuId: "appearance",
+    anchorId: "appearance-app-update",
+    title: "应用更新与版本检查",
+    description: "配置不获取更新提醒、仅提醒不下载或自动更新模式，并支持手动检查与安装更新。",
+    keywords: [
+      "update",
+      "upgrade",
+      "version",
+      "release",
+      "auto update",
+      "更新",
+      "升级",
+      "版本",
+      "自动更新",
+      "检查更新",
+      "手动更新",
+      "桌面端"
+    ],
+    isVisible: (ctx) => ctx.isDesktop
+  },
+  {
     id: "account-profile",
     menuId: "account",
     anchorId: "account-profile",

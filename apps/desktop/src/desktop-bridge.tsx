@@ -3,6 +3,9 @@ import { inferMimeTypeFromFilename } from "@tracking-harness/protocol";
 import {
   createBrowserPlatformBridge,
   VncTakeoverViewport,
+  type DesktopUpdateCheckResult,
+  type DesktopUpdateDownloadResult,
+  type DesktopUpdateProgressEvent,
   type EnsureLocalDaemonResult,
   type IPlatformBridge,
   type PersistedAuthSession,
@@ -52,16 +55,18 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
 
   // 1. Tauri v2 运行时（Windows 和 macOS）— 永远使用 Local Daemon
   if (typeof window !== "undefined" && window.__TAURI_INTERNALS__) {
-    const [{ getCurrentWindow }, { invoke }, { open }] = await Promise.all([
+    const [{ getCurrentWindow }, { invoke }, { listen }, { open }] = await Promise.all([
       import("@tauri-apps/api/window"),
       import("@tauri-apps/api/core"),
+      import("@tauri-apps/api/event"),
       import("@tauri-apps/plugin-dialog")
     ]);
     const win = getCurrentWindow();
-    const [daemonUrl, configuredCcUrl, configuredPortalUrl] = await Promise.all([
+    const [daemonUrl, configuredCcUrl, configuredPortalUrl, appVersion] = await Promise.all([
       invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:14310"),
       invoke<string | null>("get_control_center_url").catch(() => null),
-      invoke<string | null>("get_control_center_portal_url").catch(() => null)
+      invoke<string | null>("get_control_center_portal_url").catch(() => null),
+      invoke<string>("get_app_version").catch(() => undefined)
     ]);
 
     return {
@@ -76,6 +81,25 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
+      appVersion,
+      getAppVersion: async () => invoke<string>("get_app_version"),
+      checkForAppUpdate: async (controlCenterUrl: string) =>
+        invoke<DesktopUpdateCheckResult>("check_app_update", { controlCenterUrl }),
+      downloadAppUpdate: async (onProgress) => {
+        const unlisten = onProgress
+          ? await listen<DesktopUpdateProgressEvent>("desktop-update-progress", (event) => {
+              onProgress(event.payload);
+            })
+          : null;
+        try {
+          return await invoke<DesktopUpdateDownloadResult>("download_app_update");
+        } finally {
+          unlisten?.();
+        }
+      },
+      installAppUpdate: async () => {
+        await invoke("install_app_update");
+      },
       ensureLocalDaemon: async () =>
         invoke<EnsureLocalDaemonResult>("ensure_local_daemon").catch((err) => ({
           ok: false,
@@ -151,10 +175,11 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
   // 2. 仅开发环境：供浏览器 E2E 注入桌面外壳模拟。
   if (import.meta.env.DEV && typeof window !== "undefined" && window.__DESKTOP_TEST_BRIDGE__) {
     const api = window.__DESKTOP_TEST_BRIDGE__;
-    const [daemonUrl, configuredCcUrl, configuredPortalUrl] = await Promise.all([
+    const [daemonUrl, configuredCcUrl, configuredPortalUrl, appVersion] = await Promise.all([
       api.getDaemonUrl().catch(() => "http://127.0.0.1:14310"),
       api.getControlCenterUrl?.().catch(() => null) ?? Promise.resolve(null),
-      api.getControlCenterPortalUrl?.().catch(() => null) ?? Promise.resolve(null)
+      api.getControlCenterPortalUrl?.().catch(() => null) ?? Promise.resolve(null),
+      api.getAppVersion?.().catch(() => undefined) ?? Promise.resolve(undefined)
     ]);
     return {
       platform: api.platform === "darwin" ? "macos" : "windows",
@@ -168,6 +193,11 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
+      appVersion,
+      getAppVersion: api.getAppVersion,
+      checkForAppUpdate: api.checkForAppUpdate,
+      downloadAppUpdate: api.downloadAppUpdate,
+      installAppUpdate: api.installAppUpdate,
       ensureLocalDaemon: api.ensureLocalDaemon
         ? async () =>
             api.ensureLocalDaemon!().catch((err) => ({

@@ -52,6 +52,7 @@ import {
   useContextMenu
 } from "./ContextMenu.js";
 import { DiffReviewerPane } from "./DiffReviewerPane.js";
+import { DesktopUpdateBanner } from "./DesktopUpdateBanner.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { FilePreviewModal } from "./FilePreviewModal.js";
 import { FileTreePane } from "./FileTreePane.js";
@@ -223,6 +224,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     client,
     setThemePreference,
     setPlatformBridge,
+    triggerStartupAppUpdateCheck,
+    controlCenterUrl,
     createNewSession,
     closeEphemeralSession,
     exportSession,
@@ -260,6 +263,17 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   useEffect(() => {
     setPlatformBridge(platformBridge);
   }, [platformBridge, setPlatformBridge]);
+
+  useEffect(() => {
+    if (!platformBridge.isDesktop || !platformBridge.checkForAppUpdate) {
+      return;
+    }
+    const targetUrl = (controlCenterUrl || platformBridge.defaultControlCenterUrl || "").trim();
+    if (!targetUrl) {
+      return;
+    }
+    void triggerStartupAppUpdateCheck();
+  }, [controlCenterUrl, platformBridge, triggerStartupAppUpdateCheck]);
 
   useEffect(() => {
     return () => {
@@ -904,7 +918,12 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, []);
 
   if (requiresCcAuth && authStatus !== "authenticated") {
-    return <LoginView platformBridge={platformBridge} />;
+    return (
+      <>
+        <LoginView platformBridge={platformBridge} />
+        <DesktopUpdateBanner />
+      </>
+    );
   }
 
   const syncBannerTargetId = activeSessionId ?? "__workspace__";
@@ -1549,6 +1568,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <OrgShareModal />
       <OrgSharePreviewModal />
       <FilePreviewModal />
+      <DesktopUpdateBanner />
       {worktreeCleanupModal && (
         <WorktreeCleanupDialog
           session={worktreeCleanupModal.session}

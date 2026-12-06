@@ -1,5 +1,21 @@
 import React, { useEffect, useState } from "react";
-import { AlertTriangle, BatteryCharging, Bell, CornerDownLeft, Eye, Monitor, Moon, Palette, Sun, Type } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  BatteryCharging,
+  Bell,
+  CheckCircle2,
+  CornerDownLeft,
+  Download,
+  Eye,
+  Loader2,
+  Monitor,
+  Moon,
+  Palette,
+  RefreshCw,
+  Sun,
+  Type
+} from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Button, Switch } from "../primitives/index.js";
 import {
@@ -7,10 +23,16 @@ import {
   getBrowserNotificationPermission,
   requestBrowserNotificationPermission,
   THEME_PREFERENCE_OPTIONS,
+  UPDATE_CHECK_MODE_OPTIONS,
   VIEW_DENSITY_OPTIONS,
   type SendShortcutMode,
   type ThemePreference
 } from "../utils/preferences.js";
+import {
+  DesktopUpdateRestartConfirmDialog,
+  formatUpdateBytes,
+  hasRunningLocalTasks
+} from "./DesktopUpdateBanner.js";
 
 const THEME_ICONS: Record<ThemePreference, React.FC<{ className?: string }>> = {
   light: Sun,
@@ -63,16 +85,32 @@ export const AppearancePreferencesSection: React.FC<{
     notificationsEnabled,
     preventSleepEnabled,
     preventSleepActive,
+    updateCheckMode,
+    appVersion,
+    appUpdateStatus,
+    availableAppUpdate,
+    appUpdateProgress,
+    appUpdateError,
+    appUpdateLastCheckedAt,
+    executionMode,
+    activeSessionStatus,
+    sessions,
     platformBridge,
     setThemePreference,
     setFontSizePreset,
     setViewDensity,
     setSendShortcut,
     setNotificationsEnabled,
-    setPreventSleepEnabled
+    setPreventSleepEnabled,
+    setUpdateCheckMode,
+    checkForAppUpdate,
+    downloadAppUpdate,
+    installAppUpdate
   } = useHarnessStore();
 
   const isDesktop = Boolean(platformBridge?.isDesktop);
+  const canCheckUpdate = Boolean(isDesktop && platformBridge?.checkForAppUpdate);
+  const [confirmingUpdateRestart, setConfirmingUpdateRestart] = useState(false);
   const [browserPermission, setBrowserPermission] = useState<
     NotificationPermission | "unsupported"
   >(() => getBrowserNotificationPermission());
@@ -94,6 +132,20 @@ export const AppearancePreferencesSection: React.FC<{
     const result = await requestBrowserNotificationPermission();
     setBrowserPermission(result);
   };
+
+  const handleRequestUpdateRestart = () => {
+    if (hasRunningLocalTasks({ executionMode, activeSessionStatus, sessions })) {
+      setConfirmingUpdateRestart(true);
+      return;
+    }
+    void installAppUpdate();
+  };
+
+  const displayAppVersion = appVersion || platformBridge?.appVersion || "0.1.0";
+  const updatePercent =
+    typeof appUpdateProgress?.percent === "number"
+      ? Math.max(0, Math.min(100, appUpdateProgress.percent))
+      : null;
 
   return (
     <section
@@ -407,6 +459,218 @@ export const AppearancePreferencesSection: React.FC<{
           )}
         </div>
       </div>
+
+      {/* 应用更新分组（仅桌面端显示） */}
+      {isDesktop && (
+        <div className="space-y-1" data-testid="desktop-app-update-section">
+          <div className="pb-1 text-[11px] font-semibold text-fg-secondary">应用更新</div>
+          <div className="divide-y divide-subtle rounded-xl border border-subtle bg-sidebar/50 px-3.5">
+            {/* 当前版本与手动更新操作 */}
+            <div
+              data-setting-anchor="appearance-app-update"
+              className={`space-y-2.5 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-app-update")}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Download className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
+                    <span className="text-xs font-medium text-fg">客户端版本与手动更新</span>
+                    <Badge data-testid="desktop-current-version-badge" tone="soft" size="xs" mono>
+                      v{displayAppVersion}
+                    </Badge>
+                    {appUpdateStatus === "ready" && availableAppUpdate && (
+                      <Badge tone="accent" size="xs" mono>
+                        v{availableAppUpdate.version} 已就绪
+                      </Badge>
+                    )}
+                    {appUpdateStatus === "available" && availableAppUpdate && (
+                      <Badge tone="accent" size="xs" mono>
+                        发现 v{availableAppUpdate.version}
+                      </Badge>
+                    )}
+                  </div>
+                  <p
+                    data-testid="desktop-update-status-text"
+                    className="text-[11px] leading-snug text-fg-muted"
+                  >
+                    {appUpdateStatus === "checking"
+                      ? "正在向中控服务检查最新版本..."
+                      : appUpdateStatus === "downloading"
+                        ? `正在下载 v${availableAppUpdate?.version ?? ""} 更新包并校验签名...`
+                        : appUpdateStatus === "ready"
+                          ? `新版本 v${availableAppUpdate?.version ?? ""} 已下载完成，重启应用后生效。`
+                          : appUpdateStatus === "installing"
+                            ? "正在停止本地服务并安装更新，应用即将重启..."
+                            : appUpdateStatus === "available"
+                              ? `检测到新版本 v${availableAppUpdate?.version ?? ""}，可立即下载并更新。`
+                              : appUpdateStatus === "up_to_date"
+                                ? `当前已是最新版本（v${displayAppVersion}）。`
+                                : appUpdateLastCheckedAt
+                                  ? `上次检查时间：${new Date(appUpdateLastCheckedAt).toLocaleString("zh-CN")}`
+                                  : "可随时手动检查更新，不受自动检查模式限制。"}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {appUpdateStatus === "available" && availableAppUpdate && (
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      data-testid="setting-download-update-btn"
+                      onClick={() => void downloadAppUpdate()}
+                    >
+                      <ArrowDownToLine className="mr-1 h-3 w-3" />
+                      下载更新
+                    </Button>
+                  )}
+                  {appUpdateStatus === "ready" && availableAppUpdate && (
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      data-testid="setting-install-update-btn"
+                      onClick={handleRequestUpdateRestart}
+                    >
+                      <RefreshCw className="mr-1 h-3 w-3" />
+                      立即重启更新
+                    </Button>
+                  )}
+                  <Button
+                    variant={
+                      appUpdateStatus === "available" || appUpdateStatus === "ready"
+                        ? "secondary"
+                        : "primary"
+                    }
+                    size="xs"
+                    disabled={
+                      !canCheckUpdate ||
+                      appUpdateStatus === "checking" ||
+                      appUpdateStatus === "downloading" ||
+                      appUpdateStatus === "installing"
+                    }
+                    data-testid="setting-check-update-btn"
+                    onClick={() => void checkForAppUpdate({ trigger: "manual" })}
+                  >
+                    {appUpdateStatus === "checking" ||
+                    appUpdateStatus === "downloading" ||
+                    appUpdateStatus === "installing" ? (
+                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                    ) : appUpdateStatus === "up_to_date" ? (
+                      <CheckCircle2 className="mr-1 h-3 w-3" />
+                    ) : (
+                      <RefreshCw className="mr-1 h-3 w-3" />
+                    )}
+                    {appUpdateStatus === "checking"
+                      ? "检查中..."
+                      : appUpdateStatus === "downloading"
+                        ? "下载中..."
+                        : appUpdateStatus === "installing"
+                          ? "安装中..."
+                          : "检查更新"}
+                  </Button>
+                </div>
+              </div>
+
+              {appUpdateStatus === "downloading" && (
+                <div className="space-y-1" data-testid="setting-update-progress">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover">
+                    <div
+                      className="h-full rounded-full bg-accent transition-all duration-150"
+                      style={{ width: `${updatePercent ?? 15}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between font-code text-[10.5px] text-fg-muted">
+                    <span>
+                      {appUpdateProgress?.totalBytes
+                        ? `${formatUpdateBytes(appUpdateProgress.downloadedBytes)} / ${formatUpdateBytes(appUpdateProgress.totalBytes)}`
+                        : appUpdateProgress?.downloadedBytes
+                          ? formatUpdateBytes(appUpdateProgress.downloadedBytes)
+                          : "准备下载..."}
+                    </span>
+                    <span>{updatePercent !== null ? `${updatePercent}%` : "下载中"}</span>
+                  </div>
+                </div>
+              )}
+
+              {availableAppUpdate?.notes &&
+                (appUpdateStatus === "available" ||
+                  appUpdateStatus === "downloading" ||
+                  appUpdateStatus === "ready") && (
+                  <div
+                    data-testid="setting-update-notes"
+                    className="rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px] leading-relaxed text-fg-secondary whitespace-pre-line"
+                  >
+                    <div className="mb-0.5 font-medium text-fg">
+                      v{availableAppUpdate.version} 更新说明
+                    </div>
+                    {availableAppUpdate.notes}
+                  </div>
+                )}
+
+              {appUpdateError && (
+                <div
+                  role="alert"
+                  data-testid="setting-update-error"
+                  className="flex items-start gap-1.5 rounded-lg border border-warn/25 bg-status-warn-bg px-2.5 py-1.5 text-[11px] leading-snug text-status-warn-fg"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{appUpdateError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* 更新策略三选一 */}
+            <div className="space-y-2 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-fg">启动更新模式</span>
+                <span className="text-[10.5px] text-fg-muted">打开客户端时按此模式处理版本更新</span>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="启动更新模式"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+              >
+                {UPDATE_CHECK_MODE_OPTIONS.map((opt) => {
+                  const selected = updateCheckMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-testid={`update-mode-option-${opt.id}`}
+                      onClick={() => setUpdateCheckMode(opt.id)}
+                      className={`flex flex-col items-start gap-0.5 rounded-lg border px-3 py-2 text-left text-fg transition hover:bg-hover ${
+                        selected ? "border-accent bg-accent-soft" : "border-subtle bg-elevated"
+                      }`}
+                    >
+                      <span
+                        className={`text-xs font-semibold ${selected ? "text-accent" : "text-fg"}`}
+                      >
+                        {opt.label}
+                      </span>
+                      <span className="text-[10.5px] leading-snug text-fg-secondary">
+                        {opt.description}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmingUpdateRestart && availableAppUpdate && (
+        <DesktopUpdateRestartConfirmDialog
+          version={availableAppUpdate.version}
+          installing={appUpdateStatus === "installing"}
+          onCancel={() => setConfirmingUpdateRestart(false)}
+          onConfirm={() => {
+            setConfirmingUpdateRestart(false);
+            void installAppUpdate();
+          }}
+        />
+      )}
     </section>
   );
 };

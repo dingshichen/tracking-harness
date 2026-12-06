@@ -254,6 +254,8 @@ export const LeftSidebar: React.FC = () => {
     executionMode,
     switchingExecutionMode,
     platformBridge,
+    appUpdateStatus,
+    availableAppUpdate,
     openControlCenterPortal,
     logoutFromControlCenter,
     presets,
@@ -2182,10 +2184,33 @@ export const LeftSidebar: React.FC = () => {
           <Button
             variant="ghost"
             size="icon"
-            title="设置"
+            title={
+              platformBridge?.isDesktop &&
+              availableAppUpdate &&
+              (appUpdateStatus === "available" || appUpdateStatus === "ready")
+                ? `设置（有新版本 v${availableAppUpdate.version}）`
+                : "设置"
+            }
+            aria-label={
+              platformBridge?.isDesktop &&
+              availableAppUpdate &&
+              (appUpdateStatus === "available" || appUpdateStatus === "ready")
+                ? `设置（有新版本 v${availableAppUpdate.version}）`
+                : "设置"
+            }
+            className="relative"
             onClick={() => setModalOpen("settings", true)}
           >
             <Settings className="h-3.5 w-3.5" />
+            {platformBridge?.isDesktop &&
+              availableAppUpdate &&
+              (appUpdateStatus === "available" || appUpdateStatus === "ready") && (
+                <span
+                  data-testid="settings-update-badge"
+                  aria-hidden="true"
+                  className="absolute top-1 right-1 h-2 w-2 rounded-full bg-accent ring-2 ring-sidebar"
+                />
+              )}
           </Button>
         </div>
       </div>

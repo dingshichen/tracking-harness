@@ -106,6 +106,7 @@ import {
 import {
   canSwitchCloudExecutionMode,
   resolveBridgeRuntimeMode,
+  type DesktopUpdateProgressEvent,
   type IPlatformBridge
 } from "../bridge/platform-bridge.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
@@ -152,7 +153,8 @@ import {
   type ResolvedTheme,
   type SendShortcutMode,
   type TaskNotificationKind,
-  type ThemePreference
+  type ThemePreference,
+  type UpdateCheckMode
 } from "../utils/preferences.js";
 import { clearBotAvatarCache, seedBotAvatarCache } from "../utils/bot-avatar-cache.js";
 import { arrayBufferToBase64 } from "../utils/file-encoding.js";
@@ -168,6 +170,23 @@ import {
   type SessionBucketAuthScope,
   type SessionBucketCacheEntry
 } from "../utils/session-memory-cache.js";
+
+export type AppUpdateStatus =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "installing"
+  | "up_to_date"
+  | "error";
+
+export interface AvailableAppUpdateInfo {
+  version: string;
+  currentVersion: string;
+  notes?: string | null;
+  pubDate?: string | null;
+}
 
 export interface UiToolCallRecord {
   toolCallId: string;
@@ -872,6 +891,15 @@ export interface HarnessUiState {
   notificationsEnabled: boolean;
   preventSleepEnabled: boolean;
   preventSleepActive: boolean;
+  updateCheckMode: UpdateCheckMode;
+  appVersion: string | null;
+  appUpdateStatus: AppUpdateStatus;
+  availableAppUpdate: AvailableAppUpdateInfo | null;
+  appUpdateProgress: DesktopUpdateProgressEvent | null;
+  appUpdateError: string | null;
+  appUpdateLastCheckedAt: number | null;
+  dismissedAppUpdateVersion: string | null;
+  startupUpdateCheckedForUrl: string | null;
   connected: boolean;
   connectionError: string | null;
 
@@ -1082,6 +1110,12 @@ export interface HarnessUiState {
   setSendShortcut: (mode: SendShortcutMode) => void;
   setNotificationsEnabled: (enabled: boolean) => void;
   setPreventSleepEnabled: (enabled: boolean) => void;
+  setUpdateCheckMode: (mode: UpdateCheckMode) => void;
+  triggerStartupAppUpdateCheck: () => Promise<void>;
+  checkForAppUpdate: (options?: { trigger?: "startup" | "manual" }) => Promise<void>;
+  downloadAppUpdate: (options?: { silent?: boolean }) => Promise<void>;
+  installAppUpdate: () => Promise<void>;
+  dismissAppUpdatePrompt: () => void;
   toggleLeftSidebar: () => void;
   toggleRightInspector: () => void;
   setRightInspectorOpen: (open: boolean) => void;
@@ -3833,6 +3867,15 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   notificationsEnabled: initialUiPrefs.notificationsEnabled,
   preventSleepEnabled: initialUiPrefs.preventSleepEnabled,
   preventSleepActive: false,
+  updateCheckMode: initialUiPrefs.updateCheckMode,
+  appVersion: null,
+  appUpdateStatus: "idle",
+  availableAppUpdate: null,
+  appUpdateProgress: null,
+  appUpdateError: null,
+  appUpdateLastCheckedAt: null,
+  dismissedAppUpdateVersion: null,
+  startupUpdateCheckedForUrl: null,
   connected: false,
   connectionError: null,
 
@@ -6105,8 +6148,21 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (get().platformBridge !== bridge) {
       set({
         platformBridge: bridge,
-        deviceLabel: resolveWindowDeviceLabel(bridge)
+        deviceLabel: resolveWindowDeviceLabel(bridge),
+        appVersion: bridge.appVersion ?? get().appVersion
       });
+      if (!bridge.appVersion && bridge.getAppVersion) {
+        void bridge
+          .getAppVersion()
+          .then((ver) => {
+            if (typeof ver === "string" && ver.trim() && get().platformBridge === bridge) {
+              set({ appVersion: ver.trim() });
+            }
+          })
+          .catch(() => {
+            // 忽略读取版本号异常
+          });
+      }
     }
   },
 
@@ -6128,6 +6184,219 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
   setNotificationsEnabled: (enabled: boolean) => set({ notificationsEnabled: enabled }),
 
   setPreventSleepEnabled: (enabled: boolean) => set({ preventSleepEnabled: enabled }),
+
+  setUpdateCheckMode: (mode: UpdateCheckMode) => {
+    set({ updateCheckMode: mode });
+  },
+
+  dismissAppUpdatePrompt: () => {
+    const version = get().availableAppUpdate?.version ?? null;
+    if (version) {
+      set({ dismissedAppUpdateVersion: version });
+    }
+  },
+
+  triggerStartupAppUpdateCheck: async () => {
+    const state = get();
+    const bridge = state.platformBridge;
+    if (!bridge?.isDesktop || !bridge.checkForAppUpdate) {
+      return;
+    }
+    if (state.updateCheckMode === "off") {
+      return;
+    }
+    const targetUrl = (state.controlCenterUrl || bridge.defaultControlCenterUrl || "").trim();
+    if (!targetUrl) {
+      return;
+    }
+    if (state.startupUpdateCheckedForUrl === targetUrl) {
+      return;
+    }
+    set({ startupUpdateCheckedForUrl: targetUrl });
+    await get().checkForAppUpdate({ trigger: "startup" });
+  },
+
+  checkForAppUpdate: async (options) => {
+    const trigger = options?.trigger ?? "manual";
+    const state = get();
+    const bridge = state.platformBridge;
+    if (!bridge?.isDesktop || !bridge.checkForAppUpdate) {
+      if (trigger === "manual") {
+        set({
+          appUpdateStatus: "error",
+          appUpdateError: "当前运行环境不支持应用内检查更新。"
+        });
+      }
+      return;
+    }
+    if (
+      state.appUpdateStatus === "checking" ||
+      state.appUpdateStatus === "downloading" ||
+      state.appUpdateStatus === "installing"
+    ) {
+      return;
+    }
+    const targetUrl = (state.controlCenterUrl || bridge.defaultControlCenterUrl || "").trim();
+    if (!targetUrl) {
+      if (trigger === "manual") {
+        set({
+          appUpdateStatus: "error",
+          appUpdateError: "尚未配置中控服务地址，无法检查更新。"
+        });
+      }
+      return;
+    }
+
+    set({
+      appUpdateStatus: "checking",
+      appUpdateError: null,
+      ...(trigger === "manual" ? { dismissedAppUpdateVersion: null } : {})
+    });
+
+    try {
+      const result = await bridge.checkForAppUpdate(targetUrl);
+      const checkedAt = Date.now();
+      const resolvedCurrentVersion =
+        result.currentVersion?.trim() || get().appVersion || bridge.appVersion || null;
+
+      if (!result.available || !result.version?.trim()) {
+        set({
+          appVersion: resolvedCurrentVersion,
+          appUpdateStatus: trigger === "manual" ? "up_to_date" : "idle",
+          availableAppUpdate: null,
+          appUpdateProgress: null,
+          appUpdateError: null,
+          appUpdateLastCheckedAt: checkedAt
+        });
+        return;
+      }
+
+      const nextInfo: AvailableAppUpdateInfo = {
+        version: result.version.trim(),
+        currentVersion: resolvedCurrentVersion ?? "0.0.0",
+        notes: result.notes ?? null,
+        pubDate: result.pubDate ?? null
+      };
+
+      if (result.alreadyDownloaded) {
+        set({
+          appVersion: resolvedCurrentVersion,
+          appUpdateStatus: "ready",
+          availableAppUpdate: nextInfo,
+          appUpdateProgress: {
+            version: nextInfo.version,
+            downloadedBytes: 0,
+            totalBytes: null,
+            percent: 100,
+            finished: true
+          },
+          appUpdateError: null,
+          appUpdateLastCheckedAt: checkedAt
+        });
+        return;
+      }
+
+      set({
+        appVersion: resolvedCurrentVersion,
+        appUpdateStatus: "available",
+        availableAppUpdate: nextInfo,
+        appUpdateProgress: null,
+        appUpdateError: null,
+        appUpdateLastCheckedAt: checkedAt
+      });
+
+      if (get().updateCheckMode === "auto") {
+        await get().downloadAppUpdate({ silent: trigger === "startup" });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (trigger === "startup") {
+        set({
+          appUpdateStatus: get().availableAppUpdate ? get().appUpdateStatus : "idle",
+          appUpdateError: null
+        });
+      } else {
+        set({
+          appUpdateStatus: "error",
+          appUpdateError: msg || "检查更新失败，请稍后重试。"
+        });
+      }
+    }
+  },
+
+  downloadAppUpdate: async (options) => {
+    const silent = Boolean(options?.silent);
+    const state = get();
+    const bridge = state.platformBridge;
+    const available = state.availableAppUpdate;
+    if (!bridge?.isDesktop || !bridge.downloadAppUpdate || !available) {
+      return;
+    }
+    if (
+      state.appUpdateStatus === "downloading" ||
+      state.appUpdateStatus === "installing" ||
+      state.appUpdateStatus === "ready"
+    ) {
+      return;
+    }
+
+    set({
+      appUpdateStatus: "downloading",
+      appUpdateError: null,
+      appUpdateProgress: {
+        version: available.version,
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 0,
+        finished: false
+      }
+    });
+
+    try {
+      const res = await bridge.downloadAppUpdate((progress) => {
+        set({ appUpdateProgress: progress });
+      });
+      set({
+        appUpdateStatus: "ready",
+        appUpdateError: null,
+        appUpdateProgress: {
+          version: res.version || available.version,
+          downloadedBytes: res.totalBytes,
+          totalBytes: res.totalBytes,
+          percent: 100,
+          finished: true
+        }
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        appUpdateStatus: silent ? "available" : "error",
+        appUpdateError: silent ? null : msg || "下载更新包失败，请重试。"
+      });
+    }
+  },
+
+  installAppUpdate: async () => {
+    const state = get();
+    const bridge = state.platformBridge;
+    if (!bridge?.isDesktop || !bridge.installAppUpdate) {
+      return;
+    }
+    if (state.appUpdateStatus !== "ready") {
+      return;
+    }
+
+    set({ appUpdateStatus: "installing", appUpdateError: null });
+    try {
+      await bridge.installAppUpdate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        appUpdateStatus: "ready",
+        appUpdateError: msg || "安装更新失败，请重试。"
+      });
+    }
+  },
 
   toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
   /**

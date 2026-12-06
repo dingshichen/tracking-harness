@@ -5,6 +5,7 @@ export * from "./store/useHarnessStore.js";
 export * from "./runtime/useHarnessRuntime.js";
 export * from "./components/WorkbenchLayout.js";
 export * from "./components/LoginView.js";
+export * from "./components/DesktopUpdateBanner.js";
 export * from "./components/DesktopWindowControls.js";
 export * from "./components/LeftSidebar.js";
 export * from "./components/ContactsPopover.js";

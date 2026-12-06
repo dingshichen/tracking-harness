@@ -17,6 +17,7 @@
     "dev:admin": "pnpm --filter @tracking-harness/admin dev",
     "dev:desktop": "pnpm --filter @tracking-harness/desktop dev",
     "dev:control-plane": "pnpm --filter @tracking-harness/control-plane dev",
+    "desktop:bump-version": "node scripts/bump-desktop-version.mjs",
     "verify:fullstack": "node scripts/autopilot/run-fullstack-verify.mjs --mode full",
     "verify:qa": "node scripts/autopilot/run-fullstack-verify.mjs --mode qa"
   },

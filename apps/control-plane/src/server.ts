@@ -18,6 +18,7 @@ import { ControlPlaneLifecycleController } from "./lifecycle-controller.js";
 import { registerLlmProxyRoutes } from "./llm-gateway/llm-proxy.js";
 import { registerAdminRoutes } from "./routes/admin-routes.js";
 import { registerAuthRoutes } from "./routes/auth-routes.js";
+import { registerDesktopUpdatesRoutes } from "./routes/desktop-updates-routes.js";
 import {
   createConnectionRegistry,
   registerGatewayProxyRoutes
@@ -89,6 +90,8 @@ export interface ControlPlaneOptions {
   botIdleSleepMs?: number;
   /** Bot「待你回答」超时提醒阈值毫秒数。 */
   botDecisionReminderAfterMs?: number;
+  /** 桌面客户端安装包发布目录（只读，供自动更新端点读取）。 */
+  desktopReleaseDir?: string;
 }
 
 export interface ControlPlaneInstance {
@@ -606,6 +609,19 @@ export async function createControlPlaneServer(
     return sandboxUpgradeService.triggerRollout({
       orgId: typeof body.orgId === "string" && body.orgId.trim() ? body.orgId.trim() : undefined
     });
+  });
+
+  const resolvePublicBaseUrl = (reqHost?: string, proto = "http"): string =>
+    resolvePublicLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "");
+
+  const desktopReleaseDir =
+    options.desktopReleaseDir?.trim() ||
+    process.env.DESKTOP_RELEASE_DIR?.trim() ||
+    "/var/lib/th-desktop-releases";
+
+  registerDesktopUpdatesRoutes(app, {
+    desktopReleaseDir,
+    resolvePublicBaseUrl
   });
 
   registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });

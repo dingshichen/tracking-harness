@@ -30,8 +30,10 @@ x-control-plane-common: &control-plane-common
     SANDBOX_UPGRADE_SCAN_INTERVAL_MS: "${SANDBOX_UPGRADE_SCAN_INTERVAL_MS:-15000}"
     SANDBOX_STOP_TIMEOUT_SEC: "${SANDBOX_STOP_TIMEOUT_SEC:-30}"
     MODEL_CATALOG_AUTO_SYNC: "${MODEL_CATALOG_AUTO_SYNC:-false}"
+    DESKTOP_RELEASE_DIR: "/var/lib/th-desktop-releases"
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock
+    - "${DESKTOP_RELEASE_DIR:-./data/desktop-releases}:/var/lib/th-desktop-releases:ro"
   networks:
     - th_sandbox_internal
   depends_on:

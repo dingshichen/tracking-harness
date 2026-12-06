@@ -25,6 +25,25 @@ interface DesktopTestBridge {
   saveAuthSession?: (
     session: { controlCenterUrl: string; refreshToken: string } | null
   ) => Promise<void>;
+  getAppVersion?: () => Promise<string>;
+  checkForAppUpdate?: (controlCenterUrl: string) => Promise<{
+    available: boolean;
+    currentVersion: string;
+    version?: string | null;
+    notes?: string | null;
+    pubDate?: string | null;
+    alreadyDownloaded?: boolean;
+  }>;
+  downloadAppUpdate?: (
+    onProgress?: (progress: {
+      version: string;
+      downloadedBytes: number;
+      totalBytes?: number | null;
+      percent?: number | null;
+      finished: boolean;
+    }) => void
+  ) => Promise<{ version: string; totalBytes: number }>;
+  installAppUpdate?: () => Promise<void>;
 }
 
 interface Window {

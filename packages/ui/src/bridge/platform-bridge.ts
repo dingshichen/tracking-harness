@@ -40,6 +40,28 @@ export interface PlatformNotificationPayload {
   tag?: string;
 }
 
+export interface DesktopUpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  version?: string | null;
+  notes?: string | null;
+  pubDate?: string | null;
+  alreadyDownloaded?: boolean;
+}
+
+export interface DesktopUpdateProgressEvent {
+  version: string;
+  downloadedBytes: number;
+  totalBytes?: number | null;
+  percent?: number | null;
+  finished: boolean;
+}
+
+export interface DesktopUpdateDownloadResult {
+  version: string;
+  totalBytes: number;
+}
+
 export interface IPlatformBridge {
   readonly platform: PlatformKind;
   readonly isDesktop: boolean;
@@ -52,7 +74,14 @@ export interface IPlatformBridge {
   readonly defaultControlCenterPortalUrl?: string;
   readonly localDaemonUrl?: string;
   readonly requireControlCenterAuth?: boolean;
+  readonly appVersion?: string;
   ensureLocalDaemon?: () => Promise<EnsureLocalDaemonResult>;
+  getAppVersion?: () => Promise<string>;
+  checkForAppUpdate?: (controlCenterUrl: string) => Promise<DesktopUpdateCheckResult>;
+  downloadAppUpdate?: (
+    onProgress?: (progress: DesktopUpdateProgressEvent) => void
+  ) => Promise<DesktopUpdateDownloadResult>;
+  installAppUpdate?: () => Promise<void>;
   minimizeWindow?: () => Promise<void>;
   toggleMaximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;

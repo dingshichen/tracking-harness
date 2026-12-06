@@ -4,10 +4,11 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+use tauri_plugin_updater::UpdaterExt;
 
 struct DaemonManager {
     child: Option<Child>,
@@ -16,6 +17,42 @@ struct DaemonManager {
 }
 
 struct DaemonState(Mutex<DaemonManager>);
+
+struct PendingDesktopUpdate {
+    update: tauri_plugin_updater::Update,
+    downloaded_bytes: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct UpdaterState(tauri::async_runtime::Mutex<Option<PendingDesktopUpdate>>);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopUpdateCheckResult {
+    available: bool,
+    current_version: String,
+    version: Option<String>,
+    notes: Option<String>,
+    pub_date: Option<String>,
+    already_downloaded: bool,
+}
+
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DesktopUpdateProgressPayload {
+    version: String,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    percent: Option<u8>,
+    finished: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopUpdateDownloadResult {
+    version: String,
+    total_bytes: u64,
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -632,6 +669,238 @@ async fn await_sso_loopback(
 }
 
 #[tauri::command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+fn build_desktop_update_endpoint(control_center_url: &str) -> Result<url::Url, String> {
+    let trimmed = control_center_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("未配置中控服务地址，无法检查客户端更新。".to_string());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("中控服务地址必须以 http:// 或 https:// 开头。".to_string());
+    }
+    let endpoint = format!("{trimmed}/api/desktop/updates/latest.json");
+    url::Url::parse(&endpoint).map_err(|e| format!("无效的中控更新地址：{e}"))
+}
+
+#[tauri::command]
+async fn check_app_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+    control_center_url: String,
+) -> Result<DesktopUpdateCheckResult, String> {
+    let current_version = app.package_info().version.to_string();
+    let endpoint = build_desktop_update_endpoint(&control_center_url)?;
+
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(|e| format!("初始化更新源失败：{e}"))?
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("构建更新客户端失败：{e}"))?;
+
+    let update_opt = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?;
+
+    let mut guard = state.0.lock().await;
+    match update_opt {
+        Some(update) => {
+            let version = update.version.clone();
+            let notes = update
+                .body
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let pub_date = update.date.map(|d| d.to_string());
+
+            // 若相同版本已完成下载与签名校验，保留已缓存安装包避免重复下载
+            let already_downloaded = guard
+                .as_ref()
+                .map(|prev| prev.update.version == version && prev.downloaded_bytes.is_some())
+                .unwrap_or(false);
+
+            if !already_downloaded {
+                *guard = Some(PendingDesktopUpdate {
+                    update,
+                    downloaded_bytes: None,
+                });
+            }
+
+            Ok(DesktopUpdateCheckResult {
+                available: true,
+                current_version,
+                version: Some(version),
+                notes,
+                pub_date,
+                already_downloaded,
+            })
+        }
+        None => {
+            *guard = None;
+            Ok(DesktopUpdateCheckResult {
+                available: false,
+                current_version,
+                version: None,
+                notes: None,
+                pub_date: None,
+                already_downloaded: false,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+async fn download_app_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+) -> Result<DesktopUpdateDownloadResult, String> {
+    let mut guard = state.0.lock().await;
+    let pending = guard
+        .as_mut()
+        .ok_or_else(|| "当前没有可下载的更新，请先检查更新。".to_string())?;
+
+    let version = pending.update.version.clone();
+    if let Some(ref bytes) = pending.downloaded_bytes {
+        let total = bytes.len() as u64;
+        let _ = app.emit(
+            "desktop-update-progress",
+            DesktopUpdateProgressPayload {
+                version: version.clone(),
+                downloaded_bytes: total,
+                total_bytes: Some(total),
+                percent: Some(100),
+                finished: true,
+            },
+        );
+        return Ok(DesktopUpdateDownloadResult {
+            version,
+            total_bytes: total,
+        });
+    }
+
+    let downloaded_acc = Arc::new(AtomicU64::new(0));
+    let last_emit_ms = Arc::new(AtomicU64::new(0));
+    let started_at = Instant::now();
+
+    let app_for_chunk = app.clone();
+    let version_for_chunk = version.clone();
+    let downloaded_for_chunk = downloaded_acc.clone();
+    let last_emit_for_chunk = last_emit_ms.clone();
+
+    let app_for_finish = app.clone();
+    let version_for_finish = version.clone();
+    let downloaded_for_finish = downloaded_acc.clone();
+
+    let bytes = pending
+        .update
+        .download(
+            move |chunk_len, content_length| {
+                let downloaded =
+                    downloaded_for_chunk.fetch_add(chunk_len as u64, Ordering::Relaxed)
+                        + chunk_len as u64;
+                let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                let prev_ms = last_emit_for_chunk.load(Ordering::Relaxed);
+                let should_emit = elapsed_ms.saturating_sub(prev_ms) >= 120
+                    || content_length.map(|t| downloaded >= t).unwrap_or(false);
+                if should_emit {
+                    last_emit_for_chunk.store(elapsed_ms, Ordering::Relaxed);
+                    let percent = content_length.and_then(|total| {
+                        if total == 0 {
+                            None
+                        } else {
+                            Some(((downloaded.saturating_mul(100) / total).min(100)) as u8)
+                        }
+                    });
+                    let _ = app_for_chunk.emit(
+                        "desktop-update-progress",
+                        DesktopUpdateProgressPayload {
+                            version: version_for_chunk.clone(),
+                            downloaded_bytes: downloaded,
+                            total_bytes: content_length,
+                            percent,
+                            finished: false,
+                        },
+                    );
+                }
+            },
+            move || {
+                let total = downloaded_for_finish.load(Ordering::Relaxed);
+                let _ = app_for_finish.emit(
+                    "desktop-update-progress",
+                    DesktopUpdateProgressPayload {
+                        version: version_for_finish.clone(),
+                        downloaded_bytes: total,
+                        total_bytes: if total > 0 { Some(total) } else { None },
+                        percent: Some(100),
+                        finished: true,
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|e| format!("下载或校验更新包失败：{e}"))?;
+
+    let total_bytes = bytes.len() as u64;
+    pending.downloaded_bytes = Some(bytes);
+
+    Ok(DesktopUpdateDownloadResult {
+        version,
+        total_bytes,
+    })
+}
+
+fn stop_local_daemon_for_update(app: &tauri::AppHandle) {
+    let sleep_state = app.state::<PreventSleepState>();
+    let _ = sleep_state.set_active(false, None);
+
+    let daemon_state = app.state::<DaemonState>();
+    if let Ok(mut guard) = daemon_state.0.lock() {
+        if let Some(mut proc) = guard.child.take() {
+            let _ = proc.kill();
+            let _ = proc.wait();
+        }
+    };
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, UpdaterState>,
+) -> Result<(), String> {
+    let pending = {
+        let mut guard = state.0.lock().await;
+        guard.take()
+    };
+
+    let Some(pending) = pending else {
+        return Err("当前没有待安装的更新包，请先检查并下载更新。".to_string());
+    };
+    let Some(bytes) = pending.downloaded_bytes else {
+        let mut guard = state.0.lock().await;
+        *guard = Some(pending);
+        return Err("更新包尚未完成下载，请先下载更新。".to_string());
+    };
+
+    stop_local_daemon_for_update(&app);
+
+    if let Err(err) = pending.update.install(&bytes) {
+        let mut guard = state.0.lock().await;
+        *guard = Some(PendingDesktopUpdate {
+            update: pending.update,
+            downloaded_bytes: Some(bytes),
+        });
+        return Err(format!("安装更新失败：{err}"));
+    }
+
+    app.restart();
+}
+
+#[tauri::command]
 fn get_daemon_url() -> String {
     format!("http://127.0.0.1:{}", daemon_port())
 }
@@ -1124,11 +1393,13 @@ async fn ensure_local_daemon(app: tauri::AppHandle) -> EnsureLocalDaemonResult {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(DaemonState(Mutex::new(DaemonManager {
             child: None,
             log_path: None,
             last_error: None,
         })))
+        .manage(UpdaterState::default())
         .manage(SsoLoopbackState(Mutex::new(None)))
         .manage(PreventSleepState::new())
         .setup(|app| {
@@ -1140,6 +1411,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_app_version,
+            check_app_update,
+            download_app_update,
+            install_app_update,
             get_daemon_url,
             ensure_local_daemon,
             get_control_center_url,
@@ -1226,6 +1501,24 @@ mod tests {
             "HTTP/1.1 200 OK\r\n\r\n{\"ok\":false}"
         ));
         assert!(!parse_health_http_response(""));
+    }
+
+    #[test]
+    fn builds_desktop_update_endpoint_safely() {
+        let http_url = build_desktop_update_endpoint("http://172.31.128.29:17721/").unwrap();
+        assert_eq!(
+            http_url.as_str(),
+            "http://172.31.128.29:17721/api/desktop/updates/latest.json"
+        );
+
+        let https_url = build_desktop_update_endpoint("https://cc.example.com").unwrap();
+        assert_eq!(
+            https_url.as_str(),
+            "https://cc.example.com/api/desktop/updates/latest.json"
+        );
+
+        assert!(build_desktop_update_endpoint("").is_err());
+        assert!(build_desktop_update_endpoint("ftp://example.com").is_err());
     }
 
     #[test]

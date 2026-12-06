@@ -60,17 +60,25 @@ chmod 600 .env
 ./deploy.sh rollback admin
 ```
 
-## Desktop 安装包
+## Desktop 安装包与自动更新
 
-桌面 Windows 安装包由本机构建并上传。在安装了 pnpm、Rust/Tauri 构建依赖，且 SSH 账号可写测试机下载目录的本机，从仓库根目录手动执行：
+桌面 Windows 安装包由本机递增版本号、minisign 签名构建并上传。在安装了 pnpm、Rust/Tauri 构建依赖，且 SSH 账号可写测试机下载目录的本机，从仓库根目录手动执行：
 
 ```powershell
+# 默认自动递增 patch 版本号（如 0.1.0 -> 0.1.1）并签名发布
 bash deploy/publish-desktop.sh user@172.31.128.29
+
+# 指定递增级别或显式版本号，并附带客户端更新说明
+bash deploy/publish-desktop.sh user@172.31.128.29 --bump minor --notes "新增客户端自动更新支持"
+bash deploy/publish-desktop.sh user@172.31.128.29 --version 0.2.0 --notes-file ./RELEASE_NOTES.md
 ```
 
-脚本先构建协议包与 Windows 桌面安装包，再从 `apps/desktop/src-tauri/target/release/bundle/nsis` 校验并收集唯一的 `.exe`，最后上传到测试机 `/data/tracking-harness/desktop-releases`。如 Admin 挂载了其他目录，请在本机设置同样的 `DESKTOP_RELEASE_DIR`。在 Windows 上请使用 Git Bash 提供的 `bash`。
+脚本会同步递增 `apps/desktop/package.json`、`apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/Cargo.toml`（不自动提交 Git），读取 `~/.tauri/tracking-harness.key`（或 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 环境变量）签名构建 NSIS `.exe` 与 `.exe.sig`，最后上传到测试机 `/data/tracking-harness/desktop-releases` 并原子切换 `latest`。
 
-脚本校验安装包的传输完整性后一次切换 `latest`，失败则保持当前下载版本。首次请在测试机 `deploy/.env` 中设置 `DESKTOP_RELEASE_DIR=/data/tracking-harness/desktop-releases`，并部署含下载入口和只读挂载的 Admin；之后更新安装包不触发服务部署，也不重启容器。
+首次请在测试机 `deploy/.env` 中设置 `DESKTOP_RELEASE_DIR=/data/tracking-harness/desktop-releases`，并部署含只读挂载的 `control-plane` 与 `admin`：
+- **中控更新端点**：`control-plane` 通过 `/api/desktop/updates/latest.json` 与 `/api/desktop/updates/files/:releaseId/:fileName` 向桌面端提供 Tauri updater 自动更新；
+- **网页首次下载**：`admin` 继续通过 `/downloads/desktop/latest/tracking-harness-windows.exe` 提供首次安装包下载；
+- 后续发布新版客户端无需重启任何容器。
 
 ## 数据库迁移兼容性红线（Expand-Contract）
 
