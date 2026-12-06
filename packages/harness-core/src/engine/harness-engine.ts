@@ -56,6 +56,7 @@ import {
   WORKSPACE_MCP_RELATIVE_PATH,
   type AssetScope,
   type AttachmentRef,
+  type CloudOneClickMcpValidationOptions,
   type ContextAssetItem,
   type ContextSnapshot,
   type DiscoveredModel,
@@ -670,8 +671,21 @@ export class HarnessEngine {
             ? ctx.defaultModelId
             : enabledPool[0]?.id ?? "");
 
+    let nextMcpServers = base.mcpServers;
+    if (isCloudCtx && Array.isArray(ctx.cloudConnections) && ctx.cloudConnections.length > 0) {
+      const validationOpts = this.getCloudOneClickValidationOptions(ctx);
+      const existingIds = new Set(nextMcpServers.map((s) => s.id));
+      const appended = ctx.cloudConnections.filter(
+        (c) => !existingIds.has(c.id) && isCloudOneClickMcpServer(c, validationOpts)
+      );
+      if (appended.length > 0) {
+        nextMcpServers = [...nextMcpServers, ...appended];
+      }
+    }
+
     return {
       ...base,
+      mcpServers: nextMcpServers,
       activeModelId: validActive,
       providers: combinedProviders,
       models: combinedModels,
@@ -689,8 +703,9 @@ export class HarnessEngine {
 
   private redactSettingsForClient(settings: HarnessSettings): HarnessSettings {
     const isCloud = this.isCloudManagedSandbox();
+    const validationOpts = isCloud ? this.getCloudOneClickValidationOptions() : undefined;
     const visibleMcpServers = isCloud
-      ? filterCloudAllowedMcpServers(settings.mcpServers)
+      ? filterCloudAllowedMcpServers(settings.mcpServers, validationOpts)
       : settings.mcpServers;
     const allowedMcpIdSet = isCloud ? new Set(visibleMcpServers.map((s) => s.id)) : null;
     return {
@@ -706,6 +721,14 @@ export class HarnessEngine {
           }
         : {})
     };
+  }
+
+  private getCloudOneClickValidationOptions(
+    overrideCtx?: ManagedRuntimeContext | null
+  ): CloudOneClickMcpValidationOptions | undefined {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    const ghUrl = ctx?.cloudOneClickEndpoints?.github?.trim();
+    return ghUrl ? { allowedGithubUrl: ghUrl } : undefined;
   }
 
   private getEffectiveMcpSecurityPolicy(): McpSecurityPolicy | undefined {
@@ -728,7 +751,7 @@ export class HarnessEngine {
     overrideCtx?: ManagedRuntimeContext | null
   ): { allowed: boolean; reason?: string } {
     if (this.isCloudManagedSandbox(overrideCtx)) {
-      return evaluateCloudMcpServer(server);
+      return evaluateCloudMcpServer(server, this.getCloudOneClickValidationOptions(overrideCtx));
     }
     const activePolicy = this.getEffectiveMcpSecurityPolicy();
     if (!activePolicy) {
@@ -746,6 +769,28 @@ export class HarnessEngine {
     settings: HarnessSettings,
     overrideCtx?: ManagedRuntimeContext | null
   ): McpServerConfig[] {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (this.isCloudManagedSandbox(overrideCtx) && Array.isArray(ctx?.cloudConnections)) {
+      const prefDisabled = new Set(
+        settings.mcpServers.filter((s) => !s.enabled).map((s) => s.id)
+      );
+      const merged = new Map<string, McpServerConfig>();
+      for (const srv of settings.mcpServers) {
+        if (srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed) {
+          merged.set(srv.id, srv);
+        }
+      }
+      for (const srv of ctx.cloudConnections) {
+        if (
+          srv.enabled &&
+          !prefDisabled.has(srv.id) &&
+          this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
+        ) {
+          merged.set(srv.id, srv);
+        }
+      }
+      return Array.from(merged.values());
+    }
     return settings.mcpServers.filter(
       (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
     );
@@ -964,10 +1009,11 @@ export class HarnessEngine {
     );
     const prevMergedMcpById = new Map(currentMergedMcp.map((s) => [s.id, s]));
 
+    const cloudValidationOpts = this.getCloudOneClickValidationOptions();
     if (isCloudSandbox && sanitizedPatch.mcpServers !== undefined) {
       if (
-        hasDisallowedCloudMcpServers(sanitizedPatch.mcpServers) ||
-        hasDisallowedCloudMcpServers(current.mcpServers)
+        hasDisallowedCloudMcpServers(sanitizedPatch.mcpServers, cloudValidationOpts) ||
+        hasDisallowedCloudMcpServers(current.mcpServers, cloudValidationOpts)
       ) {
         throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
@@ -1017,7 +1063,10 @@ export class HarnessEngine {
     let pluginSyncChanged = false;
     if (sanitizedPatch.plugins !== undefined) {
       if (isCloudSandbox) {
-        const allowedCloudMcp = filterCloudAllowedMcpServers(nextMergedMcpServers);
+        const allowedCloudMcp = filterCloudAllowedMcpServers(
+          nextMergedMcpServers,
+          cloudValidationOpts
+        );
         const allowedCloudIdSet = new Set(allowedCloudMcp.map((s) => s.id));
         const hasDisallowedPluginTarget = nextPlugins.some((pl) =>
           pl.mcpServerIds.some((id) => !allowedCloudIdSet.has(id))
@@ -1246,7 +1295,11 @@ export class HarnessEngine {
    */
   async toggleMcpServer(id: string, enabled: boolean): Promise<McpServerConfig> {
     const raw = await this.getRawSettings();
-    if (this.isCloudManagedSandbox() && hasDisallowedCloudMcpServers(raw.mcpServers)) {
+    const cloudValidationOpts = this.getCloudOneClickValidationOptions();
+    if (
+      this.isCloudManagedSandbox() &&
+      hasDisallowedCloudMcpServers(raw.mcpServers, cloudValidationOpts)
+    ) {
       throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     const target = raw.mcpServers.find((s) => s.id === id);
@@ -1256,7 +1309,7 @@ export class HarnessEngine {
       }
       throw new Error(`MCP server not found: ${id}`);
     }
-    if (this.isCloudManagedSandbox() && !isCloudOneClickMcpServer(target)) {
+    if (this.isCloudManagedSandbox() && !isCloudOneClickMcpServer(target, cloudValidationOpts)) {
       throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     const nextServers = raw.mcpServers.map((s) =>
@@ -1276,9 +1329,15 @@ export class HarnessEngine {
   }): Promise<McpTestResult> {
     const raw = await this.getRawSettings();
     const isCloudSandbox = this.isCloudManagedSandbox();
-    const existingById = input.id
+    const cloudValidationOpts = isCloudSandbox ? this.getCloudOneClickValidationOptions() : undefined;
+    const persistedExistingById = input.id
       ? raw.mcpServers.find((s) => s.id === input.id)
       : undefined;
+    const existingById =
+      persistedExistingById ??
+      (isCloudSandbox && input.id
+        ? this.managedContext?.cloudConnections?.find((s) => s.id === input.id)
+        : undefined);
     const target = input.server
       ? restoreMaskedMcpSecrets(
           input.server,
@@ -1290,9 +1349,9 @@ export class HarnessEngine {
 
     if (isCloudSandbox) {
       if (
-        hasDisallowedCloudMcpServers(raw.mcpServers) ||
+        hasDisallowedCloudMcpServers(raw.mcpServers, cloudValidationOpts) ||
         !target ||
-        !isCloudOneClickMcpServer(target)
+        !isCloudOneClickMcpServer(target, cloudValidationOpts)
       ) {
         return {
           ok: false,
@@ -1321,9 +1380,26 @@ export class HarnessEngine {
       };
     }
 
-    const { result, assets } = await this.mcpManager.testConnectionWithAssets(target, 15_000, {
+    const { result: rawResult, assets } = await this.mcpManager.testConnectionWithAssets(target, 15_000, {
       resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)
     });
+    let result = rawResult;
+    if (
+      !result.ok &&
+      isCloudSandbox &&
+      isCloudOneClickMcpServer(target, cloudValidationOpts) &&
+      this.isAuthFailureError(result.error ?? "")
+    ) {
+      await this.reportCloudConnectionExpired(
+        target.id,
+        result.error ?? "",
+        this.managedContext
+      ).catch(() => {});
+      result = {
+        ...result,
+        error: `${target.name} 授权已失效，请在设置中重新连接。`
+      };
+    }
     if (result.ok) {
       this.mcpAssetsCache.set(target.id, assets);
       this.mcpCapabilitiesCache.set(target.id, {
@@ -1338,9 +1414,9 @@ export class HarnessEngine {
       });
     }
 
-    if (!input.server && existingById) {
+    if (!input.server && persistedExistingById) {
       const nextServers = raw.mcpServers.map((srv) =>
-        srv.id === existingById.id
+        srv.id === persistedExistingById.id
           ? {
               ...srv,
               toolCount: result.ok ? result.toolCount : srv.toolCount,
@@ -1357,7 +1433,7 @@ export class HarnessEngine {
           : srv
       );
       const updated = await this.updateSettings({ mcpServers: nextServers });
-      const refreshedServer = updated.mcpServers.find((s) => s.id === existingById.id);
+      const refreshedServer = updated.mcpServers.find((s) => s.id === persistedExistingById.id);
       return {
         ...result,
         server: refreshedServer
@@ -1373,7 +1449,8 @@ export class HarnessEngine {
     requireEnabled = false
   ): { server: McpServerConfig; policyError?: string } {
     const isCloudSandbox = this.isCloudManagedSandbox();
-    if (isCloudSandbox && hasDisallowedCloudMcpServers(raw.mcpServers)) {
+    const cloudValidationOpts = this.getCloudOneClickValidationOptions();
+    if (isCloudSandbox && hasDisallowedCloudMcpServers(raw.mcpServers, cloudValidationOpts)) {
       throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     const target = raw.mcpServers.find((s) => s.id === serverId);
@@ -1383,7 +1460,7 @@ export class HarnessEngine {
       }
       throw new Error(`MCP 连接器不存在：${serverId}`);
     }
-    if (isCloudSandbox && !isCloudOneClickMcpServer(target)) {
+    if (isCloudSandbox && !isCloudOneClickMcpServer(target, cloudValidationOpts)) {
       throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     if (requireEnabled && !target.enabled) {
@@ -1408,7 +1485,10 @@ export class HarnessEngine {
     refresh?: boolean;
   }): Promise<McpServerCapabilitiesSnapshot[]> {
     const raw = await this.getRawSettings();
-    if (this.isCloudManagedSandbox() && hasDisallowedCloudMcpServers(raw.mcpServers)) {
+    if (
+      this.isCloudManagedSandbox() &&
+      hasDisallowedCloudMcpServers(raw.mcpServers, this.getCloudOneClickValidationOptions())
+    ) {
       throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
     const targets = input?.serverId
@@ -5052,15 +5132,39 @@ export class HarnessEngine {
       }
     }
     const allMcpWarnings = [...mcpToolset.failures, ...mcpToolset.partialFailures];
-    if (options?.runId && allMcpWarnings.length > 0) {
-      await this.emitEvent(session.id, options.runId, {
-        type: "mcp.warning",
-        failures: allMcpWarnings.map((f) => ({
+    const cloudValidationOpts = this.getCloudOneClickValidationOptions();
+    const isCloudSandbox = this.isCloudManagedSandbox();
+    const normalizedWarnings = await Promise.all(
+      allMcpWarnings.map(async (f) => {
+        const srv = allowedMcpServers.find((s) => s.id === f.serverId);
+        if (
+          isCloudSandbox &&
+          srv &&
+          isCloudOneClickMcpServer(srv, cloudValidationOpts) &&
+          this.isAuthFailureError(f.error)
+        ) {
+          await this.reportCloudConnectionExpired(srv.id, f.error, this.managedContext).catch(
+            () => {}
+          );
+          return {
+            serverId: f.serverId,
+            serverName: f.serverName,
+            ...(f.transport ? { transport: f.transport } : {}),
+            error: `${f.serverName} 授权已失效，请在设置中重新连接。`
+          };
+        }
+        return {
           serverId: f.serverId,
           serverName: f.serverName,
           ...(f.transport ? { transport: f.transport } : {}),
           error: f.error
-        }))
+        };
+      })
+    );
+    if (options?.runId && normalizedWarnings.length > 0) {
+      await this.emitEvent(session.id, options.runId, {
+        type: "mcp.warning",
+        failures: normalizedWarnings
       });
     }
     const initialArtifactVersions = buildArtifactVersionMap(existingEvents);
@@ -5542,22 +5646,55 @@ export class HarnessEngine {
     ].join("");
   }
 
+  private isAuthFailureError(errorText: string): boolean {
+    return /\b(401|403)\b|unauthorized|invalid_token|bad credentials|token expired/i.test(
+      errorText
+    );
+  }
+
+  private async reportCloudConnectionExpired(
+    mcpServerId: string,
+    reason: string,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): Promise<void> {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    const baseUrl = ctx?.managed ? ctx.mcpOAuthGatewayBaseUrl?.replace(/\/+$/, "") : undefined;
+    const llmToken = ctx?.managed ? ctx.llmToken?.trim() : undefined;
+    if (!baseUrl || !llmToken) return;
+    const fetchImpl = createResilientGatewayFetch(
+      this.webToolsFetchImpl ?? this.modelFactoryOptions.fetchImpl ?? fetch
+    );
+    await fetchImpl(`${baseUrl}/report-expired`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${llmToken}`
+      },
+      body: JSON.stringify({ mcpServerId, reason })
+    }).catch(() => {});
+  }
+
   /**
    * 当远程 HTTP/SSE MCP 开启了 OAuth 2.0 认证且运行在受控中控上下文中时，
    * 通过中控 `/mcp-oauth/resolve` 安全解析加密托管的访问令牌，仅在内存中返回供连接器使用。
+   * 支持传入当前会话专属 ManagedRuntimeContext，确保共享沙箱内凭证彻底隔离。
    * @author ding.shichen
    */
-  private async resolveMcpOAuthHeader(server: McpServerConfig): Promise<string | null> {
+  private async resolveMcpOAuthHeader(
+    server: McpServerConfig,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): Promise<string | null> {
     if (server.transport === "stdio" || !server.oauth?.enabled) {
       return null;
     }
     if (server.headers && Object.keys(server.headers).some((k) => k.toLowerCase() === "authorization")) {
       return null;
     }
-    const baseUrl = this.managedContext?.managed
-      ? this.managedContext.mcpOAuthGatewayBaseUrl?.replace(/\/+$/, "")
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    const baseUrl = ctx?.managed
+      ? ctx.mcpOAuthGatewayBaseUrl?.replace(/\/+$/, "")
       : undefined;
-    const llmToken = this.managedContext?.managed ? this.managedContext.llmToken?.trim() : undefined;
+    const llmToken = ctx?.managed ? ctx.llmToken?.trim() : undefined;
     if (!baseUrl || !llmToken) {
       return null;
     }
@@ -6485,13 +6622,35 @@ export class HarnessEngine {
       )
     );
 
-    const allowedMcpServers = this.getAllowedMcpServers(settings, effectiveCtx);
+    const allowedMcpServers =
+      input.connections !== undefined
+        ? input.connections.filter(
+            (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
+          )
+        : this.isCloudManagedSandbox(effectiveCtx)
+          ? (effectiveCtx?.cloudConnections ?? []).filter(
+              (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
+            )
+          : this.getAllowedMcpServers(settings, effectiveCtx);
     const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
       this.mcpManager.loadEnabledTools(allowedMcpServers, {
-        resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv)
+        resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv, effectiveCtx)
       }),
       this.loadActiveSkillsAndMemories(this.driver.fs.getRootPath(), settings)
     ]);
+    for (const failure of mcpToolset.failures) {
+      const srv = allowedMcpServers.find((s) => s.id === failure.serverId);
+      if (
+        srv &&
+        this.isCloudManagedSandbox(effectiveCtx) &&
+        isCloudOneClickMcpServer(srv, this.getCloudOneClickValidationOptions(effectiveCtx)) &&
+        this.isAuthFailureError(failure.error)
+      ) {
+        await this.reportCloudConnectionExpired(srv.id, failure.error, effectiveCtx).catch(
+          () => {}
+        );
+      }
+    }
 
     const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
     const orgDeniedTools = normalizeToolRulePatternList(effectiveCtx?.policy?.deniedTools);

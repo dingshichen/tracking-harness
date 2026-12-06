@@ -7,6 +7,7 @@ import {
   DiscoveredModelSchema,
   ImageGenerationConfigSchema,
   LlmProviderIdSchema,
+  McpServerConfigSchema,
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
@@ -1091,7 +1092,9 @@ export const ManagedRuntimeContextSchema = z.object({
   defaultModelId: z.string().optional(),
   policy: OrgPolicyConfigSchema.optional(),
   mcpCatalog: z.array(OrgMcpCatalogItemSchema).optional(),
-  webTools: ManagedWebToolsRuntimeConfigSchema.optional()
+  webTools: ManagedWebToolsRuntimeConfigSchema.optional(),
+  cloudConnections: z.array(McpServerConfigSchema).optional(),
+  cloudOneClickEndpoints: z.record(z.string(), z.string()).optional()
 });
 /**
  * 中控下发给运行时的托管上下文类型。
@@ -1394,6 +1397,95 @@ export const CompleteMcpOAuthCallbackInputSchema = z.object({
   code: z.string().trim().min(1)
 });
 export type CompleteMcpOAuthCallbackInput = z.infer<typeof CompleteMcpOAuthCallbackInputSchema>;
+
+/**
+ * 云端受控一键连接提供商标识枚举 Schema。
+ * @author ding.shichen
+ */
+export const CloudConnectionProviderIdSchema = z.enum(["github"]);
+export type CloudConnectionProviderId = z.infer<typeof CloudConnectionProviderIdSchema>;
+
+/**
+ * 云端一键连接状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const CloudConnectionStatusSchema = z.enum([
+  "disconnected",
+  "pending",
+  "connected",
+  "expired",
+  "error"
+]);
+export type CloudConnectionStatus = z.infer<typeof CloudConnectionStatusSchema>;
+
+/**
+ * 云端一键连接认证方式枚举 Schema（官方 OAuth 或个人访问令牌退路）。
+ * @author ding.shichen
+ */
+export const CloudConnectionAuthMethodSchema = z.enum(["oauth", "pat"]);
+export type CloudConnectionAuthMethod = z.infer<typeof CloudConnectionAuthMethodSchema>;
+
+/**
+ * 面向前端展示的云端一键连接摘要 Schema（严禁返回任何令牌、掩码、客户端凭据或内部端点 URL）。
+ * @author ding.shichen
+ */
+export const CloudConnectionSummarySchema = z.object({
+  id: CloudConnectionProviderIdSchema,
+  name: z.string(),
+  status: CloudConnectionStatusSchema,
+  connected: z.boolean(),
+  accountLabel: z.string().nullable(),
+  accountLogin: z.string().nullable(),
+  accountName: z.string().nullable(),
+  accountAvatarUrl: z.string().nullable(),
+  authMethod: CloudConnectionAuthMethodSchema.nullable(),
+  oauthAvailable: z.boolean(),
+  patFallbackAvailable: z.boolean(),
+  lastError: z.string().nullable(),
+  updatedAt: z.string().nullable()
+});
+export type CloudConnectionSummary = z.infer<typeof CloudConnectionSummarySchema>;
+
+/**
+ * 发起云端一键连接 OAuth 授权流程请求 Schema（无客户端编号或地址参数）。
+ * @author ding.shichen
+ */
+export const StartCloudConnectionOAuthInputSchema = z.object({
+  clientType: SsoClientTypeSchema.default("web"),
+  loopbackUri: z.string().trim().url().optional()
+});
+export type StartCloudConnectionOAuthInput = z.infer<typeof StartCloudConnectionOAuthInputSchema>;
+
+/**
+ * 发起云端一键连接 OAuth 授权流程响应 Schema。
+ * @author ding.shichen
+ */
+export const StartCloudConnectionOAuthResponseSchema = z.object({
+  connection: CloudConnectionSummarySchema,
+  authorizeUrl: z.string().url(),
+  state: z.string(),
+  expiresAt: z.string()
+});
+export type StartCloudConnectionOAuthResponse = z.infer<typeof StartCloudConnectionOAuthResponseSchema>;
+
+/**
+ * 完成云端一键连接 OAuth 授权码回调换取令牌请求 Schema。
+ * @author ding.shichen
+ */
+export const CompleteCloudConnectionOAuthInputSchema = z.object({
+  state: z.string().trim().min(8),
+  code: z.string().trim().min(1)
+});
+export type CompleteCloudConnectionOAuthInput = z.infer<typeof CompleteCloudConnectionOAuthInputSchema>;
+
+/**
+ * 使用个人访问令牌连接云端受控服务的退路请求 Schema。
+ * @author ding.shichen
+ */
+export const ConnectCloudConnectionPatInputSchema = z.object({
+  token: z.string().trim().min(8).max(512)
+});
+export type ConnectCloudConnectionPatInput = z.infer<typeof ConnectCloudConnectionPatInputSchema>;
 
 /**
  * 跨终端运行中/待处理云端会话摘要条目数据结构 Schema。

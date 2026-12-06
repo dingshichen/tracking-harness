@@ -545,7 +545,7 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     anchorId: "mcp-connectors",
     title: "连接",
     description: "管理已接入的一键连接。",
-    keywords: ["connection", "connections", "连接"],
+    keywords: ["connection", "connections", "github", "连接"],
     isVisible: (ctx) => Boolean(ctx.isCloudMode)
   },
   {
@@ -633,11 +633,9 @@ function buildDynamicSearchItems(ctx: SettingsSearchContext): SettingsSearchItem
       menuId: "mcp",
       anchorId: "mcp-connectors",
       title: srv.name,
-      description: ctx.isCloudMode
-        ? (srv.description || "一键连接")
-        : (srv.description || `MCP 连接器（${srv.transport}）`),
+      description: ctx.isCloudMode ? "GitHub 连接" : (srv.description || `MCP 连接器（${srv.transport}）`),
       keywords: ctx.isCloudMode
-        ? [srv.name, srv.description ?? "", "连接"]
+        ? [srv.name, "github", "连接"]
         : [srv.name, srv.description ?? "", srv.transport, srv.command ?? "", srv.url ?? "", "mcp", "连接器"],
       badge: ctx.isCloudMode ? "连接" : "MCP"
     });

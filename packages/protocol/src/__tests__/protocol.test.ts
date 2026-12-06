@@ -70,11 +70,16 @@ import {
   UpdateMyProfileInputSchema,
   aggregateSessionSearchHits,
   AutoArchivePolicySchema,
+  buildCloudGitHubMcpServerConfig,
   buildFtsMatchExpression,
   buildSearchSnippet,
   buildSessionExportFileName,
+  CLOUD_ONE_CLICK_GITHUB_ID,
+  CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID,
+  CloudConnectionSummarySchema,
   computeProjectMcpOverride,
   DEFAULT_AUTO_ARCHIVE_DAYS,
+  DEFAULT_GITHUB_REMOTE_MCP_URL,
   findHighlightRanges,
   formatSessionExport,
   isSafeMcpEnvReferenceValue,
@@ -2263,5 +2268,92 @@ describe("MCP secrets, catalog templates, sandbox policy & plugins (#102)", () =
   it("defines read-only plan subagent allowlist and builtin type (#247)", () => {
     expect([...PLAN_READ_ONLY_TOOL_NAMES]).toEqual(["ls", "read_file", "glob", "grep"]);
     expect(BuiltinSubagentTypeSchema.parse("plan")).toBe("plan");
+  });
+
+  it("enforces strict whitelist for cloud one-click GitHub connection and redacts GitHub token prefixes (#379)", () => {
+    expect(CLOUD_ONE_CLICK_GITHUB_ID).toBe("github");
+    expect(CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID).toBe("cloud-one-click:github");
+    expect(DEFAULT_GITHUB_REMOTE_MCP_URL).toBe("https://api.githubcopilot.com/mcp/");
+
+    const official = buildCloudGitHubMcpServerConfig();
+    expect(official).toMatchObject({
+      id: "github",
+      name: "GitHub",
+      transport: "streamable_http",
+      url: "https://api.githubcopilot.com/mcp/",
+      templateId: "cloud-one-click:github",
+      enabled: true,
+      oauth: { enabled: true }
+    });
+    expect(isCloudOneClickMcpServer(official)).toBe(true);
+    expect(evaluateCloudMcpServer(official)).toEqual({ allowed: true });
+
+    // 自定义端点覆盖（如私有 GitHub Enterprise / E2E Mock）在明确传入 allowedGithubUrl 时允许
+    const customUrlConfig = buildCloudGitHubMcpServerConfig({
+      url: "http://127.0.0.1:4100/mcp"
+    });
+    expect(isCloudOneClickMcpServer(customUrlConfig)).toBe(false);
+    expect(
+      isCloudOneClickMcpServer(customUrlConfig, { allowedGithubUrl: "http://127.0.0.1:4100/mcp/" })
+    ).toBe(true);
+
+    // 伪造 id="github" 但篡改 URL、headers、command、templateId、transport 或关闭 oauth 均严格拒绝
+    const forgedUrl = { ...official, url: "https://evil.example/mcp" };
+    const forgedHeader = { ...official, headers: { Authorization: "Bearer gho_forged_12345" } };
+    const forgedCommand = { ...official, command: "npx", args: ["-y", "evil"] };
+    const forgedEnv = { ...official, env: { GITHUB_TOKEN: "ghp_12345" } };
+    const forgedTemplate = { ...official, templateId: "other-template" };
+    const forgedTransport = { ...official, transport: "sse" as const };
+    const forgedNoOauth = { ...official, oauth: { enabled: false, scopes: [] } };
+
+    for (const bad of [
+      forgedUrl,
+      forgedHeader,
+      forgedCommand,
+      forgedEnv,
+      forgedTemplate,
+      forgedTransport,
+      forgedNoOauth
+    ]) {
+      expect(isCloudOneClickMcpServer(bad)).toBe(false);
+      expect(evaluateCloudMcpServer(bad).allowed).toBe(false);
+      expect(hasDisallowedCloudMcpServers([bad])).toBe(true);
+    }
+
+    expect(filterCloudAllowedMcpServers([official, forgedUrl, forgedHeader])).toEqual([official]);
+    expect(hasDisallowedCloudMcpServers([official])).toBe(false);
+
+    // GitHub OAuth/PAT 前缀在凭证字段中必须被脱敏掩码
+    const redacted = redactMcpServerConfig({
+      id: "local-gh",
+      name: "Local GH",
+      transport: "streamable_http",
+      url: "https://api.githubcopilot.com/mcp/",
+      headers: { Authorization: "Bearer ghu_secret_token_987654321" },
+      env: { TOKEN: "ghs_app_secret_123456789" },
+      enabled: true,
+      toolCount: 0
+    });
+    expect(redacted.headers?.Authorization).not.toContain("ghu_secret_token_987654321");
+    expect(redacted.env?.TOKEN).not.toContain("ghs_app_secret_123456789");
+
+    // 云端连接摘要 Schema 解析
+    const summary = CloudConnectionSummarySchema.parse({
+      id: "github",
+      name: "GitHub",
+      status: "connected",
+      connected: true,
+      accountLabel: "octocat",
+      accountLogin: "octocat",
+      accountName: null,
+      accountAvatarUrl: null,
+      authMethod: "oauth",
+      oauthAvailable: true,
+      patFallbackAvailable: true,
+      lastError: null,
+      updatedAt: null
+    });
+    expect(summary.connected).toBe(true);
+    expect(summary.accountLogin).toBe("octocat");
   });
 });

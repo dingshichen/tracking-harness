@@ -1234,7 +1234,7 @@ async function main() {
           throw new Error("云端无一键连接时，右侧检查器不应展示「MCP 连接器」板块或添加入口 (#375)");
         }
 
-        // 2) 打开设置：导航标签显示「连接」，云端列表保持干净静默空态且无任何自定义表单/按钮/模板
+        // 2) 打开设置：导航标签显示「连接」，首屏只安静展示「连接 GitHub」且无输入表单/PAT/技术术语
         await page.locator('button[title="设置"]').click();
         const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
@@ -1249,14 +1249,31 @@ async function main() {
         const mcpSection = dialog.getByTestId("settings-mcp-section");
         await mcpSection.waitFor({ state: "attached", timeout: 3_000 });
         await mcpSection.locator('[data-testid="cloud-connections-list"]').waitFor({ state: "attached", timeout: 3_000 });
+        await mcpSection.getByRole("button", { name: "连接 GitHub" }).waitFor({ state: "visible", timeout: 5_000 });
         const sectionText = (await mcpSection.textContent()) || "";
-        for (const forbidden of ["添加连接器", "浏览 MCP 模板", "暂无连接", "请先添加", "云端不支持自定义"]) {
+        for (const forbidden of [
+          "添加连接器",
+          "浏览 MCP 模板",
+          "暂无连接",
+          "请先添加",
+          "云端不支持自定义",
+          "个人访问令牌",
+          "已同步",
+          "MCP",
+          "远程服务",
+          "连接器",
+          "OAuth",
+          "Streamable HTTP",
+          "Client ID",
+          "使用说明",
+          "安装 Skill"
+        ]) {
           if (sectionText.includes(forbidden)) {
-            throw new Error(`云端「连接」设置页不应展示自定义入口或占位/拒绝文案（发现「${forbidden}」）: ${sectionText}`);
+            throw new Error(`云端「连接」首屏不应出现技术术语/说明或兜底字段（发现「${forbidden}」）: ${sectionText}`);
           }
         }
-        if ((await mcpSection.locator('input[aria-label="MCP 连接器名称"]').count()) !== 0) {
-          throw new Error("云端「连接」设置页不应渲染自定义 MCP 表单输入框 (#375)");
+        if ((await mcpSection.locator("input").count()) !== 0) {
+          throw new Error("云端「连接」首屏不应渲染任何输入表单框 (#375/#379)");
         }
 
         // 3) 插件面板保持安静，不展示引擎/上下文监控说明或空态教学文案，无连接时不展示连接器选择器 (#375/#377)
@@ -1277,9 +1294,27 @@ async function main() {
         ) {
           throw new Error("云端无一键连接时，插件表单不应展示连接器关联提示或复选框 (#375)");
         }
+
+        // 4) 一键连接 GitHub 真实 OAuth 弹窗回调闭环 -> 浅色已连接态遥测与截图 (#379)
         await mcpNav.click();
         await dialog.getByRole("heading", { name: "连接" }).waitFor({ state: "visible", timeout: 3_000 });
-        await mcpSection.locator('[data-testid="cloud-connections-list"]').waitFor({ state: "attached", timeout: 3_000 });
+        const ghConnectBtn = mcpSection.getByRole("button", { name: "连接 GitHub" });
+        await ghConnectBtn.waitFor({ state: "visible", timeout: 3_000 });
+        const popupPromise = page.waitForEvent("popup", { timeout: 10_000 }).catch(() => null);
+        await ghConnectBtn.click();
+        const popup = await popupPromise;
+        if (popup) {
+          await popup.waitForEvent("close", { timeout: 10_000 }).catch(() => {});
+        }
+        const ghRow = mcpSection.getByTestId("cloud-connection-item-github");
+        await ghRow.locator("text=@octocat-e2e").waitFor({ state: "visible", timeout: 10_000 });
+        await ghRow.getByTestId("cloud-connection-disconnect-github").waitFor({ state: "visible", timeout: 5_000 });
+        const connectedText = (await mcpSection.textContent()) || "";
+        for (const forbidden of ["已同步", "MCP", "远程服务", "连接器", "OAuth", "Streamable HTTP", "gho_e2e_mock_oauth_token_379"]) {
+          if (connectedText.includes(forbidden)) {
+            throw new Error(`GitHub 已连接态必须保持安静且零技术词汇/凭证泄漏（发现「${forbidden}」）: ${connectedText}`);
+          }
+        }
 
         await mcpSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await page.waitForTimeout(150);
@@ -1289,7 +1324,7 @@ async function main() {
         }
         const screenshot = await snap(page, "03b-settings-mcp-connectors.png");
 
-        // 4) 深色模式「连接」视图遥测与截图
+        // 5) 深色模式已连接态截图 + 仅陈述后果的断开二次确认与恢复未连接态 (#379)
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
         await setWorkbenchTheme(page, "dark");
@@ -1298,13 +1333,29 @@ async function main() {
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.getByTestId("settings-nav-mcp").click();
         await dialog.getByRole("heading", { name: "连接" }).waitFor({ state: "visible", timeout: 3_000 });
-        await dialog.locator('[data-testid="cloud-connections-list"]').waitFor({ state: "attached", timeout: 3_000 });
+        await dialog.getByTestId("cloud-connection-item-github").locator("text=@octocat-e2e").waitFor({ state: "visible", timeout: 5_000 });
         await page.waitForTimeout(150);
         const darkTelemetry = await collectDomTelemetry(page);
         if (darkTelemetry.unlabeledVisibleButtonsCount > 0 || darkTelemetry.horizontalOverflowPx > 0) {
           throw new Error(`Settings 云端连接深色模式遥测异常: ${JSON.stringify(darkTelemetry)}`);
         }
         const darkScreenshot = await snap(page, "03c-settings-mcp-connectors-dark.png");
+
+        // 点击「断开」仅提示后果，先取消再确认断开恢复干净未连接态
+        const darkGhRow = dialog.getByTestId("cloud-connection-item-github");
+        await darkGhRow.getByTestId("cloud-connection-disconnect-github").click();
+        const confirmBox = darkGhRow.getByTestId("cloud-connection-disconnect-confirm-github");
+        await confirmBox.waitFor({ state: "visible", timeout: 3_000 });
+        const confirmText = (await confirmBox.textContent()) || "";
+        if (!confirmText.includes("断开后，你的对话和自己的 Bot 将无法继续访问 GitHub。")) {
+          throw new Error(`断开确认文案不符合规范: ${confirmText}`);
+        }
+        await confirmBox.getByRole("button", { name: "取消" }).click();
+        await darkGhRow.locator("text=@octocat-e2e").waitFor({ state: "visible", timeout: 3_000 });
+        await darkGhRow.getByTestId("cloud-connection-disconnect-github").click();
+        await darkGhRow.getByTestId("cloud-connection-confirm-disconnect-github").click();
+        await darkGhRow.getByRole("button", { name: "连接 GitHub" }).waitFor({ state: "visible", timeout: 5_000 });
+
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
         await setWorkbenchTheme(page, "light");

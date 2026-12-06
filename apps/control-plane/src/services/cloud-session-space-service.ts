@@ -7,6 +7,7 @@ import {
   normalizeHarnessSettings,
   restoreMaskedMcpSecrets,
   type ActiveCloudSessionItem,
+  type CloudOneClickMcpValidationOptions,
   type CloudPreferences,
   type CloudSessionResolveResponse,
   type CloudSessionSpaceStatus,
@@ -14,6 +15,7 @@ import {
   type HarnessSettings,
   type HarnessSettingsPatch,
   type JsonRpcResponse,
+  type McpServerConfig,
   type PermissionMode,
   type ReasoningEffort,
   type SandboxUpgradeState,
@@ -182,6 +184,11 @@ function parseJsonObject(raw: unknown): Record<string, unknown> {
  */
 export class CloudSessionSpaceService {
   private spaceUpgradeWaiter?: (spaceId: string) => Promise<void>;
+  private cloudOneClickValidationGetter?: () => CloudOneClickMcpValidationOptions | undefined;
+  private activeCloudConnectionsResolver?: (
+    orgId: string,
+    userId: string
+  ) => Promise<McpServerConfig[]>;
 
   constructor(
     private readonly db: ControlPlaneDatabase,
@@ -192,6 +199,48 @@ export class CloudSessionSpaceService {
 
   setSpaceUpgradeWaiter(waiter: (spaceId: string) => Promise<void>): void {
     this.spaceUpgradeWaiter = waiter;
+  }
+
+  setCloudConnectionProviders(providers: {
+    getValidationOptions: () => CloudOneClickMcpValidationOptions | undefined;
+    getActiveConnections: (orgId: string, userId: string) => Promise<McpServerConfig[]>;
+  }): void {
+    this.cloudOneClickValidationGetter = providers.getValidationOptions;
+    this.activeCloudConnectionsResolver = providers.getActiveConnections;
+  }
+
+  private getValidationOptions(): CloudOneClickMcpValidationOptions | undefined {
+    return this.cloudOneClickValidationGetter?.();
+  }
+
+  async resolveEffectiveCloudMcpServers(
+    orgId: string,
+    userId: string,
+    rawSettings?: HarnessSettings
+  ): Promise<McpServerConfig[]> {
+    const active = this.activeCloudConnectionsResolver
+      ? await this.activeCloudConnectionsResolver(orgId, userId)
+      : [];
+    if (active.length === 0) return [];
+    const base = rawSettings ?? (await this.getUserCloudSettingsRaw(orgId, userId));
+    const validationOpts = this.getValidationOptions();
+    const prefById = new Map(
+      filterCloudAllowedMcpServers(base.mcpServers, validationOpts).map((srv) => [srv.id, srv])
+    );
+    return active.map((srv) => {
+      const pref = prefById.get(srv.id);
+      if (!pref) return srv;
+      return {
+        ...srv,
+        enabled: pref.enabled,
+        toolCount: pref.toolCount ?? srv.toolCount,
+        ...(pref.resourceCount !== undefined ? { resourceCount: pref.resourceCount } : {}),
+        ...(pref.promptCount !== undefined ? { promptCount: pref.promptCount } : {}),
+        ...(pref.lastTestedAt ? { lastTestedAt: pref.lastTestedAt } : {}),
+        ...(pref.lastTestStatus ? { lastTestStatus: pref.lastTestStatus } : {}),
+        ...(pref.lastTestError ? { lastTestError: pref.lastTestError } : {})
+      };
+    });
   }
 
   private buildSpaceId(sessionId: string): string {
@@ -562,7 +611,16 @@ export class CloudSessionSpaceService {
     try {
       const endpoint = await this.ensureSessionSpaceRunning(sessionId);
       const userSettings = await this.getUserCloudSettingsRaw(orgId, owner.userId);
-      await this.syncSettingsToSpace(endpoint, userSettings, runtimeContextHeader).catch(() => {});
+      const effectiveMcpServers = await this.resolveEffectiveCloudMcpServers(
+        orgId,
+        owner.userId,
+        userSettings
+      );
+      await this.syncSettingsToSpace(
+        endpoint,
+        { ...userSettings, mcpServers: effectiveMcpServers },
+        runtimeContextHeader
+      ).catch(() => {});
 
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (endpoint.internalToken) {
@@ -1311,10 +1369,17 @@ export class CloudSessionSpaceService {
     patch: HarnessSettingsPatch
   ): Promise<HarnessSettings> {
     const current = await this.getUserCloudSettingsRaw(orgId, userId);
+    const validationOpts = this.getValidationOptions();
+    const activeOneClick = this.activeCloudConnectionsResolver
+      ? await this.activeCloudConnectionsResolver(orgId, userId)
+      : [];
+    const activeIdSet = new Set(activeOneClick.map((s) => s.id));
+
     if (patch.mcpServers !== undefined) {
       if (
-        hasDisallowedCloudMcpServers(patch.mcpServers) ||
-        hasDisallowedCloudMcpServers(current.mcpServers)
+        hasDisallowedCloudMcpServers(patch.mcpServers, validationOpts) ||
+        hasDisallowedCloudMcpServers(current.mcpServers, validationOpts) ||
+        patch.mcpServers.some((srv) => !activeIdSet.has(srv.id))
       ) {
         throw new HttpError(403, "CLOUD_CUSTOM_MCP_DISABLED", CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
@@ -1329,8 +1394,15 @@ export class CloudSessionSpaceService {
     let nextMcpServers = restoredMcpServers;
     let nextDisabledSkillIds = patch.disabledSkillIds ?? current.disabledSkillIds;
     if (patch.plugins !== undefined) {
-      const allowedMcpServers = filterCloudAllowedMcpServers(restoredMcpServers);
-      const allowedMcpIdSet = new Set(allowedMcpServers.map((s) => s.id));
+      const allowedMcpServers = [...filterCloudAllowedMcpServers(restoredMcpServers, validationOpts)];
+      for (const activeSrv of activeOneClick) {
+        if (!allowedMcpServers.some((s) => s.id === activeSrv.id)) {
+          allowedMcpServers.push(activeSrv);
+        }
+      }
+      const allowedMcpIdSet = new Set(
+        allowedMcpServers.filter((s) => activeIdSet.has(s.id)).map((s) => s.id)
+      );
       const hasDisallowedPluginTarget = patch.plugins.some((pl) =>
         pl.mcpServerIds.some((id) => !allowedMcpIdSet.has(id))
       );
@@ -1344,10 +1416,12 @@ export class CloudSessionSpaceService {
         nextDisabledSkillIds
       );
       const syncedAllowedById = new Map(synced.mcpServers.map((s) => [s.id, s]));
-      nextMcpServers = restoredMcpServers.map((srv) => {
-        const matched = syncedAllowedById.get(srv.id);
-        return matched ? { ...srv, enabled: matched.enabled } : srv;
-      });
+      const nextById = new Map(restoredMcpServers.map((s) => [s.id, s]));
+      for (const [id, syncedSrv] of syncedAllowedById.entries()) {
+        const existing = nextById.get(id);
+        nextById.set(id, existing ? { ...existing, enabled: syncedSrv.enabled } : syncedSrv);
+      }
+      nextMcpServers = Array.from(nextById.values());
       nextDisabledSkillIds = synced.disabledSkillIds;
     }
     const parsed = HarnessSettingsSchema.parse({
@@ -1406,7 +1480,10 @@ export class CloudSessionSpaceService {
     if (runtimeContextHeader) {
       headers["x-harness-runtime-context"] = runtimeContextHeader;
     }
-    const allowedMcpServers = filterCloudAllowedMcpServers(settings.mcpServers);
+    const allowedMcpServers = filterCloudAllowedMcpServers(
+      settings.mcpServers,
+      this.getValidationOptions()
+    );
     const allowedMcpIdSet = new Set(allowedMcpServers.map((s) => s.id));
     const sanitizedPlugins = settings.plugins.map((pl) => ({
       ...pl,

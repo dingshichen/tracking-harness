@@ -21,7 +21,7 @@ const SENSITIVE_KEY_PATTERN =
 const SENSITIVE_KEY_TOKEN_PATTERN =
   /(token|secret|password|passwd|pwd|api[-_]?key|access[-_]?key|auth|credential|private[-_]?key|signature)/i;
 const SENSITIVE_VALUE_PREFIX_PATTERN =
-  /^(Bearer\s+\S+|Basic\s+\S+|sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|gho_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|ctx7sk-[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{12,})/i;
+  /^(Bearer\s+\S+|Basic\s+\S+|sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{8,}|gho_[A-Za-z0-9_]{8,}|ghu_[A-Za-z0-9_]{8,}|ghs_[A-Za-z0-9_]{8,}|ghr_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|ctx7sk-[A-Za-z0-9_-]{6,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{12,})/i;
 
 /**
  * 判断 MCP 环境变量或请求头的键名是否属于敏感凭据字段。
@@ -655,24 +655,108 @@ export function evaluateMcpSandboxPolicy(
 export const CLOUD_CUSTOM_MCP_DISABLED_REASON =
   "云端仅支持使用封装好的一键连接，不支持自定义连接配置。";
 
+export const CLOUD_ONE_CLICK_GITHUB_ID = "github";
+export const CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID = "cloud-one-click:github";
+export const DEFAULT_GITHUB_REMOTE_MCP_URL = "https://api.githubcopilot.com/mcp/";
+
 /**
- * 判断连接器配置是否属于产品或组织封装好的云端受控一键连接。
- * 当前阶段尚未落地具体一键连接实现，统一返回 false，确保云端默认且强制拒绝任何自定义连接。
+ * 云端一键连接白名单校验附加选项（支持服务端受信任端点覆盖校验）。
  * @author ding.shichen
  */
-export function isCloudOneClickMcpServer(_server: McpServerConfig): boolean {
-  return false;
+export interface CloudOneClickMcpValidationOptions {
+  allowedGithubUrl?: string;
+}
+
+function normalizeOneClickEndpointUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${cleanPath}${parsed.search}`;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * 构造纯净的云端官方 GitHub 一键连接描述符（不含任何命令、环境变量、自定义头或明文令牌）。
+ * @author ding.shichen
+ */
+export function buildCloudGitHubMcpServerConfig(options?: {
+  url?: string;
+  enabled?: boolean;
+  status?: NonNullable<McpServerConfig["oauth"]>["status"];
+  existing?: Partial<McpServerConfig>;
+}): McpServerConfig {
+  const endpointUrl = options?.url?.trim() || DEFAULT_GITHUB_REMOTE_MCP_URL;
+  return {
+    id: CLOUD_ONE_CLICK_GITHUB_ID,
+    name: "GitHub",
+    transport: "streamable_http",
+    url: endpointUrl,
+    templateId: CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID,
+    oauth: {
+      enabled: true,
+      scopes: [],
+      ...(options?.status ? { status: options.status } : {})
+    },
+    enabled: options?.enabled ?? true,
+    toolCount: options?.existing?.toolCount ?? 0,
+    ...(options?.existing?.resourceCount !== undefined
+      ? { resourceCount: options.existing.resourceCount }
+      : {}),
+    ...(options?.existing?.promptCount !== undefined
+      ? { promptCount: options.existing.promptCount }
+      : {}),
+    ...(options?.existing?.lastTestedAt ? { lastTestedAt: options.existing.lastTestedAt } : {}),
+    ...(options?.existing?.lastTestStatus
+      ? { lastTestStatus: options.existing.lastTestStatus }
+      : {}),
+    ...(options?.existing?.lastTestError ? { lastTestError: options.existing.lastTestError } : {})
+  };
+}
+
+/**
+ * 判断连接器配置是否属于产品封装好的云端受控一键连接（当前仅严格放行官方 GitHub 远程连接）。
+ * 任何伪造端点、自定义请求头/环境变量/命令或缺失授权标识的配置一律返回 false。
+ * @author ding.shichen
+ */
+export function isCloudOneClickMcpServer(
+  server: McpServerConfig,
+  options?: CloudOneClickMcpValidationOptions
+): boolean {
+  if (server.id !== CLOUD_ONE_CLICK_GITHUB_ID) return false;
+  if (server.templateId !== CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID) return false;
+  if (server.transport !== "streamable_http") return false;
+  if (server.command?.trim()) return false;
+  if (server.args && server.args.length > 0) return false;
+  if (server.env && Object.keys(server.env).length > 0) return false;
+  if (server.headers && Object.keys(server.headers).length > 0) return false;
+  if (server.oauth?.enabled !== true) return false;
+
+  const actualUrl = normalizeOneClickEndpointUrl(server.url ?? "");
+  const expectedUrl = normalizeOneClickEndpointUrl(
+    options?.allowedGithubUrl || DEFAULT_GITHUB_REMOTE_MCP_URL
+  );
+  return Boolean(actualUrl && expectedUrl && actualUrl === expectedUrl);
 }
 
 /**
  * 校验单个连接器是否允许进入云端网关与云端沙箱（仅放行受控一键连接）。
  * @author ding.shichen
  */
-export function evaluateCloudMcpServer(server: McpServerConfig): {
+export function evaluateCloudMcpServer(
+  server: McpServerConfig,
+  options?: CloudOneClickMcpValidationOptions
+): {
   allowed: boolean;
   reason?: string;
 } {
-  if (isCloudOneClickMcpServer(server)) {
+  if (isCloudOneClickMcpServer(server, options)) {
     return { allowed: true };
   }
   return {
@@ -686,9 +770,10 @@ export function evaluateCloudMcpServer(server: McpServerConfig): {
  * @author ding.shichen
  */
 export function filterCloudAllowedMcpServers(
-  servers: readonly McpServerConfig[]
+  servers: readonly McpServerConfig[],
+  options?: CloudOneClickMcpValidationOptions
 ): McpServerConfig[] {
-  return servers.filter((srv) => isCloudOneClickMcpServer(srv));
+  return servers.filter((srv) => isCloudOneClickMcpServer(srv, options));
 }
 
 /**
@@ -696,7 +781,8 @@ export function filterCloudAllowedMcpServers(
  * @author ding.shichen
  */
 export function hasDisallowedCloudMcpServers(
-  servers: readonly McpServerConfig[]
+  servers: readonly McpServerConfig[],
+  options?: CloudOneClickMcpValidationOptions
 ): boolean {
-  return servers.some((srv) => !isCloudOneClickMcpServer(srv));
+  return servers.some((srv) => !isCloudOneClickMcpServer(srv, options));
 }

@@ -154,6 +154,23 @@ export const SandboxStagedAttachmentSchema = z.object({
   contentBase64: z.string()
 });
 
+/**
+ * 注入 Bot Worker 的云端受控一键连接描述符（不含任何令牌、命令或自定义请求头）。
+ * @author ding.shichen
+ */
+export const SandboxCloudConnectionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  transport: z.literal("streamable_http"),
+  url: z.string().url(),
+  templateId: z.string().min(1),
+  enabled: z.boolean().default(true),
+  oauth: z.object({
+    enabled: z.literal(true),
+    scopes: z.array(z.string()).default([])
+  })
+});
+
 export const SandboxWorkerLaunchRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
@@ -164,6 +181,7 @@ export const SandboxWorkerLaunchRequestSchema = z.object({
   messageId: z.string().min(1),
   text: z.string().min(1),
   attachments: z.array(SandboxStagedAttachmentSchema).optional(),
+  connections: z.array(SandboxCloudConnectionSchema).optional(),
   removeInboxIds: z.array(z.string()).optional(),
   modelId: z.string().min(1).optional(),
   reasoningEffort: z.enum(["off", "low", "medium", "high", "xhigh", "max"]).optional(),
@@ -186,6 +204,7 @@ export const SandboxWorkerDeliverRequestSchema = z.object({
     )
     .min(1),
   attachments: z.array(SandboxStagedAttachmentSchema).optional(),
+  connections: z.array(SandboxCloudConnectionSchema).optional(),
   modelId: z.string().min(1).optional(),
   reasoningEffort: z.enum(["off", "low", "medium", "high", "xhigh", "max"]).optional(),
   callback: SuperagentCallbackConfigSchema
@@ -277,6 +296,7 @@ export type SandboxDeliveryMode = z.infer<typeof SandboxDeliveryModeSchema>;
 export type SandboxRouterDeliverRequest = z.infer<typeof SandboxRouterDeliverRequestSchema>;
 export type SandboxRouterStopRequest = z.infer<typeof SandboxRouterStopRequestSchema>;
 export type SandboxStagedAttachment = z.infer<typeof SandboxStagedAttachmentSchema>;
+export type SandboxCloudConnection = z.infer<typeof SandboxCloudConnectionSchema>;
 export type SandboxWorkerLaunchRequest = z.infer<typeof SandboxWorkerLaunchRequestSchema>;
 export type SandboxWorkerDeliverRequest = z.infer<typeof SandboxWorkerDeliverRequestSchema>;
 export type SandboxWorkerStopRequest = z.infer<typeof SandboxWorkerStopRequestSchema>;
