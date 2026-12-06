@@ -7,6 +7,7 @@ import {
   type CreateOrgUserInput,
   type McpSecurityPolicy,
   type OrganizationSummary,
+  type OrgDirectoryMember,
   type OrgMemberSummary,
   type OrgPolicyConfig,
   type OrgRole,
@@ -18,6 +19,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { AuthService } from "../auth/auth-service.js";
 import { mapOrgRow } from "../auth/auth-service.js";
+import { mapUserAvatar } from "../chat/types.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { hashPassword } from "../db/crypto.js";
@@ -408,12 +410,20 @@ export class OrgUserService {
   }
 
   /**
-   * 面向同组织已认证成员返回活跃成员轻量名单（仅含 userId 与 displayName，供云端建群与拉成员使用）。
+   * 面向同组织已认证成员返回活跃成员轻量名单（含 userId、displayName 与可选个人头像，供云端建群与拉成员使用）。
    * @author ding.shichen
    */
-  async listDirectoryMembers(orgId: string): Promise<Array<{ userId: string; displayName: string }>> {
-    const res = await this.db.query<{ user_id: string; display_name: string }>(
-      `SELECT m.user_id, u.display_name
+  async listDirectoryMembers(orgId: string): Promise<OrgDirectoryMember[]> {
+    const res = await this.db.query<{
+      user_id: string;
+      display_name: string;
+      avatar_kind: string | null;
+      avatar_preset_id: string | null;
+      avatar_color: string | null;
+      avatar_asset_id: string | null;
+    }>(
+      `SELECT m.user_id, u.display_name,
+              u.avatar_kind, u.avatar_preset_id, u.avatar_color, u.avatar_asset_id
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
        WHERE m.org_id = $1
@@ -422,10 +432,14 @@ export class OrgUserService {
        ORDER BY m.created_at ASC, m.user_id ASC`,
       [orgId]
     );
-    return res.rows.map((r) => ({
-      userId: r.user_id,
-      displayName: r.display_name || r.user_id
-    }));
+    return res.rows.map((r) => {
+      const avatar = mapUserAvatar(r);
+      return {
+        userId: r.user_id,
+        displayName: r.display_name || r.user_id,
+        ...(avatar ? { avatar } : {})
+      };
+    });
   }
 
   /**
@@ -440,7 +454,7 @@ export class OrgUserService {
       limit?: number;
       offset?: number;
     } = {}
-  ): Promise<{ items: Array<{ userId: string; displayName: string }>; total: number }> {
+  ): Promise<{ items: OrgDirectoryMember[]; total: number }> {
     const clauses = [
       "m.org_id = $1",
       "m.status = 'active'",
@@ -473,8 +487,16 @@ export class OrgUserService {
     );
     params.push(limit, offset);
 
-    const res = await this.db.query<{ user_id: string; display_name: string }>(
-      `SELECT m.user_id, u.display_name
+    const res = await this.db.query<{
+      user_id: string;
+      display_name: string;
+      avatar_kind: string | null;
+      avatar_preset_id: string | null;
+      avatar_color: string | null;
+      avatar_asset_id: string | null;
+    }>(
+      `SELECT m.user_id, u.display_name,
+              u.avatar_kind, u.avatar_preset_id, u.avatar_color, u.avatar_asset_id
        FROM cc_org_memberships m
        JOIN cc_users u ON u.id = m.user_id
        ${whereSql}
@@ -484,10 +506,14 @@ export class OrgUserService {
     );
 
     return {
-      items: res.rows.map((r) => ({
-        userId: r.user_id,
-        displayName: r.display_name || r.user_id
-      })),
+      items: res.rows.map((r) => {
+        const avatar = mapUserAvatar(r);
+        return {
+          userId: r.user_id,
+          displayName: r.display_name || r.user_id,
+          ...(avatar ? { avatar } : {})
+        };
+      }),
       total
     };
   }

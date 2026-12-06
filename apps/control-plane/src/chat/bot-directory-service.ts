@@ -5,6 +5,7 @@ import {
   type AdminBotProfile,
   type AdminBotStatus,
   type AdminBotSummary,
+  type BotAvatar,
   type BotAvatarInput,
   type BotAvatarUploadResponse,
   type BotDetail,
@@ -315,7 +316,7 @@ export class BotDirectoryService {
 
   async createBot(
     orgId: string,
-    owner: { userId: string; email: string; displayName: string },
+    owner: { userId: string; email: string; displayName: string; avatar?: BotAvatar },
     input: { name: string; instructions?: string; avatar?: BotAvatarInput }
   ): Promise<{ bot: BotDetail; session: SessionSummary }> {
     const name = input.name.trim();
@@ -400,7 +401,12 @@ export class BotDirectoryService {
       kind: "bot_dm",
       botId,
       participants: [
-        { type: "user", id: owner.userId, name: owner.displayName },
+        {
+          type: "user",
+          id: owner.userId,
+          name: owner.displayName,
+          ...(owner.avatar ? { avatar: owner.avatar } : {})
+        },
         { type: "bot", id: botId, name, avatar: mapBotAvatar(botRow) }
       ],
       status: "idle",

@@ -5,6 +5,7 @@ import { toIso } from "../errors.js";
 import {
   isEventVisibleToUser,
   mapBotAvatar,
+  mapUserAvatar,
   parseJsonValue,
   type BotRow,
   type ChatEventRow
@@ -409,48 +410,108 @@ export class ChatEventStore {
     envelopes: HarnessEventEnvelope[]
   ): Promise<HarnessEventEnvelope[]> {
     const botIds = new Set<string>();
+    const userIds = new Set<string>();
     for (const env of envelopes) {
       if (
         (env.event.type === "message.completed" || env.event.type === "message.user") &&
-        env.event.sender?.kind === "bot" &&
-        env.event.sender.id
+        env.event.sender?.id
       ) {
-        botIds.add(env.event.sender.id);
+        if (env.event.sender.kind === "bot") {
+          botIds.add(env.event.sender.id);
+        } else if (env.event.sender.kind === "user") {
+          userIds.add(env.event.sender.id);
+        }
       }
     }
-    if (botIds.size === 0) return envelopes;
+    if (botIds.size === 0 && userIds.size === 0) return envelopes;
 
-    const botRes = await this.db.query<
-      Pick<BotRow, "id" | "name" | "avatar_kind" | "avatar_preset_id" | "avatar_color" | "avatar_asset_id">
-    >(
-      `SELECT id, name, avatar_kind, avatar_preset_id, avatar_color, avatar_asset_id
-       FROM cc_bots
-       WHERE id = ANY($1::text[])`,
-      [Array.from(botIds)]
-    );
+    const [botRes, userRes] = await Promise.all([
+      botIds.size > 0
+        ? this.db.query<
+            Pick<BotRow, "id" | "name" | "avatar_kind" | "avatar_preset_id" | "avatar_color" | "avatar_asset_id">
+          >(
+            `SELECT id, name, avatar_kind, avatar_preset_id, avatar_color, avatar_asset_id
+             FROM cc_bots
+             WHERE id = ANY($1::text[])`,
+            [Array.from(botIds)]
+          )
+        : Promise.resolve({ rows: [] as Array<Pick<BotRow, "id" | "name" | "avatar_kind" | "avatar_preset_id" | "avatar_color" | "avatar_asset_id">> }),
+      userIds.size > 0
+        ? this.db.query<{
+            id: string;
+            display_name: string;
+            avatar_kind: string | null;
+            avatar_preset_id: string | null;
+            avatar_color: string | null;
+            avatar_asset_id: string | null;
+          }>(
+            `SELECT id, display_name, avatar_kind, avatar_preset_id, avatar_color, avatar_asset_id
+             FROM cc_users
+             WHERE id = ANY($1::text[])`,
+            [Array.from(userIds)]
+          )
+        : Promise.resolve({
+            rows: [] as Array<{
+              id: string;
+              display_name: string;
+              avatar_kind: string | null;
+              avatar_preset_id: string | null;
+              avatar_color: string | null;
+              avatar_asset_id: string | null;
+            }>
+          })
+    ]);
+
     const botMap = new Map(
       botRes.rows.map((b) => [b.id, { name: b.name, avatar: mapBotAvatar(b) }])
     );
-    if (botMap.size === 0) return envelopes;
+    const userMap = new Map(
+      userRes.rows.map((u) => [
+        u.id,
+        {
+          name: u.display_name,
+          avatar: mapUserAvatar(u)
+        }
+      ])
+    );
+    if (botMap.size === 0 && userMap.size === 0) return envelopes;
 
     return envelopes.map((env) => {
       if (
         (env.event.type === "message.completed" || env.event.type === "message.user") &&
-        env.event.sender?.kind === "bot"
+        env.event.sender?.id
       ) {
-        const latest = botMap.get(env.event.sender.id);
-        if (latest) {
-          return {
-            ...env,
-            event: {
-              ...env.event,
-              sender: {
-                ...env.event.sender,
-                name: latest.name,
-                avatar: latest.avatar
+        if (env.event.sender.kind === "bot") {
+          const latest = botMap.get(env.event.sender.id);
+          if (latest) {
+            return {
+              ...env,
+              event: {
+                ...env.event,
+                sender: {
+                  ...env.event.sender,
+                  name: latest.name,
+                  avatar: latest.avatar
+                }
               }
-            }
-          };
+            };
+          }
+        } else if (env.event.sender.kind === "user") {
+          const latestUser = userMap.get(env.event.sender.id);
+          if (latestUser) {
+            const { avatar: _dropped, ...restSender } = env.event.sender;
+            return {
+              ...env,
+              event: {
+                ...env.event,
+                sender: {
+                  ...restSender,
+                  name: latestUser.name || restSender.name,
+                  ...(latestUser.avatar ? { avatar: latestUser.avatar } : {})
+                }
+              }
+            };
+          }
         }
       }
       return env;

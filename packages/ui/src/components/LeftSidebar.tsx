@@ -924,6 +924,7 @@ export const LeftSidebar: React.FC = () => {
               <GroupAvatarView
                 participants={item.participants ?? []}
                 botsById={botsById}
+                usersById={orgMembersById}
                 size="sm"
                 className="mt-0.5"
                 testId={`sidebar-group-avatar-${item.id}`}
@@ -2158,7 +2159,18 @@ export const LeftSidebar: React.FC = () => {
             )
           }
         >
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+          {currentUser ? (
+            <ParticipantAvatarView
+              type="user"
+              seed={currentUser.id}
+              avatar={currentUser.avatar}
+              name={accountDisplayName}
+              size="xs"
+              testId="sidebar-account-avatar"
+            />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
+          )}
           <span
             data-testid="sidebar-account-name"
             className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
@@ -2611,6 +2623,7 @@ export const LeftSidebar: React.FC = () => {
                   >
                     <ParticipantAvatarView
                       type={cand.kind}
+                      seed={cand.kind === "user" ? cand.id : undefined}
                       avatar={cand.avatar}
                       name={cand.name}
                       size="sm"

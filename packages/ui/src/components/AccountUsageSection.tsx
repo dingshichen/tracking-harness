@@ -12,9 +12,10 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import type { MyQuotaStatusItem } from "@tracking-harness/protocol";
+import type { BotAvatar, MyQuotaStatusItem } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Button, Card, Input, Select } from "../primitives/index.js";
+import { BotAvatarPicker, ParticipantAvatarView, toBotAvatarInput } from "./BotAvatar.js";
 import { formatLlmLogStatusLabel, formatOrgRoleLabel } from "../utils/labels.js";
 import {
   formatTokenCount,
@@ -41,13 +42,16 @@ function getQuotaBarClass(percent: number): string {
   return "bg-accent";
 }
 
-function getUserInitials(name?: string | null, email?: string | null): string {
-  const source = (name || email || "U").trim();
-  const parts = source.split(/[\s._-]+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`.toUpperCase();
+function isSameAvatar(a?: BotAvatar | null, b?: BotAvatar | null): boolean {
+  if (!a && !b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "preset" && b.kind === "preset") {
+    return a.presetId === b.presetId && a.color === b.color;
   }
-  return source.slice(0, 2).toUpperCase();
+  if (a.kind === "upload" && b.kind === "upload") {
+    return a.avatarId === b.avatarId;
+  }
+  return false;
 }
 
 /**
@@ -80,6 +84,8 @@ export const AccountUsageSection: React.FC<{
     switchOrganization,
     revokeAuthSession,
     updateMyDisplayName,
+    updateMyProfile,
+    uploadUserAvatar,
     openControlCenterPortal,
     logoutFromControlCenter,
     setModalOpen
@@ -89,6 +95,11 @@ export const AccountUsageSection: React.FC<{
   const [nameDraft, setNameDraft] = useState(currentUser?.displayName ?? "");
   const [nameSaving, setNameSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
+  const [editingAvatar, setEditingAvatar] = useState(false);
+  const [avatarDraft, setAvatarDraft] = useState<BotAvatar | null>(currentUser?.avatar ?? null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [avatarSaving, setAvatarSaving] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
   const [orgSwitching, setOrgSwitching] = useState(false);
   const [orgError, setOrgError] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -97,6 +108,30 @@ export const AccountUsageSection: React.FC<{
   useEffect(() => {
     setNameDraft(currentUser?.displayName ?? "");
   }, [currentUser?.displayName]);
+
+  useEffect(() => {
+    if (!editingAvatar) {
+      setAvatarDraft(currentUser?.avatar ?? null);
+    }
+  }, [currentUser?.avatar, editingAvatar]);
+
+  const avatarDirty = !isSameAvatar(avatarDraft, currentUser?.avatar ?? null);
+
+  const handleSaveAvatar = async () => {
+    if (avatarSaving || avatarUploading || !avatarDirty) return;
+    setAvatarSaving(true);
+    setAvatarError(null);
+    try {
+      await updateMyProfile({
+        avatar: avatarDraft ? toBotAvatarInput(avatarDraft) : null
+      });
+      setEditingAvatar(false);
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAvatarSaving(false);
+    }
+  };
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -253,11 +288,14 @@ export const AccountUsageSection: React.FC<{
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-xs font-semibold bg-accent-soft text-accent"
-            >
-              {getUserInitials(currentUser?.displayName, currentUser?.email)}
-            </div>
+            <ParticipantAvatarView
+              type="user"
+              seed={currentUser?.id || currentUser?.email || "?"}
+              avatar={editingAvatar ? avatarDraft : currentUser?.avatar}
+              name={currentUser?.displayName || currentUser?.email || "?"}
+              size="lg"
+              testId="account-profile-avatar"
+            />
             <div className="min-w-0">
               {editingName ? (
                 <form onSubmit={(e) => void handleSaveName(e)} className="flex flex-wrap items-center gap-1.5">
@@ -334,6 +372,25 @@ export const AccountUsageSection: React.FC<{
             <Button
               variant="secondary"
               size="xs"
+              data-testid="account-edit-avatar-btn"
+              onClick={() => {
+                if (editingAvatar) {
+                  setEditingAvatar(false);
+                  setAvatarDraft(currentUser?.avatar ?? null);
+                  setAvatarError(null);
+                  return;
+                }
+                setAvatarDraft(currentUser?.avatar ?? null);
+                setAvatarError(null);
+                setEditingAvatar(true);
+              }}
+              className="px-2.5 py-1.5"
+            >
+              <span>{currentUser?.avatar ? "更换头像" : "设置头像"}</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => void openControlCenterPortal()}
               className="px-2.5 py-1.5"
             >
@@ -355,6 +412,74 @@ export const AccountUsageSection: React.FC<{
             </Button>
           </div>
         </div>
+
+        {editingAvatar && (
+          <div
+            data-testid="account-avatar-editor"
+            className="space-y-2.5 pt-2.5 border-t border-subtle"
+          >
+            <BotAvatarPicker
+              value={avatarDraft}
+              onUploadFile={uploadUserAvatar}
+              testIdPrefix="profile-avatar"
+              surfaceClassName="bg-elevated"
+              disabled={avatarSaving}
+              onChange={(next) => {
+                setAvatarDraft(next);
+                setAvatarError(null);
+              }}
+              onUploadingChange={setAvatarUploading}
+              onError={setAvatarError}
+            />
+            {avatarError && (
+              <div role="alert" className="text-[11px] text-danger">
+                {avatarError}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {(avatarDraft !== null || Boolean(currentUser?.avatar)) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="profile-avatar-clear-btn"
+                  disabled={avatarSaving || avatarUploading || avatarDraft === null}
+                  onClick={() => {
+                    setAvatarDraft(null);
+                    setAvatarError(null);
+                  }}
+                >
+                  恢复默认
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                data-testid="profile-avatar-cancel-btn"
+                disabled={avatarSaving}
+                onClick={() => {
+                  setEditingAvatar(false);
+                  setAvatarDraft(currentUser?.avatar ?? null);
+                  setAvatarError(null);
+                }}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                data-testid="profile-avatar-save-btn"
+                disabled={avatarSaving || avatarUploading || !avatarDirty}
+                onClick={() => void handleSaveAvatar()}
+              >
+                {avatarSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                <span>保存</span>
+              </Button>
+            </div>
+          </div>
+        )}
 
         <div
           className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-subtle"

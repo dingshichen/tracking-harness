@@ -108,6 +108,7 @@ import {
   type TraceStorageStats,
   type TurnCheckpoint,
   type TokenUsageSummary,
+  type UpdateMyProfileInput,
   type UsageDashboardStats,
   type UsageLogRecord,
   type ViewDensity,
@@ -1095,6 +1096,8 @@ export interface HarnessUiState {
   switchOrganization: (orgId: string) => Promise<void>;
   revokeAuthSession: (sessionId: string) => Promise<void>;
   updateMyDisplayName: (displayName: string) => Promise<AuthUser>;
+  updateMyProfile: (input: UpdateMyProfileInput) => Promise<AuthUser>;
+  uploadUserAvatar: (file: File) => Promise<BotAvatar>;
   syncLocalDaemonRuntimeContext: () => Promise<void>;
   ensureFreshLocalDaemonRuntimeContextIfNeeded: (targetModelId?: string) => Promise<void>;
   clearDeepLinkError: () => void;
@@ -5527,11 +5530,133 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
     if (!trimmed) {
       throw new Error("显示名称不能为空。");
     }
+    return get().updateMyProfile({ displayName: trimmed });
+  },
+
+  updateMyProfile: async (input: UpdateMyProfileInput) => {
+    const payload: UpdateMyProfileInput = {};
+    if (input.displayName !== undefined) {
+      const trimmed = input.displayName.trim();
+      if (!trimmed) {
+        throw new Error("显示名称不能为空。");
+      }
+      payload.displayName = trimmed;
+    }
+    if (input.avatar !== undefined) {
+      payload.avatar = input.avatar;
+    }
+    if (payload.displayName === undefined && payload.avatar === undefined) {
+      throw new Error("请提供需要更新的个人资料。");
+    }
+
     const { controlCenterClient, showToast } = get();
-    const updatedUser = await controlCenterClient.updateMyProfile({ displayName: trimmed });
-    set({ currentUser: updatedUser });
-    showToast("显示名称已更新");
+    const updatedUser = await controlCenterClient.updateMyProfile(payload);
+    const applyUserToSender = (sender: MessageSender | undefined): MessageSender | undefined => {
+      if (!sender || sender.kind !== "user" || sender.id !== updatedUser.id) return sender;
+      const { avatar: _oldAvatar, ...restSender } = sender;
+      return {
+        ...restSender,
+        name: updatedUser.displayName,
+        ...(updatedUser.avatar ? { avatar: updatedUser.avatar } : {})
+      };
+    };
+    const applyUserToEnvelope = (env: HarnessEventEnvelope | null): HarnessEventEnvelope | null => {
+      if (!env) return env;
+      const ev = env.event;
+      if (
+        (ev.type === "message.user" || ev.type === "message.completed") &&
+        ev.sender?.kind === "user" &&
+        ev.sender.id === updatedUser.id
+      ) {
+        return {
+          ...env,
+          event: {
+            ...ev,
+            sender: applyUserToSender(ev.sender)
+          }
+        };
+      }
+      return env;
+    };
+
+    set((s) => {
+      const hasSelfMember = s.orgMembers.some((m) => m.userId === updatedUser.id);
+      const nextOrgMembers = hasSelfMember
+        ? s.orgMembers.map((m) => {
+            if (m.userId !== updatedUser.id) return m;
+            const { avatar: _oldAvatar, ...restMember } = m;
+            return {
+              ...restMember,
+              displayName: updatedUser.displayName,
+              ...(updatedUser.avatar ? { avatar: updatedUser.avatar } : {})
+            };
+          })
+        : s.orgMembers;
+
+      return {
+        currentUser: updatedUser,
+        orgMembers: nextOrgMembers,
+        sessions: s.sessions.map((sess) => {
+          if (!sess.participants) return sess;
+          let changed = false;
+          const nextParticipants = sess.participants.map((part) => {
+            if (part.type !== "user" || part.id !== updatedUser.id) return part;
+            changed = true;
+            const { avatar: _oldAvatar, ...restPart } = part;
+            return {
+              ...restPart,
+              name: updatedUser.displayName,
+              ...(updatedUser.avatar ? { avatar: updatedUser.avatar } : {})
+            };
+          });
+          return changed ? { ...sess, participants: nextParticipants } : sess;
+        }),
+        messages: s.messages.map((msg) => {
+          const nextSender = applyUserToSender(msg.sender);
+          return nextSender !== msg.sender ? { ...msg, sender: nextSender } : msg;
+        }),
+        activeThreadRootEvent: applyUserToEnvelope(s.activeThreadRootEvent),
+        activeThreadEvents: s.activeThreadEvents.map((env) => applyUserToEnvelope(env) ?? env)
+      };
+    });
+    clearCloudSessionBuckets();
+    syncCurrentBucketMetaToCache(get());
+
+    if (payload.avatar !== undefined && payload.displayName === undefined) {
+      showToast(payload.avatar === null ? "已恢复默认头像" : "头像已更新");
+    } else if (payload.displayName !== undefined && payload.avatar === undefined) {
+      showToast("显示名称已更新");
+    } else {
+      showToast("个人资料已更新");
+    }
     return updatedUser;
+  },
+
+  uploadUserAvatar: async (file) => {
+    const { controlCenterClient, activeOrg, currentUser } = get();
+    const baseUrl = controlCenterClient.getBaseUrl();
+    const buffer =
+      typeof file.arrayBuffer === "function"
+        ? await file.arrayBuffer()
+        : await new Response(file).arrayBuffer();
+    const contentBase64 = arrayBufferToBase64(buffer);
+    const uploaded = await controlCenterClient.uploadUserAvatar({
+      contentBase64,
+      mimeType: file.type || undefined
+    });
+    const dataUrl = `data:${uploaded.mimeType};base64,${contentBase64}`;
+    if (
+      get().currentUser?.id === currentUser?.id &&
+      get().activeOrg?.id === activeOrg?.id &&
+      controlCenterClient.getBaseUrl() === baseUrl
+    ) {
+      seedBotAvatarCache(baseUrl, uploaded.url, dataUrl);
+    }
+    return {
+      kind: "upload",
+      avatarId: uploaded.avatarId,
+      url: uploaded.url
+    };
   },
 
   selectWorkspace: async (_workspaceId: string) => {
@@ -9225,7 +9350,8 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
             sender: {
               kind: "user",
               id: currentSender.id,
-              name: currentSender.displayName
+              name: currentSender.displayName,
+              ...(currentSender.avatar ? { avatar: currentSender.avatar } : {})
             }
           }
         : {}),
@@ -11208,9 +11334,60 @@ export const useHarnessStore = create<HarnessUiState>((set, get) => ({
       const nextBots = Array.isArray(botsRes)
         ? botsRes.filter((b) => !deletingBotIds.has(b.id) && !deletedBotIds.has(b.id))
         : null;
+      const memberMap = Array.isArray(membersRes)
+        ? new Map(membersRes.map((m) => [m.userId, m]))
+        : null;
+      const selfUpdated = s.currentUser && memberMap ? memberMap.get(s.currentUser.id) : undefined;
+      const nextCurrentUser = selfUpdated
+        ? (() => {
+            const { avatar: _oldAvatar, ...restUser } = s.currentUser!;
+            return {
+              ...restUser,
+              displayName: selfUpdated.displayName,
+              ...(selfUpdated.avatar ? { avatar: selfUpdated.avatar } : {})
+            };
+          })()
+        : s.currentUser;
+      const nextSessions = memberMap
+        ? s.sessions.map((sess) => {
+            if (!sess.participants) return sess;
+            let changed = false;
+            const nextParticipants = sess.participants.map((part) => {
+              if (part.type !== "user") return part;
+              const member = memberMap.get(part.id);
+              if (!member) return part;
+              changed = true;
+              const { avatar: _oldAvatar, ...restPart } = part;
+              return {
+                ...restPart,
+                name: member.displayName,
+                ...(member.avatar ? { avatar: member.avatar } : {})
+              };
+            });
+            return changed ? { ...sess, participants: nextParticipants } : sess;
+          })
+        : s.sessions;
+      const nextMessages = memberMap
+        ? s.messages.map((msg) => {
+            if (msg.sender?.kind !== "user") return msg;
+            const member = memberMap.get(msg.sender.id);
+            if (!member) return msg;
+            const { avatar: _oldAvatar, ...restSender } = msg.sender;
+            return {
+              ...msg,
+              sender: {
+                ...restSender,
+                name: member.displayName,
+                ...(member.avatar ? { avatar: member.avatar } : {})
+              }
+            };
+          })
+        : s.messages;
       return {
         ...(nextBots ? { bots: nextBots } : {}),
-        ...(Array.isArray(membersRes) ? { orgMembers: membersRes } : {})
+        ...(Array.isArray(membersRes) ? { orgMembers: membersRes } : {}),
+        ...(selfUpdated ? { currentUser: nextCurrentUser } : {}),
+        ...(memberMap ? { sessions: nextSessions, messages: nextMessages } : {})
       };
     });
   },

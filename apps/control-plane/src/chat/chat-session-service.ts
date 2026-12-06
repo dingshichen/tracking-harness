@@ -32,6 +32,7 @@ import {
   formatMessagePreview,
   isBotDisabled,
   mapBotAvatar,
+  mapUserAvatar,
   type BotRow,
   type ChatSessionRow
 } from "./types.js";
@@ -702,6 +703,10 @@ export class ChatSessionService {
       participant_id: string;
       added_by_user_id: string | null;
       user_name: string | null;
+      user_avatar_kind: string | null;
+      user_avatar_preset_id: string | null;
+      user_avatar_color: string | null;
+      user_avatar_asset_id: string | null;
       bot_name: string | null;
       avatar_kind: string | null;
       avatar_preset_id: string | null;
@@ -710,6 +715,10 @@ export class ChatSessionService {
     }>(
       `SELECT p.participant_type, p.participant_id, p.added_by_user_id,
               u.display_name AS user_name,
+              u.avatar_kind AS user_avatar_kind,
+              u.avatar_preset_id AS user_avatar_preset_id,
+              u.avatar_color AS user_avatar_color,
+              u.avatar_asset_id AS user_avatar_asset_id,
               b.name AS bot_name,
               b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id
        FROM cc_session_participants p
@@ -728,11 +737,21 @@ export class ChatSessionService {
           !(r.participant_type === "user" && r.participant_id === opts?.viewerUserId) &&
           (opts?.groupOwnerUserId === opts?.viewerUserId ||
             r.added_by_user_id === opts?.viewerUserId);
+        const userAvatar =
+          r.participant_type === "user"
+            ? mapUserAvatar({
+                avatar_kind: r.user_avatar_kind,
+                avatar_preset_id: r.user_avatar_preset_id,
+                avatar_color: r.user_avatar_color,
+                avatar_asset_id: r.user_avatar_asset_id
+              })
+            : undefined;
+        const avatar = r.participant_type === "bot" ? mapBotAvatar(r) : userAvatar;
         return {
           type: r.participant_type,
           id: r.participant_id,
           name: r.participant_type === "user" ? r.user_name! : r.bot_name!,
-          ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
+          ...(avatar ? { avatar } : {}),
           ...(opts?.viewerUserId ? { canRemove } : {})
         };
       });
@@ -830,6 +849,10 @@ export class ChatSessionService {
       participant_id: string;
       added_by_user_id: string | null;
       user_name: string | null;
+      user_avatar_kind: string | null;
+      user_avatar_preset_id: string | null;
+      user_avatar_color: string | null;
+      user_avatar_asset_id: string | null;
       bot_name: string | null;
       avatar_kind: string | null;
       avatar_preset_id: string | null;
@@ -837,7 +860,12 @@ export class ChatSessionService {
       avatar_asset_id: string | null;
     }>(
       `SELECT p.session_id, p.participant_type, p.participant_id, p.added_by_user_id,
-              u.display_name AS user_name, b.name AS bot_name,
+              u.display_name AS user_name,
+              u.avatar_kind AS user_avatar_kind,
+              u.avatar_preset_id AS user_avatar_preset_id,
+              u.avatar_color AS user_avatar_color,
+              u.avatar_asset_id AS user_avatar_asset_id,
+              b.name AS bot_name,
               b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id
        FROM cc_session_participants p
        LEFT JOIN cc_users u ON p.participant_type = 'user' AND u.id = p.participant_id
@@ -860,11 +888,21 @@ export class ChatSessionService {
         Boolean(groupOwner) &&
         !(r.participant_type === "user" && r.participant_id === userId) &&
         (groupOwner === userId || r.added_by_user_id === userId);
+      const userAvatar =
+        r.participant_type === "user"
+          ? mapUserAvatar({
+              avatar_kind: r.user_avatar_kind,
+              avatar_preset_id: r.user_avatar_preset_id,
+              avatar_color: r.user_avatar_color,
+              avatar_asset_id: r.user_avatar_asset_id
+            })
+          : undefined;
+      const avatar = r.participant_type === "bot" ? mapBotAvatar(r) : userAvatar;
       list.push({
         type: r.participant_type,
         id: r.participant_id,
         name,
-        ...(r.participant_type === "bot" ? { avatar: mapBotAvatar(r) } : {}),
+        ...(avatar ? { avatar } : {}),
         canRemove
       });
       partBySession.set(r.session_id, list);

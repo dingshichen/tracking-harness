@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ArtifactRecordSchema } from "./events.js";
 import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
+  BotAvatarInputSchema,
   BotAvatarSchema,
   BotShareScopeSchema,
   DiscoveredModelSchema,
@@ -128,6 +129,7 @@ export const AuthUserSchema = z.object({
   id: z.string(),
   email: z.string().email(),
   displayName: z.string(),
+  avatar: BotAvatarSchema.optional(),
   platformRole: PlatformRoleSchema,
   status: UserStatusSchema,
   lastLoginAt: z.string().nullable().optional(),
@@ -1169,9 +1171,14 @@ export type SsoExchangeRequest = z.infer<typeof SsoExchangeRequestSchema>;
  * 普通用户更新个人资料请求数据结构 Schema。
  * @author ding.shichen
  */
-export const UpdateMyProfileInputSchema = z.object({
-  displayName: z.string().trim().min(1).max(80)
-});
+export const UpdateMyProfileInputSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(80).optional(),
+    avatar: BotAvatarInputSchema.nullable().optional()
+  })
+  .refine((val) => val.displayName !== undefined || val.avatar !== undefined, {
+    message: "At least one profile field is required."
+  });
 /**
  * 普通用户更新个人资料请求类型。
  * @author ding.shichen

@@ -7653,7 +7653,7 @@ async function main() {
         await selectCustomOption(
           page,
           page.locator('[data-select-trigger="true"][aria-label="执行权限模式"]'),
-          "ask"
+          "manual"
         );
         await sendPrompt(page, "[write:/remote-approval-173.md] 跨设备审批门禁验证");
 
@@ -25310,6 +25310,373 @@ async function main() {
         }
         for (const bId of createdBotIds40) {
           await rpcCloud40("bot.delete", { botId: bId }, "40-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 41. Issue #404：成员个人资料头像设置与通讯录/一对一/群聊/消息同步共享
+    await runScenario(scenarios, "41-member-profile-avatar", async () => {
+      const rpcCloud41 = async (method, params = {}, id = `41-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`41 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix41 = Date.now();
+      const peerCreds41 = {
+        email: `e2e-avatar-peer-${suffix41}@tracking-harness.dev`,
+        displayName: "验收同事404",
+        password: "AvatarPeer404!",
+        orgRole: "member"
+      };
+
+      let ctx41Admin = null;
+      let ctx41Peer = null;
+      const createdSessionIds41 = [];
+
+      const ssoLoginPage41 = async (context, email, password, tag) => {
+        const p = await context.newPage();
+        attachListeners(p, tag);
+        await p.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await p.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup] = await Promise.all([
+          context.waitForEvent("page", { timeout: 15_000 }),
+          p.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup.locator('input[aria-label="邮箱"]').fill(email);
+        await popup.locator('input[aria-label="密码"]').fill(password);
+        await popup.locator('button[type="submit"]').click();
+        await p.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+        return p;
+      };
+
+      try {
+        const adminMeRes = await fetch(`${controlPlaneUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        if (!adminMeRes.ok) {
+          throw new Error(`41 获取管理员档案失败: HTTP ${adminMeRes.status}`);
+        }
+        const adminMe = await adminMeRes.json();
+        const adminUserId = adminMe.user.id;
+        const adminDisplayName = adminMe.user.displayName;
+
+        const createPeerRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(peerCreds41)
+        });
+        if (!createPeerRes.ok) {
+          throw new Error(`41 创建同组织同事账号失败: HTTP ${createPeerRes.status}`);
+        }
+        const peerUserCreated = await createPeerRes.json();
+        const peerUserId = peerUserCreated.userId || peerUserCreated.id;
+
+        const dmSession41 = await rpcCloud41(
+          "session.create",
+          { kind: "user_dm", peerUserId },
+          "41-create-dm"
+        );
+        createdSessionIds41.push(dmSession41.id);
+        await rpcCloud41(
+          "session.send",
+          { sessionId: dmSession41.id, content: "一对一头像共享校验消息" },
+          "41-send-dm"
+        );
+
+        const groupSession41 = await rpcCloud41(
+          "session.create",
+          {
+            kind: "group",
+            title: "头像共享群404",
+            participantUserIds: [peerUserId],
+            participantBotIds: []
+          },
+          "41-create-group"
+        );
+        createdSessionIds41.push(groupSession41.id);
+        await rpcCloud41(
+          "session.send",
+          { sessionId: groupSession41.id, content: "群聊头像共享校验消息" },
+          "41-send-group"
+        );
+
+        // 1. 管理员登录设置个人头像：先校验未设置时展示首字圆标，再设置预置头像、最后上传图片
+        ctx41Admin = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const adminPage = await ssoLoginPage41(
+          ctx41Admin,
+          e2eCredentials.email,
+          e2eCredentials.password,
+          "web-41-admin"
+        );
+
+        await adminPage.locator('button[title="设置"]').click();
+        const settingsDialog = adminPage.locator('div[role="dialog"][aria-label="设置"]');
+        await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
+        await settingsDialog.locator('[data-testid="settings-nav-account"]').click();
+        await settingsDialog.locator('[data-testid="account-profile-avatar"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const initialKind = await settingsDialog
+          .locator('[data-testid="account-profile-avatar"]')
+          .getAttribute("data-participant-avatar-kind");
+        if (initialKind !== "initial") {
+          throw new Error(`41 未设置个人头像时应渲染首字圆标，实际: ${initialKind}`);
+        }
+
+        await settingsDialog.locator('[data-testid="account-edit-avatar-btn"]').click();
+        await settingsDialog.locator('[data-testid="account-avatar-editor"]').waitFor({ state: "visible", timeout: 5_000 });
+        await settingsDialog.locator('[data-testid="profile-avatar-preset-compass"]').click();
+        await settingsDialog.locator('[data-testid="profile-avatar-color-ocean"]').click();
+
+        const savePresetPromise = adminPage.waitForResponse(
+          (res) => res.url().endsWith("/api/me/profile") && res.request().method() === "PATCH",
+          { timeout: 10_000 }
+        );
+        await settingsDialog.locator('[data-testid="profile-avatar-save-btn"]').click();
+        const savePresetRes = await savePresetPromise;
+        if (savePresetRes.status() !== 200) {
+          throw new Error(`41 保存预置个人头像失败: HTTP ${savePresetRes.status()}`);
+        }
+        await settingsDialog.locator('[data-testid="account-avatar-editor"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+        const presetCheck = await adminPage.evaluate(() => {
+          const prof = document.querySelector('[data-testid="account-profile-avatar"]');
+          const side = document.querySelector('[data-testid="sidebar-account-avatar"]');
+          return {
+            profPreset: prof?.getAttribute("data-bot-avatar-preset"),
+            profColor: prof?.getAttribute("data-bot-avatar-color"),
+            sidePreset: side?.getAttribute("data-bot-avatar-preset"),
+            sideColor: side?.getAttribute("data-bot-avatar-color")
+          };
+        });
+        if (
+          presetCheck.profPreset !== "compass" ||
+          presetCheck.profColor !== "ocean" ||
+          presetCheck.sidePreset !== "compass" ||
+          presetCheck.sideColor !== "ocean"
+        ) {
+          throw new Error(`41 保存预置个人头像后展示异常: ${JSON.stringify(presetCheck)}`);
+        }
+
+        const dialogTelemetry41 = await collectDomTelemetry(adminPage);
+        if (dialogTelemetry41.horizontalOverflowPx > 0 || dialogTelemetry41.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`41 个人资料设置弹窗遥测异常: ${JSON.stringify(dialogTelemetry41)}`);
+        }
+        const presetShot41 = await snap(adminPage, "41a-profile-avatar-preset-light.png");
+
+        // 上传 PNG 并保存
+        await settingsDialog.locator('[data-testid="account-edit-avatar-btn"]').click();
+        await settingsDialog.locator('[data-testid="account-avatar-editor"]').waitFor({ state: "visible", timeout: 5_000 });
+        const uploadPngBuf41 = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGNQTX79nxLMMGrAqAGjBgwXAwBTenIf6qOsqQAAAABJRU5ErkJggg==",
+          "base64"
+        );
+        const uploadAvatarPromise = adminPage.waitForResponse(
+          (res) => res.url().endsWith("/api/user-avatars") && res.request().method() === "POST",
+          { timeout: 10_000 }
+        );
+        await settingsDialog.locator('[data-testid="profile-avatar-file-input"]').setInputFiles({
+          name: "member-avatar.png",
+          mimeType: "image/png",
+          buffer: uploadPngBuf41
+        });
+        const uploadAvatarRes = await uploadAvatarPromise;
+        if (uploadAvatarRes.status() !== 200) {
+          throw new Error(`41 上传个人头像失败: HTTP ${uploadAvatarRes.status()}`);
+        }
+        await adminPage.waitForFunction(
+          () => {
+            const img = document.querySelector('[data-testid="account-profile-avatar"] img');
+            return Boolean(img && img.complete && img.naturalWidth > 0);
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        const saveUploadPromise = adminPage.waitForResponse(
+          (res) => res.url().endsWith("/api/me/profile") && res.request().method() === "PATCH",
+          { timeout: 10_000 }
+        );
+        await settingsDialog.locator('[data-testid="profile-avatar-save-btn"]').click();
+        const saveUploadRes = await saveUploadPromise;
+        if (saveUploadRes.status() !== 200) {
+          throw new Error(`41 保存上传个人头像失败: HTTP ${saveUploadRes.status()}`);
+        }
+        await settingsDialog.locator('[data-testid="account-avatar-editor"]').waitFor({ state: "hidden", timeout: 5_000 });
+
+        const savedMeRes = await fetch(`${controlPlaneUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${e2eAuth.accessToken}` }
+        });
+        const savedMe = await savedMeRes.json();
+        if (savedMe.user?.avatar?.kind !== "upload" || !savedMe.user?.avatar?.avatarId || !savedMe.user?.avatar?.url) {
+          throw new Error(`41 保存后 /api/auth/me 未持久化上传头像: ${JSON.stringify(savedMe.user?.avatar)}`);
+        }
+        const savedAvatarId41 = savedMe.user.avatar.avatarId;
+
+        // Node 侧验证安全边界（不污染页面 httpErrors）
+        const spoofedUserUploadRes = await fetch(`${controlPlaneUrl}/api/user-avatars`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({
+            contentBase64: Buffer.from("fake-png-404").toString("base64"),
+            mimeType: "image/png"
+          })
+        });
+        if (spoofedUserUploadRes.status !== 400) {
+          throw new Error(`41 服务端应拒收伪造 PNG 魔数个人头像 (status=${spoofedUserUploadRes.status})`);
+        }
+        const unauthUserAvatarRes = await fetch(`${controlPlaneUrl}${savedMe.user.avatar.url}`);
+        if (unauthUserAvatarRes.status !== 401) {
+          throw new Error(`41 未登录读取个人上传头像应返回 401 (status=${unauthUserAvatarRes.status})`);
+        }
+
+        // 2. 同组织第二位成员（peer41）登录查看：通讯录、一对一、群聊、消息旁与成员名单共享同一张上传头像
+        ctx41Peer = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const peerPage = await ssoLoginPage41(
+          ctx41Peer,
+          peerCreds41.email,
+          peerCreds41.password,
+          "web-41-peer"
+        );
+        const peerSidebar = peerPage.locator('aside[aria-label="左侧导航栏"]');
+
+        // 2a) 通讯录展示管理员上传头像
+        await peerSidebar.locator('[data-testid="sidebar-contacts-btn"]').click();
+        const contactsPop = peerPage.locator('[data-testid="contacts-popover"]');
+        await contactsPop.waitFor({ state: "visible", timeout: 5_000 });
+        await contactsPop.locator(`[data-testid="contacts-member-item-${adminUserId}"]`).waitFor({ state: "visible", timeout: 8_000 });
+        await peerPage.waitForFunction(
+          ({ uid, avatarId }) => {
+            const item = document.querySelector(`[data-testid="contacts-member-item-${uid}"]`);
+            const box = item?.querySelector(`[data-bot-avatar-id="${avatarId}"]`);
+            const img = box?.querySelector("img");
+            return Boolean(img && img.complete && img.naturalWidth > 0);
+          },
+          { uid: adminUserId, avatarId: savedAvatarId41 },
+          { timeout: 10_000 }
+        );
+        await peerPage.keyboard.press("Escape");
+        await contactsPop.waitFor({ state: "hidden", timeout: 3_000 });
+
+        // 2b) 一对一会话：侧栏、顶栏、详情、消息旁均使用同一张上传头像，且顶栏/详情不触发编辑
+        await peerSidebar.locator(`[data-session-id="${dmSession41.id}"] button`).first().click();
+        await peerPage.waitForFunction(
+          ({ title, dmSid, avatarId }) => {
+            const hdrTitle = (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").trim();
+            const imgOk = (root) => {
+              const el = root?.getAttribute("data-bot-avatar-id") === avatarId ? root : root?.querySelector(`[data-bot-avatar-id="${avatarId}"]`);
+              const img = el?.querySelector("img");
+              return Boolean(img && img.complete && img.naturalWidth > 0);
+            };
+            const sideEl = document.querySelector(`[data-testid="sidebar-user-avatar-${dmSid}"]`);
+            const hdrEl = document.querySelector('[data-testid="header-im-user-avatar"]');
+            const detailEl = document.querySelector('[data-testid="im-detail-user-avatar"]');
+            const dmMsgEl = document.querySelector('[data-testid^="dm-msg-sender-avatar-"]');
+            return hdrTitle === title && imgOk(sideEl) && imgOk(hdrEl) && imgOk(detailEl) && imgOk(dmMsgEl);
+          },
+          { title: adminDisplayName, dmSid: dmSession41.id, avatarId: savedAvatarId41 },
+          { timeout: 15_000 }
+        );
+
+        await peerPage.locator('[data-testid="header-im-user-avatar"]').click();
+        await peerPage.locator('[data-testid="im-detail-user-avatar"]').click();
+        if (
+          (await peerPage.locator('[data-testid="account-avatar-editor"]').count()) !== 0 ||
+          (await peerPage.locator('div[role="dialog"][aria-label="设置"]').count()) !== 0
+        ) {
+          throw new Error("41 点击一对一顶栏或右侧详情头像不应变成修改个人头像入口");
+        }
+
+        // 2c) 群聊：侧栏群复合头像、顶栏、群顶栏成员堆、群消息旁、右侧成员名单均使用同一张上传头像
+        await peerSidebar.locator(`[data-session-id="${groupSession41.id}"] button`).first().click();
+        await peerPage.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("头像共享群404"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await peerPage.locator('[data-testid="header-group-members-btn"]').click();
+        await peerPage.locator('[data-testid="im-right-panel-members"]').waitFor({ state: "visible", timeout: 5_000 });
+        if (
+          (await peerPage.locator('[data-testid="account-avatar-editor"]').count()) !== 0 ||
+          (await peerPage.locator('div[role="dialog"][aria-label="设置"]').count()) !== 0
+        ) {
+          throw new Error("41 点击群顶栏成员堆不应变成修改个人头像入口");
+        }
+
+        await peerPage.waitForFunction(
+          ({ grpSid, uid, avatarId }) => {
+            const hasImg = (root) => {
+              if (!root) return false;
+              const match = root.getAttribute("data-bot-avatar-id") === avatarId
+                ? root
+                : root.querySelector(`[data-bot-avatar-id="${avatarId}"]`);
+              const img = match?.querySelector("img");
+              return Boolean(img && img.complete && img.naturalWidth > 0);
+            };
+            const sideGrp = document.querySelector(`[data-testid="sidebar-group-avatar-${grpSid}"]`);
+            const hdrGrp = document.querySelector('[data-testid="header-im-group-avatar"]');
+            const hdrMembers = document.querySelector('[data-testid="header-group-members-btn"]');
+            const grpMsg = document.querySelector('[data-testid^="group-msg-sender-"]');
+            const memberRow = document.querySelector(`[data-testid="group-member-row-user-${uid}"]`);
+            return (
+              hasImg(sideGrp) &&
+              hasImg(hdrGrp) &&
+              hasImg(hdrMembers) &&
+              hasImg(grpMsg) &&
+              hasImg(memberRow)
+            );
+          },
+          { grpSid: groupSession41.id, uid: adminUserId, avatarId: savedAvatarId41 },
+          { timeout: 15_000 }
+        );
+
+        const sharedTelemetry41 = await collectDomTelemetry(peerPage);
+        if (
+          sharedTelemetry41.horizontalOverflowPx > 0 ||
+          sharedTelemetry41.unlabeledVisibleButtonsCount > 0 ||
+          !sharedTelemetry41.conversationVisible
+        ) {
+          throw new Error(`41 群聊共享头像主界面遥测异常: ${JSON.stringify(sharedTelemetry41)}`);
+        }
+        const sharedShot41 = await snap(peerPage, "41b-member-avatar-shared-im.png");
+
+        return {
+          presetShot: presetShot41,
+          sharedShot: sharedShot41,
+          dialogTelemetry: dialogTelemetry41,
+          telemetry: sharedTelemetry41
+        };
+      } finally {
+        if (ctx41Peer) await ctx41Peer.close().catch(() => {});
+        if (ctx41Admin) await ctx41Admin.close().catch(() => {});
+        await fetch(`${controlPlaneUrl}/api/me/profile`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify({ avatar: null })
+        }).catch(() => {});
+        for (const sid of createdSessionIds41) {
+          await rpcCloud41("session.delete", { sessionId: sid }, "41-clean-session").catch(() => {});
         }
       }
     });

@@ -741,7 +741,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       try {
         const created = await deps.superagentOrchestrator.botDirectory.createBot(
           ctx.activeOrg.id,
-          { userId: ctx.user.id, email: ctx.user.email, displayName: ctx.user.displayName },
+          {
+            userId: ctx.user.id,
+            email: ctx.user.email,
+            displayName: ctx.user.displayName,
+            ...(ctx.user.avatar ? { avatar: ctx.user.avatar } : {})
+          },
           parsed.data
         );
         return sendJsonRpcResult(reply, rpcId, created);

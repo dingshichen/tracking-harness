@@ -236,6 +236,13 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
     }
     return map;
   }, [bots]);
+  const usersById = useMemo(() => {
+    const map = new Map<string, (typeof orgMembers)[number]>();
+    for (const member of orgMembers) {
+      map.set(member.userId, member);
+    }
+    return map;
+  }, [orgMembers]);
 
   const allEntries = useMemo<ForwardTargetEntry[]>(() => {
     const entries: ForwardTargetEntry[] = [];
@@ -523,6 +530,7 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
                   <GroupAvatarView
                     participants={grp.participants ?? []}
                     botsById={botsById}
+                    usersById={usersById}
                     size="sm"
                   />
                   <span className="min-w-0 flex-1 truncate">{grp.title}</span>

@@ -95,7 +95,13 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     if (!deps.orgUserService) {
       const selfOnly = excludeSelf
         ? []
-        : [{ userId: ctx.user.id, displayName: ctx.user.displayName }];
+        : [
+            {
+              userId: ctx.user.id,
+              displayName: ctx.user.displayName,
+              ...(ctx.user.avatar ? { avatar: ctx.user.avatar } : {})
+            }
+          ];
       if (isPaginated) {
         const filtered = q.query?.trim()
           ? selfOnly.filter((m) =>
@@ -282,6 +288,27 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
   app.get("/api/me/quotas", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     return deps.quotaUsageService.getUserQuotaStatuses(ctx.activeOrg.id, ctx.user.id);
+  });
+
+  app.post("/api/user-avatars", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const body = (req.body ?? {}) as { contentBase64?: unknown; mimeType?: unknown };
+    const uploaded = await deps.authService.uploadUserAvatar(ctx, {
+      contentBase64: typeof body.contentBase64 === "string" ? body.contentBase64 : "",
+      mimeType: typeof body.mimeType === "string" ? body.mimeType : undefined
+    });
+    return reply.status(200).send(uploaded);
+  });
+
+  app.get("/api/user-avatars/:avatarId", async (req, reply) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const { avatarId } = req.params as { avatarId: string };
+    const asset = await deps.authService.getUserAvatarAsset(ctx, avatarId);
+    reply.header("Content-Type", asset.mimeType);
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    reply.header("Cache-Control", "private, no-store");
+    return reply.status(200).send(asset.buffer);
   });
 
   app.patch("/api/me/profile", async (req) => {

@@ -85,6 +85,7 @@ export interface ChatEventRow extends Record<string, unknown> {
 
 export const BOT_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 export const BOT_AVATAR_ID_RE = /^avt_[a-zA-Z0-9_-]{8,80}$/;
+export const USER_AVATAR_ID_RE = /^uavt_[a-zA-Z0-9_-]{8,80}$/;
 export const BOT_AVATAR_PRESET_SET = new Set<string>(BOT_AVATAR_PRESET_IDS);
 export const BOT_AVATAR_COLOR_SET = new Set<string>(BOT_AVATAR_COLORS);
 export const BOT_AVATAR_DECLARED_MIMES = new Set<string>([
@@ -167,6 +168,43 @@ export function detectBotAvatarMime(
 
 export function buildBotAvatarUrl(avatarId: string): string {
   return `/api/bot-avatars/${encodeURIComponent(avatarId)}`;
+}
+
+export function buildUserAvatarUrl(avatarId: string): string {
+  return `/api/user-avatars/${encodeURIComponent(avatarId)}`;
+}
+
+/**
+ * 将数据库中的用户头像列映射为标准轻量头像结构；未设置时返回 undefined，以便界面退回首字圆标。
+ * @author ding.shichen
+ */
+export function mapUserAvatar(row: {
+  avatar_kind?: string | null;
+  avatar_preset_id?: string | null;
+  avatar_color?: string | null;
+  avatar_asset_id?: string | null;
+}): BotAvatar | undefined {
+  if (row.avatar_kind === "upload" && row.avatar_asset_id) {
+    return {
+      kind: "upload",
+      avatarId: row.avatar_asset_id,
+      url: buildUserAvatarUrl(row.avatar_asset_id)
+    };
+  }
+  if (
+    row.avatar_kind === "preset" &&
+    row.avatar_preset_id &&
+    BOT_AVATAR_PRESET_SET.has(row.avatar_preset_id) &&
+    row.avatar_color &&
+    BOT_AVATAR_COLOR_SET.has(row.avatar_color)
+  ) {
+    return {
+      kind: "preset",
+      presetId: row.avatar_preset_id as BotAvatarPresetId,
+      color: row.avatar_color as BotAvatarColor
+    };
+  }
+  return undefined;
 }
 
 export function mapBotAvatar(row: {

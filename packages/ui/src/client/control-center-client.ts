@@ -628,11 +628,28 @@ export class ControlCenterClient {
   }
 
   /**
-   * 携带认证凭据拉取已持久化于中控的 Bot 上传头像二进制内容（仅允许同源相对路径，不向外部域暴露 Token）。
+   * 上传当前登录成员的个人自定义头像图片。
+   * @author ding.shichen
+   */
+  async uploadUserAvatar(input: {
+    contentBase64: string;
+    mimeType?: string;
+  }): Promise<BotAvatarUploadResponse> {
+    return this.request<BotAvatarUploadResponse>("/api/user-avatars", {
+      method: "POST",
+      body: JSON.stringify(input)
+    });
+  }
+
+  /**
+   * 携带认证凭据拉取已持久化于中控的 Bot 或成员上传头像二进制内容（仅允许同源相对路径，不向外部域暴露 Token）。
    * @author ding.shichen
    */
   async fetchBotAvatarBlob(avatarPath: string, retryOn401 = true): Promise<Blob | null> {
-    if (!avatarPath.startsWith("/api/bot-avatars/")) {
+    if (
+      !avatarPath.startsWith("/api/bot-avatars/") &&
+      !avatarPath.startsWith("/api/user-avatars/")
+    ) {
       return null;
     }
     const headers = new Headers();

@@ -59,7 +59,10 @@ export async function loadBotAvatarUrl(
   if (avatarUrl.startsWith("data:") || avatarUrl.startsWith("blob:")) {
     return avatarUrl;
   }
-  if (!avatarUrl.startsWith("/api/bot-avatars/")) {
+  if (
+    !avatarUrl.startsWith("/api/bot-avatars/") &&
+    !avatarUrl.startsWith("/api/user-avatars/")
+  ) {
     return null;
   }
 
