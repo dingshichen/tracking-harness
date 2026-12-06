@@ -7885,7 +7885,7 @@ describe("cloud bot & group chat workbench UI", () => {
             toolCallId: "tc_direct_write_362",
             toolName: "write_file",
             category: "file" as const,
-            args: { file_path: "/work/written-by-tool.md" },
+            args: { file_path: "/work/written-by-tool.md", delivery_role: "final" },
             status: "complete" as const,
             result: "wrote /work/written-by-tool.md",
             startedAt: "2026-12-05T09:29:30.000Z"
@@ -8805,6 +8805,531 @@ describe("cloud bot & group chat workbench UI", () => {
         executionMode: "local-daemon",
         authStatus: "unauthenticated",
         client: undefined,
+        sessions: [],
+        activeSessionId: null,
+        lastSeenSeq: 0,
+        rightInspectorOpen: false,
+        sessionLibraryFiles: [],
+        sessionLibrarySessionId: null,
+        imLibraryPreviewFile: null,
+        messages: [],
+        artifacts: [],
+        bots: []
+      });
+    }
+  });
+
+  it("surfaces only final deliverables without draft flicker or extra toggles across workbench, bot_dm, and group (#388)", async () => {
+    const origClient = useHarnessStore.getState().client;
+    const directSess: SessionSummary = {
+      id: "sess_wb_388",
+      title: "工作台终稿测试",
+      kind: "direct",
+      status: "running",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-06T09:00:00.000Z",
+      updatedAt: "2026-12-06T09:00:00.000Z"
+    };
+    const botDmSess: SessionSummary = {
+      id: "sess_bot_388",
+      title: "终稿助手",
+      kind: "bot_dm",
+      botId: "bot_388",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-06T09:00:00.000Z",
+      updatedAt: "2026-12-06T09:00:00.000Z"
+    };
+    const groupSess: SessionSummary = {
+      id: "sess_grp_388",
+      title: "终稿协同群",
+      kind: "group",
+      botId: "bot_388",
+      participants: [
+        { type: "user", id: "usr_self_388", name: "丁先生" },
+        { type: "bot", id: "bot_388", name: "终稿助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-06T09:00:00.000Z",
+      updatedAt: "2026-12-06T09:00:00.000Z"
+    };
+
+    const userAtt = {
+      id: "att_user_388",
+      kind: "file" as const,
+      name: "draft-user-upload.md",
+      path: "/.tracking-harness/uploads/draft-user-upload.md",
+      mimeType: "text/markdown",
+      sizeBytes: 120
+    };
+
+    const clientMock = {
+      call: vi.fn(async () => ({}))
+    };
+
+    const defaultBridge = createBrowserPlatformBridge();
+
+    const assertNoForbiddenCopy = () => {
+      const bodyText = document.body.textContent ?? "";
+      for (const forbidden of [
+        "中间产物",
+        "中间文件",
+        "中间稿",
+        "已隐藏中间稿",
+        "可在资料库查看",
+        "显示中间产物"
+      ]) {
+        expect(bodyText).not.toContain(forbidden);
+      }
+    };
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        currentUser: {
+          id: "usr_self_388",
+          email: "ding@test.local",
+          displayName: "丁先生",
+          platformRole: "user",
+          status: "active",
+          createdAt: "2026-12-06T00:00:00.000Z"
+        },
+        client: clientMock as unknown as typeof origClient,
+        sessions: [directSess, botDmSess, groupSess],
+        activeSessionId: directSess.id,
+        activeSessionStatus: "running",
+        rightInspectorOpen: false,
+        activeArtifactId: null,
+        activeArtifactFile: null,
+        openPanels: [],
+        artifacts: [],
+        sessionLibraryFiles: [],
+        sessionLibrarySessionId: null,
+        bots: [
+          {
+            id: "bot_388",
+            name: "终稿助手",
+            dmSessionId: botDmSess.id,
+            isOwner: true,
+            createdAt: "2026-12-06T00:00:00.000Z",
+            updatedAt: "2026-12-06T00:00:00.000Z"
+          }
+        ],
+        messages: [
+          {
+            id: "msg_u_wb_388",
+            role: "user",
+            text: "请输出正式交付报告和看板",
+            attachments: [userAtt],
+            toolCalls: [],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-12-06T09:00:00.000Z",
+            isStreaming: false,
+            seq: 1
+          },
+          {
+            id: "msg_a_wb_388",
+            role: "assistant",
+            text: "",
+            toolCalls: [],
+            diffs: [],
+            artifacts: [],
+            createdAt: "2026-12-06T09:00:01.000Z",
+            isStreaming: true,
+            seq: 2
+          }
+        ],
+        lastSeenSeq: 2
+      });
+
+      render(<WorkbenchLayout platformBridge={defaultBridge} />);
+
+      // 1. 工作台回合进行中收到名为 final-lookalike.md 的 intermediate 文件与 intermediate artifact：零闪烁，不弹右侧预览
+      act(() => {
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 3,
+          sessionId: directSess.id,
+          runId: "run_wb_388",
+          timestamp: "2026-12-06T09:00:02.000Z",
+          event: {
+            type: "file.produced",
+            file: {
+              fileId: "f_wb_scratch",
+              path: "/final-lookalike.md",
+              name: "final-lookalike.md",
+              category: "page",
+              deliveryRole: "intermediate",
+              deliverableId: "deliv_wb_scratch",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:00:02.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 4,
+          sessionId: directSess.id,
+          runId: "run_wb_388",
+          timestamp: "2026-12-06T09:00:03.000Z",
+          event: {
+            type: "artifact.emitted",
+            artifact: {
+              artifactId: "art_wb_scratch",
+              title: "final-artifact-scratch",
+              kind: "markdown",
+              content: "scratch",
+              version: 1,
+              deliveryRole: "intermediate",
+              deliverableId: "deliv_wb_scratch_art",
+              createdAt: "2026-12-06T09:00:03.000Z"
+            }
+          }
+        });
+      });
+
+      // 用户附件原样展示，中间文件绝不闪出卡片，也不弹 ArtifactsPane
+      expect(screen.queryByRole("button", { name: /final-lookalike\.md/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /final-artifact-scratch/ })).toBeNull();
+      expect(screen.queryByTestId("artifact-pane-header")).toBeNull();
+      expect(screen.getByText("draft-user-upload.md")).toBeTruthy();
+
+      // 2. 同回合产出两份不同 deliverableId 终稿，随后修订同 deliverableId（改名+改标题），原 DOM 节点就地更新
+      act(() => {
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 5,
+          sessionId: directSess.id,
+          runId: "run_wb_388",
+          timestamp: "2026-12-06T09:00:04.000Z",
+          event: {
+            type: "file.produced",
+            file: {
+              fileId: "f_wb_v1",
+              path: "/tmp-draft-name.md",
+              name: "tmp-draft-name.md",
+              category: "page",
+              deliveryRole: "final",
+              deliverableId: "deliv_wb_report",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:00:04.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 6,
+          sessionId: directSess.id,
+          runId: "run_wb_388",
+          timestamp: "2026-12-06T09:00:05.000Z",
+          event: {
+            type: "artifact.emitted",
+            artifact: {
+              artifactId: "art_wb_v1",
+              title: "看板 v1",
+              kind: "html",
+              content: "<h1>v1</h1>",
+              version: 1,
+              deliveryRole: "final",
+              deliverableId: "deliv_wb_board",
+              createdAt: "2026-12-06T09:00:05.000Z"
+            }
+          }
+        });
+      });
+
+      const timelineArtifacts = screen.getByTestId("assistant-message-artifacts");
+      const fileCardBefore = within(timelineArtifacts)
+        .getByText("tmp-draft-name.md")
+        .closest('[data-testid="chat-artifact-card"]');
+      const boardCardBefore = within(timelineArtifacts)
+        .getByText("看板 v1")
+        .closest('[data-testid="chat-artifact-card"]');
+      expect(fileCardBefore).toBeTruthy();
+      expect(boardCardBefore).toBeTruthy();
+
+      act(() => {
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 7,
+          sessionId: directSess.id,
+          runId: "run_wb_388",
+          timestamp: "2026-12-06T09:00:06.000Z",
+          event: {
+            type: "file.produced",
+            file: {
+              fileId: "f_wb_v2",
+              path: "/q4-final-report.md",
+              name: "q4-final-report.md",
+              category: "page",
+              deliveryRole: "final",
+              deliverableId: "deliv_wb_report",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:00:06.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 8,
+          sessionId: directSess.id,
+          runId: "run_wb_388",
+          timestamp: "2026-12-06T09:00:07.000Z",
+          event: {
+            type: "artifact.emitted",
+            artifact: {
+              artifactId: "art_wb_v2",
+              title: "项目终稿看板",
+              kind: "html",
+              content: "<h1>final</h1>",
+              version: 2,
+              deliveryRole: "final",
+              deliverableId: "deliv_wb_board",
+              createdAt: "2026-12-06T09:00:07.000Z"
+            }
+          }
+        });
+      });
+
+      const timelineAfter = screen.getByTestId("assistant-message-artifacts");
+      const fileCardAfter = within(timelineAfter)
+        .getByText("q4-final-report.md")
+        .closest('[data-testid="chat-artifact-card"]');
+      const boardCardAfter = within(timelineAfter)
+        .getByText("项目终稿看板")
+        .closest('[data-testid="chat-artifact-card"]');
+      expect(fileCardAfter).toBe(fileCardBefore);
+      expect(boardCardAfter).toBe(boardCardBefore);
+      expect(within(timelineAfter).queryByText("tmp-draft-name.md")).toBeNull();
+      expect(within(timelineAfter).queryByText("看板 v1")).toBeNull();
+      expect(within(timelineAfter).queryByText("final-lookalike.md")).toBeNull();
+      assertNoForbiddenCopy();
+
+      // 3. 验证 Bot 私聊路径与资料库默认列表
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: botDmSess.id,
+          lastSeenSeq: 1,
+          rightInspectorOpen: true,
+          imRightPanelTab: "library",
+          artifacts: [],
+          sessionLibraryFiles: [],
+          sessionLibrarySessionId: botDmSess.id,
+          imLibraryPreviewArtifactId: null,
+          imLibraryPreviewFile: null,
+          messages: [
+            {
+              id: "msg_u_bot_388",
+              role: "user",
+              text: "整理报告",
+              attachments: [userAtt],
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              createdAt: "2026-12-06T09:01:00.000Z",
+              isStreaming: false,
+              seq: 1
+            },
+            {
+              id: "msg_a_bot_388",
+              role: "assistant",
+              text: "已完成：",
+              sender: { kind: "bot", id: "bot_388", name: "终稿助手" },
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              createdAt: "2026-12-06T09:01:01.000Z",
+              isStreaming: false,
+              seq: 2
+            }
+          ]
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 2,
+          sessionId: botDmSess.id,
+          runId: "run_bot_388",
+          timestamp: "2026-12-06T09:01:02.000Z",
+          event: {
+            type: "bot.file.produced",
+            file: {
+              fileId: "f_bot_scratch",
+              path: "/work/t1/final-note.md",
+              name: "final-note.md",
+              category: "page",
+              botId: "bot_388",
+              deliveryRole: "intermediate",
+              deliverableId: "deliv_bot_scratch",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:01:02.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 3,
+          sessionId: botDmSess.id,
+          runId: "run_bot_388",
+          timestamp: "2026-12-06T09:01:03.000Z",
+          event: {
+            type: "bot.file.produced",
+            file: {
+              fileId: "f_bot_v1",
+              path: "/work/t1/tmp-bot-v1.md",
+              name: "tmp-bot-v1.md",
+              category: "page",
+              botId: "bot_388",
+              deliveryRole: "final",
+              deliverableId: "deliv_bot_doc",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:01:03.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 4,
+          sessionId: botDmSess.id,
+          runId: "run_bot_388",
+          timestamp: "2026-12-06T09:01:04.000Z",
+          event: {
+            type: "bot.file.produced",
+            file: {
+              fileId: "f_bot_v2",
+              path: "/work/t1/bot-deliverable.md",
+              name: "bot-deliverable.md",
+              category: "page",
+              botId: "bot_388",
+              deliveryRole: "final",
+              deliverableId: "deliv_bot_doc",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:01:04.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 5,
+          sessionId: botDmSess.id,
+          runId: "run_bot_388",
+          timestamp: "2026-12-06T09:01:05.000Z",
+          event: {
+            type: "artifact.emitted",
+            artifact: {
+              artifactId: "art_bot_final",
+              title: "Bot 交付看板",
+              kind: "html",
+              content: "<h1>bot</h1>",
+              version: 1,
+              deliveryRole: "final",
+              deliverableId: "deliv_bot_board",
+              createdAt: "2026-12-06T09:01:05.000Z"
+            }
+          }
+        });
+      });
+
+      const botLib = await screen.findByTestId("im-library-list");
+      expect(botLib.textContent).toContain("bot-deliverable.md");
+      expect(botLib.textContent).toContain("Bot 交付看板");
+      expect(botLib.textContent).not.toContain("final-note.md");
+      expect(botLib.textContent).not.toContain("tmp-bot-v1.md");
+      assertNoForbiddenCopy();
+
+      // 4. 验证群聊路径：中间稿与多版收敛同样生效
+      act(() => {
+        useHarnessStore.setState({
+          activeSessionId: groupSess.id,
+          lastSeenSeq: 1,
+          rightInspectorOpen: true,
+          imRightPanelTab: "library",
+          artifacts: [],
+          sessionLibraryFiles: [],
+          sessionLibrarySessionId: groupSess.id,
+          imLibraryPreviewArtifactId: null,
+          imLibraryPreviewFile: null,
+          messages: [
+            {
+              id: "msg_u_grp_388",
+              role: "user",
+              text: "@终稿助手 请整理群方案",
+              attachments: [userAtt],
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              createdAt: "2026-12-06T09:02:00.000Z",
+              isStreaming: false,
+              seq: 1
+            },
+            {
+              id: "msg_a_grp_388",
+              role: "assistant",
+              text: "群方案如下：",
+              sender: { kind: "bot", id: "bot_388", name: "终稿助手" },
+              ticketId: "tkt_grp_388",
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              createdAt: "2026-12-06T09:02:01.000Z",
+              isStreaming: false,
+              seq: 2
+            }
+          ]
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 2,
+          sessionId: groupSess.id,
+          runId: "run_grp_388",
+          timestamp: "2026-12-06T09:02:02.000Z",
+          event: {
+            type: "bot.file.produced",
+            ticketId: "tkt_grp_388",
+            file: {
+              fileId: "f_grp_scratch",
+              path: "/work/t2/final-scratch.md",
+              name: "final-scratch.md",
+              category: "page",
+              botId: "bot_388",
+              ticketId: "tkt_grp_388",
+              deliveryRole: "intermediate",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:02:02.000Z"
+            }
+          }
+        });
+        useHarnessStore.getState().applyEventEnvelope({
+          seq: 3,
+          sessionId: groupSess.id,
+          runId: "run_grp_388",
+          timestamp: "2026-12-06T09:02:03.000Z",
+          event: {
+            type: "bot.file.produced",
+            ticketId: "tkt_grp_388",
+            file: {
+              fileId: "f_grp_final",
+              path: "/work/t2/group-tmp-name.csv",
+              name: "group-tmp-name.csv",
+              category: "file",
+              botId: "bot_388",
+              ticketId: "tkt_grp_388",
+              deliveryRole: "final",
+              deliverableId: "deliv_grp_csv",
+              source: "bot_produced",
+              createdAt: "2026-12-06T09:02:03.000Z"
+            }
+          }
+        });
+      });
+
+      const grpLib = await screen.findByTestId("im-library-list");
+      expect(grpLib.textContent).toContain("group-tmp-name.csv");
+      expect(grpLib.textContent).not.toContain("final-scratch.md");
+      expect(screen.getByText("draft-user-upload.md")).toBeTruthy();
+      assertNoForbiddenCopy();
+    } finally {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        client: origClient,
         sessions: [],
         activeSessionId: null,
         lastSeenSeq: 0,

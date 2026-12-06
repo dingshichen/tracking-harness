@@ -1,12 +1,16 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import type {
-  BotTicketAttention,
-  BotTicketCard,
-  BotTicketDetail,
-  McpServerConfig,
-  ReasoningEffort,
-  RoutineDefinition
+import {
+  classifyLibraryCategoryFromPath,
+  inferMimeTypeFromFilename,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
+  type BotTicketAttention,
+  type BotTicketCard,
+  type BotTicketDetail,
+  type McpServerConfig,
+  type ReasoningEffort,
+  type RoutineDefinition
 } from "@tracking-harness/protocol";
 import {
   buildCandidateCard,
@@ -1143,6 +1147,53 @@ export class SuperagentOrchestrator {
           );
         }
 
+        if (args.state === "ready" && sessionId && args.deliverables?.length) {
+          const shortName = sanitizeShortName(
+            updated.execution?.name ?? "",
+            `task-${updated.id.slice(0, 6)}`
+          );
+          const workPrefix = `/work/${shortName}`;
+          for (const item of args.deliverables) {
+            const rawNorm = normalizeLibraryFilePath(item.path);
+            if (!rawNorm || isExcludedLibraryFilePath(rawNorm)) continue;
+            const norm =
+              rawNorm === workPrefix || rawNorm.startsWith(`${workPrefix}/`)
+                ? rawNorm
+                : normalizeLibraryFilePath(
+                    `${workPrefix}${rawNorm.startsWith("/") ? rawNorm : `/${rawNorm}`}`
+                  );
+            if (!norm || isExcludedLibraryFilePath(norm)) continue;
+            const baseName = norm.split("/").pop() || norm;
+            const displayName = item.title?.trim() || baseName;
+            const mimeType = inferMimeTypeFromFilename(baseName);
+            const deliverableId = item.deliverable_id?.trim() || undefined;
+            await this.eventStore
+              .append(
+                sessionId,
+                newId("run"),
+                {
+                  type: "bot.file.produced",
+                  ticketId: updated.id,
+                  file: {
+                    fileId: newId("file"),
+                    path: norm,
+                    name: displayName,
+                    category: classifyLibraryCategoryFromPath(norm, mimeType),
+                    mimeType,
+                    deliveryRole: "final",
+                    ...(deliverableId ? { deliverableId } : {}),
+                    source: "bot_produced",
+                    botId: bot.id,
+                    ticketId: updated.id,
+                    createdAt: new Date().toISOString()
+                  }
+                },
+                { markUnreadForUsers: false }
+              )
+              .catch(() => {});
+          }
+        }
+
         let notification: "router" | "internal_only" = "internal_only";
         if (updated.attention && updated.attention.id !== prevAttention?.id) {
           const attRelay = buildWorkerAttentionRelay(updated);
@@ -1318,6 +1369,9 @@ export class SuperagentOrchestrator {
                     fact.file.category === "page" || fact.file.category === "app"
                       ? fact.file.category
                       : "file",
+                  deliveryRole: fact.file.deliveryRole ?? "intermediate",
+                  ...(fact.file.deliverableId ? { deliverableId: fact.file.deliverableId } : {}),
+                  source: "bot_produced",
                   botId: bot.id,
                   ticketId: fact.ticketId
                 }
@@ -1338,6 +1392,7 @@ export class SuperagentOrchestrator {
               newId("run"),
               {
                 type: "artifact.emitted",
+                ticketId: fact.ticketId,
                 artifact: fact.artifact
               },
               { markUnreadForUsers: false }

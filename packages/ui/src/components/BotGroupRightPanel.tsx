@@ -17,9 +17,14 @@ import {
 } from "lucide-react";
 import {
   classifyLibraryCategoryFromArtifactKind,
+  collapseLatestFinalArtifacts,
+  collapseLatestFinalFiles,
   isExcludedLibraryFilePath,
+  isFinalProducedFile,
   isMarkdownFilename,
   normalizeLibraryFilePath,
+  resolveArtifactDeliverableKey,
+  resolveFileDeliverableKey,
   type SessionLibraryCategory,
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
@@ -274,7 +279,11 @@ export const BotGroupRightPanel: React.FC<{
         // 只移除这次快照中有产出事件、却未通过服务端核验的文件。
         const missingIds = new Set<string>();
         for (const { event } of detail.events) {
-          if (event.type === "bot.file.produced" && !livePaths.has(normalizeLibraryFilePath(event.file.path))) {
+          if (
+            event.type === "bot.file.produced" &&
+            isFinalProducedFile(event.file) &&
+            !livePaths.has(normalizeLibraryFilePath(event.file.path))
+          ) {
             missingIds.add(event.file.fileId);
           }
         }
@@ -386,22 +395,17 @@ export const BotGroupRightPanel: React.FC<{
     if (!activeSession) return [];
     const items: LibraryEntryItem[] = [];
 
-    // 1. 聚合结构化产物（同名仅取最新版本）
-    const latestArtifactByTitle = new Map<string, (typeof artifacts)[number]>();
-    for (const art of artifacts) {
-      const prev = latestArtifactByTitle.get(art.title);
-      if (!prev || art.version >= prev.version) {
-        latestArtifactByTitle.set(art.title, art);
-      }
-    }
+    // 1. 聚合结构化产物（严格按交付标记收敛，同一交付身份仅留最后一版）
+    const finalArtifacts = collapseLatestFinalArtifacts(artifacts);
     const artifactPaths = new Set<string>();
-    for (const art of latestArtifactByTitle.values()) {
+    for (const art of finalArtifacts) {
       if (art.filePath) {
         const norm = normalizeLibraryFilePath(art.filePath);
         if (norm) artifactPaths.add(norm);
       }
+      const delivKey = resolveArtifactDeliverableKey(art);
       items.push({
-        key: `artifact:${art.artifactId}`,
+        key: `artifact:${delivKey}`,
         title: art.title,
         iconName: buildArtifactExportFileName(art),
         category: classifyLibraryCategoryFromArtifactKind(art.kind),
@@ -417,17 +421,18 @@ export const BotGroupRightPanel: React.FC<{
       });
     }
 
-    // 2. 合并当前会话产生的文件（严格校验 sessionId 匹配与内部/记忆路径隔离）
+    // 2. 合并当前会话的终稿文件与用户上传附件（默认名单不列中间文件）
     const filesForActiveSession =
       sessionLibrarySessionId === null || sessionLibrarySessionId === activeSession.id
         ? sessionLibraryFiles
         : [];
-    for (const file of filesForActiveSession) {
+    const finalFiles = collapseLatestFinalFiles(filesForActiveSession);
+    for (const file of finalFiles) {
       const normPath = normalizeLibraryFilePath(file.path);
       if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
       if (artifactPaths.has(normPath)) continue;
       items.push({
-        key: `file:${file.fileId}:${normPath}`,
+        key: `file:${resolveFileDeliverableKey(file)}`,
         title: file.name,
         iconName: file.name,
         mimeType: file.mimeType,

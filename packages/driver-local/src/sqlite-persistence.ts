@@ -1392,6 +1392,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         break;
       }
       case "artifact.emitted": {
+        if (event.artifact.deliveryRole === "intermediate") {
+          break;
+        }
         const titleText = [event.artifact.title, event.artifact.filePath].filter(Boolean).join(" ");
         this.upsertSearchDoc({
           sessionId,

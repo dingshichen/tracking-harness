@@ -24896,6 +24896,358 @@ async function main() {
       }
     });
 
+    // 40. Issue #388：工作台、Bot 私聊与群聊三条路只对终稿出卡片、中间文件静默不出卡片也不进资料库默认列表
+    await runScenario(scenarios, "40-final-deliverables-only-388", async () => {
+      const rpcCloud40 = async (method, params = {}, id = `40-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`40 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix40 = Date.now();
+      const memberCreds40 = {
+        email: `e2e-member-388-${suffix40}@tracking-harness.dev`,
+        displayName: "验收同事388",
+        password: "MemberPass388!",
+        orgRole: "member"
+      };
+
+      let ctx40 = null;
+      const createdBotIds40 = [];
+      const createdSessionIds40 = [];
+
+      const assertNoForbidden388Copy = async (page, label) => {
+        const bodyText = await page.evaluate(() => document.body?.innerText || "");
+        for (const forbidden of [
+          "中间产物",
+          "中间文件",
+          "中间稿",
+          "已隐藏中间稿",
+          "可在资料库查看",
+          "显示中间产物"
+        ]) {
+          if (bodyText.includes(forbidden)) {
+            throw new Error(`40 ${label} 出现了禁止的说明或开关文案「${forbidden}」`);
+          }
+        }
+      };
+
+      try {
+        const createMemberRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(memberCreds40)
+        });
+        if (!createMemberRes.ok) {
+          throw new Error(`40 创建同事账号失败: HTTP ${createMemberRes.status}`);
+        }
+        const memberUser = await createMemberRes.json();
+        const memberUserId40 = memberUser.userId || memberUser.id;
+
+        const botCreated40 = await rpcCloud40(
+          "bot.create",
+          { name: "终稿助手388", instructions: "仅向对话与资料库交付终稿" },
+          "40-create-bot"
+        );
+        createdBotIds40.push(botCreated40.bot.id);
+        const botDmSessionId40 = botCreated40.session.id;
+
+        const groupCreated40 = await rpcCloud40(
+          "session.create",
+          {
+            kind: "group",
+            title: "终稿评审群388",
+            participantUserIds: [memberUserId40],
+            participantBotIds: [botCreated40.bot.id]
+          },
+          "40-create-group"
+        );
+        const groupSessionId40 = groupCreated40.id;
+        createdSessionIds40.push(groupSessionId40);
+
+        ctx40 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page40 = await ctx40.newPage();
+        attachListeners(page40, "web-40-final-deliverables");
+        await page40.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page40.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup40] = await Promise.all([
+          ctx40.waitForEvent("page", { timeout: 15_000 }),
+          page40.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup40.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup40.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup40.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup40.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup40.locator('button[type="submit"]').click();
+        await page40.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        const sidebar40 = page40.locator('aside[aria-label="左侧导航栏"]');
+
+        // 1. 工作台直聊路径：新建普通对话，上传用户附件并触发 [demo-deliverables-388]
+        await sidebar40.getByRole("button", { name: "新建对话", exact: true }).click();
+        await page40.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        const wbUploadInput = page40.locator('input[aria-label="上传文件或图片"]');
+        const wbUploadPromise = page40.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await wbUploadInput.setInputFiles({
+          name: "user-brief-388.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("用户上传原始需求文档", "utf8")
+        });
+        const wbUploadRes = await wbUploadPromise;
+        if (wbUploadRes.status() !== 200) {
+          throw new Error(`40 工作台上传附件失败: HTTP ${wbUploadRes.status()}`);
+        }
+
+        await sendPrompt(page40, "[demo-deliverables-388] 请生成交付报告与总览看板");
+        for (let deadline = Date.now() + 25_000; Date.now() < deadline; ) {
+          const snapshot = await page40.evaluate(() => ({
+            titles: Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+              (el.textContent || "").trim()
+            ),
+            text: document.body?.innerText || ""
+          }));
+          if (
+            snapshot.titles.includes("final-lookalike.md") ||
+            snapshot.titles.includes("过程草稿")
+          ) {
+            throw new Error(`40 工作台回合中途闪出中间文件卡片: ${JSON.stringify(snapshot.titles)}`);
+          }
+          if (
+            snapshot.titles.includes("q4-summary.md") &&
+            snapshot.titles.includes("项目总览看板") &&
+            snapshot.text.includes("已完成整理并生成终稿")
+          ) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+
+        const wbTitles = await page40.evaluate(() =>
+          Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+            (el.textContent || "").trim()
+          )
+        );
+        if (
+          !wbTitles.includes("user-brief-388.txt") ||
+          !wbTitles.includes("q4-summary.md") ||
+          !wbTitles.includes("项目总览看板") ||
+          wbTitles.includes("final-lookalike.md") ||
+          wbTitles.includes("过程草稿") ||
+          wbTitles.includes("tmp-v1.md") ||
+          wbTitles.includes("项目看板 v1")
+        ) {
+          throw new Error(`40 工作台卡片断言失败: ${JSON.stringify(wbTitles)}`);
+        }
+        await assertNoForbidden388Copy(page40, "工作台");
+
+        // 确认工作台完整文件面板仍能找到中间文件，随后切回纯终稿对话截图
+        const filesBtn40 = page40.locator('button[title="打开/关闭文件浏览"]');
+        await filesBtn40.click();
+        await page40.locator('text=final-lookalike.md').first().waitFor({ state: "visible", timeout: 10_000 });
+        await filesBtn40.click();
+        await setWorkbenchTheme(page40, "light");
+        await page40.waitForTimeout(150);
+        const lightTelemetry40 = await collectDomTelemetry(page40);
+        if (lightTelemetry40.horizontalOverflowPx > 0 || lightTelemetry40.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`40 工作台浅色遥测异常: ${JSON.stringify(lightTelemetry40)}`);
+        }
+        const lightShot40 = await snap(page40, "40a-workbench-final-deliverables-light.png");
+
+        // 记录新建的工作台会话 ID 以便清理
+        const sessionsAfterWb40 = await rpcCloud40("session.list", {}, "40-list-wb");
+        for (const s of sessionsAfterWb40) {
+          if (s.kind === "direct" && s.id !== botDmSessionId40 && s.id !== groupSessionId40) {
+            if ((s.title || "").includes("demo-deliverables-388") || (s.title || "").includes("交付报告")) {
+              createdSessionIds40.push(s.id);
+            }
+          }
+        }
+
+        // 2. Bot 私聊路径：上传用户附件，触发 [bot-deliver-multi-388]，校验时间线与资料库默认只含终稿
+        await sidebar40.locator(`[data-session-id="${botDmSessionId40}"] button`).first().click();
+        await page40.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("终稿助手388"),
+          undefined,
+          { timeout: 10_000 }
+        );
+
+        const dmUploadInput = page40.locator('input[aria-label="上传文件或图片"]');
+        const dmUploadPromise = page40.waitForResponse(
+          (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
+          { timeout: 15_000 }
+        );
+        await dmUploadInput.setInputFiles({
+          name: "bot-input-388.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("Bot 私聊用户附件内容", "utf8")
+        });
+        const dmUploadRes = await dmUploadPromise;
+        if (dmUploadRes.status() !== 200) {
+          throw new Error(`40 Bot 私聊上传附件失败: HTTP ${dmUploadRes.status()}`);
+        }
+
+        await sendPrompt(page40, "[bot-deliver-multi-388] 请整理第四季度终稿");
+        for (let deadline = Date.now() + 25_000; Date.now() < deadline; ) {
+          const dmTitles = await page40.evaluate(() =>
+            Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+              (el.textContent || "").trim()
+            )
+          );
+          if (dmTitles.includes("final-note.md") || dmTitles.includes("过程草稿")) {
+            throw new Error(`40 Bot 私聊中途闪出中间稿卡片: ${JSON.stringify(dmTitles)}`);
+          }
+          if (
+            dmTitles.includes("q4-final-report.md") &&
+            dmTitles.includes("第四季度总览看板") &&
+            dmTitles.includes("bot-input-388.txt")
+          ) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+
+        const dmTimelineTitles = await page40.evaluate(() =>
+          Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+            (el.textContent || "").trim()
+          )
+        );
+        if (
+          !dmTimelineTitles.includes("bot-input-388.txt") ||
+          !dmTimelineTitles.includes("q4-final-report.md") ||
+          !dmTimelineTitles.includes("第四季度总览看板") ||
+          dmTimelineTitles.includes("final-note.md") ||
+          dmTimelineTitles.includes("过程草稿") ||
+          dmTimelineTitles.includes("tmp-v1.md") ||
+          dmTimelineTitles.includes("方案看板 v1")
+        ) {
+          throw new Error(`40 Bot 私聊时间线卡片断言失败: ${JSON.stringify(dmTimelineTitles)}`);
+        }
+
+        if ((await page40.locator('[data-testid="im-right-panel"]').count()) === 0) {
+          await sidebar40.getByRole("button", { name: "打开/关闭右侧栏" }).click();
+          await page40.locator('[data-testid="im-right-panel"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
+        await page40.locator('[data-testid="im-right-tab-library"]').click();
+        await page40.locator('[data-testid="im-library-list"]').waitFor({ state: "visible", timeout: 8_000 });
+        await page40.waitForFunction(
+          () => {
+            const t = document.querySelector('[data-testid="im-library-list"]')?.textContent || "";
+            return t.includes("q4-final-report.md") && t.includes("第四季度总览看板");
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        const dmLibText40 = (await page40.locator('[data-testid="im-library-list"]').textContent()) || "";
+        if (
+          !dmLibText40.includes("bot-input-388.txt") ||
+          !dmLibText40.includes("q4-final-report.md") ||
+          !dmLibText40.includes("第四季度总览看板") ||
+          dmLibText40.includes("final-note.md") ||
+          dmLibText40.includes("过程草稿") ||
+          dmLibText40.includes("tmp-v1.md") ||
+          dmLibText40.includes("方案看板 v1")
+        ) {
+          throw new Error(`40 Bot 资料库默认列表断言失败: ${dmLibText40}`);
+        }
+        await assertNoForbidden388Copy(page40, "Bot 私聊");
+        await setWorkbenchTheme(page40, "dark");
+        await page40.waitForTimeout(150);
+        const darkTelemetry40 = await collectDomTelemetry(page40);
+        if (darkTelemetry40.horizontalOverflowPx > 0 || darkTelemetry40.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`40 Bot 资料库深色遥测异常: ${JSON.stringify(darkTelemetry40)}`);
+        }
+        const darkShot40 = await snap(page40, "40b-bot-library-final-only-dark.png");
+
+        // 3. 群聊路径：@终稿助手388 触发 [sa-deliver-multi-388]，校验时间线与群资料库一致只留终稿
+        await sidebar40.locator(`[data-session-id="${groupSessionId40}"] button`).first().click();
+        await page40.waitForFunction(
+          () => (document.querySelector('[data-testid="workbench-header-title"]')?.textContent || "").includes("终稿评审群388"),
+          undefined,
+          { timeout: 10_000 }
+        );
+        await sendPrompt(page40, "@终稿助手388 [sa-deliver-multi-388] 协同生成群终稿");
+        for (let deadline = Date.now() + 25_000; Date.now() < deadline; ) {
+          const grpTitles = await page40.evaluate(() =>
+            Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+              (el.textContent || "").trim()
+            )
+          );
+          if (grpTitles.includes("final-note.md") || grpTitles.includes("过程草稿")) {
+            throw new Error(`40 群聊中途闪出中间稿卡片: ${JSON.stringify(grpTitles)}`);
+          }
+          if (grpTitles.includes("q4-final-report.md") && grpTitles.includes("第四季度总览看板")) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+
+        const grpTimelineTitles = await page40.evaluate(() =>
+          Array.from(document.querySelectorAll('[data-testid="chat-artifact-card-title"]')).map((el) =>
+            (el.textContent || "").trim()
+          )
+        );
+        if (
+          !grpTimelineTitles.includes("q4-final-report.md") ||
+          !grpTimelineTitles.includes("第四季度总览看板") ||
+          grpTimelineTitles.includes("final-note.md") ||
+          grpTimelineTitles.includes("过程草稿") ||
+          grpTimelineTitles.includes("tmp-v1.md") ||
+          grpTimelineTitles.includes("方案看板 v1")
+        ) {
+          throw new Error(`40 群聊时间线卡片断言失败: ${JSON.stringify(grpTimelineTitles)}`);
+        }
+        await page40.locator('[data-testid="im-right-tab-library"]').click();
+        await page40.waitForFunction(
+          () => {
+            const t = document.querySelector('[data-testid="im-library-list"]')?.textContent || "";
+            return t.includes("q4-final-report.md") && t.includes("第四季度总览看板");
+          },
+          undefined,
+          { timeout: 10_000 }
+        );
+        const grpLibText40 = (await page40.locator('[data-testid="im-library-list"]').textContent()) || "";
+        if (
+          grpLibText40.includes("final-note.md") ||
+          grpLibText40.includes("过程草稿") ||
+          grpLibText40.includes("tmp-v1.md")
+        ) {
+          throw new Error(`40 群聊资料库不应列出中间文件或旧版草稿: ${grpLibText40}`);
+        }
+        await assertNoForbidden388Copy(page40, "群聊");
+
+        return {
+          lightShot: lightShot40,
+          darkShot: darkShot40,
+          telemetry: lightTelemetry40
+        };
+      } finally {
+        if (ctx40) await ctx40.close().catch(() => {});
+        for (const sid of createdSessionIds40) {
+          await rpcCloud40("session.delete", { sessionId: sid }, "40-clean-session").catch(() => {});
+        }
+        for (const bId of createdBotIds40) {
+          await rpcCloud40("bot.delete", { botId: bId }, "40-clean-bot").catch(() => {});
+        }
+      }
+    });
+
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);
     const serverHealth = serverHealthRes.ok ? await serverHealthRes.json() : { ok: false, status: serverHealthRes.status };

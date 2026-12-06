@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  ArtifactDeliveryRoleSchema,
+  type ArtifactDeliveryRole
+} from "./deliverables.js";
 import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   AttachmentRefSchema,
@@ -20,9 +24,11 @@ import {
 import { TraceRunSummarySchema, TraceSpanSummarySchema } from "./trace.js";
 
 export {
+  ArtifactDeliveryRoleSchema,
   TokenUsageSourceSchema,
   TokenUsageSummarySchema,
   ToolCategorySchema,
+  type ArtifactDeliveryRole,
   type TokenUsageSource,
   type TokenUsageSummary,
   type ToolCategory
@@ -129,6 +135,8 @@ export const ArtifactRecordSchema = z.object({
   content: z.string(),
   version: z.number().int().positive().default(1),
   filePath: z.string().optional(),
+  deliveryRole: ArtifactDeliveryRoleSchema.optional(),
+  deliverableId: z.string().min(1).optional(),
   createdAt: z.string()
 });
 /**
@@ -441,7 +449,8 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("artifact.emitted"),
-    artifact: ArtifactRecordSchema
+    artifact: ArtifactRecordSchema,
+    ticketId: z.string().optional()
   }),
   z.object({
     type: z.literal("context.snapshot"),
@@ -552,6 +561,11 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     type: z.literal("bot.file.produced"),
     file: SessionLibraryFileRecordSchema,
     ticketId: z.string().optional()
+  }),
+  z.object({
+    type: z.literal("file.produced"),
+    file: SessionLibraryFileRecordSchema,
+    messageId: z.string().optional()
   }),
   z.object({
     type: z.literal("error"),
