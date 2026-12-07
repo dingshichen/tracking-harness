@@ -1,0 +1,463 @@
+import {
+  getEnabledModels,
+  type HarnessSettingsPatch,
+  type ModelConfig,
+  type ProviderConfig
+} from "@tracking-harness/protocol";
+import type {
+  HarnessStoreSlice
+} from "../types.js";
+import {
+  isEnvironmentGitRepo
+} from "../selectors.js";
+import {
+  pickNextActiveModelId,
+  refreshBaselineContext
+} from "../helpers/auth-and-takeover-helpers.js";
+
+type ProvidersAndModelsSliceKeys =
+  | "effectiveCatalog"
+  | "settings"
+  | "modelCatalog"
+  | "modelCatalogVendors"
+  | "modelCatalogSyncStatus"
+  | "modelCatalogLoading"
+  | "modelCatalogSyncing"
+  | "updateSettings"
+  | "upsertProvider"
+  | "deleteProvider"
+  | "toggleProviderEnabled"
+  | "fetchProviderModels"
+  | "fetchAndSyncProviderModels"
+  | "loadModelCatalog"
+  | "syncModelCatalog"
+  | "matchModelCatalog"
+  | "addCustomModel"
+  | "toggleModelEnabled"
+  | "updateModelConfig"
+  | "deleteModel"
+  | "refreshWorkspaceTree";
+
+export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModelsSliceKeys> = (set, get) => ({
+  effectiveCatalog: null,
+
+  settings: null,
+
+  modelCatalog: [],
+
+  modelCatalogVendors: [],
+
+  modelCatalogSyncStatus: null,
+
+  modelCatalogLoading: false,
+
+  modelCatalogSyncing: false,
+
+  updateSettings: async (patch: HarnessSettingsPatch) => {
+    const { client } = get();
+    const saved = await client.call("settings.update", patch);
+    set((s) => ({
+      settings: saved,
+      ...(patch.worktreePreferences?.defaultUseWorktree !== undefined &&
+      s.activeSessionId === null
+        ? {
+            pendingSessionUseWorktree: isEnvironmentGitRepo(s.environment)
+              ? Boolean(saved.worktreePreferences?.defaultUseWorktree)
+              : false
+          }
+        : {})
+    }));
+    if (patch.plugins !== undefined || patch.disabledSkillIds !== undefined) {
+      try {
+        const refreshedSkills = await client.call("skills.list");
+        if (Array.isArray(refreshedSkills)) {
+          set({ skills: refreshedSkills });
+        }
+      } catch {
+        // 忽略未实现 skills.list 的简化测试 mock
+      }
+    }
+    if (patch.autoArchivePolicy !== undefined) {
+      try {
+        const refreshedSessions = await client.call("session.list");
+        if (Array.isArray(refreshedSessions)) {
+          set({ sessions: refreshedSessions.filter((item) => !item.isEphemeral) });
+        }
+      } catch {
+        // 忽略未实现 session.list 的简化测试 mock
+      }
+    }
+    await refreshBaselineContext(get, set);
+  },
+
+  upsertProvider: async (provider: ProviderConfig) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const localProviders = (settings.providers ?? []).filter((p) => !p.managed);
+    const localModels = (settings.models ?? []).filter((m) => !m.managed);
+    const exists = localProviders.some((p) => p.id === provider.id);
+    const nextLocalProvider: ProviderConfig = {
+      ...provider,
+      scope: "local",
+      managed: false
+    };
+    const nextLocalProviders = exists
+      ? localProviders.map((p) => (p.id === provider.id ? nextLocalProvider : p))
+      : [...localProviders, nextLocalProvider];
+    const nextLocalModels = localModels.map((m) =>
+      m.providerId === provider.id
+        ? { ...m, provider: provider.type, providerName: provider.name }
+        : m
+    );
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      providers: [...(settings.providers ?? []).filter((p) => p.managed), ...nextLocalProviders],
+      models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+    });
+    await get().updateSettings({
+      providers: nextLocalProviders,
+      models: nextLocalModels,
+      activeModelId
+    });
+  },
+
+  deleteProvider: async (providerId: string) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const target = (settings.providers ?? []).find((p) => p.id === providerId);
+    if (target?.managed) return;
+    const nextLocalProviders = (settings.providers ?? []).filter(
+      (p) => !p.managed && p.id !== providerId
+    );
+    const nextLocalModels = (settings.models ?? []).filter(
+      (m) => !m.managed && m.providerId !== providerId
+    );
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      providers: [...(settings.providers ?? []).filter((p) => p.managed), ...nextLocalProviders],
+      models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+    });
+    await get().updateSettings({
+      providers: nextLocalProviders,
+      models: nextLocalModels,
+      activeModelId
+    });
+  },
+
+  toggleProviderEnabled: async (providerId: string, enabled: boolean) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const target = (settings.providers ?? []).find((p) => p.id === providerId);
+    if (target?.managed) return;
+    const nextLocalProviders = (settings.providers ?? [])
+      .filter((p) => !p.managed)
+      .map((p) => (p.id === providerId ? { ...p, enabled } : p));
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      providers: [...(settings.providers ?? []).filter((p) => p.managed), ...nextLocalProviders]
+    });
+    await get().updateSettings({
+      providers: nextLocalProviders,
+      activeModelId
+    });
+  },
+
+  fetchProviderModels: async (input) => {
+    const { client, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    const res = await client.call("provider.fetchModels", input);
+    return res.models;
+  },
+
+  fetchAndSyncProviderModels: async (providerId: string) => {
+    const { client, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    const res = await client.call("provider.fetchModels", { providerId });
+    const latest = get().settings;
+    if (!latest) return 0;
+    const provider = (latest.providers ?? []).find((p) => p.id === providerId && !p.managed);
+    if (!provider) return 0;
+
+    const existingLocalModels = (latest.models ?? []).filter((m) => !m.managed);
+    const otherLocalModels = existingLocalModels.filter((m) => m.providerId !== providerId);
+    const currentProviderModels = existingLocalModels.filter((m) => m.providerId === providerId);
+    const existingByModel = new Map(currentProviderModels.map((m) => [m.model, m]));
+    const discoveredNames = new Set(res.models.map((d) => d.model));
+
+    const syncedModels: ModelConfig[] = res.models.map((d) => {
+      const prev = existingByModel.get(d.model);
+      if (prev) {
+        return {
+          ...prev,
+          provider: provider.type,
+          scope: "local",
+          managed: false,
+          catalogModelId: prev.catalogModelId ?? d.catalogModelId ?? null,
+          supportsVision: prev.supportsVision ?? d.supportsVision,
+          supportsReasoning: prev.supportsReasoning ?? d.supportsReasoning,
+          supportedReasoningEfforts:
+            prev.supportedReasoningEfforts && prev.supportedReasoningEfforts.length > 0
+              ? prev.supportedReasoningEfforts
+              : d.supportedReasoningEfforts,
+          contextWindowTokens: prev.contextWindowTokens || d.contextWindowTokens || 128_000,
+          maxOutputTokens: prev.maxOutputTokens || d.maxOutputTokens || 16_384
+        };
+      }
+      const supportsReasoning = d.supportsReasoning;
+      const supportedEfforts =
+        supportsReasoning === true ? (d.supportedReasoningEfforts ?? []) : undefined;
+      return {
+        id: `${providerId}::${d.model}`,
+        providerId,
+        providerName: provider.name,
+        provider: provider.type,
+        model: d.model,
+        label: d.label || d.model,
+        enabled: false,
+        catalogModelId: d.catalogModelId ?? null,
+        supportsVision: d.supportsVision,
+        supportsReasoning,
+        supportedReasoningEfforts: supportedEfforts,
+        reasoningEffort:
+          d.defaultReasoningEffort ??
+          (supportedEfforts && supportedEfforts.length > 0
+            ? supportedEfforts[supportedEfforts.length - 1]
+            : undefined) ??
+          "xhigh",
+        contextWindowTokens: d.contextWindowTokens ?? 128_000,
+        maxOutputTokens: d.maxOutputTokens ?? 16_384,
+        temperature: 0.2,
+        fallbackModels: [],
+        scope: "local",
+        managed: false
+      };
+    });
+
+    const manualModels = currentProviderModels.filter((m) => !discoveredNames.has(m.model));
+    await get().updateSettings({
+      models: [...otherLocalModels, ...syncedModels, ...manualModels]
+    });
+    return res.models.length;
+  },
+
+  loadModelCatalog: async () => {
+    const { client, controlCenterClient, authStatus, executionMode } = get();
+    set({ modelCatalogLoading: true });
+    try {
+      let res;
+      if (authStatus === "authenticated" && executionMode === "cloud" && controlCenterClient.getAccessToken()) {
+        res = await controlCenterClient.listModelCatalog({ limit: 500 });
+      } else {
+        try {
+          res = await client.call("modelCatalog.list", { limit: 500 });
+        } catch (err) {
+          if (authStatus === "authenticated" && controlCenterClient.getAccessToken()) {
+            res = await controlCenterClient.listModelCatalog({ limit: 500 });
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (res && Array.isArray(res.items)) {
+        set({
+          modelCatalog: res.items,
+          modelCatalogVendors: Array.isArray(res.vendors) ? res.vendors : [],
+          modelCatalogSyncStatus: res.syncStatus ?? null
+        });
+      }
+    } catch {
+      // 忽略离线或未提供 modelCatalog RPC 的测试环境异常
+    } finally {
+      set({ modelCatalogLoading: false });
+    }
+  },
+
+  syncModelCatalog: async () => {
+    const { client, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用同步本地模型目录。");
+    }
+    set({ modelCatalogSyncing: true });
+    try {
+      const res = await client.call("modelCatalog.sync", { force: true });
+      await get().loadModelCatalog();
+      set({ modelCatalogSyncStatus: res.syncStatus });
+      return res.total;
+    } finally {
+      set({ modelCatalogSyncing: false });
+    }
+  },
+
+  matchModelCatalog: async (modelKey, providerType) => {
+    const { client, controlCenterClient, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud" && controlCenterClient.getAccessToken()) {
+      const res = await controlCenterClient.matchModelCatalog({ modelKey, providerType });
+      return res.matches;
+    }
+    const res = await client.call("modelCatalog.match", { modelKey, providerType });
+    return res.matches;
+  },
+
+  addCustomModel: async (providerId, input) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const provider = (settings.providers ?? []).find((p) => p.id === providerId && !p.managed);
+    const modelName = input.model.trim();
+    if (!provider || !modelName) return;
+
+    const existingLocalModels = (settings.models ?? []).filter((m) => !m.managed);
+    const match = existingLocalModels.find(
+      (m) => m.providerId === providerId && m.model === modelName
+    );
+    const targetId = match?.id ?? `${providerId}::${modelName}`;
+    const enabled = input.enabled ?? true;
+    const supportsReasoning = input.supportsReasoning ?? match?.supportsReasoning ?? false;
+    const supportedEfforts = supportsReasoning
+      ? (input.supportedReasoningEfforts ?? match?.supportedReasoningEfforts ?? [])
+      : [];
+
+    const nextLocalModels: ModelConfig[] = match
+      ? existingLocalModels.map((m) =>
+          m.id === match.id
+            ? {
+                ...m,
+                enabled,
+                label: input.label?.trim() || m.label,
+                catalogModelId:
+                  input.catalogModelId !== undefined ? input.catalogModelId : m.catalogModelId,
+                supportsVision:
+                  input.supportsVision !== undefined ? input.supportsVision : m.supportsVision,
+                supportsReasoning,
+                supportedReasoningEfforts: supportedEfforts,
+                reasoningEffort: input.reasoningEffort ?? m.reasoningEffort,
+                contextWindowTokens: input.contextWindowTokens ?? m.contextWindowTokens,
+                maxOutputTokens: input.maxOutputTokens ?? m.maxOutputTokens,
+                scope: "local",
+                managed: false
+              }
+            : m
+        )
+      : [
+          ...existingLocalModels,
+          {
+            id: targetId,
+            providerId,
+            providerName: provider.name,
+            provider: provider.type,
+            model: modelName,
+            label: input.label?.trim() || modelName,
+            enabled,
+            catalogModelId: input.catalogModelId ?? null,
+            supportsVision: input.supportsVision ?? false,
+            supportsReasoning,
+            supportedReasoningEfforts: supportedEfforts,
+            reasoningEffort:
+              input.reasoningEffort ??
+              supportedEfforts[supportedEfforts.length - 1] ??
+              "xhigh",
+            contextWindowTokens: input.contextWindowTokens ?? 128_000,
+            maxOutputTokens: input.maxOutputTokens ?? 16_384,
+            temperature: 0.2,
+            fallbackModels: [],
+            scope: "local",
+            managed: false
+          }
+        ];
+
+    const activeModelId = pickNextActiveModelId(
+      {
+        ...settings,
+        models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+      },
+      enabled ? targetId : undefined
+    );
+    await get().updateSettings({ models: nextLocalModels, activeModelId });
+  },
+
+  toggleModelEnabled: async (modelId: string, enabled: boolean) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const target = (settings.models ?? []).find((m) => m.id === modelId);
+    if (!target || target.managed) return;
+    const nextLocalModels = (settings.models ?? [])
+      .filter((m) => !m.managed)
+      .map((m) => (m.id === modelId ? { ...m, enabled } : m));
+    const hadValidActive = getEnabledModels(settings).some(
+      (m) => m.id === settings.activeModelId
+    );
+    const activeModelId = pickNextActiveModelId(
+      {
+        ...settings,
+        models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+      },
+      enabled && !hadValidActive ? modelId : undefined
+    );
+    await get().updateSettings({ models: nextLocalModels, activeModelId });
+  },
+
+  updateModelConfig: async (modelId, patch) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const target = (settings.models ?? []).find((m) => m.id === modelId);
+    if (!target || target.managed) return;
+    const nextLocalModels = (settings.models ?? [])
+      .filter((m) => !m.managed)
+      .map((m) => (m.id === modelId ? { ...m, ...patch } : m));
+    await get().updateSettings({ models: nextLocalModels });
+  },
+
+  deleteModel: async (modelId: string) => {
+    const { settings, authStatus, executionMode } = get();
+    if (authStatus === "authenticated" && executionMode === "cloud") {
+      throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
+    }
+    if (!settings) return;
+    const target = (settings.models ?? []).find((m) => m.id === modelId);
+    if (!target || target.managed) return;
+    const nextLocalModels = (settings.models ?? []).filter((m) => !m.managed && m.id !== modelId);
+    const activeModelId = pickNextActiveModelId({
+      ...settings,
+      models: [...(settings.models ?? []).filter((m) => m.managed), ...nextLocalModels]
+    });
+    await get().updateSettings({ models: nextLocalModels, activeModelId });
+  },
+
+  refreshWorkspaceTree: async () => {
+    const { client, activeSessionId, sessions } = get();
+    if (!client || typeof client.call !== "function") return;
+    try {
+      const activeSession = sessions.find((s) => s.id === activeSessionId);
+      const tree = await client.call(
+        "workspace.tree",
+        activeSession?.worktree ? { sessionId: activeSession.id, maxDepth: 3 } : { maxDepth: 3 }
+      );
+      if (Array.isArray(tree)) {
+        set({ workspaceTree: tree });
+      }
+    } catch {
+      // 忽略自动刷新期间的网络或离线异常，保留既有目录树避免视图闪断
+    }
+  }
+});

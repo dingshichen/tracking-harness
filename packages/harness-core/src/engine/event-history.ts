@@ -1,0 +1,493 @@
+import { AIMessage, HumanMessage, type BaseMessage } from "@langchain/core/messages";
+import {
+  filterFinalArtifacts,
+  inferMimeTypeFromFilename,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
+  type EnvironmentInfo,
+  type FileDiffRecord,
+  type HarnessEvent,
+  type HarnessEventEnvelope,
+  type IFileSystemDriver,
+  type SessionDetail,
+  type SessionSummary,
+  type TodoItem,
+  type ToolCategory,
+  type TurnCheckpoint
+} from "@tracking-harness/protocol";
+import { EXIT_PLAN_MODE_TOOL_NAME } from "../middleware/plan-mode.js";
+import { aggregateTokenUsageFromEvents, extractTextContent } from "../utils/tokens.js";
+import type { RestoredInterruptedTurnState } from "./engine-types.js";
+
+export function resolveEffectiveEvents(
+  events: readonly HarnessEventEnvelope[]
+): HarnessEventEnvelope[] {
+  let effective: HarnessEventEnvelope[] = [];
+  for (const env of events) {
+    if (env.event.type === "session.rewound") {
+      const toSeq = env.event.toSeq;
+      effective = effective.filter((item) => item.seq <= toSeq);
+      continue;
+    }
+    effective.push(env);
+  }
+  return effective;
+}
+
+export function findLastUserMessageId(
+  events: readonly HarnessEventEnvelope[]
+): string | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!.event;
+    if (ev.type === "message.user") {
+      return ev.messageId;
+    }
+  }
+  return undefined;
+}
+
+export function findLatestCheckpointId(
+  events: readonly HarnessEventEnvelope[]
+): string | undefined {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!.event;
+    if (ev.type === "checkpoint.recorded") {
+      return ev.checkpointId;
+    }
+  }
+  return undefined;
+}
+
+export function findTurnEndSeq(
+  events: readonly HarnessEventEnvelope[],
+  anchorIdx: number
+): number {
+  let endIdx = anchorIdx;
+  for (let i = anchorIdx + 1; i < events.length; i += 1) {
+    const ev = events[i]!.event;
+    if (ev.type === "message.user") break;
+    if (
+      ev.type === "context.snapshot" ||
+      (ev.type === "session.status" && (ev.status === "idle" || ev.status === "paused"))
+    ) {
+      endIdx = i;
+      continue;
+    }
+    break;
+  }
+  return events[endIdx]!.seq;
+}
+
+export function findTurnBoundaryEndIndex(
+  events: readonly HarnessEventEnvelope[],
+  userIdx: number
+): number {
+  let endIdx = userIdx;
+  for (let i = userIdx + 1; i < events.length; i += 1) {
+    if (events[i]!.event.type === "message.user") break;
+    endIdx = i;
+  }
+  return endIdx;
+}
+
+export function findTurnUserEventIndex(
+  events: readonly HarnessEventEnvelope[],
+  messageId: string,
+  userMessageId?: string
+): number {
+  if (userMessageId) {
+    const byUserId = events.findIndex(
+      (env) => env.event.type === "message.user" && env.event.messageId === userMessageId
+    );
+    if (byUserId >= 0) return byUserId;
+  }
+
+  let matchIdx = -1;
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!.event;
+    if (
+      (ev.type === "message.user" ||
+        ev.type === "message.completed" ||
+        ev.type === "token.delta" ||
+        ev.type === "reasoning.delta" ||
+        ev.type === "tool.started" ||
+        ev.type === "tool.updated" ||
+        ev.type === "tool.completed") &&
+      ev.messageId === messageId
+    ) {
+      matchIdx = i;
+      if (ev.type === "message.user" || ev.type === "message.completed") break;
+    }
+  }
+  if (matchIdx < 0) return -1;
+
+  for (let i = matchIdx; i >= 0; i -= 1) {
+    if (events[i]!.event.type === "message.user") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export function buildFallbackHumanMessage(
+  ev: Extract<HarnessEvent, { type: "message.user" }>
+): HumanMessage {
+  const attachmentNames = ev.attachments?.map((a) => a.name).join(", ");
+  const content = [ev.content, attachmentNames ? `[Attachments: ${attachmentNames}]` : ""]
+    .filter(Boolean)
+    .join("\n");
+  return new HumanMessage({ id: ev.messageId, content });
+}
+
+export function reconstructChatHistoryMessages(
+  events: readonly HarnessEventEnvelope[]
+): BaseMessage[] {
+  const effective = resolveEffectiveEvents(events);
+  const out: BaseMessage[] = [];
+  for (const env of effective) {
+    if (env.event.type === "message.user") {
+      out.push(buildFallbackHumanMessage(env.event));
+    } else if (env.event.type === "message.completed") {
+      out.push(new AIMessage({ id: env.event.messageId, content: env.event.content }));
+    }
+  }
+  return out;
+}
+
+export function formatToolMessageResultForEvent(content: unknown): string {
+  const text = extractTextContent(content);
+  if (text) return text;
+  if (Array.isArray(content)) {
+    const summaries: string[] = [];
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const rec = part as Record<string, unknown>;
+      const type = typeof rec.type === "string" ? rec.type : "";
+      if (type === "image" || type === "file" || type === "audio" || type === "video") {
+        const mimeType = typeof rec.mimeType === "string" ? rec.mimeType : "application/octet-stream";
+        const data = typeof rec.data === "string" ? rec.data.replace(/\s+/g, "") : "";
+        const byteCount = data ? Buffer.from(data, "base64").byteLength : 0;
+        summaries.push(`已读取二进制文件（${mimeType}，${byteCount} 字节）`);
+      }
+    }
+    if (summaries.length > 0) return summaries.join("\n");
+  }
+  return "";
+}
+
+export function classifyToolCategory(toolName: string): ToolCategory {
+  if (["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"].includes(toolName)) {
+    return "filesystem";
+  }
+  if (toolName === "execute") return "shell";
+  if (toolName === "web_search" || toolName === "web_fetch") return "web";
+  if (toolName.startsWith("browser_")) return "browser";
+  if (toolName === "write_todos" || toolName === EXIT_PLAN_MODE_TOOL_NAME) return "planning";
+  if (toolName === "task") return "subagent";
+  if (toolName.includes("__")) return "mcp";
+  return "system";
+}
+
+export function reconstructSessionDetail(
+  session: SessionSummary,
+  events: HarnessEventEnvelope[],
+  environment?: EnvironmentInfo
+): SessionDetail {
+  const effectiveEvents = resolveEffectiveEvents(events);
+  let todos: TodoItem[] = [];
+  const diffs: SessionDetail["diffs"] = [];
+  const artifacts: SessionDetail["artifacts"] = [];
+  const checkpoints: TurnCheckpoint[] = [];
+  let context: SessionDetail["context"];
+
+  for (const env of effectiveEvents) {
+    switch (env.event.type) {
+      case "todo.updated":
+        todos = env.event.items;
+        break;
+      case "diff.recorded":
+        diffs.push(env.event.diff);
+        break;
+      case "artifact.emitted":
+        artifacts.push(env.event.artifact);
+        break;
+      case "checkpoint.recorded":
+        checkpoints.push({
+          checkpointId: env.event.checkpointId,
+          parentCheckpointId: env.event.parentCheckpointId,
+          userMessageId: env.event.userMessageId,
+          assistantMessageId: env.event.assistantMessageId,
+          seq: env.seq,
+          messageCount: env.event.messageCount,
+          timestamp: env.timestamp
+        });
+        break;
+      case "context.snapshot":
+        context = env.event.snapshot;
+        break;
+    }
+  }
+
+  return {
+    session,
+    events,
+    todos,
+    diffs,
+    artifacts: filterFinalArtifacts(artifacts),
+    checkpoints,
+    context,
+    environment,
+    usage: aggregateTokenUsageFromEvents(events)
+  };
+}
+
+/**
+ * 按 cutoffSeq 之后的 diff.recorded 最早快照逆向还原或删除工作区文件。
+ *
+ * @author ding.shichen
+ */
+export async function restoreDiffFilesAfterSeq(
+  fsDriver: IFileSystemDriver,
+  events: readonly HarnessEventEnvelope[],
+  cutoffSeq: number
+): Promise<{
+  restoredFiles: string[];
+  failedFiles: Array<{ filePath: string; error: string }>;
+}> {
+  const earliestDiffByFile = new Map<string, FileDiffRecord>();
+  for (const env of events) {
+    if (env.seq <= cutoffSeq || env.event.type !== "diff.recorded") continue;
+    const diff = env.event.diff;
+    if (!earliestDiffByFile.has(diff.filePath)) {
+      earliestDiffByFile.set(diff.filePath, diff);
+    }
+  }
+
+  const restoredFiles: string[] = [];
+  const failedFiles: Array<{ filePath: string; error: string }> = [];
+
+  for (const [filePath, diff] of earliestDiffByFile.entries()) {
+    try {
+      if (diff.existedBefore === false) {
+        if (fsDriver.delete) {
+          const res = await fsDriver.delete(filePath);
+          if (res.error) {
+            failedFiles.push({ filePath, error: res.error });
+          } else {
+            restoredFiles.push(filePath);
+          }
+        } else {
+          const res = await fsDriver.write(filePath, "");
+          if (res.error) {
+            failedFiles.push({ filePath, error: res.error });
+          } else {
+            restoredFiles.push(filePath);
+          }
+        }
+        continue;
+      }
+
+      if (diff.beforeContent !== undefined) {
+        const res = await fsDriver.write(filePath, diff.beforeContent);
+        if (res.error) {
+          failedFiles.push({ filePath, error: res.error });
+        } else {
+          restoredFiles.push(filePath);
+        }
+      }
+    } catch (err) {
+      failedFiles.push({
+        filePath,
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
+
+  return { restoredFiles, failedFiles };
+}
+
+/**
+ * 校验并解析拟通过 `deliver_file` 对外交付的本地/沙箱文件元数据。
+ *
+ * @author ding.shichen
+ */
+export async function resolveDeliverableFileForFs(
+  fsDriver: IFileSystemDriver,
+  rawFilePath: string,
+  options?: { stripWorkPrefix?: string; title?: string }
+): Promise<{ path: string; name: string; sizeBytes: number; mimeType: string } | { error: string }> {
+  let norm = normalizeLibraryFilePath(rawFilePath);
+  if (
+    options?.stripWorkPrefix &&
+    (norm === options.stripWorkPrefix || norm.startsWith(`${options.stripWorkPrefix}/`))
+  ) {
+    norm = normalizeLibraryFilePath(norm.slice(options.stripWorkPrefix.length) || "/");
+  }
+  if (!norm || isExcludedLibraryFilePath(norm)) {
+    return { error: "该路径属于受保护或内部目录，无法作为交付物。" };
+  }
+  let sizeBytes = 0;
+  try {
+    if (fsDriver.stat) {
+      const st = await fsDriver.stat(norm);
+      if (st.isDir) {
+        return { error: `路径 ${norm} 是目录，无法作为文件交付。` };
+      }
+      sizeBytes = st.size;
+    } else {
+      const raw = await fsDriver.readRaw(norm);
+      sizeBytes = Buffer.byteLength(raw.content.join("\n"), "utf8");
+    }
+  } catch {
+    return { error: `文件 ${norm} 不存在或无法读取，请先生成文件。` };
+  }
+  const baseName = norm.split("/").pop() || norm;
+  const name = options?.title?.trim() || baseName;
+  const mimeType = inferMimeTypeFromFilename(baseName);
+  return { path: norm, name, sizeBytes, mimeType };
+}
+
+/**
+ * 从中断前已持久化的事件日志中恢复当前未完结回合的助手消息上下文，
+ * 确保审批/澄清/接管续跑时继续沿用同一 `assistantMessageId` 与时间线分段状态。
+ *
+ * @author ding.shichen
+ */
+export function restoreInterruptedTurnState(
+  effectiveEvents: readonly HarnessEventEnvelope[],
+  preferredAssistantMessageId?: string
+): RestoredInterruptedTurnState | null {
+  let lastUserIdx = -1;
+  for (let i = effectiveEvents.length - 1; i >= 0; i -= 1) {
+    if (effectiveEvents[i]!.event.type === "message.user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const turnEvents = effectiveEvents.slice(lastUserIdx + 1);
+  if (turnEvents.length === 0) {
+    return null;
+  }
+  if (turnEvents.some((env) => env.event.type === "message.completed")) {
+    return null;
+  }
+
+  let assistantMessageId = preferredAssistantMessageId;
+  if (!assistantMessageId) {
+    for (let i = turnEvents.length - 1; i >= 0; i -= 1) {
+      const ev = turnEvents[i]!.event;
+      if (
+        (ev.type === "reasoning.delta" ||
+          ev.type === "token.delta" ||
+          ev.type === "tool.started" ||
+          ev.type === "tool.updated" ||
+          ev.type === "tool.completed") &&
+        ev.messageId
+      ) {
+        assistantMessageId = ev.messageId;
+        break;
+      }
+    }
+  }
+  if (!assistantMessageId) {
+    return null;
+  }
+
+  let accumulatedText = "";
+  let accumulatedReasoning = "";
+  let currentSegmentIndex = 0;
+  let currentSegmentKind: "none" | "activity" | "text" = "none";
+  const startedTools = new Map<
+    string,
+    {
+      toolName: string;
+      args: Record<string, unknown>;
+      startedAtMs: number;
+      parentToolCallId?: string;
+    }
+  >();
+  const completedToolIds = new Set<string>();
+  const activeTaskToolCallIds: string[] = [];
+
+  const advanceSegment = (kind: "activity" | "text", explicitSegmentIndex?: number): void => {
+    if (typeof explicitSegmentIndex === "number" && Number.isFinite(explicitSegmentIndex)) {
+      currentSegmentIndex = Math.max(currentSegmentIndex, explicitSegmentIndex);
+      currentSegmentKind = kind;
+      return;
+    }
+    if (currentSegmentKind === "none") {
+      currentSegmentKind = kind;
+    } else if (currentSegmentKind !== kind) {
+      currentSegmentIndex += 1;
+      currentSegmentKind = kind;
+    }
+  };
+
+  for (const env of turnEvents) {
+    const ev = env.event;
+    const belongsToAssistant = !("messageId" in ev) || !ev.messageId || ev.messageId === assistantMessageId;
+    if (!belongsToAssistant) continue;
+
+    switch (ev.type) {
+      case "reasoning.delta": {
+        if (ev.delta) {
+          accumulatedReasoning += ev.delta;
+          advanceSegment("activity", ev.segmentIndex);
+        }
+        break;
+      }
+      case "token.delta": {
+        if (ev.delta) {
+          accumulatedText += ev.delta;
+          advanceSegment("text", ev.segmentIndex);
+        }
+        break;
+      }
+      case "tool.started": {
+        advanceSegment("activity", ev.segmentIndex);
+        const existing = startedTools.get(ev.toolCallId);
+        const parsedTs = Date.parse(env.timestamp);
+        const startedAtMs = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+        startedTools.set(ev.toolCallId, {
+          toolName: ev.toolName,
+          args: existing ? { ...existing.args, ...ev.args } : { ...ev.args },
+          startedAtMs: existing ? existing.startedAtMs : startedAtMs,
+          ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
+        });
+        if (!ev.parentToolCallId && ev.toolName === "task" && !activeTaskToolCallIds.includes(ev.toolCallId)) {
+          activeTaskToolCallIds.push(ev.toolCallId);
+        }
+        break;
+      }
+      case "tool.updated": {
+        const existing = startedTools.get(ev.toolCallId);
+        if (existing) {
+          startedTools.set(ev.toolCallId, {
+            ...existing,
+            ...(ev.toolName ? { toolName: ev.toolName } : {}),
+            args: { ...existing.args, ...ev.args }
+          });
+        }
+        break;
+      }
+      case "tool.completed": {
+        completedToolIds.add(ev.toolCallId);
+        const taskIdx = activeTaskToolCallIds.lastIndexOf(ev.toolCallId);
+        if (taskIdx >= 0) {
+          activeTaskToolCallIds.splice(taskIdx, 1);
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    assistantMessageId,
+    accumulatedText,
+    accumulatedReasoning,
+    currentSegmentIndex,
+    currentSegmentKind,
+    startedTools,
+    activeTaskToolCallIds: activeTaskToolCallIds.filter((id) => !completedToolIds.has(id))
+  };
+}

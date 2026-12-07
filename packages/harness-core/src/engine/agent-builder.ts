@@ -1,0 +1,875 @@
+import path from "node:path";
+import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import { StateSchema } from "@langchain/langgraph";
+import {
+  classifyLibraryCategoryFromPath,
+  getEnabledModels,
+  inferMimeTypeFromFilename,
+  isCloudOneClickMcpServer,
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
+  normalizePermissionMode,
+  normalizeToolPermissionRules,
+  normalizeToolRulePatternList,
+  resolveToolPermissionDecision,
+  type ArtifactDeliveryRole,
+  type HarnessEvent,
+  type HarnessEventEnvelope,
+  type HarnessSettings,
+  type IHarnessDriver,
+  type ModelConfig,
+  type PermissionMode,
+  type SessionSummary
+} from "@tracking-harness/protocol";
+import {
+  createDeepAgent,
+  skillsMetadataValue,
+  type DeepAgent,
+  type FilesystemPermission,
+  type SubAgent
+} from "deepagents/browser";
+import { modelFallbackMiddleware, type InterruptOnConfig } from "langchain";
+import { createMiddleware } from "langchain";
+import { z } from "zod";
+import {
+  createHarnessCompositeBackend,
+  type MemoriesBackendSource,
+  type SkillsBackendSource
+} from "../backends/driver-backend-adapter.js";
+import { DriverLangGraphStore } from "../backends/driver-store-adapter.js";
+import {
+  buildArtifactVersionMap,
+  createArtifactEmitterMiddleware
+} from "../middleware/artifact-emitter.js";
+import { createBrowserTakeoverMiddleware } from "../middleware/browser-takeover.js";
+import { createClarifyingCardMiddleware } from "../middleware/clarifying-cards.js";
+import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
+import {
+  buildContextSnapshot,
+  computeStaticContextTokens,
+  createContextTelemetryMiddleware
+} from "../middleware/context-telemetry.js";
+import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
+import { createEnhancedFilesystemMiddleware } from "../middleware/enhanced-filesystem.js";
+import { createExecutionTracerMiddleware } from "../middleware/execution-tracer.js";
+import { createPlanModeMiddleware } from "../middleware/plan-mode.js";
+import { createSteeringMiddleware } from "../middleware/steering.js";
+import { createHarnessTodoListMiddleware, createToolCallLimitMiddleware } from "../middleware/todo-sync.js";
+import {
+  createToolPermissionMiddleware,
+  type ToolApprovalInterruptPayload,
+  type ToolPermissionMiddlewareOptions
+} from "../middleware/tool-permissions.js";
+import { createWebToolsMiddleware } from "../middleware/web-tools.js";
+import { createChatModel } from "../models/provider-factory.js";
+import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
+import { createId, nowIso } from "../utils/id.js";
+import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
+import type { ResolvedModelExecutionTarget, ToolCallLimitConfig } from "./engine-types.js";
+import { resolveDeliverableFileForFs } from "./event-history.js";
+import { createExploreSubagent, createExploreTaskGuardMiddleware } from "./explore-subagent.js";
+import type { McpConnectorService } from "./mcp-connector-service.js";
+import type { ModelAndCatalogService } from "./model-and-catalog-service.js";
+import { createPlanSubagent, createPlanTaskGuardMiddleware } from "./plan-subagent.js";
+import {
+  buildSystemPrompt,
+  getActiveSystemToolDefsText,
+  normalizeWorkspaceOverrideKey,
+  resolveFsForRoot,
+  resolveSessionGroupContext
+} from "./prompt-and-turn-input.js";
+import type { SessionRuntimeState } from "./session-runtime-state.js";
+import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
+import type { SkillsAndMemoryService } from "./skills-and-memory-service.js";
+
+/**
+ * 负责交互式主会话与云端 Super-agent Worker 的 DeepAgent 图实例装配、中间件栈注入与子代理配置。
+ *
+ * @author ding.shichen
+ */
+export class SessionAgentBuilder {
+  private readonly driver: IHarnessDriver;
+  private readonly runtimeState: SessionRuntimeState;
+  private readonly settingsService: SettingsAndPolicyService;
+  private readonly modelService: ModelAndCatalogService;
+  private readonly mcpService: McpConnectorService;
+  private readonly skillsAndMemoryService: SkillsAndMemoryService;
+  private readonly storeAdapter: DriverLangGraphStore;
+  private readonly toolCallLimit: ToolCallLimitConfig;
+  private readonly webToolsFetchImpl?: typeof fetch;
+  private readonly autoClassifierModel?: BaseChatModel | null;
+  private readonly autoClassifierTimeoutMs?: number;
+
+  constructor(deps: {
+    driver: IHarnessDriver;
+    runtimeState: SessionRuntimeState;
+    settingsService: SettingsAndPolicyService;
+    modelService: ModelAndCatalogService;
+    mcpService: McpConnectorService;
+    skillsAndMemoryService: SkillsAndMemoryService;
+    toolCallLimit: ToolCallLimitConfig;
+    webToolsFetchImpl?: typeof fetch;
+    autoClassifierModel?: BaseChatModel | null;
+    autoClassifierTimeoutMs?: number;
+  }) {
+    this.driver = deps.driver;
+    this.runtimeState = deps.runtimeState;
+    this.settingsService = deps.settingsService;
+    this.modelService = deps.modelService;
+    this.mcpService = deps.mcpService;
+    this.skillsAndMemoryService = deps.skillsAndMemoryService;
+    this.storeAdapter = new DriverLangGraphStore(deps.driver.persistence.kvStore);
+    this.toolCallLimit = deps.toolCallLimit;
+    this.webToolsFetchImpl = deps.webToolsFetchImpl;
+    this.autoClassifierModel = deps.autoClassifierModel;
+    this.autoClassifierTimeoutMs = deps.autoClassifierTimeoutMs;
+  }
+
+  async buildAgentForSession(
+    session: SessionSummary,
+    settings: HarnessSettings,
+    primaryTarget: ResolvedModelExecutionTarget,
+    options?: {
+      runId?: string;
+      activeSkillId?: string;
+      onToolArgsEdited?: ToolPermissionMiddlewareOptions["onToolArgsEdited"];
+    }
+  ): Promise<{
+    agent: DeepAgent;
+    model: ReturnType<typeof createChatModel>;
+    modelConfig: ModelConfig;
+    telemetryBaseOptions: Omit<Parameters<typeof buildContextSnapshot>[1], never>;
+    existingEvents: HarnessEventEnvelope[];
+    cleanupMcp: () => Promise<void>;
+  }> {
+    const callSource = this.runtimeState.routineRunIds.has(session.id)
+      ? "routine"
+      : "interactive";
+    const isEphemeral = Boolean(session.isEphemeral);
+    const modelConfig = this.modelService.resolveSessionModelConfig(primaryTarget.config, session);
+    const model = createChatModel(
+      modelConfig,
+      this.modelService.createModelFactoryOptionsForTarget(
+        primaryTarget,
+        session.id,
+        callSource,
+        isEphemeral,
+        options?.runId
+      )
+    );
+    await this.runtimeState.flushEmits(session.id);
+    const effectiveSettings =
+      normalizeWorkspaceOverrideKey(session.workspaceRoot) ===
+      normalizeWorkspaceOverrideKey(this.driver.fs.getRootPath())
+        ? settings
+        : await this.settingsService.getRawSettings(session.workspaceRoot);
+    const allowedMcpServers = this.settingsService.getAllowedMcpServers(effectiveSettings);
+    const [mcpToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
+      this.mcpService.loadEnabledTools(allowedMcpServers),
+      this.skillsAndMemoryService.loadActiveSkillsAndMemories(
+        session.workspaceRoot,
+        effectiveSettings
+      ),
+      this.driver.persistence.events.readAfter(session.id, 0),
+      resolveSessionGroupContext(this.driver, session.groupId, session.workspaceRoot)
+    ]);
+
+    await this.mcpService.syncLoadedSessionMcpToolset({
+      session,
+      allowedMcpServers,
+      mcpToolset,
+      runId: options?.runId
+    });
+
+    const initialArtifactVersions = buildArtifactVersionMap(existingEvents);
+    const checkpointer = this.runtimeState.getActiveCheckpointer();
+
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const selectedSkill = options?.activeSkillId
+      ? skills.find((s) => s.id === options.activeSkillId)
+      : undefined;
+    const skillAllowedTools =
+      selectedSkill?.allowedTools && selectedSkill.allowedTools.length > 0
+        ? normalizeToolRulePatternList(selectedSkill.allowedTools)
+        : undefined;
+    let selectedSkillPromptBlock = "";
+    if (selectedSkill) {
+      const skillBody = readSkillFile
+        ? await readSkillFile(session.workspaceRoot, selectedSkill.path).catch(() => null)
+        : null;
+      const allowedLine =
+        skillAllowedTools && skillAllowedTools.length > 0
+          ? `\nAllowed tools for this turn: ${skillAllowedTools.join(", ")}`
+          : "";
+      selectedSkillPromptBlock = `\n\n[Explicitly Selected Skill: ${selectedSkill.id}]\nPath: ${selectedSkill.path}${allowedLine}${
+        skillBody ? `\n\n${skillBody}` : ""
+      }`;
+    }
+
+    const managedCtx = this.settingsService.getManagedContext();
+    const orgDeniedTools = managedCtx?.managed ? (managedCtx.policy?.deniedTools ?? []) : [];
+    const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
+
+    const mcpResourcesPromptLines: string[] = [];
+    for (const srv of allowedMcpServers) {
+      const cap = mcpToolset.serverCapabilities[srv.id];
+      if (!cap || cap.resources.length === 0) continue;
+      const matchingTool = mcpToolset.tools.find(
+        (t) =>
+          t.name === `${srv.id}__read_mcp_resource` ||
+          t.name === `${srv.id}__harness_read_mcp_resource`
+      );
+      if (!matchingTool) continue;
+      const { decision } = resolveToolPermissionDecision(
+        matchingTool.name,
+        session.permissionMode,
+        normalizedRules,
+        orgDeniedTools,
+        skillAllowedTools
+      );
+      if (decision === "deny") continue;
+      for (const res of cap.resources) {
+        if (mcpResourcesPromptLines.length >= 40) break;
+        mcpResourcesPromptLines.push(
+          `- [${srv.name} | tool=${matchingTool.name}] ${res.uri} (${res.title || res.name}${res.isTemplate ? ", template" : ""})${res.description ? `: ${res.description}` : ""}`
+        );
+      }
+    }
+    const mcpResourcesPromptBlock =
+      mcpResourcesPromptLines.length > 0
+        ? `\n\n[Available MCP Resources]\nWhen helpful, call the listed \`<serverId>__read_mcp_resource\` tool by URI or resource name:\n${mcpResourcesPromptLines.join("\n")}`
+        : "";
+
+    const systemPrompt = `${buildSystemPrompt(managedCtx, settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
+    const telemetrySystemPromptText = buildSystemPrompt(managedCtx, settings, groupCtx, {
+      includeReferences: false,
+      permissionMode: session.permissionMode
+    });
+
+    const initialPermissionMode = normalizePermissionMode(session.permissionMode);
+    this.runtimeState.sessionLivePermissionModes.set(session.id, initialPermissionMode);
+    const getLivePermissionMode = (): PermissionMode =>
+      this.runtimeState.sessionLivePermissionModes.get(session.id) ?? initialPermissionMode;
+    const getAllowedModes = (): PermissionMode[] | undefined =>
+      this.settingsService.getAllowedPermissionModes();
+    const getSessionAllowedSet = (): Set<string> => {
+      let set = this.runtimeState.sessionAllowedTools.get(session.id);
+      if (!set) {
+        set = new Set<string>();
+        this.runtimeState.sessionAllowedTools.set(session.id, set);
+      }
+      return set;
+    };
+    const applyLiveModeSwitch = async (nextMode: PermissionMode, reason: string): Promise<void> => {
+      const normalizedNext = normalizePermissionMode(nextMode);
+      this.settingsService.assertPermissionModeAllowed(normalizedNext);
+      const prevMode = getLivePermissionMode();
+      this.runtimeState.sessionLivePermissionModes.set(session.id, normalizedNext);
+      if (prevMode === normalizedNext) return;
+      await this.driver.persistence.sessions.update(session.id, {
+        permissionMode: normalizedNext,
+        updatedAt: nowIso()
+      });
+      await this.runtimeState.emitEvent(session.id, "mode", {
+        type: "session.permission_mode_changed",
+        permissionMode: normalizedNext,
+        previousPermissionMode: prevMode,
+        reason
+      });
+    };
+
+    const getDynamicFsPermissions = (): FilesystemPermission[] =>
+      getLivePermissionMode() === "plan"
+        ? [
+            { operations: ["write"], paths: ["/plans/**"], mode: "allow" },
+            { operations: ["write"], paths: ["/**"], mode: "deny" }
+          ]
+        : [];
+
+    const classifierModel: BaseChatModel | null =
+      this.autoClassifierModel !== undefined
+        ? this.autoClassifierModel
+        : modelConfig.provider === "mock"
+          ? null
+          : createChatModel(
+              {
+                ...modelConfig,
+                reasoningEffort: "off",
+                temperature: 0,
+                maxOutputTokens: Math.min(modelConfig.maxOutputTokens, 256)
+              },
+              this.modelService.createModelFactoryOptionsForTarget(
+                primaryTarget,
+                session.id,
+                callSource,
+                isEphemeral
+              )
+            );
+    const interruptOn: Record<string, boolean | InterruptOnConfig> | undefined = undefined;
+
+    const enabledModels = getEnabledModels(settings);
+    const fallbackModels = modelConfig.fallbackModels
+      .filter((id) => enabledModels.some((m) => m.id === id))
+      .map((id) => {
+        try {
+          return this.modelService.resolveModelExecutionTarget(settings, id, true);
+        } catch {
+          return null;
+        }
+      })
+      .filter((m): m is ResolvedModelExecutionTarget => Boolean(m))
+      .map((target) =>
+        createChatModel(
+          this.modelService.resolveSessionModelConfig(target.config, session),
+          this.modelService.createModelFactoryOptionsForTarget(
+            target,
+            session.id,
+            callSource,
+            isEphemeral
+          )
+        )
+      );
+
+    const emitForRun = (event: HarnessEvent) => {
+      void this.runtimeState.emitEvent(session.id, "telemetry", event);
+    };
+
+    const telemetryBaseOptions = {
+      totalTokens: modelConfig.contextWindowTokens,
+      autocompactThresholdRatio: settings.autocompactThresholdRatio,
+      autocompactBufferRatio: settings.autocompactBufferRatio,
+      systemPromptText: telemetrySystemPromptText,
+      mcpAssets: mcpToolset.assets,
+      skills,
+      memoryFiles,
+      groupName: groupCtx.group?.name,
+      groupInstructionsActive: Boolean(groupCtx.instructions),
+      groupReferences: groupCtx.referenceAssets,
+      systemToolDefsText: getActiveSystemToolDefsText(managedCtx)
+    };
+    const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
+
+    const workspaceRoot = session.workspaceRoot;
+    const sessionFs = resolveFsForRoot(this.driver, workspaceRoot);
+    const activeSkillIds = new Set(skills.map((s) => s.id));
+    const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
+    const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
+    const readMemoryFile = this.driver.env.readMemoryFile?.bind(this.driver.env);
+    const writeMemoryFile = this.driver.env.writeMemoryFile?.bind(this.driver.env);
+
+    const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
+      if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
+        return null;
+      }
+      const rawSegments = relativePath.split("/").filter(Boolean);
+      if (rawSegments.some((seg) => seg === "." || seg === "..")) {
+        return null;
+      }
+      const normalized = relativePath.replace(/^\/+/, "");
+      const withoutPrefix = normalized.startsWith("skills/")
+        ? normalized.slice("skills/".length)
+        : normalized;
+      const skillId = withoutPrefix.split("/").filter(Boolean)[0];
+      return skillId && activeSkillIds.has(skillId) ? skillId : null;
+    };
+
+    const skillsSource: SkillsBackendSource | undefined = readSkillFile
+      ? {
+          listSkills: async () => skills,
+          ...(listSkillEntries
+            ? {
+                listSkillEntries: async (relativePath) => {
+                  if (!resolveActiveSkillIdFromPath(relativePath)) {
+                    return null;
+                  }
+                  return listSkillEntries(workspaceRoot, relativePath);
+                }
+              }
+            : {}),
+          readSkillFile: async (relativePath) => {
+            if (!resolveActiveSkillIdFromPath(relativePath)) {
+              return null;
+            }
+            return readSkillFile(workspaceRoot, relativePath);
+          }
+        }
+      : undefined;
+
+    const memoriesSource: MemoriesBackendSource | undefined = readMemoryFile
+      ? {
+          listMemoryFiles: async () => memoryFiles,
+          readMemoryFile: async (memoryPath) => {
+            if (!activeMemoryPaths.has(memoryPath)) {
+              return null;
+            }
+            return readMemoryFile(workspaceRoot, memoryPath);
+          },
+          writeMemoryFile: writeMemoryFile
+            ? async (memoryPath, content) => writeMemoryFile(workspaceRoot, memoryPath, content)
+            : undefined
+        }
+      : undefined;
+
+    // 每次图执行入口重置线程检查点内缓存的技能与记忆快照，确保启停和在线编辑在下一轮即时生效
+    const dynamicAssetsRefreshMiddleware = createMiddleware({
+      name: "DynamicAssetsRefreshMiddleware",
+      stateSchema: new StateSchema({
+        skillsMetadata: skillsMetadataValue,
+        memoryContents: z.record(z.string(), z.string()).optional()
+      }),
+      beforeAgent: async () => {
+        const memoryContents: Record<string, string> = {};
+        if (readMemoryFile) {
+          for (const mem of memoryFiles) {
+            const body = await readMemoryFile(workspaceRoot, mem.path);
+            if (body) {
+              memoryContents[mem.path] = body;
+            }
+          }
+        }
+        return {
+          skillsMetadata: null,
+          memoryContents
+        };
+      }
+    });
+
+    const compositeBackend = createHarnessCompositeBackend(
+      sessionFs,
+      this.driver.shell,
+      this.storeAdapter,
+      skillsSource,
+      memoriesSource
+    );
+
+    const getSessionApprovalCache = (): Map<string, ToolApprovalInterruptPayload> => {
+      let cache = this.runtimeState.sessionApprovalCaches.get(session.id);
+      if (!cache) {
+        cache = new Map<string, ToolApprovalInterruptPayload>();
+        this.runtimeState.sessionApprovalCaches.set(session.id, cache);
+      }
+      return cache;
+    };
+    const baseFactoryFetch = this.modelService.getBaseFactoryOptions().fetchImpl;
+    const customMiddlewares = [
+      createToolPermissionMiddleware({
+        getPermissionMode: getLivePermissionMode,
+        rules: normalizedRules,
+        orgDeniedTools,
+        skillAllowedTools,
+        activeSkillName: selectedSkill?.id,
+        getSessionAllowedTools: getSessionAllowedSet,
+        getAllowedPermissionModes: getAllowedModes,
+        approvalCache: getSessionApprovalCache(),
+        classifierModel,
+        classifierTimeoutMs: this.autoClassifierTimeoutMs,
+        onToolArgsEdited: options?.onToolArgsEdited,
+        onApprovalGranted: async ({ toolName, rememberForSession, switchPermissionMode }) => {
+          if (rememberForSession) {
+            getSessionAllowedSet().add(toolName);
+          }
+          if (switchPermissionMode) {
+            await applyLiveModeSwitch(
+              switchPermissionMode,
+              `审批通过并切换为「${getPermissionModeLabelCompat(switchPermissionMode)}」`
+            );
+          }
+        }
+      }),
+      createPlanModeMiddleware({
+        getPermissionMode: getLivePermissionMode,
+        getAllowedPermissionModes: getAllowedModes,
+        readPlanFile: async (planPath) => {
+          const cleaned = planPath.replaceAll("\\", "/").replace(/^\/+/, "");
+          if (!cleaned || cleaned.includes("..")) return null;
+          const virtualPath = `/${cleaned}`;
+          for (const candidate of [virtualPath, cleaned]) {
+            try {
+              const raw = await sessionFs.readRaw(candidate);
+              if (Array.isArray(raw.content)) {
+                return raw.content.join("\n");
+              }
+            } catch {
+              // 尝试下一种路径格式
+            }
+          }
+          return null;
+        },
+        onPlanApproved: async (targetMode) => {
+          await applyLiveModeSwitch(
+            targetMode,
+            `计划已批准，执行模式切换为「${getPermissionModeLabelCompat(targetMode)}」`
+          );
+        }
+      }),
+      createEnhancedFilesystemMiddleware({
+        backend: compositeBackend,
+        getPermissions: getDynamicFsPermissions,
+        readTracker: this.runtimeState.getSessionReadTracker(session.id),
+        onFileWritten: (info) => {
+          const norm = normalizeLibraryFilePath(info.path);
+          if (!norm || isExcludedLibraryFilePath(norm)) return;
+          const name = norm.split("/").pop() || norm;
+          const mimeType = inferMimeTypeFromFilename(name);
+          emitForRun({
+            type: "file.produced",
+            file: {
+              fileId: createId("file"),
+              path: norm,
+              name,
+              category: classifyLibraryCategoryFromPath(norm, mimeType),
+              mimeType,
+              sizeBytes: info.sizeBytes,
+              deliveryRole: info.deliveryRole,
+              ...(info.deliverableId ? { deliverableId: info.deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: nowIso()
+            }
+          });
+        }
+      }),
+      createExploreTaskGuardMiddleware(),
+      createPlanTaskGuardMiddleware({ getPermissionMode: getLivePermissionMode }),
+      createWebToolsMiddleware({
+        webTools: managedCtx?.managed ? managedCtx.webTools : undefined,
+        llmToken: managedCtx?.managed ? managedCtx.llmToken : undefined,
+        sessionId: session.id,
+        callSource,
+        fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
+      }),
+      dynamicAssetsRefreshMiddleware,
+      createHarnessTodoListMiddleware(),
+      createToolCallLimitMiddleware({
+        threadLimit: this.toolCallLimit.threadLimit,
+        runLimit: this.toolCallLimit.runLimit,
+        exemptToolNames: ["write_todos"],
+        exemptRunLimit: this.toolCallLimit.exemptRunLimit
+      }),
+      ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
+      createAutoCompactionMiddleware({
+        model,
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactThresholdRatio: settings.autocompactThresholdRatio,
+        staticOverheadTokens,
+        emit: emitForRun
+      }),
+      createClarifyingCardMiddleware(),
+      createSteeringMiddleware(session.id, this.runtimeState.steeringMailbox, emitForRun),
+      createDiffTrackerMiddleware(sessionFs, emitForRun),
+      createBrowserTakeoverMiddleware(this.driver.browser),
+      createArtifactEmitterMiddleware(emitForRun, initialArtifactVersions, {
+        onDeliverFile: async ({ filePath, deliverableId, title }) => {
+          const resolved = await resolveDeliverableFileForFs(sessionFs, filePath, { title });
+          if ("error" in resolved) return resolved;
+          emitForRun({
+            type: "file.produced",
+            file: {
+              fileId: createId("file"),
+              path: resolved.path,
+              name: resolved.name,
+              category: classifyLibraryCategoryFromPath(resolved.path, resolved.mimeType),
+              mimeType: resolved.mimeType,
+              sizeBytes: resolved.sizeBytes,
+              deliveryRole: "final",
+              ...(deliverableId ? { deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: nowIso()
+            }
+          });
+          return resolved;
+        }
+      }),
+      createContextTelemetryMiddleware({
+        ...telemetryBaseOptions,
+        emit: emitForRun
+      }),
+      createExecutionTracerMiddleware(() => this.runtimeState.activeRunTracers.get(session.id))
+    ];
+
+    const subagentFallbackMiddleware =
+      fallbackModels.length > 0
+        ? [modelFallbackMiddleware(...fallbackModels) as never]
+        : undefined;
+
+    const subagents: SubAgent[] = [
+      createExploreSubagent({
+        backend: compositeBackend,
+        rules: normalizedRules,
+        orgDeniedTools,
+        interruptOn,
+        extraMiddleware: subagentFallbackMiddleware
+      }),
+      ...(session.permissionMode === "plan"
+        ? [
+            createPlanSubagent({
+              backend: compositeBackend,
+              rules: normalizedRules,
+              orgDeniedTools,
+              interruptOn,
+              extraMiddleware: subagentFallbackMiddleware
+            })
+          ]
+        : []),
+      {
+        name: "code-reviewer",
+        description: "Reviews code changes, diffs, and test results in an isolated context.",
+        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions.",
+        ...(subagentFallbackMiddleware ? { middleware: subagentFallbackMiddleware } : {})
+      }
+    ];
+
+    const skillPaths = skills.length > 0 ? ["/skills/"] : undefined;
+    const memoryPaths = memoryFiles.map((m) => m.path);
+
+    const agent = createDeepAgent({
+      name: "tracking-harness-agent",
+      model,
+      tools: mcpToolset.tools,
+      systemPrompt,
+      backend: compositeBackend,
+      store: this.storeAdapter,
+      checkpointer,
+      middleware: customMiddlewares as never,
+      subagents,
+      // 路径级写权限（如规划模式仅允许 /plans/**）由主代理的 createEnhancedFilesystemMiddleware 强制执行，
+      // 避免 createDeepAgent 内部默认 FilesystemMiddleware 在支持 execute 的 CompositeBackend 上触发构造异常。
+      permissions: [],
+      interruptOn,
+      skills: skillPaths,
+      memory: memoryPaths.length > 0 ? memoryPaths : undefined
+    });
+
+    this.runtimeState.activeAgents.set(session.id, agent as unknown as DeepAgent);
+    return {
+      agent: agent as unknown as DeepAgent,
+      model,
+      modelConfig,
+      telemetryBaseOptions,
+      existingEvents,
+      cleanupMcp: mcpToolset.close
+    };
+  }
+
+  /**
+   * 为云端 Super-agent Bot Worker 装配免交互 DeepAgent 图实例（隔离于 /work/<shortName> 工作目录）。
+   *
+   * @author ding.shichen
+   */
+  async buildSuperagentWorkerAgent(input: BuildWorkerAgentInput): Promise<BuiltWorkerAgent> {
+    const effectiveCtx = input.managedContext ?? this.settingsService.getManagedContext();
+    const baseSettings = await this.settingsService.getRawSettings(
+      this.driver.fs.getRootPath(),
+      effectiveCtx
+    );
+    const settings = effectiveCtx?.managed
+      ? this.settingsService.buildManagedCatalogSettings(baseSettings, effectiveCtx)
+      : baseSettings;
+    const target = this.modelService.resolveModelExecutionTarget(
+      settings,
+      input.modelId,
+      false,
+      effectiveCtx
+    );
+    const modelConfig =
+      input.reasoningEffort !== undefined
+        ? { ...target.config, reasoningEffort: input.reasoningEffort }
+        : target.config;
+    const model = createChatModel(
+      modelConfig,
+      this.modelService.createModelFactoryOptionsForTarget(
+        target,
+        input.sessionId,
+        input.callSource,
+        false,
+        input.runId
+      )
+    );
+
+    const allowedMcpServers =
+      input.connections !== undefined
+        ? input.connections.filter(
+            (srv) => srv.enabled && this.settingsService.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
+          )
+        : this.settingsService.isCloudManagedSandbox(effectiveCtx)
+          ? (effectiveCtx?.cloudConnections ?? []).filter(
+              (srv) => srv.enabled && this.settingsService.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
+            )
+          : this.settingsService.getAllowedMcpServers(settings, effectiveCtx);
+    const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
+      this.mcpService.loadEnabledTools(allowedMcpServers, effectiveCtx),
+      this.skillsAndMemoryService.loadActiveSkillsAndMemories(
+        this.driver.fs.getRootPath(),
+        settings
+      )
+    ]);
+    for (const failure of mcpToolset.failures) {
+      const srv = allowedMcpServers.find((s) => s.id === failure.serverId);
+      if (
+        srv &&
+        this.settingsService.isCloudManagedSandbox(effectiveCtx) &&
+        isCloudOneClickMcpServer(
+          srv,
+          this.settingsService.getCloudOneClickValidationOptions(effectiveCtx)
+        ) &&
+        this.mcpService.isAuthFailureError(failure.error)
+      ) {
+        await this.mcpService
+          .reportCloudConnectionExpired(srv.id, failure.error, effectiveCtx)
+          .catch(() => {});
+      }
+    }
+
+    const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
+    const orgDeniedTools = normalizeToolRulePatternList(effectiveCtx?.policy?.deniedTools);
+    const sessionFs = resolveFsForRoot(this.driver, input.workDirPath);
+    const workDirShort = path.basename(input.workDirPath);
+    const emitWorkerFileWritten = (info: {
+      path: string;
+      sizeBytes: number;
+      deliveryRole: ArtifactDeliveryRole;
+      deliverableId?: string;
+      title?: string;
+    }) => {
+      input.onFileWritten?.(info);
+    };
+
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const activeSkillIds = new Set(skills.map((s) => s.id));
+    const skillsSource: SkillsBackendSource | undefined = readSkillFile
+      ? {
+          listSkills: async () => skills,
+          readSkillFile: async (relativePath) => {
+            const normalized = relativePath.replace(/^\/+/, "");
+            const skillId = (
+              normalized.startsWith("skills/") ? normalized.slice("skills/".length) : normalized
+            )
+              .split("/")
+              .filter(Boolean)[0];
+            if (!skillId || !activeSkillIds.has(skillId)) return null;
+            return readSkillFile(this.driver.fs.getRootPath(), relativePath);
+          }
+        }
+      : undefined;
+
+    const compositeBackend = createHarnessCompositeBackend(
+      sessionFs,
+      this.driver.shell,
+      this.storeAdapter,
+      skillsSource,
+      undefined
+    );
+
+    const artifactEmit = (ev: HarnessEvent) => {
+      if (ev.type === "artifact.emitted") {
+        input.onArtifactEmitted(ev.artifact);
+      }
+    };
+
+    const baseFactoryFetch = this.modelService.getBaseFactoryOptions().fetchImpl;
+    const customMiddlewares = [
+      createEnhancedFilesystemMiddleware({
+        backend: compositeBackend,
+        permissions: [],
+        readTracker: this.runtimeState.getSessionReadTracker(input.sessionId),
+        onFileWritten: input.onFileWritten
+          ? (info) => {
+              emitWorkerFileWritten({
+                path: info.path,
+                sizeBytes: info.sizeBytes,
+                deliveryRole: info.deliveryRole,
+                ...(info.deliverableId ? { deliverableId: info.deliverableId } : {})
+              });
+            }
+          : undefined
+      }),
+      createToolPermissionMiddleware({
+        permissionMode: "bypass_permissions",
+        rules: normalizedRules,
+        orgDeniedTools,
+        enableInteractiveApproval: false
+      }),
+      createWebToolsMiddleware({
+        webTools: effectiveCtx?.managed ? effectiveCtx.webTools : undefined,
+        llmToken: effectiveCtx?.managed ? effectiveCtx.llmToken : undefined,
+        sessionId: input.sessionId,
+        callSource: input.callSource,
+        fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
+      }),
+      createHarnessTodoListMiddleware(),
+      createToolCallLimitMiddleware({
+        threadLimit: this.toolCallLimit.threadLimit,
+        runLimit: this.toolCallLimit.runLimit,
+        exemptToolNames: ["write_todos"],
+        exemptRunLimit: this.toolCallLimit.exemptRunLimit
+      }),
+      createAutoCompactionMiddleware({
+        model,
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactThresholdRatio: settings.autocompactThresholdRatio,
+        staticOverheadTokens: Math.ceil(input.systemPrompt.length / 3),
+        emit: () => {}
+      }),
+      input.steeringMiddleware,
+      createArtifactEmitterMiddleware(artifactEmit, new Map(), {
+        onDeliverFile: async ({ filePath, deliverableId, title }) => {
+          const resolved = await resolveDeliverableFileForFs(sessionFs, filePath, {
+            stripWorkPrefix: workDirShort ? `/work/${workDirShort}` : undefined,
+            title
+          });
+          if ("error" in resolved) return resolved;
+          emitWorkerFileWritten({
+            path: resolved.path,
+            sizeBytes: resolved.sizeBytes,
+            deliveryRole: "final",
+            ...(deliverableId ? { deliverableId } : {}),
+            ...(title ? { title } : {})
+          });
+          return resolved;
+        }
+      })
+    ];
+
+    const subagents: SubAgent[] = [
+      createExploreSubagent({
+        backend: compositeBackend,
+        rules: normalizedRules,
+        orgDeniedTools
+      }),
+      {
+        name: "code-reviewer",
+        description: "Reviews code changes, diffs, and test results in an isolated context.",
+        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions."
+      }
+    ];
+
+    const checkpointer = this.runtimeState.getActiveCheckpointer();
+    const skillPaths = skills.length > 0 ? ["/skills/"] : undefined;
+    const memoryPaths = memoryFiles.map((m) => m.path);
+
+    const agent = createDeepAgent({
+      name: "tracking-harness-superagent-worker",
+      model,
+      tools: [...mcpToolset.tools, ...input.extraTools],
+      systemPrompt: input.systemPrompt,
+      backend: compositeBackend,
+      store: this.storeAdapter,
+      checkpointer,
+      middleware: customMiddlewares as never,
+      subagents,
+      permissions: [],
+      skills: skillPaths,
+      memory: memoryPaths.length > 0 ? memoryPaths : undefined
+    });
+
+    return {
+      invoke: (invokeInput, config) =>
+        (agent as unknown as { invoke: BuiltWorkerAgent["invoke"] }).invoke(invokeInput, config),
+      cleanup: mcpToolset.close
+    };
+  }
+}
+
+import { getPermissionModeLabel } from "@tracking-harness/protocol";
+function getPermissionModeLabelCompat(mode: PermissionMode): string {
+  return getPermissionModeLabel(mode);
+}

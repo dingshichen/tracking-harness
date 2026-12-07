@@ -1,0 +1,389 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  Loader2
+} from "lucide-react";
+import type {
+  ClarifyingQuestion
+} from "@tracking-harness/protocol";
+import type {
+  PendingInterruptState
+} from "../../store/useHarnessStore.js";
+import {
+  Button
+} from "../../primitives/index.js";
+
+export function isQuestionAnswered(
+  q: ClarifyingQuestion,
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>
+): boolean {
+  const custom = q.allowFreeText ? (freeText[q.id] ?? "").trim() : "";
+  if (custom.length > 0) return true;
+  const val = answers[q.id];
+  if (q.multiSelect) {
+    return Array.isArray(val) && val.length > 0;
+  }
+  return typeof val === "string" && val.trim().length > 0;
+}
+
+export function isClarificationValid(
+  questions: ClarifyingQuestion[],
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>
+): boolean {
+  return questions.length > 0 && questions.every((q) => isQuestionAnswered(q, answers, freeText));
+}
+
+export function buildClarificationPayload(
+  questions: ClarifyingQuestion[],
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>
+): Record<string, string | string[]> {
+  const merged: Record<string, string | string[]> = {};
+  for (const q of questions) {
+    const custom = q.allowFreeText ? (freeText[q.id] ?? "").trim() : "";
+    if (q.multiSelect) {
+      const selected = Array.isArray(answers[q.id]) ? (answers[q.id] as string[]) : [];
+      const combined = custom ? [...selected, custom] : [...selected];
+      if (combined.length > 0) {
+        merged[q.id] = combined;
+      }
+    } else if (custom) {
+      merged[q.id] = custom;
+    } else {
+      const selected = answers[q.id];
+      if (typeof selected === "string" && selected.trim().length > 0) {
+        merged[q.id] = selected;
+      }
+    }
+  }
+  return merged;
+}
+
+export function useInterruptSubmit(
+  interruptId: string,
+  storeSubmitting: boolean,
+  storeError: string | null
+) {
+  const [submittingAction, setSubmittingAction] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const currentIdRef = useRef(interruptId);
+
+  useEffect(() => {
+    currentIdRef.current = interruptId;
+    return () => {
+      currentIdRef.current = "";
+    };
+  }, [interruptId]);
+
+  const runAction = async (actionKey: string, task: () => Promise<void>) => {
+    if (submittingRef.current || storeSubmitting) return;
+    submittingRef.current = true;
+    setSubmittingAction(actionKey);
+    setLocalError(null);
+    try {
+      await task();
+    } catch (err) {
+      if (currentIdRef.current === interruptId) {
+        setLocalError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (currentIdRef.current === interruptId) {
+        submittingRef.current = false;
+        setSubmittingAction(null);
+      }
+    }
+  };
+
+  return {
+    isSubmitting: storeSubmitting || submittingAction !== null,
+    submittingAction,
+    displayError: localError ?? storeError,
+    runAction
+  };
+}
+
+export const InterruptErrorAlert: React.FC<{ message: string | null }> = ({ message }) => {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="mt-3 break-words rounded-lg px-2.5 py-1.5 text-[11px] bg-diff-del-bg text-diff-del-fg"
+    >
+      {message}
+    </div>
+  );
+};
+
+export const InterruptActionButton: React.FC<{
+  variant: "primary" | "secondary";
+  disabled?: boolean;
+  loading?: boolean;
+  muted?: boolean;
+  "data-testid"?: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({
+  variant,
+  disabled = false,
+  loading = false,
+  muted = false,
+  "data-testid": dataTestId,
+  onClick,
+  children
+}) => {
+  const buttonVariant =
+    variant === "primary" ? (muted ? "secondary" : "primary") : "secondary";
+  const stateClasses =
+    variant === "primary" && muted
+      ? "bg-hover text-fg-muted border border-subtle"
+      : variant === "secondary"
+        ? "bg-hover text-fg border-0 font-normal"
+        : "";
+
+  return (
+    <Button
+      variant={buttonVariant}
+      size="md"
+      data-testid={dataTestId}
+      disabled={disabled}
+      loading={loading}
+      onClick={onClick}
+      className={`${variant === "primary" ? "px-3.5 py-1.5" : "px-3 py-1.5"} ${
+        loading
+          ? "cursor-wait opacity-75"
+          : disabled
+            ? "cursor-not-allowed opacity-65"
+            : "hover:opacity-90"
+      } ${stateClasses}`.trim()}
+    >
+      {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+      <span>{children}</span>
+    </Button>
+  );
+};
+
+export const ClarificationOptionIndicator: React.FC<{
+  multiSelect: boolean;
+  selected: boolean;
+}> = ({ multiSelect, selected }) => (
+  <span
+    aria-hidden="true"
+    className={`flex h-4 w-4 shrink-0 items-center justify-center border-[1.5px] ${
+      multiSelect ? "rounded-[5px]" : "rounded-full"
+    } ${selected ? "border-accent bg-accent" : "border-strong bg-transparent"}`}
+  >
+    {selected &&
+      (multiSelect ? (
+        <Check className="h-3 w-3 text-on-solid" strokeWidth={2.5} />
+      ) : (
+        <span className="h-1.5 w-1.5 rounded-full bg-on-solid" />
+      ))}
+  </span>
+);
+
+export const ClarificationCard: React.FC<{
+  interrupt: Extract<PendingInterruptState, { kind: "clarification" }>;
+  storeSubmitting: boolean;
+  storeError: string | null;
+  readOnly?: boolean;
+  onSubmit: (answers: Record<string, string | string[]>) => Promise<void>;
+}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
+  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
+  const [freeText, setFreeText] = useState<Record<string, string>>({});
+  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
+    interrupt.interruptId,
+    storeSubmitting,
+    storeError
+  );
+
+  const answeredCount = interrupt.questions.filter((q) =>
+    isQuestionAnswered(q, answers, freeText)
+  ).length;
+  const canSubmit = isClarificationValid(interrupt.questions, answers, freeText);
+
+  const handleOptionSelect = (q: ClarifyingQuestion, optionId: string) => {
+    if (isSubmitting) return;
+    if (q.multiSelect) {
+      setAnswers((prev) => {
+        const current = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
+        const next = current.includes(optionId)
+          ? current.filter((id) => id !== optionId)
+          : [...current, optionId];
+        return { ...prev, [q.id]: next };
+      });
+      return;
+    }
+
+    setAnswers((prev) => ({ ...prev, [q.id]: optionId }));
+    // 单选切换为预设选项时清空自定义输入，避免视觉选中项与提交文本不一致
+    setFreeText((prev) => {
+      if (!prev[q.id]) return prev;
+      const next = { ...prev };
+      delete next[q.id];
+      return next;
+    });
+  };
+
+  const handleFreeTextChange = (q: ClarifyingQuestion, value: string) => {
+    setFreeText((prev) => ({ ...prev, [q.id]: value }));
+    if (!q.multiSelect && value.trim().length > 0) {
+      setAnswers((prev) => {
+        if (!(q.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[q.id];
+        return next;
+      });
+    }
+  };
+
+  const handleContinue = async () => {
+    if (!canSubmit || isSubmitting) return;
+    const payload = buildClarificationPayload(interrupt.questions, answers, freeText);
+    if (Object.keys(payload).length === 0) return;
+    await runAction("clarify", () => onSubmit(payload));
+  };
+
+  return (
+    <div
+      data-testid="chat-clarification-card"
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-strong shadow-popover"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold text-fg">
+            {interrupt.title}
+          </div>
+          {interrupt.description && (
+            <div className="mt-1 text-xs text-fg-secondary">
+              {interrupt.description}
+            </div>
+          )}
+        </div>
+        {interrupt.questions.length > 1 && (
+          <span className="shrink-0 text-[11px] text-fg-muted">
+            已回答 {answeredCount}/{interrupt.questions.length}
+          </span>
+        )}
+      </div>
+
+      <div className="mt-3 space-y-3">
+        {interrupt.questions.map((q) => {
+          const hasFreeText = Boolean(
+            q.allowFreeText && (freeText[q.id] ?? "").trim().length > 0
+          );
+          return (
+            <div key={q.id} className="space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="text-xs font-medium text-fg">
+                  {q.question}
+                </div>
+                {q.multiSelect && (
+                  <span className="text-[11px] text-fg-muted">
+                    可多选
+                  </span>
+                )}
+              </div>
+              <div
+                role={q.multiSelect ? "group" : "radiogroup"}
+                aria-label={q.question}
+                className="grid gap-1.5"
+              >
+                {q.options.map((opt) => {
+                  const selected = q.multiSelect
+                    ? Array.isArray(answers[q.id]) &&
+                      (answers[q.id] as string[]).includes(opt.id)
+                    : answers[q.id] === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role={q.multiSelect ? "checkbox" : "radio"}
+                      aria-checked={selected}
+                      disabled={isSubmitting}
+                      onClick={() => handleOptionSelect(q, opt.id)}
+                      className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <ClarificationOptionIndicator
+                          multiSelect={q.multiSelect}
+                          selected={selected}
+                        />
+                        <span className="min-w-0">
+                          <span
+                            className="block break-words font-medium text-fg"
+                          >
+                            {opt.label}
+                          </span>
+                          {opt.description && (
+                            <span
+                              className="mt-0.5 block break-words text-[11px] text-fg-secondary"
+                            >
+                              {opt.description}
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                      {opt.recommended && (
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${selected ? "bg-accent" : "bg-accent-soft"} ${selected ? "text-on-solid" : "text-accent"}`}
+                        >
+                          推荐
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {q.allowFreeText && (
+                <input
+                  type="text"
+                  aria-label={`${q.question} 的自定义回答`}
+                  placeholder="或输入自定义偏好..."
+                  disabled={isSubmitting}
+                  value={freeText[q.id] ?? ""}
+                  onChange={(e) => handleFreeTextChange(q, e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void handleContinue();
+                    }
+                  }}
+                  className={`w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65 bg-sidebar text-fg border ${hasFreeText ? "border-accent" : "border-subtle"}`}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <InterruptErrorAlert message={displayError} />
+
+      {readOnly && (
+        <div
+          data-testid="interrupt-remote-readonly-notice"
+          className="mt-2 text-xs text-fg-secondary"
+        >
+          当前会话正由其他设备控制，请先接管此会话后再确认。
+        </div>
+      )}
+
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <span className="text-[11px] text-fg-muted">
+          {!canSubmit ? "请选择一个选项或输入自定义回答后继续。" : ""}
+        </span>
+        <InterruptActionButton
+          variant="primary"
+          disabled={!canSubmit || isSubmitting || readOnly}
+          loading={submittingAction === "clarify"}
+          muted={!canSubmit && !isSubmitting}
+          onClick={() => void handleContinue()}
+        >
+          继续
+        </InterruptActionButton>
+      </div>
+    </div>
+  );
+};

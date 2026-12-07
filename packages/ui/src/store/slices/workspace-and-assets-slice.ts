@@ -1,0 +1,806 @@
+import type {
+  ArtifactRecord,
+  AssetScope,
+  GitBranchList,
+  McpServerConfig,
+  PluginConfig,
+  RoutineDefinition,
+  SkillImportFileEntry,
+  SkillSummary
+} from "@tracking-harness/protocol";
+import {
+  resolveArtifactWorkspacePath
+} from "../../utils/artifact-export.js";
+import {
+  mergeRecentWorkspaceRoots,
+  normalizeWorkspacePathKey
+} from "../../utils/preferences.js";
+import type {
+  HarnessStoreSlice
+} from "../types.js";
+import {
+  isEnvironmentGitRepo,
+  isAwaitingInterruptStatus
+} from "../selectors.js";
+import {
+  needsLocalDaemonRuntimeContextRefresh,
+  refreshBaselineContext,
+  buildPresetFromCurrentState,
+  syncPresetMcpConnectors
+} from "../helpers/auth-and-takeover-helpers.js";
+
+type WorkspaceAndAssetsSliceKeys =
+  | "todos"
+  | "diffs"
+  | "artifacts"
+  | "contextSnapshot"
+  | "environment"
+  | "skills"
+  | "memories"
+  | "presets"
+  | "activePresetId"
+  | "routines"
+  | "workspaceTree"
+  | "mcpCapabilitiesByServer"
+  | "mcpCapabilitiesLoadingByServer"
+  | "mountFolder"
+  | "listGitBranches"
+  | "checkoutGitBranch"
+  | "refreshSettings"
+  | "refreshCustomizeAssets"
+  | "toggleSkill"
+  | "readSkillContent"
+  | "writeSkill"
+  | "importSkill"
+  | "toggleMemoryFile"
+  | "readMemoryFile"
+  | "writeMemoryFile"
+  | "toggleMcpServer"
+  | "testMcpServer"
+  | "loadMcpCapabilities"
+  | "readMcpResource"
+  | "getMcpPrompt"
+  | "applyMcpPrompt"
+  | "togglePlugin"
+  | "upsertPlugin"
+  | "deletePlugin"
+  | "upsertMcpServer"
+  | "deleteMcpServer"
+  | "savePreset"
+  | "renamePreset"
+  | "updatePresetFromCurrent"
+  | "applyPreset"
+  | "deletePreset"
+  | "saveArtifactToWorkspace"
+  | "upsertRoutine"
+  | "deleteRoutine"
+  | "triggerRoutine";
+
+export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssetsSliceKeys> = (set, get) => ({
+  todos: [],
+
+  diffs: [],
+
+  artifacts: [],
+
+  contextSnapshot: null,
+
+  environment: null,
+
+  skills: [],
+
+  memories: [],
+
+  presets: [],
+
+  activePresetId: null,
+
+  routines: [],
+
+  workspaceTree: [],
+
+  mcpCapabilitiesByServer: {},
+
+  mcpCapabilitiesLoadingByServer: {},
+
+  mountFolder: async (rootPath: string) => {
+    const { client, activeSessionId, executionMode, environment, authStatus, currentUser } = get();
+    const isCloudMode =
+      environment?.mode === "sandbox" ||
+      (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+    if (isCloudMode) {
+      throw new Error("云端会话不支持切换工作目录。");
+    }
+    const env = await client.call(
+      "workspace.mount",
+      activeSessionId ? { sessionId: activeSessionId, rootPath } : { rootPath }
+    );
+    const [treeRes, skillsRes, memoriesRes, settingsRes] = await Promise.all([
+      client
+        .call(
+          "workspace.tree",
+          activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
+        )
+        .catch(() => null),
+      client.call("skills.list").catch(() => null),
+      client.call("memories.list").catch(() => null),
+      client.call("settings.get").catch(() => null)
+    ]);
+    const mountedRoot = env.gitRepoRoot || env.activeRoot || rootPath;
+    const nextWorkspaceRoot = env.activeRoot || rootPath;
+    const nextWorkspaceKey = normalizeWorkspacePathKey(nextWorkspaceRoot);
+    set((s) => ({
+      connected: true,
+      connectionError: null,
+      environment: env,
+      workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
+      skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
+      memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
+      ...(settingsRes && Array.isArray(settingsRes.mcpServers) ? { settings: settingsRes } : {}),
+      recentWorkspaceRoots: mergeRecentWorkspaceRoots(
+        s.recentWorkspaceRoots,
+        mountedRoot ? [mountedRoot] : []
+      ),
+      activePresetId: null,
+      ...(activeSessionId
+        ? {
+            sessions: s.sessions.map((item) => {
+              if (item.id !== activeSessionId) return item;
+              const keepWorktree =
+                Boolean(item.worktree) &&
+                Boolean(nextWorkspaceKey) &&
+                normalizeWorkspacePathKey(item.worktree!.path) === nextWorkspaceKey;
+              return {
+                ...item,
+                workspaceRoot: nextWorkspaceRoot,
+                worktree: keepWorktree ? item.worktree : undefined
+              };
+            }),
+            ...(s.activeEphemeralSession?.id === activeSessionId
+              ? {
+                  activeEphemeralSession: {
+                    ...s.activeEphemeralSession,
+                    workspaceRoot: nextWorkspaceRoot
+                  }
+                }
+              : {})
+          }
+        : {}),
+      ...(s.activeSessionId === null
+        ? {
+            pendingSessionWorkspaceRoot: nextWorkspaceRoot,
+            pendingSessionUseWorktree: isEnvironmentGitRepo(env)
+              ? Boolean(s.settings?.worktreePreferences?.defaultUseWorktree)
+              : false
+          }
+        : {})
+    }));
+    await refreshBaselineContext(get, set);
+  },
+
+  listGitBranches: async () => {
+    const { client, activeSessionId, environment } = get();
+    const fallback = (): GitBranchList => {
+      const isGitRepo = isEnvironmentGitRepo(environment);
+      const currentBranch = environment?.gitBranch;
+      return {
+        isGitRepo,
+        ...(currentBranch ? { currentBranch } : {}),
+        branches: currentBranch ? [{ name: currentBranch, current: true }] : []
+      };
+    };
+    if (!client || typeof client.call !== "function") {
+      return fallback();
+    }
+    try {
+      const res = await client.call(
+        "workspace.gitBranches",
+        activeSessionId ? { sessionId: activeSessionId } : undefined
+      );
+      if (res && typeof res.isGitRepo === "boolean" && Array.isArray(res.branches)) {
+        return res;
+      }
+      return fallback();
+    } catch {
+      return fallback();
+    }
+  },
+
+  checkoutGitBranch: async (branch: string) => {
+    const { client, activeSessionId } = get();
+    const env = await client.call(
+      "workspace.checkoutBranch",
+      activeSessionId ? { sessionId: activeSessionId, branch } : { branch }
+    );
+    const [tree, skills, memories, latestSettings] = await Promise.all([
+      client.call(
+        "workspace.tree",
+        activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
+      ),
+      client.call("skills.list"),
+      client.call("memories.list"),
+      client.call("settings.get").catch(() => null)
+    ]);
+    set({
+      environment: env,
+      workspaceTree: tree,
+      skills,
+      memories,
+      ...(latestSettings && Array.isArray(latestSettings.mcpServers)
+        ? { settings: latestSettings }
+        : {})
+    });
+    await refreshBaselineContext(get, set);
+  },
+
+  refreshSettings: async () => {
+    const { client } = get();
+    if (!client || typeof client.call !== "function") return;
+    try {
+      const latest = await client.call("settings.get");
+      if (latest && Array.isArray(latest.mcpServers)) {
+        set({ settings: latest });
+      }
+    } catch {
+      // 忽略离线或测试简化 mock 场景下的静默刷新失败
+    }
+  },
+
+  refreshCustomizeAssets: async () => {
+    const { client } = get();
+    if (!client || typeof client.call !== "function") return;
+    try {
+      const [skillsRes, memoriesRes] = await Promise.all([
+        client.call("skills.list"),
+        client.call("memories.list")
+      ]);
+      set((state) => ({
+        skills: Array.isArray(skillsRes) ? skillsRes : state.skills,
+        memories: Array.isArray(memoriesRes) ? memoriesRes : state.memories
+      }));
+    } catch {
+      // 忽略离线或测试简化 mock 场景下的静默刷新失败
+    }
+  },
+
+  toggleSkill: async (id: string, enabled: boolean) => {
+    const { client } = get();
+    const updated = await client.call("skills.toggle", { id, enabled });
+    set((state) => {
+      const nextDisabled = new Set(state.settings?.disabledSkillIds ?? []);
+      if (enabled) nextDisabled.delete(id);
+      else nextDisabled.add(id);
+      return {
+        skills: state.skills.map((item) =>
+          item.id === id ? { ...item, ...updated, enabled } : item
+        ),
+        settings: state.settings
+          ? { ...state.settings, disabledSkillIds: Array.from(nextDisabled) }
+          : state.settings
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return updated;
+  },
+
+  readSkillContent: async (input: { id?: string; path?: string }) => {
+    return get().client.call("skills.read", input);
+  },
+
+  writeSkill: async (input: {
+    id: string;
+    scope?: AssetScope;
+    content: string;
+    mode?: "create" | "edit";
+  }) => {
+    const { client } = get();
+    const saved = await client.call("skills.write", {
+      id: input.id,
+      scope: input.scope ?? "project",
+      content: input.content,
+      ...(input.mode ? { mode: input.mode } : {})
+    });
+    let latestSkills: SkillSummary[] | null = null;
+    try {
+      const listed = await client.call("skills.list");
+      if (Array.isArray(listed)) {
+        latestSkills = listed;
+      }
+    } catch {
+      latestSkills = null;
+    }
+    set((state) => {
+      if (latestSkills) {
+        return { skills: latestSkills };
+      }
+      const exists = state.skills.some((item) => item.id === saved.id);
+      return {
+        skills: exists
+          ? state.skills.map((item) => (item.id === saved.id ? saved : item))
+          : [...state.skills, saved]
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return saved;
+  },
+
+  importSkill: async (input: {
+    id: string;
+    scope?: AssetScope;
+    files: SkillImportFileEntry[];
+    overwrite?: boolean;
+  }) => {
+    const { client } = get();
+    const saved = await client.call("skills.import", {
+      id: input.id,
+      scope: input.scope ?? "project",
+      files: input.files,
+      ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {})
+    });
+    let latestSkills: SkillSummary[] | null = null;
+    try {
+      const listed = await client.call("skills.list");
+      if (Array.isArray(listed)) {
+        latestSkills = listed;
+      }
+    } catch {
+      latestSkills = null;
+    }
+    set((state) => {
+      if (latestSkills) {
+        return { skills: latestSkills };
+      }
+      const exists = state.skills.some((item) => item.id === saved.id);
+      return {
+        skills: exists
+          ? state.skills.map((item) => (item.id === saved.id ? saved : item))
+          : [...state.skills, saved]
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return saved;
+  },
+
+  toggleMemoryFile: async (path: string, enabled: boolean) => {
+    const { client } = get();
+    const updated = await client.call("memories.toggle", { path, enabled });
+    set((state) => {
+      const nextDisabled = new Set(state.settings?.disabledMemoryPaths ?? []);
+      if (enabled) nextDisabled.delete(path);
+      else nextDisabled.add(path);
+      return {
+        memories: state.memories.map((item) =>
+          item.path === path ? { ...item, ...updated, enabled } : item
+        ),
+        settings: state.settings
+          ? { ...state.settings, disabledMemoryPaths: Array.from(nextDisabled) }
+          : state.settings
+      };
+    });
+    await refreshBaselineContext(get, set);
+    return updated;
+  },
+
+  readMemoryFile: async (path: string) => {
+    return get().client.call("memories.read", { path });
+  },
+
+  writeMemoryFile: async (path: string, content: string) => {
+    const { client } = get();
+    const saved = await client.call("memories.write", { path, content });
+    set((state) => {
+      const exists = state.memories.some((item) => item.path === saved.path);
+      const memories = exists
+        ? state.memories.map((item) => (item.path === saved.path ? saved : item))
+        : [...state.memories, saved];
+      return { memories };
+    });
+    await refreshBaselineContext(get, set);
+    return saved;
+  },
+
+  toggleMcpServer: async (id: string, enabled: boolean) => {
+    const { client } = get();
+    await client.call("mcp.toggle", { id, enabled });
+    const settings = await client.call("settings.get");
+    set((s) => {
+      const nextCaps = { ...s.mcpCapabilitiesByServer };
+      if (!enabled) {
+        delete nextCaps[id];
+      }
+      return { settings, activePresetId: null, mcpCapabilitiesByServer: nextCaps };
+    });
+    await refreshBaselineContext(get, set);
+  },
+
+  testMcpServer: async (input: { id?: string; server?: McpServerConfig }) => {
+    const { client } = get();
+    const result = await client.call("mcp.test", input);
+    if (!input.server && input.id) {
+      const targetId = input.id;
+      let latestSettings = get().settings;
+      try {
+        latestSettings = await client.call("settings.get");
+      } catch {
+        // 忽略离线或测试简化 mock
+      }
+      const matchedSrv = latestSettings?.mcpServers?.find((srv) => srv.id === targetId);
+      set((s) => {
+        const nextCaps = { ...s.mcpCapabilitiesByServer };
+        if (result.ok) {
+          nextCaps[targetId] = {
+            serverId: targetId,
+            serverName: matchedSrv?.name ?? targetId,
+            enabled: matchedSrv?.enabled ?? true,
+            resources: result.resources ?? [],
+            prompts: result.prompts ?? [],
+            ...(result.resourcesError ? { resourcesError: result.resourcesError } : {}),
+            ...(result.promptsError ? { promptsError: result.promptsError } : {}),
+            discoveredAt: result.testedAt
+          };
+        } else if (result.error) {
+          const prev = nextCaps[targetId];
+          nextCaps[targetId] = {
+            serverId: targetId,
+            serverName: matchedSrv?.name ?? prev?.serverName ?? targetId,
+            enabled: matchedSrv?.enabled ?? prev?.enabled ?? true,
+            resources: prev?.resources ?? [],
+            prompts: prev?.prompts ?? [],
+            error: result.error,
+            discoveredAt: result.testedAt
+          };
+        }
+        return {
+          ...(latestSettings ? { settings: latestSettings } : {}),
+          mcpCapabilitiesByServer: nextCaps
+        };
+      });
+      await refreshBaselineContext(get, set);
+    }
+    return result;
+  },
+
+  loadMcpCapabilities: async (serverId?: string, refresh = false) => {
+    const { client } = get();
+    if (serverId) {
+      set((s) => ({
+        mcpCapabilitiesLoadingByServer: {
+          ...s.mcpCapabilitiesLoadingByServer,
+          [serverId]: true
+        }
+      }));
+    }
+    try {
+      const list = await client.call("mcp.listCapabilities", {
+        ...(serverId ? { serverId } : {}),
+        ...(refresh ? { refresh } : {})
+      });
+      set((s) => {
+        const nextCaps = { ...s.mcpCapabilitiesByServer };
+        for (const snap of list) {
+          nextCaps[snap.serverId] = snap;
+        }
+        const nextLoading = { ...s.mcpCapabilitiesLoadingByServer };
+        if (serverId) {
+          nextLoading[serverId] = false;
+        }
+        return {
+          mcpCapabilitiesByServer: nextCaps,
+          mcpCapabilitiesLoadingByServer: nextLoading
+        };
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (serverId) {
+        const srv = get().settings?.mcpServers?.find((item) => item.id === serverId);
+        set((s) => ({
+          mcpCapabilitiesLoadingByServer: {
+            ...s.mcpCapabilitiesLoadingByServer,
+            [serverId]: false
+          },
+          mcpCapabilitiesByServer: {
+            ...s.mcpCapabilitiesByServer,
+            [serverId]: {
+              serverId,
+              serverName: srv?.name ?? serverId,
+              enabled: srv?.enabled ?? true,
+              resources: s.mcpCapabilitiesByServer[serverId]?.resources ?? [],
+              prompts: s.mcpCapabilitiesByServer[serverId]?.prompts ?? [],
+              error: msg,
+              discoveredAt: new Date().toISOString()
+            }
+          }
+        }));
+      }
+      throw err;
+    }
+  },
+
+  readMcpResource: async (serverId: string, uri: string) => {
+    return get().client.call("mcp.readResource", { serverId, uri });
+  },
+
+  getMcpPrompt: async (input: {
+    serverId: string;
+    name: string;
+    arguments?: Record<string, string>;
+  }) => {
+    return get().client.call("mcp.getPrompt", input);
+  },
+
+  applyMcpPrompt: async ({
+    serverId,
+    name,
+    displayName,
+    arguments: promptArgs,
+    mode = "fill"
+  }: {
+    serverId: string;
+    name: string;
+    displayName?: string;
+    arguments?: Record<string, string>;
+    mode?: "fill" | "send";
+  }) => {
+    const res = await get().client.call("mcp.getPrompt", {
+      serverId,
+      name,
+      ...(promptArgs && Object.keys(promptArgs).length > 0 ? { arguments: promptArgs } : {})
+    });
+    const label = displayName?.trim() || res.name;
+    const text = res.renderedText.trim();
+    if (!text) {
+      get().showToast(`提示词「${label}」内容为空`);
+      return res;
+    }
+    set({ settingsModalOpen: false, customizeModalOpen: false });
+    if (mode === "send") {
+      const cur = get();
+      if (
+        cur.activeSessionStatus === "running" ||
+        isAwaitingInterruptStatus(cur.activeSessionStatus) ||
+        cur.pendingInterrupt !== null
+      ) {
+        cur.insertIntoComposer(text, "replace");
+        cur.showToast(`当前会话忙碌，已将提示词「${label}」填入输入框`);
+        return res;
+      }
+      const sent = await cur.sendMessage(text);
+      if (sent) {
+        get().showToast(`已发送提示词「${label}」`);
+      } else {
+        get().insertIntoComposer(text, "replace");
+        get().showToast(`已将提示词「${label}」填入输入框`);
+      }
+      return res;
+    }
+    get().insertIntoComposer(text, "replace");
+    get().showToast(`已将提示词「${label}」填入输入框`);
+    return res;
+  },
+
+  togglePlugin: async (id: string, enabled: boolean) => {
+    const { settings } = get();
+    if (!settings) return;
+    const nextPlugins = (settings.plugins ?? []).map((p) =>
+      p.id === id ? { ...p, enabled } : p
+    );
+    await get().updateSettings({ plugins: nextPlugins });
+  },
+
+  upsertPlugin: async (plugin: PluginConfig) => {
+    const { settings } = get();
+    if (!settings) return;
+    const existing = settings.plugins ?? [];
+    const exists = existing.some((p) => p.id === plugin.id);
+    const nextPlugins = exists
+      ? existing.map((p) => (p.id === plugin.id ? plugin : p))
+      : [...existing, plugin];
+    await get().updateSettings({ plugins: nextPlugins });
+  },
+
+  deletePlugin: async (pluginId: string) => {
+    const { settings } = get();
+    if (!settings) return;
+    const nextPlugins = (settings.plugins ?? []).filter((p) => p.id !== pluginId);
+    await get().updateSettings({ plugins: nextPlugins });
+  },
+
+  upsertMcpServer: async (server: McpServerConfig) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const existing = settings.mcpServers ?? [];
+    const exists = existing.some((s) => s.id === server.id);
+    const nextMcpServers = exists
+      ? existing.map((s) => (s.id === server.id ? server : s))
+      : [...existing, server];
+    await get().updateSettings({ mcpServers: nextMcpServers });
+    set((s) => {
+      const nextCaps = { ...s.mcpCapabilitiesByServer };
+      delete nextCaps[server.id];
+      return { mcpCapabilitiesByServer: nextCaps };
+    });
+  },
+
+  deleteMcpServer: async (serverId: string) => {
+    const settings = get().settings;
+    if (!settings) return;
+    const nextMcpServers = (settings.mcpServers ?? []).filter((s) => s.id !== serverId);
+    await get().updateSettings({ mcpServers: nextMcpServers });
+    set((s) => {
+      const nextCaps = { ...s.mcpCapabilitiesByServer };
+      delete nextCaps[serverId];
+      return { mcpCapabilitiesByServer: nextCaps };
+    });
+  },
+
+  savePreset: async (name: string) => {
+    const { client, presets } = get();
+    const trimmedName = name.trim() || "默认工作区";
+    const existing = presets.find((p) => p.name.trim() === trimmedName);
+    const preset = buildPresetFromCurrentState(get(), {
+      id: existing?.id ?? `preset_${Date.now()}`,
+      name: trimmedName,
+      createdAt: existing?.createdAt ?? new Date().toISOString()
+    });
+    const saved = await client.call("preset.save", preset);
+    set((s) => ({
+      presets: [saved, ...s.presets.filter((p) => p.id !== saved.id)],
+      activePresetId: saved.id
+    }));
+    get().showToast(`已保存环境预设「${saved.name}」`);
+    return saved;
+  },
+
+  renamePreset: async (presetId: string, name: string) => {
+    const { client, presets } = get();
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) {
+      throw new Error("未找到指定的环境预设。");
+    }
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error("预设名称不能为空。");
+    }
+    if (presets.some((p) => p.id !== presetId && p.name.trim() === trimmed)) {
+      throw new Error("已存在同名的环境预设。");
+    }
+    if (target.name === trimmed) {
+      return target;
+    }
+    const saved = await client.call("preset.save", {
+      ...target,
+      name: trimmed
+    });
+    set((s) => ({
+      presets: s.presets.map((p) => (p.id === saved.id ? saved : p))
+    }));
+    get().showToast(`已重命名环境预设「${saved.name}」`);
+    return saved;
+  },
+
+  updatePresetFromCurrent: async (presetId: string) => {
+    const { client, presets } = get();
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) {
+      throw new Error("未找到指定的环境预设。");
+    }
+    const updated = buildPresetFromCurrentState(get(), {
+      id: target.id,
+      name: target.name,
+      createdAt: target.createdAt
+    });
+    const saved = await client.call("preset.save", updated);
+    set((s) => ({
+      presets: s.presets.map((p) => (p.id === saved.id ? saved : p)),
+      activePresetId: saved.id
+    }));
+    get().showToast(`已更新环境预设「${saved.name}」`);
+    return saved;
+  },
+
+  applyPreset: async (presetId: string) => {
+    const { presets } = get();
+    const preset = presets.find((p) => p.id === presetId);
+    if (!preset) {
+      throw new Error("未找到指定的环境预设。");
+    }
+
+    try {
+      const targetRoot = preset.workspaceRoots.find((r) => Boolean(r && r.trim()));
+      const currentRoot = get().environment?.activeRoot ?? "";
+      if (
+        targetRoot &&
+        currentRoot.replaceAll("\\", "/") !== targetRoot.replaceAll("\\", "/")
+      ) {
+        await get().mountFolder(targetRoot);
+      }
+
+      const activeSession = get().sessions.find((item) => item.id === get().activeSessionId);
+      const currentMode =
+        activeSession?.permissionMode ??
+        get().pendingSessionPermissionMode ??
+        get().settings?.permissionMode ??
+        "auto";
+      if (currentMode !== preset.permissionMode) {
+        await get().setPermissionMode(preset.permissionMode);
+      }
+
+      await syncPresetMcpConnectors(get, set, preset);
+
+      set((s) => ({
+        activePresetId: preset.id,
+        ...(s.activeSessionId === null && targetRoot
+          ? { pendingSessionWorkspaceRoot: targetRoot }
+          : {})
+      }));
+      get().showToast(`已应用环境预设「${preset.name}」`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      get().showToast(`应用环境预设失败：${msg}`);
+      throw error;
+    }
+  },
+
+  deletePreset: async (presetId: string) => {
+    const { client, presets } = get();
+    const target = presets.find((p) => p.id === presetId);
+    try {
+      await client.call("preset.delete", { id: presetId });
+      set((s) => ({
+        presets: s.presets.filter((p) => p.id !== presetId),
+        activePresetId: s.activePresetId === presetId ? null : s.activePresetId
+      }));
+      get().showToast(target ? `已删除环境预设「${target.name}」` : "已删除环境预设");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      get().showToast(`删除环境预设失败：${msg}`);
+      throw error;
+    }
+  },
+
+  saveArtifactToWorkspace: async (artifact: ArtifactRecord, targetPath?: string) => {
+    const { client, activeSessionId, sessions, showToast } = get();
+    const activeSession = sessions.find((s) => s.id === activeSessionId);
+    const pathToSave = targetPath?.trim() || resolveArtifactWorkspacePath(artifact);
+    try {
+      const res = await client.call(
+        "workspace.writeFile",
+        activeSession?.worktree
+          ? { sessionId: activeSession.id, path: pathToSave, content: artifact.content }
+          : { path: pathToSave, content: artifact.content }
+      );
+      await get().refreshWorkspaceTree();
+      showToast(`已保存到工作区：${res.path}`);
+      return res.path;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      showToast(`保存到工作区失败：${msg}`);
+      throw error;
+    }
+  },
+
+  upsertRoutine: async (routine: RoutineDefinition) => {
+    const { client } = get();
+    await client.call("routine.upsert", routine);
+    const routines = await client.call("routine.list");
+    set({ routines });
+  },
+
+  deleteRoutine: async (id: string) => {
+    const { client } = get();
+    await client.call("routine.delete", { id });
+    const routines = await client.call("routine.list");
+    set({ routines });
+  },
+
+  triggerRoutine: async (id: string) => {
+    if (needsLocalDaemonRuntimeContextRefresh(get())) {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    const { client } = get();
+    const res = await client.call("routine.trigger", { id, trigger: "manual" });
+    const sessions = await client.call("session.list");
+    set({ sessions, routinesModalOpen: false });
+    await get().selectSession(res.sessionId, true);
+  }
+});

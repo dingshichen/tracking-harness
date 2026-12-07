@@ -18,7 +18,7 @@ import type {
   SessionErrorState,
   UiChatMessage,
   UiCompactionRecord
-} from "../store/useHarnessStore.js";
+} from "../store/types.js";
 
 export type SessionBucketKey = "local-daemon" | `cloud:${string}`;
 

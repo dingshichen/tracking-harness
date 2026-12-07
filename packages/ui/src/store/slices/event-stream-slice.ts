@@ -1,0 +1,676 @@
+import {
+  collapseLatestFinalArtifacts,
+  collapseLatestFinalFiles,
+  extractMentionedNames,
+  filterFinalArtifacts,
+  isExcludedLibraryFilePath,
+  isFinalArtifact,
+  isFinalProducedFile,
+  normalizeLibraryFilePath,
+  resolveArtifactDeliverableKey,
+  resolveFileDeliverableKey,
+  type ChatNotificationEvent,
+  type ChatNotificationKind,
+  type HarnessEventEnvelope,
+  type SessionLibraryFileRecord
+} from "@tracking-harness/protocol";
+import { formatCompactTokens } from "../../utils/context-metrics.js";
+import {
+  buildChatNotificationPayload,
+  buildTaskNotificationPayload,
+  dispatchPlatformNotification,
+  isWorkbenchWindowFocused,
+  shouldDispatchChatNotification,
+  type TaskNotificationKind
+} from "../../utils/preferences.js";
+import type {
+  HarnessStoreSlice,
+  UiCompactionRecord
+} from "../types.js";
+import {
+  stripRightSplitPanels,
+  isBotOrGroupSession,
+  resolveActiveSession,
+  isAwaitingInterruptStatus
+} from "../selectors.js";
+import {
+  FILE_MUTATING_TOOLS,
+  storeRuntime,
+  scheduleWorkspaceTreeRefresh
+} from "../runtime-context.js";
+import {
+  buildMessagesFromEvents,
+  findTargetAssistantMessageIndex,
+  reconstructAuxStateFromEvents,
+  removeArtifactDeliverableFromMessageList,
+  removeFileDeliverableFromMessageList,
+  findLatestUserIdInMessages
+} from "../helpers/history-event-replay.js";
+import {
+  reduceLiveMessageAndStatusEvent
+} from "../helpers/live-message-event-reducer.js";
+import {
+  resolveTakeoverVncUrlIfNeeded
+} from "../helpers/auth-and-takeover-helpers.js";
+
+type EventStreamSliceKeys =
+  | "handleChatNotificationEvent"
+  | "applyEventEnvelope";
+
+export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (set, get) => ({
+  handleChatNotificationEvent: (event: ChatNotificationEvent) => {
+    const state = get();
+    const currentUserId = state.currentUser?.id;
+    const isSelfSender = Boolean(
+      event.senderKind === "user" && currentUserId && event.senderId === currentUserId
+    );
+    if (isSelfSender) return;
+
+    const windowFocused = isWorkbenchWindowFocused();
+    const isViewingConversation =
+      windowFocused &&
+      state.executionMode === "cloud" &&
+      state.activeSessionId === event.sessionId;
+
+    const existingSession = state.sessions.find((item) => item.id === event.sessionId);
+    if (state.executionMode === "cloud") {
+      if (existingSession && !isViewingConversation) {
+        set((s) => ({
+          sessions: s.sessions.map((item) =>
+            item.id === event.sessionId
+              ? {
+                  ...item,
+                  isUnread: true,
+                  updatedAt: event.timestamp || item.updatedAt
+                }
+              : item
+          )
+        }));
+      } else if (!existingSession && state.connected) {
+        void state.refreshSessions();
+      }
+    }
+
+    const effectiveMuted = Boolean(existingSession ? existingSession.isMuted : event.isMuted);
+    if (
+      !shouldDispatchChatNotification({
+        notificationsEnabled: state.notificationsEnabled,
+        isMuted: effectiveMuted,
+        isSelfSender,
+        windowFocused,
+        isViewingConversation
+      })
+    ) {
+      return;
+    }
+
+    const dedupeKey = event.id || `${event.sessionId}:${event.seq}`;
+    if (!storeRuntime.markChatNotificationDispatched(dedupeKey)) {
+      return;
+    }
+
+    const resolvedTitle = existingSession?.title || event.sessionTitle;
+    void dispatchPlatformNotification(
+      state.platformBridge,
+      buildChatNotificationPayload({
+        kind: event.kind,
+        sessionId: event.sessionId,
+        sessionKind: event.sessionKind,
+        sessionTitle: resolvedTitle,
+        senderName: event.senderName,
+        seq: event.seq
+      })
+    );
+  },
+
+  applyEventEnvelope: (env: HarnessEventEnvelope) => {
+    const state = get();
+    if (env.sessionId !== state.activeSessionId) return;
+    if (env.seq <= state.lastSeenSeq) return;
+
+    const ev = env.event;
+    const prevStatus = state.activeSessionStatus;
+    const prevInterruptId = state.pendingInterrupt?.interruptId;
+    const activeSessionTitle = resolveActiveSession(state)?.title;
+
+    if (ev.type === "session.rewound") {
+      set((s) => {
+        const nextActiveEvents =
+          s.activeEvents.length > 0
+            ? [...s.activeEvents.filter((item) => item.seq <= ev.toSeq), env]
+            : [env];
+        if (s.activeEvents.length > 0) {
+          const built = buildMessagesFromEvents(nextActiveEvents, "idle");
+          const aux = reconstructAuxStateFromEvents(nextActiveEvents);
+          return {
+            lastSeenSeq: env.seq,
+            activeEvents: nextActiveEvents,
+            checkpoints: built.checkpoints,
+            messages: built.messages,
+            todos: aux.todos,
+            diffs: aux.diffs,
+            artifacts: aux.artifacts,
+            contextSnapshot: aux.contextSnapshot ?? s.contextSnapshot,
+            compactions: built.compactions,
+            pendingInterrupt: null,
+            interruptSubmitting: false,
+            interruptError: null,
+            sessionError: null,
+            mcpWarnings: built.mcpWarnings,
+            activeSessionStatus: "idle",
+            activeArtifactId:
+              s.activeArtifactId &&
+              aux.artifacts.some((a) => a.artifactId === s.activeArtifactId)
+                ? s.activeArtifactId
+                : (aux.artifacts[aux.artifacts.length - 1]?.artifactId ?? null),
+            activeArtifactFile: null,
+            activeDiffId:
+              s.activeDiffId && aux.diffs.some((d) => d.diffId === s.activeDiffId)
+                ? s.activeDiffId
+                : null
+          };
+        }
+
+        const trimmedMessages =
+          ev.toSeq === 0
+            ? []
+            : s.messages.filter((m) => m.seq !== undefined && m.seq <= ev.toSeq);
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: nextActiveEvents,
+          messages: trimmedMessages,
+          checkpoints: s.checkpoints.filter((cp) => cp.seq <= ev.toSeq),
+          todos: ev.toSeq === 0 ? [] : s.todos,
+          diffs: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.diffs),
+          artifacts: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.artifacts),
+          compactions: ev.toSeq === 0 ? [] : s.compactions,
+          pendingInterrupt: null,
+          interruptSubmitting: false,
+          interruptError: null,
+          sessionError: null,
+          mcpWarnings: [],
+          activeSessionStatus: "idle"
+        };
+      });
+      if (ev.restoredFiles.length > 0) {
+        scheduleWorkspaceTreeRefresh(get);
+      }
+      return;
+    }
+
+    if (ev.type === "sidechat.delta") {
+      set((s) => {
+        const nextEvents = [...s.activeEvents, env];
+        if (!s.sideChatMessages.some((m) => m.id === ev.sideChatId)) {
+          return { lastSeenSeq: env.seq, activeEvents: nextEvents };
+        }
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: nextEvents,
+          sideChatMessages: s.sideChatMessages.map((m) =>
+            m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
+          )
+        };
+      });
+      return;
+    }
+
+    if (ev.type === "todo.updated") {
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
+        todos: ev.items
+      }));
+      return;
+    }
+
+    if (ev.type === "context.snapshot") {
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
+        contextSnapshot: ev.snapshot
+      }));
+      return;
+    }
+
+    if (ev.type === "context.compacted") {
+      const record: UiCompactionRecord = {
+        id: `${env.sessionId}:${env.seq}`,
+        trigger: ev.trigger,
+        beforeTokens: ev.beforeTokens,
+        afterTokens: ev.afterTokens,
+        summarizedCount: ev.summarizedCount,
+        focus: ev.focus,
+        timestamp: env.timestamp
+      };
+      set((s) => ({
+        lastSeenSeq: env.seq,
+        activeEvents: [...s.activeEvents, env],
+        compactions: s.compactions.some((item) => item.id === record.id)
+          ? s.compactions
+          : [...s.compactions, record]
+      }));
+      if (ev.trigger === "auto") {
+        get().showToast(
+          `上下文已自动压缩：${formatCompactTokens(ev.beforeTokens)} → ${formatCompactTokens(ev.afterTokens)} Token`
+        );
+      }
+      return;
+    }
+
+    if (ev.type === "artifact.emitted") {
+      set((s) => {
+        const isImActiveSession = isBotOrGroupSession(resolveActiveSession(s));
+        const key = resolveArtifactDeliverableKey(ev.artifact);
+        if (!isFinalArtifact(ev.artifact)) {
+          const messages = removeArtifactDeliverableFromMessageList(s.messages, key);
+          const nextArtifacts = s.artifacts.filter(
+            (art) => resolveArtifactDeliverableKey(art) !== key
+          );
+          const activeWasRemoved =
+            Boolean(s.activeArtifactId) &&
+            !nextArtifacts.some((art) => art.artifactId === s.activeArtifactId);
+          return {
+            lastSeenSeq: env.seq,
+            activeEvents: [...s.activeEvents, env],
+            messages,
+            artifacts: nextArtifacts,
+            ...(activeWasRemoved
+              ? {
+                  activeArtifactId:
+                    nextArtifacts[nextArtifacts.length - 1]?.artifactId ?? null
+                }
+              : {})
+          };
+        }
+
+        const messages = [...s.messages];
+        const targetIdx = findTargetAssistantMessageIndex(messages, {
+          ticketId: ev.ticketId
+        });
+        if (targetIdx >= 0) {
+          const target = messages[targetIdx]!;
+          messages[targetIdx] = {
+            ...target,
+            artifacts: collapseLatestFinalArtifacts([...target.artifacts, ev.artifact])
+          };
+        } else if (ev.ticketId) {
+          messages.push({
+            id: `ast_implicit_${env.timestamp}_${env.seq}`,
+            role: "assistant",
+            text: "",
+            toolCalls: [],
+            diffs: [],
+            artifacts: [ev.artifact],
+            segments: [],
+            createdAt: env.timestamp,
+            isStreaming: true,
+            seq: env.seq,
+            turnUserMessageId: findLatestUserIdInMessages(messages),
+            ticketId: ev.ticketId,
+            ...(env.runId ? { runId: env.runId } : {})
+          });
+        }
+        const nextArtifacts = filterFinalArtifacts([
+          ...s.artifacts.filter((art) => art.artifactId !== ev.artifact.artifactId),
+          ev.artifact
+        ]);
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
+          messages,
+          artifacts: nextArtifacts,
+          ...(isImActiveSession
+            ? {}
+            : {
+                activeArtifactId: ev.artifact.artifactId,
+                activeArtifactFile: null,
+                openPanels: stripRightSplitPanels(s.openPanels)
+              })
+        };
+      });
+      return;
+    }
+
+    if (ev.type === "bot.file.produced" || ev.type === "file.produced") {
+      const normPath = normalizeLibraryFilePath(ev.file.path);
+      if (normPath && !isExcludedLibraryFilePath(normPath)) {
+        const nextFile: SessionLibraryFileRecord = {
+          ...ev.file,
+          path: normPath,
+          source: ev.file.source ?? "bot_produced"
+        };
+        const fileKey = resolveFileDeliverableKey(nextFile);
+        set((s) => {
+          const baseFiles =
+            s.sessionLibrarySessionId === env.sessionId ? s.sessionLibraryFiles : [];
+          if (!isFinalProducedFile(nextFile)) {
+            const nextMsgs = removeFileDeliverableFromMessageList(s.messages, fileKey);
+            const nextLibraryFiles = baseFiles.filter(
+              (item) => resolveFileDeliverableKey(item) !== fileKey
+            );
+            return {
+              lastSeenSeq: env.seq,
+              activeEvents: [...s.activeEvents, env],
+              ...(nextMsgs !== s.messages ? { messages: nextMsgs } : {}),
+              ...(s.sessionLibrarySessionId === env.sessionId &&
+              nextLibraryFiles.length !== baseFiles.length
+                ? { sessionLibraryFiles: nextLibraryFiles }
+                : {})
+            };
+          }
+          const ticketId =
+            ev.type === "bot.file.produced" ? (ev.ticketId ?? ev.file.ticketId) : undefined;
+          const messageId = ev.type === "file.produced" ? ev.messageId : undefined;
+          const nextMsgs = [...s.messages];
+          const targetIdx = findTargetAssistantMessageIndex(nextMsgs, {
+            ticketId,
+            messageId
+          });
+          if (targetIdx >= 0) {
+            const targetMsg = nextMsgs[targetIdx]!;
+            const prevProduced = targetMsg.producedFiles ?? [];
+            nextMsgs[targetIdx] = {
+              ...targetMsg,
+              producedFiles: collapseLatestFinalFiles([...prevProduced, nextFile])
+            };
+          } else {
+            nextMsgs.push({
+              id: `ast_implicit_${env.timestamp}_${env.seq}`,
+              role: "assistant",
+              text: "",
+              toolCalls: [],
+              diffs: [],
+              artifacts: [],
+              producedFiles: [nextFile],
+              segments: [],
+              createdAt: env.timestamp,
+              isStreaming: true,
+              seq: env.seq,
+              turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
+              ...(ticketId ? { ticketId } : {}),
+              ...(env.runId ? { runId: env.runId } : {})
+            });
+          }
+          const nextLibraryFiles =
+            ev.type === "bot.file.produced" || s.sessionLibrarySessionId === env.sessionId
+              ? collapseLatestFinalFiles([...baseFiles, nextFile])
+              : s.sessionLibraryFiles;
+          return {
+            lastSeenSeq: env.seq,
+            activeEvents: [...s.activeEvents, env],
+            messages: nextMsgs,
+            ...(ev.type === "bot.file.produced" || s.sessionLibrarySessionId === env.sessionId
+              ? {
+                  sessionLibraryFiles: nextLibraryFiles,
+                  sessionLibrarySessionId: env.sessionId
+                }
+              : {})
+          };
+        });
+      } else {
+        set((s) => ({
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env]
+        }));
+      }
+      return;
+    }
+
+    if (ev.type === "trace.run.updated") {
+      set((s) => {
+        const nextRuns = [
+          ev.run,
+          ...s.traceRuns.filter((r) => r.runId !== ev.run.runId)
+        ].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
+          traceRuns: nextRuns,
+          selectedTraceRunId: s.selectedTraceRunId ?? ev.run.runId
+        };
+      });
+      return;
+    }
+
+    if (ev.type === "trace.span.updated") {
+      set((s) => {
+        const prevSpans = s.traceSpansByRunId[ev.span.runId] ?? [];
+        const nextSpans = [
+          ...prevSpans.filter((item) => item.spanId !== ev.span.spanId),
+          ev.span
+        ].sort((a, b) => a.seq - b.seq);
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
+          traceSpansByRunId: {
+            ...s.traceSpansByRunId,
+            [ev.span.runId]: nextSpans
+          }
+        };
+      });
+      return;
+    }
+
+    if (ev.type === "diff.recorded") {
+      set((s) => {
+        const nextMsgs = [...s.messages];
+        const last = nextMsgs[nextMsgs.length - 1];
+        if (last && last.role === "assistant") {
+          nextMsgs[nextMsgs.length - 1] = {
+            ...last,
+            diffs: [...last.diffs, ev.diff]
+          };
+        }
+        return {
+          lastSeenSeq: env.seq,
+          activeEvents: [...s.activeEvents, env],
+          diffs: [...s.diffs, ev.diff],
+          messages: nextMsgs
+        };
+      });
+      scheduleWorkspaceTreeRefresh(get);
+      return;
+    }
+
+    set((s) => reduceLiveMessageAndStatusEvent(s, env));
+
+    if (ev.type === "steer.accepted" && !env.replay) {
+      get().showToast("补充指令已送达助手");
+    }
+
+    if (
+      ev.type === "message.user" &&
+      !env.replay &&
+      ev.sender?.kind === "user" &&
+      state.executionMode === "cloud" &&
+      state.currentUser?.id &&
+      ev.sender.id !== state.currentUser.id &&
+      isBotOrGroupSession(resolveActiveSession(state))
+    ) {
+      void state.client
+        .call("session.update", { sessionId: env.sessionId, isUnread: false })
+        .catch(() => {});
+    }
+
+    if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {
+      scheduleWorkspaceTreeRefresh(get);
+    }
+    if (ev.type === "session.status" && ev.status === "idle") {
+      const curState = get();
+      const targetSession = resolveActiveSession(curState);
+      if (targetSession?.worktree && curState.activeSessionId === env.sessionId) {
+        void curState.client
+          .call("workspace.env", { sessionId: env.sessionId })
+          .then((nextEnv) => {
+            if (get().activeSessionId === env.sessionId) {
+              set({ environment: nextEnv });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    if (ev.type === "takeover.requested") {
+      const currentInterrupt = get().pendingInterrupt;
+      if (currentInterrupt?.kind === "takeover") {
+        void resolveTakeoverVncUrlIfNeeded(get, set, currentInterrupt);
+      }
+    }
+
+    const afterState = get();
+    const targetSession =
+      afterState.sessions.find((item) => item.id === env.sessionId) ??
+      (afterState.activeEphemeralSession?.id === env.sessionId
+        ? afterState.activeEphemeralSession
+        : undefined);
+    const isImSession = isBotOrGroupSession(targetSession);
+
+    if (!env.replay && isImSession && targetSession) {
+      const imSessionKind = targetSession.kind as "bot_dm" | "user_dm" | "group";
+      const currentUserId = afterState.currentUser?.id;
+      const currentUserName = afterState.currentUser?.displayName?.trim().toLowerCase() ?? "";
+      const windowFocused = isWorkbenchWindowFocused();
+      const isViewingConversation =
+        windowFocused && afterState.activeSessionId === env.sessionId;
+      const participantNames = (targetSession.participants ?? [])
+        .map((p) => p.name)
+        .filter(Boolean);
+
+      let chatNotifyKind: ChatNotificationKind | null = null;
+      let chatSenderName: string | undefined;
+      let isSelfSender = false;
+
+      if (ev.type === "message.user" && ev.sender?.kind === "user") {
+        isSelfSender = Boolean(currentUserId && ev.sender.id === currentUserId);
+        chatSenderName = ev.sender.name;
+        if (imSessionKind === "user_dm") {
+          chatNotifyKind = "user_dm_message";
+        } else if (imSessionKind === "group") {
+          const mentioned = extractMentionedNames(ev.content, participantNames);
+          const isMentioned =
+            mentioned.has("所有人") || (Boolean(currentUserName) && mentioned.has(currentUserName));
+          chatNotifyKind = isMentioned ? "group_mention" : "group_message";
+        }
+      } else if (ev.type === "message.completed" && ev.sender?.kind === "bot") {
+        chatSenderName = ev.sender.name || targetSession.title;
+        if (imSessionKind === "group") {
+          const mentioned = extractMentionedNames(ev.content, participantNames);
+          const isMentioned =
+            mentioned.has("所有人") || (Boolean(currentUserName) && mentioned.has(currentUserName));
+          chatNotifyKind = isMentioned
+            ? "group_mention"
+            : ev.ticketId
+              ? "bot_result"
+              : "bot_reply";
+        } else if (imSessionKind === "bot_dm") {
+          chatNotifyKind = ev.ticketId ? "bot_result" : "bot_reply";
+        }
+      } else if (ev.type === "bot.attention.requested") {
+        if (!ev.attention.recipientUserId || ev.attention.recipientUserId === currentUserId) {
+          chatSenderName = ev.attention.botName || targetSession.title;
+          if (imSessionKind === "bot_dm" || imSessionKind === "group") {
+            chatNotifyKind = "bot_result";
+          }
+        }
+      }
+
+      if (
+        chatNotifyKind &&
+        shouldDispatchChatNotification({
+          notificationsEnabled: afterState.notificationsEnabled,
+          isMuted: Boolean(targetSession.isMuted),
+          isSelfSender,
+          windowFocused,
+          isViewingConversation
+        })
+      ) {
+        const dedupeKey = `${env.sessionId}:${env.seq}`;
+        if (storeRuntime.markChatNotificationDispatched(dedupeKey)) {
+          void dispatchPlatformNotification(
+            afterState.platformBridge,
+            buildChatNotificationPayload({
+              kind: chatNotifyKind,
+              sessionId: env.sessionId,
+              sessionKind: imSessionKind,
+              sessionTitle:
+                imSessionKind === "user_dm"
+                  ? chatSenderName || targetSession.title
+                  : targetSession.title,
+              senderName: chatSenderName,
+              seq: env.seq
+            })
+          );
+        }
+      }
+      return;
+    }
+
+    let notifyKind: TaskNotificationKind | null = null;
+    let notifyDetail: string | undefined;
+
+    if (ev.type === "session.status") {
+      if (ev.status === "awaiting_approval" && prevStatus !== "awaiting_approval") {
+        notifyKind = "awaiting_approval";
+        notifyDetail = ev.reason;
+        storeRuntime.notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_approval`);
+      } else if (ev.status === "awaiting_clarification" && prevStatus !== "awaiting_clarification") {
+        notifyKind = "awaiting_clarification";
+        notifyDetail = ev.reason;
+        storeRuntime.notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_clarification`);
+      } else if (ev.status === "awaiting_takeover" && prevStatus !== "awaiting_takeover") {
+        notifyKind = "awaiting_takeover";
+        notifyDetail = ev.reason;
+        storeRuntime.notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_takeover`);
+      } else if (
+        ev.status === "idle" &&
+        (prevStatus === "running" || isAwaitingInterruptStatus(prevStatus))
+      ) {
+        notifyKind = "completed";
+        notifyDetail = ev.reason;
+        storeRuntime.notifiedInterruptForRun.delete(env.sessionId);
+      } else if (ev.status === "error" && prevStatus !== "error") {
+        notifyKind = "error";
+        notifyDetail = ev.reason || afterState.sessionError?.message;
+        storeRuntime.notifiedInterruptForRun.delete(env.sessionId);
+      } else if (ev.status === "running" || ev.status === "paused") {
+        storeRuntime.notifiedInterruptForRun.delete(env.sessionId);
+      }
+    } else if (
+      ev.type === "approval.requested" &&
+      ev.interruptId !== prevInterruptId &&
+      storeRuntime.notifiedInterruptForRun.get(env.sessionId) !== `${env.runId}:awaiting_approval`
+    ) {
+      notifyKind = "awaiting_approval";
+      notifyDetail = ev.description || ev.toolName;
+      storeRuntime.notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_approval`);
+    } else if (
+      ev.type === "clarification.requested" &&
+      ev.interruptId !== prevInterruptId &&
+      storeRuntime.notifiedInterruptForRun.get(env.sessionId) !== `${env.runId}:awaiting_clarification`
+    ) {
+      notifyKind = "awaiting_clarification";
+      notifyDetail = ev.title;
+      storeRuntime.notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_clarification`);
+    } else if (
+      ev.type === "takeover.requested" &&
+      ev.interruptId !== prevInterruptId &&
+      storeRuntime.notifiedInterruptForRun.get(env.sessionId) !== `${env.runId}:awaiting_takeover`
+    ) {
+      notifyKind = "awaiting_takeover";
+      notifyDetail = ev.message;
+      storeRuntime.notifiedInterruptForRun.set(env.sessionId, `${env.runId}:awaiting_takeover`);
+    }
+
+    if (notifyKind && afterState.notificationsEnabled && !isWorkbenchWindowFocused()) {
+      void dispatchPlatformNotification(
+        afterState.platformBridge,
+        buildTaskNotificationPayload({
+          kind: notifyKind,
+          sessionTitle: activeSessionTitle,
+          detail: notifyDetail,
+          sessionId: env.sessionId
+        })
+      );
+    }
+  }
+});

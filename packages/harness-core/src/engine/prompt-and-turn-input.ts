@@ -1,0 +1,418 @@
+import path from "node:path";
+import { HumanMessage } from "@langchain/core/messages";
+import {
+  extractLeadingSlashSkillToken,
+  inferImageMimeTypeFromFilename,
+  type AttachmentRef,
+  type ContextAssetItem,
+  type HarnessSettings,
+  type IFileSystemDriver,
+  type IHarnessDriver,
+  type ManagedRuntimeContext,
+  type ModelConfig,
+  type PermissionMode,
+  type SessionGroup,
+  type SessionGroupReference,
+  type SkillSummary
+} from "@tracking-harness/protocol";
+import { createId } from "../utils/id.js";
+import { estimateTextTokens } from "../utils/tokens.js";
+import type { SessionGroupPromptContext } from "./engine-types.js";
+import { PLAN_MODE_SUBAGENT_GUIDANCE } from "./plan-subagent.js";
+
+export const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
+- Keep responses concise, structured, and verified against actual tool outputs.
+- Filesystem tools (\`ls\`, \`read_file\`, \`write_file\`, \`edit_file\`, \`delete\`, \`glob\`, \`grep\`) operate on virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src/index.ts\`) — never prepend \`/workspace\` or use host OS drive paths.
+- Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress. Whenever a step completes or transitions to the next step, call \`write_todos\` immediately (you may batch it once in the same turn alongside your next action tool call) to mark finished items \`completed\` and advance the active item to \`in_progress\`; before writing your final response, reconcile every created todo item so no finished work remains stuck in \`in_progress\` or \`pending\`.
+- When you need to understand repository structure, locate implementations, or run multi-step searches before editing files (especially when not confident the first query will hit), delegate read-only investigation to the \`explore\` subagent via \`task\` (optionally noting depth \`quick\`, \`medium\` [default], or \`very thorough\`) so raw searches stay isolated from the main conversation; keep file modifications, shell commands, or multi-step implementation in the main agent or \`general-purpose\`, and use \`code-reviewer\` for diff/code review.
+- If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
+- When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
+- Working/scratch files written via \`write_file\` or \`edit_file\` default to \`delivery_role="intermediate"\` and stay quiet without surfacing deliverable cards. Only mark actual user-facing deliverables with \`write_file(..., delivery_role="final")\` or \`deliver_file\`, and reuse a stable \`deliverable_id\` when updating a deliverable across revisions.
+- When \`web_search\` or \`web_fetch\` are available and the user asks about recent facts, external references, or specific URLs, use them proactively and cite the retrieved source URLs in your answer.
+- If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
+
+export const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
+  "ls",
+  "read_file(guardrails,offset,limit,allow_large,pages)",
+  "write_file(prefer_edit_file_for_existing)",
+  "edit_file(strict_unique_match,replace_all,read_required)",
+  "delete",
+  "glob(gitignore_aware,mtime_sorted)",
+  "grep(ripgrep_regex,gitignore_aware,path,glob,output_mode,head_limit)",
+  "execute",
+  "write_todos",
+  "task",
+  "request_clarification",
+  "browser_navigate",
+  "browser_click",
+  "browser_type",
+  "browser_snapshot",
+  "browser_request_takeover",
+  "emit_artifact",
+  "deliver_file"
+].join(" ");
+
+export const PROJECT_MCP_OVERRIDES_NS = ["system", "project_mcp_overrides"];
+
+export function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
+  const resolved = path.resolve(workspaceRoot).replaceAll("\\", "/");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export function resolveFsForRoot(
+  driver: IHarnessDriver,
+  workspaceRoot?: string
+): IFileSystemDriver {
+  const targetRoot = workspaceRoot?.trim() || driver.fs.getRootPath();
+  if (targetRoot && driver.fs.withRootPath) {
+    return driver.fs.withRootPath(targetRoot);
+  }
+  return driver.fs;
+}
+
+export function isSameWorkspaceRoot(left: string, right: string): boolean {
+  const normLeft = path.resolve(left);
+  const normRight = path.resolve(right);
+  return process.platform === "win32"
+    ? normLeft.toLowerCase() === normRight.toLowerCase()
+    : normLeft === normRight;
+}
+
+export function getActiveSystemToolDefsText(
+  managedContext: ManagedRuntimeContext | null
+): string {
+  const wt = managedContext?.managed ? managedContext.webTools : undefined;
+  if (!wt?.enabled || !wt.gatewayBaseUrl || !managedContext?.llmToken?.trim()) {
+    return DEFAULT_SYSTEM_TOOL_DEFS_TEXT;
+  }
+  const extra: string[] = [];
+  if (wt.searchEnabled) extra.push("web_search");
+  if (wt.fetchEnabled) extra.push("web_fetch");
+  return extra.length > 0
+    ? `${DEFAULT_SYSTEM_TOOL_DEFS_TEXT} ${extra.join(" ")}`
+    : DEFAULT_SYSTEM_TOOL_DEFS_TEXT;
+}
+
+export function normalizeSessionGroupReferences(
+  raw?: readonly SessionGroupReference[]
+): SessionGroupReference[] {
+  if (!raw || raw.length === 0) return [];
+  const seen = new Set<string>();
+  const out: SessionGroupReference[] = [];
+  for (const item of raw) {
+    const cleanPath = item.path.replaceAll("\\", "/").trim();
+    if (!cleanPath || seen.has(cleanPath)) continue;
+    seen.add(cleanPath);
+    out.push({
+      id: item.id?.trim() || createId("ref"),
+      path: cleanPath,
+      ...(item.label?.trim() ? { label: item.label.trim() } : {}),
+      ...(item.note?.trim() ? { note: item.note.trim() } : {})
+    });
+  }
+  return out;
+}
+
+export async function resolveSessionGroupContext(
+  driver: IHarnessDriver,
+  groupId: string | undefined,
+  workspaceRoot: string
+): Promise<SessionGroupPromptContext> {
+  if (!groupId) {
+    return { group: null, instructions: "", referencesPromptBlock: "", referenceAssets: [] };
+  }
+  const group = await driver.persistence.sessionGroups.get(groupId);
+  if (!group) {
+    return { group: null, instructions: "", referencesPromptBlock: "", referenceAssets: [] };
+  }
+
+  const instructions = group.systemInstructions?.trim() ?? "";
+  const references = group.references ?? [];
+  if (references.length === 0) {
+    return { group, instructions, referencesPromptBlock: "", referenceAssets: [] };
+  }
+
+  const MAX_PER_FILE_CHARS = 24_576;
+  const MAX_TOTAL_CHARS = 65_536;
+  let remainingBudget = MAX_TOTAL_CHARS;
+  const sessionFs = resolveFsForRoot(driver, workspaceRoot);
+  const sections: string[] = [];
+  const referenceAssets: ContextAssetItem[] = [];
+
+  for (const ref of references) {
+    const rawPath = ref.path.replaceAll("\\", "/").trim();
+    const displayName = ref.label?.trim() || rawPath;
+    const segments = rawPath.split("/").filter(Boolean);
+    const isUnsafe =
+      !rawPath ||
+      rawPath.includes("\0") ||
+      /^[A-Za-z]:/.test(rawPath) ||
+      segments.some((seg) => seg === "." || seg === "..");
+
+    if (isUnsafe) {
+      const msg = `[Reference skipped due to invalid path: ${rawPath}]`;
+      sections.push(`### ${displayName} (${rawPath})\n${msg}`);
+      referenceAssets.push({
+        id: ref.id,
+        name: displayName,
+        source: rawPath,
+        tokens: estimateTextTokens(msg)
+      });
+      continue;
+    }
+
+    if (remainingBudget <= 0) {
+      const msg = `[Reference omitted: total project reference budget reached]`;
+      sections.push(`### ${displayName} (${rawPath})\n${msg}`);
+      continue;
+    }
+
+    try {
+      const rawFile = await sessionFs.readRaw(rawPath);
+      const fullText = rawFile.content.join("\n");
+      const cap = Math.min(MAX_PER_FILE_CHARS, remainingBudget);
+      const truncated = fullText.length > cap;
+      const snippet = truncated
+        ? `${fullText.slice(0, cap)}\n...[truncated ${fullText.length - cap} chars]`
+        : fullText;
+      remainingBudget -= Math.min(fullText.length, cap);
+      const noteLine = ref.note?.trim() ? `Note: ${ref.note.trim()}\n` : "";
+      sections.push(`### ${displayName} (${rawPath})\n${noteLine}${snippet}`);
+      referenceAssets.push({
+        id: ref.id,
+        name: displayName,
+        source: rawPath,
+        tokens: estimateTextTokens(snippet)
+      });
+    } catch {
+      const msg = `[Reference file unreadable or missing in workspace: ${rawPath}]`;
+      sections.push(`### ${displayName} (${rawPath})\n${msg}`);
+      referenceAssets.push({
+        id: ref.id,
+        name: displayName,
+        source: rawPath,
+        tokens: estimateTextTokens(msg)
+      });
+    }
+  }
+
+  return {
+    group,
+    instructions,
+    referencesPromptBlock: sections.join("\n\n"),
+    referenceAssets
+  };
+}
+
+export function buildSystemPrompt(
+  managedContext: ManagedRuntimeContext | null,
+  settings: HarnessSettings,
+  groupCtx?: {
+    group: SessionGroup | null;
+    instructions: string;
+    referencesPromptBlock: string;
+  },
+  options?: { includeReferences?: boolean; permissionMode?: PermissionMode }
+): string {
+  const orgPrefix = managedContext?.managed
+    ? managedContext.policy?.systemInstructionsPrefix?.trim()
+    : "";
+  const planGuidance =
+    options?.permissionMode === "plan" ? `\n\n${PLAN_MODE_SUBAGENT_GUIDANCE}` : "";
+  const groupInstructions =
+    groupCtx?.group && groupCtx.instructions
+      ? `\n\n[Project Instructions: ${groupCtx.group.name}]\n${groupCtx.instructions}`
+      : "";
+  const groupRefs =
+    options?.includeReferences !== false && groupCtx?.group && groupCtx.referencesPromptBlock
+      ? `\n\n[Project Reference Materials: ${groupCtx.group.name}]\n${groupCtx.referencesPromptBlock}`
+      : "";
+  return [
+    DEFAULT_SYSTEM_PROMPT,
+    planGuidance,
+    orgPrefix ? `\n\n[Organization Policy Instructions]\n${orgPrefix}` : "",
+    groupInstructions,
+    settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : "",
+    groupRefs
+  ].join("");
+}
+
+/**
+ * 同步草稿态预上传附件至独立会话工作区（例如发送前开启 Worktree 并在创建会话前先上传文件）。
+ *
+ * @author ding.shichen
+ */
+export async function syncPreSessionUploadsToSessionWorkspace(
+  driver: IHarnessDriver,
+  workspaceRoot: string | undefined,
+  attachments: AttachmentRef[]
+): Promise<void> {
+  if (!workspaceRoot || attachments.length === 0) return;
+  if (isSameWorkspaceRoot(workspaceRoot, driver.fs.getRootPath())) return;
+  const sessionFs = resolveFsForRoot(driver, workspaceRoot);
+  if (sessionFs === driver.fs) return;
+
+  for (const att of attachments) {
+    if (!/^\/\.tracking-harness\/uploads\/[^/]+$/.test(att.path)) continue;
+    if (await sessionFs.exists(att.path).catch(() => false)) continue;
+    if (!(await driver.fs.exists(att.path).catch(() => false))) continue;
+
+    if (driver.fs.readBinary && sessionFs.writeBinary) {
+      const bytes = await driver.fs.readBinary(att.path).catch(() => null);
+      if (bytes) {
+        await sessionFs.writeBinary(att.path, bytes).catch(() => {});
+      }
+    } else {
+      const raw = await driver.fs.readRaw(att.path).catch(() => null);
+      if (raw) {
+        await sessionFs.write(att.path, raw.content.join("\n")).catch(() => {});
+      }
+    }
+  }
+}
+
+/**
+ * 从工作区驱动读取图片附件字节并编码为多模态 `image_url`，兼容原始字节与历史 `[base64:...]` 文件格式。
+ *
+ * @author ding.shichen
+ */
+export async function readImageAttachmentForVision(
+  fsDriver: IFileSystemDriver,
+  att: AttachmentRef
+): Promise<{ mimeType: string; b64: string; byteLength: number } | null> {
+  if (fsDriver.readBinary) {
+    const bytes = await fsDriver.readBinary(att.path).catch(() => null);
+    if (!bytes) return null;
+    if (
+      bytes.byteLength >= 10 &&
+      bytes[0] === 0x5b &&
+      Buffer.from(bytes.subarray(0, 8)).toString("ascii") === "[base64:"
+    ) {
+      const legacyText = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+      const matched = legacyText.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
+      if (matched) {
+        const b64 = (matched[2] ?? "").replace(/\s+/g, "");
+        if (!b64) return null;
+        return {
+          mimeType: matched[1]?.trim() || att.mimeType || "image/png",
+          b64,
+          byteLength: Math.floor((b64.length * 3) / 4)
+        };
+      }
+    }
+    if (bytes.byteLength === 0) return null;
+    const mimeType =
+      att.mimeType?.trim() ||
+      inferImageMimeTypeFromFilename(att.name) ||
+      inferImageMimeTypeFromFilename(att.path) ||
+      "image/png";
+    return {
+      mimeType,
+      b64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+      byteLength: bytes.byteLength
+    };
+  }
+
+  const raw = await fsDriver.readRaw(att.path).catch(() => null);
+  if (!raw) return null;
+  const joined = raw.content.join("\n");
+  const matched = joined.match(/^\[base64:([^\]]+)\]\r?\n([\s\S]+)$/);
+  if (!matched) return null;
+  const b64 = (matched[2] ?? "").replace(/\s+/g, "");
+  if (!b64) return null;
+  return {
+    mimeType: matched[1]?.trim() || att.mimeType || "image/png",
+    b64,
+    byteLength: Math.floor((b64.length * 3) / 4)
+  };
+}
+
+export async function prepareHumanMessageForTurn(
+  driver: IHarnessDriver,
+  modelConfig: ModelConfig,
+  messageId: string,
+  content: string,
+  attachments: AttachmentRef[],
+  workspaceRoot?: string
+): Promise<HumanMessage> {
+  const imageAttachments = attachments.filter((a) => a.kind === "image");
+
+  if (imageAttachments.length > 0 && !modelConfig.supportsVision) {
+    throw new Error(
+      `模型“${modelConfig.label}”不支持读图能力，请切换支持读图的模型或在设置中开启读图。`
+    );
+  }
+
+  const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+  if (imageAttachments.length > 0 && modelConfig.supportsVision) {
+    const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    const sessionFs = resolveFsForRoot(driver, workspaceRoot);
+    for (const att of imageAttachments) {
+      let loaded = await readImageAttachmentForVision(sessionFs, att);
+      if (!loaded && sessionFs !== driver.fs) {
+        loaded = await readImageAttachmentForVision(driver.fs, att);
+      }
+      if (!loaded) continue;
+      if (loaded.byteLength > MAX_IMAGE_BYTES) {
+        throw new Error(`图片附件“${att.name}”超过 10MB 视觉模型限制。`);
+      }
+      imageParts.push({
+        type: "image_url",
+        image_url: { url: `data:${loaded.mimeType};base64,${loaded.b64}` }
+      });
+    }
+  }
+
+  const attachmentContext =
+    attachments.length > 0
+      ? `\n\n[Attached Context]\n${attachments
+          .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
+          .join("\n")}`
+      : "";
+
+  const fullPromptText = `${content}${attachmentContext}`;
+  return imageParts.length > 0
+    ? new HumanMessage({
+        id: messageId,
+        content: [{ type: "text", text: fullPromptText }, ...imageParts]
+      })
+    : new HumanMessage({ id: messageId, content: fullPromptText });
+}
+
+/**
+ * 解析本轮是否显式选用了某个已启用技能：优先使用显式 `skillId` 参数，否则检查消息开头 `/<skillId>`。
+ * 未显式选中时返回 `null`；若显式传入不存在或已停用的 `skillId` 则抛出错误。
+ *
+ * @author ding.shichen
+ */
+export async function resolveExplicitSkillForTurn(
+  driver: IHarnessDriver,
+  workspaceRoot: string,
+  settings: HarnessSettings,
+  content: string,
+  explicitSkillId?: string
+): Promise<SkillSummary | null> {
+  const trimmedId = explicitSkillId?.trim();
+  const allSkills = await driver.env.listSkills(workspaceRoot);
+  const disabledSet = new Set(settings.disabledSkillIds ?? []);
+
+  if (trimmedId) {
+    const found = allSkills.find((sk) => sk.id === trimmedId);
+    if (!found) {
+      throw new Error(`未找到技能「${trimmedId}」。`);
+    }
+    if (found.enabled === false || disabledSet.has(found.id)) {
+      throw new Error(`技能「${trimmedId}」当前未启用，请先在设置中启用后再使用。`);
+    }
+    return found;
+  }
+
+  const slashToken = extractLeadingSlashSkillToken(content);
+  if (!slashToken) {
+    return null;
+  }
+  const matched = allSkills.find(
+    (sk) => sk.id === slashToken && sk.enabled !== false && !disabledSet.has(sk.id)
+  );
+  return matched ?? null;
+}

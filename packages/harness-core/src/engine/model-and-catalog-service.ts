@@ -1,0 +1,252 @@
+import {
+  getEnabledModels,
+  resolveEffectiveModelConfig,
+  type DiscoveredModel,
+  type HarnessSettings,
+  type IHarnessDriver,
+  type LlmProviderId,
+  type ManagedRuntimeContext,
+  type ModelCatalogEntry,
+  type ModelCatalogListQuery,
+  type ModelCatalogMatchResult,
+  type ModelCatalogResponse,
+  type ModelCatalogSyncStatus,
+  type ModelConfig,
+  type SessionSummary
+} from "@tracking-harness/protocol";
+import { BUILTIN_MODEL_CATALOG } from "../models/builtin-model-catalog.js";
+import {
+  enrichDiscoveredModels,
+  fetchExternalModelCatalog,
+  matchCatalogModels,
+  queryModelCatalog
+} from "../models/model-catalog-sync.js";
+import { fetchProviderModels, type ModelFactoryOptions } from "../models/provider-factory.js";
+import type { ResolvedModelExecutionTarget } from "./engine-types.js";
+import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
+
+/**
+ * 负责供应商远端模型探测、本地模型目录同步检索及直连/中控透明网关执行路由。
+ *
+ * @author ding.shichen
+ */
+export class ModelAndCatalogService {
+  private readonly driver: IHarnessDriver;
+  private readonly modelFactoryOptions: ModelFactoryOptions;
+  private readonly settingsService: SettingsAndPolicyService;
+
+  constructor(deps: {
+    driver: IHarnessDriver;
+    modelFactoryOptions?: ModelFactoryOptions;
+    settingsService: SettingsAndPolicyService;
+  }) {
+    this.driver = deps.driver;
+    this.modelFactoryOptions = deps.modelFactoryOptions ?? {};
+    this.settingsService = deps.settingsService;
+  }
+
+  getBaseFactoryOptions(): ModelFactoryOptions {
+    return this.modelFactoryOptions;
+  }
+
+  async fetchProviderModels(input: {
+    providerId?: string;
+    type?: LlmProviderId;
+    baseUrl?: string;
+    apiKey?: string;
+    apiKeyEnv?: string;
+  }): Promise<{ models: DiscoveredModel[] }> {
+    const managedCtx = this.settingsService.getManagedContext();
+    if (managedCtx?.managed && !this.settingsService.allowsLocalCustomProviders()) {
+      throw new Error("Fetching custom provider models is disabled in cloud sandbox mode.");
+    }
+
+    const settings = await this.settingsService.getRawSettings();
+    const existing = input.providerId
+      ? settings.providers.find((p) => p.id === input.providerId)
+      : undefined;
+
+    if (input.providerId && !existing && !input.type) {
+      throw new Error(`Provider not found: ${input.providerId}`);
+    }
+    if (existing?.managed) {
+      throw new Error("Cannot fetch models directly for an organization-managed provider.");
+    }
+
+    const type = input.type ?? existing?.type;
+    if (!type) {
+      throw new Error("Provider type is required to fetch models");
+    }
+
+    const models = await fetchProviderModels(
+      {
+        type,
+        baseUrl: input.baseUrl ?? existing?.baseUrl,
+        apiKey: input.apiKey ?? existing?.apiKey,
+        apiKeyEnv: input.apiKeyEnv ?? existing?.apiKeyEnv
+      },
+      this.modelFactoryOptions
+    );
+    const catalog = await this.loadLocalModelCatalog();
+    return { models: enrichDiscoveredModels(models, catalog.entries, type) };
+  }
+
+  private async loadLocalModelCatalog(): Promise<{
+    entries: ModelCatalogEntry[];
+    syncStatus: ModelCatalogSyncStatus;
+  }> {
+    const cached = await this.driver.persistence.kvStore
+      .get(["system", "model_catalog"], "cache")
+      .catch(() => null);
+    if (cached?.value && Array.isArray(cached.value.entries)) {
+      const entries = cached.value.entries as ModelCatalogEntry[];
+      const syncStatus = (cached.value.syncStatus as ModelCatalogSyncStatus | undefined) ?? {
+        lastSyncedAt: cached.updatedAt ?? null,
+        status: "ok",
+        totalModels: entries.length,
+        sources: []
+      };
+      if (entries.length > 0) {
+        return { entries, syncStatus };
+      }
+    }
+    return {
+      entries: BUILTIN_MODEL_CATALOG,
+      syncStatus: {
+        lastSyncedAt: null,
+        status: "idle",
+        totalModels: BUILTIN_MODEL_CATALOG.length,
+        sources: []
+      }
+    };
+  }
+
+  async listModelCatalog(query?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {
+    const { entries, syncStatus } = await this.loadLocalModelCatalog();
+    return queryModelCatalog(entries, query, syncStatus);
+  }
+
+  async syncModelCatalog(): Promise<{ syncStatus: ModelCatalogSyncStatus; total: number }> {
+    const { entries, syncStatus } = await fetchExternalModelCatalog({
+      fetchImpl: this.modelFactoryOptions.fetchImpl
+    });
+    await this.driver.persistence.kvStore.put(["system", "model_catalog"], "cache", {
+      entries,
+      syncStatus
+    });
+    return { syncStatus, total: entries.length };
+  }
+
+  async matchModelCatalog(input: {
+    modelKey: string;
+    providerType?: LlmProviderId;
+    limit?: number;
+  }): Promise<{ matches: ModelCatalogMatchResult[] }> {
+    const { entries } = await this.loadLocalModelCatalog();
+    return {
+      matches: matchCatalogModels(entries, input.modelKey, input.providerType, input.limit ?? 5)
+    };
+  }
+
+  createModelFactoryOptionsForTarget(
+    target: ResolvedModelExecutionTarget,
+    sessionId: string,
+    callSource: "interactive" | "routine",
+    isEphemeral = false,
+    traceRunId?: string
+  ): ModelFactoryOptions {
+    if (!target.viaControlPlaneGateway) {
+      return this.modelFactoryOptions;
+    }
+    return {
+      ...this.modelFactoryOptions,
+      gatewayRetry: true,
+      extraHeaders: {
+        ...this.modelFactoryOptions.extraHeaders,
+        "x-harness-session-id": sessionId,
+        "x-harness-call-source": callSource,
+        ...(traceRunId ? { "x-harness-run-id": traceRunId } : {}),
+        ...(isEphemeral ? { "x-harness-session-ephemeral": "true" } : {})
+      }
+    };
+  }
+
+  resolveSessionModelConfig(baseConfig: ModelConfig, session: SessionSummary): ModelConfig {
+    if (session.reasoningEffort !== undefined) {
+      return {
+        ...baseConfig,
+        reasoningEffort: session.reasoningEffort
+      };
+    }
+    return baseConfig;
+  }
+
+  resolveModelConfig(
+    settings: HarnessSettings,
+    overrideId?: string,
+    strictOverride = false
+  ): ModelConfig {
+    return this.resolveModelExecutionTarget(settings, overrideId, strictOverride).config;
+  }
+
+  resolveModelExecutionTarget(
+    settings: HarnessSettings,
+    overrideId?: string,
+    strictOverride = false,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): ResolvedModelExecutionTarget {
+    const enabled = getEnabledModels(settings);
+    if (enabled.length === 0) {
+      throw new Error("未配置已启用的模型，请先在设置中添加供应商并启用模型。");
+    }
+    if (strictOverride && overrideId && !enabled.some((m) => m.id === overrideId)) {
+      throw new Error(`所选模型未启用或不可用：${overrideId}`);
+    }
+    const resolved = resolveEffectiveModelConfig(settings, overrideId || undefined);
+    if (!resolved) {
+      throw new Error("未配置已启用的模型，请先在设置中添加供应商并启用模型。");
+    }
+
+    if (resolved.provider === "mock") {
+      return {
+        config: resolved,
+        viaControlPlaneGateway: false
+      };
+    }
+
+    const activeCtx =
+      overrideCtx !== undefined ? overrideCtx : this.settingsService.getManagedContext();
+    if (activeCtx?.managed) {
+      if (this.settingsService.isManagedOrgModel(resolved.id, activeCtx)) {
+        const gatewayBase = activeCtx.llmGatewayBaseUrl?.replace(/\/+$/, "");
+        const llmToken = activeCtx.llmToken?.trim();
+        if (!gatewayBase || !llmToken) {
+          throw new Error("Managed LLM gateway context is missing token or baseUrl.");
+        }
+        return {
+          config: {
+            ...resolved,
+            baseUrl: `${gatewayBase}/${resolved.provider}/${encodeURIComponent(resolved.id)}`,
+            apiKey: llmToken,
+            apiKeyEnv: undefined
+          },
+          viaControlPlaneGateway: true
+        };
+      }
+
+      if (!this.settingsService.allowsLocalCustomProviders()) {
+        throw new Error("Custom providers are not allowed in cloud sandbox mode.");
+      }
+
+      return {
+        config: resolved,
+        viaControlPlaneGateway: false
+      };
+    }
+
+    return {
+      config: resolved,
+      viaControlPlaneGateway: false
+    };
+  }
+}

@@ -9,12 +9,30 @@ import { describe, expect, it } from "vitest";
  */
 const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(CURRENT_DIR, "..", "..", "..", "..");
-const UX_AUDIT_PATH = path.join(REPO_ROOT, "tests", "e2e", "ux-audit.mjs");
+const UX_AUDIT_DIR = path.join(REPO_ROOT, "tests", "e2e");
 const VERIFY_RUNNER_PATH = path.join(REPO_ROOT, "scripts", "autopilot", "run-fullstack-verify.mjs");
+
+function collectE2eMjsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectE2eMjsFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith(".mjs")) {
+      out.push(fullPath);
+    }
+  }
+  return out.sort();
+}
 
 describe("E2E ux-audit localization & port isolation (#144)", () => {
   it("contains zero stale English selectors/assertions removed by UI localization", () => {
-    const content = fs.readFileSync(UX_AUDIT_PATH, "utf8");
+    const files = collectE2eMjsFiles(UX_AUDIT_DIR).map((filePath) => ({
+      relPath: path.relative(REPO_ROOT, filePath),
+      text: fs.readFileSync(filePath, "utf8")
+    }));
+    expect(files.length).toBeGreaterThan(0);
+    const content = files.map((f) => f.text).join("\n");
 
     const stalePatterns = [
       'aria-label="Organization Name"',
@@ -120,9 +138,10 @@ describe("E2E ux-audit localization & port isolation (#144)", () => {
     ];
 
     for (const pattern of stalePatterns) {
+      const hitFile = files.find((f) => f.text.includes(pattern));
       expect(
-        content.includes(pattern),
-        `发现未中文化的过期断言或选择器: ${pattern}`
+        Boolean(hitFile),
+        `发现未中文化的过期断言或选择器 (${hitFile?.relPath ?? "unknown"}): ${pattern}`
       ).toBe(false);
     }
 

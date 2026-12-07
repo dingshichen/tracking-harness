@@ -1,0 +1,1185 @@
+import type {
+  PermissionMode,
+  ReasoningEffort,
+  ViewDensity
+} from "@tracking-harness/protocol";
+import {
+  resolveEffectiveTheme,
+  type FontSizePreset,
+  type ResolvedTheme,
+  type SendShortcutMode,
+  type ThemePreference,
+  type UpdateCheckMode
+} from "../../utils/preferences.js";
+import type {
+  AvailableAppUpdateInfo,
+  AuxPanelKind,
+  ImRightPanelTab,
+  FilePreviewTarget,
+  HarnessStoreSlice
+} from "../types.js";
+import {
+  RIGHT_SPLIT_PANELS,
+  stripRightSplitPanels,
+  clearConsumedCloudVncTicketOnHide,
+  isBotOrGroupSession,
+  isControlCenterVncUrl,
+  hasVncTicketParam,
+  stripVncTicketParam,
+  buildControlCenterVncBaseUrl,
+  resolveActiveSession
+} from "../selectors.js";
+import {
+  storedPrefs,
+  initialUiPrefs,
+  storeRuntime
+} from "../runtime-context.js";
+import {
+  refreshBaselineContext,
+  resolveTakeoverVncUrlIfNeeded
+} from "../helpers/auth-and-takeover-helpers.js";
+
+type UiLayoutAndPanelsSliceKeys =
+  | "themePreference"
+  | "theme"
+  | "fontSizePreset"
+  | "sendShortcut"
+  | "notificationsEnabled"
+  | "preventSleepEnabled"
+  | "preventSleepActive"
+  | "updateCheckMode"
+  | "appVersion"
+  | "appUpdateStatus"
+  | "availableAppUpdate"
+  | "appUpdateProgress"
+  | "appUpdateError"
+  | "appUpdateLastCheckedAt"
+  | "dismissedAppUpdateVersion"
+  | "startupUpdateCheckedForUrl"
+  | "leftSidebarOpen"
+  | "rightInspectorOpen"
+  | "viewDensity"
+  | "openPanels"
+  | "activeArtifactId"
+  | "activeArtifactFile"
+  | "imLibraryPreviewArtifactId"
+  | "imLibraryPreviewFile"
+  | "activeDiffId"
+  | "browserPaneMode"
+  | "takeoverSurface"
+  | "browserAutoOpenedForTakeover"
+  | "takeoverVncBaseUrl"
+  | "takeoverVncConnecting"
+  | "takeoverVncDisconnected"
+  | "takeoverVncError"
+  | "desktopVncUrl"
+  | "desktopVncConnecting"
+  | "desktopVncError"
+  | "searchModalOpen"
+  | "customizeModalOpen"
+  | "customizeTargetBotId"
+  | "routinesModalOpen"
+  | "settingsModalOpen"
+  | "settingsFocusSection"
+  | "worktreeCleanupModal"
+  | "filePreviewTarget"
+  | "toastMessage"
+  | "traceRuns"
+  | "traceSpansByRunId"
+  | "tracePayloadsBySpanId"
+  | "selectedTraceRunId"
+  | "traceLoadingRunId"
+  | "traceLoadingSpanId"
+  | "traceStorageStats"
+  | "setThemePreference"
+  | "toggleTheme"
+  | "setFontSizePreset"
+  | "setSendShortcut"
+  | "setNotificationsEnabled"
+  | "setPreventSleepEnabled"
+  | "setUpdateCheckMode"
+  | "dismissAppUpdatePrompt"
+  | "triggerStartupAppUpdateCheck"
+  | "checkForAppUpdate"
+  | "downloadAppUpdate"
+  | "installAppUpdate"
+  | "toggleLeftSidebar"
+  | "toggleRightInspector"
+  | "setRightInspectorOpen"
+  | "setImRightPanelTab"
+  | "openImRightPanelTab"
+  | "openImLibraryArtifact"
+  | "openImLibraryFile"
+  | "setPermissionMode"
+  | "setActiveModel"
+  | "setSessionReasoningEffort"
+  | "cycleViewDensity"
+  | "setViewDensity"
+  | "togglePanel"
+  | "openBrowserPanel"
+  | "setBrowserPaneMode"
+  | "setTakeoverSurface"
+  | "refreshTakeoverVncTicket"
+  | "invalidateTakeoverVncTicket"
+  | "markTakeoverVncConnected"
+  | "connectSandboxDesktopVnc"
+  | "disconnectSandboxDesktopVnc"
+  | "openArtifact"
+  | "openArtifactFile"
+  | "openDiff"
+  | "openTracePanel"
+  | "loadTraceRuns"
+  | "selectTraceRun"
+  | "loadTraceSpanPayload"
+  | "loadTraceStorageStats"
+  | "clearTracePayloads"
+  | "setModalOpen"
+  | "openSettings"
+  | "clearSettingsFocusSection"
+  | "openWorktreeCleanupModal"
+  | "closeWorktreeCleanupModal"
+  | "openFilePreview"
+  | "closeFilePreview";
+
+export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSliceKeys> = (set, get) => ({
+  themePreference: initialUiPrefs.themePreference,
+
+  theme: initialUiPrefs.theme,
+
+  fontSizePreset: initialUiPrefs.fontSizePreset,
+
+  sendShortcut: initialUiPrefs.sendShortcut,
+
+  notificationsEnabled: initialUiPrefs.notificationsEnabled,
+
+  preventSleepEnabled: initialUiPrefs.preventSleepEnabled,
+
+  preventSleepActive: false,
+
+  updateCheckMode: initialUiPrefs.updateCheckMode,
+
+  appVersion: null,
+
+  appUpdateStatus: "idle",
+
+  availableAppUpdate: null,
+
+  appUpdateProgress: null,
+
+  appUpdateError: null,
+
+  appUpdateLastCheckedAt: null,
+
+  dismissedAppUpdateVersion: null,
+
+  startupUpdateCheckedForUrl: null,
+
+  leftSidebarOpen: storedPrefs.leftSidebarOpen !== false,
+
+  rightInspectorOpen: storedPrefs.rightInspectorOpen !== false,
+
+  viewDensity: initialUiPrefs.viewDensity,
+
+  openPanels: [],
+
+  activeArtifactId: null,
+
+  activeArtifactFile: null,
+
+  imLibraryPreviewArtifactId: null,
+
+  imLibraryPreviewFile: null,
+
+  activeDiffId: null,
+
+  browserPaneMode: "preview",
+
+  takeoverSurface: "browser",
+
+  browserAutoOpenedForTakeover: false,
+
+  takeoverVncBaseUrl: null,
+
+  takeoverVncConnecting: false,
+
+  takeoverVncDisconnected: false,
+
+  takeoverVncError: null,
+
+  desktopVncUrl: null,
+
+  desktopVncConnecting: false,
+
+  desktopVncError: null,
+
+  searchModalOpen: false,
+
+  customizeModalOpen: false,
+
+  customizeTargetBotId: null,
+
+  routinesModalOpen: false,
+
+  settingsModalOpen: false,
+
+  settingsFocusSection: null,
+
+  worktreeCleanupModal: null,
+
+  filePreviewTarget: null,
+
+  toastMessage: null,
+
+  traceRuns: [],
+
+  traceSpansByRunId: {},
+
+  tracePayloadsBySpanId: {},
+
+  selectedTraceRunId: null,
+
+  traceLoadingRunId: null,
+
+  traceLoadingSpanId: null,
+
+  traceStorageStats: null,
+
+  setThemePreference: (pref: ThemePreference) => {
+    const resolved = resolveEffectiveTheme(pref);
+    set({ themePreference: pref, theme: resolved });
+  },
+
+  toggleTheme: () =>
+    set((s) => {
+      const nextTheme: ResolvedTheme = s.theme === "light" ? "dark" : "light";
+      return { themePreference: nextTheme, theme: nextTheme };
+    }),
+
+  setFontSizePreset: (preset: FontSizePreset) => set({ fontSizePreset: preset }),
+
+  setSendShortcut: (mode: SendShortcutMode) => set({ sendShortcut: mode }),
+
+  setNotificationsEnabled: (enabled: boolean) => set({ notificationsEnabled: enabled }),
+
+  setPreventSleepEnabled: (enabled: boolean) => set({ preventSleepEnabled: enabled }),
+
+  setUpdateCheckMode: (mode: UpdateCheckMode) => {
+    set({ updateCheckMode: mode });
+  },
+
+  dismissAppUpdatePrompt: () => {
+    const version = get().availableAppUpdate?.version ?? null;
+    if (version) {
+      set({ dismissedAppUpdateVersion: version });
+    }
+  },
+
+  triggerStartupAppUpdateCheck: async () => {
+    const state = get();
+    const bridge = state.platformBridge;
+    if (!bridge?.isDesktop || !bridge.checkForAppUpdate) {
+      return;
+    }
+    if (state.updateCheckMode === "off") {
+      return;
+    }
+    const targetUrl = (state.controlCenterUrl || bridge.defaultControlCenterUrl || "").trim();
+    if (!targetUrl) {
+      return;
+    }
+    if (state.startupUpdateCheckedForUrl === targetUrl) {
+      return;
+    }
+    set({ startupUpdateCheckedForUrl: targetUrl });
+    await get().checkForAppUpdate({ trigger: "startup" });
+  },
+
+  checkForAppUpdate: async (options) => {
+    const trigger = options?.trigger ?? "manual";
+    const state = get();
+    const bridge = state.platformBridge;
+    if (!bridge?.isDesktop || !bridge.checkForAppUpdate) {
+      if (trigger === "manual") {
+        set({
+          appUpdateStatus: "error",
+          appUpdateError: "当前运行环境不支持应用内检查更新。"
+        });
+      }
+      return;
+    }
+    if (
+      state.appUpdateStatus === "checking" ||
+      state.appUpdateStatus === "downloading" ||
+      state.appUpdateStatus === "installing"
+    ) {
+      return;
+    }
+    const targetUrl = (state.controlCenterUrl || bridge.defaultControlCenterUrl || "").trim();
+    if (!targetUrl) {
+      if (trigger === "manual") {
+        set({
+          appUpdateStatus: "error",
+          appUpdateError: "尚未配置中控服务地址，无法检查更新。"
+        });
+      }
+      return;
+    }
+
+    set({
+      appUpdateStatus: "checking",
+      appUpdateError: null,
+      ...(trigger === "manual" ? { dismissedAppUpdateVersion: null } : {})
+    });
+
+    try {
+      const result = await bridge.checkForAppUpdate(targetUrl);
+      const checkedAt = Date.now();
+      const resolvedCurrentVersion =
+        result.currentVersion?.trim() || get().appVersion || bridge.appVersion || null;
+
+      if (!result.available || !result.version?.trim()) {
+        set({
+          appVersion: resolvedCurrentVersion,
+          appUpdateStatus: trigger === "manual" ? "up_to_date" : "idle",
+          availableAppUpdate: null,
+          appUpdateProgress: null,
+          appUpdateError: null,
+          appUpdateLastCheckedAt: checkedAt
+        });
+        return;
+      }
+
+      const nextInfo: AvailableAppUpdateInfo = {
+        version: result.version.trim(),
+        currentVersion: resolvedCurrentVersion ?? "0.0.0",
+        notes: result.notes ?? null,
+        pubDate: result.pubDate ?? null
+      };
+
+      if (result.alreadyDownloaded) {
+        set({
+          appVersion: resolvedCurrentVersion,
+          appUpdateStatus: "ready",
+          availableAppUpdate: nextInfo,
+          appUpdateProgress: {
+            version: nextInfo.version,
+            downloadedBytes: 0,
+            totalBytes: null,
+            percent: 100,
+            finished: true
+          },
+          appUpdateError: null,
+          appUpdateLastCheckedAt: checkedAt
+        });
+        return;
+      }
+
+      set({
+        appVersion: resolvedCurrentVersion,
+        appUpdateStatus: "available",
+        availableAppUpdate: nextInfo,
+        appUpdateProgress: null,
+        appUpdateError: null,
+        appUpdateLastCheckedAt: checkedAt
+      });
+
+      if (get().updateCheckMode === "auto") {
+        await get().downloadAppUpdate({ silent: trigger === "startup" });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (trigger === "startup") {
+        set({
+          appUpdateStatus: get().availableAppUpdate ? get().appUpdateStatus : "idle",
+          appUpdateError: null
+        });
+      } else {
+        set({
+          appUpdateStatus: "error",
+          appUpdateError: msg || "检查更新失败，请稍后重试。"
+        });
+      }
+    }
+  },
+
+  downloadAppUpdate: async (options) => {
+    const silent = Boolean(options?.silent);
+    const state = get();
+    const bridge = state.platformBridge;
+    const available = state.availableAppUpdate;
+    if (!bridge?.isDesktop || !bridge.downloadAppUpdate || !available) {
+      return;
+    }
+    if (
+      state.appUpdateStatus === "downloading" ||
+      state.appUpdateStatus === "installing" ||
+      state.appUpdateStatus === "ready"
+    ) {
+      return;
+    }
+
+    set({
+      appUpdateStatus: "downloading",
+      appUpdateError: null,
+      appUpdateProgress: {
+        version: available.version,
+        downloadedBytes: 0,
+        totalBytes: null,
+        percent: 0,
+        finished: false
+      }
+    });
+
+    try {
+      const res = await bridge.downloadAppUpdate((progress) => {
+        set({ appUpdateProgress: progress });
+      });
+      set({
+        appUpdateStatus: "ready",
+        appUpdateError: null,
+        appUpdateProgress: {
+          version: res.version || available.version,
+          downloadedBytes: res.totalBytes,
+          totalBytes: res.totalBytes,
+          percent: 100,
+          finished: true
+        }
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        appUpdateStatus: silent ? "available" : "error",
+        appUpdateError: silent ? null : msg || "下载更新包失败，请重试。"
+      });
+    }
+  },
+
+  installAppUpdate: async () => {
+    const state = get();
+    const bridge = state.platformBridge;
+    if (!bridge?.isDesktop || !bridge.installAppUpdate) {
+      return;
+    }
+    if (state.appUpdateStatus !== "ready") {
+      return;
+    }
+
+    set({ appUpdateStatus: "installing", appUpdateError: null });
+    try {
+      await bridge.installAppUpdate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        appUpdateStatus: "ready",
+        appUpdateError: msg || "安装更新失败，请重试。"
+      });
+    }
+  },
+
+  toggleLeftSidebar: () => set((s) => ({ leftSidebarOpen: !s.leftSidebarOpen })),
+
+  /**
+   * 切换右侧检查器可见态；当 Side Chat 处于打开态时先关闭它并立即展示检查器，避免幽灵切换。
+   * @author ding.shichen
+   */
+  toggleRightInspector: () =>
+    set((s) =>
+      s.sideChatOpen
+        ? { sideChatOpen: false, rightInspectorOpen: true }
+        : { rightInspectorOpen: !s.rightInspectorOpen }
+    ),
+
+  setRightInspectorOpen: (open: boolean) =>
+    set(() =>
+      open
+        ? { rightInspectorOpen: true, sideChatOpen: false }
+        : { rightInspectorOpen: false }
+    ),
+
+  setImRightPanelTab: (tab: ImRightPanelTab) =>
+    set((s) => ({
+      imRightPanelTab: tab,
+      ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
+        ? { imLibraryPreviewArtifactId: null }
+        : {}),
+      ...(tab !== "library" && s.imLibraryPreviewFile !== null
+        ? { imLibraryPreviewFile: null }
+        : {})
+    })),
+
+  openImRightPanelTab: (tab: ImRightPanelTab) =>
+    set((s) => ({
+      imRightPanelTab: tab,
+      rightInspectorOpen: true,
+      sideChatOpen: false,
+      ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
+        ? { imLibraryPreviewArtifactId: null }
+        : {}),
+      ...(tab !== "library" && s.imLibraryPreviewFile !== null
+        ? { imLibraryPreviewFile: null }
+        : {})
+    })),
+
+  openImLibraryArtifact: (artifactId: string | null) =>
+    set((s) =>
+      artifactId !== null
+        ? {
+            imLibraryPreviewArtifactId: artifactId,
+            imLibraryPreviewFile: null,
+            imRightPanelTab: "library",
+            rightInspectorOpen: true,
+            sideChatOpen: false
+          }
+        : s.imLibraryPreviewArtifactId !== null
+          ? { imLibraryPreviewArtifactId: null }
+          : {}
+    ),
+
+  openImLibraryFile: (target: FilePreviewTarget | null) =>
+    set((s) =>
+      target !== null
+        ? {
+            imLibraryPreviewFile: target,
+            imLibraryPreviewArtifactId: null,
+            imRightPanelTab: "library",
+            rightInspectorOpen: true,
+            sideChatOpen: false
+          }
+        : s.imLibraryPreviewFile !== null
+          ? { imLibraryPreviewFile: null }
+          : {}
+    ),
+
+  setPermissionMode: async (mode: PermissionMode) => {
+    const { activeSessionId, client } = get();
+    if (!activeSessionId) {
+      set({ pendingSessionPermissionMode: mode, activePresetId: null });
+      return;
+    }
+    const activeSess = resolveActiveSession(get());
+    if (get().executionMode === "cloud" && isBotOrGroupSession(activeSess)) {
+      return;
+    }
+    const updated = await client.call("session.updateMode", {
+      sessionId: activeSessionId,
+      permissionMode: mode
+    });
+    set((s) => ({
+      activePresetId: null,
+      sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+    }));
+  },
+
+  setActiveModel: async (modelId: string) => {
+    const { activeSessionId, client } = get();
+    await get().updateSettings({ activeModelId: modelId });
+    const activeSess = resolveActiveSession(get());
+    if (
+      activeSessionId &&
+      !(get().executionMode === "cloud" && isBotOrGroupSession(activeSess))
+    ) {
+      const updated = await client.call("session.updateMode", {
+        sessionId: activeSessionId,
+        modelId
+      });
+      set((s) => ({
+        sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+      }));
+      await refreshBaselineContext(get, set);
+    }
+  },
+
+  setSessionReasoningEffort: async (effort: ReasoningEffort | null) => {
+    const { activeSessionId, client } = get();
+    if (!activeSessionId) {
+      set({ pendingSessionReasoningEffort: effort });
+      return;
+    }
+    const activeSess = resolveActiveSession(get());
+    if (get().executionMode === "cloud" && isBotOrGroupSession(activeSess)) {
+      return;
+    }
+    const updated = await client.call("session.updateMode", {
+      sessionId: activeSessionId,
+      reasoningEffort: effort
+    });
+    set((s) => ({
+      pendingSessionReasoningEffort: null,
+      sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))
+    }));
+  },
+
+  cycleViewDensity: () =>
+    set((s) => ({
+      viewDensity:
+        s.viewDensity === "summary"
+          ? "normal"
+          : s.viewDensity === "normal"
+            ? "verbose"
+            : "summary"
+    })),
+
+  setViewDensity: (density: ViewDensity) => set({ viewDensity: density }),
+
+  togglePanel: (panel: AuxPanelKind) => {
+    if (isBotOrGroupSession(resolveActiveSession(get()))) {
+      if (!get().openPanels.includes(panel)) {
+        return;
+      }
+      set((s) => ({
+        openPanels: s.openPanels.filter((p) => p !== panel)
+      }));
+      return;
+    }
+    let shouldRefreshVncTicket = false;
+    set((s) => {
+      if (RIGHT_SPLIT_PANELS.has(panel)) {
+        // 防御逻辑：即使因外部状态注入导致 activeArtifactId 与 openPanels 并存，单击也应立即清掉 Artifact 并展示目标面板
+        const hasAnyArtifact = s.activeArtifactId !== null || s.activeArtifactFile !== null;
+        const isCurrentlyVisible =
+          !hasAnyArtifact && s.openPanels.includes(panel);
+        const wasBrowserVisible =
+          !hasAnyArtifact && s.openPanels.includes("browser");
+        const isTakeoverState =
+          s.pendingInterrupt?.kind === "takeover" ||
+          s.activeSessionStatus === "awaiting_takeover";
+        const nextPanels = isCurrentlyVisible
+          ? s.openPanels.filter((p) => p !== panel)
+          : [...stripRightSplitPanels(s.openPanels), panel];
+        const willShowBrowser = nextPanels.includes("browser");
+
+        if (
+          panel === "browser" &&
+          !isCurrentlyVisible &&
+          isTakeoverState &&
+          s.pendingInterrupt?.kind === "takeover" &&
+          !hasVncTicketParam(s.pendingInterrupt.vncUrl) &&
+          s.takeoverVncBaseUrl
+        ) {
+          shouldRefreshVncTicket = true;
+        }
+
+        return {
+          openPanels: nextPanels,
+          activeArtifactId: null,
+          activeArtifactFile: null,
+          ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
+            ? clearConsumedCloudVncTicketOnHide(s)
+            : {}),
+          ...(panel === "browser" && !isTakeoverState
+            ? { browserAutoOpenedForTakeover: false }
+            : {})
+        };
+      }
+      const exists = s.openPanels.includes(panel);
+      const nextPanels = exists
+        ? s.openPanels.filter((p) => p !== panel)
+        : [...s.openPanels, panel];
+      return {
+        openPanels:
+          s.activeArtifactId || s.activeArtifactFile
+            ? stripRightSplitPanels(nextPanels)
+            : nextPanels,
+        activeArtifactId: s.activeArtifactId,
+        activeArtifactFile: s.activeArtifactFile
+      };
+    });
+    if (shouldRefreshVncTicket) {
+      void get().refreshTakeoverVncTicket();
+    }
+  },
+
+  /**
+   * 打开内置浏览器 / 人工接管面板，并同步切换浏览器或沙箱桌面视图。
+   * @author ding.shichen
+   */
+  openBrowserPanel: (mode = "preview", options) => {
+    if (isBotOrGroupSession(resolveActiveSession(get()))) {
+      return;
+    }
+    let shouldRefreshVncTicket = false;
+    set((s) => {
+      const wasVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeover =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover" ||
+        Boolean(options?.autoForTakeover);
+      const nextSurface: "browser" | "desktop" = mode === "desktop" ? "desktop" : "browser";
+      const nextPaneMode: "preview" | "desktop" = mode === "desktop" ? "desktop" : "preview";
+      if (
+        isTakeover &&
+        s.pendingInterrupt?.kind === "takeover" &&
+        !hasVncTicketParam(s.pendingInterrupt.vncUrl) &&
+        s.takeoverVncBaseUrl
+      ) {
+        shouldRefreshVncTicket = true;
+      }
+      return {
+        openPanels: [...stripRightSplitPanels(s.openPanels), "browser"],
+        activeArtifactId: null,
+        activeArtifactFile: null,
+        browserAutoOpenedForTakeover: isTakeover
+          ? s.browserAutoOpenedForTakeover || !wasVisible
+          : false,
+        ...(isTakeover
+          ? { takeoverSurface: nextSurface }
+          : { browserPaneMode: nextPaneMode })
+      };
+    });
+    if (shouldRefreshVncTicket) {
+      void get().refreshTakeoverVncTicket();
+    }
+  },
+
+  setBrowserPaneMode: (mode: "preview" | "desktop") => set({ browserPaneMode: mode }),
+
+  setTakeoverSurface: (surface: "browser" | "desktop") => set({ takeoverSurface: surface }),
+
+  /**
+   * 为当前 Human Takeover 中断重新向中控申请一次性 VNC 票据并写回安全连接地址。
+   * @author ding.shichen
+   */
+  refreshTakeoverVncTicket: async () => {
+    const { pendingInterrupt, takeoverVncConnecting } = get();
+    if (takeoverVncConnecting || pendingInterrupt?.kind !== "takeover") {
+      return null;
+    }
+    const strippedInterrupt = isControlCenterVncUrl(pendingInterrupt.vncUrl)
+      ? {
+          ...pendingInterrupt,
+          vncUrl: stripVncTicketParam(pendingInterrupt.vncUrl) ?? undefined
+        }
+      : pendingInterrupt;
+    if (strippedInterrupt !== pendingInterrupt) {
+      set({
+        pendingInterrupt: strippedInterrupt,
+        takeoverVncBaseUrl:
+          strippedInterrupt.vncUrl ?? get().takeoverVncBaseUrl,
+        takeoverVncDisconnected: false,
+        takeoverVncError: null
+      });
+    }
+    return resolveTakeoverVncUrlIfNeeded(get, set, strippedInterrupt);
+  },
+
+  /**
+   * VNC 连接断开或票据失效时，立即清除带有已消费一次性票据的 URL，防止匿名复用或使用失效凭据。
+   * @author ding.shichen
+   */
+  invalidateTakeoverVncTicket: (reason?: string) =>
+    set((s) => {
+      const nextBaseUrl =
+        s.takeoverVncBaseUrl ??
+        (s.pendingInterrupt?.kind === "takeover" && isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
+          ? stripVncTicketParam(s.pendingInterrupt.vncUrl)
+          : null) ??
+        (isControlCenterVncUrl(s.desktopVncUrl)
+          ? stripVncTicketParam(s.desktopVncUrl)
+          : null);
+      return {
+        takeoverVncBaseUrl: nextBaseUrl,
+        takeoverVncConnecting: false,
+        takeoverVncDisconnected: true,
+        takeoverVncError:
+          reason?.trim() || "远程桌面连接已断开，一次性连接票据已失效。",
+        ...(s.pendingInterrupt?.kind === "takeover" &&
+        isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
+          ? {
+              pendingInterrupt: { ...s.pendingInterrupt, vncUrl: undefined }
+            }
+          : {}),
+        ...(isControlCenterVncUrl(s.desktopVncUrl) ? { desktopVncUrl: null } : {})
+      };
+    }),
+
+  markTakeoverVncConnected: () =>
+    set({
+      takeoverVncConnecting: false,
+      takeoverVncDisconnected: false,
+      takeoverVncError: null
+    }),
+
+  /**
+   * 主动向中控申请一次性 VNC 票据或读取本地守护进程健康端点以连接沙箱桌面。
+   * @author ding.shichen
+   */
+  connectSandboxDesktopVnc: async () => {
+    const {
+      authStatus,
+      activeWorkspaceId,
+      activeSessionId,
+      executionMode,
+      controlCenterClient,
+      controlCenterUrl,
+      client,
+      environment,
+      desktopVncConnecting
+    } = get();
+    if (desktopVncConnecting) {
+      return get().desktopVncUrl;
+    }
+    set({ desktopVncConnecting: true, desktopVncError: null });
+    const targetSessionId = activeSessionId?.trim() || null;
+    const vncTargetId = targetSessionId || activeWorkspaceId || null;
+    try {
+      if (
+        authStatus === "authenticated" &&
+        vncTargetId &&
+        controlCenterClient.getAccessToken()
+      ) {
+        const { ticket } = await controlCenterClient.createWsTicket(
+          "vnc",
+          targetSessionId ? undefined : activeWorkspaceId,
+          targetSessionId ?? undefined
+        );
+        const baseVncUrl = buildControlCenterVncBaseUrl(
+          controlCenterUrl,
+          client.getBaseUrl(),
+          vncTargetId
+        );
+        const url = `${baseVncUrl}?ticket=${encodeURIComponent(ticket)}`;
+        set({
+          desktopVncUrl: url,
+          desktopVncConnecting: false,
+          desktopVncError: null,
+          takeoverVncBaseUrl: baseVncUrl,
+          takeoverVncDisconnected: false,
+          takeoverVncError: null
+        });
+        return url;
+      }
+
+      if (executionMode === "cloud" || vncTargetId) {
+        const msg = "未获取到有效中控凭证，无法申请安全 VNC 连接票据。";
+        set({ desktopVncConnecting: false, desktopVncError: msg });
+        return null;
+      }
+
+      const baseUrl = client.getBaseUrl().trim().replace(/\/+$/, "");
+      if (baseUrl && typeof fetch === "function") {
+        const res = await fetch(`${baseUrl}/health`);
+        if (res.ok) {
+          const health = (await res.json()) as { vncEndpoint?: string };
+          if (typeof health.vncEndpoint === "string" && health.vncEndpoint.trim()) {
+            const url = health.vncEndpoint.trim();
+            set({ desktopVncUrl: url, desktopVncConnecting: false, desktopVncError: null });
+            return url;
+          }
+        }
+      }
+
+      const msg = environment?.vncAvailable
+        ? "当前未能获取到远程桌面连接地址，请稍后重试。"
+        : "当前运行环境未启用远程桌面。";
+      set({ desktopVncConnecting: false, desktopVncError: msg });
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "连接远程桌面失败，请重试。";
+      set({ desktopVncConnecting: false, desktopVncError: msg });
+      return null;
+    }
+  },
+
+  disconnectSandboxDesktopVnc: () =>
+    set({
+      desktopVncUrl: null,
+      desktopVncConnecting: false,
+      desktopVncError: null
+    }),
+
+  openArtifact: (artifactId: string | null) =>
+    set((s) => {
+      if (artifactId !== null && isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      return {
+        activeArtifactId: artifactId,
+        activeArtifactFile: null,
+        openPanels: artifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        ...(artifactId && wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
+
+  openArtifactFile: (target: FilePreviewTarget | null) => {
+    const curState = get();
+    if (target !== null && isBotOrGroupSession(resolveActiveSession(curState))) {
+      curState.openImLibraryFile(target);
+      return;
+    }
+    set((s) => {
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      return {
+        activeArtifactId: null,
+        activeArtifactFile: target,
+        openPanels: target ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        ...(target && wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    });
+  },
+
+  openDiff: (diffId: string | null) =>
+    set((s) => {
+      if (diffId !== null && isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      return {
+        activeDiffId: diffId,
+        activeArtifactId: diffId ? null : s.activeArtifactId,
+        activeArtifactFile: diffId ? null : s.activeArtifactFile,
+        openPanels: diffId
+          ? [...stripRightSplitPanels(s.openPanels), "diff"]
+          : s.openPanels.filter((p) => p !== "diff"),
+        ...(diffId && wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
+
+  openTracePanel: async (runId?: string) => {
+    if (isBotOrGroupSession(resolveActiveSession(get()))) {
+      return;
+    }
+    const activeSessionId = get().activeSessionId;
+    set((s) => ({
+      activeArtifactId: null,
+      activeArtifactFile: null,
+      openPanels: [...stripRightSplitPanels(s.openPanels), "trace"],
+      ...(runId ? { selectedTraceRunId: runId } : {})
+    }));
+    if (!activeSessionId) return;
+    await get().loadTraceRuns(activeSessionId);
+    const targetRunId = runId ?? get().selectedTraceRunId ?? get().traceRuns[0]?.runId;
+    if (targetRunId) {
+      await get().selectTraceRun(targetRunId);
+    }
+  },
+
+  loadTraceRuns: async (sessionId?: string) => {
+    const targetSessionId = sessionId ?? get().activeSessionId;
+    if (!targetSessionId) return;
+    try {
+      const res = await get().client.call("trace.listRuns", { sessionId: targetSessionId });
+      if (get().activeSessionId !== targetSessionId) return;
+      set((s) => {
+        const merged = [...res.runs];
+        for (const existing of s.traceRuns) {
+          if (existing.sessionId === targetSessionId && !merged.some((r) => r.runId === existing.runId)) {
+            merged.push(existing);
+          }
+        }
+        merged.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        const nextSelected =
+          s.selectedTraceRunId && merged.some((r) => r.runId === s.selectedTraceRunId)
+            ? s.selectedTraceRunId
+            : (merged[0]?.runId ?? null);
+        return {
+          traceRuns: merged,
+          selectedTraceRunId: nextSelected
+        };
+      });
+    } catch {
+      // 兼容不支持 trace RPC 的旧守护进程或简化测试环境
+    }
+  },
+
+  selectTraceRun: async (runId: string) => {
+    const activeSessionId = get().activeSessionId;
+    set({ selectedTraceRunId: runId });
+    if (!activeSessionId) return;
+    set({ traceLoadingRunId: runId });
+    try {
+      const detail = await get().client.call("trace.getRun", {
+        sessionId: activeSessionId,
+        runId
+      });
+      if (get().activeSessionId !== activeSessionId) return;
+      set((s) => ({
+        traceRuns: [
+          detail.run,
+          ...s.traceRuns.filter((r) => r.runId !== detail.run.runId)
+        ].sort((a, b) => b.startedAt.localeCompare(a.startedAt)),
+        traceSpansByRunId: {
+          ...s.traceSpansByRunId,
+          [detail.run.runId]: detail.spans
+        },
+        traceLoadingRunId: s.traceLoadingRunId === runId ? null : s.traceLoadingRunId
+      }));
+    } catch {
+      set((s) => ({
+        traceLoadingRunId: s.traceLoadingRunId === runId ? null : s.traceLoadingRunId
+      }));
+    }
+  },
+
+  loadTraceSpanPayload: async (spanId: string) => {
+    const cached = get().tracePayloadsBySpanId;
+    if (Object.prototype.hasOwnProperty.call(cached, spanId)) {
+      return cached[spanId] ?? null;
+    }
+    const activeSessionId = get().activeSessionId;
+    if (!activeSessionId) return null;
+    set({ traceLoadingSpanId: spanId });
+    try {
+      const res = await get().client.call("trace.getSpanPayload", {
+        sessionId: activeSessionId,
+        spanId
+      });
+      set((s) => ({
+        tracePayloadsBySpanId: {
+          ...s.tracePayloadsBySpanId,
+          [spanId]: res.payload
+        },
+        traceLoadingSpanId: s.traceLoadingSpanId === spanId ? null : s.traceLoadingSpanId
+      }));
+      return res.payload;
+    } catch {
+      set((s) => ({
+        traceLoadingSpanId: s.traceLoadingSpanId === spanId ? null : s.traceLoadingSpanId
+      }));
+      return null;
+    }
+  },
+
+  loadTraceStorageStats: async () => {
+    try {
+      const stats = await get().client.call("trace.stats", {});
+      set({ traceStorageStats: stats });
+    } catch {
+      // 忽略不支持 trace.stats 的旧守护进程
+    }
+  },
+
+  clearTracePayloads: async () => {
+    const res = await get().client.call("trace.clearPayloads", {});
+    set({ tracePayloadsBySpanId: {} });
+    await get().loadTraceStorageStats();
+    const activeRun = get().selectedTraceRunId;
+    if (activeRun) {
+      await get().selectTraceRun(activeRun);
+    }
+    const clearedMb = (res.freedBytes / (1024 * 1024)).toFixed(2);
+    get().showToast(
+      res.clearedSpans > 0
+        ? `已清理 ${res.clearedSpans} 条详细追踪记录，释放 ${clearedMb} MB 空间`
+        : "当前没有可清理的详细追踪记录"
+    );
+  },
+
+  setModalOpen: (modal, open) => {
+    if (open && modal !== "sideChat") {
+      if (storeRuntime.toastTimer) {
+        clearTimeout(storeRuntime.toastTimer);
+        storeRuntime.toastTimer = null;
+      }
+    }
+    switch (modal) {
+      case "sideChat":
+        if (open && isBotOrGroupSession(resolveActiveSession(get()))) {
+          return;
+        }
+        set({
+          sideChatOpen: open,
+          ...(open ? {} : { sideChatModelWarning: false })
+        });
+        break;
+      case "search":
+        set({ searchModalOpen: open, ...(open ? { toastMessage: null } : {}) });
+        break;
+      case "customize":
+        set({
+          customizeModalOpen: open,
+          customizeTargetBotId: null,
+          ...(open ? { toastMessage: null } : {})
+        });
+        break;
+      case "routines":
+        set({ routinesModalOpen: open, ...(open ? { toastMessage: null } : {}) });
+        if (open && get().connected) {
+          void get()
+            .client.call("routine.list")
+            .then((routines) => {
+              if (Array.isArray(routines)) {
+                set({ routines });
+              }
+            })
+            .catch(() => {});
+        }
+        break;
+      case "settings":
+        set({ settingsModalOpen: open, settingsFocusSection: null, ...(open ? { toastMessage: null } : {}) });
+        if (open && get().connected) {
+          void get().refreshSettings();
+        }
+        break;
+    }
+  },
+
+  openSettings: (section) => {
+    if (storeRuntime.toastTimer) {
+      clearTimeout(storeRuntime.toastTimer);
+      storeRuntime.toastTimer = null;
+    }
+    set({
+      settingsModalOpen: true,
+      settingsFocusSection: section ?? null,
+      toastMessage: null
+    });
+    if (get().connected) {
+      void get().refreshSettings();
+    }
+  },
+
+  clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
+
+  openWorktreeCleanupModal: (session, mode) =>
+    set({ worktreeCleanupModal: { session, mode } }),
+
+  closeWorktreeCleanupModal: () => set({ worktreeCleanupModal: null }),
+
+  openFilePreview: (target) => {
+    const state = get();
+    if (
+      state.executionMode === "cloud" &&
+      isBotOrGroupSession(resolveActiveSession(state))
+    ) {
+      set({
+        imLibraryPreviewFile: target,
+        imLibraryPreviewArtifactId: null,
+        imRightPanelTab: "library",
+        rightInspectorOpen: true,
+        sideChatOpen: false
+      });
+      return;
+    }
+    set({ filePreviewTarget: target });
+  },
+
+  closeFilePreview: () => set({ filePreviewTarget: null })
+});

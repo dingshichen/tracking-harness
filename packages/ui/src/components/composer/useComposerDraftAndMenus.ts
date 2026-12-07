@@ -1,0 +1,710 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useAui } from "@assistant-ui/react";
+import {
+  BUILTIN_SLASH_COMMAND_NAMES,
+  filterCloudAllowedMcpServers,
+  type BotSummary,
+  type HarnessSettings,
+  type OrgDirectoryMember,
+  type SessionSummary,
+  type SkillSummary,
+  type WorkspaceTreeNode
+} from "@tracking-harness/protocol";
+import {
+  useHarnessStore,
+  type SettingsSection
+} from "../../store/useHarnessStore.js";
+import {
+  computePlusMenuPosition,
+  computePlusSubMenuPosition,
+  flattenTreePaths,
+  PLUS_ITEMS,
+  SLASH_COMMANDS,
+  type AtCandidateItem,
+  type MenuRectLike,
+  type PlusItem,
+  type PlusSubMenuItem,
+  type SlashPaletteItem
+} from "./composer-command-utils.js";
+
+interface UseComposerDraftAndMenusParams {
+  inputValue: string;
+  activeSessionId: string | null;
+  activeSession: SessionSummary | undefined;
+  loadingSessionId: string | null;
+  executionMode: "cloud" | "local-daemon";
+  isCloudMode: boolean;
+  isCloudImSession: boolean;
+  isGroupChatSession: boolean;
+  isSessionReadOnly: boolean;
+  canControlRunningConversation: boolean;
+  composerDraftSessionId: string | null;
+  composerDraftEpoch: number;
+  composerReplyTarget: {
+    messageId: string;
+    senderName: string;
+    snippet: string;
+  } | null;
+  pendingComposerInsertion: {
+    seq: number;
+    text: string;
+    mode: "append" | "replace";
+  } | null;
+  clearPendingComposerInsertion: () => void;
+  setComposerTextDraft: (text: string) => void;
+  workspaceTree: WorkspaceTreeNode[];
+  skills: SkillSummary[];
+  settings: HarnessSettings | null;
+  bots: BotSummary[];
+  orgMembers: OrgDirectoryMember[];
+  toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
+  togglePlugin: (id: string, enabled: boolean) => Promise<void>;
+  openSettings: (section?: SettingsSection) => void;
+}
+
+/**
+ * 封装草稿跨会话隔离恢复、`@` / `/` 自动补全过滤及 `+` 级联菜单定位与键盘导航。
+ * @author ding.shichen
+ */
+export function useComposerDraftAndMenus({
+  inputValue,
+  activeSessionId,
+  activeSession,
+  loadingSessionId,
+  executionMode,
+  isCloudMode,
+  isCloudImSession,
+  isGroupChatSession,
+  isSessionReadOnly,
+  canControlRunningConversation,
+  composerDraftSessionId,
+  composerDraftEpoch,
+  composerReplyTarget,
+  pendingComposerInsertion,
+  clearPendingComposerInsertion,
+  setComposerTextDraft,
+  workspaceTree,
+  skills,
+  settings,
+  bots,
+  orgMembers,
+  toggleMcpServer,
+  togglePlugin,
+  openSettings
+}: UseComposerDraftAndMenusParams) {
+  const aui = useAui();
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [subMenu, setSubMenu] = useState<"connectors" | "plugins" | null>(null);
+  const [subMenuFocused, setSubMenuFocused] = useState(false);
+  const [subHighlight, setSubHighlight] = useState(0);
+  const [mainCoords, setMainCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const [subCoords, setSubCoords] = useState<{ left: number; top: number; maxHeight?: number }>({
+    left: 0,
+    top: 0
+  });
+  const [paletteDismissed, setPaletteDismissed] = useState(false);
+  const [highlight, setHighlight] = useState(0);
+
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const isComposingRef = useRef(false);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const plusPortalRef = useRef<HTMLDivElement>(null);
+  const mainMenuRef = useRef<HTMLDivElement>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const connectorsBtnRef = useRef<HTMLButtonElement>(null);
+  const pluginsBtnRef = useRef<HTMLButtonElement>(null);
+  const stopMenuRootRef = useRef<HTMLDivElement>(null);
+
+  const focusComposerInput = useCallback((moveCaretToEnd = false) => {
+    const applyFocus = () => {
+      const el = inputRef.current;
+      if (!el || el.disabled) return;
+      el.focus({ preventScroll: true });
+      if (moveCaretToEnd) {
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    };
+    applyFocus();
+    queueMicrotask(() => {
+      const el = inputRef.current;
+      if (!el || el.disabled) return;
+      if (document.activeElement !== el || moveCaretToEnd) {
+        applyFocus();
+      }
+    });
+  }, []);
+
+  const setComposerText = useCallback(
+    (next: string) => {
+      aui.composer.setText(next);
+      setComposerTextDraft(next);
+    },
+    [aui, setComposerTextDraft]
+  );
+
+  // #356 按当前会话隔离未发送草稿：切换或重置会话时恢复目标会话文本，避免旧输入串入其他 Bot 或群聊
+  const draftScopeId =
+    (loadingSessionId ? composerDraftSessionId : activeSessionId) ??
+    activeSessionId ??
+    "__none__";
+  const currentDraftKey = `${draftScopeId}:${executionMode}:${composerDraftEpoch}`;
+  const syncedDraftKeyRef = useRef<string | null>(null);
+  const skipNextInputSyncKeyRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    if (syncedDraftKeyRef.current !== currentDraftKey) {
+      syncedDraftKeyRef.current = currentDraftKey;
+      const targetText = useHarnessStore.getState().composerText;
+      if (aui.composer.getState().text !== targetText) {
+        skipNextInputSyncKeyRef.current = currentDraftKey;
+        aui.composer.setText(targetText);
+      } else {
+        skipNextInputSyncKeyRef.current = null;
+      }
+    }
+  }, [aui, currentDraftKey]);
+
+  useEffect(() => {
+    if (syncedDraftKeyRef.current !== currentDraftKey) return;
+    if (skipNextInputSyncKeyRef.current === currentDraftKey) {
+      skipNextInputSyncKeyRef.current = null;
+      return;
+    }
+    const liveText = aui.composer.getState().text;
+    if (liveText !== inputValue) return;
+    if (useHarnessStore.getState().composerText !== inputValue) {
+      setComposerTextDraft(inputValue);
+    }
+  }, [aui, currentDraftKey, inputValue, setComposerTextDraft]);
+
+  // 当前会话主动点选「引用」时聚焦输入框；跨会话恢复草稿时不抢夺焦点
+  const prevReplyScopeRef = useRef<{ draftKey: string; messageId: string | null }>({
+    draftKey: currentDraftKey,
+    messageId: composerReplyTarget?.messageId ?? null
+  });
+  useEffect(() => {
+    const nextMsgId = composerReplyTarget?.messageId ?? null;
+    const prev = prevReplyScopeRef.current;
+    prevReplyScopeRef.current = { draftKey: currentDraftKey, messageId: nextMsgId };
+    if (prev.draftKey === currentDraftKey && nextMsgId && nextMsgId !== prev.messageId) {
+      focusComposerInput(false);
+    }
+  }, [composerReplyTarget, currentDraftKey, focusComposerInput]);
+
+  // 响应外部区域（对话引用、代码块、文件树 @路径）向输入框插入文本
+  useEffect(() => {
+    if (!pendingComposerInsertion) return;
+    if (isSessionReadOnly) {
+      clearPendingComposerInsertion();
+      return;
+    }
+    const { text, mode } = pendingComposerInsertion;
+    const nextText =
+      mode === "replace" || !inputValue.trim()
+        ? text
+        : `${inputValue}${inputValue.endsWith("\n") || inputValue.endsWith(" ") ? "" : "\n"}${text}`;
+    setComposerText(nextText);
+    clearPendingComposerInsertion();
+    focusComposerInput(true);
+  }, [
+    pendingComposerInsertion,
+    inputValue,
+    isSessionReadOnly,
+    setComposerText,
+    clearPendingComposerInsertion,
+    focusComposerInput
+  ]);
+
+  const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
+  const atMatch = inputValue.match(/@([^\s@]*)$/);
+  const slashMode = !isCloudImSession && !canControlRunningConversation && inputValue.startsWith("/");
+
+  const atCandidates = useMemo<AtCandidateItem[]>(() => {
+    if (!atMatch) return [];
+    const q = (atMatch[1] ?? "").toLowerCase();
+    if (isGroupChatSession) {
+      const currentUserId = useHarnessStore.getState().currentUser?.id;
+      return (activeSession?.participants ?? [])
+        .filter((p) => !(p.type === "user" && currentUserId && p.id === currentUserId))
+        .map((p) => {
+          const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
+          const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
+          const displayName = liveBot?.name || liveUser?.displayName || p.name;
+          return {
+            key: `${p.type}:${p.id}`,
+            insertName: displayName,
+            label: displayName,
+            avatarKind: p.type,
+            seed: p.type === "user" ? p.id : undefined,
+            avatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : (liveUser?.avatar ?? p.avatar)
+          };
+        })
+        .filter((cand) => cand.label.toLowerCase().includes(q))
+        .slice(0, 12);
+    }
+    if (isCloudImSession) return [];
+    return allPaths
+      .filter((p) => p.toLowerCase().includes(q))
+      .slice(0, 8)
+      .map((p) => ({
+        key: `path:${p}`,
+        insertName: p,
+        label: p
+      }));
+  }, [atMatch, allPaths, isCloudImSession, isGroupChatSession, activeSession?.participants, bots, orgMembers]);
+
+  const slashItems = useMemo<SlashPaletteItem[]>(() => {
+    if (!slashMode) return [];
+    const builtinItems: SlashPaletteItem[] = SLASH_COMMANDS.filter((c) =>
+      c.cmd.startsWith(inputValue)
+    ).map((c) => ({
+      kind: "command" as const,
+      key: `cmd:${c.cmd}`,
+      cmd: c.cmd,
+      desc: c.desc
+    }));
+    if (/\s/.test(inputValue)) {
+      return builtinItems;
+    }
+    const query = inputValue.slice(1).toLowerCase();
+    const skillItems: SlashPaletteItem[] = skills
+      .filter(
+        (sk) =>
+          sk.enabled !== false &&
+          !BUILTIN_SLASH_COMMAND_NAMES.has(sk.id.toLowerCase()) &&
+          (sk.id.toLowerCase().includes(query) || sk.name.toLowerCase().includes(query))
+      )
+      .map((sk) => ({
+        kind: "skill" as const,
+        key: `skill:${sk.id}`,
+        skillId: sk.id,
+        ...(sk.name !== sk.id ? { displayName: sk.name } : {}),
+        cmd: `/${sk.id}`,
+        desc: sk.description
+      }));
+    return [...builtinItems, ...skillItems];
+  }, [slashMode, inputValue, skills]);
+
+  // 键盘可导航的浮层：+ 菜单优先，其次 @ 补全，再次 / 命令面板；无条目则不接管按键
+  const activeMenu: "plus" | "at" | "slash" | null =
+    !isCloudImSession && plusMenuOpen
+      ? "plus"
+      : !paletteDismissed && atCandidates.length > 0
+        ? "at"
+        : !paletteDismissed && !plusMenuOpen && slashItems.length > 0
+          ? "slash"
+          : null;
+
+  const cloudVisibleConnectors = useMemo(
+    () =>
+      isCloudMode
+        ? filterCloudAllowedMcpServers(settings?.mcpServers ?? [])
+        : (settings?.mcpServers ?? []),
+    [isCloudMode, settings?.mcpServers]
+  );
+
+  const visiblePlusItems = useMemo(
+    () =>
+      isCloudImSession
+        ? []
+        : PLUS_ITEMS.filter(
+            (item) =>
+              !(isCloudMode && item === "folder") &&
+              !(isCloudMode && item === "connectors" && cloudVisibleConnectors.length === 0)
+          ),
+    [isCloudImSession, isCloudMode, cloudVisibleConnectors.length]
+  );
+
+  const menuLength =
+    activeMenu === "plus"
+      ? visiblePlusItems.length
+      : activeMenu === "at"
+        ? atCandidates.length
+        : activeMenu === "slash"
+          ? slashItems.length
+          : 0;
+  const hl = menuLength > 0 ? Math.min(highlight, menuLength - 1) : 0;
+
+  const closePlusMenu = useCallback(() => {
+    setPlusMenuOpen(false);
+    setSubMenu(null);
+    setSubMenuFocused(false);
+  }, []);
+
+  const openSubMenu = useCallback(
+    (item: "connectors" | "plugins", enterFocus: boolean) => {
+      const itemIdx = visiblePlusItems.indexOf(item);
+      if (itemIdx >= 0) setHighlight(itemIdx);
+      setSubMenu(item);
+      setSubMenuFocused(enterFocus);
+      setSubHighlight(0);
+    },
+    [visiblePlusItems]
+  );
+
+  const activeSubMenuItems = useMemo<PlusSubMenuItem[]>(() => {
+    if (subMenu === "connectors") {
+      const mcpList = cloudVisibleConnectors;
+      const toggleItems: PlusSubMenuItem[] = mcpList.map((srv) => ({
+        id: srv.id,
+        kind: "toggle" as const,
+        label: srv.name,
+        statusText: srv.enabled ? "开启" : "关闭",
+        enabled: srv.enabled,
+        onSelect: () => void toggleMcpServer(srv.id, !srv.enabled)
+      }));
+      const settingsAction: PlusSubMenuItem = {
+        id: mcpList.length === 0 ? "__add-connector-settings__" : "__manage-connectors-settings__",
+        kind: "action" as const,
+        label: isCloudMode
+          ? "前往设置管理连接"
+          : mcpList.length === 0
+            ? "添加连接器"
+            : "前往设置管理连接器",
+        statusText: "",
+        enabled: false,
+        onSelect: () => {
+          closePlusMenu();
+          openSettings("mcp");
+        }
+      };
+      return [...toggleItems, settingsAction];
+    }
+    if (subMenu === "plugins") {
+      const pluginItems: PlusSubMenuItem[] = (settings?.plugins ?? []).map((pl) => ({
+        id: pl.id,
+        kind: "toggle" as const,
+        label: pl.name,
+        statusText: pl.enabled ? "已启用" : "已停用",
+        enabled: pl.enabled,
+        onSelect: () => void togglePlugin(pl.id, !pl.enabled)
+      }));
+      const manageAction: PlusSubMenuItem = {
+        id: "__manage-plugins-settings__",
+        kind: "action" as const,
+        label: "管理插件",
+        statusText: "",
+        enabled: false,
+        onSelect: () => {
+          closePlusMenu();
+          openSettings("plugins");
+        }
+      };
+      return [...pluginItems, manageAction];
+    }
+    return [];
+  }, [
+    subMenu,
+    cloudVisibleConnectors,
+    isCloudMode,
+    settings?.plugins,
+    toggleMcpServer,
+    togglePlugin,
+    closePlusMenu,
+    openSettings
+  ]);
+
+  const safeSubHl =
+    activeSubMenuItems.length > 0 ? Math.min(subHighlight, activeSubMenuItems.length - 1) : 0;
+
+  useEffect(() => {
+    setPaletteDismissed(false);
+    setHighlight(0);
+    if (!plusMenuOpen) {
+      setSubMenu(null);
+      setSubMenuFocused(false);
+      setSubHighlight(0);
+    }
+  }, [inputValue, plusMenuOpen]);
+
+  useEffect(() => {
+    if (!activeMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        (composerRef.current?.contains(target) || plusPortalRef.current?.contains(target))
+      ) {
+        return;
+      }
+      closePlusMenu();
+      setPaletteDismissed(true);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [activeMenu, closePlusMenu]);
+
+  const updatePlusMenuPositions = useCallback(() => {
+    if (!plusMenuOpen) return;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const anchorEl = composerRef.current;
+    const mainEl = mainMenuRef.current;
+    if (!anchorEl || !mainEl) return;
+
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const mainRect = mainEl.getBoundingClientRect();
+    const nextMain = computePlusMenuPosition(
+      anchorRect,
+      { width: mainRect.width, height: mainRect.height },
+      { width: vw, height: vh }
+    );
+    setMainCoords((prev) =>
+      prev.left === nextMain.left && prev.top === nextMain.top ? prev : nextMain
+    );
+
+    if (subMenu && subMenuRef.current) {
+      const subRect = subMenuRef.current.getBoundingClientRect();
+      const triggerEl =
+        subMenu === "connectors" ? connectorsBtnRef.current : pluginsBtnRef.current;
+      const triggerRect = triggerEl ? triggerEl.getBoundingClientRect() : null;
+      const effWidth = mainRect.width > 0 ? mainRect.width : 256;
+      const effHeight = mainRect.height > 0 ? mainRect.height : 200;
+      const effectiveMainRect: MenuRectLike = {
+        left: nextMain.left,
+        top: nextMain.top,
+        width: effWidth,
+        height: effHeight,
+        right: nextMain.left + effWidth,
+        bottom: nextMain.top + effHeight
+      };
+      const deltaY = nextMain.top - mainRect.top;
+      const effectiveTriggerRect = triggerRect
+        ? { top: triggerRect.top + deltaY, bottom: triggerRect.bottom + deltaY }
+        : null;
+      const subEl = subMenuRef.current;
+      const borderY = Math.max(0, subEl.offsetHeight - subEl.clientHeight);
+      const naturalSubHeight =
+        subEl.scrollHeight > 0 ? Math.max(subRect.height, subEl.scrollHeight + borderY) : subRect.height;
+      const nextSub = computePlusSubMenuPosition(
+        effectiveMainRect,
+        effectiveTriggerRect,
+        { width: subRect.width, height: naturalSubHeight },
+        { width: vw, height: vh }
+      );
+      setSubCoords((prev) =>
+        prev.left === nextSub.left &&
+        prev.top === nextSub.top &&
+        prev.maxHeight === nextSub.maxHeight
+          ? prev
+          : nextSub
+      );
+    }
+  }, [plusMenuOpen, subMenu]);
+
+  useLayoutEffect(() => {
+    updatePlusMenuPositions();
+  }, [updatePlusMenuPositions, activeSubMenuItems.length, inputValue]);
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const onRelayout = () => updatePlusMenuPositions();
+    window.addEventListener("resize", onRelayout);
+    window.addEventListener("scroll", onRelayout, true);
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function" && composerRef.current) {
+      observer = new ResizeObserver(onRelayout);
+      observer.observe(composerRef.current);
+      if (subMenuRef.current) observer.observe(subMenuRef.current);
+      if (document.documentElement) observer.observe(document.documentElement);
+    }
+    return () => {
+      window.removeEventListener("resize", onRelayout);
+      window.removeEventListener("scroll", onRelayout, true);
+      observer?.disconnect();
+    };
+  }, [plusMenuOpen, updatePlusMenuPositions]);
+
+  useEffect(() => {
+    if (!plusMenuOpen || !subMenu || !subMenuFocused) return;
+    const items = subMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    items?.[safeSubHl]?.scrollIntoView?.({ block: "nearest" });
+  }, [plusMenuOpen, subMenu, subMenuFocused, safeSubHl]);
+
+  useEffect(() => {
+    if (activeMenu !== "slash") return;
+    const items = slashMenuRef.current?.querySelectorAll<HTMLElement>("button");
+    items?.[hl]?.scrollIntoView?.({ block: "nearest" });
+  }, [activeMenu, hl]);
+
+  const itemCls = (menu: "plus" | "at" | "slash", i: number, base: string) =>
+    `${base} ${activeMenu === menu && hl === i ? "bg-hover" : "hover:bg-hover"}`;
+
+  const bindPlusKeyboardNavigation = (runMenuItem: (index: number) => void) => {
+    // 交给调用方在最新渲染周期同步引用，保持 window 捕获监听器的稳定性
+    plusKeyRunRef.current = runMenuItem;
+  };
+  const plusKeyRunRef = useRef<(index: number) => void>(() => {});
+  const plusKeyStateRef = useRef({
+    hl,
+    visiblePlusItems,
+    subMenu,
+    subMenuFocused,
+    safeSubHl,
+    activeSubMenuItems,
+    closePlusMenu,
+    openSubMenu,
+    focusComposerInput
+  });
+  plusKeyStateRef.current = {
+    hl,
+    visiblePlusItems,
+    subMenu,
+    subMenuFocused,
+    safeSubHl,
+    activeSubMenuItems,
+    closePlusMenu,
+    openSubMenu,
+    focusComposerInput
+  };
+
+  useEffect(() => {
+    if (!plusMenuOpen || isCloudImSession) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-modal-backdrop="true"]')) return;
+      const st = plusKeyStateRef.current;
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        const wasInPortal = Boolean(
+          document.activeElement && plusPortalRef.current?.contains(document.activeElement)
+        );
+        st.closePlusMenu();
+        if (wasInPortal) {
+          st.focusComposerInput();
+        }
+        return;
+      }
+
+      if (st.subMenu && st.subMenuFocused) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          e.stopPropagation();
+          setSubMenuFocused(false);
+          setSubMenu(null);
+          return;
+        }
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          const len = st.activeSubMenuItems.length;
+          if (len > 0) {
+            const step = e.key === "ArrowDown" ? 1 : -1;
+            setSubHighlight((st.safeSubHl + step + len) % len);
+          }
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        const isInputTarget =
+          document.activeElement instanceof HTMLTextAreaElement ||
+          document.activeElement instanceof HTMLInputElement;
+        if ((e.key === "Enter" || (e.key === " " && !isInputTarget)) && !e.isComposing) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (st.activeSubMenuItems.length > 0) {
+            st.activeSubMenuItems[st.safeSubHl]?.onSelect();
+          }
+          return;
+        }
+        return;
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const len = st.visiblePlusItems.length;
+        if (len > 0) {
+          setHighlight((st.hl + step + len) % len);
+        }
+        setSubMenu(null);
+        setSubMenuFocused(false);
+        return;
+      }
+
+      const currentItem: PlusItem | undefined = st.visiblePlusItems[st.hl];
+      if (e.key === "ArrowRight") {
+        if (currentItem === "connectors" || currentItem === "plugins") {
+          e.preventDefault();
+          e.stopPropagation();
+          st.openSubMenu(currentItem, true);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowLeft" && st.subMenu) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSubMenu(null);
+        setSubMenuFocused(false);
+        return;
+      }
+
+      const isInputTarget =
+        document.activeElement instanceof HTMLTextAreaElement ||
+        document.activeElement instanceof HTMLInputElement;
+      if ((e.key === "Enter" || (e.key === " " && !isInputTarget)) && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (currentItem === "connectors" || currentItem === "plugins") {
+          st.openSubMenu(currentItem, true);
+        } else {
+          plusKeyRunRef.current(st.hl);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [plusMenuOpen, isCloudImSession]);
+
+  return {
+    plusMenuOpen,
+    setPlusMenuOpen,
+    subMenu,
+    setSubMenu,
+    subMenuFocused,
+    setSubMenuFocused,
+    subHighlight,
+    setSubHighlight,
+    mainCoords,
+    subCoords,
+    paletteDismissed,
+    setPaletteDismissed,
+    setHighlight,
+    inputRef,
+    isComposingRef,
+    composerRef,
+    plusPortalRef,
+    mainMenuRef,
+    subMenuRef,
+    slashMenuRef,
+    connectorsBtnRef,
+    pluginsBtnRef,
+    stopMenuRootRef,
+    currentDraftKey,
+    syncedDraftKeyRef,
+    focusComposerInput,
+    setComposerText,
+    atCandidates,
+    slashItems,
+    activeMenu,
+    cloudVisibleConnectors,
+    visiblePlusItems,
+    menuLength,
+    hl,
+    closePlusMenu,
+    openSubMenu,
+    activeSubMenuItems,
+    safeSubHl,
+    itemCls,
+    bindPlusKeyboardNavigation
+  };
+}

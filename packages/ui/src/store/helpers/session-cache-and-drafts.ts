@@ -1,0 +1,760 @@
+import {
+  filterFinalArtifacts,
+  getEnabledModels,
+  type ArtifactRecord,
+  type AttachmentRef,
+  type BotTicketAttention,
+  type BotTicketCard,
+  type BotTicketDetail,
+  type ContextSnapshot,
+  type FileDiffRecord,
+  type HarnessEventEnvelope,
+  type MessageReplyPreview,
+  type PermissionMode,
+  type ReasoningEffort,
+  type SessionBotProfile,
+  type SessionControlState,
+  type SessionLibraryFileRecord,
+  type SessionStatus,
+  type SessionSummary,
+  type SessionUsageSummary,
+  type TodoItem,
+  type TurnCheckpoint
+} from "@tracking-harness/protocol";
+import {
+  HarnessRpcClient
+} from "../../client/harness-client.js";
+import {
+  readScopedActiveSessionId
+} from "../../utils/preferences.js";
+import {
+  clearSessionBucketActiveSession,
+  getValidSessionBucketCache,
+  resolveSessionBucketKey,
+  upsertSessionBucketActiveSession,
+  upsertSessionBucketList,
+  type CachedActiveSessionSnapshot,
+  type SessionBucketAuthScope,
+  type SessionBucketCacheEntry
+} from "../../utils/session-memory-cache.js";
+import type {
+  UiChatMessage,
+  UiBotRouterActivity,
+  SessionErrorState,
+  McpRuntimeWarningItem,
+  PendingInterruptState,
+  SideChatMessage,
+  UiCompactionRecord,
+  ImRightPanelTab,
+  PendingInlineComment,
+  SessionDraftState,
+  TerminalTabItem,
+  PendingSearchLocateState,
+  FilePreviewTarget,
+  TakenOverByInfo,
+  HarnessUiState
+} from "../types.js";
+import {
+  isEnvironmentGitRepo,
+  isControlCenterVncUrl
+} from "../selectors.js";
+import {
+  storeRuntime
+} from "../runtime-context.js";
+
+export function disposeActiveEphemeralSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void
+): void {
+  const ephemeral = get().activeEphemeralSession;
+  if (!ephemeral) return;
+  if (get().activeSessionId === ephemeral.id) {
+    storeRuntime.clearActiveSubscription();
+  }
+  set({ activeEphemeralSession: null });
+  void get()
+    .client.call("session.delete", { sessionId: ephemeral.id })
+    .catch(() => {});
+}
+
+export const EMPTY_ACTIVE_SESSION_STATE = {
+  activeSessionId: null as string | null,
+  loadingSessionId: null as string | null,
+  sessionLoadError: null as { sessionId: string; message: string } | null,
+  backgroundRefreshError: null as { sessionId?: string | null; message: string } | null,
+  activeEphemeralSession: null as SessionSummary | null,
+  activeSessionStatus: "idle" as SessionStatus,
+  activeEvents: [] as HarnessEventEnvelope[],
+  checkpoints: [] as TurnCheckpoint[],
+  pendingSessionReasoningEffort: null as ReasoningEffort | null,
+  pendingSessionGroupId: null as string | null,
+  pendingSessionPermissionMode: null as PermissionMode | null,
+  pendingSessionWorkspaceRoot: null as string | null,
+  pendingSessionUseWorktree: false,
+  pendingSessionIsEphemeral: false,
+  messages: [] as UiChatMessage[],
+  pendingAttachments: [] as AttachmentRef[],
+  todos: [] as TodoItem[],
+  diffs: [] as FileDiffRecord[],
+  artifacts: [] as ArtifactRecord[],
+  contextSnapshot: null as ContextSnapshot | null,
+  compactions: [] as UiCompactionRecord[],
+  compactingSessionId: null as string | null,
+  pendingInterrupt: null as PendingInterruptState | null,
+  interruptSubmitting: false,
+  interruptError: null as string | null,
+  takeoverVncBaseUrl: null as string | null,
+  takeoverVncConnecting: false,
+  takeoverVncDisconnected: false,
+  takeoverVncError: null as string | null,
+  sessionError: null as SessionErrorState | null,
+  mcpWarnings: [] as McpRuntimeWarningItem[],
+  botRouterStates: [] as UiBotRouterActivity[],
+  sessionTickets: [] as BotTicketCard[],
+  pendingBotAttentions: [] as BotTicketAttention[],
+  dismissedAttentionIds: {} as Record<string, boolean>,
+  activeThreadRootId: null as string | null,
+  activeThreadRootEvent: null as HarnessEventEnvelope | null,
+  activeThreadEvents: [] as HarnessEventEnvelope[],
+  activeThreadTickets: [] as BotTicketCard[],
+  activeThreadLoading: false,
+  selectedTicketDetail: null as BotTicketDetail | null,
+  selectedTicketLoading: false,
+  activeSessionControl: null as SessionControlState | null,
+  sessionControlTakenOverBy: null as TakenOverByInfo | null,
+  takingOverControl: false,
+  sideChatMessages: [] as SideChatMessage[],
+  sideChatLoading: false,
+  sideChatModelWarning: false,
+  inlineComments: [] as PendingInlineComment[],
+  composerText: "",
+  composerReplyTarget: null as MessageReplyPreview | null,
+  composerDraftSessionId: null as string | null,
+  sessionUsage: null as SessionUsageSummary | null,
+  lastSeenSeq: 0,
+  activeArtifactId: null as string | null,
+  activeArtifactFile: null as FilePreviewTarget | null,
+  activeDiffId: null as string | null,
+  activePresetId: null as string | null,
+  pendingSearchTarget: null as PendingSearchLocateState | null,
+  highlightedMessageId: null as string | null,
+  imRightPanelTab: "details" as ImRightPanelTab,
+  imLibraryPreviewArtifactId: null as string | null,
+  imLibraryPreviewFile: null as FilePreviewTarget | null,
+  activeSessionBotProfile: null as (SessionBotProfile & { sessionId: string }) | null,
+  sessionLibraryFiles: [] as SessionLibraryFileRecord[],
+  sessionLibrarySessionId: null as string | null,
+  filePreviewTarget: null as FilePreviewTarget | null
+};
+
+export function getAuthScope(
+  state: Pick<HarnessUiState, "activeOrg" | "currentUser">
+): SessionBucketAuthScope {
+  return {
+    orgId: state.activeOrg?.id ?? null,
+    userId: state.currentUser?.id ?? null
+  };
+}
+
+export function sanitizeCachedInterrupt(
+  interrupt: PendingInterruptState | null
+): PendingInterruptState | null {
+  if (!interrupt || interrupt.kind !== "takeover") {
+    return interrupt;
+  }
+  if (!interrupt.vncUrl || !isControlCenterVncUrl(interrupt.vncUrl)) {
+    return interrupt;
+  }
+  return {
+    ...interrupt,
+    vncUrl: undefined
+  };
+}
+
+export function createRpcClientForTarget(
+  normalizedUrl: string,
+  executionMode: "cloud" | "local-daemon",
+  targetWorkspaceId: string | null,
+  get: () => HarnessUiState
+): HarnessRpcClient {
+  const isCloudEndpoint =
+    executionMode === "cloud" &&
+    (get().authStatus === "authenticated" || Boolean(get().currentUser)) &&
+    Boolean(get().controlCenterClient.getAccessToken()) &&
+    normalizedUrl === get().controlCenterUrl;
+
+  return new HarnessRpcClient(
+    normalizedUrl,
+    isCloudEndpoint
+      ? {
+          getAccessToken: () => get().controlCenterClient.getAccessToken(),
+          getWorkspaceId: () => get().activeWorkspaceId ?? targetWorkspaceId,
+          getSessionId: () => get().activeSessionId,
+          getClientId: () => get().clientId,
+          getDeviceLabel: () => get().deviceLabel,
+          requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
+            const targetSessionId = ticketOpts?.sessionId ?? get().activeSessionId ?? undefined;
+            const res = await get().controlCenterClient.createWsTicket(
+              purpose,
+              workspaceId ?? undefined,
+              targetSessionId,
+              ticketOpts?.terminalId
+            );
+            return res.ticket;
+          },
+          onUnauthorized: () => get().controlCenterClient.tryRefresh()
+        }
+      : {
+          getClientId: () => get().clientId,
+          getDeviceLabel: () => get().deviceLabel
+        }
+  );
+}
+
+export function buildCachedActiveSnapshotFromState(
+  state: HarnessUiState
+): CachedActiveSessionSnapshot | null {
+  if (!state.activeSessionId) return null;
+  if (state.activeEphemeralSession?.id === state.activeSessionId) {
+    return null;
+  }
+  const matched = state.sessions.find((item) => item.id === state.activeSessionId);
+  if (!matched || matched.isEphemeral) {
+    return null;
+  }
+  return {
+    sessionId: matched.id,
+    session: matched,
+    status: state.activeSessionStatus,
+    events: state.activeEvents,
+    messages: state.messages,
+    checkpoints: state.checkpoints,
+    todos: state.todos,
+    diffs: state.diffs,
+    artifacts: state.artifacts,
+    contextSnapshot: state.contextSnapshot,
+    compactions: state.compactions,
+    sessionUsage: state.sessionUsage,
+    environment: state.environment,
+    pendingInterrupt: sanitizeCachedInterrupt(state.pendingInterrupt),
+    sessionError: state.sessionError,
+    mcpWarnings: state.mcpWarnings,
+    activeSessionControl: state.activeSessionControl,
+    lastSeenSeq: state.lastSeenSeq,
+    activeArtifactId: state.activeArtifactId,
+    cachedAt: Date.now()
+  };
+}
+
+export function resolveAccountPrefKey(scope: SessionBucketAuthScope): string | null {
+  const orgId = typeof scope.orgId === "string" ? scope.orgId.trim() : "";
+  const userId = typeof scope.userId === "string" ? scope.userId.trim() : "";
+  if (!orgId && !userId) return null;
+  return `${orgId || "_"}:${userId || "_"}`;
+}
+
+/**
+ * 切走当前运行模式前，将已就绪的会话列表、分组与当前激活对话快照写入对应内存分桶。
+ * 若尚处于未建连冷加载/仅展示旧缓存状态，避免用不完整数据覆盖原有缓存或虚增 TTL。
+ * @author ding.shichen
+ */
+export function snapshotCurrentBucketToCache(state: HarnessUiState): void {
+  const scope = getAuthScope(state);
+  const bucketKey = resolveSessionBucketKey(
+    state.executionMode,
+    state.executionMode === "cloud" ? scope : null
+  );
+  if (!bucketKey) return;
+  if (!state.connected && (state.sessionsLoading || state.isShowingCachedBucket)) {
+    return;
+  }
+  const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
+  upsertSessionBucketList(bucketKey, {
+    scope: state.executionMode,
+    workspaceId: null,
+    orgId: scope.orgId,
+    userId: scope.userId,
+    sessions: nonEphemeralSessions,
+    sessionGroups: state.sessionGroups,
+    environment: state.environment
+  });
+  if (
+    state.activeSessionId &&
+    state.activeEphemeralSession?.id !== state.activeSessionId
+  ) {
+    const snapshot = buildCachedActiveSnapshotFromState(state);
+    if (snapshot) {
+      upsertSessionBucketActiveSession(bucketKey, snapshot, scope, {
+        scope: state.executionMode,
+        workspaceId: null,
+        sessions: nonEphemeralSessions,
+        sessionGroups: state.sessionGroups,
+        environment: state.environment
+      });
+    }
+  } else if (nonEphemeralSessions.length === 0) {
+    clearSessionBucketActiveSession(bucketKey);
+  }
+}
+
+/**
+ * 在当前桶内发生新建、重命名、置顶、归档、删除或分组调整后，立即同步更新内存分桶缓存。
+ * @author ding.shichen
+ */
+export function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
+  const scope = getAuthScope(state);
+  const bucketKey = resolveSessionBucketKey(
+    state.executionMode,
+    state.executionMode === "cloud" ? scope : null
+  );
+  if (!bucketKey) return;
+  const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
+  upsertSessionBucketList(bucketKey, {
+    scope: state.executionMode,
+    workspaceId: null,
+    orgId: scope.orgId,
+    userId: scope.userId,
+    sessions: nonEphemeralSessions,
+    sessionGroups: state.sessionGroups,
+    environment: state.environment
+  });
+  if (
+    state.activeSessionId &&
+    state.activeEphemeralSession?.id !== state.activeSessionId
+  ) {
+    const snapshot = buildCachedActiveSnapshotFromState(state);
+    if (snapshot) {
+      upsertSessionBucketActiveSession(bucketKey, snapshot, scope, {
+        scope: state.executionMode,
+        workspaceId: null,
+        sessions: nonEphemeralSessions,
+        sessionGroups: state.sessionGroups,
+        environment: state.environment
+      });
+    }
+  } else if (nonEphemeralSessions.length === 0) {
+    clearSessionBucketActiveSession(bucketKey);
+  } else {
+    const existing = getValidSessionBucketCache(bucketKey, scope);
+    if (existing?.activeSession) {
+      const matched = nonEphemeralSessions.find(
+        (item) => item.id === existing.activeSession!.sessionId
+      );
+      if (!matched || matched.isArchived) {
+        clearSessionBucketActiveSession(bucketKey, existing.activeSession.sessionId);
+      }
+    }
+  }
+}
+
+/**
+ * 根据目标分桶的缓存命中情况构造切换状态补丁：
+ * 命中时先恢复列表、分组与上次打开对话，未命中或已失效时回落至 #223 骨架加载态。
+ * @author ding.shichen
+ */
+export function buildHydrationPatchFromBucket(
+  cachedBucket: SessionBucketCacheEntry | null,
+  mode: "cloud" | "local-daemon",
+  accountScopeKeyOrWorkspaceId: string | null,
+  requestedSessionId?: string
+): {
+  hasListCache: boolean;
+  hasActiveCache: boolean;
+  patch: Partial<HarnessUiState>;
+} {
+  const commonReset: Partial<HarnessUiState> = {
+    sessionDrafts: {},
+    terminalTabsBySession: {},
+    activeTerminalIdBySession: {},
+    desktopVncUrl: null,
+    desktopVncConnecting: false,
+    desktopVncError: null,
+    browserAutoOpenedForTakeover: false,
+    cloudSyncStatus: "synced",
+    cloudSyncError: null,
+    lastCloudSyncedAt: null,
+    sessionSyncById: {},
+    sessionSyncConflict: null,
+    dismissedSyncBannerSessionId: null,
+    backgroundRefreshError: null,
+    deepLinkError: null,
+    mcpCapabilitiesByServer: {}
+  };
+
+  if (!cachedBucket) {
+    return {
+      hasListCache: false,
+      hasActiveCache: false,
+      patch: {
+        ...commonReset,
+        ...EMPTY_ACTIVE_SESSION_STATE,
+        sessions: [],
+        sessionsLoading: true,
+        sessionGroups: [],
+        isShowingCachedBucket: false
+      }
+    };
+  }
+
+  const activeSnap = cachedBucket.activeSession;
+  const canHydrateActive = Boolean(
+    activeSnap &&
+      (!requestedSessionId || requestedSessionId === activeSnap.sessionId) &&
+      cachedBucket.sessions.some((item) => item.id === activeSnap.sessionId)
+  );
+
+  let expectedTargetSessionId: string | null = null;
+  if (!canHydrateActive && cachedBucket.sessions.length > 0) {
+    if (
+      requestedSessionId &&
+      cachedBucket.sessions.some((item) => item.id === requestedSessionId)
+    ) {
+      expectedTargetSessionId = requestedSessionId;
+    } else {
+      const scopedId = readScopedActiveSessionId(mode, accountScopeKeyOrWorkspaceId);
+      const fallbackTarget =
+        cachedBucket.sessions.find((item) => item.id === scopedId) ??
+        cachedBucket.sessions.find((item) => !item.isArchived) ??
+        cachedBucket.sessions[0]!;
+      expectedTargetSessionId = fallbackTarget.id;
+    }
+  }
+
+  return {
+    hasListCache: true,
+    hasActiveCache: canHydrateActive,
+    patch: {
+      ...commonReset,
+      ...EMPTY_ACTIVE_SESSION_STATE,
+      sessions: [...cachedBucket.sessions],
+      sessionsLoading: false,
+      sessionGroups: [...cachedBucket.sessionGroups],
+      isShowingCachedBucket: true,
+      ...(cachedBucket.environment ? { environment: cachedBucket.environment } : {}),
+      ...(canHydrateActive && activeSnap
+        ? {
+            activeSessionId: activeSnap.sessionId,
+            loadingSessionId: null,
+            sessionLoadError: null,
+            activeSessionStatus: activeSnap.status,
+            activeEvents: [...activeSnap.events],
+            messages: [...activeSnap.messages],
+            checkpoints: [...activeSnap.checkpoints],
+            todos: [...activeSnap.todos],
+            diffs: [...activeSnap.diffs],
+            artifacts: filterFinalArtifacts(activeSnap.artifacts),
+            contextSnapshot: activeSnap.contextSnapshot,
+            compactions: [...activeSnap.compactions],
+            sessionUsage: activeSnap.sessionUsage,
+            pendingInterrupt: sanitizeCachedInterrupt(activeSnap.pendingInterrupt),
+            sessionError: activeSnap.sessionError,
+            mcpWarnings: [...activeSnap.mcpWarnings],
+            activeSessionControl: activeSnap.activeSessionControl,
+            lastSeenSeq: activeSnap.lastSeenSeq,
+            activeArtifactId: activeSnap.activeArtifactId,
+            activeArtifactFile: null,
+            imLibraryPreviewArtifactId: null,
+            imLibraryPreviewFile: null
+          }
+        : expectedTargetSessionId
+          ? {
+              loadingSessionId: expectedTargetSessionId,
+              imLibraryPreviewArtifactId: null,
+              imLibraryPreviewFile: null
+            }
+          : { imLibraryPreviewArtifactId: null, imLibraryPreviewFile: null })
+    }
+  };
+}
+
+/**
+ * 更新指定会话的未提交草稿快照；当批注与附件均为空时移除键以保持字典精简。
+ *
+ * @author ding.shichen
+ */
+export function writeSessionDraft(
+  drafts: Record<string, SessionDraftState>,
+  sessionId: string | null,
+  draft: SessionDraftState
+): Record<string, SessionDraftState> {
+  if (!sessionId) return drafts;
+  const composerText = draft.composerText ?? "";
+  const replyTarget = draft.replyTarget ?? null;
+  const isEmpty =
+    draft.inlineComments.length === 0 &&
+    draft.pendingAttachments.length === 0 &&
+    composerText.length === 0 &&
+    replyTarget === null;
+  if (isEmpty) {
+    if (!(sessionId in drafts)) return drafts;
+    const next = { ...drafts };
+    delete next[sessionId];
+    return next;
+  }
+  return {
+    ...drafts,
+    [sessionId]: {
+      inlineComments: draft.inlineComments,
+      pendingAttachments: draft.pendingAttachments,
+      ...(composerText ? { composerText } : {}),
+      ...(replyTarget ? { replyTarget } : {})
+    }
+  };
+}
+
+/**
+ * 彻底删除指定会话的草稿缓存（用于会话删除后清理）。
+ *
+ * @author ding.shichen
+ */
+export function removeSessionDraft(
+  drafts: Record<string, SessionDraftState>,
+  sessionId: string
+): Record<string, SessionDraftState> {
+  if (!(sessionId in drafts)) return drafts;
+  const next = { ...drafts };
+  delete next[sessionId];
+  return next;
+}
+
+
+export function createTerminalTabId(): string {
+  const raw =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().replace(/-/g, "").slice(0, 10)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  return `term_${raw}`;
+}
+
+export function nextTerminalTabTitle(tabs: readonly TerminalTabItem[]): string {
+  let maxNum = 0;
+  for (const tab of tabs) {
+    const match = /^(?:终端|Terminal)\s+(\d+)$/i.exec(tab.title.trim());
+    if (match) {
+      maxNum = Math.max(maxNum, Number(match[1]));
+    }
+  }
+  return `终端 ${maxNum + 1}`;
+}
+
+export function omitSessionKey<T>(record: Record<string, T>, sessionId: string): Record<string, T> {
+  if (!(sessionId in record)) return record;
+  const next = { ...record };
+  delete next[sessionId];
+  return next;
+}
+
+export function resolveCurrentDraftOwnerId(
+  s: Pick<HarnessUiState, "activeSessionId" | "loadingSessionId" | "composerDraftSessionId">
+): string | null {
+  return s.loadingSessionId ? (s.composerDraftSessionId ?? s.activeSessionId) : s.activeSessionId;
+}
+
+/**
+ * 在切换当前激活草稿归属会话时原子保存旧会话草稿并恢复目标会话草稿（用于点击会话瞬间与加载完成兜底，防止在途请求覆盖用户新输入）。
+ * @author ding.shichen
+ */
+export function buildComposerDraftSwitchPatch(
+  s: Pick<
+    HarnessUiState,
+    | "activeSessionId"
+    | "loadingSessionId"
+    | "activeEphemeralSession"
+    | "composerDraftSessionId"
+    | "composerText"
+    | "composerReplyTarget"
+    | "composerDraftEpoch"
+    | "inlineComments"
+    | "pendingAttachments"
+    | "sessionDrafts"
+  >,
+  targetSessionId: string | null,
+  options?: { targetIsEphemeral?: boolean }
+): Partial<HarnessUiState> {
+  const outgoingOwnerId = resolveCurrentDraftOwnerId(s);
+  if (outgoingOwnerId === targetSessionId && targetSessionId !== null) {
+    return {};
+  }
+  let nextDrafts = s.sessionDrafts;
+  const prevWasEphemeral = s.activeEphemeralSession?.id === outgoingOwnerId;
+  if (outgoingOwnerId && !prevWasEphemeral) {
+    nextDrafts = writeSessionDraft(nextDrafts, outgoingOwnerId, {
+      inlineComments: s.inlineComments,
+      pendingAttachments: s.pendingAttachments,
+      composerText: s.composerText,
+      replyTarget: s.composerReplyTarget
+    });
+  }
+  const targetDraft: SessionDraftState = options?.targetIsEphemeral
+    ? { inlineComments: [], pendingAttachments: [], composerText: "", replyTarget: null }
+    : targetSessionId
+      ? (nextDrafts[targetSessionId] ?? {
+          inlineComments: [],
+          pendingAttachments: [],
+          composerText: "",
+          replyTarget: null
+        })
+      : { inlineComments: [], pendingAttachments: [], composerText: "", replyTarget: null };
+  return {
+    composerDraftSessionId: targetSessionId,
+    inlineComments: targetDraft.inlineComments,
+    pendingAttachments: targetDraft.pendingAttachments,
+    composerText: targetDraft.composerText ?? "",
+    composerReplyTarget: targetDraft.replyTarget ?? null,
+    composerDraftEpoch: s.composerDraftEpoch + 1,
+    sessionDrafts: nextDrafts
+  };
+}
+
+/**
+ * 将未落库的草稿/欢迎态物化为真实服务端会话并置为当前激活会话；
+ * 同 storeRuntime.serverEpoch 内并发调用复用同一在途请求，防止重复创建空会话。
+ *
+ * @author ding.shichen
+ */
+export async function materializeDraftSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  options?: { title?: string }
+): Promise<string | null> {
+  const existingId = get().activeSessionId;
+  if (existingId) return existingId;
+
+  const startEpoch = storeRuntime.serverEpoch;
+  const startDraftSeq = storeRuntime.draftMaterializeSeq;
+  if (
+    storeRuntime.inFlightMaterialize &&
+    storeRuntime.inFlightMaterialize.epoch === startEpoch &&
+    storeRuntime.inFlightMaterialize.draftSeq === startDraftSeq
+  ) {
+    return storeRuntime.inFlightMaterialize.promise;
+  }
+
+  const run = (async (): Promise<string | null> => {
+    storeRuntime.sessionActionSeq += 1;
+    const {
+      client,
+      settings,
+      environment,
+      pendingSessionReasoningEffort,
+      pendingSessionGroupId,
+      pendingSessionPermissionMode,
+      pendingSessionWorkspaceRoot,
+      pendingSessionUseWorktree,
+      pendingSessionIsEphemeral,
+      activePresetId,
+      pendingAttachments,
+      inlineComments,
+      composerText,
+      composerReplyTarget
+    } = get();
+    const enabled = getEnabledModels(settings);
+    const preferred =
+      settings?.activeModelId && enabled.some((m) => m.id === settings.activeModelId)
+        ? settings.activeModelId
+        : enabled[0]?.id;
+    const normalizedTitle = options?.title?.trim().slice(0, 48) || undefined;
+    const isEphemeral = Boolean(pendingSessionIsEphemeral);
+
+    const created = await client.call("session.create", {
+      ...(normalizedTitle ? { title: normalizedTitle } : {}),
+      modelId: preferred || undefined,
+      reasoningEffort: pendingSessionReasoningEffort ?? undefined,
+      ...(!isEphemeral && pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
+      ...(pendingSessionWorkspaceRoot ? { workspaceRoot: pendingSessionWorkspaceRoot } : {}),
+      ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {}),
+      ...(!isEphemeral && pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
+        ? { useWorktree: true }
+        : {}),
+      ...(isEphemeral ? { isEphemeral: true } : {})
+    });
+    if (startEpoch !== storeRuntime.serverEpoch) return null;
+
+    if (!isEphemeral && storeRuntime.activeInitTracking && storeRuntime.activeInitTracking.epoch === startEpoch) {
+      storeRuntime.activeInitTracking.created.set(created.id, created);
+      storeRuntime.activeInitTracking.deleted.delete(created.id);
+    }
+
+    // 若用户在 session.create 返回前已新建另一个草稿或切换到其他会话，保留后台新建会话继续执行但不劫持当前视图
+    const stillOnSameDraft = startDraftSeq === storeRuntime.draftMaterializeSeq && get().activeSessionId === null;
+    if (!stillOnSameDraft) {
+      if (isEphemeral) {
+        void client.call("session.delete", { sessionId: created.id }).catch(() => {});
+        return null;
+      }
+      set((s) => ({
+        sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
+      }));
+      syncCurrentBucketMetaToCache(get());
+      return created.id;
+    }
+
+    const draftPresetId = isEphemeral ? null : activePresetId;
+    const draftAttachments = pendingAttachments;
+    const draftInlineComments = inlineComments;
+    const draftComposerText = composerText;
+    const draftReplyTarget = composerReplyTarget;
+
+    set((s) => ({
+      pendingSessionReasoningEffort: null,
+      pendingSessionGroupId: null,
+      pendingSessionPermissionMode: null,
+      pendingSessionWorkspaceRoot: null,
+      pendingSessionUseWorktree: false,
+      pendingSessionIsEphemeral: false,
+      ...(isEphemeral
+        ? {
+            activeEphemeralSession: created,
+            composerDraftSessionId: created.id
+          }
+        : {
+            sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
+            composerDraftSessionId: created.id,
+            sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
+              inlineComments: draftInlineComments,
+              pendingAttachments: draftAttachments,
+              composerText: draftComposerText,
+              replyTarget: draftReplyTarget
+            }),
+            ...(s.executionMode === "cloud"
+              ? { cloudLastActiveSessionId: created.id }
+              : {})
+          })
+    }));
+
+    if (!isEphemeral) {
+      syncCurrentBucketMetaToCache(get());
+    }
+
+    await get().selectSession(created.id, !isEphemeral);
+    if (startEpoch === storeRuntime.serverEpoch && get().activeSessionId === created.id && draftPresetId) {
+      set({ activePresetId: draftPresetId });
+    }
+    return get().activeSessionId ?? created.id;
+  })();
+
+  const tracker = { epoch: startEpoch, draftSeq: startDraftSeq, promise: run };
+  storeRuntime.inFlightMaterialize = tracker;
+  try {
+    return await run;
+  } finally {
+    if (storeRuntime.inFlightMaterialize === tracker) {
+      storeRuntime.inFlightMaterialize = null;
+    }
+  }
+}
+
+export async function ensureActiveSessionId(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  options?: { title?: string }
+): Promise<string | null> {
+  return materializeDraftSession(get, set, options);
+}
+
+/**
+ * 回合结束或异常终止时收口所有未完成的流式助手消息；
+ * 在错误终止路径下，将仍处于 running 状态的工具调用同步标记为失败，避免胶囊永久转圈或误显成功。
+ *
+ * @author ding.shichen
+ */

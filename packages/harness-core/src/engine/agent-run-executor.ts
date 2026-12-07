@@ -1,0 +1,1285 @@
+import {
+  AIMessage,
+  HumanMessage,
+  SystemMessage,
+  type BaseMessage,
+  type ToolMessage
+} from "@langchain/core/messages";
+import { Command, isInterrupted } from "@langchain/langgraph";
+import {
+  normalizePermissionMode,
+  normalizeTracePolicy,
+  resolveEffectiveTraceLevel,
+  type AttachmentRef,
+  type IHarnessDriver,
+  type InlineDiffComment,
+  type PermissionMode,
+  type ReasoningEffort,
+  type RoutineDefinition,
+  type TodoItem
+} from "@tracking-harness/protocol";
+import { RunExecutionTracer } from "../middleware/execution-tracer.js";
+import type { PlanApprovalResumePayload } from "../middleware/plan-mode.js";
+import {
+  extractTodosFromUpdateValue,
+  extractTodosFromWriteTodosToolCompletion,
+  normalizeRawTodos,
+  reconcileTodosOnRunCompletion,
+  serializeTodosSignature
+} from "../middleware/todo-sync.js";
+import type { ToolApprovalResumePayload } from "../middleware/tool-permissions.js";
+import { createChatModel } from "../models/provider-factory.js";
+import { createId, nowIso } from "../utils/id.js";
+import {
+  extractReasoningAndTextFromMessage,
+  ThinkTagStreamParser,
+  ToolCallStreamAssembler
+} from "../utils/stream-extractors.js";
+import { extractTextContent, TurnUsageTracker } from "../utils/tokens.js";
+import type { SessionAgentBuilder } from "./agent-builder.js";
+import {
+  classifyToolCategory,
+  findLastUserMessageId,
+  formatToolMessageResultForEvent,
+  reconstructChatHistoryMessages,
+  resolveEffectiveEvents,
+  restoreInterruptedTurnState
+} from "./event-history.js";
+import type { ModelAndCatalogService } from "./model-and-catalog-service.js";
+import {
+  prepareHumanMessageForTurn,
+  resolveExplicitSkillForTurn,
+  syncPreSessionUploadsToSessionWorkspace
+} from "./prompt-and-turn-input.js";
+import type { SessionAndWorkspaceService } from "./session-and-workspace-service.js";
+import type { SessionControlAndInterruptManager } from "./session-control-and-interrupts.js";
+import type { SessionRuntimeState } from "./session-runtime-state.js";
+import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
+import type { UsageAndTraceService } from "./usage-and-trace-service.js";
+
+/**
+ * 负责核心流式图执行主循环（executeAgentGraph）、消息发送、运行中插话、中止、中断恢复、Side Chat 与例行任务触发。
+ *
+ * @author ding.shichen
+ */
+export class AgentRunExecutor {
+  private readonly driver: IHarnessDriver;
+  private readonly runtimeState: SessionRuntimeState;
+  private readonly usageAndTraceService: UsageAndTraceService;
+  private readonly settingsService: SettingsAndPolicyService;
+  private readonly modelService: ModelAndCatalogService;
+  private readonly controlManager: SessionControlAndInterruptManager;
+  private readonly agentBuilder: SessionAgentBuilder;
+  private readonly sessionService: SessionAndWorkspaceService;
+
+  constructor(deps: {
+    driver: IHarnessDriver;
+    runtimeState: SessionRuntimeState;
+    usageAndTraceService: UsageAndTraceService;
+    settingsService: SettingsAndPolicyService;
+    modelService: ModelAndCatalogService;
+    controlManager: SessionControlAndInterruptManager;
+    agentBuilder: SessionAgentBuilder;
+    sessionService: SessionAndWorkspaceService;
+  }) {
+    this.driver = deps.driver;
+    this.runtimeState = deps.runtimeState;
+    this.usageAndTraceService = deps.usageAndTraceService;
+    this.settingsService = deps.settingsService;
+    this.modelService = deps.modelService;
+    this.controlManager = deps.controlManager;
+    this.agentBuilder = deps.agentBuilder;
+    this.sessionService = deps.sessionService;
+  }
+
+  async sendMessage(input: {
+    sessionId: string;
+    content: string;
+    attachments?: AttachmentRef[];
+    modelId?: string;
+    permissionMode?: PermissionMode;
+    reasoningEffort?: ReasoningEffort | null;
+    skillId?: string;
+    clientId?: string;
+    deviceLabel?: string;
+  }): Promise<{ runId: string; accepted: boolean }> {
+    const session = await this.controlManager.assertSessionAvailableForMutation(input.sessionId);
+
+    this.runtimeState.controlClaimingRuns.add(input.sessionId);
+    try {
+      // 先完成控制权声明，再向 session.list 暴露 running 状态，避免竞态期间返回无 controllerClientId 的 running 会话
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        input.clientId,
+        input.deviceLabel,
+        { allowAutoClaimWhenIdle: true }
+      );
+      this.runtimeState.startingRuns.add(input.sessionId);
+      const settings = await this.settingsService.getRawSettings(session.workspaceRoot);
+      const explicitSkill = await resolveExplicitSkillForTurn(
+        this.driver,
+        session.workspaceRoot,
+        settings,
+        input.content,
+        input.skillId
+      );
+      const modelConfig = this.modelService.resolveModelConfig(
+        settings,
+        input.modelId || session.modelId,
+        Boolean(input.modelId)
+      );
+      const attachments = input.attachments ?? [];
+      await syncPreSessionUploadsToSessionWorkspace(
+        this.driver,
+        session.workspaceRoot,
+        attachments
+      );
+      const runId = createId("run");
+      const messageId = createId("msg_user");
+      const humanMessage = await prepareHumanMessageForTurn(
+        this.driver,
+        modelConfig,
+        messageId,
+        input.content,
+        attachments,
+        session.workspaceRoot
+      );
+
+      if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
+        await this.sessionService.updateSessionMode({
+          sessionId: input.sessionId,
+          modelId: input.modelId,
+          permissionMode: input.permissionMode,
+          reasoningEffort: input.reasoningEffort
+        });
+      }
+
+      if (
+        session.title === "新对话" ||
+        session.title === "New conversation" ||
+        session.title === "临时对话"
+      ) {
+        const compactTitle = (
+          input.content.trim() ||
+          attachments.map((a) => a.name).join(", ")
+        ).slice(0, 48);
+        if (compactTitle) {
+          await this.driver.persistence.sessions.update(input.sessionId, {
+            title: compactTitle,
+            updatedAt: nowIso()
+          });
+        }
+      }
+
+      await this.runtimeState.emitEvent(input.sessionId, runId, {
+        type: "message.user",
+        messageId,
+        content: input.content,
+        attachments,
+        ...(explicitSkill ? { skillId: explicitSkill.id } : {})
+      });
+
+      // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
+      await this.runtimeState.transitionStatus(input.sessionId, runId, "running");
+
+      // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
+      void this.executeAgentGraph(
+        input.sessionId,
+        runId,
+        { messages: [humanMessage] },
+        {
+          userMessageId: messageId,
+          userPromptPreview: input.content,
+          activeSkillId: explicitSkill?.id
+        }
+      );
+
+      return { runId, accepted: true };
+    } finally {
+      this.runtimeState.controlClaimingRuns.delete(input.sessionId);
+      this.runtimeState.startingRuns.delete(input.sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
+  }
+
+  async steerTurn(
+    sessionId: string,
+    content: string,
+    options?: { clientId?: string; deviceLabel?: string }
+  ): Promise<{ steerId: string; queued: boolean }> {
+    if (options?.clientId) {
+      const session = await this.driver.persistence.sessions.get(sessionId);
+      if (!session) {
+        throw new Error(`Session not found: ${sessionId}`);
+      }
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        options.clientId,
+        options.deviceLabel,
+        { allowAutoClaimWhenIdle: false }
+      );
+    }
+    const steerId = createId("steer");
+    this.runtimeState.steeringMailbox.enqueue(sessionId, { steerId, content });
+    return { steerId, queued: true };
+  }
+
+  async abortRun(
+    sessionId: string,
+    options?: { clientId?: string; deviceLabel?: string }
+  ): Promise<{ aborted: boolean }> {
+    if (options?.clientId) {
+      const session = await this.driver.persistence.sessions.get(sessionId);
+      if (!session) {
+        return { aborted: false };
+      }
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        options.clientId,
+        options.deviceLabel,
+        { allowAutoClaimWhenIdle: false }
+      );
+    }
+    const controller = this.runtimeState.activeAbortControllers.get(sessionId);
+    if (!controller) return { aborted: false };
+    controller.abort();
+    this.runtimeState.activeAbortControllers.delete(sessionId);
+    this.runtimeState.notifyIdleWaitersIfIdle();
+    const activeTracer = this.runtimeState.activeRunTracers.get(sessionId);
+    if (activeTracer) {
+      this.runtimeState.activeRunTracers.delete(sessionId);
+      await activeTracer.finish("aborted", { errorMessage: "Aborted by user" }).catch(() => {});
+    }
+    await this.runtimeState.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
+    return { aborted: true };
+  }
+
+  async resumeApproval(input: {
+    sessionId: string;
+    interruptId: string;
+    decision: "approve" | "edit" | "reject";
+    editedArgs?: Record<string, unknown>;
+    note?: string;
+    rememberForSession?: boolean;
+    switchPermissionMode?: PermissionMode;
+    clientId?: string;
+    deviceLabel?: string;
+  }): Promise<{ resumed: boolean }> {
+    const pending = await this.controlManager.ensurePendingInterrupt(
+      input.sessionId,
+      "approval",
+      input.interruptId
+    );
+    const normalizedSwitchMode =
+      input.switchPermissionMode !== undefined
+        ? normalizePermissionMode(input.switchPermissionMode)
+        : undefined;
+    if (normalizedSwitchMode && input.decision !== "reject") {
+      this.settingsService.assertPermissionModeAllowed(normalizedSwitchMode);
+    }
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (session) {
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        input.clientId,
+        input.deviceLabel,
+        { allowAutoClaimWhenIdle: false }
+      );
+    }
+    this.controlManager.deletePendingInterrupt(input.sessionId);
+    const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
+    existingTracer?.markInterruptResolved();
+    const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
+
+    let command: Command;
+    if (pending.approvalSource === "custom") {
+      const resumePayload: ToolApprovalResumePayload & PlanApprovalResumePayload = {
+        decision: input.decision,
+        ...(input.editedArgs ? { editedArgs: input.editedArgs } : {}),
+        ...(input.note ? { note: input.note } : {}),
+        ...(input.rememberForSession ? { rememberForSession: true } : {}),
+        ...(normalizedSwitchMode ? { switchPermissionMode: normalizedSwitchMode } : {})
+      };
+      const ids = pending.interruptIds ?? [pending.interruptId];
+      command = new Command({
+        resume:
+          ids.length > 1
+            ? Object.fromEntries(ids.map((id) => [id, resumePayload]))
+            : resumePayload
+      });
+    } else {
+      const count = Math.max(1, pending.hitlToolCount ?? 1);
+      const decisions = Array.from({ length: count }, (_, idx) =>
+        input.decision === "approve"
+          ? { type: "approve" }
+          : input.decision === "edit"
+            ? {
+                type: "edit",
+                editedAction: {
+                  name: pending.hitlToolNames?.[idx] ?? pending.hitlToolNames?.[0] ?? "tool",
+                  args: input.editedArgs ?? {}
+                }
+              }
+            : { type: "reject", message: input.note ?? "Rejected by user" }
+      );
+      command = new Command({ resume: { decisions } });
+    }
+
+    await this.runtimeState.transitionStatus(
+      input.sessionId,
+      runId,
+      "running",
+      "Approval resolved"
+    );
+    void this.executeAgentGraph(input.sessionId, runId, command, {
+      reuseTracer: true,
+      activeSkillId: pending.activeSkillId,
+      resumeAssistantMessageId: pending.assistantMessageId,
+      priorEmittedAiMessageIds: pending.emittedAiMessageIds
+    });
+    return { resumed: true };
+  }
+
+  async resumeClarification(input: {
+    sessionId: string;
+    interruptId: string;
+    answers: Record<string, string | string[]>;
+    clientId?: string;
+    deviceLabel?: string;
+  }): Promise<{ resumed: boolean }> {
+    const pending = await this.controlManager.ensurePendingInterrupt(
+      input.sessionId,
+      "clarification",
+      input.interruptId
+    );
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (session) {
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        input.clientId,
+        input.deviceLabel,
+        { allowAutoClaimWhenIdle: false }
+      );
+    }
+    this.controlManager.deletePendingInterrupt(input.sessionId);
+    const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
+    existingTracer?.markInterruptResolved();
+    const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
+    await this.runtimeState.transitionStatus(
+      input.sessionId,
+      runId,
+      "running",
+      "Clarification answered"
+    );
+    void this.executeAgentGraph(
+      input.sessionId,
+      runId,
+      new Command({ resume: input.answers }),
+      {
+        reuseTracer: true,
+        activeSkillId: pending.activeSkillId,
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds
+      }
+    );
+    return { resumed: true };
+  }
+
+  async resumeTakeover(input: {
+    sessionId: string;
+    interruptId: string;
+    resolution: "resumed" | "aborted";
+    note?: string;
+    clientId?: string;
+    deviceLabel?: string;
+  }): Promise<{ resumed: boolean }> {
+    const pending = await this.controlManager.ensurePendingInterrupt(
+      input.sessionId,
+      "takeover",
+      input.interruptId
+    );
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (session) {
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        input.clientId,
+        input.deviceLabel,
+        {
+          allowAutoClaimWhenIdle: false,
+          allowAutoClaimWhenAwaitingTakeover: true
+        }
+      );
+    }
+    this.controlManager.deletePendingInterrupt(input.sessionId);
+    const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
+    existingTracer?.markInterruptResolved();
+    const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
+
+    await this.runtimeState.emitEvent(input.sessionId, runId, {
+      type: "takeover.resolved",
+      interruptId: input.interruptId,
+      resolution: input.resolution,
+      note: input.note
+    });
+
+    await this.runtimeState.transitionStatus(
+      input.sessionId,
+      runId,
+      "running",
+      "Takeover resolved"
+    );
+    await this.runtimeState.flushEmits(input.sessionId);
+    void this.executeAgentGraph(
+      input.sessionId,
+      runId,
+      new Command({
+        resume: {
+          resolution: input.resolution,
+          note: input.note
+        }
+      }),
+      {
+        reuseTracer: true,
+        activeSkillId: pending.activeSkillId,
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds
+      }
+    );
+    return { resumed: true };
+  }
+
+  /**
+   * 临时 side-thread 问答：继承主线程的只读上下文，但不写入主线程检查点状态。
+   */
+  async runSideChat(input: {
+    sessionId: string;
+    sideChatId: string;
+    prompt: string;
+  }): Promise<{ sideChatId: string; answer: string }> {
+    const session = await this.driver.persistence.sessions.get(input.sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${input.sessionId}`);
+    }
+    const settings = await this.settingsService.getRawSettings();
+    const target = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
+    const model = createChatModel(
+      this.modelService.resolveSessionModelConfig(target.config, session),
+      this.modelService.createModelFactoryOptionsForTarget(
+        target,
+        input.sessionId,
+        "interactive",
+        Boolean(session.isEphemeral)
+      )
+    );
+
+    const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const contextMessages: BaseMessage[] = [
+      new SystemMessage(
+        "You are answering a temporary Side Chat question. Use the main conversation context to explain or verify concepts concisely. Do not mutate files or claim edits."
+      ),
+      ...reconstructChatHistoryMessages(existingEvents.slice(-30)),
+      new HumanMessage(input.prompt)
+    ];
+
+    let fullAnswer = "";
+    const runId = createId("side");
+    const usageTracker = new TurnUsageTracker();
+    const stream = await model.stream(contextMessages);
+    for await (const chunk of stream) {
+      usageTracker.recordStreamChunk(chunk, { run_id: runId });
+      const piece = extractTextContent(chunk.content);
+      if (piece) {
+        fullAnswer += piece;
+        await this.runtimeState.emitEvent(input.sessionId, runId, {
+          type: "sidechat.delta",
+          sideChatId: input.sideChatId,
+          delta: piece,
+          done: false
+        });
+      }
+    }
+    const sideCounts = usageTracker.summarize();
+    if (sideCounts.totalTokens > 0) {
+      const sideUsage = this.usageAndTraceService.buildTurnTokenUsageSummary(sideCounts, target);
+      await this.runtimeState.emitEvent(input.sessionId, runId, {
+        type: "usage.recorded",
+        usage: sideUsage
+      });
+      await this.usageAndTraceService.recordLocalUsage(sideUsage).catch(() => {});
+    }
+    await this.runtimeState.emitEvent(input.sessionId, runId, {
+      type: "sidechat.delta",
+      sideChatId: input.sideChatId,
+      delta: "",
+      done: true
+    });
+
+    return { sideChatId: input.sideChatId, answer: fullAnswer };
+  }
+
+  async submitDiffComments(
+    sessionId: string,
+    comments: InlineDiffComment[]
+  ): Promise<{ runId: string; accepted: boolean }> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (session.status !== "idle" || this.runtimeState.activeAbortControllers.has(sessionId)) {
+      throw new Error("当前回合进行中，请在回合结束后再提交 Diff 批注");
+    }
+
+    const formatted = comments
+      .map((c, idx) => `${idx + 1}. \`${c.filePath}:${c.line}\` (${c.side}): ${c.comment}`)
+      .join("\n");
+    return this.sendMessage({
+      sessionId,
+      content: `Please revise the code changes based on these inline review comments:\n\n${formatted}`
+    });
+  }
+
+  async triggerRoutine(
+    routine: RoutineDefinition,
+    trigger: "cron" | "webhook" | "manual" = "manual"
+  ): Promise<{ sessionId: string; runId: string }> {
+    if (trigger === "cron" && !routine.enabled) {
+      throw new Error(`Routine is paused or disabled: ${routine.id}`);
+    }
+    if (trigger === "webhook") {
+      if (!routine.enabled) {
+        throw new Error(`Routine is paused or disabled: ${routine.id}`);
+      }
+      if (!routine.webhookEnabled) {
+        throw new Error(`Webhook trigger is disabled for routine: ${routine.id}`);
+      }
+    }
+
+    const settings = await this.settingsService.getRawSettings();
+    const managedCtx = this.settingsService.getManagedContext();
+    const allowedModes = managedCtx?.managed ? managedCtx.policy?.allowedPermissionModes : undefined;
+    const preferredMode: PermissionMode =
+      !allowedModes || allowedModes.includes("auto") ? "auto" : settings.permissionMode;
+
+    const session = await this.sessionService.createSession({
+      title: `Routine: ${routine.name}`,
+      permissionMode: preferredMode
+    });
+    this.runtimeState.routineRunIds.add(session.id);
+
+    const preRunId = createId("routine_run");
+    await this.runtimeState.emitEvent(session.id, preRunId, {
+      type: "routine.triggered",
+      routineId: routine.id,
+      routineName: routine.name,
+      trigger
+    });
+
+    const sendRes = await this.sendMessage({
+      sessionId: session.id,
+      content: routine.prompt
+    });
+
+    await this.driver.persistence.routines.upsert({
+      ...routine,
+      lastRunAt: nowIso(),
+      lastStatus: "running"
+    });
+
+    return { sessionId: session.id, runId: sendRes.runId };
+  }
+
+  async executeAgentGraph(
+    sessionId: string,
+    runId: string,
+    input: { messages: BaseMessage[] } | Command,
+    meta?: {
+      userMessageId?: string;
+      reuseTracer?: boolean;
+      userPromptPreview?: string;
+      activeSkillId?: string;
+      resumeAssistantMessageId?: string;
+      priorEmittedAiMessageIds?: string[];
+    }
+  ): Promise<void> {
+    const controller = new AbortController();
+    this.runtimeState.activeAbortControllers.set(sessionId, controller);
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session) {
+      if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
+        this.runtimeState.activeAbortControllers.delete(sessionId);
+      }
+      this.runtimeState.notifyIdleWaitersIfIdle();
+      return;
+    }
+
+    let tracer: RunExecutionTracer | undefined;
+    let sawInterrupt = false;
+
+    try {
+      await this.runtimeState.transitionStatus(sessionId, runId, "running");
+
+      const settings = await this.settingsService.getRawSettings();
+      const modelTarget = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
+
+      const existingTracer = meta?.reuseTracer
+        ? this.runtimeState.activeRunTracers.get(sessionId)
+        : undefined;
+      if (existingTracer) {
+        tracer = existingTracer;
+      } else {
+        const policy = normalizeTracePolicy(settings.tracePolicy);
+        const resolvedLevel = resolveEffectiveTraceLevel(policy, process.env.HARNESS_TRACE_LEVEL);
+        if (resolvedLevel.expired && policy.enabled) {
+          void this.settingsService
+            .updateSettings({
+              tracePolicy: { enabled: false, enabledAt: null }
+            })
+            .catch(() => {});
+        }
+        tracer = new RunExecutionTracer({
+          runId,
+          sessionId,
+          traceLevel: resolvedLevel.level,
+          maxPayloadChars: policy.maxPayloadChars,
+          maxStorageBytes: policy.maxStorageMb * 1024 * 1024,
+          echoDetailToStdout: policy.echoDetailToStdout,
+          userPromptPreview: meta?.userPromptPreview ?? "",
+          modelTarget: {
+            provider: modelTarget.config.provider,
+            modelId: modelTarget.config.id,
+            modelKey: modelTarget.config.model,
+            modelLabel: modelTarget.config.label || modelTarget.config.model,
+            source: this.usageAndTraceService.resolveTokenUsageSource(modelTarget)
+          },
+          tracesRepo: this.driver.persistence.traces,
+          logger: this.usageAndTraceService.getTraceLogger(),
+          emit: (event) => {
+            void this.runtimeState.emitEvent(sessionId, runId, event);
+          },
+          classifyToolCategory
+        });
+        this.runtimeState.activeRunTracers.set(sessionId, tracer);
+        tracer.start();
+      }
+
+      const editedToolArgs = new Map<string, Record<string, unknown>>();
+      const { agent, existingEvents, cleanupMcp } = await this.agentBuilder.buildAgentForSession(
+        session,
+        settings,
+        modelTarget,
+        {
+          runId: tracer.runId,
+          activeSkillId: meta?.activeSkillId,
+          onToolArgsEdited: (toolCallId, args) => editedToolArgs.set(toolCallId, args)
+        }
+      );
+      const turnUserMessageId =
+        meta?.userMessageId ?? findLastUserMessageId(resolveEffectiveEvents(existingEvents));
+
+      const stream = await agent.stream(input as never, {
+        configurable: { thread_id: sessionId },
+        streamMode: ["messages", "updates"],
+        subgraphs: true,
+        callbacks: [tracer.callbackHandler],
+        signal: controller.signal
+      });
+
+      const effectiveExistingEvents = resolveEffectiveEvents(existingEvents);
+      const isResumingTurn = Boolean(meta?.reuseTracer || meta?.resumeAssistantMessageId);
+      const restoredTurnState = isResumingTurn
+        ? restoreInterruptedTurnState(effectiveExistingEvents, meta?.resumeAssistantMessageId)
+        : null;
+      const assistantMessageId =
+        restoredTurnState?.assistantMessageId ??
+        meta?.resumeAssistantMessageId ??
+        createId("msg_ast");
+      let accumulatedText = restoredTurnState?.accumulatedText ?? "";
+      let accumulatedReasoning = restoredTurnState?.accumulatedReasoning ?? "";
+      const toolStartTimes = new Map<string, number>();
+      const completedToolCallIds = new Set<string>(
+        effectiveExistingEvents.flatMap((env) =>
+          env.event.type === "tool.completed" ? [env.event.toolCallId] : []
+        )
+      );
+      let latestTodos: TodoItem[] = [];
+      for (const env of effectiveExistingEvents) {
+        if (env.event.type === "todo.updated") {
+          latestTodos = env.event.items;
+        }
+      }
+      let todosTouchedInRun = false;
+      let executedToolInRun = false;
+      let lastEmittedTodosSignature = serializeTodosSignature(latestTodos);
+      const emitTodosIfChanged = async (items: TodoItem[]): Promise<void> => {
+        const nextSignature = serializeTodosSignature(items);
+        if (nextSignature === lastEmittedTodosSignature) return;
+        latestTodos = items;
+        lastEmittedTodosSignature = nextSignature;
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "todo.updated",
+          items
+        });
+      };
+      const activeTaskToolCallIds: string[] = [
+        ...(restoredTurnState?.activeTaskToolCallIds.filter(
+          (id) => !completedToolCallIds.has(id)
+        ) ?? [])
+      ];
+      const subgraphParentToolCallIdByNs = new Map<string, string>();
+      const toolAssembler = new ToolCallStreamAssembler();
+      if (restoredTurnState) {
+        for (const [toolCallId, info] of restoredTurnState.startedTools.entries()) {
+          toolAssembler.seedExistingToolCall(toolCallId, info.toolName, info.args);
+          toolStartTimes.set(toolCallId, info.startedAtMs);
+        }
+      }
+      const thinkParser = new ThinkTagStreamParser();
+      const streamedMessageIds = new Set<string>();
+      const priorEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
+      const currentRunEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
+      const isHitlAfterModelNode = (nodeName: unknown): boolean =>
+        typeof nodeName === "string" && nodeName.includes("HumanInTheLoopMiddleware");
+      const areAllDirectToolCallsAlreadyStarted = (msg: BaseMessage): boolean => {
+        const calls = (msg as AIMessage).tool_calls;
+        if (!Array.isArray(calls) || calls.length === 0) return false;
+        return calls.every((tc) => {
+          const id = typeof tc?.id === "string" ? tc.id.trim() : "";
+          return Boolean(id) && toolAssembler.hasStarted(id);
+        });
+      };
+      let activeAiStepKey = "";
+      let currentStepHadStream = false;
+      let currentSegmentIndex = restoredTurnState?.currentSegmentIndex ?? 0;
+      let currentSegmentKind: "none" | "activity" | "text" =
+        restoredTurnState?.currentSegmentKind ?? "none";
+      const usageTracker = new TurnUsageTracker();
+      let emittedAssistantMessage = false;
+
+      const resolveSegmentFor = (kind: "activity" | "text"): number => {
+        if (currentSegmentKind === "none") {
+          currentSegmentKind = kind;
+          return currentSegmentIndex;
+        }
+        if (currentSegmentKind !== kind) {
+          currentSegmentIndex += 1;
+          currentSegmentKind = kind;
+        }
+        return currentSegmentIndex;
+      };
+
+      const emitRootReasoningDelta = async (delta: string): Promise<void> => {
+        if (!delta) return;
+        const segIdx = resolveSegmentFor("activity");
+        accumulatedReasoning += delta;
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "reasoning.delta",
+          messageId: assistantMessageId,
+          delta,
+          segmentIndex: segIdx
+        });
+      };
+
+      const emitRootTextDelta = async (delta: string): Promise<void> => {
+        if (!delta) return;
+        const prevKind = currentSegmentKind;
+        const segIdx = resolveSegmentFor("text");
+        const needsParagraphBreak =
+          prevKind === "activity" &&
+          accumulatedText.length > 0 &&
+          !accumulatedText.endsWith("\n") &&
+          !delta.startsWith("\n");
+        const effectiveDelta = needsParagraphBreak ? `\n\n${delta}` : delta;
+        accumulatedText += effectiveDelta;
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "token.delta",
+          messageId: assistantMessageId,
+          delta: effectiveDelta,
+          segmentIndex: segIdx
+        });
+      };
+
+      const flushRootThinkParser = async (): Promise<void> => {
+        const flushed = thinkParser.flush();
+        if (flushed.reasoningDelta) {
+          await emitRootReasoningDelta(flushed.reasoningDelta);
+        }
+        if (flushed.textDelta) {
+          await emitRootTextDelta(flushed.textDelta);
+        }
+      };
+
+      const emitToolStreamActions = async (
+        actions: ReturnType<ToolCallStreamAssembler["ingestStreamChunk"]>,
+        parentToolCallId?: string
+      ): Promise<void> => {
+        for (const action of actions) {
+          if (action.kind === "started") {
+            const segIdx = resolveSegmentFor("activity");
+            if (!toolStartTimes.has(action.toolCallId)) {
+              toolStartTimes.set(action.toolCallId, Date.now());
+            }
+            if (!parentToolCallId && action.toolName === "task") {
+              activeTaskToolCallIds.push(action.toolCallId);
+            }
+            await this.runtimeState.emitEvent(sessionId, runId, {
+              type: "tool.started",
+              toolCallId: action.toolCallId,
+              toolName: action.toolName,
+              args: action.args,
+              category: classifyToolCategory(action.toolName),
+              messageId: assistantMessageId,
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              segmentIndex: segIdx
+            });
+          } else if (action.kind === "updated") {
+            await this.runtimeState.emitEvent(sessionId, runId, {
+              type: "tool.updated",
+              toolCallId: action.toolCallId,
+              toolName: action.toolName,
+              args: action.args,
+              messageId: assistantMessageId,
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+              ...(currentSegmentKind !== "none" ? { segmentIndex: currentSegmentIndex } : {})
+            });
+          }
+        }
+      };
+
+      const emitToolCompletedOnce = async (
+        toolMsg: ToolMessage,
+        parentToolCallId?: string
+      ): Promise<void> => {
+        const callId = toolMsg.tool_call_id ?? createId("tc");
+        if (completedToolCallIds.has(callId)) return;
+        completedToolCallIds.add(callId);
+        const taskIdx = activeTaskToolCallIds.lastIndexOf(callId);
+        if (taskIdx >= 0) {
+          activeTaskToolCallIds.splice(taskIdx, 1);
+        }
+        const started = toolStartTimes.get(callId) ?? Date.now();
+        const editedArgs = editedToolArgs.get(callId);
+        if (editedArgs) {
+          editedToolArgs.delete(callId);
+          await emitToolStreamActions(
+            [
+              {
+                kind: "updated",
+                toolCallId: callId,
+                toolName: toolMsg.name ?? "tool",
+                args: editedArgs
+              }
+            ],
+            parentToolCallId
+          );
+        }
+        const resolvedArgs = editedArgs ?? toolAssembler.getResolvedArgs(callId);
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "tool.completed",
+          toolCallId: callId,
+          toolName: toolMsg.name ?? "tool",
+          ...(resolvedArgs ? { args: resolvedArgs } : {}),
+          result: formatToolMessageResultForEvent(toolMsg.content),
+          durationMs: Math.max(1, Date.now() - started),
+          isError: toolMsg.status === "error",
+          messageId: assistantMessageId,
+          ...(parentToolCallId ? { parentToolCallId } : {})
+        });
+        if (!parentToolCallId && toolMsg.name === "write_todos" && toolMsg.status !== "error") {
+          todosTouchedInRun = true;
+          const completedTodos = extractTodosFromWriteTodosToolCompletion(toolMsg, resolvedArgs);
+          if (completedTodos !== null) {
+            await emitTodosIfChanged(completedTodos);
+          }
+        } else if (!parentToolCallId && toolMsg.status !== "error") {
+          executedToolInRun = true;
+        }
+      };
+
+      try {
+        for await (const rawChunk of stream as AsyncIterable<unknown>) {
+          if (controller.signal.aborted) break;
+
+          // 开启 subgraphs: true 时产出 [ns, mode, payload]，同时兼容二元组 [mode, payload]
+          let ns: string[] = [];
+          let mode = "";
+          let payload: unknown;
+          if (
+            Array.isArray(rawChunk) &&
+            rawChunk.length === 3 &&
+            Array.isArray(rawChunk[0]) &&
+            typeof rawChunk[1] === "string"
+          ) {
+            ns = rawChunk[0] as string[];
+            mode = rawChunk[1];
+            payload = rawChunk[2];
+          } else if (
+            Array.isArray(rawChunk) &&
+            rawChunk.length === 2 &&
+            typeof rawChunk[0] === "string"
+          ) {
+            mode = rawChunk[0];
+            payload = rawChunk[1];
+          } else {
+            continue;
+          }
+
+          const isSubgraph = ns.length > 0;
+          const nsRootKey = isSubgraph ? (ns[0] ?? ns.join("|")) : "";
+          const resolveSubgraphParentToolCallId = (
+            metaRec?: Record<string, unknown>
+          ): string | undefined => {
+            if (!isSubgraph) return undefined;
+            const explicitId =
+              typeof metaRec?.lc_subagent_tool_call_id === "string" &&
+              metaRec.lc_subagent_tool_call_id.trim().length > 0
+                ? metaRec.lc_subagent_tool_call_id.trim()
+                : undefined;
+            if (explicitId && nsRootKey) {
+              subgraphParentToolCallIdByNs.set(nsRootKey, explicitId);
+              return explicitId;
+            }
+            if (nsRootKey) {
+              const mapped = subgraphParentToolCallIdByNs.get(nsRootKey);
+              if (mapped) return mapped;
+            }
+            return activeTaskToolCallIds[activeTaskToolCallIds.length - 1];
+          };
+
+          if (mode === "messages" && Array.isArray(payload)) {
+            const [msgChunk, msgMeta] = payload as [BaseMessage | undefined, unknown];
+            if (!msgChunk) continue;
+
+            const metaRec = (
+              msgMeta && typeof msgMeta === "object" ? msgMeta : {}
+            ) as Record<string, unknown>;
+            const activeParentToolCallId = resolveSubgraphParentToolCallId(metaRec);
+            const msgType = msgChunk.getType?.() ?? "";
+
+            if (msgType === "ai" || msgType === "AIMessageChunk") {
+              const isPriorEmittedAi =
+                Boolean(msgChunk.id) && priorEmittedAiMessageIds.has(msgChunk.id!);
+              if (isHitlAfterModelNode(metaRec.langgraph_node) || isPriorEmittedAi) {
+                if (!isSubgraph) {
+                  const hitlActions = toolAssembler.ingestStreamChunk(
+                    msgChunk,
+                    `hitl:${String(metaRec.run_id ?? msgChunk.id ?? "ai")}`
+                  );
+                  await emitToolStreamActions(hitlActions);
+                }
+                continue;
+              }
+              usageTracker.recordStreamChunk(msgChunk, msgMeta);
+
+              if (isSubgraph) {
+                const subStepKey = `${ns.join("|")}:${String(
+                  metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "sub"
+                )}`;
+                const subActions = toolAssembler.ingestStreamChunk(msgChunk, subStepKey);
+                await emitToolStreamActions(subActions, activeParentToolCallId);
+                continue;
+              }
+
+              const stepKey = String(
+                metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "root"
+              );
+              if (activeAiStepKey && activeAiStepKey !== stepKey) {
+                await flushRootThinkParser();
+                thinkParser.reset();
+              }
+              activeAiStepKey = stepKey;
+              currentStepHadStream = true;
+              if (msgChunk.id) {
+                streamedMessageIds.add(msgChunk.id);
+              }
+
+              const { reasoningDelta, textDelta } = extractReasoningAndTextFromMessage(
+                msgChunk,
+                thinkParser
+              );
+              if (reasoningDelta) {
+                await emitRootReasoningDelta(reasoningDelta);
+              }
+              if (textDelta) {
+                await emitRootTextDelta(textDelta);
+              }
+
+              const toolActions = toolAssembler.ingestStreamChunk(msgChunk, stepKey);
+              await emitToolStreamActions(toolActions);
+            } else if (msgType === "tool" || msgType === "ToolMessageChunk") {
+              await emitToolCompletedOnce(msgChunk as ToolMessage, activeParentToolCallId);
+            }
+          } else if (mode === "updates" && payload && typeof payload === "object") {
+            const updatesObj = payload as Record<string, unknown>;
+
+            if (isSubgraph) {
+              const activeParentToolCallId = resolveSubgraphParentToolCallId();
+              for (const nodeVal of Object.values(updatesObj)) {
+                if (
+                  nodeVal &&
+                  typeof nodeVal === "object" &&
+                  "messages" in nodeVal &&
+                  Array.isArray((nodeVal as { messages?: unknown[] }).messages)
+                ) {
+                  const subMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                  for (const subMsg of subMsgs) {
+                    const subType = subMsg?.getType?.() ?? "";
+                    if (subType === "ai" || subType === "AIMessage") {
+                      usageTracker.recordUpdateMessage(subMsg);
+                      const subActions = toolAssembler.ingestStreamChunk(
+                        subMsg,
+                        `${ns.join("|")}:update:${subMsg.id ?? "ai"}`
+                      );
+                      await emitToolStreamActions(subActions, activeParentToolCallId);
+                    } else if (subType === "tool") {
+                      await emitToolCompletedOnce(subMsg as ToolMessage, activeParentToolCallId);
+                    }
+                  }
+                }
+              }
+              continue;
+            }
+
+            // 检查节点更新中是否包含 todos、完整 AIMessage 工具参数对账、非流式回退或 __interrupt__
+            for (const [nodeName, nodeVal] of Object.entries(updatesObj)) {
+              if (nodeVal && typeof nodeVal === "object") {
+                if (
+                  "messages" in nodeVal &&
+                  Array.isArray((nodeVal as { messages?: unknown[] }).messages)
+                ) {
+                  const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                  const lastMsg = nodeMsgs[nodeMsgs.length - 1];
+                  if (
+                    lastMsg &&
+                    (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")
+                  ) {
+                    await flushRootThinkParser();
+                    thinkParser.reset();
+                    activeAiStepKey = "";
+
+                    const isHitlEcho =
+                      isHitlAfterModelNode(nodeName) ||
+                      Boolean(lastMsg.id && priorEmittedAiMessageIds.has(lastMsg.id)) ||
+                      (isResumingTurn &&
+                        !currentStepHadStream &&
+                        !(lastMsg.id && streamedMessageIds.has(lastMsg.id)) &&
+                        areAllDirectToolCallsAlreadyStarted(lastMsg));
+
+                    if (!isHitlEcho) {
+                      usageTracker.recordUpdateMessage(lastMsg);
+                    }
+
+                    const wasStreamed =
+                      isHitlEcho ||
+                      Boolean(lastMsg.id && streamedMessageIds.has(lastMsg.id)) ||
+                      currentStepHadStream;
+                    currentStepHadStream = false;
+
+                    if (lastMsg.id) {
+                      currentRunEmittedAiMessageIds.add(lastMsg.id);
+                    }
+
+                    if (!wasStreamed) {
+                      const fallbackParser = new ThinkTagStreamParser();
+                      const extracted = extractReasoningAndTextFromMessage(lastMsg, fallbackParser);
+                      const tail = fallbackParser.flush();
+                      const fullReasoning = extracted.reasoningDelta + tail.reasoningDelta;
+                      const fullText = extracted.textDelta + tail.textDelta;
+                      if (fullReasoning) {
+                        await emitRootReasoningDelta(fullReasoning);
+                      }
+                      if (fullText) {
+                        await emitRootTextDelta(fullText);
+                      }
+                    }
+
+                    const reconcileActions = toolAssembler.ingestStreamChunk(
+                      lastMsg,
+                      `update:${lastMsg.id ?? "ai"}`
+                    );
+                    await emitToolStreamActions(reconcileActions);
+                  } else {
+                    for (const nodeMsg of nodeMsgs) {
+                      if (nodeMsg?.getType?.() === "tool") {
+                        await emitToolCompletedOnce(nodeMsg as ToolMessage);
+                      }
+                    }
+                  }
+                }
+                const updatedTodos = extractTodosFromUpdateValue(nodeVal);
+                if (updatedTodos !== null) {
+                  todosTouchedInRun = true;
+                  await emitTodosIfChanged(updatedTodos);
+                }
+              }
+            }
+
+            if (isInterrupted(updatesObj)) {
+              sawInterrupt = true;
+              if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
+                this.runtimeState.activeAbortControllers.delete(sessionId);
+              }
+              await this.controlManager.handleLangGraphInterrupt(
+                sessionId,
+                runId,
+                updatesObj.__interrupt__,
+                {
+                  activeSkillId: meta?.activeSkillId,
+                  assistantMessageId,
+                  emittedAiMessageIds: Array.from(
+                    new Set([...currentRunEmittedAiMessageIds, ...streamedMessageIds])
+                  )
+                }
+              );
+            }
+          }
+        }
+        await flushRootThinkParser();
+      } finally {
+        await cleanupMcp();
+      }
+
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(sessionId)) {
+        if (tracer && this.runtimeState.activeRunTracers.get(sessionId) === tracer) {
+          this.runtimeState.activeRunTracers.delete(sessionId);
+          await tracer.finish("aborted", { errorMessage: "Aborted" }).catch(() => {});
+        }
+        return;
+      }
+
+      const rawUsage = usageTracker.summarize();
+      const turnUsage =
+        rawUsage.totalTokens > 0
+          ? this.usageAndTraceService.buildTurnTokenUsageSummary(rawUsage, modelTarget)
+          : undefined;
+      if (turnUsage) {
+        await this.usageAndTraceService.recordLocalUsage(turnUsage).catch(() => {});
+      }
+
+      // 触发结构化中断挂起等待用户决策时，工具与当前助手消息均未完结，不得提前发射 message.completed
+      if (!sawInterrupt && (accumulatedText.trim() || accumulatedReasoning.trim())) {
+        emittedAssistantMessage = true;
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "message.completed",
+          messageId: assistantMessageId,
+          content: accumulatedText,
+          reasoning: accumulatedReasoning || undefined,
+          ...(turnUsage ? { usage: turnUsage } : {})
+        });
+      } else if (turnUsage) {
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "usage.recorded",
+          messageId: assistantMessageId,
+          usage: turnUsage
+        });
+      }
+
+      if (!sawInterrupt && !controller.signal.aborted) {
+        let stateSnapshot = await agent.graph
+          .getState({ configurable: { thread_id: sessionId } })
+          .catch(() => null);
+        const snapshotTodos = normalizeRawTodos(
+          (stateSnapshot?.values as { todos?: unknown } | undefined)?.todos
+        );
+        if (snapshotTodos !== null && (snapshotTodos.length > 0 || latestTodos.length > 0)) {
+          await emitTodosIfChanged(snapshotTodos);
+        }
+        if (emittedAssistantMessage && (todosTouchedInRun || executedToolInRun)) {
+          const reconciledTodos = reconcileTodosOnRunCompletion(latestTodos);
+          if (reconciledTodos) {
+            await emitTodosIfChanged(reconciledTodos);
+            const updatedConfig = await agent.graph
+              .updateState(
+                { configurable: { thread_id: sessionId } },
+                {
+                  todos: reconciledTodos.map((item) => ({
+                    content: item.content,
+                    status: item.status === "cancelled" ? "completed" : item.status
+                  }))
+                }
+              )
+              .catch(() => null);
+            if (updatedConfig) {
+              const refreshedSnapshot = await agent.graph
+                .getState({ configurable: { thread_id: sessionId } })
+                .catch(() => null);
+              if (refreshedSnapshot) {
+                stateSnapshot = refreshedSnapshot;
+              }
+            }
+          }
+        }
+        const checkpointId =
+          typeof stateSnapshot?.config?.configurable?.checkpoint_id === "string"
+            ? stateSnapshot.config.configurable.checkpoint_id
+            : undefined;
+        if (checkpointId) {
+          const parentCheckpointId =
+            typeof stateSnapshot?.parentConfig?.configurable?.checkpoint_id === "string"
+              ? stateSnapshot.parentConfig.configurable.checkpoint_id
+              : undefined;
+          const stateMessages = (stateSnapshot?.values as { messages?: unknown[] } | undefined)
+            ?.messages;
+          await this.runtimeState.emitEvent(sessionId, runId, {
+            type: "checkpoint.recorded",
+            checkpointId,
+            parentCheckpointId,
+            userMessageId: turnUserMessageId,
+            assistantMessageId: emittedAssistantMessage ? assistantMessageId : undefined,
+            messageCount: Array.isArray(stateMessages) ? stateMessages.length : undefined
+          });
+        }
+
+        if (tracer && this.runtimeState.activeRunTracers.get(sessionId) === tracer) {
+          this.runtimeState.activeRunTracers.delete(sessionId);
+          await tracer.finish("completed", { fallbackUsage: turnUsage }).catch(() => {});
+        }
+        await this.runtimeState.flushEmits(sessionId);
+        if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
+          this.runtimeState.activeAbortControllers.delete(sessionId);
+        }
+        await this.runtimeState.transitionStatus(sessionId, runId, "idle");
+      } else if (sawInterrupt) {
+        if (
+          tracer &&
+          this.runtimeState.activeRunTracers.get(sessionId) === tracer &&
+          this.controlManager.getPendingInterrupt(sessionId)
+        ) {
+          await tracer.finish("interrupted").catch(() => {});
+        }
+        await this.runtimeState.flushEmits(sessionId);
+      }
+    } catch (err) {
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(sessionId)) {
+        if (tracer && this.runtimeState.activeRunTracers.get(sessionId) === tracer) {
+          this.runtimeState.activeRunTracers.delete(sessionId);
+          await tracer.finish("aborted", { errorMessage: "Aborted" }).catch(() => {});
+        }
+        return;
+      }
+      this.controlManager.deletePendingInterrupt(sessionId);
+      const message = err instanceof Error ? err.message : String(err);
+      if (tracer && this.runtimeState.activeRunTracers.get(sessionId) === tracer) {
+        this.runtimeState.activeRunTracers.delete(sessionId);
+        await tracer.finish("error", { errorMessage: message }).catch(() => {});
+      }
+      const isQuota =
+        /QUOTA_EXCEEDED|quota exceeded|insufficient_quota|402 Payment Required/i.test(message);
+      await this.runtimeState.emitEvent(sessionId, runId, {
+        type: "error",
+        code: isQuota ? "QUOTA_EXCEEDED" : "ENGINE_EXECUTION_ERROR",
+        message,
+        recoverable: true
+      });
+      await this.runtimeState.transitionStatus(sessionId, runId, "error", message);
+    } finally {
+      if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
+        this.runtimeState.activeAbortControllers.delete(sessionId);
+      }
+      if (this.runtimeState.deletedSessionIds.has(sessionId)) {
+        this.runtimeState.activeRunTracers.delete(sessionId);
+        await this.runtimeState.deleteCheckpointerThread(sessionId).catch(() => {});
+      }
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
+  }
+}

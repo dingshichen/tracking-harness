@@ -1,0 +1,889 @@
+import {
+  CLOUD_CUSTOM_MCP_DISABLED_REASON,
+  computeProjectMcpOverride,
+  DEFAULT_ALLOW_REMOTE_CONTROL,
+  evaluateCloudMcpServer,
+  evaluateMcpSandboxPolicy,
+  filterCloudAllowedMcpServers,
+  getEnabledModels,
+  hasDisallowedCloudMcpServers,
+  isCloudOneClickMcpServer,
+  mergeProjectAndUserMcpServers,
+  normalizeAllowedPermissionModes,
+  normalizeAutoArchiveDays,
+  normalizeHarnessSettings,
+  normalizePermissionMode,
+  normalizeToolPermissionRules,
+  normalizeTracePolicy,
+  parseWorkspaceMcpJson,
+  redactMcpServerConfig,
+  resolveEffectiveTraceLevel,
+  restoreMaskedMcpSecrets,
+  stripProjectMcpTransientFields,
+  WORKSPACE_MCP_RELATIVE_PATH,
+  type CloudOneClickMcpValidationOptions,
+  type HarnessSettings,
+  type HarnessSettingsPatch,
+  type IHarnessDriver,
+  type ManagedRuntimeContext,
+  type McpSecurityPolicy,
+  type McpServerConfig,
+  type ModelConfig,
+  type PermissionMode,
+  type ProjectMcpLocalOverride,
+  type ProviderConfig,
+  type WorkspaceMcpIssue,
+  type WorkspaceMcpLoadResult
+} from "@tracking-harness/protocol";
+import { nowIso } from "../utils/id.js";
+import { syncSettingsForPluginTransition } from "./plugin-utils.js";
+import { normalizeWorkspaceOverrideKey, resolveFsForRoot } from "./prompt-and-turn-input.js";
+import type { SessionRuntimeState } from "./session-runtime-state.js";
+
+/**
+ * 管理组织策略、托管上下文、权限模式、工作区与用户级设置合并及敏感字段脱敏。
+ *
+ * @author ding.shichen
+ */
+export class SettingsAndPolicyService {
+  private readonly driver: IHarnessDriver;
+  private readonly runtimeState: SessionRuntimeState;
+  readonly defaultSettings: HarnessSettings;
+  private readonly allowLocalCustomProvidersFlag: boolean;
+  private readonly mcpSecurityPolicy?: McpSecurityPolicy;
+  private managedContext: ManagedRuntimeContext | null = null;
+
+  private onInvalidateMcpCache?: (serverIds: string[]) => void;
+  private onApplyAutoArchive?: (settings: HarnessSettings) => Promise<void>;
+  private onRefreshContextSnapshots?: (settings: HarnessSettings) => Promise<void>;
+
+  constructor(deps: {
+    driver: IHarnessDriver;
+    runtimeState: SessionRuntimeState;
+    defaultSettings?: Partial<HarnessSettings>;
+    allowLocalCustomProviders?: boolean;
+    mcpSecurityPolicy?: McpSecurityPolicy;
+  }) {
+    this.driver = deps.driver;
+    this.runtimeState = deps.runtimeState;
+    this.allowLocalCustomProvidersFlag =
+      deps.allowLocalCustomProviders ?? (this.driver.mode === "local");
+    this.mcpSecurityPolicy = deps.mcpSecurityPolicy;
+
+    const normalizedDefaults = normalizeHarnessSettings({
+      activeModelId: deps.defaultSettings?.activeModelId ?? "",
+      providers: deps.defaultSettings?.providers ?? [],
+      models: deps.defaultSettings?.models ?? [],
+      systemInstructions: deps.defaultSettings?.systemInstructions ?? "",
+      permissionMode: deps.defaultSettings?.permissionMode ?? "auto",
+      toolPermissionRules: normalizeToolPermissionRules(
+        deps.defaultSettings?.toolPermissionRules
+      ),
+      autocompactThresholdRatio: deps.defaultSettings?.autocompactThresholdRatio ?? 0.82,
+      autocompactBufferRatio: deps.defaultSettings?.autocompactBufferRatio ?? 0.15,
+      mcpServers: deps.defaultSettings?.mcpServers ?? [],
+      plugins: deps.defaultSettings?.plugins ?? [],
+      disabledSkillIds: deps.defaultSettings?.disabledSkillIds ?? [],
+      disabledMemoryPaths: deps.defaultSettings?.disabledMemoryPaths ?? [],
+      activeGatewayId:
+        deps.defaultSettings?.activeGatewayId ??
+        (this.driver.mode === "sandbox" ? "cloud-control-plane" : "local-daemon"),
+      gateways: deps.defaultSettings?.gateways ?? [
+        {
+          id: "local-daemon",
+          label: "本地守护进程",
+          type: "local-daemon",
+          url: "http://127.0.0.1:14310",
+          accountName: "forev"
+        }
+      ]
+    });
+
+    if (normalizedDefaults.plugins.length > 0) {
+      const synced = syncSettingsForPluginTransition(
+        [],
+        normalizedDefaults.plugins,
+        normalizedDefaults.mcpServers,
+        normalizedDefaults.disabledSkillIds
+      );
+      this.defaultSettings = {
+        ...normalizedDefaults,
+        mcpServers: synced.mcpServers,
+        disabledSkillIds: synced.disabledSkillIds
+      };
+    } else {
+      this.defaultSettings = normalizedDefaults;
+    }
+  }
+
+  bindHooks(hooks: {
+    onInvalidateMcpCache: (serverIds: string[]) => void;
+    onApplyAutoArchive: (settings: HarnessSettings) => Promise<void>;
+    onRefreshContextSnapshots: (settings: HarnessSettings) => Promise<void>;
+  }): void {
+    this.onInvalidateMcpCache = hooks.onInvalidateMcpCache;
+    this.onApplyAutoArchive = hooks.onApplyAutoArchive;
+    this.onRefreshContextSnapshots = hooks.onRefreshContextSnapshots;
+  }
+
+  setManagedContext(ctx: ManagedRuntimeContext | null): void {
+    const prevJson = this.managedContext ? JSON.stringify(this.managedContext) : "";
+    const nextJson = ctx ? JSON.stringify(ctx) : "";
+    this.managedContext = ctx;
+    if (prevJson !== nextJson) {
+      this.runtimeState.activeAgents.clear();
+    }
+  }
+
+  getManagedContext(): ManagedRuntimeContext | null {
+    return this.managedContext;
+  }
+
+  getAllowedPermissionModes(): PermissionMode[] | undefined {
+    const raw = this.managedContext?.managed
+      ? this.managedContext.policy?.allowedPermissionModes
+      : undefined;
+    if (!raw || raw.length === 0) return undefined;
+    const normalized = normalizeAllowedPermissionModes(raw);
+    return normalized.length > 0 ? normalized : undefined;
+  }
+
+  assertPermissionModeAllowed(mode: PermissionMode | string): void {
+    const normalizedMode = normalizePermissionMode(mode);
+    const allowed = this.getAllowedPermissionModes();
+    if (allowed && allowed.length > 0 && !allowed.includes(normalizedMode)) {
+      throw new Error(
+        `Permission mode "${normalizedMode}" is disabled by organization policy (allowed: ${allowed.join(", ")}).`
+      );
+    }
+  }
+
+  allowsLocalCustomProviders(): boolean {
+    if (this.driver.mode === "sandbox" || !this.allowLocalCustomProvidersFlag) {
+      return false;
+    }
+    if (this.managedContext?.managed) {
+      return this.managedContext.allowLocalCustomProviders === true;
+    }
+    return true;
+  }
+
+  isManagedOrgModel(
+    modelId: string,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): boolean {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (!ctx?.managed) return false;
+    return ctx.models.some((m) => m.id === modelId);
+  }
+
+  isCloudManagedSandbox(overrideCtx?: ManagedRuntimeContext | null): boolean {
+    if (this.driver.mode === "sandbox" || !this.allowLocalCustomProvidersFlag) {
+      return true;
+    }
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    return ctx?.managed === true && ctx.allowLocalCustomProviders !== true;
+  }
+
+  getCloudOneClickValidationOptions(
+    overrideCtx?: ManagedRuntimeContext | null
+  ): CloudOneClickMcpValidationOptions | undefined {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    const ghUrl = ctx?.cloudOneClickEndpoints?.github?.trim();
+    return ghUrl ? { allowedGithubUrl: ghUrl } : undefined;
+  }
+
+  getEffectiveMcpSecurityPolicy(): McpSecurityPolicy | undefined {
+    if (
+      this.managedContext?.managed === true &&
+      !this.allowsLocalCustomProviders() &&
+      this.managedContext.policy?.mcpPolicy
+    ) {
+      return this.managedContext.policy.mcpPolicy;
+    }
+    return this.mcpSecurityPolicy;
+  }
+
+  isCloudSandboxMcpPolicyActive(overrideCtx?: ManagedRuntimeContext | null): boolean {
+    return this.isCloudManagedSandbox(overrideCtx) || Boolean(this.getEffectiveMcpSecurityPolicy());
+  }
+
+  checkMcpSandboxPolicy(
+    server: McpServerConfig,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): { allowed: boolean; reason?: string } {
+    if (this.isCloudManagedSandbox(overrideCtx)) {
+      return evaluateCloudMcpServer(server, this.getCloudOneClickValidationOptions(overrideCtx));
+    }
+    const activePolicy = this.getEffectiveMcpSecurityPolicy();
+    if (!activePolicy) {
+      return { allowed: true };
+    }
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    return evaluateMcpSandboxPolicy(server, activePolicy, ctx?.mcpCatalog);
+  }
+
+  getAllowedMcpServers(
+    settings: HarnessSettings,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): McpServerConfig[] {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (this.isCloudManagedSandbox(overrideCtx) && Array.isArray(ctx?.cloudConnections)) {
+      const prefDisabled = new Set(
+        settings.mcpServers.filter((s) => !s.enabled).map((s) => s.id)
+      );
+      const merged = new Map<string, McpServerConfig>();
+      for (const srv of settings.mcpServers) {
+        if (srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed) {
+          merged.set(srv.id, srv);
+        }
+      }
+      for (const srv of ctx.cloudConnections) {
+        if (
+          srv.enabled &&
+          !prefDisabled.has(srv.id) &&
+          this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
+        ) {
+          merged.set(srv.id, srv);
+        }
+      }
+      return Array.from(merged.values());
+    }
+    return settings.mcpServers.filter(
+      (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
+    );
+  }
+
+  buildManagedCatalogSettings(
+    base: HarnessSettings,
+    overrideCtx?: ManagedRuntimeContext | null
+  ): HarnessSettings {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (!ctx?.managed) return base;
+
+    const providerMap = new Map<string, ProviderConfig>();
+    const managedModels: ModelConfig[] = ctx.models.map((item) => {
+      if (!providerMap.has(item.providerId)) {
+        providerMap.set(item.providerId, {
+          id: item.providerId,
+          name: item.providerName,
+          type: item.providerType,
+          enabled: true,
+          scope: item.scope,
+          managed: true
+        });
+      }
+      return {
+        id: item.id,
+        providerId: item.providerId,
+        providerName: item.providerName,
+        provider: item.providerType,
+        model: item.modelKey,
+        label: item.label,
+        enabled: item.enabled,
+        catalogModelId: item.catalogModelId ?? null,
+        supportsVision: item.supportsVision ?? false,
+        supportsImageGeneration: item.supportsImageGeneration ?? false,
+        imageGenerationConfig: item.imageGenerationConfig ?? null,
+        supportsVideoGeneration: item.supportsVideoGeneration ?? false,
+        videoGenerationConfig: item.videoGenerationConfig ?? null,
+        supportsReasoning: item.supportsReasoning ?? false,
+        supportedReasoningEfforts: item.supportedReasoningEfforts ?? [],
+        reasoningEffort: item.reasoningEffort,
+        contextWindowTokens: item.contextWindowTokens,
+        maxOutputTokens: item.maxOutputTokens,
+        temperature: item.temperature,
+        fallbackModels: item.fallbackModelIds,
+        scope: item.scope,
+        managed: true
+      };
+    });
+
+    const managedProviders = Array.from(providerMap.values());
+    const isCloudCtx = this.isCloudManagedSandbox(ctx);
+    const allowLocalCustom = !isCloudCtx && this.allowsLocalCustomProviders();
+
+    let combinedProviders = managedProviders;
+    let combinedModels = managedModels;
+
+    if (allowLocalCustom) {
+      const managedProviderIds = new Set(managedProviders.map((p) => p.id));
+      const managedModelIds = new Set(managedModels.map((m) => m.id));
+      const localProviders = (base.providers ?? [])
+        .filter((p) => !p.managed && p.scope !== "org" && !managedProviderIds.has(p.id))
+        .map((p) => ({ ...p, scope: "local" as const, managed: false }));
+      const localModels = (base.models ?? [])
+        .filter((m) => !m.managed && m.scope !== "org" && !managedModelIds.has(m.id))
+        .map((m) => ({ ...m, scope: "local" as const, managed: false }));
+      combinedProviders = [...managedProviders, ...localProviders];
+      combinedModels = [...managedModels, ...localModels];
+    }
+
+    const allowedModes = ctx.policy?.allowedPermissionModes
+      ? normalizeAllowedPermissionModes(ctx.policy.allowedPermissionModes)
+      : undefined;
+    let permissionMode = normalizePermissionMode(base.permissionMode);
+    if (allowedModes && allowedModes.length > 0 && !allowedModes.includes(permissionMode)) {
+      const policyDefault = ctx.policy?.defaultPermissionMode
+        ? normalizePermissionMode(ctx.policy.defaultPermissionMode)
+        : undefined;
+      permissionMode =
+        policyDefault && allowedModes.includes(policyDefault)
+          ? policyDefault
+          : allowedModes[0]!;
+    }
+
+    const enabledPool = getEnabledModels({
+      ...base,
+      providers: combinedProviders,
+      models: combinedModels
+    });
+
+    const validActive =
+      base.activeModelId && enabledPool.some((m) => m.id === base.activeModelId)
+        ? base.activeModelId
+        : (ctx.defaultModelId && enabledPool.some((m) => m.id === ctx.defaultModelId)
+            ? ctx.defaultModelId
+            : enabledPool[0]?.id ?? "");
+
+    let nextMcpServers = base.mcpServers;
+    if (isCloudCtx && Array.isArray(ctx.cloudConnections) && ctx.cloudConnections.length > 0) {
+      const validationOpts = this.getCloudOneClickValidationOptions(ctx);
+      const existingIds = new Set(nextMcpServers.map((s) => s.id));
+      const appended = ctx.cloudConnections.filter(
+        (c) => !existingIds.has(c.id) && isCloudOneClickMcpServer(c, validationOpts)
+      );
+      if (appended.length > 0) {
+        nextMcpServers = [...nextMcpServers, ...appended];
+      }
+    }
+
+    return {
+      ...base,
+      mcpServers: nextMcpServers,
+      activeModelId: validActive,
+      providers: combinedProviders,
+      models: combinedModels,
+      permissionMode
+    };
+  }
+
+  redactSettingsForClient(settings: HarnessSettings): HarnessSettings {
+    const isCloud = this.isCloudManagedSandbox();
+    const validationOpts = isCloud ? this.getCloudOneClickValidationOptions() : undefined;
+    const visibleMcpServers = isCloud
+      ? filterCloudAllowedMcpServers(settings.mcpServers, validationOpts)
+      : settings.mcpServers;
+    const allowedMcpIdSet = isCloud ? new Set(visibleMcpServers.map((s) => s.id)) : null;
+    return {
+      ...settings,
+      mcpServers: visibleMcpServers.map(redactMcpServerConfig),
+      ...(allowedMcpIdSet
+        ? {
+            plugins: settings.plugins.map((pl) => ({
+              ...pl,
+              mcpServerIds: pl.mcpServerIds.filter((id) => allowedMcpIdSet.has(id))
+            })),
+            workspaceMcpIssues: undefined
+          }
+        : {})
+    };
+  }
+
+  async loadWorkspaceMcp(
+    workspaceRoot = this.driver.fs.getRootPath()
+  ): Promise<WorkspaceMcpLoadResult> {
+    try {
+      if (this.driver.env.loadWorkspaceMcpConfig) {
+        return await this.driver.env.loadWorkspaceMcpConfig(workspaceRoot);
+      }
+      const fsDriver = resolveFsForRoot(this.driver, workspaceRoot);
+      const virtualPath = `/${WORKSPACE_MCP_RELATIVE_PATH}`;
+      const exists = await fsDriver.exists(virtualPath).catch(() => false);
+      if (!exists) {
+        return {
+          exists: false,
+          sourcePath: WORKSPACE_MCP_RELATIVE_PATH,
+          servers: [],
+          issues: []
+        };
+      }
+      const raw = await fsDriver.read(virtualPath, 0, 5000);
+      return parseWorkspaceMcpJson(raw, WORKSPACE_MCP_RELATIVE_PATH);
+    } catch {
+      return {
+        exists: true,
+        sourcePath: WORKSPACE_MCP_RELATIVE_PATH,
+        servers: [],
+        issues: [
+          {
+            code: "read_error",
+            message: "读取工作区 .tracking-harness/mcp.json 失败，已忽略项目级连接器。"
+          }
+        ]
+      };
+    }
+  }
+
+  async getProjectMcpOverrides(
+    workspaceRoot = this.driver.fs.getRootPath()
+  ): Promise<Record<string, ProjectMcpLocalOverride>> {
+    const key = normalizeWorkspaceOverrideKey(workspaceRoot);
+    const entry = await this.driver.persistence.kvStore
+      .get(["system", "project_mcp_overrides"], key)
+      .catch(() => null);
+    if (!entry?.value || typeof entry.value !== "object") {
+      return {};
+    }
+    const raw = (entry.value as { overrides?: unknown }).overrides;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {};
+    }
+    return raw as Record<string, ProjectMcpLocalOverride>;
+  }
+
+  async saveProjectMcpOverrides(
+    workspaceRoot: string,
+    overrides: Record<string, ProjectMcpLocalOverride>
+  ): Promise<void> {
+    const key = normalizeWorkspaceOverrideKey(workspaceRoot);
+    if (Object.keys(overrides).length === 0) {
+      await this.driver.persistence.kvStore.delete(["system", "project_mcp_overrides"], key);
+      return;
+    }
+    await this.driver.persistence.kvStore.put(["system", "project_mcp_overrides"], key, {
+      overrides
+    });
+  }
+
+  async mergeWorkspaceMcpIntoSettings(
+    settings: HarnessSettings,
+    workspaceRoot = this.driver.fs.getRootPath(),
+    overrideCtx?: ManagedRuntimeContext | null
+  ): Promise<HarnessSettings> {
+    if (this.isCloudManagedSandbox(overrideCtx)) {
+      return {
+        ...settings,
+        workspaceMcpIssues: undefined
+      };
+    }
+    const loaded = await this.loadWorkspaceMcp(workspaceRoot);
+    if (!loaded.exists && loaded.issues.length === 0) {
+      return settings;
+    }
+    const overrides =
+      loaded.servers.length > 0 ? await this.getProjectMcpOverrides(workspaceRoot) : {};
+    const mergedMcpServers = mergeProjectAndUserMcpServers(
+      settings.mcpServers,
+      loaded.servers,
+      overrides
+    );
+    const issues: WorkspaceMcpIssue[] | undefined =
+      loaded.issues.length > 0 ? loaded.issues : undefined;
+    return {
+      ...settings,
+      mcpServers: mergedMcpServers,
+      ...(issues ? { workspaceMcpIssues: issues } : { workspaceMcpIssues: undefined })
+    };
+  }
+
+  async getRawSettings(
+    workspaceRoot = this.driver.fs.getRootPath(),
+    overrideCtx?: ManagedRuntimeContext | null
+  ): Promise<HarnessSettings> {
+    const saved = await this.driver.persistence.settings.get();
+    const normalized = saved
+      ? normalizeHarnessSettings(saved, this.defaultSettings)
+      : await this.driver.persistence.settings.save(this.defaultSettings);
+    const withCatalog = this.buildManagedCatalogSettings(normalized, overrideCtx);
+    return this.mergeWorkspaceMcpIntoSettings(withCatalog, workspaceRoot, overrideCtx);
+  }
+
+  async resolveDefaultAllowRemoteControl(): Promise<boolean> {
+    const saved = await this.driver.persistence.settings.get();
+    const settings = saved
+      ? normalizeHarnessSettings(saved, this.defaultSettings)
+      : this.defaultSettings;
+    return settings.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
+  }
+
+  async getSettings(): Promise<HarnessSettings> {
+    const raw = await this.getRawSettings();
+    if (raw.tracePolicy?.enabled) {
+      const resolved = resolveEffectiveTraceLevel(raw.tracePolicy, process.env.HARNESS_TRACE_LEVEL);
+      if (resolved.expired) {
+        return this.redactSettingsForClient({
+          ...raw,
+          tracePolicy: {
+            ...raw.tracePolicy,
+            enabled: false,
+            enabledAt: undefined
+          }
+        });
+      }
+    }
+    return this.redactSettingsForClient(raw);
+  }
+
+  async updateSettings(patch: HarnessSettingsPatch): Promise<HarnessSettings> {
+    const savedRaw = await this.driver.persistence.settings.get();
+    const current = savedRaw
+      ? normalizeHarnessSettings(savedRaw, this.defaultSettings)
+      : this.defaultSettings;
+
+    const isManaged = Boolean(this.managedContext?.managed);
+    const allowLocalCustom = this.allowsLocalCustomProviders();
+    if (patch.permissionMode !== undefined) {
+      this.assertPermissionModeAllowed(patch.permissionMode);
+    }
+
+    const stripManagedEntries = (
+      providersInput: ProviderConfig[],
+      modelsInput: ModelConfig[]
+    ): { providers: ProviderConfig[]; models: ModelConfig[] } => {
+      const managedProviderIds = new Set(
+        (this.managedContext?.models ?? []).map((m) => m.providerId)
+      );
+      const managedModelIds = new Set((this.managedContext?.models ?? []).map((m) => m.id));
+      return {
+        providers: providersInput
+          .filter((p) => !p.managed && p.scope !== "org" && !managedProviderIds.has(p.id))
+          .map((p) => ({ ...p, scope: "local" as const, managed: false })),
+        models: modelsInput
+          .filter((m) => !m.managed && m.scope !== "org" && !managedModelIds.has(m.id))
+          .map((m) => ({ ...m, scope: "local" as const, managed: false }))
+      };
+    };
+
+    const sanitizedPatch: HarnessSettingsPatch =
+      isManaged && !allowLocalCustom
+        ? {
+            ...patch,
+            // 云端沙箱托管模式下禁止通过本地 RPC 覆写或写入任何自定义供应商/模型
+            providers: undefined,
+            models: undefined
+          }
+        : patch;
+
+    let nextProviders = sanitizedPatch.providers ?? current.providers;
+    let nextModels = sanitizedPatch.models ?? current.models;
+    if (isManaged) {
+      if (!allowLocalCustom) {
+        nextProviders = [];
+        nextModels = [];
+      } else {
+        const cleaned = stripManagedEntries(nextProviders, nextModels);
+        nextProviders = cleaned.providers;
+        nextModels = cleaned.models;
+      }
+    }
+
+    const workspaceRoot = this.driver.fs.getRootPath();
+    const isCloudSandbox = this.isCloudManagedSandbox();
+    const [workspaceMcp, currentOverrides] = isCloudSandbox
+      ? [
+          {
+            exists: false,
+            sourcePath: WORKSPACE_MCP_RELATIVE_PATH,
+            servers: [] as McpServerConfig[],
+            issues: []
+          },
+          {} as Record<string, ProjectMcpLocalOverride>
+        ]
+      : await Promise.all([
+          this.loadWorkspaceMcp(workspaceRoot),
+          this.getProjectMcpOverrides(workspaceRoot)
+        ]);
+    const projectById = new Map(workspaceMcp.servers.map((s) => [s.id, s]));
+    const prevUserMcpById = new Map(current.mcpServers.map((s) => [s.id, s]));
+    const currentMergedMcp = mergeProjectAndUserMcpServers(
+      current.mcpServers,
+      workspaceMcp.servers,
+      currentOverrides
+    );
+    const prevMergedMcpById = new Map(currentMergedMcp.map((s) => [s.id, s]));
+
+    const cloudValidationOpts = this.getCloudOneClickValidationOptions();
+    if (isCloudSandbox && sanitizedPatch.mcpServers !== undefined) {
+      if (
+        hasDisallowedCloudMcpServers(sanitizedPatch.mcpServers, cloudValidationOpts) ||
+        hasDisallowedCloudMcpServers(current.mcpServers, cloudValidationOpts)
+      ) {
+        throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+      }
+    }
+
+    let nextUserMcpServers = current.mcpServers;
+    let nextProjectOverrides: Record<string, ProjectMcpLocalOverride> = { ...currentOverrides };
+    let nextMergedMcpServers = currentMergedMcp;
+
+    if (sanitizedPatch.mcpServers !== undefined) {
+      const restoredIncoming = sanitizedPatch.mcpServers.map((srv) =>
+        restoreMaskedMcpSecrets(srv, prevMergedMcpById.get(srv.id))
+      );
+      const incomingUserList: McpServerConfig[] = [];
+      const updatedOverrides: Record<string, ProjectMcpLocalOverride> = {};
+
+      for (const srv of restoredIncoming) {
+        const projectBase = projectById.get(srv.id);
+        const existedInUser = prevUserMcpById.has(srv.id);
+        if (projectBase && !existedInUser) {
+          const computed = computeProjectMcpOverride(
+            projectBase,
+            srv,
+            currentOverrides[srv.id]
+          );
+          if (computed) {
+            updatedOverrides[srv.id] = computed;
+          }
+        } else {
+          incomingUserList.push(stripProjectMcpTransientFields(srv));
+        }
+      }
+
+      nextUserMcpServers = incomingUserList;
+      nextProjectOverrides = updatedOverrides;
+      nextMergedMcpServers = mergeProjectAndUserMcpServers(
+        nextUserMcpServers,
+        workspaceMcp.servers,
+        nextProjectOverrides
+      );
+    }
+
+    let nextDisabledSkillIds =
+      sanitizedPatch.disabledSkillIds ?? current.disabledSkillIds;
+    const nextPlugins = sanitizedPatch.plugins ?? current.plugins;
+
+    let pluginSyncChanged = false;
+    if (sanitizedPatch.plugins !== undefined) {
+      if (isCloudSandbox) {
+        const allowedCloudMcp = filterCloudAllowedMcpServers(
+          nextMergedMcpServers,
+          cloudValidationOpts
+        );
+        const allowedCloudIdSet = new Set(allowedCloudMcp.map((s) => s.id));
+        const hasDisallowedPluginTarget = nextPlugins.some((pl) =>
+          pl.mcpServerIds.some((id) => !allowedCloudIdSet.has(id))
+        );
+        if (hasDisallowedPluginTarget) {
+          throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
+        }
+        const pluginSynced = syncSettingsForPluginTransition(
+          current.plugins,
+          nextPlugins,
+          allowedCloudMcp,
+          nextDisabledSkillIds
+        );
+        const syncedAllowedById = new Map(pluginSynced.mcpServers.map((s) => [s.id, s]));
+        nextMergedMcpServers = nextMergedMcpServers.map((s) => {
+          const matched = syncedAllowedById.get(s.id);
+          return matched ? { ...s, enabled: matched.enabled } : s;
+        });
+        nextDisabledSkillIds = pluginSynced.disabledSkillIds;
+        pluginSyncChanged = pluginSynced.changedMcpOrSkills;
+
+        nextUserMcpServers = nextUserMcpServers.map((u) => {
+          const matched = syncedAllowedById.get(u.id);
+          return matched ? { ...u, enabled: matched.enabled } : u;
+        });
+      } else {
+        const pluginSynced = syncSettingsForPluginTransition(
+          current.plugins,
+          nextPlugins,
+          nextMergedMcpServers,
+          nextDisabledSkillIds
+        );
+        nextMergedMcpServers = pluginSynced.mcpServers;
+        nextDisabledSkillIds = pluginSynced.disabledSkillIds;
+        pluginSyncChanged = pluginSynced.changedMcpOrSkills;
+
+        const syncedById = new Map(nextMergedMcpServers.map((s) => [s.id, s]));
+        nextUserMcpServers = nextUserMcpServers.map((u) => {
+          const matched = syncedById.get(u.id);
+          return matched ? { ...u, enabled: matched.enabled } : u;
+        });
+        for (const [pid, projectBase] of projectById.entries()) {
+          if (prevUserMcpById.has(pid)) continue;
+          const matched = syncedById.get(pid);
+          if (!matched) continue;
+          const computed = computeProjectMcpOverride(
+            projectBase,
+            matched,
+            nextProjectOverrides[pid]
+          );
+          if (computed) {
+            nextProjectOverrides[pid] = computed;
+          } else {
+            delete nextProjectOverrides[pid];
+          }
+        }
+      }
+    }
+
+    if (
+      this.isCloudSandboxMcpPolicyActive() &&
+      (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)
+    ) {
+      const serversToCheck =
+        isCloudSandbox && sanitizedPatch.mcpServers === undefined
+          ? filterCloudAllowedMcpServers(nextMergedMcpServers)
+          : nextMergedMcpServers;
+      for (const srv of serversToCheck) {
+        if (!isCloudSandbox && !srv.enabled) continue;
+        const prev = prevMergedMcpById.get(srv.id);
+        const needsCheck =
+          isCloudSandbox ||
+          !prev ||
+          !prev.enabled ||
+          prev.transport !== srv.transport ||
+          prev.command !== srv.command ||
+          JSON.stringify(prev.args ?? []) !== JSON.stringify(srv.args ?? []) ||
+          prev.url !== srv.url;
+        if (!needsCheck) continue;
+        const check = this.checkMcpSandboxPolicy(srv);
+        if (!check.allowed) {
+          throw new Error(check.reason ?? "MCP connector is blocked by organization sandbox policy.");
+        }
+      }
+    }
+
+    const mergedWorktreePreferences = {
+      ...current.worktreePreferences,
+      ...sanitizedPatch.worktreePreferences
+    };
+    const mergedAutoArchivePolicy =
+      sanitizedPatch.autoArchivePolicy !== undefined || current.autoArchivePolicy !== undefined
+        ? {
+            enabled:
+              sanitizedPatch.autoArchivePolicy?.enabled ??
+              current.autoArchivePolicy?.enabled ??
+              false,
+            inactiveDays: normalizeAutoArchiveDays(
+              sanitizedPatch.autoArchivePolicy?.inactiveDays ??
+                current.autoArchivePolicy?.inactiveDays
+            ),
+            skipPinned:
+              sanitizedPatch.autoArchivePolicy?.skipPinned ??
+              current.autoArchivePolicy?.skipPinned ??
+              true
+          }
+        : undefined;
+
+    const mergedTracePolicy =
+      sanitizedPatch.tracePolicy !== undefined || current.tracePolicy !== undefined
+        ? (() => {
+            const nextEnabled =
+              sanitizedPatch.tracePolicy?.enabled ?? current.tracePolicy?.enabled ?? false;
+            const prevEnabled = current.tracePolicy?.enabled ?? false;
+            let nextEnabledAt: string | null | undefined =
+              sanitizedPatch.tracePolicy?.enabledAt !== undefined
+                ? sanitizedPatch.tracePolicy.enabledAt
+                : current.tracePolicy?.enabledAt;
+            if (nextEnabled && (!prevEnabled || !nextEnabledAt)) {
+              nextEnabledAt = nowIso();
+            } else if (!nextEnabled) {
+              nextEnabledAt = null;
+            }
+            return normalizeTracePolicy(
+              {
+                ...current.tracePolicy,
+                ...sanitizedPatch.tracePolicy,
+                enabled: nextEnabled,
+                enabledAt: nextEnabledAt
+              },
+              undefined
+            );
+          })()
+        : undefined;
+
+    const merged = normalizeHarnessSettings(
+      {
+        ...current,
+        ...sanitizedPatch,
+        toolPermissionRules: normalizeToolPermissionRules(
+          sanitizedPatch.toolPermissionRules ?? current.toolPermissionRules
+        ),
+        providers: nextProviders,
+        models: nextModels,
+        mcpServers: nextUserMcpServers,
+        workspaceMcpIssues: undefined,
+        plugins: nextPlugins,
+        disabledSkillIds: nextDisabledSkillIds,
+        gateways: sanitizedPatch.gateways ?? current.gateways,
+        worktreePreferences: mergedWorktreePreferences,
+        autoArchivePolicy: mergedAutoArchivePolicy,
+        tracePolicy: mergedTracePolicy
+      },
+      this.defaultSettings
+    );
+    const stringListChanged = (a: readonly string[], b: readonly string[]): boolean =>
+      a.length !== b.length || a.some((val, idx) => val !== b[idx]);
+    const compactionConfigChanged =
+      (sanitizedPatch.autocompactThresholdRatio !== undefined &&
+        merged.autocompactThresholdRatio !== current.autocompactThresholdRatio) ||
+      (sanitizedPatch.autocompactBufferRatio !== undefined &&
+        merged.autocompactBufferRatio !== current.autocompactBufferRatio);
+    const toolRulesChanged =
+      sanitizedPatch.toolPermissionRules !== undefined &&
+      JSON.stringify(merged.toolPermissionRules) !==
+        JSON.stringify(normalizeToolPermissionRules(current.toolPermissionRules));
+    const contextAffectingChanged =
+      compactionConfigChanged ||
+      toolRulesChanged ||
+      sanitizedPatch.providers !== undefined ||
+      sanitizedPatch.models !== undefined ||
+      sanitizedPatch.activeModelId !== undefined ||
+      sanitizedPatch.systemInstructions !== undefined ||
+      sanitizedPatch.mcpServers !== undefined ||
+      sanitizedPatch.plugins !== undefined ||
+      pluginSyncChanged ||
+      stringListChanged(merged.disabledSkillIds, current.disabledSkillIds) ||
+      stringListChanged(merged.disabledMemoryPaths, current.disabledMemoryPaths);
+
+    if (contextAffectingChanged) {
+      this.runtimeState.activeAgents.clear();
+    }
+    if (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined) {
+      const invalidatedIds: string[] = [];
+      const nextMcpById = new Map(merged.mcpServers.map((s) => [s.id, s]));
+      for (const prevSrv of current.mcpServers) {
+        const nextSrv = nextMcpById.get(prevSrv.id);
+        if (
+          !nextSrv ||
+          !nextSrv.enabled ||
+          nextSrv.transport !== prevSrv.transport ||
+          nextSrv.command !== prevSrv.command ||
+          nextSrv.url !== prevSrv.url ||
+          JSON.stringify(nextSrv.args ?? []) !== JSON.stringify(prevSrv.args ?? []) ||
+          JSON.stringify(nextSrv.env ?? {}) !== JSON.stringify(prevSrv.env ?? {}) ||
+          JSON.stringify(nextSrv.headers ?? {}) !== JSON.stringify(prevSrv.headers ?? {})
+        ) {
+          invalidatedIds.push(prevSrv.id);
+        }
+      }
+      for (const srv of merged.mcpServers) {
+        if (!srv.enabled) {
+          invalidatedIds.push(srv.id);
+        }
+      }
+      if (invalidatedIds.length > 0) {
+        this.onInvalidateMcpCache?.(invalidatedIds);
+      }
+    }
+    const persisted = await this.driver.persistence.settings.save(merged);
+    if (!isCloudSandbox && (sanitizedPatch.mcpServers !== undefined || sanitizedPatch.plugins !== undefined)) {
+      await this.saveProjectMcpOverrides(workspaceRoot, nextProjectOverrides);
+    }
+    if (persisted.autoArchivePolicy?.enabled) {
+      await this.onApplyAutoArchive?.(persisted).catch(() => {});
+    }
+    const effective = await this.mergeWorkspaceMcpIntoSettings(
+      this.buildManagedCatalogSettings(persisted),
+      workspaceRoot
+    );
+    if (contextAffectingChanged) {
+      await this.onRefreshContextSnapshots?.(effective);
+    }
+    return this.redactSettingsForClient(effective);
+  }
+}
