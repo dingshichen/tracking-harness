@@ -11,6 +11,7 @@ import type {
   UiTimelineSegment,
   UiChatMessage,
   AuxPanelKind,
+  ExpandedWorkbenchPane,
   RightPaneVisibility,
   FilePreviewTarget,
   SessionControlRole,
@@ -131,6 +132,58 @@ export function resolveRightPaneVisibility(
     showBrowser: !showArtifact && openPanels.includes("browser"),
     showTrace: !showArtifact && openPanels.includes("trace")
   };
+}
+
+/**
+ * 校验当前请求展开的查看面是否在当前会话与面板状态下真实可见，
+ * 避免切会话、关面板或切换标签页后残留幽灵空白展开态。
+ *
+ * @author ding.shichen
+ */
+export function resolveActiveExpandedPane(input: {
+  expandedWorkbenchPane: ExpandedWorkbenchPane | null;
+  isImSession: boolean;
+  useImRightPanel: boolean;
+  rightInspectorOpen: boolean;
+  imRightPanelTab: string;
+  hasImLibraryPreview: boolean;
+  hasFilePreview: boolean;
+  visibility: RightPaneVisibility;
+  hasArtifactContent: boolean;
+}): ExpandedWorkbenchPane | null {
+  const candidate = input.expandedWorkbenchPane;
+  if (!candidate) return null;
+
+  if (candidate === "im-library") {
+    return input.isImSession &&
+      input.useImRightPanel &&
+      input.rightInspectorOpen &&
+      input.imRightPanelTab === "library" &&
+      input.hasImLibraryPreview
+      ? "im-library"
+      : null;
+  }
+
+  if (input.isImSession) {
+    return null;
+  }
+
+  switch (candidate) {
+    case "file":
+      return input.hasFilePreview ? "file" : null;
+    case "artifact":
+      return input.visibility.showArtifact && input.hasArtifactContent ? "artifact" : null;
+    case "diff":
+      return input.visibility.showDiff ? "diff" : null;
+    case "browser":
+      return input.visibility.showBrowser ? "browser" : null;
+    case "trace":
+      return input.visibility.showTrace ? "trace" : null;
+    case "terminal":
+      return input.visibility.showTerminal ? "terminal" : null;
+    default:
+      return null;
+  }
 }
 
 /**

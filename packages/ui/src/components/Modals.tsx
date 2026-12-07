@@ -163,6 +163,7 @@ export const ModalBackdrop: React.FC<{
   maxWidthClass?: string;
   dialogClassName?: string;
   bodyClassName?: string;
+  headerActions?: React.ReactNode;
   children: React.ReactNode;
 }> = ({
   title,
@@ -170,6 +171,7 @@ export const ModalBackdrop: React.FC<{
   maxWidthClass = "max-w-2xl",
   dialogClassName = "",
   bodyClassName = "slim-scroll flex-1 overflow-y-auto p-5 text-xs",
+  headerActions,
   children
 }) => {
   const ctxMenu = useOptionalContextMenu();
@@ -361,6 +363,7 @@ export const ModalBackdrop: React.FC<{
           className="flex shrink-0 items-center justify-between gap-2 px-5 py-3.5 border-b border-subtle"
         >
           <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={title}>{title}</h2>
+          {headerActions && <div className="flex shrink-0 items-center gap-1">{headerActions}</div>}
           <button
             type="button"
             aria-label="关闭弹窗"

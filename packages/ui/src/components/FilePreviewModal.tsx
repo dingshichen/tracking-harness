@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, Code, Copy, Eye, FileText, Loader2, RotateCcw } from "lucide-react";
+import { AlertCircle, Code, Copy, Eye, FileText, Loader2, RotateCcw, X } from "lucide-react";
 import {
   isMarkdownFilename,
   type WorkspaceFilePreviewResult
@@ -15,6 +15,12 @@ import {
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 
 function extractBaseName(filePath: string): string {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -52,6 +58,7 @@ export const FilePreviewModal: React.FC = () => {
   const [imgFailed, setImgFailed] = useState(false);
   const [viewMode, setViewMode] = useState<"preview" | "code">("preview");
   const [reloadNonce, setReloadNonce] = useState(0);
+  const { isExpanded } = useExpandedPane("file");
 
   useEffect(() => {
     if (!filePreviewTarget) {
@@ -129,10 +136,236 @@ export const FilePreviewModal: React.FC = () => {
   const isMarkdown = preview?.kind === "text" && isMarkdownFilename(displayName, displayMime);
   const imageDataUrl = buildImagePreviewDataUrl(preview);
 
+  const actionButtons = (
+    <div className="flex shrink-0 items-center gap-1.5">
+      {isMarkdown && (
+        <div className="flex items-center rounded-lg bg-hover p-0.5 text-[11px]">
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-pressed={viewMode === "preview"}
+            data-testid="file-preview-mode-rendered"
+            onClick={() => setViewMode("preview")}
+            className={`gap-1 rounded-md px-2 py-0.5 font-normal ${
+              viewMode === "preview" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
+            }`}
+          >
+            <Eye className="h-3 w-3" aria-hidden="true" />
+            <span>预览</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            aria-pressed={viewMode === "code"}
+            data-testid="file-preview-mode-source"
+            onClick={() => setViewMode("code")}
+            className={`gap-1 rounded-md px-2 py-0.5 font-normal ${
+              viewMode === "code" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
+            }`}
+          >
+            <Code className="h-3 w-3" aria-hidden="true" />
+            <span>源码</span>
+          </Button>
+        </div>
+      )}
+      {preview?.kind === "text" && typeof preview.textContent === "string" && (
+        <Button
+          variant="secondary"
+          size="xs"
+          aria-label="复制文件内容"
+          onClick={() =>
+            void copyTextToClipboard(preview.textContent ?? "", showToast, "已复制文件内容")
+          }
+        >
+          <Copy className="h-3 w-3" aria-hidden="true" />
+          <span>复制内容</span>
+        </Button>
+      )}
+      <Button
+        variant="secondary"
+        size="xs"
+        aria-label="复制路径"
+        onClick={() => void copyTextToClipboard(displayPath, showToast, "已复制文件路径")}
+      >
+        <Copy className="h-3 w-3" aria-hidden="true" />
+        <span>复制路径</span>
+      </Button>
+    </div>
+  );
+
+  const previewBody = loading ? (
+    <div
+      data-testid="file-preview-loading"
+      className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-subtle bg-sidebar text-fg-secondary ${
+        isExpanded ? "min-h-[240px] flex-1" : "min-h-[240px]"
+      }`}
+    >
+      <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
+      <span>正在加载预览...</span>
+    </div>
+  ) : errorMsg ? (
+    <div
+      data-testid="file-preview-error"
+      className={`flex flex-col items-center justify-center gap-3 rounded-xl border border-subtle bg-sidebar px-6 py-8 text-center ${
+        isExpanded ? "min-h-[220px] flex-1" : "min-h-[220px]"
+      }`}
+    >
+      <AlertCircle className="h-6 w-6 text-danger" aria-hidden="true" />
+      <div className="space-y-1">
+        <div className="text-sm font-medium text-fg">文件预览失败</div>
+        <div className="text-xs text-fg-secondary">{errorMsg}</div>
+      </div>
+      <Button
+        variant="secondary"
+        size="xs"
+        onClick={() => setReloadNonce((n) => n + 1)}
+      >
+        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>重试</span>
+      </Button>
+    </div>
+  ) : preview?.kind === "image" ? (
+    imageDataUrl && !imgFailed ? (
+      <div
+        className={`flex items-center justify-center overflow-auto rounded-xl border border-subtle bg-sidebar p-4 ${
+          isExpanded ? "min-h-[220px] flex-1" : "max-h-[65vh] min-h-[220px]"
+        }`}
+      >
+        <img
+          data-testid="file-preview-image"
+          src={imageDataUrl}
+          alt={displayName}
+          onError={() => setImgFailed(true)}
+          className={`max-w-full rounded-lg object-contain ${isExpanded ? "max-h-full" : "max-h-[60vh]"}`}
+        />
+      </div>
+    ) : (
+      <div
+        data-testid="file-preview-image-error"
+        className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-subtle bg-sidebar px-6 py-8 text-center ${
+          isExpanded ? "min-h-[220px] flex-1" : "min-h-[220px]"
+        }`}
+      >
+        <AlertCircle className="h-6 w-6 text-fg-muted" aria-hidden="true" />
+        <div className="text-sm font-medium text-fg">暂不支持预览</div>
+        <div className="text-xs text-fg-secondary">图片内容异常，暂不支持预览。</div>
+      </div>
+    )
+  ) : preview?.kind === "text" ? (
+    <div className={isExpanded ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
+      {isMarkdown && viewMode === "preview" ? (
+        <div
+          data-testid="file-preview-markdown"
+          className={`slim-scroll overflow-auto rounded-xl border border-subtle bg-canvas p-4 text-sm leading-relaxed text-fg ${
+            isExpanded ? "min-h-0 flex-1" : "max-h-[65vh]"
+          }`}
+        >
+          <MarkdownContent content={preview.textContent ?? ""} />
+        </div>
+      ) : (
+        <pre
+          data-testid="file-preview-text"
+          className={`font-code slim-scroll overflow-auto rounded-xl border border-subtle bg-sidebar p-4 text-xs leading-relaxed text-fg ${
+            isExpanded ? "min-h-0 flex-1" : "max-h-[65vh]"
+          }`}
+        >
+          {preview.textContent ?? ""}
+        </pre>
+      )}
+      {preview.truncated && (
+        <div className="shrink-0 text-[11px] text-fg-muted">
+          内容较长，当前仅展示前部分内容。
+        </div>
+      )}
+    </div>
+  ) : (
+    <div
+      data-testid="file-preview-unsupported"
+      className={`flex flex-col items-center justify-center gap-3 rounded-xl border border-subtle bg-sidebar px-6 py-8 text-center ${
+        isExpanded ? "min-h-[220px] flex-1" : "min-h-[220px]"
+      }`}
+    >
+      <FileText className="h-8 w-8 text-fg-muted" aria-hidden="true" />
+      <div className="space-y-1">
+        <div className="text-sm font-medium text-fg">暂不支持预览</div>
+        <div className="text-xs text-fg-secondary">
+          {preview?.reason || "暂不支持预览此文件类型。"}
+        </div>
+        <div className="font-code break-all pt-1 text-[11px] text-fg-muted">
+          {displayPath}
+          {displaySize ? ` · ${displaySize}` : ""}
+        </div>
+      </div>
+    </div>
+  );
+
+  if (isExpanded) {
+    return (
+      <section
+        aria-label="文件查看"
+        data-testid="file-preview-modal"
+        data-pane-expanded="true"
+        data-preview-kind={loading ? "loading" : errorMsg ? "error" : preview?.kind ?? "unknown"}
+        className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-elevated text-fg"
+      >
+        <header
+          data-testid="file-preview-expanded-header"
+          data-tauri-drag-region
+          className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-subtle px-3 text-xs select-none"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <ExpandedPaneLeftSidebarButton pane="file" />
+            <span className="min-w-0 truncate text-[13px] font-medium text-fg" title={displayName}>
+              {displayName}
+            </span>
+            <span
+              className="font-code hidden min-w-0 truncate text-[11px] text-fg-muted sm:inline"
+              title={displayPath}
+            >
+              {displayPath}
+            </span>
+            <Badge tone="neutral" size="xs" className="shrink-0">
+              {kindBadge}
+            </Badge>
+            {displaySize && (
+              <span className="shrink-0 text-[11px] text-fg-muted">{displaySize}</span>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {actionButtons}
+            <PaneExpandToggleButton pane="file" />
+            <Button
+              variant="ghost"
+              size="iconXs"
+              aria-label="关闭文件查看"
+              title="关闭"
+              onClick={closeFilePreview}
+              className="text-fg-secondary hover:text-fg"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+            <ExpandedPaneWindowControls pane="file" />
+          </div>
+        </header>
+
+        <div className="slim-scroll flex min-h-0 flex-1 flex-col overflow-auto p-4">
+          {previewBody}
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <ModalBackdrop title={displayName} onClose={closeFilePreview} maxWidthClass="max-w-4xl">
+    <ModalBackdrop
+      title={displayName}
+      headerActions={<PaneExpandToggleButton pane="file" />}
+      onClose={closeFilePreview}
+      maxWidthClass="max-w-4xl"
+    >
       <div
         data-testid="file-preview-modal"
+        data-pane-expanded="false"
         data-preview-kind={loading ? "loading" : errorMsg ? "error" : preview?.kind ?? "unknown"}
         className="space-y-3"
       >
@@ -152,151 +385,10 @@ export const FilePreviewModal: React.FC = () => {
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {isMarkdown && (
-              <div className="flex items-center rounded-lg bg-hover p-0.5 text-[11px]">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-pressed={viewMode === "preview"}
-                  data-testid="file-preview-mode-rendered"
-                  onClick={() => setViewMode("preview")}
-                  className={`gap-1 rounded-md px-2 py-0.5 font-normal ${
-                    viewMode === "preview" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
-                  }`}
-                >
-                  <Eye className="h-3 w-3" aria-hidden="true" />
-                  <span>预览</span>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  aria-pressed={viewMode === "code"}
-                  data-testid="file-preview-mode-source"
-                  onClick={() => setViewMode("code")}
-                  className={`gap-1 rounded-md px-2 py-0.5 font-normal ${
-                    viewMode === "code" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
-                  }`}
-                >
-                  <Code className="h-3 w-3" aria-hidden="true" />
-                  <span>源码</span>
-                </Button>
-              </div>
-            )}
-            {preview?.kind === "text" && typeof preview.textContent === "string" && (
-              <Button
-                variant="secondary"
-                size="xs"
-                aria-label="复制文件内容"
-                onClick={() =>
-                  void copyTextToClipboard(preview.textContent ?? "", showToast, "已复制文件内容")
-                }
-              >
-                <Copy className="h-3 w-3" aria-hidden="true" />
-                <span>复制内容</span>
-              </Button>
-            )}
-            <Button
-              variant="secondary"
-              size="xs"
-              aria-label="复制路径"
-              onClick={() => void copyTextToClipboard(displayPath, showToast, "已复制文件路径")}
-            >
-              <Copy className="h-3 w-3" aria-hidden="true" />
-              <span>复制路径</span>
-            </Button>
-          </div>
+          {actionButtons}
         </div>
 
-        {loading ? (
-          <div
-            data-testid="file-preview-loading"
-            className="flex min-h-[240px] flex-col items-center justify-center gap-2 rounded-xl border border-subtle bg-sidebar text-fg-secondary"
-          >
-            <Loader2 className="h-5 w-5 animate-spin text-accent" aria-hidden="true" />
-            <span>正在加载预览...</span>
-          </div>
-        ) : errorMsg ? (
-          <div
-            data-testid="file-preview-error"
-            className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-xl border border-subtle bg-sidebar px-6 py-8 text-center"
-          >
-            <AlertCircle className="h-6 w-6 text-danger" aria-hidden="true" />
-            <div className="space-y-1">
-              <div className="text-sm font-medium text-fg">文件预览失败</div>
-              <div className="text-xs text-fg-secondary">{errorMsg}</div>
-            </div>
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={() => setReloadNonce((n) => n + 1)}
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>重试</span>
-            </Button>
-          </div>
-        ) : preview?.kind === "image" ? (
-          imageDataUrl && !imgFailed ? (
-            <div className="flex max-h-[65vh] min-h-[220px] items-center justify-center overflow-auto rounded-xl border border-subtle bg-sidebar p-4">
-              <img
-                data-testid="file-preview-image"
-                src={imageDataUrl}
-                alt={displayName}
-                onError={() => setImgFailed(true)}
-                className="max-h-[60vh] max-w-full rounded-lg object-contain"
-              />
-            </div>
-          ) : (
-            <div
-              data-testid="file-preview-image-error"
-              className="flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-subtle bg-sidebar px-6 py-8 text-center"
-            >
-              <AlertCircle className="h-6 w-6 text-fg-muted" aria-hidden="true" />
-              <div className="text-sm font-medium text-fg">暂不支持预览</div>
-              <div className="text-xs text-fg-secondary">图片内容异常，暂不支持预览。</div>
-            </div>
-          )
-        ) : preview?.kind === "text" ? (
-          <div className="space-y-2">
-            {isMarkdown && viewMode === "preview" ? (
-              <div
-                data-testid="file-preview-markdown"
-                className="slim-scroll max-h-[65vh] overflow-auto rounded-xl border border-subtle bg-canvas p-4 text-sm leading-relaxed text-fg"
-              >
-                <MarkdownContent content={preview.textContent ?? ""} />
-              </div>
-            ) : (
-              <pre
-                data-testid="file-preview-text"
-                className="font-code slim-scroll max-h-[65vh] overflow-auto rounded-xl border border-subtle bg-sidebar p-4 text-xs leading-relaxed text-fg"
-              >
-                {preview.textContent ?? ""}
-              </pre>
-            )}
-            {preview.truncated && (
-              <div className="text-[11px] text-fg-muted">
-                内容较长，当前仅展示前部分内容。
-              </div>
-            )}
-          </div>
-        ) : (
-          <div
-            data-testid="file-preview-unsupported"
-            className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-xl border border-subtle bg-sidebar px-6 py-8 text-center"
-          >
-            <FileText className="h-8 w-8 text-fg-muted" aria-hidden="true" />
-            <div className="space-y-1">
-              <div className="text-sm font-medium text-fg">暂不支持预览</div>
-              <div className="text-xs text-fg-secondary">
-                {preview?.reason || "暂不支持预览此文件类型。"}
-              </div>
-              <div className="font-code break-all pt-1 text-[11px] text-fg-muted">
-                {displayPath}
-                {displaySize ? ` · ${displaySize}` : ""}
-              </div>
-            </div>
-          </div>
-        )}
+        {previewBody}
       </div>
     </ModalBackdrop>
   );

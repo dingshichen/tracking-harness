@@ -31,6 +31,12 @@ import {
   formatTraceSpanKindLabel
 } from "../utils/labels.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 
 function statusTone(
   status: string
@@ -107,6 +113,7 @@ export const TraceInspectorPane: React.FC = () => {
   const [promptFilter, setPromptFilter] = useState("");
   const [expandedMsgIndexes, setExpandedMsgIndexes] = useState<Record<number, boolean>>({});
   const [toolsExpanded, setToolsExpanded] = useState(false);
+  const { isExpanded } = useExpandedPane("trace");
 
   const activeRun = useMemo(() => {
     if (traceRuns.length === 0) return null;
@@ -192,11 +199,22 @@ export const TraceInspectorPane: React.FC = () => {
     <section
       aria-label="执行分析"
       data-testid="trace-inspector-pane"
-      className="flex h-full w-[48%] min-w-[260px] max-w-[720px] flex-col border-l border-subtle bg-elevated"
+      data-pane-expanded={isExpanded ? "true" : "false"}
+      className={
+        isExpanded
+          ? "flex h-full w-full min-w-0 flex-1 flex-col bg-elevated"
+          : "flex h-full w-[48%] min-w-[260px] max-w-[720px] flex-col border-l border-subtle bg-elevated"
+      }
     >
       {/* 1. 顶栏 */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle px-3 py-2 text-xs">
+      <header
+        data-tauri-drag-region={isExpanded ? true : undefined}
+        className={`flex shrink-0 items-center justify-between gap-2 border-b border-subtle px-3 text-xs ${
+          isExpanded ? "h-11" : "py-2"
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-2">
+          <ExpandedPaneLeftSidebarButton pane="trace" />
           <Activity className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span className="truncate font-semibold text-fg" data-testid="trace-pane-title">
             执行分析
@@ -239,6 +257,7 @@ export const TraceInspectorPane: React.FC = () => {
               className={`h-3.5 w-3.5 ${traceLoadingRunId ? "animate-spin" : ""}`}
             />
           </Button>
+          <PaneExpandToggleButton pane="trace" />
           <Button
             variant="ghost"
             size="iconXs"
@@ -248,6 +267,7 @@ export const TraceInspectorPane: React.FC = () => {
           >
             <X className="h-3.5 w-3.5" />
           </Button>
+          <ExpandedPaneWindowControls pane="trace" />
         </div>
       </header>
 

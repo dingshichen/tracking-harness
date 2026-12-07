@@ -31,6 +31,7 @@ import {
   runImContacts37Scenario,
   runImProfileAndNotificationsScenarios
 } from "./scenarios/16-im-contacts-profile-and-notifications.mjs";
+import { runPaneExpandLayoutScenarios } from "./scenarios/17-pane-expand-layout.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -71,6 +72,7 @@ export async function main() {
     await runImContacts37Scenario(ctx);
     await runUxBatchSecondScenarios(ctx);
     await runImProfileAndNotificationsScenarios(ctx);
+    await runPaneExpandLayoutScenarios(ctx);
 
     // 校验 harness-server /health
     const serverHealthRes = await fetch(`${serverUrl}/health`);

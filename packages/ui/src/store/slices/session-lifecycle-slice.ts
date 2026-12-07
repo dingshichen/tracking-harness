@@ -356,6 +356,9 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const prevActiveSession = resolveActiveSession(get());
     const prevWorktreePath = prevActiveSession?.worktree?.path;
     const preSelectState = get();
+    if (preSelectState.activeSessionId !== sessionId && preSelectState.expandedWorkbenchPane !== null) {
+      set({ expandedWorkbenchPane: null });
+    }
     const isBackgroundRevalidate = Boolean(
       options?.backgroundRevalidate && preSelectState.activeSessionId === sessionId
     );
@@ -745,6 +748,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
         imLibraryPreviewFile: nextImLibraryPreviewFile,
         activeDiffId: nextActiveDiffId,
+        expandedWorkbenchPane: isSameSession ? s.expandedWorkbenchPane : null,
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
         highlightedMessageId: null,

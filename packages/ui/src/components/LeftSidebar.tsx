@@ -1523,6 +1523,7 @@ export const LeftSidebar: React.FC = () => {
             variant="ghost"
             size="icon"
             title="收起左侧导航栏"
+            aria-label="收起左侧导航栏"
             onClick={toggleLeftSidebar}
           >
             <PanelLeftClose className="h-4 w-4" />

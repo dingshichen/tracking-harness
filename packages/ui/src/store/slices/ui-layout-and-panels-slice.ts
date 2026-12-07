@@ -14,6 +14,7 @@ import {
 import type {
   AvailableAppUpdateInfo,
   AuxPanelKind,
+  ExpandedWorkbenchPane,
   ImRightPanelTab,
   FilePreviewTarget,
   HarnessStoreSlice
@@ -60,6 +61,7 @@ type UiLayoutAndPanelsSliceKeys =
   | "rightInspectorOpen"
   | "viewDensity"
   | "openPanels"
+  | "expandedWorkbenchPane"
   | "activeArtifactId"
   | "activeArtifactFile"
   | "imLibraryPreviewArtifactId"
@@ -116,6 +118,8 @@ type UiLayoutAndPanelsSliceKeys =
   | "cycleViewDensity"
   | "setViewDensity"
   | "togglePanel"
+  | "setExpandedWorkbenchPane"
+  | "toggleExpandedWorkbenchPane"
   | "openBrowserPanel"
   | "setBrowserPaneMode"
   | "setTakeoverSurface"
@@ -181,6 +185,8 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   viewDensity: initialUiPrefs.viewDensity,
 
   openPanels: [],
+
+  expandedWorkbenchPane: null,
 
   activeArtifactId: null,
 
@@ -486,19 +492,30 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
     set((s) =>
       s.sideChatOpen
         ? { sideChatOpen: false, rightInspectorOpen: true }
-        : { rightInspectorOpen: !s.rightInspectorOpen }
+        : {
+            rightInspectorOpen: !s.rightInspectorOpen,
+            ...(s.rightInspectorOpen && s.expandedWorkbenchPane === "im-library"
+              ? { expandedWorkbenchPane: null }
+              : {})
+          }
     ),
 
   setRightInspectorOpen: (open: boolean) =>
-    set(() =>
+    set((s) =>
       open
         ? { rightInspectorOpen: true, sideChatOpen: false }
-        : { rightInspectorOpen: false }
+        : {
+            rightInspectorOpen: false,
+            ...(s.expandedWorkbenchPane === "im-library" ? { expandedWorkbenchPane: null } : {})
+          }
     ),
 
   setImRightPanelTab: (tab: ImRightPanelTab) =>
     set((s) => ({
       imRightPanelTab: tab,
+      ...(tab !== "library" && s.expandedWorkbenchPane === "im-library"
+        ? { expandedWorkbenchPane: null }
+        : {}),
       ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
         ? { imLibraryPreviewArtifactId: null }
         : {}),
@@ -512,6 +529,9 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       imRightPanelTab: tab,
       rightInspectorOpen: true,
       sideChatOpen: false,
+      ...(tab !== "library" && s.expandedWorkbenchPane === "im-library"
+        ? { expandedWorkbenchPane: null }
+        : {}),
       ...(tab !== "library" && s.imLibraryPreviewArtifactId !== null
         ? { imLibraryPreviewArtifactId: null }
         : {}),
@@ -530,9 +550,12 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
             rightInspectorOpen: true,
             sideChatOpen: false
           }
-        : s.imLibraryPreviewArtifactId !== null
-          ? { imLibraryPreviewArtifactId: null }
-          : {}
+        : {
+            ...(s.imLibraryPreviewArtifactId !== null ? { imLibraryPreviewArtifactId: null } : {}),
+            ...(s.expandedWorkbenchPane === "im-library" && s.imLibraryPreviewFile === null
+              ? { expandedWorkbenchPane: null }
+              : {})
+          }
     ),
 
   openImLibraryFile: (target: FilePreviewTarget | null) =>
@@ -545,9 +568,12 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
             rightInspectorOpen: true,
             sideChatOpen: false
           }
-        : s.imLibraryPreviewFile !== null
-          ? { imLibraryPreviewFile: null }
-          : {}
+        : {
+            ...(s.imLibraryPreviewFile !== null ? { imLibraryPreviewFile: null } : {}),
+            ...(s.expandedWorkbenchPane === "im-library" && s.imLibraryPreviewArtifactId === null
+              ? { expandedWorkbenchPane: null }
+              : {})
+          }
     ),
 
   setPermissionMode: async (mode: PermissionMode) => {
@@ -621,13 +647,22 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
 
   setViewDensity: (density: ViewDensity) => set({ viewDensity: density }),
 
+  setExpandedWorkbenchPane: (pane: ExpandedWorkbenchPane | null) =>
+    set({ expandedWorkbenchPane: pane }),
+
+  toggleExpandedWorkbenchPane: (pane: ExpandedWorkbenchPane) =>
+    set((s) => ({
+      expandedWorkbenchPane: s.expandedWorkbenchPane === pane ? null : pane
+    })),
+
   togglePanel: (panel: AuxPanelKind) => {
     if (isBotOrGroupSession(resolveActiveSession(get()))) {
       if (!get().openPanels.includes(panel)) {
         return;
       }
       set((s) => ({
-        openPanels: s.openPanels.filter((p) => p !== panel)
+        openPanels: s.openPanels.filter((p) => p !== panel),
+        expandedWorkbenchPane: null
       }));
       return;
     }
@@ -659,10 +694,20 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
           shouldRefreshVncTicket = true;
         }
 
+        const shouldClearExpanded =
+          s.expandedWorkbenchPane === "artifact" ||
+          (isCurrentlyVisible && s.expandedWorkbenchPane === panel) ||
+          (!isCurrentlyVisible &&
+            s.expandedWorkbenchPane !== null &&
+            s.expandedWorkbenchPane !== panel &&
+            s.expandedWorkbenchPane !== "terminal" &&
+            s.expandedWorkbenchPane !== "file");
+
         return {
           openPanels: nextPanels,
           activeArtifactId: null,
           activeArtifactFile: null,
+          ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
           ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
             ? clearConsumedCloudVncTicketOnHide(s)
             : {}),
@@ -675,13 +720,16 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       const nextPanels = exists
         ? s.openPanels.filter((p) => p !== panel)
         : [...s.openPanels, panel];
+      const shouldClearTerminalExpand =
+        panel === "terminal" && exists && s.expandedWorkbenchPane === "terminal";
       return {
         openPanels:
           s.activeArtifactId || s.activeArtifactFile
             ? stripRightSplitPanels(nextPanels)
             : nextPanels,
         activeArtifactId: s.activeArtifactId,
-        activeArtifactFile: s.activeArtifactFile
+        activeArtifactFile: s.activeArtifactFile,
+        ...(shouldClearTerminalExpand ? { expandedWorkbenchPane: null } : {})
       };
     });
     if (shouldRefreshVncTicket) {
@@ -721,6 +769,9 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         openPanels: [...stripRightSplitPanels(s.openPanels), "browser"],
         activeArtifactId: null,
         activeArtifactFile: null,
+        ...(s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "browser"
+          ? { expandedWorkbenchPane: null }
+          : {}),
         browserAutoOpenedForTakeover: isTakeover
           ? s.browserAutoOpenedForTakeover || !wasVisible
           : false,
@@ -902,10 +953,15 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       const isTakeoverState =
         s.pendingInterrupt?.kind === "takeover" ||
         s.activeSessionStatus === "awaiting_takeover";
+      const shouldClearExpanded =
+        artifactId === null
+          ? s.expandedWorkbenchPane === "artifact"
+          : s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "artifact";
       return {
         activeArtifactId: artifactId,
         activeArtifactFile: null,
         openPanels: artifactId ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
         ...(artifactId && wasBrowserVisible && isTakeoverState
           ? clearConsumedCloudVncTicketOnHide(s)
           : {})
@@ -926,10 +982,15 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       const isTakeoverState =
         s.pendingInterrupt?.kind === "takeover" ||
         s.activeSessionStatus === "awaiting_takeover";
+      const shouldClearExpanded =
+        target === null
+          ? s.expandedWorkbenchPane === "artifact"
+          : s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "artifact";
       return {
         activeArtifactId: null,
         activeArtifactFile: target,
         openPanels: target ? stripRightSplitPanels(s.openPanels) : s.openPanels,
+        ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
         ...(target && wasBrowserVisible && isTakeoverState
           ? clearConsumedCloudVncTicketOnHide(s)
           : {})
@@ -949,10 +1010,15 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       const isTakeoverState =
         s.pendingInterrupt?.kind === "takeover" ||
         s.activeSessionStatus === "awaiting_takeover";
+      const shouldClearExpanded =
+        diffId === null
+          ? s.expandedWorkbenchPane === "diff"
+          : s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "diff";
       return {
         activeDiffId: diffId,
         activeArtifactId: diffId ? null : s.activeArtifactId,
         activeArtifactFile: diffId ? null : s.activeArtifactFile,
+        ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
         openPanels: diffId
           ? [...stripRightSplitPanels(s.openPanels), "diff"]
           : s.openPanels.filter((p) => p !== "diff"),
@@ -970,6 +1036,9 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
     set((s) => ({
       activeArtifactId: null,
       activeArtifactFile: null,
+      ...(s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "trace"
+        ? { expandedWorkbenchPane: null }
+        : {}),
       openPanels: [...stripRightSplitPanels(s.openPanels), "trace"],
       ...(runId ? { selectedTraceRunId: runId } : {})
     }));
@@ -1174,12 +1243,24 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         imLibraryPreviewArtifactId: null,
         imRightPanelTab: "library",
         rightInspectorOpen: true,
-        sideChatOpen: false
+        sideChatOpen: false,
+        ...(state.expandedWorkbenchPane !== null && state.expandedWorkbenchPane !== "im-library"
+          ? { expandedWorkbenchPane: null }
+          : {})
       });
       return;
     }
-    set({ filePreviewTarget: target });
+    set((s) => ({
+      filePreviewTarget: target,
+      ...(s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "file"
+        ? { expandedWorkbenchPane: null }
+        : {})
+    }));
   },
 
-  closeFilePreview: () => set({ filePreviewTarget: null })
+  closeFilePreview: () =>
+    set((s) => ({
+      filePreviewTarget: null,
+      ...(s.expandedWorkbenchPane === "file" ? { expandedWorkbenchPane: null } : {})
+    }))
 });

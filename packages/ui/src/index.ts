@@ -7,6 +7,7 @@ export * from "./components/WorkbenchLayout.js";
 export * from "./components/LoginView.js";
 export * from "./components/DesktopUpdateBanner.js";
 export * from "./components/DesktopWindowControls.js";
+export * from "./components/PaneExpandControls.js";
 export * from "./components/LeftSidebar.js";
 export * from "./components/ContactsPopover.js";
 export * from "./components/ChatArtifactCard.js";

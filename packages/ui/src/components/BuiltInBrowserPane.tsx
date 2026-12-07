@@ -25,6 +25,12 @@ import {
   getTakeoverNextStepHint
 } from "../utils/labels.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 
 const LOCAL_PREVIEW_PRESETS = [
   {
@@ -123,6 +129,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
   const copyTimerRef = useRef<number | null>(null);
   const addressInputId = useId();
   const urlErrorId = useId();
+  const { isExpanded } = useExpandedPane("browser");
 
   const takeoverInterrupt = pendingInterrupt?.kind === "takeover" ? pendingInterrupt : null;
   const isTakeoverActive =
@@ -321,10 +328,21 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
       aria-label="内置浏览器"
       data-testid="browser-takeover-pane"
       data-takeover-active={isTakeoverActive ? "true" : "false"}
-      className="flex h-full w-[420px] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+      data-pane-expanded={isExpanded ? "true" : "false"}
+      className={
+        isExpanded
+          ? "flex h-full w-full min-w-0 flex-1 flex-col bg-elevated"
+          : "flex h-full w-[420px] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+      }
     >
-      <header className="flex h-10 shrink-0 items-center justify-between gap-2 px-3 text-xs border-b border-subtle">
+      <header
+        data-tauri-drag-region={isExpanded ? true : undefined}
+        className={`flex shrink-0 items-center justify-between gap-2 px-3 text-xs border-b border-subtle ${
+          isExpanded ? "h-11" : "h-10"
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-1.5">
+          <ExpandedPaneLeftSidebarButton pane="browser" />
           {isTakeoverActive ? (
             takeoverSurface === "desktop" ? (
               <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
@@ -377,6 +395,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             </div>
           )}
 
+          <PaneExpandToggleButton pane="browser" />
+
           {isTakeoverActive ? (
             <button
               type="button"
@@ -399,6 +419,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
+
+          <ExpandedPaneWindowControls pane="browser" />
         </div>
       </header>
 
@@ -552,6 +574,21 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
             >
               <Home className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="browser-open-external-btn"
+              disabled={!activeUrl || activeUrl === "about:blank" || !platformBridge.openExternalUrl}
+              title="外部打开"
+              aria-label="在外部浏览器打开"
+              onClick={() => {
+                if (activeUrl && activeUrl !== "about:blank") {
+                  void platformBridge.openExternalUrl?.(activeUrl);
+                }
+              }}
+              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
+            >
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
           {urlError && (

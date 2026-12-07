@@ -116,6 +116,7 @@ export function registerUiWorkbenchHooks(): void {
       sideChatLoading: false,
       sideChatModelWarning: false,
       openPanels: [],
+      expandedWorkbenchPane: null,
       activeArtifactId: null,
       sessionsLoading: false,
       isShowingCachedBucket: false,
