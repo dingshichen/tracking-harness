@@ -658,6 +658,8 @@ export const CLOUD_CUSTOM_MCP_DISABLED_REASON =
 export const CLOUD_ONE_CLICK_GITHUB_ID = "github";
 export const CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID = "cloud-one-click:github";
 export const DEFAULT_GITHUB_REMOTE_MCP_URL = "https://api.githubcopilot.com/mcp/";
+export const DEFAULT_GITHUB_GIT_BASE_URL = "https://github.com";
+export const CLOUD_ONE_CLICK_GITHUB_GIT_BASE_URL_KEY = "githubGitBaseUrl";
 
 /**
  * 云端一键连接白名单校验附加选项（支持服务端受信任端点覆盖校验）。

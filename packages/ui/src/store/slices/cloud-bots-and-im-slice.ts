@@ -220,7 +220,10 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     const created = await client.call("bot.create", {
       name: input.name.trim(),
       instructions: input.instructions,
-      ...(input.avatar ? { avatar: input.avatar } : {})
+      ...(input.avatar ? { avatar: input.avatar } : {}),
+      ...(input.allowOwnerConnections !== undefined
+        ? { allowOwnerConnections: input.allowOwnerConnections }
+        : {})
     });
     storeRuntime.cloudBotRefreshSeq += 1;
     storeRuntime.deletedBotIds.delete(created.bot.id);
@@ -254,6 +257,9 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
         instructions: updated.instructions,
         dmSessionId: updated.dmSessionId,
         ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+        ...(updated.allowOwnerConnections !== undefined
+          ? { allowOwnerConnections: updated.allowOwnerConnections }
+          : {}),
         ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
         ...(updated.sharedUserIds !== undefined ? { sharedUserIds: updated.sharedUserIds } : {}),
         createdAt: updated.createdAt,
@@ -271,6 +277,9 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
                     ...(updated.avatar ? { avatar: updated.avatar } : {}),
                     dmSessionId: updated.dmSessionId,
                     ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
+                    ...(updated.allowOwnerConnections !== undefined
+                      ? { allowOwnerConnections: updated.allowOwnerConnections }
+                      : {}),
                     ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
                     ...(updated.sharedUserIds !== undefined
                       ? { sharedUserIds: updated.sharedUserIds }

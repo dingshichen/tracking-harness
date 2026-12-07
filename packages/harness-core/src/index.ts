@@ -11,6 +11,7 @@ export * from "./models/builtin-model-catalog.js";
 export * from "./models/model-catalog-sync.js";
 export * from "./models/mock-model.js";
 export * from "./mcp/mcp-manager.js";
+export * from "./mcp/github-git-proxy.js";
 export * from "./middleware/context-telemetry.js";
 export * from "./middleware/context-compaction.js";
 export * from "./middleware/clarifying-cards.js";

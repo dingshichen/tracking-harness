@@ -26,6 +26,7 @@ export interface BotRow extends Record<string, unknown> {
   dm_session_id: string;
   runtime_space_id: string;
   share_scope?: BotShareScope;
+  allow_owner_connections?: boolean;
   avatar_kind?: "preset" | "upload";
   avatar_preset_id?: string | null;
   avatar_color?: string | null;
@@ -246,6 +247,9 @@ export function mapBotSummary(
     instructions: row.instructions ?? "",
     dmSessionId: dmSessionIdOverride ?? row.dm_session_id,
     ...(isOwner !== undefined ? { isOwner } : {}),
+    ...(isOwner === true
+      ? { allowOwnerConnections: row.allow_owner_connections !== false }
+      : {}),
     shareScope: row.share_scope ?? "private",
     ...(sharedUserIds ? { sharedUserIds } : {}),
     createdAt: toIso(row.created_at),

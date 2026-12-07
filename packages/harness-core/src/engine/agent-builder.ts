@@ -17,6 +17,8 @@ import {
   type HarnessEventEnvelope,
   type HarnessSettings,
   type IHarnessDriver,
+  type ManagedRuntimeContext,
+  type McpServerConfig,
   type ModelConfig,
   type PermissionMode,
   type SessionSummary
@@ -52,6 +54,11 @@ import {
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
 import { createEnhancedFilesystemMiddleware } from "../middleware/enhanced-filesystem.js";
 import { createExecutionTracerMiddleware } from "../middleware/execution-tracer.js";
+import {
+  GitHubGitProxy,
+  wrapShellDriverWithGitHubProxy,
+  type GitHubGitProxyRouteHandle
+} from "../mcp/github-git-proxy.js";
 import { createPlanModeMiddleware } from "../middleware/plan-mode.js";
 import { createSteeringMiddleware } from "../middleware/steering.js";
 import { createHarnessTodoListMiddleware, createToolCallLimitMiddleware } from "../middleware/todo-sync.js";
@@ -99,6 +106,7 @@ export class SessionAgentBuilder {
   private readonly webToolsFetchImpl?: typeof fetch;
   private readonly autoClassifierModel?: BaseChatModel | null;
   private readonly autoClassifierTimeoutMs?: number;
+  private readonly githubGitProxy?: GitHubGitProxy;
 
   constructor(deps: {
     driver: IHarnessDriver;
@@ -111,6 +119,7 @@ export class SessionAgentBuilder {
     webToolsFetchImpl?: typeof fetch;
     autoClassifierModel?: BaseChatModel | null;
     autoClassifierTimeoutMs?: number;
+    githubGitProxy?: GitHubGitProxy;
   }) {
     this.driver = deps.driver;
     this.runtimeState = deps.runtimeState;
@@ -123,6 +132,36 @@ export class SessionAgentBuilder {
     this.webToolsFetchImpl = deps.webToolsFetchImpl;
     this.autoClassifierModel = deps.autoClassifierModel;
     this.autoClassifierTimeoutMs = deps.autoClassifierTimeoutMs;
+    this.githubGitProxy = deps.githubGitProxy;
+  }
+
+  private async prepareShellDriverWithGitHubProxy(
+    allowedMcpServers: readonly McpServerConfig[],
+    effectiveCtx: ManagedRuntimeContext | null | undefined
+  ): Promise<{ shellDriver: IHarnessDriver["shell"]; disposeProxy?: () => Promise<void> }> {
+    if (!this.githubGitProxy) {
+      return { shellDriver: this.driver.shell };
+    }
+    const ghServer = this.settingsService.resolveActiveGitHubOneClickServer(
+      allowedMcpServers,
+      effectiveCtx
+    );
+    if (!ghServer) {
+      return { shellDriver: this.driver.shell };
+    }
+    const routeHandle: GitHubGitProxyRouteHandle = await this.githubGitProxy.registerRoute({
+      resolveAuthHeader: () => this.mcpService.resolveMcpOAuthHeader(ghServer, effectiveCtx),
+      reportExpired: (reason) =>
+        this.mcpService.reportCloudConnectionExpired(ghServer.id, reason, effectiveCtx),
+      upstreamBaseUrl: this.settingsService.getGitHubGitBaseUrl(effectiveCtx),
+      fetchImpl: createResilientGatewayFetch(
+        this.webToolsFetchImpl ?? this.modelService.getBaseFactoryOptions().fetchImpl ?? fetch
+      )
+    });
+    return {
+      shellDriver: wrapShellDriverWithGitHubProxy(this.driver.shell, routeHandle.proxyBaseUrl),
+      disposeProxy: routeHandle.dispose
+    };
   }
 
   async buildAgentForSession(
@@ -434,9 +473,12 @@ export class SessionAgentBuilder {
       }
     });
 
+    const { shellDriver: effectiveShellDriver, disposeProxy: disposeSessionGitProxy } =
+      await this.prepareShellDriverWithGitHubProxy(allowedMcpServers, managedCtx);
+
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
-      this.driver.shell,
+      effectiveShellDriver,
       this.storeAdapter,
       skillsSource,
       memoriesSource
@@ -646,7 +688,12 @@ export class SessionAgentBuilder {
       modelConfig,
       telemetryBaseOptions,
       existingEvents,
-      cleanupMcp: mcpToolset.close
+      cleanupMcp: async () => {
+        await Promise.allSettled([
+          mcpToolset.close(),
+          ...(disposeSessionGitProxy ? [disposeSessionGitProxy()] : [])
+        ]);
+      }
     };
   }
 
@@ -706,7 +753,7 @@ export class SessionAgentBuilder {
       const srv = allowedMcpServers.find((s) => s.id === failure.serverId);
       if (
         srv &&
-        this.settingsService.isCloudManagedSandbox(effectiveCtx) &&
+        effectiveCtx?.managed &&
         isCloudOneClickMcpServer(
           srv,
           this.settingsService.getCloudOneClickValidationOptions(effectiveCtx)
@@ -751,9 +798,12 @@ export class SessionAgentBuilder {
         }
       : undefined;
 
+    const { shellDriver: workerShellDriver, disposeProxy: disposeWorkerGitProxy } =
+      await this.prepareShellDriverWithGitHubProxy(allowedMcpServers, effectiveCtx);
+
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
-      this.driver.shell,
+      workerShellDriver,
       this.storeAdapter,
       skillsSource,
       undefined
@@ -864,7 +914,12 @@ export class SessionAgentBuilder {
     return {
       invoke: (invokeInput, config) =>
         (agent as unknown as { invoke: BuiltWorkerAgent["invoke"] }).invoke(invokeInput, config),
-      cleanup: mcpToolset.close
+      cleanup: async () => {
+        await Promise.allSettled([
+          mcpToolset.close(),
+          ...(disposeWorkerGitProxy ? [disposeWorkerGitProxy()] : [])
+        ]);
+      }
     };
   }
 }

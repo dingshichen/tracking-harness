@@ -1,7 +1,11 @@
 import {
   CLOUD_CUSTOM_MCP_DISABLED_REASON,
+  CLOUD_ONE_CLICK_GITHUB_GIT_BASE_URL_KEY,
+  CLOUD_ONE_CLICK_GITHUB_ID,
+  CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID,
   computeProjectMcpOverride,
   DEFAULT_ALLOW_REMOTE_CONTROL,
+  DEFAULT_GITHUB_GIT_BASE_URL,
   evaluateCloudMcpServer,
   evaluateMcpSandboxPolicy,
   filterCloudAllowedMcpServers,
@@ -193,6 +197,29 @@ export class SettingsAndPolicyService {
     return ghUrl ? { allowedGithubUrl: ghUrl } : undefined;
   }
 
+  getGitHubGitBaseUrl(overrideCtx?: ManagedRuntimeContext | null): string {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    const override = ctx?.cloudOneClickEndpoints?.[CLOUD_ONE_CLICK_GITHUB_GIT_BASE_URL_KEY]?.trim();
+    return override || DEFAULT_GITHUB_GIT_BASE_URL;
+  }
+
+  resolveActiveGitHubOneClickServer(
+    allowedMcpServers: readonly McpServerConfig[],
+    overrideCtx?: ManagedRuntimeContext | null
+  ): McpServerConfig | undefined {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (!ctx?.managed || !ctx.llmToken?.trim() || !ctx.mcpOAuthGatewayBaseUrl?.trim()) {
+      return undefined;
+    }
+    const validationOpts = this.getCloudOneClickValidationOptions(ctx);
+    return allowedMcpServers.find(
+      (srv) =>
+        srv.enabled &&
+        srv.id === CLOUD_ONE_CLICK_GITHUB_ID &&
+        isCloudOneClickMcpServer(srv, validationOpts)
+    );
+  }
+
   getEffectiveMcpSecurityPolicy(): McpSecurityPolicy | undefined {
     if (
       this.managedContext?.managed === true &&
@@ -228,20 +255,53 @@ export class SettingsAndPolicyService {
     overrideCtx?: ManagedRuntimeContext | null
   ): McpServerConfig[] {
     const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
-    if (this.isCloudManagedSandbox(overrideCtx) && Array.isArray(ctx?.cloudConnections)) {
+    const isCloud = this.isCloudManagedSandbox(overrideCtx);
+    const validationOpts = this.getCloudOneClickValidationOptions(overrideCtx);
+    const activeCloudConnections = Array.isArray(ctx?.cloudConnections)
+      ? ctx.cloudConnections.filter((srv) => isCloudOneClickMcpServer(srv, validationOpts))
+      : [];
+    const activeCloudIds = new Set(activeCloudConnections.map((s) => s.id));
+
+    if (ctx?.managed && (isCloud || activeCloudConnections.length > 0)) {
       const prefDisabled = new Set(
-        settings.mcpServers.filter((s) => !s.enabled).map((s) => s.id)
+        settings.mcpServers
+          .filter(
+            (s) =>
+              !s.enabled &&
+              (isCloud || s.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID)
+          )
+          .map((s) => s.id)
+      );
+      const customConflictIds = new Set(
+        isCloud
+          ? []
+          : settings.mcpServers
+              .filter(
+                (s) =>
+                  s.id === CLOUD_ONE_CLICK_GITHUB_ID &&
+                  s.templateId !== CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID
+              )
+              .map((s) => s.id)
       );
       const merged = new Map<string, McpServerConfig>();
       for (const srv of settings.mcpServers) {
+        // 清理已断开的本地残留云端一键连接记录，避免断开后继续生效
+        if (
+          !isCloud &&
+          srv.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID &&
+          !activeCloudIds.has(srv.id)
+        ) {
+          continue;
+        }
         if (srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed) {
           merged.set(srv.id, srv);
         }
       }
-      for (const srv of ctx.cloudConnections) {
+      for (const srv of activeCloudConnections) {
         if (
           srv.enabled &&
           !prefDisabled.has(srv.id) &&
+          !customConflictIds.has(srv.id) &&
           this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
         ) {
           merged.set(srv.id, srv);
@@ -249,9 +309,17 @@ export class SettingsAndPolicyService {
       }
       return Array.from(merged.values());
     }
-    return settings.mcpServers.filter(
-      (srv) => srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed
-    );
+
+    return settings.mcpServers.filter((srv) => {
+      if (
+        ctx?.managed &&
+        !isCloud &&
+        srv.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID
+      ) {
+        return false;
+      }
+      return srv.enabled && this.checkMcpSandboxPolicy(srv, overrideCtx).allowed;
+    });
   }
 
   buildManagedCatalogSettings(
@@ -346,16 +414,54 @@ export class SettingsAndPolicyService {
             ? ctx.defaultModelId
             : enabledPool[0]?.id ?? "");
 
+    const validationOpts = this.getCloudOneClickValidationOptions(ctx);
+    const activeCloudConnections = Array.isArray(ctx.cloudConnections)
+      ? ctx.cloudConnections.filter((c) => isCloudOneClickMcpServer(c, validationOpts))
+      : [];
+    const activeCloudById = new Map(activeCloudConnections.map((c) => [c.id, c]));
+
     let nextMcpServers = base.mcpServers;
-    if (isCloudCtx && Array.isArray(ctx.cloudConnections) && ctx.cloudConnections.length > 0) {
-      const validationOpts = this.getCloudOneClickValidationOptions(ctx);
-      const existingIds = new Set(nextMcpServers.map((s) => s.id));
-      const appended = ctx.cloudConnections.filter(
-        (c) => !existingIds.has(c.id) && isCloudOneClickMcpServer(c, validationOpts)
-      );
-      if (appended.length > 0) {
-        nextMcpServers = [...nextMcpServers, ...appended];
+    if (isCloudCtx) {
+      if (activeCloudConnections.length > 0) {
+        const existingIds = new Set(nextMcpServers.map((s) => s.id));
+        const appended = activeCloudConnections.filter((c) => !existingIds.has(c.id));
+        if (appended.length > 0) {
+          nextMcpServers = [...nextMcpServers, ...appended];
+        }
       }
+    } else {
+      // 本地受控模式：自动同步并合并已连接的云端一键连接，同时保留用户原有自定义同 ID 连接与本地启停偏好
+      const replaced: McpServerConfig[] = [];
+      const seenIds = new Set<string>();
+      for (const srv of nextMcpServers) {
+        if (srv.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID) {
+          const live = activeCloudById.get(srv.id);
+          if (!live) {
+            // 云端已断开时自动剔除本地缓存的残留一键连接项
+            continue;
+          }
+          seenIds.add(srv.id);
+          replaced.push({
+            ...live,
+            enabled: srv.enabled,
+            toolCount: srv.toolCount ?? live.toolCount,
+            ...(srv.resourceCount !== undefined ? { resourceCount: srv.resourceCount } : {}),
+            ...(srv.promptCount !== undefined ? { promptCount: srv.promptCount } : {}),
+            ...(srv.lastTestedAt ? { lastTestedAt: srv.lastTestedAt } : {}),
+            ...(srv.lastTestStatus ? { lastTestStatus: srv.lastTestStatus } : {}),
+            ...(srv.lastTestError ? { lastTestError: srv.lastTestError } : {})
+          });
+          continue;
+        }
+        seenIds.add(srv.id);
+        replaced.push(srv);
+      }
+      for (const live of activeCloudConnections) {
+        if (!seenIds.has(live.id)) {
+          replaced.push(live);
+        }
+      }
+      nextMcpServers = replaced;
     }
 
     return {

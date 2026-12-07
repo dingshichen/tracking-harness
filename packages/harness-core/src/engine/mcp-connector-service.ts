@@ -361,13 +361,12 @@ export class McpConnectorService {
     }
     const allMcpWarnings = [...mcpToolset.failures, ...mcpToolset.partialFailures];
     const cloudValidationOpts = this.settingsService.getCloudOneClickValidationOptions();
-    const isCloudSandbox = this.settingsService.isCloudManagedSandbox();
     const managedContext = this.settingsService.getManagedContext();
     const normalizedWarnings = await Promise.all(
       allMcpWarnings.map(async (f) => {
         const srv = allowedMcpServers.find((s) => s.id === f.serverId);
         if (
-          isCloudSandbox &&
+          managedContext?.managed &&
           srv &&
           isCloudOneClickMcpServer(srv, cloudValidationOpts) &&
           this.isAuthFailureError(f.error)
@@ -408,8 +407,17 @@ export class McpConnectorService {
     if (isCloudSandbox && hasDisallowedCloudMcpServers(raw.mcpServers, cloudValidationOpts)) {
       throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
     }
+    const managedContext = this.settingsService.getManagedContext();
     const target = raw.mcpServers.find((s) => s.id === id);
     if (!target) {
+      const cloudMatch = managedContext?.cloudConnections?.find(
+        (s) => s.id === id && isCloudOneClickMcpServer(s, cloudValidationOpts)
+      );
+      if (cloudMatch) {
+        const nextServers = [...raw.mcpServers, { ...cloudMatch, enabled }];
+        const updated = await this.settingsService.updateSettings({ mcpServers: nextServers });
+        return updated.mcpServers.find((s) => s.id === id)!;
+      }
       if (isCloudSandbox) {
         throw new Error(CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
@@ -434,17 +442,17 @@ export class McpConnectorService {
   }): Promise<McpTestResult> {
     const raw = await this.settingsService.getRawSettings();
     const isCloudSandbox = this.settingsService.isCloudManagedSandbox();
-    const cloudValidationOpts = isCloudSandbox
-      ? this.settingsService.getCloudOneClickValidationOptions()
-      : undefined;
+    const cloudValidationOpts = this.settingsService.getCloudOneClickValidationOptions();
     const managedContext = this.settingsService.getManagedContext();
     const persistedExistingById = input.id
       ? raw.mcpServers.find((s) => s.id === input.id)
       : undefined;
     const existingById =
       persistedExistingById ??
-      (isCloudSandbox && input.id
-        ? managedContext?.cloudConnections?.find((s) => s.id === input.id)
+      (input.id
+        ? managedContext?.cloudConnections?.find(
+            (s) => s.id === input.id && isCloudOneClickMcpServer(s, cloudValidationOpts)
+          )
         : undefined);
     const target = input.server
       ? restoreMaskedMcpSecrets(
@@ -498,7 +506,7 @@ export class McpConnectorService {
     let result = rawResult;
     if (
       !result.ok &&
-      isCloudSandbox &&
+      managedContext?.managed &&
       isCloudOneClickMcpServer(target, cloudValidationOpts) &&
       this.isAuthFailureError(result.error ?? "")
     ) {

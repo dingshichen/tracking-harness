@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 import {
   buildCloudGitHubMcpServerConfig,
+  CLOUD_ONE_CLICK_GITHUB_GIT_BASE_URL_KEY,
   CLOUD_ONE_CLICK_GITHUB_ID,
+  DEFAULT_GITHUB_GIT_BASE_URL,
   DEFAULT_GITHUB_REMOTE_MCP_URL,
   type CloudConnectionAuthMethod,
   type CloudConnectionProviderId,
@@ -30,6 +32,7 @@ export interface GitHubCloudConnectionConfig {
   tokenUrl?: string;
   apiBaseUrl?: string;
   mcpUrl?: string;
+  gitBaseUrl?: string;
   scopes?: string[];
 }
 
@@ -176,6 +179,7 @@ export class CloudConnectionService {
     tokenUrl: string;
     apiBaseUrl: string;
     mcpUrl: string;
+    gitBaseUrl: string;
     scopes: string[];
   };
 
@@ -212,6 +216,13 @@ export class CloudConnectionService {
         process.env.GITHUB_MCP_URL ??
         DEFAULT_GITHUB_REMOTE_MCP_URL
       ).trim(),
+      gitBaseUrl: (
+        cfg.gitBaseUrl ??
+        process.env.GITHUB_GIT_BASE_URL ??
+        DEFAULT_GITHUB_GIT_BASE_URL
+      )
+        .trim()
+        .replace(/\/+$/, ""),
       scopes:
         cfg.scopes && cfg.scopes.length > 0
           ? cfg.scopes
@@ -227,10 +238,14 @@ export class CloudConnectionService {
   }
 
   getAllowedEndpointsMap(): Record<string, string> | undefined {
+    const out: Record<string, string> = {};
     if (this.github.mcpUrl !== DEFAULT_GITHUB_REMOTE_MCP_URL) {
-      return { [CLOUD_ONE_CLICK_GITHUB_ID]: this.github.mcpUrl };
+      out[CLOUD_ONE_CLICK_GITHUB_ID] = this.github.mcpUrl;
     }
-    return undefined;
+    if (this.github.gitBaseUrl && this.github.gitBaseUrl !== DEFAULT_GITHUB_GIT_BASE_URL) {
+      out[CLOUD_ONE_CLICK_GITHUB_GIT_BASE_URL_KEY] = this.github.gitBaseUrl;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
   }
 
   getGitHubMcpUrl(): string {

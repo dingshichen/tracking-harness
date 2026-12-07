@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   BUILTIN_MCP_TEMPLATES,
+  CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID,
   filterCloudAllowedMcpServers,
   isMaskedMcpValue,
   isSafeMcpEnvReferenceValue,
@@ -236,6 +237,7 @@ export interface CloudOneClickConnectionItem {
   accountLabel?: string;
   busy?: boolean;
   errorText?: string | null;
+  oauthAvailable?: boolean;
   patFallbackAvailable?: boolean;
   onConnect?: () => void;
   onDisconnect?: () => void;
@@ -317,7 +319,10 @@ export const CloudOneClickConnectionsView: React.FC<{
           !isConnected &&
           !isPatOpen &&
           Boolean(item.patFallbackAvailable && item.onSubmitPat) &&
-          (isPending || effStatus === "error" || Boolean(item.errorText));
+          (item.oauthAvailable === false ||
+            isPending ||
+            effStatus === "error" ||
+            Boolean(item.errorText));
         const patBusy = Boolean(patBusyById[item.id]);
         const patError = patErrorById[item.id];
 
@@ -793,11 +798,10 @@ export const SettingsMcpSection: React.FC<{
       return;
     }
     if (authStatus === "authenticated") {
-      if (executionMode === "cloud") {
-        if (!hasExternalCloudConnections) {
-          void loadCloudConnections();
-        }
-      } else {
+      if (!hasExternalCloudConnections) {
+        void loadCloudConnections();
+      }
+      if (executionMode !== "cloud") {
         void loadMcpOAuthConnections();
       }
     }
@@ -830,74 +834,75 @@ export const SettingsMcpSection: React.FC<{
     }
   }, [mcpFormOpen]);
 
-  if (executionMode === "cloud") {
-    const resolvedCloudItems: readonly CloudOneClickConnectionItem[] =
-      cloudConnections !== undefined
-        ? cloudConnections
-        : authStatus === "authenticated"
-          ? (storeCloudConnections.length > 0
-              ? storeCloudConnections
-              : [
-                  {
-                    id: "github" as const,
-                    name: "GitHub",
-                    status: "disconnected" as const,
-                    connected: false,
-                    accountLabel: null,
-                    accountLogin: null,
-                    accountName: null,
-                    accountAvatarUrl: null,
-                    authMethod: null,
-                    oauthAvailable: true,
-                    patFallbackAvailable: true,
-                    lastError: null,
-                    updatedAt: null
-                  }
-                ]
-            ).map((conn) => ({
-              id: conn.id,
-              name: conn.name,
-              connected: conn.connected,
-              status: conn.status,
-              accountLabel: conn.accountLabel ?? undefined,
-              busy: Boolean(cloudBusyById[conn.id]),
-              errorText: cloudErrorById[conn.id] ?? conn.lastError ?? null,
-              patFallbackAvailable: conn.patFallbackAvailable,
-              onConnect: () => {
-                setCloudBusyById((prev) => ({ ...prev, [conn.id]: true }));
-                setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
-                void startCloudConnectionOAuth(conn.id)
-                  .catch((err) => {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    setCloudErrorById((prev) => ({ ...prev, [conn.id]: msg }));
-                  })
-                  .finally(() => {
-                    setCloudBusyById((prev) => ({ ...prev, [conn.id]: false }));
-                  });
-              },
-              onDisconnect: () => {
-                setCloudBusyById((prev) => ({ ...prev, [conn.id]: true }));
-                setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
-                void disconnectCloudConnection(conn.id)
-                  .then(() => {
-                    showToast(`已断开 ${conn.name}`);
-                  })
-                  .catch((err) => {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    setCloudErrorById((prev) => ({ ...prev, [conn.id]: msg }));
-                  })
-                  .finally(() => {
-                    setCloudBusyById((prev) => ({ ...prev, [conn.id]: false }));
-                  });
-              },
-              onSubmitPat: async (token: string) => {
-                setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
-                await connectCloudConnectionPat(conn.id, token);
-                showToast(`已连接 ${conn.name}`);
-              }
-            }))
-          : [];
+  const resolvedCloudItems: readonly CloudOneClickConnectionItem[] =
+    cloudConnections !== undefined
+      ? cloudConnections
+      : authStatus === "authenticated"
+        ? (storeCloudConnections.length > 0
+            ? storeCloudConnections
+            : [
+                {
+                  id: "github" as const,
+                  name: "GitHub",
+                  status: "disconnected" as const,
+                  connected: false,
+                  accountLabel: null,
+                  accountLogin: null,
+                  accountName: null,
+                  accountAvatarUrl: null,
+                  authMethod: null,
+                  oauthAvailable: true,
+                  patFallbackAvailable: true,
+                  lastError: null,
+                  updatedAt: null
+                }
+              ]
+          ).map((conn) => ({
+            id: conn.id,
+            name: conn.name,
+            connected: conn.connected,
+            status: conn.status,
+            accountLabel: conn.accountLabel ?? undefined,
+            busy: Boolean(cloudBusyById[conn.id]),
+            errorText: cloudErrorById[conn.id] ?? conn.lastError ?? null,
+            oauthAvailable: conn.oauthAvailable,
+            patFallbackAvailable: conn.patFallbackAvailable,
+            onConnect: () => {
+              setCloudBusyById((prev) => ({ ...prev, [conn.id]: true }));
+              setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
+              void startCloudConnectionOAuth(conn.id)
+                .catch((err) => {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  setCloudErrorById((prev) => ({ ...prev, [conn.id]: msg }));
+                })
+                .finally(() => {
+                  setCloudBusyById((prev) => ({ ...prev, [conn.id]: false }));
+                });
+            },
+            onDisconnect: () => {
+              setCloudBusyById((prev) => ({ ...prev, [conn.id]: true }));
+              setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
+              void disconnectCloudConnection(conn.id)
+                .then(() => {
+                  showToast(`已断开 ${conn.name}`);
+                })
+                .catch((err) => {
+                  const msg = err instanceof Error ? err.message : String(err);
+                  setCloudErrorById((prev) => ({ ...prev, [conn.id]: msg }));
+                })
+                .finally(() => {
+                  setCloudBusyById((prev) => ({ ...prev, [conn.id]: false }));
+                });
+            },
+            onSubmitPat: async (token: string) => {
+              setCloudErrorById((prev) => ({ ...prev, [conn.id]: null }));
+              await connectCloudConnectionPat(conn.id, token);
+              showToast(`已连接 ${conn.name}`);
+            }
+          }))
+        : [];
 
+  if (executionMode === "cloud") {
     return (
       <section
         ref={mcpSectionRef}
@@ -908,9 +913,15 @@ export const SettingsMcpSection: React.FC<{
           embedded
             ? "space-y-3 outline-none"
             : "space-y-3 pt-4 outline-none border-t border-subtle"
-        } ${highlightedAnchor === "mcp-connectors" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
+        } ${
+          highlightedAnchor === "mcp-connectors" || highlightedAnchor === "cloud-connections"
+            ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition"
+            : ""
+        }`}
       >
-        <CloudOneClickConnectionsView connections={resolvedCloudItems} />
+        <div data-setting-anchor="cloud-connections">
+          <CloudOneClickConnectionsView connections={resolvedCloudItems} />
+        </div>
       </section>
     );
   }
@@ -1340,6 +1351,23 @@ export const SettingsMcpSection: React.FC<{
           : "space-y-3 pt-4 outline-none border-t border-subtle"
       } ${highlightedAnchor === "mcp-connectors" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
+      {resolvedCloudItems.length > 0 && (
+        <div
+          data-testid="local-cloud-connections-section"
+          data-setting-anchor="cloud-connections"
+          className={`space-y-2 pb-3 border-b border-subtle ${
+            highlightedAnchor === "cloud-connections"
+              ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition"
+              : ""
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-fg">一键连接</h3>
+          </div>
+          <CloudOneClickConnectionsView connections={resolvedCloudItems} />
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           {!embedded ? (
@@ -2063,6 +2091,7 @@ export const SettingsMcpSection: React.FC<{
             const resourceCount = cachedCaps ? cachedCaps.resources.length : (srv.resourceCount ?? 0);
             const promptCount = cachedCaps ? cachedCaps.prompts.length : (srv.promptCount ?? 0);
             const isCapsExpanded = Boolean(expandedCapsById[srv.id]);
+            const isCloudOneClick = srv.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID;
 
             return (
               <div
@@ -2080,6 +2109,14 @@ export const SettingsMcpSection: React.FC<{
                       onChange={(e) => void handleToggleMcpServer(srv, e.target.checked)}
                     />
                     <span className="truncate font-semibold">{srv.name}</span>
+                    {isCloudOneClick && (
+                      <span
+                        data-testid={`mcp-one-click-badge-${srv.id}`}
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent"
+                      >
+                        一键连接
+                      </span>
+                    )}
                     {srv.scope === "project" && (
                       <span
                         data-testid={`mcp-scope-project-${srv.id}`}
@@ -2196,7 +2233,8 @@ export const SettingsMcpSection: React.FC<{
                       {srv.lastTestError}
                     </div>
                   )}
-                  {authStatus === "authenticated" &&
+                  {!isCloudOneClick &&
+                    authStatus === "authenticated" &&
                     srv.transport !== "stdio" &&
                     srv.oauth?.enabled && (() => {
                       const oauthConn = mcpOAuthConnections.find((c) => c.mcpServerId === srv.id);
@@ -2304,37 +2342,41 @@ export const SettingsMcpSection: React.FC<{
                       <RefreshCw className="h-3.5 w-3.5" />
                     )}
                   </button>
-                  <button
-                    type="button"
-                    title="编辑连接器"
-                    aria-label={`编辑连接器 ${srv.name}`}
-                    onClick={() => openEditMcpForm(srv)}
-                    className="rounded-lg p-1.5 hover:bg-hover"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  {srv.scope === "project" ? (
-                    srv.hasLocalOverride ? (
+                  {!isCloudOneClick && (
+                    <>
                       <button
                         type="button"
-                        title="清除本机覆盖"
-                        aria-label={`重置项目连接器 ${srv.name} 的本机覆盖`}
-                        onClick={() => void handleDeleteMcpServer(srv)}
+                        title="编辑连接器"
+                        aria-label={`编辑连接器 ${srv.name}`}
+                        onClick={() => openEditMcpForm(srv)}
                         className="rounded-lg p-1.5 hover:bg-hover"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" />
+                        <Pencil className="h-3.5 w-3.5" />
                       </button>
-                    ) : null
-                  ) : (
-                    <button
-                      type="button"
-                      title="删除连接器"
-                      aria-label={`删除连接器 ${srv.name}`}
-                      onClick={() => void handleDeleteMcpServer(srv)}
-                      className="rounded-lg p-1.5 hover:bg-hover"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      {srv.scope === "project" ? (
+                        srv.hasLocalOverride ? (
+                          <button
+                            type="button"
+                            title="清除本机覆盖"
+                            aria-label={`重置项目连接器 ${srv.name} 的本机覆盖`}
+                            onClick={() => void handleDeleteMcpServer(srv)}
+                            className="rounded-lg p-1.5 hover:bg-hover"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                          </button>
+                        ) : null
+                      ) : (
+                        <button
+                          type="button"
+                          title="删除连接器"
+                          aria-label={`删除连接器 ${srv.name}`}
+                          onClick={() => void handleDeleteMcpServer(srv)}
+                          className="rounded-lg p-1.5 hover:bg-hover"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
                 </div>

@@ -317,13 +317,19 @@ export class BotDirectoryService {
   async createBot(
     orgId: string,
     owner: { userId: string; email: string; displayName: string; avatar?: BotAvatar },
-    input: { name: string; instructions?: string; avatar?: BotAvatarInput }
+    input: {
+      name: string;
+      instructions?: string;
+      avatar?: BotAvatarInput;
+      allowOwnerConnections?: boolean;
+    }
   ): Promise<{ bot: BotDetail; session: SessionSummary }> {
     const name = input.name.trim();
     if (!name) {
       throw new HttpError(400, "INVALID_BOT_NAME", "Bot 名称不能为空。");
     }
     const instructions = (input.instructions ?? "").trim();
+    const allowOwnerConnections = input.allowOwnerConnections !== false;
     const botId = newId("bot");
     const dmSessionId = newId("sess");
     const safeBot = botId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80);
@@ -334,9 +340,9 @@ export class BotDirectoryService {
       const botRes = await tx.query<BotRow>(
         `INSERT INTO cc_bots (
            id, org_id, owner_user_id, name, instructions, memory_content,
-           dm_session_id, runtime_space_id,
+           dm_session_id, runtime_space_id, allow_owner_connections,
            avatar_kind, avatar_preset_id, avatar_color, avatar_asset_id
-         ) VALUES ($1, $2, $3, $4, $5, '', $6, $7, $8, $9, $10, $11)
+         ) VALUES ($1, $2, $3, $4, $5, '', $6, $7, $8, $9, $10, $11, $12)
          RETURNING *`,
         [
           botId,
@@ -346,6 +352,7 @@ export class BotDirectoryService {
           instructions,
           dmSessionId,
           runtimeSpaceId,
+          allowOwnerConnections,
           resolvedAvatar.avatarKind,
           resolvedAvatar.avatarPresetId,
           resolvedAvatar.avatarColor,
@@ -436,6 +443,7 @@ export class BotDirectoryService {
       instructions?: string;
       memoryContent?: string;
       avatar?: BotAvatarInput;
+      allowOwnerConnections?: boolean;
       shareScope?: BotShareScope;
       sharedUserIds?: string[];
     }
@@ -497,6 +505,10 @@ export class BotDirectoryService {
     if (patch.shareScope !== undefined) {
       values.push(nextShareScope);
       sets.push(`share_scope = $${values.length}`);
+    }
+    if (patch.allowOwnerConnections !== undefined) {
+      values.push(Boolean(patch.allowOwnerConnections));
+      sets.push(`allow_owner_connections = $${values.length}`);
     }
 
     const updated = await this.db.transaction(async (tx) => {

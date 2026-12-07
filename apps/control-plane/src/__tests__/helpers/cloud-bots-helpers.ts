@@ -96,6 +96,7 @@ export async function setupSuperagentCluster(options?: {
     tokenUrl?: string;
     apiBaseUrl?: string;
     mcpUrl?: string;
+    gitBaseUrl?: string;
   };
 }) {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sa-"));

@@ -710,8 +710,8 @@ export class SuperagentOrchestrator {
   }
 
   /**
-   * 仅当任务归属于 Bot 所有者本人且工单内无其他人类成员参与时，注入所有者云端连接；
-   * 分享来的 Bot 或非所有者触发/跟进的任务一律不注入任何云端连接，防止越权使用凭证。
+   * 仅当任务归属于 Bot 所有者本人、该 Bot 已开启「共享我的连接」、来源非群聊/非共享他人私聊且工单内无其他人类成员参与时，
+   * 注入所有者云端连接；群聊（即便由本人发起）、分享来的 Bot、关闭开关的 Bot 或非所有者触发/跟进的任务一律不注入，防止越权使用或通过群聊外泄凭证。
    * @author ding.shichen
    */
   private async resolveBotWorkerConnections(
@@ -721,21 +721,58 @@ export class SuperagentOrchestrator {
     knownTriggers: readonly Trigger[] = []
   ): Promise<{ allowCloudConnections: boolean; connections: SandboxCloudConnection[] }> {
     const ownerId = bot.owner_user_id?.trim();
+    if (bot.allow_owner_connections === false) {
+      return { allowCloudConnections: false, connections: [] };
+    }
     if (!ownerId || ticket.mandate.actor.id !== ownerId) {
       return { allowCloudConnections: false, connections: [] };
     }
-    if (knownTriggers.some((t) => t.human && t.actor.id !== ownerId)) {
-      return { allowCloudConnections: false, connections: [] };
-    }
+
+    const triggersToInspect: Trigger[] = [...knownTriggers];
     const checkedIds = new Set(knownTriggers.map((t) => t.id));
+    if (ticket.origin.triggerId && !checkedIds.has(ticket.origin.triggerId)) {
+      checkedIds.add(ticket.origin.triggerId);
+      const originTrig = await repo.triggers.get(ticket.origin.triggerId);
+      if (originTrig) triggersToInspect.push(originTrig);
+    }
     for (const input of ticket.inputs) {
       if (input.kind !== "trigger" || checkedIds.has(input.triggerId)) continue;
       checkedIds.add(input.triggerId);
       const trig = await repo.triggers.get(input.triggerId);
-      if (trig?.human && trig.actor.id !== ownerId) {
+      if (trig) triggersToInspect.push(trig);
+    }
+
+    const chatSessionIds = new Set<string>();
+    for (const trig of triggersToInspect) {
+      if (trig.human && trig.actor.id !== ownerId) {
         return { allowCloudConnections: false, connections: [] };
       }
+      if (trig.channel?.source === "chat") {
+        const sid = trig.channel.address?.sessionId?.trim();
+        if (!sid || sid !== bot.dm_session_id) {
+          return { allowCloudConnections: false, connections: [] };
+        }
+        chatSessionIds.add(sid);
+      }
     }
+
+    if (chatSessionIds.size > 0) {
+      const sessRes = await this.db.query<{ id: string; kind: string; owner_user_id: string }>(
+        `SELECT id, kind, owner_user_id
+         FROM cc_cloud_sessions
+         WHERE org_id = $1 AND id = ANY($2::text[])`,
+        [bot.org_id, Array.from(chatSessionIds)]
+      );
+      if (sessRes.rows.length !== chatSessionIds.size) {
+        return { allowCloudConnections: false, connections: [] };
+      }
+      for (const row of sessRes.rows) {
+        if (row.kind !== "bot_dm" || row.owner_user_id !== ownerId) {
+          return { allowCloudConnections: false, connections: [] };
+        }
+      }
+    }
+
     if (!this.options.resolveUserCloudConnections) {
       return { allowCloudConnections: false, connections: [] };
     }

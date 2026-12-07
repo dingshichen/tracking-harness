@@ -105,6 +105,8 @@ export const BotGroupRightPanel: React.FC<{
     bots,
     orgMembers,
     currentUser,
+    cloudConnections,
+    loadCloudConnections,
     activeSessionBotProfile,
     sessionTickets,
     artifacts,
@@ -116,8 +118,10 @@ export const BotGroupRightPanel: React.FC<{
     openImLibraryFile,
     client,
     refreshCloudBotsAndMembers,
+    updateCloudBot,
     updateCloudGroupParticipants,
     toggleSessionMute,
+    openSettings,
     theme,
     showToast
   } = useHarnessStore();
@@ -143,6 +147,7 @@ export const BotGroupRightPanel: React.FC<{
   >(null);
   const [confirmSubmitting, setConfirmSubmitting] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [updatingBotConnections, setUpdatingBotConnections] = useState(false);
   const [previewTab, setPreviewTab] = useState<"preview" | "code">("preview");
   const [previewCopied, setPreviewCopied] = useState(false);
   const [filePreview, setFilePreview] = useState<WorkspaceFilePreviewResult | null>(null);
@@ -266,6 +271,17 @@ export const BotGroupRightPanel: React.FC<{
       cancelled = true;
     };
   }, [activeSession?.id, activeTab, client, fileReloadNonce, imLibraryPreviewFile]);
+
+  useEffect(() => {
+    if (
+      rightInspectorOpen &&
+      activeTab === "details" &&
+      activeSession?.kind === "bot_dm" &&
+      executionMode === "cloud"
+    ) {
+      void loadCloudConnections();
+    }
+  }, [rightInspectorOpen, activeTab, activeSession?.kind, executionMode, loadCloudConnections]);
 
   const librarySessionId =
     rightInspectorOpen && activeTab === "library" && isImSession && !isUserDmSession
@@ -826,7 +842,7 @@ export const BotGroupRightPanel: React.FC<{
                 </div>
               </div>
             )}
-            <div className="border-t border-subtle pt-3">
+            <div className="space-y-2 border-t border-subtle pt-3">
               <div className="flex items-center justify-between gap-3 px-1 py-1">
                 <span className="text-xs font-medium text-fg">免打扰</span>
                 <Switch
@@ -836,6 +852,70 @@ export const BotGroupRightPanel: React.FC<{
                   data-testid="im-detail-mute-toggle"
                 />
               </div>
+              {activeSession.kind === "bot_dm" &&
+                matchedBot &&
+                matchedBot.isOwner !== false && (() => {
+                  const githubConn = cloudConnections.find((c) => c.id === "github");
+                  const githubConnected = Boolean(githubConn?.connected);
+                  const allowConnections = matchedBot.allowOwnerConnections !== false;
+                  return (
+                    <div
+                      data-testid="im-detail-bot-connections"
+                      className="flex items-center justify-between gap-3 px-1 py-1"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-fg">共享 GitHub 连接</div>
+                        <div
+                          data-testid="im-detail-bot-github-status"
+                          className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-fg-secondary"
+                        >
+                          <span className="truncate">
+                            {githubConnected
+                              ? githubConn?.accountLabel || "已连接"
+                              : "未连接"}
+                          </span>
+                          {!githubConnected && (
+                            <button
+                              type="button"
+                              data-testid="im-detail-connect-github-btn"
+                              onClick={() => openSettings("mcp")}
+                              className="shrink-0 text-[11px] font-medium text-accent hover:underline"
+                            >
+                              去连接
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={allowConnections}
+                        disabled={updatingBotConnections}
+                        aria-label="共享 GitHub 连接"
+                        data-testid="im-detail-bot-allow-connections-toggle"
+                        onCheckedChange={(checked) => {
+                          if (updatingBotConnections) return;
+                          setUpdatingBotConnections(true);
+                          void updateCloudBot({
+                            botId: matchedBot.id,
+                            allowOwnerConnections: checked
+                          })
+                            .then(() => {
+                              showToast(
+                                checked ? "已开启该 Bot 共享 GitHub 连接" : "已关闭该 Bot 共享 GitHub 连接"
+                              );
+                            })
+                            .catch((err) => {
+                              showToast(
+                                err instanceof Error ? err.message : "更新连接共享设置失败"
+                              );
+                            })
+                            .finally(() => {
+                              setUpdatingBotConnections(false);
+                            });
+                        }}
+                      />
+                    </div>
+                  );
+                })()}
             </div>
           </div>
         )}

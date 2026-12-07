@@ -960,7 +960,8 @@ export const RpcMethodSchemas = {
     params: z.object({
       name: z.string().trim().min(1).max(80),
       instructions: z.string().default(""),
-      avatar: BotAvatarInputSchema.optional()
+      avatar: BotAvatarInputSchema.optional(),
+      allowOwnerConnections: z.boolean().optional()
     }),
     result: z.object({
       bot: BotDetailSchema,
@@ -974,6 +975,7 @@ export const RpcMethodSchemas = {
       instructions: z.string().optional(),
       memoryContent: z.string().optional(),
       avatar: BotAvatarInputSchema.optional(),
+      allowOwnerConnections: z.boolean().optional(),
       shareScope: BotShareScopeSchema.optional(),
       sharedUserIds: z.array(z.string().trim().min(1)).optional()
     }),

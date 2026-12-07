@@ -217,7 +217,9 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
         deps.resolvePublicWebToolsGatewayUrl(req.headers.host, proto)
       ),
       deps.cloudConnectionService
-        ? deps.cloudConnectionService.getActiveCloudMcpServersForUser(ctx.activeOrg.id, ctx.user.id)
+        ? deps.cloudSessionSpaceService
+            .resolveEffectiveCloudMcpServers(ctx.activeOrg.id, ctx.user.id)
+            .then((list) => list.filter((srv) => srv.enabled))
         : Promise.resolve([])
     ]);
     const llmToken = await deps.authService.issueLlmExecutionToken(

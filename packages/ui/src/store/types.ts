@@ -1061,6 +1061,7 @@ export interface HarnessUiState {
     name: string;
     instructions: string;
     avatar?: BotAvatarInput;
+    allowOwnerConnections?: boolean;
   }) => Promise<SessionSummary | null>;
   getCloudBotDetail: (botId: string) => Promise<BotDetail>;
   updateCloudBot: (patch: {
@@ -1069,6 +1070,7 @@ export interface HarnessUiState {
     instructions?: string;
     memoryContent?: string;
     avatar?: BotAvatarInput;
+    allowOwnerConnections?: boolean;
     shareScope?: BotShareScope;
     sharedUserIds?: string[];
   }) => Promise<BotDetail>;

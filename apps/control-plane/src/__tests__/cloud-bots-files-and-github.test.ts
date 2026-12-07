@@ -473,7 +473,8 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       const { baseUrl, alice, bob } = await setupSuperagentCluster({
         githubConnection: {
           apiBaseUrl: mockGhOrigin,
-          mcpUrl: mockGhMcpUrl
+          mcpUrl: mockGhMcpUrl,
+          gitBaseUrl: `${mockGhOrigin}/git`
         }
       });
 
@@ -498,13 +499,14 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       });
       expect(bobConnRes.status).toBe(200);
 
-      // Alice 创建自己拥有的 Bot，并分享给 Bob
+      // Alice 创建自己拥有的 Bot，默认开启共享连接；分享给 Bob 后非创建者不可见 allowOwnerConnections
       const { bot: aliceBot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
         baseUrl,
         alice.accessToken,
         "bot.create",
         { name: "代码助手", instructions: "只处理研发任务" }
       );
+      expect(aliceBot.allowOwnerConnections).toBe(true);
       await rpcCall<BotDetail>(baseUrl, alice.accessToken, "bot.update", {
         botId: aliceBot.id,
         shareScope: "users",
@@ -514,6 +516,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
         botId: aliceBot.id
       });
       expect(bobSharedBot.isOwner).toBe(false);
+      expect(bobSharedBot.allowOwnerConnections).toBeUndefined();
 
       // 场景 1：Alice 本人触发自有 Bot -> Router 不注入连接；Worker 获得 alice-gh 且令牌可解析出 alicePat
       const aliceSend = await rpcCall<{ messageId: string; threadRootId: string }>(
@@ -614,7 +617,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
         authorizationHeader: null
       });
 
-      // 场景 3：同一群聊中，Alice 先触发 aliceBot 后 Bob 话题追问 -> deliver 也不得带任何 GitHub 连接
+      // 场景 3：群聊严格本人隔离：即便由 Alice 本人在群聊中 @ 自己的 Bot，也不得注入 GitHub 连接；Bob 追问同样不注入
       const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
         kind: "group",
         title: "GitHub 隔离测试群",
@@ -638,10 +641,21 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
           }),
         (list) => list.length >= 1 && list.every((t) => t.state === "completed")
       );
-      const groupOwnerLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch");
-      expect(groupOwnerLaunch?.payload.connections).toEqual([
-        expect.objectContaining({ id: "github", url: mockGhMcpUrl, templateId: "cloud-one-click:github" })
-      ]);
+      const groupOwnerLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch")!;
+      expect(groupOwnerLaunch.payload.connections).toEqual([]);
+      expect(groupOwnerLaunch.runtimeContext?.cloudConnections ?? []).toEqual([]);
+      const groupResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${groupOwnerLaunch.runtimeContext?.llmToken ?? ""}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await groupResolveRes.json()).toMatchObject({
+        connected: false,
+        authorizationHeader: null
+      });
 
       capturedCalls.length = 0;
       await rpcCall(baseUrl, bob.accessToken, "session.send", {
@@ -705,6 +719,53 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
         connected: true,
         authorizationHeader: `Bearer ${bobPat}`
       });
+
+      // 场景 5：按单个 Bot 关闭 allowOwnerConnections=false 后，即便是 Bob 本人私聊也不注入；非 owner 不可改；/api/me/runtime-context 返回本地共享上下文
+      const updatedBobBot = await rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.update", {
+        botId: bobOwnBot.id,
+        allowOwnerConnections: false
+      });
+      expect(updatedBobBot.allowOwnerConnections).toBe(false);
+
+      capturedCalls.length = 0;
+      await rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: bobOwnBot.dmSessionId,
+        content: "[sa-task] 关闭共享开关后再查仓库"
+      });
+      await waitForCondition(
+        () =>
+          rpcCall<BotTicketCard[]>(baseUrl, bob.accessToken, "bot.ticket.list", {
+            sessionId: bobOwnBot.dmSessionId
+          }),
+        (list) => list.length >= 2 && list.every((t) => t.state === "completed")
+      );
+      const disabledLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch")!;
+      expect(disabledLaunch.payload.connections).toEqual([]);
+      expect(disabledLaunch.runtimeContext?.cloudConnections ?? []).toEqual([]);
+
+      // Desktop 本地守护进程同步端点 /api/me/runtime-context 返回已连接的 GitHub 与受控 gitBaseUrl，断开后自动清空
+      const rtCtxRes = await fetch(`${baseUrl}/api/me/runtime-context?workspaceId=local-desktop`, {
+        headers: { Authorization: `Bearer ${alice.accessToken}` }
+      });
+      expect(rtCtxRes.status).toBe(200);
+      const rtCtx = (await rtCtxRes.json()) as ManagedRuntimeContext;
+      expect(rtCtx.cloudConnections).toEqual([
+        expect.objectContaining({ id: "github", url: mockGhMcpUrl, templateId: "cloud-one-click:github" })
+      ]);
+      expect(rtCtx.cloudOneClickEndpoints?.githubGitBaseUrl).toBe(`${mockGhOrigin}/git`);
+
+      const disconnectRes = await fetch(`${baseUrl}/api/me/cloud-connections/github`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${alice.accessToken}` }
+      });
+      expect(disconnectRes.status).toBe(200);
+      const rtCtxAfterRes = await fetch(
+        `${baseUrl}/api/me/runtime-context?workspaceId=local-desktop`,
+        { headers: { Authorization: `Bearer ${alice.accessToken}` } }
+      );
+      const rtCtxAfter = (await rtCtxAfterRes.json()) as ManagedRuntimeContext;
+      expect(rtCtxAfter.cloudConnections ?? []).toEqual([]);
+
       expect(aliceSend.messageId).toBeTruthy();
     } finally {
       fetchSpy.mockRestore();

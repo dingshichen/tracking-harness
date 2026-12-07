@@ -1303,6 +1303,8 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     sessions,
     activeSessionId,
     customizeTargetBotId,
+    cloudConnections,
+    loadCloudConnections,
     refreshCloudBotsAndMembers,
     getCloudBotDetail,
     updateCloudBot,
@@ -1318,6 +1320,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [instructionsDraft, setInstructionsDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
   const [isOwner, setIsOwner] = useState(true);
+  const [allowOwnerConnectionsDraft, setAllowOwnerConnectionsDraft] = useState(true);
   const [shareScopeDraft, setShareScopeDraft] = useState<BotShareScope>("private");
   const [sharedUserIdsDraft, setSharedUserIdsDraft] = useState<string[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -1354,6 +1357,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     }
 
     void refreshCloudBotsAndMembers();
+    void loadCloudConnections();
     if (customizeTargetBotId) {
       setSelectedBotId(customizeTargetBotId);
       setExpanded(true);
@@ -1400,6 +1404,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
         setInstructionsDraft(detail.instructions);
         setMemoryDraft(detail.memoryContent);
         setIsOwner(detail.isOwner !== false);
+        setAllowOwnerConnectionsDraft(detail.allowOwnerConnections !== false);
         setShareScopeDraft(detail.shareScope ?? "private");
         setSharedUserIdsDraft(detail.sharedUserIds ?? []);
       })
@@ -1441,6 +1446,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
         instructions: instructionsDraft,
         memoryContent: memoryDraft,
         avatar: toBotAvatarInput(avatarDraft),
+        allowOwnerConnections: allowOwnerConnectionsDraft,
         shareScope: shareScopeDraft,
         sharedUserIds: shareScopeDraft === "users" ? sharedUserIdsDraft : []
       });
@@ -1448,6 +1454,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
         setAvatarDraft(updated.avatar);
       }
       setAvatarPickerOpen(false);
+      setAllowOwnerConnectionsDraft(updated.allowOwnerConnections !== false);
       setShareScopeDraft(updated.shareScope ?? shareScopeDraft);
       setSharedUserIdsDraft(updated.sharedUserIds ?? []);
       setFeedback({ ok: true, text: "已保存" });
@@ -1706,6 +1713,40 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                       )}
                     </div>
                   )}
+                  {isOwner && (() => {
+                    const githubConn = cloudConnections.find((c) => c.id === "github");
+                    const githubConnected = Boolean(githubConn?.connected);
+                    return (
+                      <div
+                        data-testid="customize-bot-connections-section"
+                        className="flex items-center justify-between gap-3 border-t border-subtle pt-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium text-fg">共享 GitHub 连接</div>
+                          <div
+                            data-testid="customize-bot-github-status"
+                            className="mt-0.5 truncate text-[11px] text-fg-secondary"
+                          >
+                            {githubConnected
+                              ? githubConn?.accountLabel
+                                ? `GitHub · ${githubConn.accountLabel}`
+                                : "GitHub · 已连接"
+                              : "GitHub · 未连接"}
+                          </div>
+                        </div>
+                        <Switch
+                          checked={allowOwnerConnectionsDraft}
+                          disabled={savingBot || deletingBot}
+                          aria-label="共享 GitHub 连接"
+                          data-testid="customize-bot-allow-connections-toggle"
+                          onCheckedChange={(checked) => {
+                            setAllowOwnerConnectionsDraft(checked);
+                            setFeedback(null);
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
                   {(isOwner || feedback) && (
                     <div className="space-y-2">
                       {confirmingDelete && isOwner && (

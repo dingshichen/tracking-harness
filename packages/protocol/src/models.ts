@@ -733,6 +733,7 @@ export const BotSummarySchema = z.object({
   instructions: z.string().optional(),
   dmSessionId: z.string().min(1),
   isOwner: z.boolean().optional(),
+  allowOwnerConnections: z.boolean().optional(),
   shareScope: BotShareScopeSchema.optional(),
   sharedUserIds: z.array(z.string().min(1)).optional(),
   createdAt: z.string(),

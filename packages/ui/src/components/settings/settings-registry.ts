@@ -547,11 +547,11 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
   {
     id: "cloud-connections",
     menuId: "mcp",
-    anchorId: "mcp-connectors",
-    title: "连接",
-    description: "管理已接入的一键连接。",
-    keywords: ["connection", "connections", "github", "连接"],
-    isVisible: (ctx) => Boolean(ctx.isCloudMode)
+    anchorId: "cloud-connections",
+    title: "一键连接（GitHub）",
+    description: "连接 GitHub 并在会话与自有 Bot 间共享。",
+    keywords: ["connection", "connections", "github", "连接", "一键连接"],
+    isVisible: (ctx) => Boolean(ctx.isCloudMode || ctx.isControlCenterMode)
   },
   {
     id: "plugins-packs",

@@ -48,6 +48,7 @@ import type { DeepAgent } from "deepagents/browser";
 import { createChatModel } from "../models/provider-factory.js";
 import { SuperagentAgentHost } from "../superagent/agent-host.js";
 import { HarnessTraceLogger } from "../trace/trace-logger.js";
+import { GitHubGitProxy } from "../mcp/github-git-proxy.js";
 import { SessionAgentBuilder } from "./agent-builder.js";
 import { AgentRunExecutor } from "./agent-run-executor.js";
 import { CheckpointerAndHistoryService } from "./checkpointer-and-history-service.js";
@@ -85,6 +86,7 @@ export class HarnessEngine {
   private readonly contextService: ContextTelemetryService;
   private readonly controlManager: SessionControlAndInterruptManager;
   private readonly agentBuilder: SessionAgentBuilder;
+  private readonly githubGitProxy: GitHubGitProxy;
   private readonly sessionService: SessionAndWorkspaceService;
   private readonly historyService: CheckpointerAndHistoryService;
   private readonly runExecutor: AgentRunExecutor;
@@ -161,6 +163,8 @@ export class HarnessEngine {
       settingsService: this.settingsService
     });
 
+    this.githubGitProxy = new GitHubGitProxy();
+
     this.agentBuilder = new SessionAgentBuilder({
       driver: this.driver,
       runtimeState: this.runtimeState,
@@ -171,7 +175,8 @@ export class HarnessEngine {
       toolCallLimit,
       webToolsFetchImpl: options.webToolsFetchImpl,
       autoClassifierModel: options.autoClassifierModel,
-      autoClassifierTimeoutMs: options.autoClassifierTimeoutMs
+      autoClassifierTimeoutMs: options.autoClassifierTimeoutMs,
+      githubGitProxy: this.githubGitProxy
     });
 
     this.sessionService = new SessionAndWorkspaceService({

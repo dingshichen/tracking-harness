@@ -20,6 +20,7 @@ import type { HarnessSettings, SkillSummary } from "@tracking-harness/protocol";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { RightInspector } from "../components/RightInspector.js";
+import { BotGroupRightPanel } from "../components/BotGroupRightPanel.js";
 import { SettingsModal } from "../components/Modals.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "../components/SettingsMcpPluginsSections.js";
 import { searchSettings } from "../components/settings/settings-registry.js";
@@ -1732,6 +1733,264 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
           executionMode: prevState.executionMode,
           authStatus: prevState.authStatus,
           connected: prevState.connected
+        });
+      });
+    }
+  });
+
+  it("exposes GitHub one-click connection in Desktop local-daemon mode, surfaces PAT directly when oauthAvailable=false, syncs local daemon, and controls per-Bot sharing", async () => {
+    const prevState = useHarnessStore.getState();
+    const listMock = vi.fn().mockResolvedValue([
+      {
+        id: "github",
+        name: "GitHub",
+        status: "disconnected",
+        connected: false,
+        accountLabel: null,
+        accountLogin: null,
+        accountName: null,
+        accountAvatarUrl: null,
+        authMethod: null,
+        oauthAvailable: false,
+        patFallbackAvailable: true,
+        lastError: null,
+        updatedAt: null
+      }
+    ]);
+    const patMock = vi.fn().mockResolvedValue({
+      id: "github",
+      name: "GitHub",
+      status: "connected",
+      connected: true,
+      accountLabel: "@desktop-octocat",
+      accountLogin: "desktop-octocat",
+      accountName: "Desktop Octocat",
+      accountAvatarUrl: null,
+      authMethod: "pat",
+      oauthAvailable: false,
+      patFallbackAvailable: true,
+      lastError: null,
+      updatedAt: "2026-12-07T00:00:00Z"
+    });
+    const syncLocalMock = vi.fn().mockResolvedValue(undefined);
+    const rpcCallSpy = vi.fn().mockImplementation(async (method: string) => {
+      if (method === "settings.get") {
+        return {
+          ...prevState.settings,
+          mcpServers: [
+            {
+              id: "github",
+              name: "GitHub",
+              transport: "streamable_http",
+              url: "https://api.githubcopilot.com/mcp/",
+              templateId: "cloud-one-click:github",
+              oauth: { enabled: true, scopes: [], status: "connected" },
+              enabled: true,
+              toolCount: 4
+            }
+          ]
+        };
+      }
+      return {};
+    });
+
+    try {
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: "local-daemon",
+          authStatus: "authenticated",
+          connected: true,
+          settings: {
+            activeModelId: "",
+            providers: [],
+            models: [],
+            systemInstructions: "",
+            permissionMode: "auto",
+            autocompactThresholdRatio: 0.82,
+            autocompactBufferRatio: 0.15,
+            mcpServers: [],
+            plugins: [],
+            disabledSkillIds: [],
+            disabledMemoryPaths: [],
+            activeGatewayId: "local-daemon",
+            gateways: [],
+            toolPermissionRules: { allow: [], ask: [], deny: [] }
+          },
+          controlCenterClient: {
+            ...prevState.controlCenterClient,
+            getBaseUrl: vi.fn(() => "http://127.0.0.1:17721"),
+            getAccessToken: vi.fn(() => "tok-local"),
+            listCloudConnections: listMock,
+            connectCloudConnectionPat: patMock,
+            listMcpOAuthConnections: vi.fn().mockResolvedValue([])
+          } as unknown as ControlCenterClient,
+          client: {
+            ...prevState.client,
+            call: rpcCallSpy
+          } as unknown as HarnessRpcClient,
+          syncLocalDaemonRuntimeContext: syncLocalMock,
+          cloudConnections: [
+            {
+              id: "github",
+              name: "GitHub",
+              status: "disconnected",
+              connected: false,
+              accountLabel: null,
+              accountLogin: null,
+              accountName: null,
+              accountAvatarUrl: null,
+              authMethod: null,
+              oauthAvailable: false,
+              patFallbackAvailable: true,
+              lastError: null,
+              updatedAt: null
+            }
+          ]
+        });
+      });
+
+      render(<SettingsMcpSection modalOpen={true} embedded={true} />);
+      // 1) 本地模式展示「一键连接」区块，且 oauthAvailable=false 直接露出「使用个人访问令牌」
+      const localCloudSection = screen.getByTestId("local-cloud-connections-section");
+      const patTrigger = within(localCloudSection).getByTestId("cloud-connection-pat-fallback-btn-github");
+      fireEvent.click(patTrigger);
+      fireEvent.change(screen.getByTestId("cloud-connection-pat-input-github"), {
+        target: { value: "ghp_desktop_local_pat_secret_123" }
+      });
+      fireEvent.click(screen.getByTestId("cloud-connection-pat-submit-github"));
+
+      await waitFor(() => expect(patMock).toHaveBeenCalledWith("github", "ghp_desktop_local_pat_secret_123"));
+      await waitFor(() => expect(syncLocalMock).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(rpcCallSpy).toHaveBeenCalledWith("settings.get"));
+      await waitFor(() =>
+        expect(screen.getByTestId("mcp-one-click-badge-github").textContent).toBe("一键连接")
+      );
+      expect(screen.queryByRole("button", { name: "编辑连接器 GitHub" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "删除连接器 GitHub" })).toBeNull();
+
+      cleanup();
+
+      // 2) Bot 详情面板：本人 Bot 展示共享 GitHub 开关并可关闭；他人共享 Bot 不展示
+      const updateBotMock = vi.fn().mockResolvedValue({
+        id: "bot_owned",
+        name: "我的研发 Bot",
+        instructions: "",
+        memoryContent: "",
+        dmSessionId: "sess_owned_dm",
+        isOwner: true,
+        allowOwnerConnections: false,
+        shareScope: "private",
+        createdAt: "2026-12-07T00:00:00Z",
+        updatedAt: "2026-12-07T00:00:00Z"
+      });
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: "cloud",
+          rightInspectorOpen: true,
+          imRightPanelTab: "details",
+          activeSessionId: "sess_owned_dm",
+          sessions: [
+            {
+              id: "sess_owned_dm",
+              title: "我的研发 Bot",
+              kind: "bot_dm",
+              botId: "bot_owned",
+              status: "idle",
+              permissionMode: "auto",
+              workspaceRoot: "",
+              lastSeq: 0,
+              createdAt: "2026-12-07T00:00:00Z",
+              updatedAt: "2026-12-07T00:00:00Z"
+            },
+            {
+              id: "sess_shared_dm",
+              title: "同事的 Bot",
+              kind: "bot_dm",
+              botId: "bot_shared",
+              status: "idle",
+              permissionMode: "auto",
+              workspaceRoot: "",
+              lastSeq: 0,
+              createdAt: "2026-12-07T00:00:00Z",
+              updatedAt: "2026-12-07T00:00:00Z"
+            }
+          ],
+          bots: [
+            {
+              id: "bot_owned",
+              name: "我的研发 Bot",
+              dmSessionId: "sess_owned_dm",
+              isOwner: true,
+              allowOwnerConnections: true,
+              shareScope: "private",
+              createdAt: "2026-12-07T00:00:00Z",
+              updatedAt: "2026-12-07T00:00:00Z"
+            },
+            {
+              id: "bot_shared",
+              name: "同事的 Bot",
+              dmSessionId: "sess_shared_dm",
+              isOwner: false,
+              shareScope: "users",
+              createdAt: "2026-12-07T00:00:00Z",
+              updatedAt: "2026-12-07T00:00:00Z"
+            }
+          ],
+          cloudConnections: [
+            {
+              id: "github",
+              name: "GitHub",
+              status: "connected",
+              connected: true,
+              accountLabel: "@desktop-octocat",
+              accountLogin: "desktop-octocat",
+              accountName: "Desktop Octocat",
+              accountAvatarUrl: null,
+              authMethod: "pat",
+              oauthAvailable: false,
+              patFallbackAvailable: true,
+              lastError: null,
+              updatedAt: "2026-12-07T00:00:00Z"
+            }
+          ],
+          updateCloudBot: updateBotMock
+        });
+      });
+
+      render(<BotGroupRightPanel platformBridge={createBrowserPlatformBridge()} />);
+      expect(screen.getByTestId("im-detail-bot-github-status").textContent).toContain("@desktop-octocat");
+      fireEvent.click(screen.getByTestId("im-detail-bot-allow-connections-toggle"));
+      await waitFor(() =>
+        expect(updateBotMock).toHaveBeenCalledWith({
+          botId: "bot_owned",
+          allowOwnerConnections: false
+        })
+      );
+
+      // 切换到非 owner 共享 Bot 时隐藏该开关
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: "sess_shared_dm" });
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("im-detail-bot-connections")).toBeNull();
+      });
+    } finally {
+      act(() => {
+        useHarnessStore.setState({
+          controlCenterClient: prevState.controlCenterClient,
+          client: prevState.client,
+          cloudConnections: prevState.cloudConnections,
+          syncLocalDaemonRuntimeContext: prevState.syncLocalDaemonRuntimeContext,
+          updateCloudBot: prevState.updateCloudBot,
+          executionMode: prevState.executionMode,
+          authStatus: prevState.authStatus,
+          connected: prevState.connected,
+          settings: prevState.settings,
+          sessions: prevState.sessions,
+          bots: prevState.bots,
+          activeSessionId: prevState.activeSessionId,
+          rightInspectorOpen: prevState.rightInspectorOpen,
+          imRightPanelTab: prevState.imRightPanelTab
         });
       });
     }

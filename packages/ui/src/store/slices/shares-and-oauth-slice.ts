@@ -252,6 +252,7 @@ export const createSharesAndOAuthSlice: HarnessStoreSlice<SharesAndOAuthSliceKey
   loadCloudConnections: async () => {
     const { controlCenterClient } = get();
     if (
+      typeof controlCenterClient?.getAccessToken !== "function" ||
       !controlCenterClient.getAccessToken() ||
       typeof controlCenterClient.listCloudConnections !== "function"
     ) {
@@ -357,7 +358,10 @@ export const createSharesAndOAuthSlice: HarnessStoreSlice<SharesAndOAuthSliceKey
     set((s) => ({
       cloudConnections: [conn, ...s.cloudConnections.filter((c) => c.id !== conn.id)]
     }));
-    if (connected && executionMode === "cloud") {
+    if (executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    if (connected && (executionMode === "cloud" || executionMode === "local-daemon")) {
       await client
         .call("settings.get")
         .then((nextSettings) => set({ settings: nextSettings }))
@@ -375,7 +379,10 @@ export const createSharesAndOAuthSlice: HarnessStoreSlice<SharesAndOAuthSliceKey
     set((s) => ({
       cloudConnections: [conn, ...s.cloudConnections.filter((c) => c.id !== conn.id)]
     }));
-    if (connected && executionMode === "cloud") {
+    if (executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    if (connected && (executionMode === "cloud" || executionMode === "local-daemon")) {
       await client
         .call("settings.get")
         .then((nextSettings) => set({ settings: nextSettings }))
@@ -393,7 +400,10 @@ export const createSharesAndOAuthSlice: HarnessStoreSlice<SharesAndOAuthSliceKey
     set((s) => ({
       cloudConnections: [conn, ...s.cloudConnections.filter((c) => c.id !== conn.id)]
     }));
-    if (connected && executionMode === "cloud") {
+    if (executionMode === "local-daemon") {
+      await get().syncLocalDaemonRuntimeContext();
+    }
+    if (connected && (executionMode === "cloud" || executionMode === "local-daemon")) {
       await client
         .call("settings.get")
         .then((nextSettings) => set({ settings: nextSettings }))
