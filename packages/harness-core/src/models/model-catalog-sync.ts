@@ -54,13 +54,13 @@ function canonicalizeVendor(rawVendor: string, rawVendorName?: string): { id: st
 function inferProviderTypesFromVendor(vendor: string): LlmProviderId[] {
   switch (vendor) {
     case "anthropic":
-      return ["anthropic", "openai"];
+      return ["anthropic", "openai", "openai-responses"];
     case "google":
-      return ["google-genai", "openai"];
+      return ["google-genai", "openai", "openai-responses"];
     case "deepseek":
-      return ["deepseek", "openai"];
+      return ["deepseek", "openai", "openai-responses"];
     default:
-      return ["openai"];
+      return ["openai", "openai-responses"];
   }
 }
 

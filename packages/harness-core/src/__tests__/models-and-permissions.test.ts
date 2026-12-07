@@ -593,8 +593,25 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       temperature: 0.2,
       fallbackModels: [],
       apiKey: "sk-oai"
-    }) as unknown as { reasoning?: { effort?: string } };
-    expect(openAiMax.reasoning).toEqual({ effort: "high", summary: "auto" });
+    }) as unknown as { reasoning?: { effort?: string; summary?: string } };
+    expect(openAiMax.reasoning).toEqual({ effort: "high" });
+
+    const openAiResponsesMax = createChatModel({
+      id: "m-max-oai-resp",
+      provider: "openai-responses",
+      model: "gpt-5",
+      label: "GPT-5 Responses Max",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+      reasoningEffort: "max",
+      contextWindowTokens: 400_000,
+      maxOutputTokens: 128_000,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "sk-oai"
+    }) as unknown as { reasoning?: { effort?: string; summary?: string } };
+    expect(openAiResponsesMax.reasoning).toEqual({ effort: "high", summary: "auto" });
 
     // 验证 sendMessage 对 supportsVision 的拦截与多模态 image_url 构造
     const driver = createInMemoryDriver();
@@ -888,6 +905,24 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
     }) as unknown as { reasoning?: unknown; temperature?: number };
     expect(openAi52Off.reasoning).toEqual({ effort: "none" });
     expect(openAi52Off.temperature).toBeUndefined();
+
+    const openAiResponsesOff = createChatModel({
+      id: "m-oai-resp-off",
+      provider: "openai-responses",
+      model: "gpt-5.2",
+      label: "GPT-5.2 Responses Off",
+      enabled: true,
+      supportsReasoning: true,
+      supportedReasoningEfforts: ["low", "medium", "high"],
+      reasoningEffort: "off",
+      contextWindowTokens: 400_000,
+      maxOutputTokens: 16_384,
+      temperature: 0.2,
+      fallbackModels: [],
+      apiKey: "sk-oai"
+    }) as unknown as { reasoning?: unknown; temperature?: number };
+    expect(openAiResponsesOff.reasoning).toEqual({ effort: "none" });
+    expect(openAiResponsesOff.temperature).toBeUndefined();
 
     const geminiOff = createChatModel({
       id: "m-gem-off",
@@ -1252,4 +1287,294 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
+
+  it("routes openai-responses to /responses with SSE reasoning/tool/usage and keeps openai on /chat/completions (#442)", async () => {
+    const requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }> = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let parsedBody: Record<string, unknown> | null = null;
+        if (raw) {
+          try {
+            parsedBody = JSON.parse(raw) as Record<string, unknown>;
+          } catch {
+            parsedBody = null;
+          }
+        }
+        requests.push({ url: req.url ?? "", method: req.method ?? "", body: parsedBody });
+
+        if (req.method === "GET" && req.url?.includes("/models")) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "gpt-5", owned_by: "openai" }] }));
+          return;
+        }
+
+        if (req.url?.includes("/responses")) {
+          const inputArr = Array.isArray(parsedBody?.input) ? parsedBody.input : [];
+          const hasToolOutput = inputArr.some(
+            (item) => typeof item === "object" && item !== null && (item as { type?: string }).type === "function_call_output"
+          );
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          const writeEvt = (type: string, data: Record<string, unknown>) => {
+            res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+          };
+          const respId = hasToolOutput ? "resp_2" : "resp_1";
+          writeEvt("response.created", {
+            response: { id: respId, model: "gpt-5", status: "in_progress", output: [] }
+          });
+
+          if (!hasToolOutput) {
+            writeEvt("response.reasoning_summary_part.added", {
+              item_id: "rs_1",
+              output_index: 0,
+              summary_index: 0,
+              part: { type: "summary_text", text: "" }
+            });
+            writeEvt("response.reasoning_summary_text.delta", {
+              item_id: "rs_1",
+              output_index: 0,
+              summary_index: 0,
+              delta: "Thinking via Responses"
+            });
+            writeEvt("response.output_item.added", {
+              output_index: 1,
+              item: {
+                id: "fc_1",
+                type: "function_call",
+                call_id: "call_resp_1",
+                name: "ls",
+                arguments: "",
+                status: "in_progress"
+              }
+            });
+            writeEvt("response.function_call_arguments.delta", {
+              item_id: "fc_1",
+              output_index: 1,
+              delta: "{\"path\":\"/\"}"
+            });
+            writeEvt("response.completed", {
+              response: {
+                id: respId,
+                model: "gpt-5",
+                status: "completed",
+                output: [
+                  {
+                    id: "rs_1",
+                    type: "reasoning",
+                    summary: [{ type: "summary_text", text: "Thinking via Responses" }]
+                  },
+                  {
+                    id: "fc_1",
+                    type: "function_call",
+                    call_id: "call_resp_1",
+                    name: "ls",
+                    arguments: "{\"path\":\"/\"}"
+                  }
+                ],
+                usage: {
+                  input_tokens: 40,
+                  output_tokens: 15,
+                  total_tokens: 55,
+                  input_tokens_details: { cached_tokens: 10 },
+                  output_tokens_details: { reasoning_tokens: 8 }
+                }
+              }
+            });
+          } else {
+            writeEvt("response.output_text.delta", {
+              item_id: "msg_2",
+              output_index: 0,
+              content_index: 0,
+              delta: "Responses OK!"
+            });
+            writeEvt("response.completed", {
+              response: {
+                id: respId,
+                model: "gpt-5",
+                status: "completed",
+                output: [
+                  {
+                    id: "msg_2",
+                    type: "message",
+                    role: "assistant",
+                    content: [{ type: "output_text", text: "Responses OK!", annotations: [] }]
+                  }
+                ],
+                usage: {
+                  input_tokens: 60,
+                  output_tokens: 10,
+                  total_tokens: 70
+                }
+              }
+            });
+          }
+          res.end();
+          return;
+        }
+
+        if (req.url?.includes("/chat/completions")) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              id: "cmpl_forced",
+              object: "chat.completion.chunk",
+              created: Math.floor(Date.now() / 1000),
+              model: "gpt-5.4-pro",
+              choices: [{ index: 0, delta: { role: "assistant", content: "Completions OK!" }, finish_reason: null }]
+            })}\n\n`
+          );
+          res.write(
+            `data: ${JSON.stringify({
+              id: "cmpl_forced",
+              object: "chat.completion.chunk",
+              created: Math.floor(Date.now() / 1000),
+              model: "gpt-5.4-pro",
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+              usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 }
+            })}\n\n`
+          );
+          res.end("data: [DONE]\n\n");
+          return;
+        }
+
+        res.writeHead(404);
+        res.end("Not Found");
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+    try {
+      expect(
+        BUILTIN_MODEL_CATALOG.filter((m) => m.vendor === "openai").every((m) =>
+          m.suggestedProviderTypes.includes("openai-responses")
+        )
+      ).toBe(true);
+
+      const driver = createInMemoryDriver();
+      const engine = new HarnessEngine({ driver });
+
+      // 1. 拉取 openai-responses 供应商模型并自动匹配目录元数据
+      const discovered = await engine.fetchProviderModels({
+        type: "openai-responses",
+        baseUrl,
+        apiKey: "sk-resp-test"
+      });
+      expect(discovered.models[0]?.model).toBe("gpt-5");
+      expect(discovered.models[0]?.catalogModelId).toBe("openai/gpt-5");
+
+      // 2. 配置 openai-responses 与 openai（含 gpt-5.4-pro 测试不被隐式切到 /responses）
+      await engine.updateSettings({
+        activeModelId: "prov-resp::gpt-5",
+        providers: [
+          {
+            id: "prov-resp",
+            name: "OpenAI Responses",
+            type: "openai-responses",
+            baseUrl,
+            apiKey: "sk-resp-test",
+            enabled: true
+          },
+          {
+            id: "prov-comp",
+            name: "OpenAI Completions",
+            type: "openai",
+            baseUrl,
+            apiKey: "sk-comp-test",
+            enabled: true
+          }
+        ],
+        models: [
+          {
+            id: "prov-resp::gpt-5",
+            providerId: "prov-resp",
+            provider: "openai-responses",
+            model: "gpt-5",
+            label: "GPT-5 Responses",
+            enabled: true,
+            supportsVision: true,
+            supportsReasoning: true,
+            supportedReasoningEfforts: ["low", "medium", "high"],
+            reasoningEffort: "medium",
+            contextWindowTokens: 400_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          },
+          {
+            id: "prov-comp::gpt-5.4-pro",
+            providerId: "prov-comp",
+            provider: "openai",
+            model: "gpt-5.4-pro",
+            label: "GPT-5.4 Pro Completions",
+            enabled: true,
+            supportsVision: true,
+            supportsReasoning: false,
+            supportedReasoningEfforts: [],
+            reasoningEffort: "low",
+            contextWindowTokens: 400_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ]
+      });
+
+      const sessResp = await engine.createSession({ title: "Responses Protocol Session" });
+      await engine.sendMessage({
+        sessionId: sessResp.id,
+        modelId: "prov-resp::gpt-5",
+        content: "List root files"
+      });
+      await waitForStatus(engine, sessResp.id, "idle");
+
+      const detailResp = await engine.getSessionDetail(sessResp.id);
+      const completedResp = detailResp.events.find((e) => e.event.type === "message.completed");
+      expect(completedResp?.event.type === "message.completed" && completedResp.event.content).toContain(
+        "Responses OK!"
+      );
+      expect(
+        detailResp.events.some(
+          (e) => e.event.type === "reasoning.delta" && e.event.delta.includes("Thinking via Responses")
+        )
+      ).toBe(true);
+      expect(completedResp?.event.type === "message.completed" && completedResp.event.usage).toMatchObject({
+        inputTokens: 100,
+        outputTokens: 25,
+        cachedInputTokens: 10,
+        reasoningTokens: 8,
+        totalTokens: 125
+      });
+
+      const respPosts = requests.filter((r) => r.method === "POST" && r.url.includes("/responses"));
+      expect(respPosts.length).toBeGreaterThanOrEqual(2);
+      expect(respPosts[0]?.body?.stream_options).toBeUndefined();
+      expect(respPosts[0]?.body?.max_output_tokens).toBe(16_384);
+      expect(respPosts[0]?.body?.reasoning).toEqual({ effort: "medium", summary: "auto" });
+      expect(Array.isArray(respPosts[0]?.body?.input)).toBe(true);
+
+      // 3. openai 协议即使模型名是 gpt-5.4-pro 也必须走 /chat/completions
+      const sessComp = await engine.createSession({ title: "Completions Forced Session" });
+      await engine.sendMessage({
+        sessionId: sessComp.id,
+        modelId: "prov-comp::gpt-5.4-pro",
+        content: "Ping completions"
+      });
+      await waitForStatus(engine, sessComp.id, "idle");
+
+      const detailComp = await engine.getSessionDetail(sessComp.id);
+      const completedComp = detailComp.events.find((e) => e.event.type === "message.completed");
+      expect(completedComp?.event.type === "message.completed" && completedComp.event.content).toContain(
+        "Completions OK!"
+      );
+      expect(requests.some((r) => r.url.includes("/chat/completions"))).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 15_000);
 });
