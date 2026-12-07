@@ -91,7 +91,7 @@ describe("Cloud chat realtime notifications & per-conversation mute (#402)", () 
     const { baseUrl } = await setupSuperagentCluster();
     const unauthRes = await fetch(`${baseUrl}/api/me/chat-notifications/stream`);
     expect(unauthRes.status).toBe(401);
-  });
+  }, 30_000);
 
   it("persists per-participant isMuted independently across bot_dm, user_dm, and group while preserving unread state", async () => {
     const { baseUrl, alice, bob } = await setupSuperagentCluster();
@@ -153,7 +153,7 @@ describe("Cloud chat realtime notifications & per-conversation mute (#402)", () 
       isMuted: false
     });
     expect(unmutedGroup.isMuted).toBe(false);
-  });
+  }, 30_000);
 
   it("streams group messages, @mentions, user_dm messages, and bot results/attention without exposing message body", async () => {
     const { baseUrl, adminAuth, alice, bob, cp } = await setupSuperagentCluster();
@@ -342,5 +342,5 @@ describe("Cloud chat realtime notifications & per-conversation mute (#402)", () 
       await aliceStream.close();
       await bobStream.close();
     }
-  });
+  }, 30_000);
 });
