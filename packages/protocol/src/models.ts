@@ -14,6 +14,7 @@ import {
 export const LlmProviderIdSchema = z.enum([
   "anthropic",
   "openai",
+  "openai-responses",
   "google-genai",
   "deepseek",
   "mock"

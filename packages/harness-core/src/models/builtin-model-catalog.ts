@@ -29,6 +29,11 @@ interface BuiltinSeedInput {
 }
 
 function makeBuiltinEntry(input: BuiltinSeedInput): ModelCatalogEntry {
+  const suggestedProviderTypes =
+    input.suggestedProviderTypes.includes("openai") &&
+    !input.suggestedProviderTypes.includes("openai-responses")
+      ? [...input.suggestedProviderTypes, "openai-responses" as LlmProviderId]
+      : input.suggestedProviderTypes;
   return {
     id: input.id,
     vendor: input.vendor,
@@ -36,7 +41,7 @@ function makeBuiltinEntry(input: BuiltinSeedInput): ModelCatalogEntry {
     modelKey: input.modelKey,
     name: input.name,
     aliases: input.aliases ?? [],
-    suggestedProviderTypes: input.suggestedProviderTypes,
+    suggestedProviderTypes,
     supportsVision: input.supportsVision,
     inputModalities: input.inputModalities ?? (input.supportsVision ? ["text", "image"] : ["text"]),
     outputModalities: input.outputModalities ?? ["text"],

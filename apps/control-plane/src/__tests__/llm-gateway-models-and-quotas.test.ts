@@ -1237,4 +1237,204 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     expect(auditRows.rows[0]!.result).toBe("failed");
     expect(auditRows.rows[0]!.detail_json.errorCode).toBe("UPSTREAM_SSE_UPSTREAM_ERROR");
   }, 15_000);
+  it("supports openai-responses provider type migration, catalog backfill, /llm/openai-responses proxy & quota enforcement (#442)", async () => {
+    const upstream = await startMockLlmUpstream();
+    cleanups.push(() => upstream.close());
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-resp-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Responses Lab",
+          email: "owner@resp.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    // 1. 创建 openai-responses 组织供应商（验证 0023 迁移约束允许 'openai-responses'）
+    const respProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Org OpenAI Responses",
+          type: "openai-responses",
+          baseUrl: upstream.baseUrl,
+          apiKey: "sk-resp-org-secret-7777"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+    expect(respProv.type).toBe("openai-responses");
+    expect(respProv.apiKeyMasked).toBe("sk-r...7777");
+
+    // 模型目录按 openai-responses 过滤应可检索到内置 OpenAI 模型
+    const catalogRes = (await (
+      await fetch(`${baseUrl}/api/model-catalog?providerType=openai-responses`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as { items: Array<{ suggestedProviderTypes: string[] }> };
+    expect(catalogRes.items.length).toBeGreaterThan(0);
+    expect(catalogRes.items.every((item) => item.suggestedProviderTypes.includes("openai-responses"))).toBe(true);
+
+    const respModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: respProv.id,
+          modelKey: "gpt-5",
+          label: "Org GPT-5 Responses",
+          inputPricePerMtok: 1.25,
+          outputPricePerMtok: 10.0,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+    expect(respModel.providerType).toBe("openai-responses");
+
+    // 设置组织级配额 150 tokens，验证流式(120) + 非流式(50) 记账与第三次 402 拦截
+    await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "org",
+        targetId: boot.activeOrg.id,
+        period: "monthly",
+        maxTotalTokens: 150,
+        enabled: true
+      })
+    });
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as { llmGatewayBaseUrl: string; llmToken: string };
+
+    // 2. 协议不匹配校验：用 openai-responses 模型访问 /llm/openai 必须返回 400 PROTOCOL_MISMATCH
+    const mismatchRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${respModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({ model: "gpt-5", stream: false, messages: [] })
+      }
+    );
+    expect(mismatchRes.status).toBe(400);
+    expect(((await mismatchRes.json()) as { code: string }).code).toBe("PROTOCOL_MISMATCH");
+
+    // 3. 流式 /llm/openai-responses/:modelId/responses（不注入 stream_options，正确提取 response.completed 用量）
+    const streamRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai-responses/${respModel.id}/responses`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-5",
+          stream: true,
+          input: [{ role: "user", content: "hi" }]
+        })
+      }
+    );
+    expect(streamRes.status).toBe(200);
+    const sseText = await streamRes.text();
+    expect(sseText).toContain("Hello Responses!");
+    expect(upstream.receivedHeaders[upstream.receivedHeaders.length - 1]?.authorization).toBe(
+      "Bearer sk-resp-org-secret-7777"
+    );
+    const lastUpstreamReq = upstream.receivedRequests[upstream.receivedRequests.length - 1]!;
+    expect(lastUpstreamReq.url).toContain("/responses");
+    expect(lastUpstreamReq.body?.stream_options).toBeUndefined();
+
+    // 4. 非流式 /llm/openai-responses/:modelId/responses
+    const jsonRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai-responses/${respModel.id}/responses`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-5",
+          stream: false,
+          input: [{ role: "user", content: "hi again" }]
+        })
+      }
+    );
+    expect(jsonRes.status).toBe(200);
+
+    // 核对两条用量流水精确落库（含 cached_input_tokens 与 reasoning_tokens）
+    const usageRows = await cp.db.query<{
+      provider_type: string;
+      input_tokens: number;
+      output_tokens: number;
+      cached_input_tokens: number;
+      reasoning_tokens: number;
+    }>(
+      `SELECT provider_type, input_tokens, output_tokens, cached_input_tokens, reasoning_tokens
+       FROM cc_llm_usage_logs
+       WHERE org_id = $1
+       ORDER BY created_at ASC`,
+      [boot.activeOrg.id]
+    );
+    expect(usageRows.rows).toHaveLength(2);
+    expect(usageRows.rows[0]).toMatchObject({
+      provider_type: "openai-responses",
+      input_tokens: 70,
+      output_tokens: 50,
+      cached_input_tokens: 12,
+      reasoning_tokens: 9
+    });
+    expect(usageRows.rows[1]).toMatchObject({
+      provider_type: "openai-responses",
+      input_tokens: 30,
+      output_tokens: 20,
+      cached_input_tokens: 5,
+      reasoning_tokens: 4
+    });
+
+    // 5. 累计 170 >= 150，第三次调用触发 402 QUOTA_EXCEEDED
+    const blockedRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai-responses/${respModel.id}/responses`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({ model: "gpt-5", stream: false, input: [] })
+      }
+    );
+    expect(blockedRes.status).toBe(402);
+    expect(((await blockedRes.json()) as { code: string }).code).toBe("QUOTA_EXCEEDED");
+  }, 15_000);
 });

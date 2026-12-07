@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import {
   extractMentionedNames,
+  isExcludedLibraryFilePath,
+  isFinalArtifact,
   type ChatNotificationEvent,
   type ChatNotificationKind,
   type HarnessEvent,
@@ -16,6 +18,34 @@ import {
   type BotRow,
   type ChatEventRow
 } from "./types.js";
+
+/**
+ * 提取单条云端聊天事件对外可检索文本（仅包含用户可见消息正文、已发附件名称与终稿结构化产物），
+ * 排除思考过程（reasoning）、内部文件路径、工具日志与过程草稿。
+ * @author ding.shichen
+ */
+export function extractChatEventSearchText(event: HarnessEvent): string | null {
+  if (event.type === "message.user" || event.type === "message.completed") {
+    const content = event.content.trim();
+    const attachmentNames = (event.attachments ?? [])
+      .map((att) => att.name.trim())
+      .filter(Boolean)
+      .join(" ");
+    const combined = [content, attachmentNames].filter(Boolean).join("\n").trim();
+    return combined || null;
+  }
+  if (event.type === "artifact.emitted") {
+    if (!isFinalArtifact(event.artifact)) return null;
+    if (event.artifact.filePath && isExcludedLibraryFilePath(event.artifact.filePath)) {
+      return null;
+    }
+    const title = event.artifact.title.trim();
+    const content = event.artifact.content.trim();
+    const combined = [title, content].filter(Boolean).join("\n").trim();
+    return combined || null;
+  }
+  return null;
+}
 
 /**
  * 权威聊天事件日志与跨实例保序推送存储：
@@ -195,6 +225,9 @@ export class ChatEventStore {
           ? event.attention.threadRootId
           : undefined);
 
+    const eventType = event.type;
+    const searchText = extractChatEventSearchText(event);
+
     const envelope = await this.db.transaction(async (tx) => {
       // 行级原子发号：FOR UPDATE 锁住会话行，杜绝并发 MAX(seq)+1 主键冲突
       const seqRes = await tx.query<{ last_seq: number }>(
@@ -212,9 +245,20 @@ export class ChatEventStore {
       }
 
       await tx.query(
-        `INSERT INTO cc_chat_events (session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json)
-         VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::jsonb)`,
-        [sessionId, nextSeq, runId, msgId ?? null, threadRootId ?? null, now, JSON.stringify(event)]
+        `INSERT INTO cc_chat_events (
+           session_id, seq, run_id, message_id, thread_root_id, event_type, search_text, timestamp, event_json
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz, $9::jsonb)`,
+        [
+          sessionId,
+          nextSeq,
+          runId,
+          msgId ?? null,
+          threadRootId ?? null,
+          eventType,
+          searchText,
+          now,
+          JSON.stringify(event)
+        ]
       );
 
       if (options?.markUnreadForUsers !== false) {
@@ -315,7 +359,8 @@ export class ChatEventStore {
     sessionId: string,
     limit = 200,
     viewerUserId?: string,
-    minExclusiveSeq = 0
+    minExclusiveSeq = 0,
+    includeSeq?: number
   ): Promise<{ events: HarnessEventEnvelope[]; hasMore: boolean }> {
     const safeLimit = Math.min(1000, Math.max(1, limit));
     const effectiveMin = Math.max(0, minExclusiveSeq);
@@ -327,13 +372,98 @@ export class ChatEventStore {
        LIMIT $3`,
       [sessionId, effectiveMin, safeLimit + 1]
     );
-    const hasMore = res.rows.length > safeLimit;
-    const rows = res.rows.slice(0, safeLimit).reverse();
+    let hasMore = res.rows.length > safeLimit;
+    let rows = res.rows.slice(0, safeLimit).reverse();
+
+    if (
+      includeSeq !== undefined &&
+      Number.isFinite(includeSeq) &&
+      includeSeq > effectiveMin &&
+      hasMore &&
+      rows.length > 0
+    ) {
+      const oldestRecentSeq = Number(rows[0]!.seq);
+      const newestRecentSeq = Number(rows[rows.length - 1]!.seq);
+      if (oldestRecentSeq > includeSeq) {
+        const windowAfterSeq = Math.max(effectiveMin, Math.floor(includeSeq) - 81);
+        const spanToLatest = newestRecentSeq - windowAfterSeq;
+        const fetchLimit = spanToLatest <= 1000 ? 1000 : Math.min(1000, Math.max(safeLimit, 400));
+        const targetRes = await this.db.query<ChatEventRow>(
+          `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
+           FROM cc_chat_events
+           WHERE session_id = $1 AND seq > $2
+           ORDER BY seq ASC
+           LIMIT $3`,
+          [sessionId, windowAfterSeq, fetchLimit]
+        );
+        if (targetRes.rows.length > 0) {
+          rows = targetRes.rows;
+          hasMore = windowAfterSeq > effectiveMin;
+        }
+      }
+    }
+
     const raw = rows
       .map((r) => this.rowToEnvelope(r))
       .filter((e): e is HarnessEventEnvelope => Boolean(e))
       .filter((e) => !viewerUserId || isEventVisibleToUser(e, viewerUserId));
     return { events: await this.hydrateSenders(raw), hasMore };
+  }
+
+  /**
+   * 按可检索事件正文与已发附件名称检索云端聊天历史，严格遵守单方历史清空水位与可见性隔离。
+   * @author ding.shichen
+   */
+  async searchEvents(input: {
+    sessionIds: readonly string[];
+    eventTypes: readonly string[];
+    terms: readonly string[];
+    viewerUserId: string;
+    limit?: number;
+  }): Promise<HarnessEventEnvelope[]> {
+    const cleanSessionIds = Array.from(new Set(input.sessionIds.map((s) => s.trim()).filter(Boolean)));
+    const cleanEventTypes = Array.from(new Set(input.eventTypes.map((s) => s.trim()).filter(Boolean)));
+    const cleanTerms = Array.from(new Set(input.terms.map((s) => s.trim()).filter(Boolean))).slice(
+      0,
+      12
+    );
+    if (cleanSessionIds.length === 0 || cleanEventTypes.length === 0 || cleanTerms.length === 0) {
+      return [];
+    }
+
+    const safeLimit = Math.min(1000, Math.max(1, input.limit ?? 500));
+    const values: unknown[] = [cleanSessionIds, input.viewerUserId, cleanEventTypes];
+    const termClauses: string[] = [];
+    for (const term of cleanTerms) {
+      values.push(term);
+      termClauses.push(`STRPOS(LOWER(e.search_text), LOWER($${values.length})) > 0`);
+    }
+    values.push(safeLimit);
+    const limitParamIdx = values.length;
+
+    const res = await this.db.query<ChatEventRow>(
+      `SELECT e.session_id, e.seq, e.run_id, e.message_id, e.thread_root_id, e.timestamp, e.event_json
+       FROM cc_chat_events e
+       JOIN cc_session_participants p
+         ON p.session_id = e.session_id
+        AND p.participant_type = 'user'
+        AND p.participant_id = $2
+       WHERE e.session_id = ANY($1::text[])
+         AND p.is_hidden = FALSE
+         AND e.search_text IS NOT NULL
+         AND e.event_type = ANY($3::text[])
+         AND e.seq > COALESCE(p.cleared_before_seq, 0)
+         AND ${termClauses.join(" AND ")}
+       ORDER BY e.timestamp DESC, e.seq DESC
+       LIMIT $${limitParamIdx}`,
+      values
+    );
+
+    const raw = res.rows
+      .map((r) => this.rowToEnvelope(r))
+      .filter((e): e is HarnessEventEnvelope => Boolean(e))
+      .filter((e) => isEventVisibleToUser(e, input.viewerUserId));
+    return this.hydrateSenders(raw);
   }
 
   async readThread(

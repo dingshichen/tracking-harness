@@ -3,7 +3,6 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatDeepSeek } from "@langchain/deepseek";
 import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import {
-  ChatOpenAI,
   ChatOpenAICompletions,
   ChatOpenAIResponses,
   type ChatOpenAIFields
@@ -1023,13 +1022,18 @@ export function createChatModel(
       ) as unknown as BaseChatModel;
     }
 
-    case "openai": {
+    case "openai":
+    case "openai-responses": {
+      const isResponsesProtocol = config.provider === "openai-responses";
       if (!apiKey && (!baseUrl || envName)) {
-        throw new Error(formatMissingApiKeyMessage(`OpenAI model ${config.model}`, envName));
+        throw new Error(
+          formatMissingApiKeyMessage(
+            `${isResponsesProtocol ? "OpenAI Responses" : "OpenAI"} model ${config.model}`,
+            envName
+          )
+        );
       }
       const reasoningEnabled = effectiveEffort !== null;
-      const isOfficialOpenAiEndpoint =
-        !baseUrl || /^https?:\/\/api\.openai\.com(?:\/|$)/i.test(baseUrl);
       const offReasoning = explicitThinkingOff
         ? /gpt-5\.[1-9]/i.test(config.model)
           ? ({ effort: "none" } as const)
@@ -1059,18 +1063,25 @@ export function createChatModel(
           reasoningEnabled && effectiveEffort
             ? {
                 effort: mapReasoningToOpenAI(effectiveEffort),
-                ...(isOfficialOpenAiEndpoint ? { summary: "auto" as const } : {})
+                ...(isResponsesProtocol ? { summary: "auto" as const } : {})
               }
             : offReasoning,
         configuration
       };
+      if (isResponsesProtocol) {
+        const responses = new ChatOpenAIResponses(fields);
+        return patchChatModelTransientRetry(
+          responses,
+          transientRetryOptions
+        ) as unknown as BaseChatModel;
+      }
       const completions = /(?:^|\/)glm-/i.test(config.model)
         ? new GlmChatCompletions(fields)
         : new ChatOpenAICompletions(fields);
-      const responses = new ChatOpenAIResponses(fields);
-      fields.completions = patchChatModelTransientRetry(completions, transientRetryOptions);
-      fields.responses = patchChatModelTransientRetry(responses, transientRetryOptions);
-      return new ChatOpenAI(fields) as unknown as BaseChatModel;
+      return patchChatModelTransientRetry(
+        completions,
+        transientRetryOptions
+      ) as unknown as BaseChatModel;
     }
 
     case "google-genai": {
@@ -1274,6 +1285,7 @@ export async function fetchProviderModels(
 
   switch (input.type) {
     case "openai":
+    case "openai-responses":
     case "deepseek": {
       if (!apiKey && (!customBase || envName)) {
         throw new Error(formatMissingApiKeyMessage(`${input.type} provider`, envName));

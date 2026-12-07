@@ -42,7 +42,8 @@ import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
 import { OrgProviderEditorForm } from "./OrgProviderEditorForm.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
-  { id: "openai", label: "OpenAI / 兼容协议", placeholderUrl: "https://api.openai.com/v1" },
+  { id: "openai", label: "OpenAI Completions 协议", placeholderUrl: "https://api.openai.com/v1" },
+  { id: "openai-responses", label: "OpenAI Responses 协议", placeholderUrl: "https://api.openai.com/v1" },
   { id: "anthropic", label: "Anthropic", placeholderUrl: "https://api.anthropic.com" },
   { id: "google-genai", label: "Google Gemini", placeholderUrl: "https://generativelanguage.googleapis.com" },
   { id: "deepseek", label: "DeepSeek", placeholderUrl: "https://api.deepseek.com" },

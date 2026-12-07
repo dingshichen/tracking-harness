@@ -377,6 +377,7 @@ export interface TerminalTabItem {
  */
 export interface SessionLocateTarget {
   hitKind?: SessionSearchHitKind;
+  targetSeq?: number;
   messageId?: string;
   artifactId?: string;
   toolCallId?: string;
@@ -586,6 +587,7 @@ export interface HarnessUiState {
   activeTerminalIdBySession: Record<string, string>;
   sessionUsage: SessionUsageSummary | null;
   lastSeenSeq: number;
+  suppressViewportAutoScroll: boolean;
   pendingSearchTarget: PendingSearchLocateState | null;
   highlightedMessageId: string | null;
 

@@ -28,6 +28,7 @@ function extractClientIp(req: FastifyRequest): string | null {
 const DEFAULT_UPSTREAM_BASE: Record<Exclude<LlmProviderId, "mock">, string> = {
   anthropic: "https://api.anthropic.com",
   openai: "https://api.openai.com/v1",
+  "openai-responses": "https://api.openai.com/v1",
   deepseek: "https://api.deepseek.com",
   "google-genai": "https://generativelanguage.googleapis.com"
 };

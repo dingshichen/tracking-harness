@@ -15,7 +15,13 @@ const PROVIDER_TYPE_OPTIONS: Array<{
 }> = [
   {
     id: "openai",
-    label: "OpenAI / 兼容协议",
+    label: "OpenAI Completions 协议",
+    placeholderUrl: "https://api.openai.com/v1",
+    envPlaceholder: "OPENAI_API_KEY"
+  },
+  {
+    id: "openai-responses",
+    label: "OpenAI Responses 协议",
     placeholderUrl: "https://api.openai.com/v1",
     envPlaceholder: "OPENAI_API_KEY"
   },
