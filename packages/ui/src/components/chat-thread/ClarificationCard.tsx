@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Loader2
 } from "lucide-react";
 import type {
@@ -33,6 +35,34 @@ export function isClarificationValid(
   freeText: Record<string, string>
 ): boolean {
   return questions.length > 0 && questions.every((q) => isQuestionAnswered(q, answers, freeText));
+}
+
+/**
+ * 判断步骤进度条中能否从当前题跳转到目标题：
+ * - 允许回退到任意前序题目（即使当前题尚未作答）；
+ * - 前进到后续题目时要求其前置所有题目均已作答。
+ * @author ding.shichen
+ */
+export function canJumpToClarificationStep(
+  questions: ClarifyingQuestion[],
+  answers: Record<string, string | string[]>,
+  freeText: Record<string, string>,
+  currentIndex: number,
+  targetIndex: number
+): boolean {
+  if (targetIndex < 0 || targetIndex >= questions.length || targetIndex === currentIndex) {
+    return false;
+  }
+  if (targetIndex < currentIndex) {
+    return true;
+  }
+  for (let i = 0; i < targetIndex; i += 1) {
+    const question = questions[i];
+    if (!question || !isQuestionAnswered(question, answers, freeText)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function buildClarificationPayload(
@@ -193,15 +223,27 @@ export const ClarificationCard: React.FC<{
 }> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [freeText, setFreeText] = useState<Record<string, string>>({});
+  const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
     interrupt.interruptId,
     storeSubmitting,
     storeError
   );
 
-  const answeredCount = interrupt.questions.filter((q) =>
-    isQuestionAnswered(q, answers, freeText)
-  ).length;
+  useEffect(() => {
+    setAnswers({});
+    setFreeText({});
+    setCurrentStepIndex(0);
+  }, [interrupt.interruptId]);
+
+  const totalQuestions = interrupt.questions.length;
+  if (totalQuestions === 0) return null;
+
+  const safeIndex = Math.min(currentStepIndex, totalQuestions - 1);
+  const currentQuestion = interrupt.questions[safeIndex]!;
+  const isFirstStep = safeIndex === 0;
+  const isLastStep = safeIndex === totalQuestions - 1;
+  const currentQuestionAnswered = isQuestionAnswered(currentQuestion, answers, freeText);
   const canSubmit = isClarificationValid(interrupt.questions, answers, freeText);
 
   const handleOptionSelect = (q: ClarifyingQuestion, optionId: string) => {
@@ -239,12 +281,36 @@ export const ClarificationCard: React.FC<{
     }
   };
 
+  const handlePrev = () => {
+    if (isSubmitting || isFirstStep) return;
+    setCurrentStepIndex(safeIndex - 1);
+  };
+
+  const handleNext = () => {
+    if (!currentQuestionAnswered || isSubmitting || isLastStep) return;
+    setCurrentStepIndex(safeIndex + 1);
+  };
+
+  const handleJumpToStep = (targetIndex: number) => {
+    if (
+      isSubmitting ||
+      !canJumpToClarificationStep(interrupt.questions, answers, freeText, safeIndex, targetIndex)
+    ) {
+      return;
+    }
+    setCurrentStepIndex(targetIndex);
+  };
+
   const handleContinue = async () => {
-    if (!canSubmit || isSubmitting) return;
+    if (!canSubmit || isSubmitting || readOnly) return;
     const payload = buildClarificationPayload(interrupt.questions, answers, freeText);
     if (Object.keys(payload).length === 0) return;
     await runAction("clarify", () => onSubmit(payload));
   };
+
+  const hasFreeText = Boolean(
+    currentQuestion.allowFreeText && (freeText[currentQuestion.id] ?? "").trim().length > 0
+  );
 
   return (
     <div
@@ -262,101 +328,139 @@ export const ClarificationCard: React.FC<{
             </div>
           )}
         </div>
-        {interrupt.questions.length > 1 && (
-          <span className="shrink-0 text-[11px] text-fg-muted">
-            已回答 {answeredCount}/{interrupt.questions.length}
+        {totalQuestions > 1 && (
+          <span
+            data-testid="clarification-step-counter"
+            className="shrink-0 text-[11px] text-fg-muted"
+          >
+            第 {safeIndex + 1}/{totalQuestions} 题
           </span>
         )}
       </div>
 
-      <div className="mt-3 space-y-3">
-        {interrupt.questions.map((q) => {
-          const hasFreeText = Boolean(
-            q.allowFreeText && (freeText[q.id] ?? "").trim().length > 0
-          );
-          return (
-            <div key={q.id} className="space-y-1.5">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <div className="text-xs font-medium text-fg">
-                  {q.question}
-                </div>
-                {q.multiSelect && (
-                  <span className="text-[11px] text-fg-muted">
-                    可多选
-                  </span>
-                )}
-              </div>
-              <div
-                role={q.multiSelect ? "group" : "radiogroup"}
-                aria-label={q.question}
-                className="grid gap-1.5"
+      {totalQuestions > 1 && (
+        <nav
+          data-testid="clarification-step-progress"
+          aria-label="澄清问题进度"
+          className="mt-2.5 flex items-center gap-1.5"
+        >
+          {interrupt.questions.map((q, idx) => {
+            const isCurrent = idx === safeIndex;
+            const answered = isQuestionAnswered(q, answers, freeText);
+            const canJump = canJumpToClarificationStep(
+              interrupt.questions,
+              answers,
+              freeText,
+              safeIndex,
+              idx
+            );
+            return (
+              <button
+                key={q.id}
+                type="button"
+                data-testid={`clarification-step-dot-${idx}`}
+                aria-label={`第 ${idx + 1} 题`}
+                aria-current={isCurrent ? "step" : undefined}
+                disabled={isSubmitting || !canJump}
+                onClick={() => handleJumpToStep(idx)}
+                className="flex-1 rounded py-1.5 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               >
-                {q.options.map((opt) => {
-                  const selected = q.multiSelect
-                    ? Array.isArray(answers[q.id]) &&
-                      (answers[q.id] as string[]).includes(opt.id)
-                    : answers[q.id] === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role={q.multiSelect ? "checkbox" : "radio"}
-                      aria-checked={selected}
-                      disabled={isSubmitting}
-                      onClick={() => handleOptionSelect(q, opt.id)}
-                      className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <ClarificationOptionIndicator
-                          multiSelect={q.multiSelect}
-                          selected={selected}
-                        />
-                        <span className="min-w-0">
-                          <span
-                            className="block break-words font-medium text-fg"
-                          >
-                            {opt.label}
-                          </span>
-                          {opt.description && (
-                            <span
-                              className="mt-0.5 block break-words text-[11px] text-fg-secondary"
-                            >
-                              {opt.description}
-                            </span>
-                          )}
-                        </span>
+                <span
+                  className={`block h-1.5 w-full rounded-full transition ${
+                    isCurrent ? "bg-accent" : answered ? "bg-accent/45" : "bg-hover"
+                  }`}
+                />
+              </button>
+            );
+          })}
+        </nav>
+      )}
+
+      <div className="mt-3 space-y-3">
+        <div key={currentQuestion.id} className="space-y-1.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="text-xs font-medium text-fg">
+              {currentQuestion.question}
+            </div>
+            {currentQuestion.multiSelect && (
+              <span className="text-[11px] text-fg-muted">
+                可多选
+              </span>
+            )}
+          </div>
+          <div
+            role={currentQuestion.multiSelect ? "group" : "radiogroup"}
+            aria-label={currentQuestion.question}
+            className="grid gap-1.5"
+          >
+            {currentQuestion.options.map((opt) => {
+              const selected = currentQuestion.multiSelect
+                ? Array.isArray(answers[currentQuestion.id]) &&
+                  (answers[currentQuestion.id] as string[]).includes(opt.id)
+                : answers[currentQuestion.id] === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role={currentQuestion.multiSelect ? "checkbox" : "radio"}
+                  aria-checked={selected}
+                  disabled={isSubmitting}
+                  onClick={() => handleOptionSelect(currentQuestion, opt.id)}
+                  className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
+                >
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <ClarificationOptionIndicator
+                      multiSelect={currentQuestion.multiSelect}
+                      selected={selected}
+                    />
+                    <span className="min-w-0">
+                      <span
+                        className="block break-words font-medium text-fg"
+                      >
+                        {opt.label}
                       </span>
-                      {opt.recommended && (
+                      {opt.description && (
                         <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${selected ? "bg-accent" : "bg-accent-soft"} ${selected ? "text-on-solid" : "text-accent"}`}
+                          className="mt-0.5 block break-words text-[11px] text-fg-secondary"
                         >
-                          推荐
+                          {opt.description}
                         </span>
                       )}
-                    </button>
-                  );
-                })}
-              </div>
-              {q.allowFreeText && (
-                <input
-                  type="text"
-                  aria-label={`${q.question} 的自定义回答`}
-                  placeholder="或输入自定义偏好..."
-                  disabled={isSubmitting}
-                  value={freeText[q.id] ?? ""}
-                  onChange={(e) => handleFreeTextChange(q, e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void handleContinue();
-                    }
-                  }}
-                  className={`w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65 bg-sidebar text-fg border ${hasFreeText ? "border-accent" : "border-subtle"}`}
-                />
-              )}
-            </div>
-          );
-        })}
+                    </span>
+                  </span>
+                  {opt.recommended && (
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${selected ? "bg-accent" : "bg-accent-soft"} ${selected ? "text-on-solid" : "text-accent"}`}
+                    >
+                      推荐
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {currentQuestion.allowFreeText && (
+            <input
+              type="text"
+              aria-label={`${currentQuestion.question} 的自定义回答`}
+              placeholder="或输入自定义偏好..."
+              disabled={isSubmitting}
+              value={freeText[currentQuestion.id] ?? ""}
+              onChange={(e) => handleFreeTextChange(currentQuestion, e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  if (!isLastStep) {
+                    handleNext();
+                  } else {
+                    void handleContinue();
+                  }
+                }
+              }}
+              className={`w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65 bg-sidebar text-fg border ${hasFreeText ? "border-accent" : "border-subtle"}`}
+            />
+          )}
+        </div>
       </div>
 
       <InterruptErrorAlert message={displayError} />
@@ -372,17 +476,52 @@ export const ClarificationCard: React.FC<{
 
       <div className="mt-3 flex items-center justify-between gap-2">
         <span className="text-[11px] text-fg-muted">
-          {!canSubmit ? "请选择一个选项或输入自定义回答后继续。" : ""}
+          {!currentQuestionAnswered
+            ? currentQuestion.allowFreeText
+              ? "请选择一个选项或输入自定义回答。"
+              : "请选择一个选项。"
+            : ""}
         </span>
-        <InterruptActionButton
-          variant="primary"
-          disabled={!canSubmit || isSubmitting || readOnly}
-          loading={submittingAction === "clarify"}
-          muted={!canSubmit && !isSubmitting}
-          onClick={() => void handleContinue()}
-        >
-          继续
-        </InterruptActionButton>
+        <div className="flex shrink-0 items-center gap-2">
+          {totalQuestions > 1 && !isFirstStep && (
+            <InterruptActionButton
+              variant="secondary"
+              data-testid="clarification-prev-btn"
+              disabled={isSubmitting}
+              onClick={handlePrev}
+            >
+              <span className="inline-flex items-center gap-1">
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>上一题</span>
+              </span>
+            </InterruptActionButton>
+          )}
+          {!isLastStep ? (
+            <InterruptActionButton
+              variant="primary"
+              data-testid="clarification-next-btn"
+              disabled={!currentQuestionAnswered || isSubmitting}
+              muted={!currentQuestionAnswered && !isSubmitting}
+              onClick={handleNext}
+            >
+              <span className="inline-flex items-center gap-1">
+                <span>下一题</span>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </InterruptActionButton>
+          ) : (
+            <InterruptActionButton
+              variant="primary"
+              data-testid="clarification-submit-btn"
+              disabled={!canSubmit || isSubmitting || readOnly}
+              loading={submittingAction === "clarify"}
+              muted={!canSubmit && !isSubmitting}
+              onClick={() => void handleContinue()}
+            >
+              继续
+            </InterruptActionButton>
+          )}
+        </div>
       </div>
     </div>
   );

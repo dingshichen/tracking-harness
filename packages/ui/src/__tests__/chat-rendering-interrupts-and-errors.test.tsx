@@ -28,6 +28,7 @@ registerUiWorkbenchHooks();
 
 describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重置与防重提交", () => {
   const realClient = useHarnessStore.getState().client;
+  const realClientId = useHarnessStore.getState().clientId;
   const realSubmitClarification = useHarnessStore.getState().submitClarification;
   const realSubmitApproval = useHarnessStore.getState().submitApproval;
   const realSubmitTakeover = useHarnessStore.getState().submitTakeover;
@@ -35,7 +36,11 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
   afterEach(() => {
     useHarnessStore.setState({
       client: realClient,
+      clientId: realClientId,
       activeSessionId: null,
+      activeSessionStatus: "idle",
+      activeSessionControl: null,
+      sessionControlTakenOverBy: null,
       pendingInterrupt: null,
       interruptSubmitting: false,
       interruptError: null,
@@ -122,7 +127,7 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     });
   });
 
-  it("支持多选题提示、全答校验及合并预设与自定义答案提交", async () => {
+  it("支持多选题提示、逐题澄清、校验及合并预设与自定义答案提交", async () => {
     const submitClarification = vi.fn(async () => {});
     useHarnessStore.setState({
       activeSessionId: "sess-clarify-multi",
@@ -158,31 +163,47 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
 
     render(<PendingInterruptCard platformBridge={bridge} />);
 
+    // 1. 初始仅渲染第 1 题，不渲染第 2 题；展示第 1/2 题、下一题（禁用），不展示上一题和继续
+    expect(screen.getByText("Which surfaces should be audited?")).toBeTruthy();
+    expect(screen.queryByText("Select depth")).toBeNull();
     expect(screen.getByText("可多选")).toBeTruthy();
-    expect(screen.getByText("已回答 0/2")).toBeTruthy();
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 1/2 题");
+    expect(screen.queryByTestId("clarification-prev-btn")).toBeNull();
+    expect(screen.queryByTestId("clarification-submit-btn")).toBeNull();
+
     const webCheckbox = screen.getByRole("checkbox", { name: "Web Workbench" });
     const desktopCheckbox = screen.getByRole("checkbox", { name: "Desktop Shell" });
-    const continueBtn = screen.getByRole("button", { name: "继续" }) as HTMLButtonElement;
+    const nextBtn = screen.getByTestId("clarification-next-btn") as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(true);
 
-    // 仅回答第 1 题时仍不能提交
+    // 2. 勾选第 1 题后解锁「下一题」，取消勾选后再次禁用
     fireEvent.click(webCheckbox);
     expect(webCheckbox.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText("已回答 1/2")).toBeTruthy();
-    expect(continueBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(false);
 
-    // 取消勾选后恢复 0/2
     fireEvent.click(webCheckbox);
     expect(webCheckbox.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByText("已回答 0/2")).toBeTruthy();
+    expect(nextBtn.disabled).toBe(true);
 
-    // 勾选两项并填写自由文本，同时完成第 2 题后可提交
+    // 3. 勾选两项并填写自由文本后点击「下一题」进入第 2 题
     fireEvent.click(webCheckbox);
     fireEvent.click(desktopCheckbox);
     fireEvent.change(screen.getByPlaceholderText("或输入自定义偏好..."), {
       target: { value: "CLI" }
     });
+    fireEvent.click(nextBtn);
+
+    expect(screen.queryByText("Which surfaces should be audited?")).toBeNull();
+    expect(screen.getByText("Select depth")).toBeTruthy();
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/2 题");
+    expect(screen.getByTestId("clarification-prev-btn")).toBeTruthy();
+    expect(screen.queryByTestId("clarification-next-btn")).toBeNull();
+
+    const continueBtn = screen.getByTestId("clarification-submit-btn") as HTMLButtonElement;
+    expect(continueBtn.disabled).toBe(true);
+
+    // 4. 完成第 2 题后「继续」解锁并合并提交所有答案
     fireEvent.click(screen.getByRole("radio", { name: "Full" }));
-    expect(screen.getByText("已回答 2/2")).toBeTruthy();
     expect(continueBtn.disabled).toBe(false);
 
     fireEvent.click(continueBtn);
@@ -192,6 +213,262 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
         depth: "full"
       });
     });
+  });
+
+  it("支持三题逐题澄清、未作答回退、修改后进度条跳转与最终答案提交", async () => {
+    const submitClarification = vi.fn(async () => {});
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-3steps",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-3steps",
+        title: "Plan Clarification",
+        questions: [
+          {
+            id: "framework",
+            question: "Pick framework",
+            multiSelect: false,
+            allowFreeText: true,
+            options: [
+              { id: "react", label: "React" },
+              { id: "vue", label: "Vue" }
+            ]
+          },
+          {
+            id: "styling",
+            question: "Pick styling",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [
+              { id: "tailwind", label: "Tailwind" },
+              { id: "css", label: "CSS Modules" }
+            ]
+          },
+          {
+            id: "testing",
+            question: "Pick test runner",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [
+              { id: "vitest", label: "Vitest" },
+              { id: "jest", label: "Jest" }
+            ]
+          }
+        ]
+      },
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    // 第 1 题选 React 并前进到第 2 题
+    fireEvent.click(screen.getByRole("radio", { name: "React" }));
+    fireEvent.click(screen.getByTestId("clarification-next-btn"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/3 题");
+    expect(screen.getByText("Pick styling")).toBeTruthy();
+
+    // 第 2 题尚未作答时直接点「上一题」回退，验证第 1 题原答案仍保留
+    fireEvent.click(screen.getByTestId("clarification-prev-btn"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 1/3 题");
+    expect(screen.getByRole("radio", { name: "React" }).getAttribute("aria-checked")).toBe("true");
+
+    // 修改第 1 题为 Vue 后前进到第 2 题并作答、再到第 3 题并作答
+    fireEvent.click(screen.getByRole("radio", { name: "Vue" }));
+    fireEvent.click(screen.getByTestId("clarification-next-btn"));
+    fireEvent.click(screen.getByRole("radio", { name: "Tailwind" }));
+    fireEvent.click(screen.getByTestId("clarification-next-btn"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 3/3 题");
+    fireEvent.click(screen.getByRole("radio", { name: "Vitest" }));
+
+    // 在第 3 题点「上一题」回到第 2 题，修改为 CSS Modules，再通过进度条点第 1 题确认，再直接点进度条第 3 题
+    fireEvent.click(screen.getByTestId("clarification-prev-btn"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/3 题");
+    expect(screen.getByRole("radio", { name: "Tailwind" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "CSS Modules" }));
+
+    fireEvent.click(screen.getByTestId("clarification-step-dot-0"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 1/3 题");
+    expect(screen.getByRole("radio", { name: "Vue" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByTestId("clarification-step-dot-2"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 3/3 题");
+    expect(screen.getByRole("radio", { name: "Vitest" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(screen.getByTestId("clarification-submit-btn"));
+    await waitFor(() => {
+      expect(submitClarification).toHaveBeenCalledWith({
+        framework: "vue",
+        styling: "css",
+        testing: "vitest"
+      });
+    });
+  });
+
+  it("回退清空第 1 题答案后阻断前进与进度条前跳，重新作答后恢复", () => {
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-clear-back",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-clear-back",
+        title: "Scope Check",
+        questions: [
+          {
+            id: "targets",
+            question: "Select targets",
+            multiSelect: true,
+            allowFreeText: true,
+            options: [{ id: "web", label: "Web" }]
+          },
+          {
+            id: "mode",
+            question: "Select mode",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "fast", label: "Fast" }]
+          }
+        ]
+      }
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Web" }));
+    fireEvent.click(screen.getByTestId("clarification-next-btn"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/2 题");
+
+    // 回退到第 1 题并取消勾选，验证「下一题」和第 2 题进度条均被禁用
+    fireEvent.click(screen.getByTestId("clarification-prev-btn"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Web" }));
+
+    const nextBtn = screen.getByTestId("clarification-next-btn") as HTMLButtonElement;
+    const dot1 = screen.getByTestId("clarification-step-dot-1") as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(true);
+    expect(dot1.disabled).toBe(true);
+
+    // 填写自由文本重新作答后恢复可前进
+    fireEvent.change(screen.getByPlaceholderText("或输入自定义偏好..."), {
+      target: { value: "Admin" }
+    });
+    expect(nextBtn.disabled).toBe(false);
+    expect(dot1.disabled).toBe(false);
+  });
+
+  it("非最后一题在自由文本按 Enter 前进到下一题且不触发提交，只读态最后一题按 Enter 拦截提交", () => {
+    const submitClarification = vi.fn(async () => {});
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-enter",
+      activeSessionStatus: "awaiting_clarification",
+      activeSessionControl: {
+        controllerClientId: "other-client",
+        controllerDeviceLabel: "Other",
+        controlledAt: "2026-12-07T00:00:00.000Z",
+        controlEpoch: 1,
+        allowRemoteControl: true
+      },
+      clientId: "self-client",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-enter",
+        title: "Enter Behavior",
+        questions: [
+          {
+            id: "q1",
+            question: "First question",
+            multiSelect: false,
+            allowFreeText: true,
+            options: [{ id: "a", label: "Option A" }]
+          },
+          {
+            id: "q2",
+            question: "Second question",
+            multiSelect: false,
+            allowFreeText: true,
+            options: [{ id: "b", label: "Option B" }]
+          }
+        ]
+      },
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    // 第 1 题自由文本按 Enter 前进到第 2 题且不提交
+    const input1 = screen.getByPlaceholderText("或输入自定义偏好...");
+    fireEvent.change(input1, { target: { value: "Custom A" } });
+    fireEvent.keyDown(input1, { key: "Enter" });
+
+    expect(submitClarification).not.toHaveBeenCalled();
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/2 题");
+    expect(screen.getByText("Second question")).toBeTruthy();
+
+    // 只读态下最后一题自由文本按 Enter 必须拦截提交
+    const input2 = screen.getByPlaceholderText("或输入自定义偏好...");
+    fireEvent.change(input2, { target: { value: "Custom B" } });
+    fireEvent.keyDown(input2, { key: "Enter" });
+    expect(submitClarification).not.toHaveBeenCalled();
+  });
+
+  it("多题切换到新 interruptId 时步骤索引与表单状态一并重置", () => {
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-step-reset",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-multi-1",
+        title: "First Multi",
+        questions: [
+          {
+            id: "q1",
+            question: "Step one",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "a", label: "Alpha" }]
+          },
+          {
+            id: "q2",
+            question: "Step two",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [{ id: "b", label: "Beta" }]
+          }
+        ]
+      }
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Alpha" }));
+    fireEvent.click(screen.getByTestId("clarification-next-btn"));
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/2 题");
+
+    act(() => {
+      useHarnessStore.setState({
+        pendingInterrupt: {
+          kind: "clarification",
+          interruptId: "int-multi-2",
+          title: "Second Multi",
+          questions: [
+            {
+              id: "q1",
+              question: "New step one",
+              multiSelect: false,
+              allowFreeText: false,
+              options: [{ id: "x", label: "X-Ray" }]
+            },
+            {
+              id: "q2",
+              question: "New step two",
+              multiSelect: false,
+              allowFreeText: false,
+              options: [{ id: "y", label: "Yankee" }]
+            }
+          ]
+        }
+      });
+    });
+
+    expect(screen.getByText("Second Multi")).toBeTruthy();
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 1/2 题");
+    expect(screen.getByText("New step one")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "X-Ray" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("切换 interruptId 时自动重置已选答案与自定义输入", () => {
