@@ -1269,7 +1269,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
         autoArchivePolicy: { enabled: true, inactiveDays: 14, skipPinned: false }
       });
     });
-    expect(screen.getByTestId("auto-archive-feedback").textContent).toContain("14 天");
+    expect((await screen.findByTestId("auto-archive-feedback")).textContent).toContain("14 天");
 
     fireEvent.click(resetBtn);
     await waitFor(() => {

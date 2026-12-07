@@ -8,6 +8,17 @@ import { arrayBufferToBase64 } from "./file-encoding.js";
  * @author ding.shichen
  */
 export const MAX_ATTACHMENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+const ATTACHMENT_EMPTY_ERROR = "附件内容不能为空";
+const ATTACHMENT_TOO_LARGE_ERROR = "文件体积超过 10 MB 上限";
+
+function estimateBase64ByteLength(contentBase64: string): number {
+  const cleaned = contentBase64.replace(/\s+/g, "");
+  if (!cleaned || /^=+$/.test(cleaned)) {
+    return 0;
+  }
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+}
 
 export interface ExtractedAttachmentBatch {
   files: File[];
@@ -237,8 +248,11 @@ export async function prepareBrowserFileForUpload(
   file: File,
   options?: { now?: number; index?: number }
 ): Promise<{ name: string; contentBase64: string; mimeType?: string }> {
+  if (file.size === 0) {
+    throw new Error(ATTACHMENT_EMPTY_ERROR);
+  }
   if (file.size > MAX_ATTACHMENT_UPLOAD_BYTES) {
-    throw new Error("文件体积超过 10 MB 上限");
+    throw new Error(ATTACHMENT_TOO_LARGE_ERROR);
   }
 
   let buffer: ArrayBuffer;
@@ -256,8 +270,11 @@ export async function prepareBrowserFileForUpload(
     throw new Error("无法读取文件内容");
   }
 
+  if (buffer.byteLength === 0) {
+    throw new Error(ATTACHMENT_EMPTY_ERROR);
+  }
   if (buffer.byteLength > MAX_ATTACHMENT_UPLOAD_BYTES) {
-    throw new Error("文件体积超过 10 MB 上限");
+    throw new Error(ATTACHMENT_TOO_LARGE_ERROR);
   }
 
   const name = resolveBrowserUploadFileName(file, options);
@@ -265,6 +282,31 @@ export async function prepareBrowserFileForUpload(
   return {
     name,
     contentBase64: arrayBufferToBase64(buffer),
+    ...(mimeType ? { mimeType } : {})
+  };
+}
+
+/**
+ * 校验桌面端原生文件选择器返回的 Base64 附件（空文件与 10 MB 上限），与 Web 端保持一致。
+ *
+ * @author ding.shichen
+ */
+export function preparePickedLocalFileForUpload(file: {
+  name: string;
+  contentBase64: string;
+  mimeType?: string;
+}): { name: string; contentBase64: string; mimeType?: string } {
+  const decodedBytes = estimateBase64ByteLength(file.contentBase64);
+  if (decodedBytes === 0) {
+    throw new Error(ATTACHMENT_EMPTY_ERROR);
+  }
+  if (decodedBytes > MAX_ATTACHMENT_UPLOAD_BYTES) {
+    throw new Error(ATTACHMENT_TOO_LARGE_ERROR);
+  }
+  const mimeType = file.mimeType?.trim() || undefined;
+  return {
+    name: file.name,
+    contentBase64: file.contentBase64,
     ...(mimeType ? { mimeType } : {})
   };
 }
@@ -307,17 +349,14 @@ export async function prepareWorkspaceFileForUpload(
     throw new Error("无法读取该工作区文件的原始内容");
   }
 
-  const padding = binary.contentBase64.endsWith("==")
-    ? 2
-    : binary.contentBase64.endsWith("=")
-      ? 1
-      : 0;
+  const decodedBytes = estimateBase64ByteLength(binary.contentBase64);
   const effectiveBytes =
-    typeof binary.sizeBytes === "number"
-      ? binary.sizeBytes
-      : Math.max(0, Math.floor((binary.contentBase64.length * 3) / 4) - padding);
-  if (effectiveBytes > MAX_ATTACHMENT_UPLOAD_BYTES) {
-    throw new Error("文件体积超过 10 MB 上限");
+    typeof binary.sizeBytes === "number" ? binary.sizeBytes : decodedBytes;
+  if (effectiveBytes === 0 || decodedBytes === 0) {
+    throw new Error(ATTACHMENT_EMPTY_ERROR);
+  }
+  if (effectiveBytes > MAX_ATTACHMENT_UPLOAD_BYTES || decodedBytes > MAX_ATTACHMENT_UPLOAD_BYTES) {
+    throw new Error(ATTACHMENT_TOO_LARGE_ERROR);
   }
 
   const resolvedPath = binary.path || trimmedPath;

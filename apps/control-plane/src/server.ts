@@ -505,12 +505,21 @@ export async function createControlPlaneServer(
     }
   });
 
-  app.setErrorHandler((err, _req, reply) => {
+  app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) {
       return reply.status(err.statusCode).send({
         error: err.message,
         code: err.code,
         ...(err.details !== undefined ? { details: err.details } : {})
+      });
+    }
+    if (
+      (err as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE" &&
+      (req.url.split("?")[0] ?? "") === "/upload"
+    ) {
+      return reply.status(413).send({
+        error: "文件体积超过 10 MB 上限。",
+        code: "ATTACHMENT_TOO_LARGE"
       });
     }
     const statusCode =

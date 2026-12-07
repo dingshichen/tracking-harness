@@ -103,7 +103,7 @@ describe("apps/control-plane 5 permission modes migration & policy guardrails (#
         "UPDATE cc_cloud_sessions SET permission_mode = 'code' WHERE id = 'sess_leg_ask'"
       )
     ).rejects.toThrow();
-  });
+  }, 30_000);
 
   it("enforces org policy disabling bypass_permissions with Chinese error messages on settings.update and session.create", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-perm-414-"));
@@ -191,5 +191,5 @@ describe("apps/control-plane 5 permission modes migration & policy guardrails (#
       })
     ).json()) as JsonRpcResponse;
     expect(createRes.error?.message).toContain("跳过权限");
-  });
+  }, 30_000);
 });

@@ -618,6 +618,57 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
     });
     expect(notFoundUpload.status).toBe(404);
     expect(((await notFoundUpload.json()) as { error: string }).error).toContain("未找到目标会话");
+
+    // 云端工作区会话同样前置拒绝空文件、>10MB 以及超过 Fastify bodyLimit 的上传，且不写入 sessB 沙箱
+    const emptySessUpload = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
+      body: JSON.stringify({
+        name: "empty.txt",
+        mimeType: "text/plain",
+        sessionId: sessB,
+        contentBase64: ""
+      })
+    });
+    expect(emptySessUpload.status).toBe(400);
+    expect(((await emptySessUpload.json()) as { code?: string; error?: string })).toMatchObject({
+      code: "INVALID_UPLOAD"
+    });
+
+    const tooLargeSessUpload = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
+      body: JSON.stringify({
+        name: "too-large.bin",
+        mimeType: "application/octet-stream",
+        sessionId: sessB,
+        contentBase64: Buffer.alloc(10 * 1024 * 1024 + 1, 0x42).toString("base64")
+      })
+    });
+    expect(tooLargeSessUpload.status).toBe(413);
+    const tooLargeJson = (await tooLargeSessUpload.json()) as { code?: string; error?: string };
+    expect(tooLargeJson.code).toBe("ATTACHMENT_TOO_LARGE");
+    expect(tooLargeJson.error).toContain("10 MB");
+
+    const bodyLimitUpload = await cp.app.inject({
+      method: "POST",
+      url: "/upload",
+      headers: { "content-type": "application/json", authorization: `Bearer ${auth.accessToken}` },
+      payload: JSON.stringify({
+        name: "body-limit.bin",
+        mimeType: "application/octet-stream",
+        sessionId: sessB,
+        contentBase64: Buffer.alloc(13 * 1024 * 1024, 0x43).toString("base64")
+      })
+    });
+    expect(bodyLimitUpload.statusCode).toBe(413);
+    const bodyLimitJson = bodyLimitUpload.json() as { code?: string; error?: string };
+    expect(bodyLimitJson.code).toBe("ATTACHMENT_TOO_LARGE");
+    expect(bodyLimitJson.error).toContain("10 MB");
+
+    await expect(
+      fs.access(path.join(tmpDir, "sandboxes", `csp_${sessB}`, ".tracking-harness", "uploads"))
+    ).rejects.toThrow();
   }, 25_000);
 
   it("#246 enforces session space org limits, retention purging, and rejects workspace quotas", async () => {

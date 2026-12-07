@@ -5455,12 +5455,12 @@ async function main() {
           throw new Error(`键盘 Enter 切换状态未持久化到服务端: ${JSON.stringify({ toggledPlg })}`);
         }
 
-        // D2. 全键盘导航到底部「前往设置管理插件」并回车直达 Settings
+        // D2. 全键盘导航到底部「管理插件」并回车直达 Settings
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
-        const manageItem = plgSub.getByRole("menuitem", { name: "前往设置管理插件", exact: true });
+        const manageItem = plgSub.getByRole("menuitem", { name: "管理插件", exact: true });
         if ((await manageItem.getAttribute("data-highlighted")) !== "true") {
-          throw new Error("Plugins 子菜单按 ArrowDown 到底部 前往设置管理插件 时未获得键盘高亮");
+          throw new Error("Plugins 子菜单按 ArrowDown 到底部 管理插件 时未获得键盘高亮");
         }
         await composerInput.press("Enter");
         const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
@@ -8118,35 +8118,13 @@ async function main() {
         await popupB.locator('button[type="submit"]').click();
         await expandSidebarIfNeeded(pageB);
 
-        // 2. 通过设置面板关闭「新建会话默认允许远程接管」并保存，校验持久化生效
+        // 2. 云端模式下「独立工作区」菜单已隐藏，通过 RPC 关闭「新建会话默认允许远程接管」并刷新验证持久化生效
         await page.locator('button[title="设置"]').click();
         const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
-        await settingsDialog.getByTestId("settings-nav-worktree").click();
-        const worktreeSection = settingsDialog.getByTestId("settings-worktree-preferences-section");
-        await worktreeSection.waitFor({ state: "visible", timeout: 5_000 });
-
-        const remoteControlSwitch = worktreeSection.getByTestId("default-remote-control-toggle");
-        if ((await remoteControlSwitch.getAttribute("aria-checked")) !== "true") {
-          throw new Error("20 默认远程接管开关初始态应为开启 (aria-checked=true)");
+        if ((await settingsDialog.getByTestId("settings-nav-worktree").count()) !== 0) {
+          throw new Error("20 云端模式下设置菜单不应显示独立工作区入口 (#435)");
         }
-        await remoteControlSwitch.click();
-        if ((await remoteControlSwitch.getAttribute("aria-checked")) !== "false") {
-          throw new Error("20 点击默认远程接管开关后未切换为关闭");
-        }
-        const savePrefsBtn = worktreeSection.getByTestId("save-worktree-preferences-btn");
-        await savePrefsBtn.click();
-        const feedbackEl = worktreeSection.getByTestId("worktree-preferences-feedback");
-        await feedbackEl.waitFor({ state: "visible", timeout: 8_000 });
-        const feedbackText = (await feedbackEl.textContent()) ?? "";
-        if (!feedbackText.includes("默认关闭远程接管")) {
-          throw new Error(`20 设置保存反馈未反映默认关闭远程接管: ${feedbackText}`);
-        }
-        await page.waitForFunction(
-          () => Boolean(document.querySelector('[data-testid="save-worktree-preferences-btn"]')?.hasAttribute("disabled")),
-          undefined,
-          { timeout: 5_000 }
-        );
 
         const settingsTelemetry = await collectDomTelemetry(page);
         if (settingsTelemetry.horizontalOverflowPx > 0 || settingsTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -8156,6 +8134,17 @@ async function main() {
         await closeAnyModal(page);
         await settingsDialog.waitFor({ state: "hidden", timeout: 5_000 });
 
+        await rpc20(
+          "settings.update",
+          {
+            worktreePreferences: {
+              worktreeBranchPrefix: origWorktreePrefs.worktreeBranchPrefix ?? "th/",
+              defaultUseWorktree: origWorktreePrefs.defaultUseWorktree ?? false,
+              defaultAllowRemoteControl: false
+            }
+          },
+          "20-disable-default-remote-control"
+        );
         const persistedSettings = await rpc20("settings.get", {}, "20-check-settings-persisted");
         if (persistedSettings?.worktreePreferences?.defaultAllowRemoteControl !== false) {
           throw new Error(
@@ -8164,6 +8153,8 @@ async function main() {
             )}`
           );
         }
+        await page.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await expandSidebarIfNeeded(page);
 
         // 3. 设备 A 新建云端会话并发起慢速运行任务，验证继承 allowRemoteControl=false
         const knownBefore20 = new Set((await rpc20("session.list", {}, "20-before-list")).map((s) => s.id));
@@ -14586,13 +14577,14 @@ async function main() {
         await adminPage.locator('[data-testid="web-tools-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         await assertSingleActiveNav("联网工具");
-        // #161 校验总开关关闭时子开关禁用降阶、策略状态栏与中文化空态
+        // #161 校验总开关关闭时子开关禁用降阶、正常态保持安静且无英文残留
         const webToolsPreFormCheck = await adminPage.evaluate(() => {
           const root = document.querySelector('[data-testid="web-tools-view"]');
           if (!root) return { ok: false, reason: "missing web-tools-view" };
           const searchToggle = root.querySelector('[data-testid="web-tools-search-toggle"]');
           const fetchToggle = root.querySelector('[data-testid="web-tools-fetch-toggle"]');
           const statusBar = root.querySelector('[data-testid="web-tools-policy-status-bar"]');
+          const unsavedNotice = root.querySelector('[data-testid="web-tools-config-unsaved-notice"]');
           const emptyBox = root.querySelector('[data-testid="web-tool-providers-empty"]');
           return {
             ok: true,
@@ -14603,7 +14595,9 @@ async function main() {
             fetchOpacity: fetchToggle ? Number(getComputedStyle(fetchToggle).opacity) : 1,
             fetchText: fetchToggle?.textContent ?? "",
             statusText: statusBar?.textContent ?? "",
-            emptyText: emptyBox?.textContent ?? ""
+            unsavedNoticeExists: Boolean(unsavedNotice),
+            emptyBoxExists: Boolean(emptyBox),
+            viewText: root.textContent ?? ""
           };
         });
         if (
@@ -14614,8 +14608,10 @@ async function main() {
           webToolsPreFormCheck.fetchOpacity >= 0.8 ||
           !webToolsPreFormCheck.searchText.includes("需先启用组织联网工具") ||
           !webToolsPreFormCheck.fetchText.includes("需先启用组织联网工具") ||
-          !webToolsPreFormCheck.statusText.includes("已同步") ||
-          webToolsPreFormCheck.emptyText.includes("Search & Fetch")
+          webToolsPreFormCheck.unsavedNoticeExists ||
+          webToolsPreFormCheck.statusText.includes("已同步") ||
+          webToolsPreFormCheck.emptyBoxExists ||
+          webToolsPreFormCheck.viewText.includes("Search & Fetch")
         ) {
           throw new Error(`联网工具页总开关关闭态或空态校验失败 (#161): ${JSON.stringify(webToolsPreFormCheck)}`);
         }
@@ -14841,10 +14837,12 @@ async function main() {
         await adminPage.locator('[data-testid="web-tools-view"] button:has-text("刷新") svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
         await assertAdminViewTelemetry("WebTools Compact 1024");
         await assertWebToolsSurfaces("Compact 1024", false);
-        const compactEmptyText =
-          (await adminPage.locator('[data-testid="web-tool-providers-empty"]').textContent()) ?? "";
-        if (compactEmptyText.includes("Search & Fetch")) {
-          throw new Error(`1024px 紧凑屏联网工具空态残留英文 Search & Fetch (#161): ${compactEmptyText}`);
+        if ((await adminPage.locator('[data-testid="web-tool-providers-empty"]').count()) !== 0) {
+          throw new Error("1024px 紧凑屏联网工具空态应保持静默（不渲染 web-tool-providers-empty）");
+        }
+        const compactWebToolsText = (await adminPage.locator('[data-testid="web-tools-view"]').textContent()) ?? "";
+        if (compactWebToolsText.includes("Search & Fetch")) {
+          throw new Error(`1024px 紧凑屏联网工具页残留英文 Search & Fetch (#161): ${compactWebToolsText}`);
         }
         const webToolsCompactShot = await snap(adminPage, "16l-admin-web-tools-compact-1024.png");
 
@@ -15151,14 +15149,16 @@ async function main() {
       ) {
         throw new Error(`auditor 角色在联网工具页开关只读态与光标异常 (#154): ${JSON.stringify(auditorWebToolsSwitchCheck)}`);
       }
-      const auditorEmptyText =
-        (await rbacPage.locator('[data-testid="web-tool-providers-empty"]').textContent()) ?? "";
+      if ((await rbacPage.locator('[data-testid="web-tool-providers-empty"]').count()) !== 0) {
+        throw new Error("auditor 角色在联网工具页无供应商时应保持静默（不渲染 web-tool-providers-empty）");
+      }
+      const auditorWebToolsText = (await rbacPage.locator('[data-testid="web-tools-view"]').textContent()) ?? "";
       if (
-        !auditorEmptyText.includes("当前组织暂未配置联网工具供应商，请联系组织管理员添加") ||
-        auditorEmptyText.includes("点击右上角") ||
-        auditorEmptyText.includes("Search & Fetch")
+        auditorWebToolsText.includes("已同步") ||
+        auditorWebToolsText.includes("新增联网供应商") ||
+        auditorWebToolsText.includes("Search & Fetch")
       ) {
-        throw new Error(`auditor 角色在联网工具页空态引导文案违反 RBAC 裁剪或中文化规范 (#161): ${auditorEmptyText}`);
+        throw new Error(`auditor 角色在联网工具页文案违反 RBAC 裁剪或中文化规范 (#161): ${auditorWebToolsText}`);
       }
       const auditorTelemetry = await collectDomTelemetry(rbacPage);
       if (auditorTelemetry.horizontalOverflowPx > 0 || auditorTelemetry.unlabeledVisibleButtonsCount > 0) {
@@ -17874,7 +17874,7 @@ async function main() {
         await attachBar.getByText("dropped-spec.md", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
         await attachBar.getByText("pasted-shot.png", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
 
-        // 5) 混合批次部分失败（文件夹 + 超大文件 + 正常文件），不污染 httpErrors，保留成功项
+        // 5) 混合批次部分失败（文件夹 + 空文件 + 超大文件 + 正常文件），不污染 httpErrors，保留成功项
         const [partialOkRes] = await Promise.all([
           wPage.waitForResponse(
             (res) => res.url().endsWith("/upload") && res.request().method() === "POST",
@@ -17883,6 +17883,9 @@ async function main() {
           wPage.evaluate(() => {
             const target = document.querySelector('[data-testid="main-conversation-column"]');
             if (!target) throw new Error("未找到 main-conversation-column");
+            const emptyFile = new File([], "empty-note.txt", {
+              type: "text/plain"
+            });
             const hugeFile = new File([new Uint8Array(10 * 1024 * 1024 + 64)], "huge-video.bin", {
               type: "application/octet-stream"
             });
@@ -17895,13 +17898,19 @@ async function main() {
               value: {
                 types: ["Files"],
                 dropEffect: "none",
-                files: [hugeFile, validFile],
+                files: [emptyFile, hugeFile, validFile],
                 items: [
                   {
                     kind: "file",
                     type: "",
                     webkitGetAsEntry: () => ({ isDirectory: true, name: "docs-dir" }),
                     getAsFile: () => null
+                  },
+                  {
+                    kind: "file",
+                    type: emptyFile.type,
+                    webkitGetAsEntry: () => ({ isDirectory: false, name: emptyFile.name }),
+                    getAsFile: () => emptyFile
                   },
                   {
                     kind: "file",
@@ -17931,6 +17940,8 @@ async function main() {
         if (
           !errText.includes("docs-dir") ||
           !errText.includes("暂不支持拖放文件夹作为附件") ||
+          !errText.includes("empty-note.txt") ||
+          !errText.includes("附件内容不能为空") ||
           !errText.includes("huge-video.bin") ||
           !errText.includes("文件体积超过 10 MB 上限")
         ) {

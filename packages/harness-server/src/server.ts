@@ -68,6 +68,8 @@ function verifyInternalToken(provided: unknown, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+const MAX_UPLOAD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
 const DRAIN_BLOCKED_RPC_METHODS = new Set([
   "session.send",
   "session.editAndResend",
@@ -177,6 +179,28 @@ export async function createHarnessServer(
     }
   });
   await app.register(websocket);
+
+  app.setErrorHandler((err, request, reply) => {
+    if (
+      (err as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE" &&
+      (request.url.split("?")[0] ?? "") === "/upload"
+    ) {
+      return reply.status(413).send({
+        error: "文件体积超过 10 MB 上限。",
+        code: "ATTACHMENT_TOO_LARGE"
+      });
+    }
+    const statusCode =
+      typeof (err as { statusCode?: unknown }).statusCode === "number"
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    const message = err instanceof Error ? err.message : String(err);
+    return reply.status(statusCode).send({
+      statusCode,
+      error: err instanceof Error ? err.name || "Error" : "Error",
+      message
+    });
+  });
 
   const expectedInternalToken = options.internalToken?.trim() || "";
   if (expectedInternalToken) {
@@ -429,13 +453,26 @@ export async function createHarnessServer(
       }
     }
 
+    const decoded = Buffer.from(body.contentBase64, "base64");
+    if (decoded.byteLength === 0) {
+      return reply.status(400).send({
+        error: "附件内容不能为空。",
+        code: "INVALID_UPLOAD"
+      });
+    }
+    if (decoded.byteLength > MAX_UPLOAD_ATTACHMENT_BYTES) {
+      return reply.status(413).send({
+        error: "文件体积超过 10 MB 上限。",
+        code: "ATTACHMENT_TOO_LARGE"
+      });
+    }
+
     const stamp = Date.now();
     let relPath = `/.tracking-harness/uploads/${stamp}_${safeName}`;
     if (await targetFs.exists(relPath)) {
       relPath = `/.tracking-harness/uploads/${stamp}_${createId("u")}_${safeName}`;
     }
 
-    const decoded = Buffer.from(body.contentBase64, "base64");
     const resolved = resolveAttachmentMimeAndKind(safeName, body.mimeType);
     const effectiveMimeType = resolved.mimeType;
     const writeRes = targetFs.writeBinary

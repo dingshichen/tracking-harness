@@ -47,6 +47,8 @@ import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 import type { SuperagentOrchestrator } from "../superagent/orchestrator.js";
 
+const MAX_UPLOAD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
 export type ConnectionKind = "ws" | "sse" | "terminal" | "vnc";
 
 export interface TrackConnectionOptions {
@@ -2029,7 +2031,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         contentBase64?: string;
         mimeType?: string;
       };
-      if (typeof uploadBody.name !== "string" || typeof uploadBody.contentBase64 !== "string") {
+      if (
+        typeof uploadBody.name !== "string" ||
+        !uploadBody.name.trim() ||
+        typeof uploadBody.contentBase64 !== "string"
+      ) {
         throw new HttpError(400, "INVALID_UPLOAD", "缺少上传文件名或文件内容。");
       }
       const attachment = await deps.superagentOrchestrator.chatSessions.uploadChatAttachment(
@@ -2050,6 +2056,22 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       allowAdminInOrg: true,
       isAdmin
     });
+
+    const uploadBody = (req.body ?? {}) as { name?: string; contentBase64?: string };
+    if (
+      typeof uploadBody.name !== "string" ||
+      !uploadBody.name.trim() ||
+      typeof uploadBody.contentBase64 !== "string"
+    ) {
+      throw new HttpError(400, "INVALID_UPLOAD", "缺少上传文件名或文件内容。");
+    }
+    const decodedBytes = Buffer.from(uploadBody.contentBase64, "base64").byteLength;
+    if (decodedBytes === 0) {
+      throw new HttpError(400, "INVALID_UPLOAD", "附件内容不能为空。");
+    }
+    if (decodedBytes > MAX_UPLOAD_ATTACHMENT_BYTES) {
+      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 10 MB 上限。");
+    }
 
     const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
