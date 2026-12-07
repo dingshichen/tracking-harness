@@ -654,62 +654,88 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
 
     if (method === "session.search") {
-      const searchParams = params as unknown as SessionSearchParams;
-      const [directSearch, chatSessions] = await Promise.all([
+      const parsedSearch = RpcMethodSchemas["session.search"].params.safeParse(params);
+      if (!parsedSearch.success) {
+        return sendJsonRpcError(reply, rpcId, -32602, "搜索参数无效。");
+      }
+      const searchParams = parsedSearch.data;
+      const reqLimit = searchParams.limit ?? 20;
+      const reqOffset = searchParams.offset ?? 0;
+      const useMergedWindow = reqOffset + reqLimit <= 50;
+      const effectiveParams: SessionSearchParams = useMergedWindow
+        ? { ...searchParams, offset: 0, limit: reqOffset + reqLimit }
+        : searchParams;
+
+      const [directSearch, chatSearch] = await Promise.all([
         deps.cloudSessionSpaceService.searchUserSessions(
           ctx.activeOrg.id,
           ctx.user.id,
-          searchParams
+          effectiveParams
         ),
         deps.superagentOrchestrator
-          ? deps.superagentOrchestrator.chatSessions.listUserChatSessions(
+          ? deps.superagentOrchestrator.chatSessions.searchUserChatSessions(
               ctx.activeOrg.id,
-              ctx.user.id
+              ctx.user.id,
+              effectiveParams
             )
-          : Promise.resolve([])
+          : Promise.resolve({
+              query: searchParams.query,
+              items: [],
+              total: 0,
+              limit: reqLimit,
+              offset: reqOffset,
+              hasMore: false
+            })
       ]);
-      const qLower = (searchParams.query ?? "").trim().toLowerCase();
-      const extraHits = chatSessions
-        .filter((s) => {
-          if (!searchParams.includeArchived && s.isArchived) return false;
-          if (searchParams.groupId && s.groupId !== searchParams.groupId) return false;
-          if (!qLower) return true;
-          return (
-            s.title.toLowerCase().includes(qLower) ||
-            (s.lastMessagePreview ?? "").toLowerCase().includes(qLower)
-          );
-        })
-        .map((s) => {
-          const snippet = s.lastMessagePreview || s.title;
-          const idx = qLower ? snippet.toLowerCase().indexOf(qLower) : 0;
-          return {
-            sessionId: s.id,
-            sessionTitle: s.title,
-            sessionStatus: s.status,
-            isPinned: Boolean(s.isPinned),
-            isArchived: Boolean(s.isArchived),
-            ...(s.groupId ? { groupId: s.groupId } : {}),
-            updatedAt: s.updatedAt,
-            hitKind: "message" as const,
-            snippet,
-            matchRanges:
-              idx >= 0 && qLower
-                ? ([[idx, Math.min(snippet.length, idx + qLower.length)]] as [number, number][])
-                : [],
-            matchedAt: s.updatedAt,
-            matchCount: 1
-          };
+
+      if (chatSearch.total === 0) {
+        if (!useMergedWindow) {
+          return sendJsonRpcResult(reply, rpcId, directSearch);
+        }
+        const slicedDirect = directSearch.items.slice(reqOffset, reqOffset + reqLimit);
+        return sendJsonRpcResult(reply, rpcId, {
+          ...directSearch,
+          items: slicedDirect,
+          limit: reqLimit,
+          offset: reqOffset,
+          hasMore: reqOffset + slicedDirect.length < directSearch.total
         });
-      if (extraHits.length === 0) {
-        return sendJsonRpcResult(reply, rpcId, directSearch);
       }
-      const mergedItems = [...directSearch.items, ...extraHits].sort(
+
+      if (directSearch.total === 0) {
+        if (!useMergedWindow) {
+          return sendJsonRpcResult(reply, rpcId, chatSearch);
+        }
+        const slicedChat = chatSearch.items.slice(reqOffset, reqOffset + reqLimit);
+        return sendJsonRpcResult(reply, rpcId, {
+          ...chatSearch,
+          items: slicedChat,
+          limit: reqLimit,
+          offset: reqOffset,
+          hasMore: reqOffset + slicedChat.length < chatSearch.total
+        });
+      }
+
+      const deduped = new Map<string, (typeof directSearch.items)[number]>();
+      for (const item of [...directSearch.items, ...chatSearch.items]) {
+        if (!deduped.has(item.sessionId)) {
+          deduped.set(item.sessionId, item);
+        }
+      }
+      const mergedItems = Array.from(deduped.values()).sort(
         (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
       );
+      const total = directSearch.total + chatSearch.total;
+      const items = useMergedWindow
+        ? mergedItems.slice(reqOffset, reqOffset + reqLimit)
+        : mergedItems.slice(0, reqLimit);
       return sendJsonRpcResult(reply, rpcId, {
-        ...directSearch,
-        items: mergedItems.slice(0, directSearch.limit),
-        total: directSearch.total + extraHits.length
+        query: searchParams.query,
+        items,
+        total,
+        limit: reqLimit,
+        offset: reqOffset,
+        hasMore: reqOffset + items.length < total
       });
     }
 
@@ -1663,12 +1689,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             typeof params.limit === "number" && Number.isFinite(params.limit)
               ? Math.max(1, Math.min(1000, Math.floor(params.limit)))
               : 300;
+          const includeSeq =
+            typeof params.includeSeq === "number" &&
+            Number.isFinite(params.includeSeq) &&
+            params.includeSeq > 0
+              ? Math.floor(params.includeSeq)
+              : undefined;
           const detail = await orch.chatSessions.getChatSessionDetail(
             ctx.activeOrg.id,
             ctx.user.id,
             targetSessionId,
             afterSeq,
-            limit
+            limit,
+            includeSeq
           );
           return sendJsonRpcResult(reply, rpcId, detail);
         }

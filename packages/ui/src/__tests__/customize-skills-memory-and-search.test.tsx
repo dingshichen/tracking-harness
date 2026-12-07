@@ -609,6 +609,281 @@ describe("Customize Skills & Memory (#98)", () => {
     });
   });
 
+  it("#401 云端搜索命中 Bot 私聊、群聊与一对一历史消息后携带 includeSeq 加载、抑制自动回底并滚动高亮定位", async () => {
+    const now = "2026-12-06T10:00:00.000Z";
+    const groupSession: SessionSummary = {
+      id: "sess-cloud-grp-401",
+      title: "研发协同群 401",
+      kind: "group",
+      lastMessagePreview: "最新群消息已把历史关键词覆盖",
+      participants: [
+        { type: "user", id: "u-1", name: "张三" },
+        { type: "bot", id: "bot-1", name: "评审助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 350,
+      isArchived: true,
+      createdAt: now,
+      updatedAt: now
+    };
+    const userDmSession: SessionSummary = {
+      id: "sess-cloud-dm-401",
+      title: "李四",
+      kind: "user_dm",
+      lastMessagePreview: "常规寒暄",
+      participants: [
+        { type: "user", id: "u-1", name: "张三" },
+        { type: "user", id: "u-2", name: "李四" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 4,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const call = vi.fn(async (method: string, params?: unknown) => {
+      if (method === "session.list") return [groupSession, userDmSession];
+      if (method === "session.search") {
+        const p = params as SessionSearchParams;
+        if (p.includeArchived === false) {
+          return {
+            query: p.query,
+            items: [],
+            total: 0,
+            limit: p.limit ?? 20,
+            offset: p.offset ?? 0,
+            hasMore: false
+          };
+        }
+        return {
+          query: p.query,
+          items: [
+            {
+              sessionId: groupSession.id,
+              sessionTitle: groupSession.title,
+              sessionStatus: "idle",
+              isPinned: false,
+              isArchived: true,
+              updatedAt: now,
+              hitKind: "user_message",
+              seq: 12,
+              messageId: "msg-hist-attach-401",
+              snippet: "历史纯附件命中 文件清单-Probe401.pdf",
+              matchRanges: [[7, 15]],
+              matchedAt: now,
+              matchCount: 2,
+              hits: [
+                {
+                  hitKind: "user_message",
+                  seq: 12,
+                  messageId: "msg-hist-attach-401",
+                  snippet: "历史纯附件命中 文件清单-Probe401.pdf",
+                  matchRanges: [[7, 15]],
+                  matchedAt: now
+                },
+                {
+                  hitKind: "assistant_message",
+                  seq: 15,
+                  messageId: "msg-hist-reply-401",
+                  snippet: "Bot 回复命中 Probe401 处理方案",
+                  matchRanges: [[9, 17]],
+                  matchedAt: now
+                }
+              ]
+            }
+          ],
+          total: 1,
+          limit: p.limit ?? 20,
+          offset: p.offset ?? 0,
+          hasMore: false
+        };
+      }
+      if (method === "session.get") {
+        const p = params as { sessionId: string; includeSeq?: number };
+        if (p.sessionId === groupSession.id) {
+          return {
+            session: groupSession,
+            events: [
+              {
+                seq: 12,
+                sessionId: groupSession.id,
+                runId: "run-hist-1",
+                timestamp: now,
+                event: {
+                  type: "message.user",
+                  messageId: "msg-hist-attach-401",
+                  content: "",
+                  attachments: [
+                    {
+                      id: "att-401",
+                      name: "文件清单-Probe401.pdf",
+                      path: "/chat-attachments/att-401/file.pdf",
+                      kind: "file"
+                    }
+                  ],
+                  sender: { kind: "user", id: "u-2", name: "李四" }
+                }
+              },
+              {
+                seq: 15,
+                sessionId: groupSession.id,
+                runId: "run-hist-2",
+                timestamp: now,
+                event: {
+                  type: "message.completed",
+                  messageId: "msg-hist-reply-401",
+                  content: "Bot 回复命中 Probe401 处理方案",
+                  sender: { kind: "bot", id: "bot-1", name: "评审助手" }
+                }
+              }
+            ],
+            todos: [],
+            diffs: [],
+            artifacts: [],
+            hasMoreEvents: p.includeSeq === 12
+          };
+        }
+        return {
+          session: userDmSession,
+          events: [
+            {
+              seq: 1,
+              sessionId: userDmSession.id,
+              runId: "run-dm-1",
+              timestamp: now,
+              event: {
+                type: "message.user",
+                messageId: "msg-dm-1",
+                content: "常规寒暄",
+                attachments: []
+              }
+            }
+          ],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          hasMoreEvents: false
+        };
+      }
+      return {};
+    });
+
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      useHarnessStore.setState({
+        authStatus: "authenticated",
+        executionMode: "cloud",
+        connected: true,
+        currentUser: {
+          id: "u-1",
+          email: "alice@test.dev",
+          displayName: "张三",
+          platformRole: "user",
+          status: "active",
+          createdAt: now
+        },
+        client: { call, subscribe: () => () => {} } as never,
+        sessions: [groupSession, userDmSession],
+        activeSessionId: userDmSession.id,
+        messages: [
+          {
+            id: "msg-dm-1",
+            role: "user",
+            text: "常规寒暄",
+            toolCalls: [],
+            diffs: [],
+            artifacts: [],
+            createdAt: now
+          }
+        ],
+        artifacts: [],
+        activeArtifactId: null,
+        searchModalOpen: false,
+        suppressViewportAutoScroll: false,
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "cloud",
+          gateways: []
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      const dialog = screen.getByRole("dialog", { name: "搜索对话" });
+      const input = within(dialog).getByTestId("search-modal-input");
+      fireEvent.change(input, { target: { value: "Probe401" } });
+
+      const resultCard = await within(dialog).findByTestId(`search-result-${groupSession.id}`);
+      expect(resultCard.textContent).toContain("研发协同群 401");
+      // 次级消息命中按钮应直接展示消息摘要，区分同一会话多条命中
+      expect(resultCard.textContent).toContain("助手：Bot 回复命中 Probe401 处理方案");
+
+      // 切换「已归档」开关关闭时，应以 includeArchived: false 重查并隐藏已归档群聊
+      const archiveToggle = within(dialog).getByRole("button", { name: "已归档" });
+      fireEvent.click(archiveToggle);
+      await within(dialog).findByTestId("search-empty-state");
+      fireEvent.click(archiveToggle);
+      await within(dialog).findByTestId(`search-result-${groupSession.id}`);
+
+      // 点击主命中卡片跳转到群聊纯附件历史消息
+      fireEvent.click(within(dialog).getByTestId(`search-result-${groupSession.id}`).querySelector("button")!);
+
+      await waitFor(() => {
+        expect(call).toHaveBeenCalledWith("session.get", {
+          sessionId: groupSession.id,
+          includeSeq: 12
+        });
+        expect(useHarnessStore.getState().searchModalOpen).toBe(false);
+        expect(useHarnessStore.getState().activeSessionId).toBe(groupSession.id);
+        expect(useHarnessStore.getState().suppressViewportAutoScroll).toBe(true);
+      });
+
+      await waitFor(() => {
+        const highlightedRow = document.querySelector(
+          '[data-user-message-id="msg-hist-attach-401"][data-search-highlighted="true"]'
+        );
+        expect(highlightedRow).toBeTruthy();
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: "auto",
+          block: "center"
+        });
+      });
+
+      // 普通切换回另一会话应解除自动回底抑制
+      await act(async () => {
+        await useHarnessStore.getState().selectSession(userDmSession.id);
+      });
+      expect(useHarnessStore.getState().suppressViewportAutoScroll).toBe(false);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        suppressViewportAutoScroll: false,
+        pendingSearchTarget: null,
+        highlightedMessageId: null
+      });
+    }
+  });
+
   it("#101 ChatThread 渲染消息级编辑重发/重新生成/分叉/回退按钮、还原确认弹窗及 session.rewound 事件回放", async () => {
     const now = "2026-11-25T10:00:00.000Z";
     const sessions: SessionSummary[] = [

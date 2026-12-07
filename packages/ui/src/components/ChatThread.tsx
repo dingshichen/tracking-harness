@@ -85,6 +85,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const selectSession = useHarnessStore((s) => s.selectSession);
   const clearSessionLoadError = useHarnessStore((s) => s.clearSessionLoadError);
   const pendingSearchTarget = useHarnessStore((s) => s.pendingSearchTarget);
+  const suppressViewportAutoScroll = useHarnessStore((s) => s.suppressViewportAutoScroll);
   const clearPendingSearchTarget = useHarnessStore((s) => s.clearPendingSearchTarget);
   const highlightMessageTemporarily = useHarnessStore((s) => s.highlightMessageTemporarily);
   const compactions = useHarnessStore((s) => s.compactions);
@@ -114,6 +115,12 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       !isLoadingSessionDetail &&
       (sessionLoadError.sessionId !== activeSessionId || messages.length === 0)
   );
+  const allowViewportAutoScroll =
+    !isEmptyThread &&
+    !isLoadingSessionDetail &&
+    !showSessionLoadError &&
+    !suppressViewportAutoScroll &&
+    !(pendingSearchTarget && pendingSearchTarget.sessionId === activeSessionId);
 
   useEffect(() => {
     setActionDialog(null);
@@ -342,7 +349,11 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   );
 
   useEffect(() => {
-    if (!pendingSearchTarget || pendingSearchTarget.sessionId !== activeSessionId) {
+    if (
+      !pendingSearchTarget ||
+      pendingSearchTarget.sessionId !== activeSessionId ||
+      isLoadingSessionDetail
+    ) {
       return;
     }
 
@@ -363,37 +374,56 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       return;
     }
 
-    if (targetMsgId) {
-      highlightMessageTemporarily(targetMsgId);
-    }
-    clearPendingSearchTarget();
-
     const container = threadRootRef.current ?? document;
-    const immediateEl = locateMessageElementInContainer(
-      container,
-      targetMsgId,
-      pendingSearchTarget.toolCallId
-    );
-    if (immediateEl instanceof HTMLElement) {
-      immediateEl.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    const locateAndHighlight = (): boolean => {
+      const el = locateMessageElementInContainer(
+        container,
+        targetMsgId,
+        pendingSearchTarget.toolCallId
+      );
+      if (!(el instanceof HTMLElement)) {
+        return false;
+      }
+      if (targetMsgId) {
+        highlightMessageTemporarily(targetMsgId);
+      }
+      clearPendingSearchTarget();
+      el.scrollIntoView?.({ behavior: "auto", block: "center" });
+      return true;
+    };
+
+    if (locateAndHighlight()) {
       return;
     }
 
-    const rafId =
-      typeof requestAnimationFrame === "function"
-        ? requestAnimationFrame(() => {
-            const el = locateMessageElementInContainer(
-              container,
-              targetMsgId,
-              pendingSearchTarget.toolCallId
-            );
-            if (el instanceof HTMLElement) {
-              el.scrollIntoView?.({ behavior: "smooth", block: "center" });
-            }
-          })
-        : null;
+    if (typeof requestAnimationFrame !== "function") {
+      if (targetMsgId) {
+        highlightMessageTemporarily(targetMsgId);
+      }
+      clearPendingSearchTarget();
+      return;
+    }
+
+    let cancelled = false;
+    let rafId: number | null = null;
+    let attempts = 0;
+    const retryLocate = () => {
+      if (cancelled) return;
+      if (locateAndHighlight()) return;
+      attempts += 1;
+      if (attempts >= 18) {
+        if (targetMsgId) {
+          highlightMessageTemporarily(targetMsgId);
+        }
+        clearPendingSearchTarget();
+        return;
+      }
+      rafId = requestAnimationFrame(retryLocate);
+    };
+    rafId = requestAnimationFrame(retryLocate);
 
     return () => {
+      cancelled = true;
       if (rafId !== null && typeof cancelAnimationFrame === "function") {
         cancelAnimationFrame(rafId);
       }
@@ -402,6 +432,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeSessionId,
     clearPendingSearchTarget,
     highlightMessageTemporarily,
+    isLoadingSessionDetail,
     locateMessageElementInContainer,
     messages,
     pendingSearchTarget
@@ -476,9 +507,9 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     >
       <ThreadPrimitive.Viewport
         ref={viewportRef}
-        autoScroll={!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError}
-        scrollToBottomOnInitialize={!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError}
-        scrollToBottomOnThreadSwitch={!isEmptyThread && !isLoadingSessionDetail && !showSessionLoadError}
+        autoScroll={allowViewportAutoScroll}
+        scrollToBottomOnInitialize={allowViewportAutoScroll}
+        scrollToBottomOnThreadSwitch={allowViewportAutoScroll}
         className="slim-scroll flex-1 overflow-y-auto px-6 py-6"
       >
         {isLoadingSessionDetail ? (

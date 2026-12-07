@@ -136,6 +136,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeArtifactFile: null as FilePreviewTarget | null,
   activeDiffId: null as string | null,
   activePresetId: null as string | null,
+  suppressViewportAutoScroll: false,
   pendingSearchTarget: null as PendingSearchLocateState | null,
   highlightedMessageId: null as string | null,
   imRightPanelTab: "details" as ImRightPanelTab,

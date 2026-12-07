@@ -293,7 +293,8 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           }
         : {}),
       sessionError: null,
-      mcpWarnings: []
+      mcpWarnings: [],
+      suppressViewportAutoScroll: false
     }));
 
     const clearOptimisticPlaceholders = () => {
@@ -563,6 +564,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           pendingInterrupt: built.pendingInterrupt,
           sessionError: built.sessionError,
           mcpWarnings: built.mcpWarnings,
+          suppressViewportAutoScroll: false,
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&
@@ -639,6 +641,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           pendingInterrupt: built.pendingInterrupt,
           sessionError: built.sessionError,
           mcpWarnings: built.mcpWarnings,
+          suppressViewportAutoScroll: false,
           lastSeenSeq: Math.max(res.detail.session.lastSeq, built.lastSeq),
           activeArtifactId:
             s.activeArtifactId &&

@@ -611,6 +611,7 @@ export const SearchModal: React.FC = () => {
       if (picked) {
         navigateToResult(picked.sessionId, {
           hitKind: picked.hitKind,
+          targetSeq: picked.seq,
           messageId: picked.messageId,
           artifactId: picked.artifactId,
           toolCallId: picked.toolCallId,
@@ -625,14 +626,16 @@ export const SearchModal: React.FC = () => {
     sub: SessionSearchSubHit,
     idx: number
   ) => {
-    const meta = HIT_KIND_META[sub.hitKind];
+    const meta = HIT_KIND_META[sub.hitKind] ?? HIT_KIND_META.user_message;
     const SubIcon = meta.Icon;
     const label =
       sub.hitKind === "artifact" && sub.artifactTitle
         ? sub.artifactTitle
         : sub.hitKind === "tool_output" && sub.toolName
           ? sub.toolName
-          : meta.label;
+          : (sub.hitKind === "user_message" || sub.hitKind === "assistant_message") && sub.snippet
+            ? `${meta.label}：${sub.snippet}`
+            : meta.label;
     return (
       <button
         key={`${item.sessionId}-sub-${idx}`}
@@ -640,13 +643,14 @@ export const SearchModal: React.FC = () => {
         onClick={() =>
           navigateToResult(item.sessionId, {
             hitKind: sub.hitKind,
+            targetSeq: sub.seq,
             messageId: sub.messageId,
             artifactId: sub.artifactId,
             toolCallId: sub.toolCallId,
             query: searchedQuery || trimmedQuery
           })
         }
-        className="inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover bg-sidebar border border-subtle text-fg-secondary"
+        className="inline-flex max-w-[260px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover bg-sidebar border border-subtle text-fg-secondary"
         title={`跳转到 ${meta.label}：${sub.snippet}`}
       >
         <SubIcon className="h-3 w-3 shrink-0 text-accent" />
@@ -806,7 +810,7 @@ export const SearchModal: React.FC = () => {
           )}
 
           {results.map((item, idx) => {
-            const meta = HIT_KIND_META[item.hitKind];
+            const meta = HIT_KIND_META[item.hitKind] ?? HIT_KIND_META.user_message;
             const HitIcon = meta.Icon;
             const titleRanges = findHighlightRanges(
               item.sessionTitle,
@@ -826,6 +830,7 @@ export const SearchModal: React.FC = () => {
                   onClick={() =>
                     navigateToResult(item.sessionId, {
                       hitKind: item.hitKind,
+                      targetSeq: item.seq,
                       messageId: item.messageId,
                       artifactId: item.artifactId,
                       toolCallId: item.toolCallId,
