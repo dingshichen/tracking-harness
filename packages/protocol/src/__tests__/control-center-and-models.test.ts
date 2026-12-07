@@ -4,11 +4,13 @@ import {
   AuthStatusResponseSchema,
   AuthUserSchema,
   ControlModelUpsertInputSchema,
+  ControlProviderUpsertInputSchema,
   ImageGenerationConfigSchema,
   VideoGenerationConfigSchema,
   BuiltinSubagentTypeSchema,
   EXPLORE_READ_ONLY_TOOL_NAMES,
   ExploreThoroughnessSchema,
+  LlmProviderIdSchema,
   PLAN_READ_ONLY_TOOL_NAMES,
   ChangeMyPasswordInputSchema,
   isValidCronExpression,
@@ -125,6 +127,23 @@ describe("protocol control center, models, routines & permissions schemas", () =
     expect(legacyModel.enabled).toBe(true);
     expect(legacyModel.supportsVision).toBeUndefined();
     expect(legacyModel.supportsReasoning).toBeUndefined();
+
+    expect(LlmProviderIdSchema.options).toContain("openai");
+    expect(LlmProviderIdSchema.options).toContain("openai-responses");
+    const responsesProv = ControlProviderUpsertInputSchema.parse({
+      name: "Org OpenAI Responses",
+      type: "openai-responses",
+      baseUrl: "https://api.openai.com/v1"
+    });
+    expect(responsesProv.type).toBe("openai-responses");
+    const responsesModel = ModelConfigSchema.parse({
+      id: "prov-resp::gpt-5",
+      providerId: "prov-resp",
+      provider: "openai-responses",
+      model: "gpt-5",
+      label: "GPT-5 Responses"
+    });
+    expect(responsesModel.provider).toBe("openai-responses");
 
     const catalogEntry = ModelCatalogEntrySchema.parse({
       id: "anthropic/claude-sonnet-4-5",

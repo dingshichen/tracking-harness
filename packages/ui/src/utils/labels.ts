@@ -227,7 +227,9 @@ export function formatSessionTitleForDisplay(title: string | undefined | null): 
 export function formatProviderTypeLabel(type: string): string {
   switch (type) {
     case "openai":
-      return "OpenAI / 兼容协议";
+      return "OpenAI Completions 协议";
+    case "openai-responses":
+      return "OpenAI Responses 协议";
     case "anthropic":
       return "Anthropic";
     case "google-genai":

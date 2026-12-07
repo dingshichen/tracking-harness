@@ -6,6 +6,7 @@ export type ProviderKeySource = "direct" | "env";
 
 const ENV_VAR_PLACEHOLDERS: Record<LlmProviderId, string> = {
   openai: "OPENAI_API_KEY",
+  "openai-responses": "OPENAI_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
   "google-genai": "GEMINI_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",

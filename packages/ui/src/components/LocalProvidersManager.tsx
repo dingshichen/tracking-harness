@@ -33,8 +33,13 @@ const PROVIDER_TYPE_META: Record<
   { label: string; defaultName: string; baseUrlPlaceholder: string }
 > = {
   openai: {
-    label: "OpenAI / 兼容协议",
+    label: "OpenAI Completions 协议",
     defaultName: "OpenAI",
+    baseUrlPlaceholder: "https://api.openai.com/v1"
+  },
+  "openai-responses": {
+    label: "OpenAI Responses 协议",
+    defaultName: "OpenAI Responses",
     baseUrlPlaceholder: "https://api.openai.com/v1"
   },
   anthropic: {
@@ -61,6 +66,7 @@ const PROVIDER_TYPE_META: Record<
 
 const CONTROL_CENTER_LOCAL_DEFAULT_NAMES: Record<LlmProviderId, string> = {
   openai: "我的 OpenAI",
+  "openai-responses": "我的 OpenAI Responses",
   anthropic: "我的 Anthropic",
   "google-genai": "我的 Gemini",
   deepseek: "我的 DeepSeek",

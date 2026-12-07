@@ -761,4 +761,84 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect(within(auditorCard).queryByTestId("admin-provider-edit-btn-prov-org-1")).toBeNull();
     expect(within(auditorCard).queryByTestId("admin-provider-toggle-btn-prov-org-1")).toBeNull();
   });
+
+  it("renames OpenAI to OpenAI Completions 协议 and supports OpenAI Responses 协议 in create & edit forms (#442)", async () => {
+    savePersistedAdminSession({
+      controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
+      refreshToken: "rt-admin-openai-protocols"
+    });
+    let providersList: ControlProviderSummary[] = [];
+    const createProviderSpy = vi.fn(async (input: { name: string; type: ControlProviderSummary["type"]; baseUrl?: string }) => {
+      const created: ControlProviderSummary = {
+        id: `prov-new-${providersList.length + 1}`,
+        orgId: "org-1",
+        ownerUserId: null,
+        scope: "org",
+        name: input.name,
+        type: input.type,
+        baseUrl: input.baseUrl ?? null,
+        apiKeyMasked: "sk-...9999",
+        apiKeyEnv: null,
+        hasApiKey: true,
+        enabled: true,
+        remark: null,
+        lastCheckedAt: null,
+        lastCheckStatus: null,
+        lastCheckLatencyMs: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      providersList = [created, ...providersList];
+      return created;
+    });
+
+    const mockClient = makeMockAdminClient({
+      refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
+      listProviders: vi.fn(async () => providersList),
+      listModels: vi.fn(async () => []),
+      createProvider: createProviderSpy as AdminControlCenterClient["createProvider"]
+    });
+
+    render(<App initialClient={mockClient} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+    });
+
+    fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
+    const headerAddBtn = await screen.findByTestId("admin-providers-add-btn");
+    fireEvent.click(headerAddBtn);
+
+    const typeSelect = screen.getByLabelText("组织供应商协议类型");
+    const optionTexts = readCustomSelectOptions(typeSelect).map((o) => o.text);
+    expect(optionTexts).toContain("OpenAI Completions 协议");
+    expect(optionTexts).toContain("OpenAI Responses 协议");
+    expect(optionTexts.some((t) => t.includes("OpenAI / 兼容协议"))).toBe(false);
+
+    selectCustomSelectOption(typeSelect, "openai-responses");
+    fireEvent.change(screen.getByLabelText("组织供应商名称"), {
+      target: { value: "企业 Responses 主线路" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存供应商" }));
+
+    await waitFor(() => {
+      expect(createProviderSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "企业 Responses 主线路",
+          type: "openai-responses"
+        })
+      );
+      const card = screen.getByTestId("admin-provider-card-prov-new-1");
+      expect(within(card).getByText("OpenAI Responses 协议")).toBeTruthy();
+    });
+
+    // 验证编辑弹窗协议选项同样包含准确的新名称
+    fireEvent.click(screen.getByTestId("admin-provider-edit-btn-prov-new-1"));
+    const editModal = await screen.findByTestId("admin-provider-editor-modal");
+    const editOptions = readCustomSelectOptions(
+      within(editModal).getByLabelText("编辑组织供应商协议类型")
+    ).map((o) => o.text);
+    expect(editOptions).toContain("OpenAI Completions 协议");
+    expect(editOptions).toContain("OpenAI Responses 协议");
+    expect(editOptions.some((t) => t.includes("OpenAI / 兼容协议"))).toBe(false);
+  });
 });

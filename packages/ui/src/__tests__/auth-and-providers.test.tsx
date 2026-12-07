@@ -39,6 +39,7 @@ import {
   resolveArtifactWorkspacePath
 } from "../utils/artifact-export.js";
 import { computeCodeChallengeS256, generateCodeVerifier, resolveControlCenterPortalUrl } from "../utils/sso-pkce.js";
+import { formatProviderTypeLabel } from "../utils/labels.js";
 import { selectCustomSelectOption, REAL_INIT, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
@@ -1871,6 +1872,89 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       createObjectUrlSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
       createElementSpy.mockRestore();
+    }
+  });
+
+  it("displays OpenAI Completions 协议 and supports adding OpenAI Responses 协议 local provider (#442)", async () => {
+    expect(formatProviderTypeLabel("openai")).toBe("OpenAI Completions 协议");
+    expect(formatProviderTypeLabel("openai-responses")).toBe("OpenAI Responses 协议");
+
+    const upsertProvider = vi.fn(async () => {});
+    const fetchProviderModels = vi.fn(async () => []);
+    const baseSettings: HarnessSettings = {
+      activeModelId: "",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const prevState = {
+      upsertProvider: useHarnessStore.getState().upsertProvider,
+      fetchProviderModels: useHarnessStore.getState().fetchProviderModels
+    };
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      settings: baseSettings,
+      effectiveCatalog: {
+        models: [],
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["manual", "plan", "accept_edits", "auto"],
+          systemInstructionsPrefix: ""
+        },
+        defaultModelId: ""
+      },
+      upsertProvider,
+      fetchProviderModels
+    });
+
+    try {
+      render(<ControlCenterProvidersSection />);
+      const section = screen.getByTestId("control-center-providers-section");
+
+      fireEvent.click(within(section).getByRole("button", { name: "添加自定义供应商" }));
+
+      const typeSelect = within(section).getByLabelText("自定义供应商协议类型");
+      selectCustomSelectOption(typeSelect, "openai-responses");
+
+      const listbox = screen.queryByRole("listbox");
+      if (listbox) {
+        expect(within(listbox).queryByText("OpenAI / 兼容协议")).toBeNull();
+      }
+      expect(typeSelect.textContent).toContain("OpenAI Responses 协议");
+      expect(within(section).getByLabelText("自定义供应商名称").getAttribute("placeholder")).toBe(
+        "我的 OpenAI Responses"
+      );
+
+      fireEvent.click(within(section).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
+      expect(within(section).getByLabelText("自定义供应商环境变量名").getAttribute("placeholder")).toBe(
+        "OPENAI_API_KEY"
+      );
+      fireEvent.change(within(section).getByLabelText("自定义供应商环境变量名"), {
+        target: { value: "OPENAI_RESP_KEY" }
+      });
+      fireEvent.click(within(section).getByRole("button", { name: "保存供应商" }));
+
+      await waitFor(() => {
+        expect(upsertProvider).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "我的 OpenAI Responses",
+            type: "openai-responses",
+            apiKeyEnv: "OPENAI_RESP_KEY"
+          })
+        );
+      });
+    } finally {
+      useHarnessStore.setState(prevState);
     }
   });
 });
