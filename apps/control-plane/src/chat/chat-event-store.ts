@@ -355,6 +355,42 @@ export class ChatEventStore {
     return this.hydrateSenders(raw);
   }
 
+  /**
+   * 按需读取会话中涉及文件或附件引用的可见事件（bot.file.produced 与携带 attachments 的消息），
+   * 避免普通文本消息超过单次分页上限时截断文件归属与校验记录。
+   * @author ding.shichen
+   */
+  async readFileReferenceEvents(
+    sessionId: string,
+    viewerUserId?: string,
+    minExclusiveSeq = 0
+  ): Promise<HarnessEventEnvelope[]> {
+    const effectiveMin = Math.max(0, minExclusiveSeq);
+    const res = await this.db.query<ChatEventRow>(
+      `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
+       FROM cc_chat_events
+       WHERE session_id = $1
+         AND seq > $2
+         AND (
+           event_json->>'type' = 'bot.file.produced'
+           OR (
+             event_json->>'type' IN ('message.user', 'message.completed')
+             AND CASE
+               WHEN jsonb_typeof(event_json->'attachments') = 'array'
+               THEN jsonb_array_length(event_json->'attachments') > 0
+               ELSE FALSE
+             END
+           )
+         )
+       ORDER BY seq ASC`,
+      [sessionId, effectiveMin]
+    );
+    return res.rows
+      .map((r) => this.rowToEnvelope(r))
+      .filter((e): e is HarnessEventEnvelope => Boolean(e))
+      .filter((e) => !viewerUserId || isEventVisibleToUser(e, viewerUserId));
+  }
+
   async readRecent(
     sessionId: string,
     limit = 200,

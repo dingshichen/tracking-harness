@@ -48,6 +48,8 @@ import {
 } from "./types.js";
 
 const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+const BOT_DM_UPLOAD_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
+const BOT_DM_UPLOAD_RECORD_MAX = 2000;
 export const CHAT_ATTACHMENT_PATH_RE = /^\/chat-attachments\/(att_[a-zA-Z0-9_-]+)\//;
 const TEXT_PREVIEW_EXT_RE =
   /\.(?:txt|md|markdown|mdx|json|jsonl|yaml|yml|toml|ini|env|csv|tsv|xml|html|htm|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|cc|cpp|h|hpp|sh|bash|zsh|ps1|sql|log|svg)$/i;
@@ -189,6 +191,17 @@ export interface ChatSessionHooks {
 }
 
 export class ChatSessionService {
+  private readonly recentBotDmUploads = new Map<
+    string,
+    {
+      orgId: string;
+      sessionId: string;
+      uploaderUserId: string;
+      attachment: AttachmentRef;
+      uploadedAt: number;
+    }
+  >();
+
   constructor(
     private readonly db: ControlPlaneDatabase,
     private readonly sandboxManager: ISandboxLifecycleManager,
@@ -1354,6 +1367,12 @@ export class ChatSessionService {
     if (!text && attachments.length === 0) {
       throw new HttpError(400, "EMPTY_MESSAGE", "消息内容不能为空。");
     }
+    const validatedAttachments = await this.validateAndNormalizeChatAttachments(
+      orgId,
+      row,
+      sender.userId,
+      attachments
+    );
 
     const runId = newId("run");
     const messageId = newId("msg");
@@ -1420,7 +1439,7 @@ export class ChatSessionService {
         type: "message.user",
         messageId,
         content: input.content,
-        attachments,
+        attachments: validatedAttachments,
         sender: {
           kind: "user",
           id: sender.userId,
@@ -1449,7 +1468,7 @@ export class ChatSessionService {
         replyTargetBotId,
         sender,
         content: input.content,
-        attachments,
+        attachments: validatedAttachments,
         timestamp: env.timestamp
       });
     }
@@ -1521,10 +1540,14 @@ export class ChatSessionService {
         });
         if (uploadRes.ok) {
           const uploaded = (await uploadRes.json()) as AttachmentRef;
-          return {
+          const normalized: AttachmentRef = {
             ...uploaded,
-            name: safeName
+            id: typeof uploaded.id === "string" ? uploaded.id.trim() : "",
+            name: safeName,
+            path: normalizeLibraryFilePath(uploaded.path)
           };
+          this.rememberBotDmSandboxUpload(orgId, row.id, actor.userId, normalized);
+          return normalized;
         }
       } catch {
         // 沙箱暂不可达时回退写入会话附件表
@@ -1558,6 +1581,258 @@ export class ChatSessionService {
       kind: meta.kind,
       sizeBytes: buffer.length
     };
+  }
+
+  /**
+   * 登记 bot_dm 通过沙箱 /upload 成功写入的附件，供发送校验而不额外落库。
+   * @author ding.shichen
+   */
+  private rememberBotDmSandboxUpload(
+    orgId: string,
+    sessionId: string,
+    uploaderUserId: string,
+    attachment: AttachmentRef
+  ): void {
+    const attId = attachment.id.trim();
+    const normPath = normalizeLibraryFilePath(attachment.path);
+    if (!attId || !normPath) return;
+    const now = Date.now();
+    for (const [key, entry] of this.recentBotDmUploads) {
+      if (now - entry.uploadedAt > BOT_DM_UPLOAD_RECORD_TTL_MS) {
+        this.recentBotDmUploads.delete(key);
+      }
+    }
+    const key = `${sessionId}::${attId}`;
+    this.recentBotDmUploads.delete(key);
+    while (this.recentBotDmUploads.size >= BOT_DM_UPLOAD_RECORD_MAX) {
+      const oldestKey = this.recentBotDmUploads.keys().next().value;
+      if (!oldestKey) break;
+      this.recentBotDmUploads.delete(oldestKey);
+    }
+    this.recentBotDmUploads.set(key, {
+      orgId,
+      sessionId,
+      uploaderUserId,
+      attachment: {
+        ...attachment,
+        id: attId,
+        path: normPath
+      },
+      uploadedAt: now
+    });
+  }
+
+  private findBotDmSandboxUpload(
+    orgId: string,
+    sessionId: string,
+    uploaderUserId: string,
+    attId: string,
+    normPath: string
+  ): AttachmentRef | null {
+    const key = `${sessionId}::${attId}`;
+    const entry = this.recentBotDmUploads.get(key);
+    if (!entry) return null;
+    if (Date.now() - entry.uploadedAt > BOT_DM_UPLOAD_RECORD_TTL_MS) {
+      this.recentBotDmUploads.delete(key);
+      return null;
+    }
+    if (
+      entry.orgId !== orgId ||
+      entry.sessionId !== sessionId ||
+      entry.uploaderUserId !== uploaderUserId ||
+      entry.attachment.id !== attId ||
+      entry.attachment.path !== normPath
+    ) {
+      return null;
+    }
+    return entry.attachment;
+  }
+
+  /**
+   * 校验发送消息携带的附件引用是否真实属于当前会话：
+   * - `/chat-attachments/att_...` 必须命中当前组织与会话的 `cc_chat_attachments` 且路径严格匹配（他人上传需已在可见历史中）；
+   * - 非 `/chat-attachments/` 路径仅允许引用当前会话可见事件中的 Bot 产物，或 `bot_dm` 通过 `/upload` 上传的沙箱附件。
+   * @author ding.shichen
+   */
+  private async validateAndNormalizeChatAttachments(
+    orgId: string,
+    row: ChatSessionRow,
+    senderUserId: string,
+    attachments: readonly AttachmentRef[]
+  ): Promise<AttachmentRef[]> {
+    if (attachments.length === 0) return [];
+    const createInvalidAttachmentError = () =>
+      new HttpError(400, "INVALID_ATTACHMENT", "包含无效或不属于当前对话的附件引用。");
+
+    const parsedItems: Array<{ attId: string; normPath: string; isChatAttachment: boolean }> = [];
+    const chatAttIds = new Set<string>();
+    let hasNonChatAttachment = false;
+
+    for (const att of attachments) {
+      const attId = typeof att.id === "string" ? att.id.trim() : "";
+      const normPath = normalizeLibraryFilePath(att.path);
+      if (!attId || !normPath) {
+        throw createInvalidAttachmentError();
+      }
+      const match = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
+      if (match?.[1]) {
+        if (match[1] !== attId) {
+          throw createInvalidAttachmentError();
+        }
+        chatAttIds.add(attId);
+        parsedItems.push({ attId, normPath, isChatAttachment: true });
+      } else {
+        hasNonChatAttachment = true;
+        parsedItems.push({ attId, normPath, isChatAttachment: false });
+      }
+    }
+
+    const dbAttById = new Map<
+      string,
+      {
+        id: string;
+        uploader_user_id: string;
+        name: string;
+        mime_type: string;
+        kind: "image" | "file";
+        byte_size: number;
+      }
+    >();
+    let hasForeignUploaderChatAtt = false;
+    if (chatAttIds.size > 0) {
+      const attRes = await this.db.query<{
+        id: string;
+        uploader_user_id: string;
+        name: string;
+        mime_type: string;
+        kind: "image" | "file";
+        byte_size: number;
+      }>(
+        `SELECT id, uploader_user_id, name, mime_type, kind, byte_size
+         FROM cc_chat_attachments
+         WHERE org_id = $1 AND session_id = $2 AND id = ANY($3::text[])`,
+        [orgId, row.id, Array.from(chatAttIds)]
+      );
+      for (const item of attRes.rows) {
+        dbAttById.set(item.id, item);
+        if (item.uploader_user_id !== senderUserId) {
+          hasForeignUploaderChatAtt = true;
+        }
+      }
+    }
+
+    const visibleChatAttachmentKeys = new Set<string>();
+    const visibleBotDeliverablesByKey = new Map<string, AttachmentRef>();
+    const visibleBotDmUploadsByKey = new Map<string, AttachmentRef>();
+
+    if (hasForeignUploaderChatAtt || hasNonChatAttachment) {
+      const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(row.id, senderUserId);
+      const fileRefEvents = await this.eventStore.readFileReferenceEvents(
+        row.id,
+        senderUserId,
+        clearedBeforeSeq
+      );
+      for (const env of fileRefEvents) {
+        const ev = env.event;
+        if (ev.type === "bot.file.produced") {
+          const p = normalizeLibraryFilePath(ev.file.path);
+          const fid = ev.file.fileId?.trim();
+          if (!ev.file.botId || !p || !fid || isExcludedLibraryFilePath(p)) continue;
+          const fileName = ev.file.name || path.basename(p);
+          const resolved = resolveAttachmentMimeAndKind(fileName, ev.file.mimeType);
+          visibleBotDeliverablesByKey.set(`${fid}::${p}`, {
+            id: fid,
+            kind: resolved.kind,
+            name: fileName,
+            path: p,
+            ...(resolved.mimeType ? { mimeType: resolved.mimeType } : {}),
+            ...(ev.file.sizeBytes !== undefined ? { sizeBytes: ev.file.sizeBytes } : {})
+          });
+        } else if (ev.type === "message.completed") {
+          for (const item of ev.attachments ?? []) {
+            const itemId = typeof item.id === "string" ? item.id.trim() : "";
+            const p = normalizeLibraryFilePath(item.path);
+            if (!itemId || !p) continue;
+            visibleChatAttachmentKeys.add(`${itemId}::${p}`);
+            if (ev.sender?.kind === "bot" && ev.sender.id && !isExcludedLibraryFilePath(p)) {
+              visibleBotDeliverablesByKey.set(`${itemId}::${p}`, {
+                ...item,
+                id: itemId,
+                path: p
+              });
+            }
+          }
+        } else if (ev.type === "message.user") {
+          for (const item of ev.attachments ?? []) {
+            const itemId = typeof item.id === "string" ? item.id.trim() : "";
+            const p = normalizeLibraryFilePath(item.path);
+            if (!itemId || !p) continue;
+            visibleChatAttachmentKeys.add(`${itemId}::${p}`);
+            if (
+              row.kind === "bot_dm" &&
+              p.startsWith("/.tracking-harness/uploads/") &&
+              !isExcludedLibraryFilePath(p)
+            ) {
+              visibleBotDmUploadsByKey.set(`${itemId}::${p}`, {
+                ...item,
+                id: itemId,
+                path: p
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const normalized: AttachmentRef[] = [];
+    for (const parsed of parsedItems) {
+      if (parsed.isChatAttachment) {
+        const dbRow = dbAttById.get(parsed.attId);
+        if (!dbRow) {
+          throw createInvalidAttachmentError();
+        }
+        const expectedPath = normalizeLibraryFilePath(`/chat-attachments/${dbRow.id}/${dbRow.name}`);
+        if (parsed.normPath !== expectedPath) {
+          throw createInvalidAttachmentError();
+        }
+        if (
+          dbRow.uploader_user_id !== senderUserId &&
+          !visibleChatAttachmentKeys.has(`${dbRow.id}::${expectedPath}`)
+        ) {
+          throw createInvalidAttachmentError();
+        }
+        normalized.push({
+          id: dbRow.id,
+          kind: dbRow.kind,
+          name: dbRow.name,
+          path: expectedPath,
+          mimeType: dbRow.mime_type,
+          sizeBytes: dbRow.byte_size
+        });
+        continue;
+      }
+
+      if (row.kind === "user_dm" || isExcludedLibraryFilePath(parsed.normPath)) {
+        throw createInvalidAttachmentError();
+      }
+      const key = `${parsed.attId}::${parsed.normPath}`;
+      const botDeliverable = visibleBotDeliverablesByKey.get(key);
+      if (botDeliverable) {
+        normalized.push(botDeliverable);
+        continue;
+      }
+      if (row.kind === "bot_dm") {
+        const uploaded =
+          this.findBotDmSandboxUpload(orgId, row.id, senderUserId, parsed.attId, parsed.normPath) ??
+          visibleBotDmUploadsByKey.get(key);
+        if (uploaded) {
+          normalized.push(uploaded);
+          continue;
+        }
+      }
+      throw createInvalidAttachmentError();
+    }
+    return normalized;
   }
 
   private async loadAuthorizedChatAttachment(
@@ -1595,16 +1870,18 @@ export class ChatSessionService {
     if (!att) {
       throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
     }
+    const expectedPath = normalizeLibraryFilePath(`/chat-attachments/${att.id}/${att.name}`);
+    if (normPath !== expectedPath) {
+      throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+    }
     const matchesAttachment = (attachments?: readonly AttachmentRef[]) =>
       (attachments ?? []).some(
-        (item) => item.id === att.id || normalizeLibraryFilePath(item.path) === normPath
+        (item) => item.id === att.id && normalizeLibraryFilePath(item.path) === expectedPath
       );
-    if (clearedBeforeSeq > 0) {
-      const visibleEvents = await this.eventStore.readAfter(
+    if (clearedBeforeSeq > 0 || att.uploader_user_id !== userId) {
+      const visibleEvents = await this.eventStore.readFileReferenceEvents(
         sessionId,
-        0,
         userId,
-        1000,
         clearedBeforeSeq
       );
       const isInVisibleEvents = visibleEvents.some(
@@ -1613,14 +1890,17 @@ export class ChatSessionService {
           matchesAttachment(env.event.attachments)
       );
       if (!isInVisibleEvents) {
-        const allEvents = await this.eventStore.readAfter(sessionId, 0, userId, 1000, 0);
+        if (att.uploader_user_id !== userId) {
+          throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+        }
+        const allEvents = await this.eventStore.readFileReferenceEvents(sessionId, userId, 0);
         const wasSentBeforeClear = allEvents.some(
           (env) =>
             env.seq <= clearedBeforeSeq &&
             (env.event.type === "message.user" || env.event.type === "message.completed") &&
             matchesAttachment(env.event.attachments)
         );
-        if (wasSentBeforeClear || att.uploader_user_id !== userId) {
+        if (wasSentBeforeClear) {
           throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
         }
       }
@@ -1634,7 +1914,7 @@ export class ChatSessionService {
     normPath: string,
     clearedBeforeSeq: number
   ): Promise<Array<{ botId: string; authoritative: boolean }>> {
-    const events = await this.eventStore.readAfter(row.id, 0, userId, 1000, clearedBeforeSeq);
+    const events = await this.eventStore.readFileReferenceEvents(row.id, userId, clearedBeforeSeq);
     const candidates: Array<{ botId: string; authoritative: boolean }> = [];
     const seenBotIds = new Set<string>();
     const pushBot = (id: string | null | undefined, authoritative: boolean) => {
@@ -1660,27 +1940,6 @@ export class ChatSessionService {
 
     if (row.kind === "bot_dm" && row.bot_id) {
       pushBot(row.bot_id, true);
-    } else if (row.kind === "group" && candidates.length === 0) {
-      const hasAttachmentRef = events.some(
-        (env) =>
-          (env.event.type === "message.user" || env.event.type === "message.completed") &&
-          (env.event.attachments ?? []).some(
-            (att) => normalizeLibraryFilePath(att.path) === normPath
-          )
-      );
-      if (hasAttachmentRef) {
-        const botRes = await this.db.query<{ participant_id: string }>(
-          `SELECT p.participant_id
-           FROM cc_session_participants p
-           JOIN cc_bots b ON b.id = p.participant_id
-           WHERE p.session_id = $1 AND p.participant_type = 'bot' AND b.status = 'active'
-           ORDER BY p.created_at ASC`,
-          [row.id]
-        );
-        for (const item of botRes.rows) {
-          pushBot(item.participant_id, false);
-        }
-      }
     }
     return candidates;
   }
