@@ -951,4 +951,408 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
     );
     expect(Number(attCountRes.rows[0]?.cnt ?? -1)).toBe(1);
   }, 45_000);
+
+  it("rejects forged attachment references on session.send and never probes running group bot sandboxes on preview/read (#408)", async () => {
+    const { cp, baseUrl, adminAuth, db, sandboxManager, tempDir, alice, bob } =
+      await setupSuperagentCluster();
+
+    const botRunning = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "运行中Bot408",
+        instructions: "持有私有沙箱工作区"
+      })
+    ).bot;
+    const botStopped = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "休眠Bot408",
+        instructions: "保持未启动状态"
+      })
+    ).bot;
+    const botDisabled = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "停用Bot408",
+        instructions: "将被管理员停用"
+      })
+    ).bot;
+
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "伪造附件防护测试群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botRunning.id, botStopped.id, botDisabled.id]
+    });
+
+    const disableRes = await fetch(`${baseUrl}/api/admin/bots/${botDisabled.id}/disable`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ reason: "测试停用隔离" })
+    });
+    expect(disableRes.status).toBe(200);
+    const otherGroup = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "跨会话隔离对照组",
+      participantUserIds: [bob.user.id]
+    });
+    const userDm = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "user_dm",
+      peerUserId: bob.user.id
+    });
+
+    const spaceRows = await db.query<{ id: string; runtime_space_id: string }>(
+      "SELECT id, runtime_space_id FROM cc_bots WHERE id = ANY($1::text[])",
+      [[botRunning.id, botStopped.id, botDisabled.id]]
+    );
+    const spaceByBot = new Map(spaceRows.rows.map((r) => [r.id, r.runtime_space_id]));
+    const runningSpace = spaceByBot.get(botRunning.id)!;
+    const stoppedSpace = spaceByBot.get(botStopped.id)!;
+    const disabledSpace = spaceByBot.get(botDisabled.id)!;
+
+    const uploadPost = (
+      token: string,
+      sessionId: string,
+      name: string,
+      contentText: string,
+      mimeType = "text/plain"
+    ) =>
+      fetch(`${baseUrl}/upload`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          sessionId,
+          name,
+          mimeType,
+          contentBase64: Buffer.from(contentText, "utf8").toString("base64")
+        })
+      });
+
+    // 1. 先让 botRunning 启动并保持 running 状态，同时在其私有工作区写入机密文件
+    const dmSecretUpRes = await uploadPost(
+      alice.accessToken,
+      botRunning.dmSessionId,
+      "dm-private-408.txt",
+      "DM_PRIVATE_UPLOAD_SECRET_408"
+    );
+    expect(dmSecretUpRes.status).toBe(200);
+    const dmSecretAtt = (await dmSecretUpRes.json()) as AttachmentRef;
+    expect(dmSecretAtt.path).toContain("/.tracking-harness/uploads/");
+
+    const runningEndpoint = await sandboxManager.getSandbox(runningSpace);
+    expect(runningEndpoint?.status).toBe("running");
+
+    const privateWorkFilePath = "/work/private-408/secret.txt";
+    const privateDiskFile = path.join(
+      tempDir,
+      "sandboxes",
+      runningSpace,
+      "work/private-408/secret.txt"
+    );
+    await fs.mkdir(path.dirname(privateDiskFile), { recursive: true });
+    await fs.writeFile(privateDiskFile, "BOT_RUNNING_PRIVATE_SECRET_408", "utf8");
+
+    // botRunning 自己的私聊携带真实上传的 dmSecretAtt 可正常发送，但伪造路径会被拦截
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: botRunning.dmSessionId,
+        content: "伪造私聊路径",
+        attachments: [
+          {
+            id: "att_forged_dm_work",
+            kind: "file",
+            name: "secret.txt",
+            path: privateWorkFilePath
+          }
+        ]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: botRunning.dmSessionId,
+        content: "伪造私聊 uploads 路径",
+        attachments: [
+          {
+            id: "att_forged_dm_up",
+            kind: "file",
+            name: "forged-408.txt",
+            path: "/.tracking-harness/uploads/forged-408.txt"
+          }
+        ]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: botRunning.dmSessionId,
+      content: "核对我的私聊上传附件",
+      attachments: [dmSecretAtt]
+    });
+
+    // 2. 群聊与 user_dm 发送阶段严格校验附件归属
+    // 2a. Bob 企图在群聊发送指向 botRunning 沙箱的私聊附件、私有工作区文件或内部记忆文件 -> 一律拒绝
+    for (const forged of [
+      dmSecretAtt,
+      {
+        id: "att_forged_work_408",
+        kind: "file" as const,
+        name: "secret.txt",
+        path: privateWorkFilePath
+      },
+      {
+        id: "att_forged_mem_408",
+        kind: "file" as const,
+        name: "MEMORY.md",
+        path: "/memories/MEMORY.md"
+      }
+    ]) {
+      await expect(
+        rpcCall(baseUrl, bob.accessToken, "session.send", {
+          sessionId: group.id,
+          content: "尝试发送伪造附件",
+          attachments: [forged]
+        })
+      ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+    }
+
+    // 2b. 跨会话盗用 otherGroup 的附件 -> 拒绝
+    const otherUpRes = await uploadPost(
+      alice.accessToken,
+      otherGroup.id,
+      "other-group-408.txt",
+      "OTHER_GROUP_SECRET_408"
+    );
+    expect(otherUpRes.status).toBe(200);
+    const otherAtt = (await otherUpRes.json()) as AttachmentRef;
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: group.id,
+        content: "跨群引用附件",
+        attachments: [otherAtt]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    // 2c. 本群合法上传但篡改 id / path、或他人未发送前偷跑引用/预览/读取 -> 拒绝；正常发送后全员可读可再引用
+    const grpUpRes = await uploadPost(
+      alice.accessToken,
+      group.id,
+      "group-legit-408.txt",
+      "GROUP_LEGIT_CONTENT_408"
+    );
+    expect(grpUpRes.status).toBe(200);
+    const groupAtt = (await grpUpRes.json()) as AttachmentRef;
+
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: group.id,
+        content: "篡改附件 ID",
+        attachments: [{ ...groupAtt, id: "att_tampered_408" }]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: group.id,
+        content: "篡改附件文件名路径",
+        attachments: [{ ...groupAtt, path: `/chat-attachments/${groupAtt.id}/tampered.txt` }]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: group.id,
+        content: "偷跑发送他人未发出的草稿附件",
+        attachments: [groupAtt]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "workspace.previewFile", {
+        sessionId: group.id,
+        path: groupAtt.path
+      })
+    ).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND", status: 404 });
+
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "workspace.readFile", {
+        sessionId: group.id,
+        path: groupAtt.path,
+        encoding: "utf8"
+      })
+    ).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND", status: 404 });
+
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "发出群共享文件",
+      attachments: [groupAtt]
+    });
+
+    const bobPreviewLegit = await rpcCall<{ kind: string; textContent?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.previewFile",
+      { sessionId: group.id, path: groupAtt.path }
+    );
+    expect(bobPreviewLegit.kind).toBe("text");
+    expect(bobPreviewLegit.textContent).toContain("GROUP_LEGIT_CONTENT_408");
+
+    await rpcCall(baseUrl, bob.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "引用群内已发送附件",
+      attachments: [groupAtt]
+    });
+
+    // 2d. user_dm 拒绝非 /chat-attachments/ 附件
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "session.send", {
+        sessionId: userDm.id,
+        content: "私聊伪造路径",
+        attachments: [
+          {
+            id: "att_forged_udm",
+            kind: "file",
+            name: "secret.txt",
+            path: privateWorkFilePath
+          }
+        ]
+      })
+    ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+    // 3. 即使事件日志中残留未归属 Bot 的 message.user 非 /chat-attachments/ 路径，群聊预览与读取也绝不探测运行中沙箱或唤醒休眠/停用 Bot
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_legacy_forged_408", {
+      type: "message.user",
+      messageId: "msg_legacy_forged_408",
+      content: "历史遗留伪造路径消息",
+      attachments: [
+        dmSecretAtt,
+        {
+          id: "att_legacy_forged_work",
+          kind: "file",
+          name: "secret.txt",
+          path: privateWorkFilePath
+        }
+      ]
+    });
+
+    const originalFetch = globalThis.fetch;
+    const sandboxRpcUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (!url.startsWith(baseUrl) && url.endsWith("/rpc")) {
+          sandboxRpcUrls.push(url);
+        }
+        return originalFetch(input, init);
+      });
+    const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
+
+    try {
+      for (const targetPath of [dmSecretAtt.path, privateWorkFilePath]) {
+        await expect(
+          rpcCall(baseUrl, bob.accessToken, "workspace.previewFile", {
+            sessionId: group.id,
+            path: targetPath
+          })
+        ).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND", status: 404 });
+
+        await expect(
+          rpcCall(baseUrl, bob.accessToken, "workspace.readFile", {
+            sessionId: group.id,
+            path: targetPath,
+            encoding: "utf8"
+          })
+        ).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND", status: 404 });
+      }
+      expect(sandboxRpcUrls).toEqual([]);
+      expect(ensureSpy).not.toHaveBeenCalled();
+
+      // 4. 群聊中真实由 botRunning 产出的文件：正确 fileId 可引用发送、预览与读取，伪造 id 仍被发送拦截，且不唤醒其它 Bot
+      const groupReportPath = "/work/group-408/public-report.md";
+      const groupReportDisk = path.join(
+        tempDir,
+        "sandboxes",
+        runningSpace,
+        "work/group-408/public-report.md"
+      );
+      await fs.mkdir(path.dirname(groupReportDisk), { recursive: true });
+      await fs.writeFile(groupReportDisk, "# 公开群报\nGROUP_PUBLIC_REPORT_408\n", "utf8");
+
+      await cp.superagentOrchestrator.eventStore.append(group.id, "run_bot_produced_408", {
+        type: "bot.file.produced",
+        file: {
+          fileId: "file_group_408",
+          path: groupReportPath,
+          name: "public-report.md",
+          category: "page",
+          botId: botRunning.id,
+          mimeType: "text/markdown",
+          sizeBytes: 38,
+          deliveryRole: "final",
+          source: "bot_produced",
+          createdAt: new Date().toISOString()
+        }
+      });
+
+      await expect(
+        rpcCall(baseUrl, bob.accessToken, "session.send", {
+          sessionId: group.id,
+          content: "用伪造 id 混充合法 Bot 产出路径",
+          attachments: [
+            {
+              id: "att_forged_ref_id",
+              kind: "file",
+              name: "public-report.md",
+              path: groupReportPath
+            }
+          ]
+        })
+      ).rejects.toMatchObject({ errorCode: "INVALID_ATTACHMENT", status: 400 });
+
+      await rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: group.id,
+        content: "引用群内 Bot 产出报告",
+        attachments: [
+          {
+            id: "file_group_408",
+            kind: "file",
+            name: "public-report.md",
+            path: groupReportPath
+          }
+        ]
+      });
+
+      const reportPreview = await rpcCall<{ kind: string; textContent?: string }>(
+        baseUrl,
+        bob.accessToken,
+        "workspace.previewFile",
+        { sessionId: group.id, path: groupReportPath }
+      );
+      expect(reportPreview.kind).toBe("text");
+      expect(reportPreview.textContent).toContain("GROUP_PUBLIC_REPORT_408");
+
+      const reportRead = await rpcCall<{ content: string }>(
+        baseUrl,
+        bob.accessToken,
+        "workspace.readFile",
+        { sessionId: group.id, path: groupReportPath, encoding: "utf8" }
+      );
+      expect(reportRead.content).toContain("GROUP_PUBLIC_REPORT_408");
+
+      expect(ensureSpy.mock.calls.every((call) => call[1] === runningSpace)).toBe(true);
+      expect(ensureSpy.mock.calls.some((call) => call[1] === stoppedSpace)).toBe(false);
+      expect(ensureSpy.mock.calls.some((call) => call[1] === disabledSpace)).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      ensureSpy.mockRestore();
+    }
+  }, 45_000);
 });
