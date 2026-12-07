@@ -50,6 +50,12 @@ import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ModalBackdrop } from "./Modals.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 import { Button, Switch } from "../primitives/index.js";
 
 function extractLibraryFileName(filePath: string): string {
@@ -152,6 +158,7 @@ export const BotGroupRightPanel: React.FC<{
   const forwardAnchorRef = useRef<HTMLElement | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
+  const { isExpanded } = useExpandedPane("im-library");
 
   useEffect(() => {
     return () => {
@@ -367,7 +374,7 @@ export const BotGroupRightPanel: React.FC<{
 
   // 紧凑屏下按 Esc 优先关闭已打开的按需菜单，其次收起抽屉
   useEffect(() => {
-    if (!rightInspectorOpen || !isImSession || deferEscape) return;
+    if (!rightInspectorOpen || !isImSession || deferEscape || isExpanded) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('[data-modal-backdrop="true"]')) return;
       if (e.key !== "Escape") return;
@@ -401,6 +408,7 @@ export const BotGroupRightPanel: React.FC<{
     deferEscape,
     imLibraryPreviewArtifactId,
     imLibraryPreviewFile,
+    isExpanded,
     isImSession,
     memberActionKey,
     moreMenuOpen,
@@ -713,40 +721,50 @@ export const BotGroupRightPanel: React.FC<{
       data-testid="im-right-panel"
       data-im-kind={activeSession.kind}
       data-im-session-id={activeSession.id}
-      className={`flex h-full shrink-0 flex-col select-none bg-sidebar border-l border-subtle ${
-        compact ? "w-[308px] max-w-[85vw]" : "w-[308px]"
-      }`}
+      data-pane-expanded={isExpanded ? "true" : "false"}
+      className={
+        isExpanded
+          ? "flex h-full min-w-0 flex-1 flex-col select-none bg-elevated"
+          : `flex h-full shrink-0 flex-col select-none bg-sidebar border-l border-subtle ${
+              compact ? "w-[308px] max-w-[85vw]" : "w-[308px]"
+            }`
+      }
     >
-      {/* Header: 桌面端双行分离窗口控制区与页签栏；Web 端单行保持首层即页签导航 */}
-      {platformBridge.isDesktop ? (
-        <div
-          data-testid="im-right-panel-header"
-          className="flex shrink-0 flex-col gap-1.5 border-b border-subtle px-2.5 pb-2 pt-1.5"
-        >
-          <div data-tauri-drag-region className="flex h-7 items-center justify-end gap-1.5">
-            {collapseButton}
-            {showWindowControls && (
-              <>
-                <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
-                <DesktopWindowControls platformBridge={platformBridge} />
-              </>
-            )}
+      {/* Header: 展开态隐去页签栏由预览顶栏承接；非展开态桌面端双行分离窗口控制区与页签栏，Web 端单行保持首层即页签导航 */}
+      {!isExpanded &&
+        (platformBridge.isDesktop ? (
+          <div
+            data-testid="im-right-panel-header"
+            className="flex shrink-0 flex-col gap-1.5 border-b border-subtle px-2.5 pb-2 pt-1.5"
+          >
+            <div data-tauri-drag-region className="flex h-7 items-center justify-end gap-1.5">
+              {collapseButton}
+              {showWindowControls && (
+                <>
+                  <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
+                  <DesktopWindowControls platformBridge={platformBridge} />
+                </>
+              )}
+            </div>
+            {tabListElement}
           </div>
-          {tabListElement}
-        </div>
-      ) : (
-        <div
-          data-testid="im-right-panel-header"
-          data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center gap-1.5 border-b border-subtle px-2.5"
-        >
-          {tabListElement}
-          {collapseButton}
-        </div>
-      )}
+        ) : (
+          <div
+            data-testid="im-right-panel-header"
+            data-tauri-drag-region
+            className="flex h-11 shrink-0 items-center gap-1.5 border-b border-subtle px-2.5"
+          >
+            {tabListElement}
+            {collapseButton}
+          </div>
+        ))}
 
       {/* Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 text-xs slim-scroll">
+      <div
+        className={`min-h-0 flex-1 overflow-y-auto text-xs slim-scroll ${
+          isExpanded ? "px-4 py-3" : "px-3 py-3"
+        }`}
+      >
         {activeTab === "details" && (
           <div data-testid="im-right-panel-details" className="space-y-3">
             {isGroupSession ? (
@@ -838,7 +856,13 @@ export const BotGroupRightPanel: React.FC<{
                 data-testid="im-library-artifact-preview"
                 className="flex min-h-0 flex-1 flex-col gap-2"
               >
-                <div className="flex shrink-0 items-center gap-1 border-b border-subtle pb-2">
+                <div
+                  data-tauri-drag-region={isExpanded ? true : undefined}
+                  className={`flex shrink-0 items-center gap-1 border-b border-subtle ${
+                    isExpanded ? "h-9 pb-2" : "pb-2"
+                  }`}
+                >
+                  <ExpandedPaneLeftSidebarButton pane="im-library" />
                   <button
                     type="button"
                     data-testid="im-library-preview-back-btn"
@@ -925,6 +949,8 @@ export const BotGroupRightPanel: React.FC<{
                   >
                     <Forward className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
+                  <PaneExpandToggleButton pane="im-library" />
+                  <ExpandedPaneWindowControls pane="im-library" />
                 </div>
 
                 <div
@@ -967,7 +993,13 @@ export const BotGroupRightPanel: React.FC<{
                 }
                 className="flex min-h-0 flex-1 flex-col gap-2"
               >
-                <div className="flex shrink-0 items-center gap-1 border-b border-subtle pb-2">
+                <div
+                  data-tauri-drag-region={isExpanded ? true : undefined}
+                  className={`flex shrink-0 items-center gap-1 border-b border-subtle ${
+                    isExpanded ? "h-9 pb-2" : "pb-2"
+                  }`}
+                >
+                  <ExpandedPaneLeftSidebarButton pane="im-library" />
                   <button
                     type="button"
                     data-testid="im-library-preview-back-btn"
@@ -1060,6 +1092,8 @@ export const BotGroupRightPanel: React.FC<{
                   >
                     <Forward className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
+                  <PaneExpandToggleButton pane="im-library" />
+                  <ExpandedPaneWindowControls pane="im-library" />
                 </div>
 
                 <div
@@ -1086,12 +1120,18 @@ export const BotGroupRightPanel: React.FC<{
                     </div>
                   ) : filePreview?.kind === "image" ? (
                     previewFileImageDataUrl && !fileImgFailed ? (
-                      <div className="flex min-h-[160px] items-center justify-center overflow-auto rounded-lg border border-subtle bg-canvas p-2">
+                      <div
+                        className={`flex items-center justify-center overflow-auto rounded-lg border border-subtle bg-canvas p-2 ${
+                          isExpanded ? "min-h-[200px] flex-1" : "min-h-[160px]"
+                        }`}
+                      >
                         <img
                           src={previewFileImageDataUrl}
                           alt={previewFileDisplayName}
                           onError={() => setFileImgFailed(true)}
-                          className="max-h-[420px] max-w-full rounded object-contain"
+                          className={`max-w-full rounded object-contain ${
+                            isExpanded ? "max-h-full" : "max-h-[420px]"
+                          }`}
                         />
                       </div>
                     ) : (

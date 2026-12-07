@@ -7,6 +7,12 @@ import {
   type TerminalTabItem
 } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 import { clearTerminal } from "../utils/terminal-clear.js";
 
 export { clearTerminal };
@@ -87,6 +93,8 @@ interface TerminalTabViewportProps {
   sessionId: string;
   tab: TerminalTabItem;
   active: boolean;
+  expanded: boolean;
+  hidden: boolean;
   height: number;
   autoFocusOnActivate: boolean;
   onRegisterHandle: (terminalId: string, handle: TerminalRuntimeHandle | null) => void;
@@ -103,6 +111,8 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
   sessionId,
   tab,
   active,
+  expanded,
+  hidden,
   height,
   autoFocusOnActivate,
   onRegisterHandle,
@@ -313,13 +323,13 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
   }, [theme]);
 
   useEffect(() => {
-    if (active) {
+    if (active && !hidden) {
       fitRef.current?.();
       if (autoFocusOnActivate) {
         termRef.current?.focus();
       }
     }
-  }, [active, height, autoFocusOnActivate]);
+  }, [active, expanded, hidden, height, autoFocusOnActivate]);
 
   return (
     <div
@@ -332,7 +342,7 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
   );
 };
 
-export const TerminalPane: React.FC = () => {
+export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false }) => {
   const {
     activeSessionId,
     togglePanel,
@@ -348,6 +358,7 @@ export const TerminalPane: React.FC = () => {
     setTerminalTabStatus,
     reconnectTerminalTab
   } = useHarnessStore();
+  const { isExpanded } = useExpandedPane("terminal");
 
   const handlesRef = useRef<Map<string, TerminalRuntimeHandle>>(new Map());
   const syncedSessionRef = useRef<string | null>(null);
@@ -496,6 +507,7 @@ export const TerminalPane: React.FC = () => {
   return (
     <section
       aria-label="终端"
+      data-pane-expanded={isExpanded ? "true" : "false"}
       onContextMenu={(event) => {
         if (event.defaultPrevented) return;
         event.preventDefault();
@@ -575,9 +587,16 @@ export const TerminalPane: React.FC = () => {
           }
         ]);
       }}
-      className="relative flex shrink-0 flex-col bg-terminal border-t border-subtle"
-      style={{ height }}
+      className={
+        hidden
+          ? "hidden"
+          : isExpanded
+            ? "relative flex h-full min-h-0 w-full flex-1 flex-col bg-terminal"
+            : "relative flex shrink-0 flex-col bg-terminal border-t border-subtle"
+      }
+      style={hidden || isExpanded ? undefined : { height }}
     >
+      {!isExpanded && (
       <div
         role="separator"
         aria-label="调整终端高度"
@@ -604,11 +623,16 @@ export const TerminalPane: React.FC = () => {
       >
         <GripHorizontal className="h-3 w-5 text-fg-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
       </div>
+      )}
 
       <div
-        className="flex h-9 shrink-0 items-center justify-between gap-2 px-3 text-xs text-fg-secondary border-b border-subtle"
+        data-tauri-drag-region={isExpanded ? true : undefined}
+        className={`flex shrink-0 items-center justify-between gap-2 px-3 text-xs text-fg-secondary border-b border-subtle ${
+          isExpanded ? "h-11" : "h-9"
+        }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
+          <ExpandedPaneLeftSidebarButton pane="terminal" />
           <div
             role="tablist"
             aria-label="终端标签页"
@@ -807,6 +831,7 @@ export const TerminalPane: React.FC = () => {
           >
             <Eraser className="h-3.5 w-3.5" />
           </button>
+          <PaneExpandToggleButton pane="terminal" />
           <button
             type="button"
             title="关闭终端"
@@ -816,6 +841,7 @@ export const TerminalPane: React.FC = () => {
           >
             <X className="h-3.5 w-3.5" />
           </button>
+          <ExpandedPaneWindowControls pane="terminal" />
         </div>
       </div>
 
@@ -826,6 +852,8 @@ export const TerminalPane: React.FC = () => {
             sessionId={activeSessionId}
             tab={tab}
             active={activeTab?.id === tab.id}
+            expanded={isExpanded}
+            hidden={hidden}
             height={height}
             autoFocusOnActivate={focusOnTabActivate}
             onRegisterHandle={registerHandle}

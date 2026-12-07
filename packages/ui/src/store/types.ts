@@ -272,6 +272,19 @@ export interface SideChatMessage {
 
 export type AuxPanelKind = "terminal" | "diff" | "browser" | "files" | "trace";
 
+/**
+ * 工作台右侧与资料库查看面统一展开目标枚举。
+ * @author ding.shichen
+ */
+export type ExpandedWorkbenchPane =
+  | "browser"
+  | "file"
+  | "trace"
+  | "diff"
+  | "terminal"
+  | "artifact"
+  | "im-library";
+
 export interface RightPaneVisibility {
   showFiles: boolean;
   showTerminal: boolean;
@@ -477,6 +490,7 @@ export interface HarnessUiState {
   imLibraryPreviewFile: FilePreviewTarget | null;
   viewDensity: ViewDensity;
   openPanels: AuxPanelKind[];
+  expandedWorkbenchPane: ExpandedWorkbenchPane | null;
   activeArtifactId: string | null;
   activeArtifactFile: FilePreviewTarget | null;
   activeDiffId: string | null;
@@ -699,6 +713,8 @@ export interface HarnessUiState {
   cycleViewDensity: () => void;
   setViewDensity: (density: ViewDensity) => void;
   togglePanel: (panel: AuxPanelKind) => void;
+  setExpandedWorkbenchPane: (pane: ExpandedWorkbenchPane | null) => void;
+  toggleExpandedWorkbenchPane: (pane: ExpandedWorkbenchPane) => void;
   openBrowserPanel: (
     mode?: "browser" | "preview" | "desktop",
     options?: { autoForTakeover?: boolean }

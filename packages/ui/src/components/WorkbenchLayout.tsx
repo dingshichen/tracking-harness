@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { filterFinalArtifacts } from "@tracking-harness/protocol";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   AlertTriangle,
@@ -21,6 +22,7 @@ import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import {
   isBotOrGroupSession,
   isSessionActiveOrAwaiting,
+  resolveActiveExpandedPane,
   resolveActiveSession,
   resolveRightPaneVisibility,
   useHarnessStore
@@ -55,6 +57,7 @@ import {
 import { DiffReviewerPane } from "./DiffReviewerPane.js";
 import { DesktopUpdateBanner } from "./DesktopUpdateBanner.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
+import { ExpandedPaneChromeProvider } from "./PaneExpandControls.js";
 import { FilePreviewModal } from "./FilePreviewModal.js";
 import { FileTreePane } from "./FileTreePane.js";
 import { LeftSidebar } from "./LeftSidebar.js";
@@ -94,6 +97,7 @@ export interface WorkspacePaneLayoutInput {
   threadOpen?: boolean;
   showFiles: boolean;
   hasRightSplit: boolean;
+  hasExpandedPane?: boolean;
 }
 
 export interface WorkspacePaneLayoutResult {
@@ -120,8 +124,20 @@ export function resolveWorkspacePaneLayout(
     rightInspectorOpen,
     sideChatOpen,
     showFiles,
-    hasRightSplit
+    hasRightSplit,
+    hasExpandedPane = false
   } = input;
+
+  if (hasExpandedPane) {
+    const renderLeftSidebarInline = !compactWorkspace && leftSidebarOpen;
+    return {
+      renderLeftSidebarInline,
+      renderRightInspectorInline: false,
+      renderFilesPane: false,
+      availableMainWidthPx:
+        viewportWidth - (renderLeftSidebarInline ? WORKBENCH_LAYOUT_WIDTHS.leftSidebar : 0)
+    };
+  }
 
   let renderLeftSidebarInline = !compactWorkspace && leftSidebarOpen;
   const renderRightInspectorInline =
@@ -195,6 +211,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     viewDensity,
     cycleViewDensity,
     openPanels,
+    expandedWorkbenchPane,
+    setExpandedWorkbenchPane,
     togglePanel,
     openBrowserPanel,
     pendingInterrupt,
@@ -255,6 +273,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     orgMembers,
     activeSessionBotProfile,
     refreshCloudBotsAndMembers,
+    imRightPanelTab,
     openImRightPanelTab
   } = useHarnessStore();
 
@@ -617,6 +636,31 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       showDiff ||
       showBrowser ||
       showTrace);
+  const finalArtifacts = useMemo(() => filterFinalArtifacts(artifacts), [artifacts]);
+  const hasArtifactContent = Boolean(
+    (activeArtifactId && finalArtifacts.length > 0) || activeArtifactFile
+  );
+  const hasImLibraryPreview = Boolean(
+    imRightPanelTab === "library" &&
+      ((imLibraryPreviewArtifactId &&
+        artifacts.some((a) => a.artifactId === imLibraryPreviewArtifactId)) ||
+        imLibraryPreviewFile)
+  );
+  const effectiveExpandedPane = resolveActiveExpandedPane({
+    expandedWorkbenchPane,
+    isImSession,
+    useImRightPanel,
+    rightInspectorOpen,
+    imRightPanelTab,
+    hasImLibraryPreview,
+    hasFilePreview: Boolean(filePreviewTarget),
+    visibility: { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace },
+    hasArtifactContent
+  });
+  const isAnyPaneExpanded = effectiveExpandedPane !== null;
+  const isImLibraryExpanded = effectiveExpandedPane === "im-library";
+  const isMainAreaExpanded = isAnyPaneExpanded && !isImLibraryExpanded;
+
   const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
     viewportWidth,
     compactWorkspace,
@@ -625,8 +669,46 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sideChatOpen: effectiveSideChatOpen,
     threadOpen: effectiveThreadOpen,
     showFiles,
-    hasRightSplit
+    hasRightSplit,
+    hasExpandedPane: isAnyPaneExpanded
   });
+
+  useEffect(() => {
+    if (expandedWorkbenchPane !== null && effectiveExpandedPane === null) {
+      setExpandedWorkbenchPane(null);
+    }
+  }, [expandedWorkbenchPane, effectiveExpandedPane, setExpandedWorkbenchPane]);
+
+  const prevExpandedSessionRef = useRef<string | null>(activeSessionId);
+  useEffect(() => {
+    if (prevExpandedSessionRef.current !== activeSessionId) {
+      prevExpandedSessionRef.current = activeSessionId;
+      if (useHarnessStore.getState().expandedWorkbenchPane !== null) {
+        setExpandedWorkbenchPane(null);
+      }
+    }
+  }, [activeSessionId, setExpandedWorkbenchPane]);
+
+  useEffect(() => {
+    if (!effectiveExpandedPane) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.key !== "Escape") return;
+      if (
+        document.querySelector(
+          '[data-modal-backdrop="true"], [data-context-menu-portal="true"], [data-floating-portal="true"]'
+        )
+      ) {
+        return;
+      }
+      const target = e.target;
+      const inXterm = target instanceof Element && Boolean(target.closest(".xterm"));
+      if (e.defaultPrevented && !inXterm) return;
+      e.preventDefault();
+      setExpandedWorkbenchPane(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [effectiveExpandedPane, setExpandedWorkbenchPane]);
 
   const [topCompactDrawer, setTopCompactDrawer] = useState<"thread" | "inspector">("inspector");
   useEffect(() => {
@@ -669,7 +751,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     settingsModalOpen,
     shareModalOpen,
     sharedPreviewOpen,
-    filePreviewTarget
+    filePreviewTarget,
+    effectiveExpandedPane
   ]);
   const hasOpenModal =
     searchModalOpen ||
@@ -679,7 +762,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     shareModalOpen ||
     sharedPreviewOpen ||
     Boolean(worktreeCleanupModal) ||
-    Boolean(filePreviewTarget) ||
+    (Boolean(filePreviewTarget) && effectiveExpandedPane !== "file") ||
     domModalOpen;
   const previousCompactWorkspace = useRef(compactWorkspace);
   const lastAutoTakeoverKeyRef = useRef<string | null>(null);
@@ -964,6 +1047,24 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     await ingress.uploadWorkspaceFiles([file]);
   }, []);
 
+  const handleOpenLeftSidebar = useCallback(() => {
+    if (leftSidebarDeferredByWidth) {
+      setDeferredLeftOverlayOpen(true);
+    } else {
+      toggleLeftSidebar();
+    }
+  }, [leftSidebarDeferredByWidth, toggleLeftSidebar]);
+
+  const expandedChromeValue = useMemo(
+    () => ({
+      activeExpandedPane: effectiveExpandedPane,
+      platformBridge,
+      showLeftSidebarExpandButton: !leftSidebarVisibleAnywhere,
+      onOpenLeftSidebar: handleOpenLeftSidebar
+    }),
+    [effectiveExpandedPane, handleOpenLeftSidebar, leftSidebarVisibleAnywhere, platformBridge]
+  );
+
   if (requiresCcAuth && authStatus !== "authenticated") {
     return (
       <>
@@ -1029,11 +1130,23 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       )}
 
       {/* Central Dynamic Main Workspace */}
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <ExpandedPaneChromeProvider value={expandedChromeValue}>
+      <div
+        data-testid="workbench-main-stage"
+        data-expanded-pane={effectiveExpandedPane ?? undefined}
+        className="relative flex min-w-0 flex-1 overflow-hidden"
+      >
+      <main
+        className={`flex min-w-0 flex-1 flex-col overflow-hidden ${
+          isImLibraryExpanded ? "hidden" : ""
+        }`}
+      >
         {/* Minimal Frameless Header Bar */}
         <header
           data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none border-b border-subtle"
+          className={`flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none border-b border-subtle ${
+            isMainAreaExpanded ? "hidden" : ""
+          }`}
         >
           <div className="flex items-center gap-2">
             {!leftSidebarVisibleAnywhere && (
@@ -1302,7 +1415,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         </header>
 
-        {deepLinkError && (
+        {!isMainAreaExpanded && deepLinkError && (
           <div
             role="alert"
             data-testid="session-deeplink-error"
@@ -1320,14 +1433,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
 
-        <DesktopUpdateBanner placement="workbench" />
+        {!isMainAreaExpanded && <DesktopUpdateBanner placement="workbench" />}
 
         {/* Elastic Multi-Panel Workspace Area */}
         <div ref={workspaceRef} className="flex min-h-0 flex-1 overflow-hidden">
           {renderFilesPane && <FileTreePane onAttachFile={handleAttachWorkspaceFile} />}
 
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div
+            className={`flex min-w-0 flex-1 flex-col overflow-hidden ${
+              effectiveExpandedPane === "file" ? "hidden" : ""
+            }`}
+          >
+            <div
+              className={`flex min-h-0 flex-1 overflow-hidden ${
+                effectiveExpandedPane === "terminal" ? "hidden" : ""
+              }`}
+            >
               <div
                 ref={conversationColumnRef}
                 data-testid="main-conversation-column"
@@ -1338,7 +1459,11 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 onDragLeave={handleConversationDragLeave}
                 onDrop={handleConversationDrop}
                 onPaste={handleWorkbenchPaste}
-                className="relative flex min-w-[420px] flex-1 flex-col overflow-hidden"
+                className={
+                  isMainAreaExpanded
+                    ? "hidden"
+                    : "relative flex min-w-[420px] flex-1 flex-col overflow-hidden"
+                }
               >
                 {isFileDragOver && (
                   <div
@@ -1510,17 +1635,20 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               {showTrace && <TraceInspectorPane />}
             </div>
 
-            {showTerminal && <TerminalPane />}
+            {showTerminal && (
+              <TerminalPane hidden={isMainAreaExpanded && effectiveExpandedPane !== "terminal"} />
+            )}
           </div>
+          <FilePreviewModal />
         </div>
       </main>
 
-      {effectiveSideChatOpen ? (
+      {isMainAreaExpanded ? null : effectiveSideChatOpen ? (
         <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
       ) : isImSession ? (
         compactWorkspace ? (
           <>
-            {(effectiveThreadOpen || effectiveRightInspectorOpen) && (
+            {!isImLibraryExpanded && (effectiveThreadOpen || effectiveRightInspectorOpen) && (
               <button
                 type="button"
                 aria-label={
@@ -1543,9 +1671,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             )}
             {effectiveThreadOpen && (
               <div
-                className={`fixed inset-y-0 right-0 shadow-2xl ${
-                  !effectiveRightInspectorOpen || topCompactDrawer === "thread" ? "z-50" : "z-[45]"
-                }`}
+                className={
+                  isImLibraryExpanded
+                    ? "hidden"
+                    : `fixed inset-y-0 right-0 shadow-2xl ${
+                        !effectiveRightInspectorOpen || topCompactDrawer === "thread" ? "z-50" : "z-[45]"
+                      }`
+                }
               >
                 <ThreadPanel
                   compact
@@ -1560,14 +1692,20 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
             )}
             {useImRightPanel && effectiveRightInspectorOpen && (
               <div
-                className={`fixed inset-y-0 right-0 shadow-2xl ${
-                  !effectiveThreadOpen || topCompactDrawer === "inspector" ? "z-50" : "z-[45]"
-                }`}
+                className={
+                  isImLibraryExpanded
+                    ? "flex h-full min-w-0 flex-1"
+                    : `fixed inset-y-0 right-0 shadow-2xl ${
+                        !effectiveThreadOpen || topCompactDrawer === "inspector" ? "z-50" : "z-[45]"
+                      }`
+                }
               >
                 <BotGroupRightPanel
                   platformBridge={platformBridge}
-                  compact
-                  showWindowControls={!effectiveThreadOpen || topCompactDrawer === "inspector"}
+                  compact={!isImLibraryExpanded}
+                  showWindowControls={
+                    isImLibraryExpanded || !effectiveThreadOpen || topCompactDrawer === "inspector"
+                  }
                   deferEscape={effectiveThreadOpen && topCompactDrawer === "thread"}
                 />
               </div>
@@ -1576,10 +1714,12 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         ) : (
           <>
             {effectiveThreadOpen && (
-              <ThreadPanel
-                platformBridge={platformBridge}
-                showWindowControls={!effectiveRightInspectorOpen}
-              />
+              <div className={isImLibraryExpanded ? "hidden" : "flex h-full shrink-0"}>
+                <ThreadPanel
+                  platformBridge={platformBridge}
+                  showWindowControls={!effectiveRightInspectorOpen}
+                />
+              </div>
             )}
             {useImRightPanel && (
               <BotGroupRightPanel platformBridge={platformBridge} showWindowControls />
@@ -1610,6 +1750,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           filesPaneVisible={renderFilesPane}
         />
       )}
+      </div>
+      </ExpandedPaneChromeProvider>
 
       {/* Modals */}
       <SearchModal />
@@ -1618,7 +1760,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       <SettingsModal />
       <OrgShareModal />
       <OrgSharePreviewModal />
-      <FilePreviewModal />
       {worktreeCleanupModal && (
         <WorktreeCleanupDialog
           session={worktreeCleanupModal.session}

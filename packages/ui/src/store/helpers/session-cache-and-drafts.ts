@@ -50,6 +50,7 @@ import type {
   SessionDraftState,
   TerminalTabItem,
   PendingSearchLocateState,
+  ExpandedWorkbenchPane,
   FilePreviewTarget,
   TakenOverByInfo,
   HarnessUiState
@@ -135,6 +136,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeArtifactId: null as string | null,
   activeArtifactFile: null as FilePreviewTarget | null,
   activeDiffId: null as string | null,
+  expandedWorkbenchPane: null as ExpandedWorkbenchPane | null,
   activePresetId: null as string | null,
   pendingSearchTarget: null as PendingSearchLocateState | null,
   highlightedMessageId: null as string | null,

@@ -2178,8 +2178,8 @@ describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接�
       expect(titleEl.className).toContain("truncate");
       expect(titleEl.getAttribute("title")).toBe("Architecture Summary");
 
-      // 紧凑态顶栏仅直显 5 个按钮（预览/代码/复制/更多/关闭），分享等收纳进菜单
-      expect(header.querySelectorAll("button")).toHaveLength(5);
+      // 紧凑态顶栏仅直显 6 个按钮（预览/代码/复制/更多/展开/关闭），分享等收纳进菜单
+      expect(header.querySelectorAll("button")).toHaveLength(6);
       expect(screen.queryByTestId("artifact-share-btn")).toBeNull();
       const moreBtn = screen.getByTestId("artifact-more-actions-btn");
       expect(moreBtn).toBeTruthy();

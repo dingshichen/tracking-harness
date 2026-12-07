@@ -37,6 +37,12 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 
 function extractBaseName(filePath: string): string {
   const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -80,6 +86,7 @@ export const ArtifactsPane: React.FC = () => {
   const forwardBtnRef = useRef<HTMLButtonElement>(null);
   const copiedTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
+  const { isExpanded } = useExpandedPane("artifact");
 
   const activeSession = resolveActiveSession({
     sessions,
@@ -271,13 +278,20 @@ export const ArtifactsPane: React.FC = () => {
         ref={paneRef}
         aria-label="产物预览"
         data-testid="artifacts-file-pane"
-        className="@container flex h-full w-[44%] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+        data-pane-expanded={isExpanded ? "true" : "false"}
+        className={
+          isExpanded
+            ? "@container flex h-full w-full min-w-0 flex-1 flex-col bg-elevated"
+            : "@container flex h-full w-[46%] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+        }
       >
         <header
           data-testid="artifact-pane-header"
+          data-tauri-drag-region={isExpanded ? true : undefined}
           className="flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1.5 px-2.5 border-b border-subtle"
         >
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <ExpandedPaneLeftSidebarButton pane="artifact" />
             <span
               role="heading"
               aria-level={2}
@@ -359,6 +373,7 @@ export const ArtifactsPane: React.FC = () => {
             >
               <Download className="h-3.5 w-3.5" />
             </Button>
+            <PaneExpandToggleButton pane="artifact" />
             <Button
               variant="ghost"
               size="iconXs"
@@ -369,6 +384,7 @@ export const ArtifactsPane: React.FC = () => {
             >
               <X className="h-3.5 w-3.5" />
             </Button>
+            <ExpandedPaneWindowControls pane="artifact" />
           </div>
         </header>
 
@@ -549,6 +565,7 @@ export const ArtifactsPane: React.FC = () => {
     <section
       ref={paneRef}
       aria-label="产物预览"
+      data-pane-expanded={isExpanded ? "true" : "false"}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -605,13 +622,19 @@ export const ArtifactsPane: React.FC = () => {
           }
         ]);
       }}
-      className="@container flex h-full w-[44%] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+      className={
+        isExpanded
+          ? "@container flex h-full w-full min-w-0 flex-1 flex-col bg-elevated"
+          : "@container flex h-full w-[46%] min-w-0 max-w-full flex-col bg-elevated border-l border-subtle"
+      }
     >
       <header
         data-testid="artifact-pane-header"
+        data-tauri-drag-region={isExpanded ? true : undefined}
         className="flex h-11 shrink-0 flex-nowrap items-center justify-between gap-1 px-2 border-b border-subtle"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1">
+          <ExpandedPaneLeftSidebarButton pane="artifact" />
           <span
             role="heading"
             aria-level={2}
@@ -797,6 +820,7 @@ export const ArtifactsPane: React.FC = () => {
               </Button>
             </>
           )}
+          <PaneExpandToggleButton pane="artifact" />
           <Button
             variant="ghost"
             size="iconXs"
@@ -807,6 +831,7 @@ export const ArtifactsPane: React.FC = () => {
           >
             <X className="h-3.5 w-3.5" />
           </Button>
+          <ExpandedPaneWindowControls pane="artifact" />
         </div>
       </header>
 

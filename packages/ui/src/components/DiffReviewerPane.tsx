@@ -10,6 +10,12 @@ import {
   type ParsedDiffLine
 } from "../utils/unified-diff.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
+import {
+  ExpandedPaneLeftSidebarButton,
+  ExpandedPaneWindowControls,
+  PaneExpandToggleButton,
+  useExpandedPane
+} from "./PaneExpandControls.js";
 
 type DiffViewMode = "inline" | "split";
 
@@ -136,6 +142,7 @@ export const DiffReviewerPane: React.FC = () => {
   const [viewMode, setViewMode] = useState<DiffViewMode>("inline");
   const [commentTarget, setCommentTarget] = useState<CommentTarget | null>(null);
   const [commentText, setCommentText] = useState("");
+  const { isExpanded } = useExpandedPane("diff");
 
   const active =
     diffs.find((d) => d.diffId === activeDiffId) ?? diffs[diffs.length - 1];
@@ -245,6 +252,7 @@ export const DiffReviewerPane: React.FC = () => {
   return (
     <section
       aria-label="Diff 审查"
+      data-pane-expanded={isExpanded ? "true" : "false"}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         ctxMenu.openContextMenu(e, [
@@ -280,21 +288,29 @@ export const DiffReviewerPane: React.FC = () => {
         ]);
       }}
       className={`flex h-full max-w-full flex-col ${
-        viewMode === "split"
-          ? "w-[56%] min-w-0 max-w-[820px]"
-          : "w-[46%] min-w-0 max-w-[660px]"
-      } bg-elevated border-l border-subtle`}
+        isExpanded
+          ? "w-full min-w-0 flex-1 bg-elevated"
+          : `${
+              viewMode === "split"
+                ? "w-[56%] min-w-0 max-w-[820px]"
+                : "w-[46%] min-w-0 max-w-[660px]"
+            } bg-elevated border-l border-subtle`
+      }`}
     >
       <header
+        data-tauri-drag-region={isExpanded ? true : undefined}
         className="flex shrink-0 flex-col gap-1.5 px-3 py-2 text-xs border-b border-subtle"
       >
         <div className="flex items-start justify-between gap-2">
-          <span
-            data-testid="diff-pane-title"
-            className="shrink-0 whitespace-nowrap font-semibold leading-6"
-          >
-            Diff 审查
-          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <ExpandedPaneLeftSidebarButton pane="diff" />
+            <span
+              data-testid="diff-pane-title"
+              className="shrink-0 whitespace-nowrap font-semibold leading-6"
+            >
+              Diff 审查
+            </span>
+          </div>
 
           <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
             <div
@@ -346,16 +362,20 @@ export const DiffReviewerPane: React.FC = () => {
             )}
           </div>
 
-          <Button
-            variant="ghost"
-            size="iconXs"
-            title="关闭 Diff 审查"
-            aria-label="关闭 Diff 审查"
-            onClick={() => togglePanel("diff")}
-            className="h-6 w-6 shrink-0 rounded text-fg"
-          >
-            <X className="h-3.5 w-3.5" />
-          </Button>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <PaneExpandToggleButton pane="diff" />
+            <Button
+              variant="ghost"
+              size="iconXs"
+              title="关闭 Diff 审查"
+              aria-label="关闭 Diff 审查"
+              onClick={() => togglePanel("diff")}
+              className="h-6 w-6 shrink-0 rounded text-fg"
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+            <ExpandedPaneWindowControls pane="diff" />
+          </div>
         </div>
 
         {diffs.length > 0 && (
