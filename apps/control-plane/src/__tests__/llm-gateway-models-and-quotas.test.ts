@@ -15,7 +15,8 @@ import {
   createControlPlaneServer,
   createPgliteDatabase,
   LocalProcessSandboxLifecycleManager,
-  runControlPlaneMigrations
+  runControlPlaneMigrations,
+  SseUsageAccumulator
 } from "../index.js";
 import { cleanups, registerControlPlaneCleanup, startMockLlmUpstream } from "./helpers/control-plane-helpers.js";
 
@@ -1096,5 +1097,144 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     expect(auditSerialized).not.toContain("sk-initial-key-1111");
     expect(auditSerialized).not.toContain("sk-rotated-direct-2222");
     expect(auditSerialized).not.toContain("sk-from-env-secret-8888");
+  }, 15_000);
+
+  it("detects embedded HTTP 200 SSE overload errors in SseUsageAccumulator and records error status in usage & audit logs", async () => {
+    const acc = new SseUsageAccumulator("openai");
+    acc.feed(
+      'data: {"id":"resp_1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n'
+    );
+    acc.feed(
+      'data: {"error":{"message":"Our servers are currently overloaded. Please try again later.","type":"upstream_error"}}\n\n'
+    );
+    const usage = acc.finish();
+    expect(usage.inputTokens).toBe(0);
+    expect(usage.outputTokens).toBe(0);
+    expect(acc.getStreamError()).toEqual({
+      code: "UPSTREAM_SSE_UPSTREAM_ERROR",
+      message: "Our servers are currently overloaded. Please try again later."
+    });
+
+    const mockFetch: typeof fetch = async () => {
+      const enc = new TextEncoder();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            enc.encode(
+              'data: {"id":"resp_1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n'
+            )
+          );
+          controller.enqueue(
+            enc.encode(
+              'data: {"error":{"message":"Our servers are currently overloaded. Please try again later.","type":"upstream_error"}}\n\n'
+            )
+          );
+          controller.close();
+        }
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/event-stream; charset=utf-8" }
+      });
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sse-err-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: mockFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "SSE Error Lab",
+          email: "owner@sse-err.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const createdProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Relay OpenAI",
+          type: "openai",
+          baseUrl: "https://relay.example.com",
+          apiKey: "sk-sse-err-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const createdModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: createdProv.id,
+          modelKey: "gpt-6.1-terra",
+          label: "GPT-6.1 Terra"
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const proxyRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${createdModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "gpt-6.1-terra",
+          stream: true,
+          messages: [{ role: "user", content: "hi" }]
+        })
+      }
+    );
+    expect(proxyRes.status).toBe(200);
+    const bodyText = await proxyRes.text();
+    expect(bodyText).toContain("overloaded");
+
+    const usageRows = await cp.db.query<{
+      status: string;
+      http_status: number;
+      error_code: string | null;
+    }>(`SELECT status, http_status, error_code FROM cc_llm_usage_logs`);
+    expect(usageRows.rows).toHaveLength(1);
+    expect(usageRows.rows[0]).toEqual({
+      status: "error",
+      http_status: 200,
+      error_code: "UPSTREAM_SSE_UPSTREAM_ERROR"
+    });
+
+    const auditRows = await cp.db.query<{
+      result: string;
+      detail_json: Record<string, unknown>;
+    }>(`SELECT result, detail_json FROM cc_audit_logs WHERE action = 'llm.invoke'`);
+    expect(auditRows.rows).toHaveLength(1);
+    expect(auditRows.rows[0]!.result).toBe("failed");
+    expect(auditRows.rows[0]!.detail_json.errorCode).toBe("UPSTREAM_SSE_UPSTREAM_ERROR");
   }, 15_000);
 });

@@ -442,6 +442,186 @@ describe("Issue #413: transient stream overload retry, subagent messaging & para
     expect(String(reply.content)).toBe("Recovered cleanly!");
   });
 
+  it("retries OpenAI HTTP 200 SSE overload even after an empty role-only handshake chunk (sub2api pattern) without leaking failed preamble callbacks", async () => {
+    const slept: number[] = [];
+    const observedTokens: Array<{ token: string; id?: string }> = [];
+    let fetchCalls = 0;
+    const mockFetch = vi.fn(async () => {
+      fetchCalls += 1;
+      if (fetchCalls <= 2) {
+        return createSseResponse([
+          `data: {"id":"resp_fail_${fetchCalls}","object":"chat.completion.chunk","created":1796610639,"model":"gpt-6.1-terra","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"service_tier":"auto"}\n\n`,
+          'data: {"error":{"message":"Our servers are currently overloaded. Please try again later.","type":"upstream_error"}}\n\n'
+        ]);
+      }
+      return createSseResponse([
+        'data: {"id":"resp_ok_3","object":"chat.completion.chunk","created":1796610640,"model":"gpt-6.1-terra","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}],"service_tier":"auto"}\n\n',
+        'data: {"id":"resp_ok_3","object":"chat.completion.chunk","created":1796610640,"model":"gpt-6.1-terra","choices":[{"index":0,"delta":{"content":"Recovered "},"finish_reason":null}]}\n\n',
+        'data: {"id":"resp_ok_3","object":"chat.completion.chunk","created":1796610640,"model":"gpt-6.1-terra","choices":[{"index":0,"delta":{"content":"after handshake!"},"finish_reason":"stop"}]}\n\n',
+        "data: [DONE]\n\n"
+      ]);
+    }) as unknown as typeof fetch;
+
+    const model = createChatModel(
+      {
+        id: "mdl_terra",
+        provider: "openai",
+        model: "gpt-6.1-terra",
+        label: "GPT-6.1 Terra",
+        enabled: true,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["high"],
+        reasoningEffort: "high",
+        contextWindowTokens: 1_000_000,
+        maxOutputTokens: 16_384,
+        temperature: 0.2,
+        fallbackModels: [],
+        baseUrl: "http://control-plane:17721/llm/openai/mdl_terra",
+        apiKey: "tok-test"
+      },
+      {
+        fetchImpl: mockFetch,
+        gatewayRetry: true,
+        transientRetry: {
+          maxRetries: 4,
+          initialDelayMs: 50,
+          maxDelayMs: 500,
+          maxTotalWaitMs: 5000,
+          jitterRatio: 0,
+          sleepImpl: async (ms) => {
+            slept.push(ms);
+          }
+        }
+      }
+    );
+
+    const dummyTool = tool(async () => "ok", {
+      name: "noop_tool",
+      description: "noop",
+      schema: z.object({})
+    });
+    const bound = model.bindTools!([dummyTool]);
+    const reply = await bound.invoke([new HumanMessage("hello")], {
+      callbacks: [
+        {
+          handleLLMNewToken(token, _idx, _runId, _parentRunId, _tags, fields) {
+            const msgId = (fields?.chunk as { message?: { id?: string } } | undefined)?.message?.id;
+            observedTokens.push({ token, id: msgId });
+          }
+        }
+      ]
+    });
+
+    expect(fetchCalls).toBe(3);
+    expect(slept).toEqual([50, 100]);
+    expect(String(reply.content)).toBe("Recovered after handshake!");
+    // 失败尝试的空握手首包不得泄露到下游回调
+    expect(observedTokens.some((t) => t.id?.startsWith("resp_fail_"))).toBe(false);
+    expect(observedTokens.map((t) => t.token).join("")).toBe("Recovered after handshake!");
+  });
+
+  it("retries _streamChatModelEvents after metadata-only preamble events and Anthropic message_start overload", async () => {
+    const slept: number[] = [];
+    let eventAttempts = 0;
+
+    class PreambleEventMockModel extends BaseChatModel {
+      _llmType(): string {
+        return "preamble-event-mock";
+      }
+      async _generate() {
+        return { generations: [] };
+      }
+      async *_streamResponseChunks(
+        _messages: BaseMessage[],
+        _options: this["ParsedCallOptions"]
+      ) {
+        eventAttempts += 1;
+        // 模拟 Anthropic message_start（output_tokens = 0）后立即过载
+        yield new ChatGenerationChunk({
+          text: "",
+          message: new AIMessageChunk({
+            id: `msg_attempt_${eventAttempts}`,
+            content: [],
+            usage_metadata: {
+              input_tokens: 120,
+              output_tokens: 0,
+              total_tokens: 120
+            }
+          })
+        });
+        if (eventAttempts === 1) {
+          throw Object.assign(new Error("Overloaded"), {
+            error: { type: "overloaded_error", message: "Overloaded" }
+          });
+        }
+        yield new ChatGenerationChunk({
+          text: "Anthropic recovered",
+          message: new AIMessageChunk({
+            id: `msg_attempt_${eventAttempts}`,
+            content: "Anthropic recovered"
+          })
+        });
+      }
+      async *_streamChatModelEvents() {
+        eventAttempts += 1;
+        yield { event: "message-start" as const, id: `evt_${eventAttempts}` };
+        yield {
+          event: "provider" as const,
+          provider: "openai",
+          name: "stream_metadata",
+          payload: { model: "gpt-6.1-terra" }
+        };
+        if (eventAttempts === 3) {
+          throw Object.assign(
+            new Error("Our servers are currently overloaded. Please try again later."),
+            { type: "upstream_error" }
+          );
+        }
+        yield {
+          event: "content-block-start" as const,
+          index: 0,
+          content: { type: "text" as const, text: "" }
+        };
+        yield {
+          event: "content-block-delta" as const,
+          index: 0,
+          delta: { type: "text-delta" as const, text: "Events recovered" }
+        };
+      }
+    }
+
+    const patched = patchChatModelTransientRetry(new PreambleEventMockModel({}), {
+      maxRetries: 3,
+      initialDelayMs: 60,
+      maxDelayMs: 200,
+      maxTotalWaitMs: 2000,
+      jitterRatio: 0,
+      sleepImpl: async (ms) => {
+        slept.push(ms);
+      }
+    });
+
+    const streamedChunks: ChatGenerationChunk[] = [];
+    for await (const chunk of patched._streamResponseChunks([new HumanMessage("hi")], {})) {
+      streamedChunks.push(chunk);
+    }
+    expect(eventAttempts).toBe(2);
+    expect(streamedChunks.map((c) => c.message.id)).not.toContain("msg_attempt_1");
+    expect(streamedChunks.map((c) => c.text).join("")).toBe("Anthropic recovered");
+
+    const streamedEvents: Array<Record<string, unknown>> = [];
+    const modelWithEvents = patched as unknown as {
+      _streamChatModelEvents: (m: unknown, o: unknown) => AsyncGenerator<Record<string, unknown>>;
+    };
+    for await (const ev of modelWithEvents._streamChatModelEvents([new HumanMessage("hi")], {})) {
+      streamedEvents.push(ev);
+    }
+    expect(eventAttempts).toBe(4);
+    expect(streamedEvents.some((e) => e.id === "evt_3")).toBe(false);
+    expect(streamedEvents.some((e) => e.id === "evt_4")).toBe(true);
+    expect(slept).toEqual([60, 60]);
+  });
+
   it("never retries after first SSE chunk is already emitted and respects Retry-After budget & AbortSignal", async () => {
     let midStreamCalls = 0;
     const midStreamFetch = vi.fn(async () => {

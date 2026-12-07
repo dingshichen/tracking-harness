@@ -7,6 +7,69 @@ export interface ExtractedTokenUsage {
   reasoningTokens: number;
 }
 
+export interface SseStreamError {
+  code: string;
+  message: string;
+}
+
+function normalizeSseErrorCode(raw?: unknown): string {
+  if (typeof raw !== "string" && typeof raw !== "number") {
+    return "UPSTREAM_SSE_ERROR";
+  }
+  const cleaned = String(raw)
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 48);
+  return cleaned ? `UPSTREAM_SSE_${cleaned}` : "UPSTREAM_SSE_ERROR";
+}
+
+/**
+ * 从 SSE data JSON 负载中识别流内嵌错误帧（OpenAI/第三方代理 `{"error":...}`、
+ * Responses API `response.failed`、Anthropic `{"type":"error","error":...}` 等）。
+ * @author ding.shichen
+ */
+export function extractSseErrorFromJsonObject(obj: unknown): SseStreamError | null {
+  if (!obj || typeof obj !== "object") return null;
+  const rec = obj as Record<string, unknown>;
+
+  let errObj: Record<string, unknown> | null = null;
+  if (rec.error && typeof rec.error === "object") {
+    errObj = rec.error as Record<string, unknown>;
+  } else if (
+    rec.type === "response.failed" &&
+    rec.response &&
+    typeof rec.response === "object"
+  ) {
+    const respErr = (rec.response as Record<string, unknown>).error;
+    if (respErr && typeof respErr === "object") {
+      errObj = respErr as Record<string, unknown>;
+    } else {
+      return {
+        code: "UPSTREAM_SSE_RESPONSE_FAILED",
+        message: "Upstream response.failed"
+      };
+    }
+  } else if (typeof rec.error === "string" && rec.error.trim()) {
+    return {
+      code: "UPSTREAM_SSE_ERROR",
+      message: rec.error.trim().slice(0, 500)
+    };
+  }
+
+  if (!errObj) return null;
+  const rawCode = errObj.code ?? errObj.type ?? errObj.status;
+  const message =
+    typeof errObj.message === "string" && errObj.message.trim()
+      ? errObj.message.trim().slice(0, 500)
+      : "Upstream SSE error";
+  return {
+    code: normalizeSseErrorCode(rawCode),
+    message
+  };
+}
+
 function asNonNegInt(val: unknown): number {
   return typeof val === "number" && Number.isFinite(val) && val > 0 ? Math.floor(val) : 0;
 }
@@ -115,6 +178,7 @@ export class SseUsageAccumulator {
   private outputTokens = 0;
   private cachedInputTokens = 0;
   private reasoningTokens = 0;
+  private streamError: SseStreamError | null = null;
 
   constructor(private readonly providerType: LlmProviderId) {}
 
@@ -141,6 +205,10 @@ export class SseUsageAccumulator {
     };
   }
 
+  getStreamError(): SseStreamError | null {
+    return this.streamError;
+  }
+
   private processLine(rawLine: string): void {
     const trimmed = rawLine.trim();
     if (!trimmed.startsWith("data:")) return;
@@ -148,6 +216,10 @@ export class SseUsageAccumulator {
     if (!payload || payload === "[DONE]") return;
     try {
       const parsed = JSON.parse(payload);
+      const sseErr = extractSseErrorFromJsonObject(parsed);
+      if (sseErr) {
+        this.streamError = sseErr;
+      }
       const u = extractUsageFromJsonObject(this.providerType, parsed);
       if (!u) return;
       if (u.inputTokens !== undefined && u.inputTokens > 0) {

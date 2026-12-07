@@ -215,7 +215,8 @@ const RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
   "bad_gateway",
   "gateway_timeout",
   "too_many_requests",
-  "capacity_exceeded"
+  "capacity_exceeded",
+  "upstream_error"
 ]);
 
 const NON_RETRYABLE_MESSAGE_PATTERNS: readonly RegExp[] = [
@@ -446,9 +447,213 @@ interface TransientRetryScopeState {
 
 const transientRetryScope = new AsyncLocalStorage<TransientRetryScopeState>();
 
+function hasNonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0;
+}
+
+function hasSubstantiveContentBlock(block: unknown): boolean {
+  if (typeof block === "string") return block.length > 0;
+  if (!block || typeof block !== "object") return false;
+  const rec = block as Record<string, unknown>;
+  if (
+    hasNonEmptyString(rec.text) ||
+    hasNonEmptyString(rec.thinking) ||
+    hasNonEmptyString(rec.reasoning) ||
+    hasNonEmptyString(rec.partial_json) ||
+    hasNonEmptyString(rec.refusal) ||
+    hasNonEmptyString(rec.data) ||
+    hasNonEmptyString(rec.url) ||
+    hasNonEmptyString(rec.image_url) ||
+    hasNonEmptyString(rec.arguments)
+  ) {
+    return true;
+  }
+  if (Array.isArray(rec.annotations) && rec.annotations.length > 0) {
+    return true;
+  }
+  if (Array.isArray(rec.summary) && rec.summary.some((s) => hasSubstantiveContentBlock(s))) {
+    return true;
+  }
+  const type = typeof rec.type === "string" ? rec.type : "";
+  if (
+    type === "tool_use" ||
+    type === "server_tool_use" ||
+    type === "tool_call" ||
+    type === "tool_call_chunk" ||
+    type === "function_call" ||
+    type === "image" ||
+    type === "image_url" ||
+    type === "audio" ||
+    type === "file" ||
+    type === "web_search_tool_result" ||
+    type === "code_execution_tool_result"
+  ) {
+    return true;
+  }
+  if (
+    rec.input &&
+    typeof rec.input === "object" &&
+    Object.keys(rec.input as Record<string, unknown>).length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasSubstantiveReasoningValue(value: unknown): boolean {
+  if (typeof value === "string") return value.length > 0;
+  if (!value || typeof value !== "object") return false;
+  const rec = value as Record<string, unknown>;
+  if (
+    hasNonEmptyString(rec.text) ||
+    hasNonEmptyString(rec.content) ||
+    hasNonEmptyString(rec.thinking)
+  ) {
+    return true;
+  }
+  if (Array.isArray(rec.summary) && rec.summary.some((item) => hasSubstantiveContentBlock(item))) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * 为 LangChain `BaseChatModel` 注入统一且并发安全的「首包前瞬时过载/限流自动退避重试」保护：
- * - 流式路径（`_streamResponseChunks` / `_streamChatModelEvents`）仅在尚未产出任何分片（`!emittedAnyChunk`）时重试，避免重复输出或重复扣费；
+ * 判断流式分片是否已包含模型实质输出（非空文本、思考、工具调用、非空内容块、非零输出 token 或结束原因）。
+ * OpenAI/第三方代理（如 sub2api）的空角色握手首包（`delta: { role: "assistant" }`）、Responses API 的
+ * `response.created`、Anthropic 的 `message_start`（`output_tokens: 0`）均视为前置握手帧而非实质输出，
+ * 避免在真实内容开始生成前过早锁死瞬时过载重试保护。
+ *
+ * @author ding.shichen
+ */
+export function isSubstantiveChatGenerationChunk(chunk: ChatGenerationChunk): boolean {
+  if (hasNonEmptyString(chunk.text)) {
+    return true;
+  }
+  const genInfo = chunk.generationInfo as Record<string, unknown> | undefined;
+  if (hasNonEmptyString(genInfo?.finish_reason) || hasNonEmptyString(genInfo?.stop_reason)) {
+    return true;
+  }
+  const msg = chunk.message as unknown as Record<string, unknown> | undefined;
+  if (!msg || typeof msg !== "object") {
+    return false;
+  }
+  const content = msg.content;
+  if (typeof content === "string" && content.length > 0) {
+    return true;
+  }
+  if (Array.isArray(content) && content.some((block) => hasSubstantiveContentBlock(block))) {
+    return true;
+  }
+  if (Array.isArray(msg.tool_call_chunks) && msg.tool_call_chunks.length > 0) {
+    return true;
+  }
+  if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+    return true;
+  }
+  if (Array.isArray(msg.invalid_tool_calls) && msg.invalid_tool_calls.length > 0) {
+    return true;
+  }
+  const additional = msg.additional_kwargs as Record<string, unknown> | undefined;
+  if (additional && typeof additional === "object") {
+    if (
+      hasNonEmptyString(additional.reasoning_content) ||
+      hasSubstantiveReasoningValue(additional.reasoning) ||
+      hasNonEmptyString(additional.refusal) ||
+      (Array.isArray(additional.tool_calls) && additional.tool_calls.length > 0) ||
+      (Array.isArray(additional.tool_outputs) && additional.tool_outputs.length > 0) ||
+      Boolean(additional.audio) ||
+      (additional.parsed !== undefined && additional.parsed !== null)
+    ) {
+      return true;
+    }
+    const fnCall = additional.function_call as Record<string, unknown> | undefined;
+    if (fnCall && (hasNonEmptyString(fnCall.name) || hasNonEmptyString(fnCall.arguments))) {
+      return true;
+    }
+  }
+  const usage = msg.usage_metadata as Record<string, unknown> | undefined;
+  if (usage && typeof usage.output_tokens === "number" && usage.output_tokens > 0) {
+    return true;
+  }
+  const respMeta = msg.response_metadata as Record<string, unknown> | undefined;
+  if (hasNonEmptyString(respMeta?.finish_reason) || hasNonEmptyString(respMeta?.stop_reason)) {
+    return true;
+  }
+  return false;
+}
+
+function isSubstantiveStreamEvent(event: unknown): boolean {
+  if (!event || typeof event !== "object") return true;
+  const rec = event as Record<string, unknown>;
+  const eventType = typeof rec.event === "string" ? rec.event : "";
+  if (eventType === "message-start" || eventType === "provider") {
+    return false;
+  }
+  if (eventType === "usage") {
+    const usage = rec.usage as Record<string, unknown> | undefined;
+    const outTokens =
+      typeof usage?.outputTokens === "number"
+        ? usage.outputTokens
+        : typeof usage?.output_tokens === "number"
+          ? usage.output_tokens
+          : 0;
+    return outTokens > 0;
+  }
+  return true;
+}
+
+interface DeferredRunManagerController {
+  proxy: CallbackManagerForLLMRun | undefined;
+  flush: () => Promise<void>;
+  discard: () => void;
+}
+
+function createDeferredRunManager(
+  runManager?: CallbackManagerForLLMRun
+): DeferredRunManagerController {
+  if (!runManager) {
+    return {
+      proxy: undefined,
+      flush: async () => {},
+      discard: () => {}
+    };
+  }
+  let released = false;
+  const bufferedCalls: Array<Parameters<CallbackManagerForLLMRun["handleLLMNewToken"]>> = [];
+  const proxy = new Proxy(runManager, {
+    get(target, prop, receiver) {
+      if (prop === "handleLLMNewToken") {
+        return async (...args: Parameters<CallbackManagerForLLMRun["handleLLMNewToken"]>) => {
+          if (released) {
+            return target.handleLLMNewToken(...args);
+          }
+          bufferedCalls.push(args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    }
+  });
+  return {
+    proxy,
+    flush: async () => {
+      if (released) return;
+      released = true;
+      const pending = bufferedCalls.splice(0, bufferedCalls.length);
+      for (const args of pending) {
+        await runManager.handleLLMNewToken(...args);
+      }
+    },
+    discard: () => {
+      bufferedCalls.length = 0;
+    }
+  };
+}
+
+/**
+ * 为 LangChain `BaseChatModel` 注入统一且并发安全的「首条实质输出前瞬时过载/限流自动退避重试」保护：
+ * - 流式路径（`_streamResponseChunks` / `_streamChatModelEvents`）在尚未产出任何实质内容前暂存空握手首包与回调，
+ *   一旦遇到瞬时过载/限流则丢弃前置握手并退避重试；首条实质输出发出后严格不再重试，避免重复输出或重复扣费；
  * - 透传 `maxRetries: 0` 给内层单次尝试，避免与 SDK / `AsyncCaller` 叠加相乘重试；
  * - 借助 `AsyncLocalStorage` 区分流式与非流式 `_generate`，杜绝并行子代理间串扰及双重重试。
  *
@@ -499,16 +704,42 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
       if (signal?.aborted) {
         await sleepImpl(0, signal);
       }
-      let emittedAnyChunk = false;
+      let emittedSubstantiveChunk = false;
+      const preambleChunks: ChatGenerationChunk[] = [];
+      const deferredRunManager = createDeferredRunManager(runManager);
       try {
-        for await (const chunk of origStreamChunks(messages, innerOptions, runManager)) {
-          emittedAnyChunk = true;
+        for await (const chunk of origStreamChunks(
+          messages,
+          innerOptions,
+          deferredRunManager.proxy
+        )) {
+          if (!emittedSubstantiveChunk) {
+            if (!isSubstantiveChatGenerationChunk(chunk)) {
+              preambleChunks.push(chunk);
+              continue;
+            }
+            emittedSubstantiveChunk = true;
+            for (const preamble of preambleChunks.splice(0, preambleChunks.length)) {
+              yield preamble;
+            }
+            await deferredRunManager.flush();
+          }
           yield chunk;
+        }
+        if (!emittedSubstantiveChunk) {
+          for (const preamble of preambleChunks.splice(0, preambleChunks.length)) {
+            yield preamble;
+          }
+          await deferredRunManager.flush();
         }
         return;
       } catch (err) {
+        if (!emittedSubstantiveChunk) {
+          preambleChunks.length = 0;
+          deferredRunManager.discard();
+        }
         if (
-          emittedAnyChunk ||
+          emittedSubstantiveChunk ||
           signal?.aborted ||
           attempt >= maxRetries ||
           !isRetryableTransientModelError(err)
@@ -577,16 +808,34 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
         if (signal?.aborted) {
           await sleepImpl(0, signal);
         }
-        let emittedAnyEvent = false;
+        let emittedSubstantiveEvent = false;
+        const preambleEvents: unknown[] = [];
         try {
           for await (const event of origStreamEvents(messages, innerOptions, runManager)) {
-            emittedAnyEvent = true;
+            if (!emittedSubstantiveEvent) {
+              if (!isSubstantiveStreamEvent(event)) {
+                preambleEvents.push(event);
+                continue;
+              }
+              emittedSubstantiveEvent = true;
+              for (const preamble of preambleEvents.splice(0, preambleEvents.length)) {
+                yield preamble;
+              }
+            }
             yield event;
+          }
+          if (!emittedSubstantiveEvent) {
+            for (const preamble of preambleEvents.splice(0, preambleEvents.length)) {
+              yield preamble;
+            }
           }
           return;
         } catch (err) {
+          if (!emittedSubstantiveEvent) {
+            preambleEvents.length = 0;
+          }
           if (
-            emittedAnyEvent ||
+            emittedSubstantiveEvent ||
             signal?.aborted ||
             attempt >= maxRetries ||
             !isRetryableTransientModelError(err)
@@ -721,6 +970,7 @@ export function createChatModel(
     : options.fetchImpl;
   const transientRetryOptions: TransientModelRetryOptions = {
     maxRetries: options.gatewayRetry ? 6 : 4,
+    maxTotalWaitMs: options.gatewayRetry ? 30_000 : 20_000,
     ...(options.transientRetry ?? {})
   };
 

@@ -32,6 +32,7 @@ import {
 } from "@tracking-harness/superagent-core";
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
+import { isRetryableTransientModelError } from "../models/provider-factory.js";
 import { extractTextContent } from "../utils/tokens.js";
 import {
   SuperagentBackgroundJobManager,
@@ -163,10 +164,7 @@ interface WorkerSessionState {
 }
 
 function isTransientModelError(err: unknown): boolean {
-  const msg = err instanceof Error ? `${err.name} ${err.message}` : String(err);
-  return /\b(408|429|500|502|503|504)\b|ECONNRESET|ECONNREFUSED|ETIMEDOUT|fetch failed|timeout/i.test(
-    msg
-  );
+  return isRetryableTransientModelError(err);
 }
 
 function isAbortErr(err: unknown): boolean {

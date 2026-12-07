@@ -384,6 +384,9 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       } finally {
         reply.raw.end();
         const usage = accumulator.finish();
+        const sseError = accumulator.getStreamError();
+        const isError = streamFailed || sseError !== null;
+        const errorCode = streamFailed ? "STREAM_INTERRUPTED" : (sseError?.code ?? null);
         const latencyMs = Math.max(1, Date.now() - startedAt);
         logGatewayTrace({
           requestId,
@@ -391,8 +394,9 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           runId,
           protocol,
           modelKey: resolved.model.modelKey,
-          status: streamFailed ? "error" : "ok",
+          status: isError ? "error" : "ok",
           httpStatus: upstream.status,
+          errorCode,
           latencyMs,
           ttftMs,
           inputTokens: usage.inputTokens,
@@ -422,8 +426,8 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             latencyMs,
             ttftMs,
             httpStatus: upstream.status,
-            status: streamFailed ? "error" : "ok",
-            errorCode: streamFailed ? "STREAM_INTERRUPTED" : null
+            status: isError ? "error" : "ok",
+            errorCode
           })
           .catch(() => {});
         await deps.auditService
@@ -434,7 +438,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             targetType: "llm_model",
             targetId: resolved.model.id,
             sourceIp,
-            result: streamFailed ? "failed" : "success",
+            result: isError ? "failed" : "success",
             detail: {
               requestId,
               workspaceId: tokenClaims.workspaceId,
@@ -451,7 +455,8 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               latencyMs,
               ttftMs,
               httpStatus: upstream.status,
-              ...(streamFailed ? { errorCode: "STREAM_INTERRUPTED" } : {})
+              ...(errorCode ? { errorCode } : {}),
+              ...(sseError?.message ? { errorMessage: sseError.message.slice(0, 300) } : {})
             }
           })
           .catch(() => {});
@@ -584,6 +589,7 @@ function logGatewayTrace(fields: {
   modelKey: string;
   status: string;
   httpStatus: number;
+  errorCode?: string | null;
   latencyMs: number;
   ttftMs: number | null;
   inputTokens: number;
@@ -608,6 +614,7 @@ function logGatewayTrace(fields: {
     `model=${fields.modelKey}`,
     `status=${fields.status}`,
     `http=${fields.httpStatus}`,
+    ...(fields.errorCode ? [`errorCode=${fields.errorCode}`] : []),
     `latencyMs=${fields.latencyMs}`,
     ...(fields.ttftMs !== null ? [`ttftMs=${fields.ttftMs}`] : []),
     `inTok=${fields.inputTokens}`,
