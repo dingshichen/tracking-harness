@@ -27,7 +27,7 @@ export interface HarnessEngineOptions {
   webToolsFetchImpl?: typeof fetch;
   /** 可选显式注入的追踪双通道日志器。 */
   traceLogger?: HarnessTraceLogger;
-  /** 可选业务工具调用限额配置（默认 threadLimit=200、runLimit=40，`write_todos` 豁免）。 */
+  /** 可选业务工具调用限额配置（默认不限制总调用次数，避免长任务被误伤；仅在显式传入或设置对应环境变量时启用）。 */
   toolCallLimit?: {
     threadLimit?: number;
     runLimit?: number;
@@ -94,9 +94,9 @@ export interface SessionGroupPromptContext {
 }
 
 export interface ToolCallLimitConfig {
-  threadLimit: number;
-  runLimit: number;
-  exemptRunLimit: number;
+  threadLimit?: number;
+  runLimit?: number;
+  exemptRunLimit?: number;
 }
 
 export type CompiledEngineGraph = CompiledStateGraph<unknown, unknown>;

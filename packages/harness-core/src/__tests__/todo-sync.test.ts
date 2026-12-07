@@ -881,3 +881,307 @@ describe("HarnessEngine live todo sync & completion reconciliation", () => {
     expect(afterFollowupDetail.todos.map((t) => t.status)).toEqual(["in_progress", "pending"]);
   });
 });
+
+describe("HarnessEngine tool call limit resilience & default budgets", () => {
+  it("routes back to the model when every tool call in a step is blocked by runLimit so it can summarize cleanly", async () => {
+    const driver = createInMemoryDriver();
+    const model = new ScriptedChatModel([
+      // 第 1 步：1/2
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "tc_1", name: "ls", args: { path: "/" } }]
+        }),
+      // 第 2 步：2/2
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "tc_2", name: "read_file", args: { file_path: "/README.md" } }]
+        }),
+      // 第 3 步：整步仅发起 1 次 execute 调用，全部被 runLimit=2 拦截
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              id: "tc_3_blocked",
+              name: "execute",
+              args: { command: 'git log -S "独立工作区" --oneline' }
+            }
+          ]
+        }),
+      // 第 4 步：因 jumpTo: "model" 被拉回模型，收到限流 ToolMessage 与预算提醒后产出最终答复
+      () => new AIMessage({ content: "已达到单轮工具上限，当前仅完成 README 读取，尚未执行 git log。" })
+    ]);
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => model },
+      toolCallLimit: { threadLimit: 20, runLimit: 2, exemptRunLimit: 10 }
+    });
+    await enableMockModel(engine);
+    const session = await engine.createSession({ permissionMode: "bypass_permissions" });
+
+    await engine.sendMessage({ sessionId: session.id, content: "检查 git 历史" });
+    await waitForStatus(engine, session.id, ["idle"]);
+
+    const detail = await engine.getSessionDetail(session.id);
+    const blockedCall = detail.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolCallId === "tc_3_blocked"
+    );
+    expect(blockedCall?.event.type).toBe("tool.completed");
+    if (blockedCall?.event.type === "tool.completed") {
+      expect(blockedCall.event.isError).toBe(true);
+      expect(blockedCall.event.result).toContain("Tool call limit exceeded");
+    }
+
+    // 第 4 步必须被调用，且系统提示中包含预算耗尽引导，前端拿到最终 assistant 回复而非被静音阻断
+    expect(model.observedSystemPrompts).toHaveLength(4);
+    expect(model.observedSystemPrompts[3]).toContain("[Tool Call Budget Exhausted]");
+    const completedMessages = detail.events.filter((e) => e.event.type === "message.completed");
+    const lastMessage = completedMessages[completedMessages.length - 1];
+    expect(lastMessage?.event.type).toBe("message.completed");
+    if (lastMessage?.event.type === "message.completed") {
+      expect(lastMessage.event.content).toContain("尚未执行 git log");
+    }
+  });
+
+  it("terminates gracefully with fallback explanation if model ignores limit warning repeatedly", async () => {
+    const driver = createInMemoryDriver();
+    const model = new ScriptedChatModel([
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "tc_ok", name: "ls", args: { path: "/" } }]
+        }),
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "tc_block_1", name: "read_file", args: { file_path: "/README.md" } }]
+        }),
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "tc_block_2", name: "execute", args: { command: "git status" } }]
+        })
+    ]);
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => model },
+      toolCallLimit: { threadLimit: 20, runLimit: 1, exemptRunLimit: 10 }
+    });
+    await enableMockModel(engine);
+    const session = await engine.createSession({ permissionMode: "bypass_permissions" });
+
+    await engine.sendMessage({ sessionId: session.id, content: "持续尝试调用工具" });
+    await waitForStatus(engine, session.id, ["idle"]);
+
+    const detail = await engine.getSessionDetail(session.id);
+    // 不得无限循环，第 3 步被第二次全拦截后直接兜底收敛
+    expect(model.observedSystemPrompts).toHaveLength(3);
+    const block2 = detail.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolCallId === "tc_block_2"
+    );
+    expect(block2?.event.type).toBe("tool.completed");
+    if (block2?.event.type === "tool.completed") {
+      expect(block2.event.isError).toBe(true);
+    }
+
+    const completedMessages = detail.events.filter((e) => e.event.type === "message.completed");
+    const lastMessage = completedMessages[completedMessages.length - 1];
+    expect(lastMessage?.event.type).toBe("message.completed");
+    if (lastMessage?.event.type === "message.completed") {
+      expect(lastMessage.event.content).toContain("工具调用次数已达到上限");
+    }
+  });
+
+  it("resets per-run count on new run after prior run failure and preserves count across interrupt resume", async () => {
+    const driver = createInMemoryDriver();
+    let step = 0;
+    const model = new ScriptedChatModel([
+      // Run 1: 消耗 2/2 业务工具后抛错，afterAgent 不会运行
+      () => {
+        step += 1;
+        return new AIMessage({
+          content: "",
+          tool_calls: [
+            { id: "r1_1", name: "ls", args: { path: "/" } },
+            { id: "r1_2", name: "read_file", args: { file_path: "/README.md" } }
+          ]
+        });
+      },
+      () => {
+        step += 1;
+        throw new Error("Simulated transient network abort");
+      },
+      // Run 2: 新回合应重新获得完整 runLimit=2，再触发一次审批中断并恢复后才触限
+      () => {
+        step += 1;
+        return new AIMessage({
+          content: "",
+          tool_calls: [{ id: "r2_1", name: "ls", args: { path: "/" } }]
+        });
+      },
+      () => {
+        step += 1;
+        return new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              id: "r2_2_clarify",
+              name: "request_clarification",
+              args: {
+                title: "确认继续",
+                questions: [
+                  {
+                    id: "q1",
+                    question: "是否继续",
+                    options: [{ id: "yes", label: "继续" }]
+                  }
+                ]
+              }
+            }
+          ]
+        });
+      },
+      // 恢复后 r2 已累计 2/2，再发业务工具应受同一回合的 runLimit=2 约束
+      () => {
+        step += 1;
+        return new AIMessage({
+          content: "",
+          tool_calls: [{ id: "r2_3_blocked", name: "read_file", args: { file_path: "/README.md" } }]
+        });
+      },
+      () => new AIMessage({ content: "新回合重获配额并在中断恢复后正确收口。" })
+    ]);
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => model },
+      toolCallLimit: { threadLimit: 20, runLimit: 2, exemptRunLimit: 10 }
+    });
+    await enableMockModel(engine);
+    const session = await engine.createSession({ permissionMode: "bypass_permissions" });
+
+    await engine.sendMessage({ sessionId: session.id, content: "第一轮失败" });
+    await waitForStatus(engine, session.id, ["error"]);
+
+    await engine.sendMessage({ sessionId: session.id, content: "第二轮重试并澄清" });
+    await waitForStatus(engine, session.id, ["awaiting_clarification"]);
+
+    const midDetail = await engine.getSessionDetail(session.id);
+    const r2First = midDetail.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolCallId === "r2_1"
+    );
+    expect(r2First?.event.type).toBe("tool.completed");
+    if (r2First?.event.type === "tool.completed") {
+      expect(r2First.event.isError).toBe(false);
+    }
+
+    const clarifyReq = midDetail.events.find((e) => e.event.type === "clarification.requested");
+    expect(clarifyReq?.event.type).toBe("clarification.requested");
+    if (clarifyReq?.event.type === "clarification.requested") {
+      await engine.resumeClarification({
+        sessionId: session.id,
+        interruptId: clarifyReq.event.interruptId,
+        answers: { q1: "yes" }
+      });
+    }
+    await waitForStatus(engine, session.id, ["idle"]);
+
+    const finalDetail = await engine.getSessionDetail(session.id);
+    const r2Third = finalDetail.events.find(
+      (e) => e.event.type === "tool.completed" && e.event.toolCallId === "r2_3_blocked"
+    );
+    expect(r2Third?.event.type).toBe("tool.completed");
+    if (r2Third?.event.type === "tool.completed") {
+      expect(r2Third.event.isError).toBe(true);
+      expect(r2Third.event.result).toContain("Tool call limit exceeded");
+    }
+    expect(step).toBe(5);
+  });
+
+  it("imposes no tool call count limit on long tasks by default while still honoring explicit env overrides", async () => {
+    const driver = createInMemoryDriver();
+    const steps: Array<() => AIMessage> = [];
+    // 5 轮 * 每轮 41 次 = 205 次工具调用，同时超越旧版 runLimit=40 与 threadLimit=200，验证默认不对长任务设限
+    for (let turn = 0; turn < 5; turn += 1) {
+      steps.push(
+        () =>
+          new AIMessage({
+            content: "",
+            tool_calls: Array.from({ length: 41 }, (_, idx) => ({
+              id: `tc_long_${turn}_${idx}`,
+              name: "ls",
+              args: { path: "/" }
+            }))
+          })
+      );
+    }
+    steps.push(() => new AIMessage({ content: "已完成 205 次工具调用的长任务，未触发任何次数上限。" }));
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { mockModelFactory: () => new ScriptedChatModel(steps) }
+    });
+    await enableMockModel(engine);
+    const session = await engine.createSession({ permissionMode: "bypass_permissions" });
+
+    await engine.sendMessage({ sessionId: session.id, content: "执行 205 次工具调用的长任务" });
+    await waitForStatus(engine, session.id, ["idle"], 15_000);
+
+    const detail = await engine.getSessionDetail(session.id);
+    const toolEvents = detail.events.filter((e) => e.event.type === "tool.completed");
+    expect(toolEvents).toHaveLength(205);
+    expect(toolEvents.every((e) => e.event.type === "tool.completed" && !e.event.isError)).toBe(true);
+
+    // 验证环境变量显式启用限额与单侧配置均正常工作
+    const prevRunEnv = process.env.HARNESS_TOOL_CALL_RUN_LIMIT;
+    const prevThreadEnv = process.env.HARNESS_TOOL_CALL_THREAD_LIMIT;
+    try {
+      process.env.HARNESS_TOOL_CALL_RUN_LIMIT = "3";
+      process.env.HARNESS_TOOL_CALL_THREAD_LIMIT = "10";
+      const envEngine = new HarnessEngine({
+        driver: createInMemoryDriver(),
+        modelFactoryOptions: {
+          mockModelFactory: () =>
+            new ScriptedChatModel([
+              () =>
+                new AIMessage({
+                  content: "",
+                  tool_calls: [
+                    { id: "e1", name: "ls", args: { path: "/" } },
+                    { id: "e2", name: "ls", args: { path: "/" } },
+                    { id: "e3", name: "ls", args: { path: "/" } },
+                    { id: "e4_blocked", name: "ls", args: { path: "/" } }
+                  ]
+                }),
+              () => new AIMessage({ content: "环境变量限额生效。" })
+            ])
+        }
+      });
+      await enableMockModel(envEngine);
+      const envSession = await envEngine.createSession({ permissionMode: "bypass_permissions" });
+      await envEngine.sendMessage({ sessionId: envSession.id, content: "测试环境变量限额" });
+      await waitForStatus(envEngine, envSession.id, ["idle"]);
+      const envDetail = await envEngine.getSessionDetail(envSession.id);
+      const blocked = envDetail.events.find(
+        (e) => e.event.type === "tool.completed" && e.event.toolCallId === "e4_blocked"
+      );
+      expect(blocked?.event.type).toBe("tool.completed");
+      if (blocked?.event.type === "tool.completed") {
+        expect(blocked.event.isError).toBe(true);
+      }
+
+      expect(() =>
+        new HarnessEngine({ driver: createInMemoryDriver(), toolCallLimit: { threadLimit: 20 } })
+      ).not.toThrow();
+    } finally {
+      if (prevRunEnv === undefined) delete process.env.HARNESS_TOOL_CALL_RUN_LIMIT;
+      else process.env.HARNESS_TOOL_CALL_RUN_LIMIT = prevRunEnv;
+      if (prevThreadEnv === undefined) delete process.env.HARNESS_TOOL_CALL_THREAD_LIMIT;
+      else process.env.HARNESS_TOOL_CALL_THREAD_LIMIT = prevThreadEnv;
+    }
+  }, 20_000);
+});

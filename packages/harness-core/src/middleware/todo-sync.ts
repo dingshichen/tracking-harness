@@ -6,6 +6,7 @@ import type { TodoItem } from "@tracking-harness/protocol";
 
 const DEFAULT_TOOL_COUNT_KEY = "__all__";
 const EXEMPT_TOOL_COUNT_PREFIX = "__exempt__:";
+const BLOCKED_STREAK_KEY = "__blocked_streak__";
 const WRITE_TODOS_TOOL_NAME = "write_todos";
 const UPDATED_TODO_LIST_PREFIX = "Updated todo list to ";
 
@@ -413,7 +414,7 @@ export interface HarnessToolCallLimitOptions {
   runLimit?: number;
   /** 豁免计入业务工具限额的元工具名列表，默认 `["write_todos"]`。 */
   exemptToolNames?: readonly string[];
-  /** 单次运行回合内单个豁免工具的防死循环保护上限，默认 20。 */
+  /** 单次运行回合内单个豁免工具的防死循环保护上限，默认 40。 */
   exemptRunLimit?: number;
 }
 
@@ -422,9 +423,34 @@ const toolCallLimitStateSchema = new StateSchema({
   runToolCallCount: z.record(z.string(), z.number()).default({})
 });
 
+function buildToolLimitFallbackAssistantMessage(params: {
+  hitThreadLimit: boolean;
+  hitRunLimit: boolean;
+  threadLimit?: number;
+  runLimit?: number;
+  blockedExemptNames: readonly string[];
+}): AIMessage {
+  if (params.hitThreadLimit) {
+    return new AIMessage({
+      content: `当前会话累计工具调用次数已达到上限（${params.threadLimit} 次），已停止继续执行工具。请根据现有结果继续，或新建会话后处理后续任务。`
+    });
+  }
+  if (params.hitRunLimit) {
+    return new AIMessage({
+      content: `本轮任务的工具调用次数已达到上限（${params.runLimit} 次），已停止继续执行工具。请发送下一条消息以在当前会话中继续剩余步骤。`
+    });
+  }
+  const exemptNames = Array.from(new Set(params.blockedExemptNames)).join("、") || WRITE_TODOS_TOOL_NAME;
+  return new AIMessage({
+    content: `本轮工具「${exemptNames}」调用次数已达到保护上限，已停止继续调用。`
+  });
+}
+
 /**
  * 支持元工具豁免的工具调用限流中间件：
  * - 业务工具受 `threadLimit` / `runLimit` 约束，超限时通过 `exitBehavior: "continue"` 模式注入错误 `ToolMessage`；
+ * - 若同一轮内所有待执行工具均被限流拦截，通过 `jumpTo: "model"` 把错误信息与预算提醒交回模型完成收尾（若模型仍连续忽略则兜底跳转 `end` 并返回可读提示）；
+ * - 在 `beforeAgent` 与 `afterAgent` 均重置单轮计数，避免上一轮中断或异常报错后残留计数挤压新回合配额；
  * - `write_todos` 等纯进度同步元工具不消耗业务工具配额，在业务工具达到上限后仍允许执行以完成计划状态同步（同时受独立的 `exemptRunLimit` 防死循环保护）。
  * @author ding.shichen
  */
@@ -443,112 +469,214 @@ export function createToolCallLimitMiddleware(options: HarnessToolCallLimitOptio
   }
 
   const exemptTools = new Set(options.exemptToolNames ?? [WRITE_TODOS_TOOL_NAME]);
-  const exemptRunLimit = Math.max(1, options.exemptRunLimit ?? 20);
+  const exemptRunLimit = Math.max(1, options.exemptRunLimit ?? 40);
 
   return createMiddleware({
     name: "ToolCallLimitMiddleware",
     stateSchema: toolCallLimitStateSchema,
-    afterModel: (state) => {
-      const messages = Array.isArray(state.messages) ? state.messages : [];
-      if (messages.length === 0) return;
+    beforeAgent: () => ({ runToolCallCount: {} }),
+    wrapModelCall: (request, handler) => {
+      if (!request.systemMessage) {
+        return handler(request);
+      }
+      const stateRec = request.state as
+        | {
+            threadToolCallCount?: Record<string, number>;
+            runToolCallCount?: Record<string, number>;
+          }
+        | undefined;
+      const currentThreadCount = stateRec?.threadToolCallCount?.[DEFAULT_TOOL_COUNT_KEY] ?? 0;
+      const currentRunCount = stateRec?.runToolCallCount?.[DEFAULT_TOOL_COUNT_KEY] ?? 0;
+      const hitThread =
+        options.threadLimit !== undefined && currentThreadCount >= options.threadLimit;
+      const hitRun = options.runLimit !== undefined && currentRunCount >= options.runLimit;
+      if (!hitThread && !hitRun) {
+        return handler(request);
+      }
+      const messages = Array.isArray(request.messages) ? request.messages : [];
+      const currentTodos = resolveCurrentTodos(request.state, messages);
+      const canStillSyncTodos =
+        exemptTools.has(WRITE_TODOS_TOOL_NAME) && hasIncompleteTodos(currentTodos);
+      const todoNote = canStillSyncTodos
+        ? " You may still call `write_todos` once to reconcile open plan items before writing your final answer."
+        : "";
+      const limitNote = hitThread
+        ? `\n\n[Tool Call Budget Exhausted]\nThis session has reached its cumulative action tool limit (${currentThreadCount}/${options.threadLimit}). Do NOT call any action tools.${todoNote} Summarize your completed work, verified findings, and remaining steps directly.`
+        : `\n\n[Tool Call Budget Exhausted]\nThis run has reached its per-run action tool limit (${currentRunCount}/${options.runLimit}). Do NOT call any action tools.${todoNote} Summarize your completed work, verified findings, and remaining steps so the user can continue in a follow-up message.`;
+      return handler({
+        ...request,
+        systemMessage: request.systemMessage.concat(limitNote)
+      });
+    },
+    afterModel: {
+      canJumpTo: ["model", "end"],
+      hook: (state) => {
+        const messages = Array.isArray(state.messages) ? state.messages : [];
+        if (messages.length === 0) return;
 
-      let lastAiMsg: AIMessage | undefined;
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const msg = messages[i];
-        if (msg && (AIMessage.isInstance(msg) || getMessageType(msg) === "ai")) {
-          lastAiMsg = msg as AIMessage;
-          break;
+        let lastAiIdx = -1;
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          const msg = messages[i];
+          if (msg && (AIMessage.isInstance(msg) || getMessageType(msg) === "ai")) {
+            lastAiIdx = i;
+            break;
+          }
         }
-      }
-      if (!lastAiMsg || !Array.isArray(lastAiMsg.tool_calls) || lastAiMsg.tool_calls.length === 0) {
-        return;
-      }
+        if (lastAiIdx < 0) return;
+        const lastAiMsg = messages[lastAiIdx] as AIMessage;
+        if (!Array.isArray(lastAiMsg.tool_calls) || lastAiMsg.tool_calls.length === 0) {
+          return;
+        }
 
-      const threadCounts: Record<string, number> = {
-        ...(state.threadToolCallCount ?? {})
-      };
-      const runCounts: Record<string, number> = {
-        ...(state.runToolCallCount ?? {})
-      };
+        const answeredIdsAfterLastAi = new Set<string>();
+        for (let i = lastAiIdx + 1; i < messages.length; i += 1) {
+          const msg = messages[i];
+          if (msg && (ToolMessage.isInstance(msg) || getMessageType(msg) === "tool")) {
+            const callId = (msg as ToolMessage).tool_call_id;
+            if (typeof callId === "string" && callId) {
+              answeredIdsAfterLastAi.add(callId);
+            }
+          }
+        }
+        const pendingToolCalls = lastAiMsg.tool_calls.filter(
+          (tc) => !(typeof tc.id === "string" && tc.id && answeredIdsAfterLastAi.has(tc.id))
+        );
+        if (pendingToolCalls.length === 0) {
+          return;
+        }
 
-      let currentThreadCount = threadCounts[DEFAULT_TOOL_COUNT_KEY] ?? 0;
-      let currentRunCount = runCounts[DEFAULT_TOOL_COUNT_KEY] ?? 0;
+        const threadCounts: Record<string, number> = {
+          ...(state.threadToolCallCount ?? {})
+        };
+        const runCounts: Record<string, number> = {
+          ...(state.runToolCallCount ?? {})
+        };
 
-      const blockedActionCalls: Array<{ id?: string; name: string }> = [];
-      const blockedExemptCalls: Array<{ id?: string; name: string }> = [];
-      let anyAllowed = false;
+        let currentThreadCount = threadCounts[DEFAULT_TOOL_COUNT_KEY] ?? 0;
+        let currentRunCount = runCounts[DEFAULT_TOOL_COUNT_KEY] ?? 0;
 
-      for (const toolCall of lastAiMsg.tool_calls) {
-        if (exemptTools.has(toolCall.name)) {
-          const exemptKey = `${EXEMPT_TOOL_COUNT_PREFIX}${toolCall.name}`;
-          const currentExemptCount = runCounts[exemptKey] ?? 0;
-          if (currentExemptCount + 1 > exemptRunLimit) {
-            blockedExemptCalls.push(toolCall);
-            runCounts[exemptKey] = currentExemptCount + 1;
+        const blockedActionCalls: Array<{ id?: string; name: string }> = [];
+        const blockedExemptCalls: Array<{ id?: string; name: string }> = [];
+        let allowedActionCount = 0;
+        let anyAllowed = false;
+        let hitThreadLimit = false;
+        let hitRunLimit = false;
+
+        for (const toolCall of pendingToolCalls) {
+          if (exemptTools.has(toolCall.name)) {
+            const exemptKey = `${EXEMPT_TOOL_COUNT_PREFIX}${toolCall.name}`;
+            const currentExemptCount = runCounts[exemptKey] ?? 0;
+            if (currentExemptCount + 1 > exemptRunLimit) {
+              blockedExemptCalls.push(toolCall);
+              runCounts[exemptKey] = currentExemptCount + 1;
+            } else {
+              runCounts[exemptKey] = currentExemptCount + 1;
+              anyAllowed = true;
+            }
+            continue;
+          }
+
+          const exceededThread =
+            options.threadLimit !== undefined && currentThreadCount + 1 > options.threadLimit;
+          const exceededRun =
+            options.runLimit !== undefined && currentRunCount + 1 > options.runLimit;
+          if (exceededThread || exceededRun) {
+            blockedActionCalls.push(toolCall);
+            if (exceededThread) hitThreadLimit = true;
+            if (exceededRun) hitRunLimit = true;
           } else {
-            runCounts[exemptKey] = currentExemptCount + 1;
+            currentThreadCount += 1;
+            currentRunCount += 1;
+            allowedActionCount += 1;
             anyAllowed = true;
           }
-          continue;
         }
 
-        const wouldExceed =
-          (options.threadLimit !== undefined && currentThreadCount + 1 > options.threadLimit) ||
-          (options.runLimit !== undefined && currentRunCount + 1 > options.runLimit);
-        if (wouldExceed) {
-          blockedActionCalls.push(toolCall);
-        } else {
-          currentThreadCount += 1;
-          currentRunCount += 1;
-          anyAllowed = true;
+        threadCounts[DEFAULT_TOOL_COUNT_KEY] = currentThreadCount;
+        runCounts[DEFAULT_TOOL_COUNT_KEY] = currentRunCount + blockedActionCalls.length;
+
+        if (blockedActionCalls.length === 0 && blockedExemptCalls.length === 0) {
+          runCounts[BLOCKED_STREAK_KEY] = 0;
+          if (anyAllowed) {
+            return {
+              threadToolCallCount: threadCounts,
+              runToolCallCount: runCounts
+            };
+          }
+          return;
         }
-      }
 
-      threadCounts[DEFAULT_TOOL_COUNT_KEY] = currentThreadCount;
-      runCounts[DEFAULT_TOOL_COUNT_KEY] = currentRunCount + blockedActionCalls.length;
+        if (allowedActionCount > 0) {
+          runCounts[BLOCKED_STREAK_KEY] = 0;
+        }
 
-      if (blockedActionCalls.length === 0 && blockedExemptCalls.length === 0) {
+        const currentTodos = resolveCurrentTodos(state, messages);
+        const hasOpenTodos =
+          exemptTools.has(WRITE_TODOS_TOOL_NAME) && hasIncompleteTodos(currentTodos);
+        const limitDetail = hitThreadLimit
+          ? `thread limit: ${options.threadLimit}`
+          : `run limit: ${options.runLimit}`;
+        const actionLimitMessage = hasOpenTodos
+          ? `Tool call limit exceeded (${limitDetail}) for action tools. Do not make additional action tool calls; you may still call \`write_todos\` once to reconcile your execution plan before writing your final answer.`
+          : `Tool call limit exceeded (${limitDetail}). Do not make additional tool calls; summarize your verified findings and remaining steps directly.`;
+
+        const artificialMessages: ToolMessage[] = [
+          ...blockedActionCalls.map(
+            (tc) =>
+              new ToolMessage({
+                content: actionLimitMessage,
+                tool_call_id: tc.id ?? "",
+                name: tc.name,
+                status: "error"
+              })
+          ),
+          ...blockedExemptCalls.map(
+            (tc) =>
+              new ToolMessage({
+                content: `Tool call limit exceeded. Do not call '${tc.name}' again.`,
+                tool_call_id: tc.id ?? "",
+                name: tc.name,
+                status: "error"
+              })
+          )
+        ];
+
         if (anyAllowed) {
           return {
             threadToolCallCount: threadCounts,
-            runToolCallCount: runCounts
+            runToolCallCount: runCounts,
+            messages: artificialMessages
           };
         }
-        return;
+
+        // 当本步所有待执行工具都被拦截时，ReactAgent 默认路由会因无 pending 工具调用而直接退出图执行；
+        // 首次全拦截时显式 jumpTo: "model"，让模型消费错误提示并完成总结或收尾；
+        // 若模型仍连续无视限流提示继续发起受限调用，则兜底返回中文说明并结束本次执行防止死循环。
+        const nextStreak = (runCounts[BLOCKED_STREAK_KEY] ?? 0) + 1;
+        runCounts[BLOCKED_STREAK_KEY] = nextStreak;
+        if (nextStreak === 1) {
+          return {
+            threadToolCallCount: threadCounts,
+            runToolCallCount: runCounts,
+            messages: artificialMessages,
+            jumpTo: "model"
+          };
+        }
+
+        const fallbackAiMsg = buildToolLimitFallbackAssistantMessage({
+          hitThreadLimit,
+          hitRunLimit,
+          threadLimit: options.threadLimit,
+          runLimit: options.runLimit,
+          blockedExemptNames: blockedExemptCalls.map((tc) => tc.name)
+        });
+        return {
+          threadToolCallCount: threadCounts,
+          runToolCallCount: runCounts,
+          messages: [...artificialMessages, fallbackAiMsg],
+          jumpTo: "end"
+        };
       }
-
-      const currentTodos = resolveCurrentTodos(state, messages);
-      const hasOpenTodos = exemptTools.has(WRITE_TODOS_TOOL_NAME) && hasIncompleteTodos(currentTodos);
-      const actionLimitMessage = hasOpenTodos
-        ? "Tool call limit exceeded for action tools. Do not make additional action tool calls; you may still call `write_todos` once to reconcile your execution plan before writing your final answer."
-        : "Tool call limit exceeded. Do not make additional tool calls.";
-
-      const artificialMessages: ToolMessage[] = [
-        ...blockedActionCalls.map(
-          (tc) =>
-            new ToolMessage({
-              content: actionLimitMessage,
-              tool_call_id: tc.id ?? "",
-              name: tc.name,
-              status: "error"
-            })
-        ),
-        ...blockedExemptCalls.map(
-          (tc) =>
-            new ToolMessage({
-              content: `Tool call limit exceeded. Do not call '${tc.name}' again.`,
-              tool_call_id: tc.id ?? "",
-              name: tc.name,
-              status: "error"
-            })
-        )
-      ];
-
-      return {
-        threadToolCallCount: threadCounts,
-        runToolCallCount: runCounts,
-        messages: artificialMessages
-      };
     },
     afterAgent: () => ({ runToolCallCount: {} })
   });

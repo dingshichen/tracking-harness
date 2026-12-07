@@ -69,6 +69,31 @@ import { UsageAndTraceService } from "./usage-and-trace-service.js";
 
 export type { CompiledEngineGraph, EngineActivitySnapshot, HarnessEngineOptions };
 
+const DEFAULT_TOOL_CALL_EXEMPT_RUN_LIMIT = 40;
+
+function parsePositiveIntEnv(name: string): number | undefined {
+  const raw = process.env[name]?.trim();
+  if (!raw) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function resolveToolCallLimitConfig(explicit?: HarnessEngineOptions["toolCallLimit"]) {
+  const threadLimit =
+    explicit?.threadLimit ?? parsePositiveIntEnv("HARNESS_TOOL_CALL_THREAD_LIMIT");
+  const runLimit = explicit?.runLimit ?? parsePositiveIntEnv("HARNESS_TOOL_CALL_RUN_LIMIT");
+  const exemptRunLimit =
+    explicit?.exemptRunLimit ??
+    parsePositiveIntEnv("HARNESS_TOOL_CALL_EXEMPT_RUN_LIMIT") ??
+    DEFAULT_TOOL_CALL_EXEMPT_RUN_LIMIT;
+
+  return {
+    ...(threadLimit !== undefined ? { threadLimit } : {}),
+    ...(runLimit !== undefined ? { runLimit } : {}),
+    exemptRunLimit
+  };
+}
+
 /**
  * Harness 核心引擎薄外观门面：统一装配运行时内核、治理策略、资产服务、图执行器与 Super-agent 宿主，
  * 并对外保留稳定的公共方法与参数签名。
@@ -106,11 +131,7 @@ export class HarnessEngine {
       new HarnessTraceLogger({
         logFilePath: defaultTraceLogPath
       });
-    const toolCallLimit = {
-      threadLimit: options.toolCallLimit?.threadLimit ?? 200,
-      runLimit: options.toolCallLimit?.runLimit ?? 40,
-      exemptRunLimit: options.toolCallLimit?.exemptRunLimit ?? 20
-    };
+    const toolCallLimit = resolveToolCallLimitConfig(options.toolCallLimit);
 
     this.runtimeState = new SessionRuntimeState(this.driver);
     this.activeAgents = this.runtimeState.activeAgents;

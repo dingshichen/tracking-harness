@@ -135,6 +135,23 @@ export class SessionAgentBuilder {
     this.githubGitProxy = deps.githubGitProxy;
   }
 
+  private buildOptionalToolCallLimitMiddleware() {
+    if (
+      this.toolCallLimit.threadLimit === undefined &&
+      this.toolCallLimit.runLimit === undefined
+    ) {
+      return [];
+    }
+    return [
+      createToolCallLimitMiddleware({
+        threadLimit: this.toolCallLimit.threadLimit,
+        runLimit: this.toolCallLimit.runLimit,
+        exemptToolNames: ["write_todos"],
+        exemptRunLimit: this.toolCallLimit.exemptRunLimit
+      })
+    ];
+  }
+
   private async prepareShellDriverWithGitHubProxy(
     allowedMcpServers: readonly McpServerConfig[],
     effectiveCtx: ManagedRuntimeContext | null | undefined
@@ -581,12 +598,7 @@ export class SessionAgentBuilder {
       }),
       dynamicAssetsRefreshMiddleware,
       createHarnessTodoListMiddleware(),
-      createToolCallLimitMiddleware({
-        threadLimit: this.toolCallLimit.threadLimit,
-        runLimit: this.toolCallLimit.runLimit,
-        exemptToolNames: ["write_todos"],
-        exemptRunLimit: this.toolCallLimit.exemptRunLimit
-      }),
+      ...this.buildOptionalToolCallLimitMiddleware(),
       ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
       createAutoCompactionMiddleware({
         model,
@@ -846,12 +858,7 @@ export class SessionAgentBuilder {
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
       }),
       createHarnessTodoListMiddleware(),
-      createToolCallLimitMiddleware({
-        threadLimit: this.toolCallLimit.threadLimit,
-        runLimit: this.toolCallLimit.runLimit,
-        exemptToolNames: ["write_todos"],
-        exemptRunLimit: this.toolCallLimit.exemptRunLimit
-      }),
+      ...this.buildOptionalToolCallLimitMiddleware(),
       createAutoCompactionMiddleware({
         model,
         totalTokens: modelConfig.contextWindowTokens,

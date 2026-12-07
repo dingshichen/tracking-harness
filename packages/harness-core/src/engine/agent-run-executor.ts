@@ -1047,6 +1047,11 @@ export class AgentRunExecutor {
                   Array.isArray((nodeVal as { messages?: unknown[] }).messages)
                 ) {
                   const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                  for (const nodeMsg of nodeMsgs) {
+                    if (nodeMsg?.getType?.() === "tool") {
+                      await emitToolCompletedOnce(nodeMsg as ToolMessage);
+                    }
+                  }
                   const lastMsg = nodeMsgs[nodeMsgs.length - 1];
                   if (
                     lastMsg &&
@@ -1097,12 +1102,6 @@ export class AgentRunExecutor {
                       `update:${lastMsg.id ?? "ai"}`
                     );
                     await emitToolStreamActions(reconcileActions);
-                  } else {
-                    for (const nodeMsg of nodeMsgs) {
-                      if (nodeMsg?.getType?.() === "tool") {
-                        await emitToolCompletedOnce(nodeMsg as ToolMessage);
-                      }
-                    }
                   }
                 }
                 const updatedTodos = extractTodosFromUpdateValue(nodeVal);
