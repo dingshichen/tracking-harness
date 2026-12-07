@@ -79,6 +79,7 @@ type SessionLifecycleSliceKeys =
   | "activeCloudSessions"
   | "sessionUsage"
   | "lastSeenSeq"
+  | "suppressViewportAutoScroll"
   | "pendingSearchTarget"
   | "highlightedMessageId"
   | "setPendingSessionUseWorktree"
@@ -150,6 +151,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   sessionUsage: null,
 
   lastSeenSeq: 0,
+
+  suppressViewportAutoScroll: false,
 
   pendingSearchTarget: null,
 
@@ -367,18 +370,24 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       (preSelectState.activeSessionId !== sessionId ||
         preSelectState.messages.length === 0 ||
         Boolean(preSelectState.sessionLoadError));
+    const hasMessageLocateTarget = Boolean(
+      locateTarget && (locateTarget.messageId || locateTarget.toolCallId || locateTarget.artifactId)
+    );
     if (shouldShowDetailLoading || (preSelectState.executionMode === "cloud" && !isBackgroundRevalidate)) {
       set((s) => ({
         ...(shouldShowDetailLoading
           ? {
               loadingSessionId: sessionId,
               sessionLoadError: null,
+              suppressViewportAutoScroll: hasMessageLocateTarget,
               ...buildComposerDraftSwitchPatch(s, sessionId, {
                 targetIsEphemeral:
                   s.pendingSessionIsEphemeral && s.activeEphemeralSession?.id === sessionId
               })
             }
-          : {}),
+          : !isBackgroundRevalidate
+            ? { suppressViewportAutoScroll: hasMessageLocateTarget }
+            : {}),
         ...(s.executionMode === "cloud" && !isBackgroundRevalidate
           ? {
               sessionSyncById: {
@@ -393,10 +402,17 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             }
           : {})
       }));
+    } else if (!isBackgroundRevalidate) {
+      set({ suppressViewportAutoScroll: hasMessageLocateTarget });
     }
     let detail: SessionDetail;
     try {
-      detail = await client.call("session.get", { sessionId });
+      detail = await client.call("session.get", {
+        sessionId,
+        ...(locateTarget?.targetSeq && locateTarget.targetSeq > 0
+          ? { includeSeq: locateTarget.targetSeq }
+          : {})
+      });
     } catch (err) {
       if (reqSeq !== storeRuntime.selectSessionSeq || startEpoch !== storeRuntime.serverEpoch) return;
       const errMsg = err instanceof Error ? err.message : String(err);
@@ -496,6 +512,13 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const nextPendingSearchTarget: PendingSearchLocateState | null = locateTarget
       ? { ...locateTarget, sessionId, seq: ++storeRuntime.searchLocateSeq }
       : null;
+    const subscribeAfterSeq =
+      locateTarget?.targetSeq &&
+      detail.hasMoreEvents &&
+      typeof detail.session.lastSeq === "number" &&
+      detail.session.lastSeq > built.lastSeq
+        ? detail.session.lastSeq
+        : built.lastSeq;
     if (storeRuntime.highlightMessageTimer) {
       clearTimeout(storeRuntime.highlightMessageTimer);
       storeRuntime.highlightMessageTimer = null;
@@ -716,7 +739,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
               composerDraftEpoch: isSameSession ? s.composerDraftEpoch : s.composerDraftEpoch + 1
             }),
         sessionDrafts: nextDrafts,
-        lastSeenSeq: built.lastSeq,
+        lastSeenSeq: subscribeAfterSeq,
         activeArtifactId: resolvedNextArtifactId,
         activeArtifactFile: !isImTarget && isSameSession && !resolvedNextArtifactId ? s.activeArtifactFile : null,
         imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
@@ -725,6 +748,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
         highlightedMessageId: null,
+        ...(isBackgroundRevalidate ? {} : { suppressViewportAutoScroll: hasMessageLocateTarget }),
         filePreviewTarget: !isImTarget && isSameSession ? s.filePreviewTarget : null,
         activeSessionBotProfile: detail.botProfile
           ? { sessionId, ...detail.botProfile }
@@ -844,7 +868,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     }
 
     storeRuntime.clearActiveSubscription();
-    storeRuntime.activeUnsub = client.subscribe(sessionId, built.lastSeq, (env) => {
+    storeRuntime.activeUnsub = client.subscribe(sessionId, subscribeAfterSeq, (env) => {
       get().applyEventEnvelope(env);
     });
     if (built.pendingInterrupt?.kind === "takeover" && get().openPanels.includes("browser")) {

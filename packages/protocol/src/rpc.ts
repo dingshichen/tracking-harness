@@ -340,7 +340,8 @@ export const RpcMethodSchemas = {
     params: z.object({
       sessionId: z.string(),
       afterSeq: z.number().int().nonnegative().optional(),
-      limit: z.number().int().positive().max(1000).optional()
+      limit: z.number().int().positive().max(1000).optional(),
+      includeSeq: z.number().int().positive().optional()
     }),
     result: SessionDetailSchema
   },

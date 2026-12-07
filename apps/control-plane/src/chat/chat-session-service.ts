@@ -1,22 +1,31 @@
 import path from "node:path";
 import {
+  aggregateSessionSearchHits,
   classifyLibraryCategoryFromPath,
   collapseLatestFinalFiles,
   filterFinalArtifacts,
+  hitKindMatchesScope,
   isExcludedLibraryFilePath,
+  isFinalArtifact,
+  matchesSearchText,
   normalizeLibraryFilePath,
   resolveAttachmentMimeAndKind,
+  tokenizeSearchTerms,
   type ArtifactRecord,
   type AttachmentRef,
   type BotTicketAttention,
   type BotTicketCard,
   type EnvironmentInfo,
+  type HarnessEvent,
   type HarnessEventEnvelope,
   type MessageReplyPreview,
+  type SearchableSessionDoc,
   type SessionBotProfile,
   type SessionDetail,
   type SessionLibraryFileRecord,
   type SessionParticipant,
+  type SessionSearchParams,
+  type SessionSearchResponse,
   type SessionSummary,
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
@@ -33,6 +42,7 @@ import {
   isBotDisabled,
   mapBotAvatar,
   mapUserAvatar,
+  parseJsonValue,
   type BotRow,
   type ChatSessionRow
 } from "./types.js";
@@ -1016,12 +1026,191 @@ export class ChatSessionService {
     return files.filter((file) => !missingByBot.get(file.botId ?? row.bot_id ?? "")?.has(file.path));
   }
 
+  /**
+   * 检索当前用户可见的 Bot 私聊、群聊与成员一对一会话标题、历史消息正文、已发附件名及终稿产物。
+   * 严格过滤归档选项、成员隔离与清空水位，不索引内部工具日志或中间草稿文件。
+   * @author ding.shichen
+   */
+  async searchUserChatSessions(
+    orgId: string,
+    userId: string,
+    params: SessionSearchParams
+  ): Promise<SessionSearchResponse> {
+    const query = params.query.trim();
+    const scope = params.scope ?? "all";
+    const includeArchived = params.includeArchived ?? true;
+    const limit = Math.max(1, Math.min(params.limit ?? 20, 50));
+    const offset = Math.max(0, params.offset ?? 0);
+
+    if (!query || params.groupId !== undefined || Boolean(params.workspaceRoot)) {
+      return { query, items: [], total: 0, limit, offset, hasMore: false };
+    }
+
+    const sessions = await this.listUserChatSessions(orgId, userId);
+    const eligibleSessions = sessions.filter((s) => includeArchived || !s.isArchived);
+    if (eligibleSessions.length === 0) {
+      return { query, items: [], total: 0, limit, offset, hasMore: false };
+    }
+
+    const sessionById = new Map(eligibleSessions.map((s) => [s.id, s]));
+    const candidates: SearchableSessionDoc[] = [];
+
+    if (hitKindMatchesScope("title", scope)) {
+      for (const s of eligibleSessions) {
+        if (!matchesSearchText(s.title, query)) continue;
+        candidates.push({
+          session: s,
+          sessionId: s.id,
+          docKey: "title",
+          hitKind: "title",
+          seq: 0,
+          titleText: s.title,
+          bodyText: "",
+          matchedAt: s.updatedAt || s.createdAt
+        });
+      }
+    }
+
+    const eventTypes: string[] = [];
+    if (hitKindMatchesScope("user_message", scope)) {
+      eventTypes.push("message.user");
+    }
+    if (hitKindMatchesScope("assistant_message", scope)) {
+      eventTypes.push("message.completed");
+    }
+    if (hitKindMatchesScope("artifact", scope)) {
+      eventTypes.push("artifact.emitted");
+    }
+
+    const terms = tokenizeSearchTerms(query);
+    if (eventTypes.length > 0 && terms.length > 0) {
+      const matchedEnvelopes = await this.eventStore.searchEvents({
+        sessionIds: eligibleSessions.map((s) => s.id),
+        eventTypes,
+        terms,
+        viewerUserId: userId,
+        limit: 500
+      });
+
+      const artifactSessionIds = new Set<string>();
+      for (const env of matchedEnvelopes) {
+        if (env.event.type === "artifact.emitted") {
+          artifactSessionIds.add(env.sessionId);
+        }
+      }
+
+      const validFinalArtifactIdsBySession = new Map<string, Set<string>>();
+      if (artifactSessionIds.size > 0) {
+        const artRows = await this.db.query<{ session_id: string; event_json: unknown }>(
+          `SELECT e.session_id, e.event_json
+           FROM cc_chat_events e
+           JOIN cc_session_participants p
+             ON p.session_id = e.session_id
+            AND p.participant_type = 'user'
+            AND p.participant_id = $2
+           WHERE e.session_id = ANY($1::text[])
+             AND e.event_type = 'artifact.emitted'
+             AND e.seq > COALESCE(p.cleared_before_seq, 0)
+           ORDER BY e.seq ASC`,
+          [Array.from(artifactSessionIds), userId]
+        );
+        const bySession = new Map<string, ArtifactRecord[]>();
+        for (const row of artRows.rows) {
+          const parsed = parseJsonValue<HarnessEvent | null>(row.event_json, null);
+          if (parsed?.type !== "artifact.emitted") continue;
+          const list = bySession.get(row.session_id) ?? [];
+          list.push(parsed.artifact);
+          bySession.set(row.session_id, list);
+        }
+        for (const [sid, list] of bySession.entries()) {
+          const finalSet = new Set(
+            filterFinalArtifacts(list)
+              .filter((a) => !a.filePath || !isExcludedLibraryFilePath(a.filePath))
+              .map((a) => a.artifactId)
+          );
+          validFinalArtifactIdsBySession.set(sid, finalSet);
+        }
+      }
+
+      for (const env of matchedEnvelopes) {
+        const session = sessionById.get(env.sessionId);
+        if (!session) continue;
+        const ev = env.event;
+
+        if (ev.type === "message.user") {
+          const attachmentNames = (ev.attachments ?? [])
+            .map((a) => a.name.trim())
+            .filter(Boolean)
+            .join(" ");
+          const bodyText = [ev.content, attachmentNames].filter(Boolean).join("\n");
+          if (!bodyText.trim()) continue;
+          candidates.push({
+            session,
+            sessionId: session.id,
+            docKey: `user:${ev.messageId}`,
+            hitKind: "user_message",
+            seq: env.seq,
+            messageId: ev.messageId,
+            titleText: "",
+            bodyText,
+            matchedAt: env.timestamp
+          });
+        } else if (ev.type === "message.completed") {
+          const attachmentNames = (ev.attachments ?? [])
+            .map((a) => a.name.trim())
+            .filter(Boolean)
+            .join(" ");
+          const bodyText = [ev.content, attachmentNames].filter(Boolean).join("\n");
+          if (!bodyText.trim()) continue;
+          candidates.push({
+            session,
+            sessionId: session.id,
+            docKey: `assistant:${ev.messageId}`,
+            hitKind: "assistant_message",
+            seq: env.seq,
+            messageId: ev.messageId,
+            titleText: "",
+            bodyText,
+            matchedAt: env.timestamp
+          });
+        } else if (ev.type === "artifact.emitted") {
+          if (!isFinalArtifact(ev.artifact)) continue;
+          if (ev.artifact.filePath && isExcludedLibraryFilePath(ev.artifact.filePath)) continue;
+          const validIds = validFinalArtifactIdsBySession.get(session.id);
+          if (!validIds || !validIds.has(ev.artifact.artifactId)) continue;
+          candidates.push({
+            session,
+            sessionId: session.id,
+            docKey: `artifact:${ev.artifact.artifactId}`,
+            hitKind: "artifact",
+            seq: env.seq,
+            artifactId: ev.artifact.artifactId,
+            artifactTitle: ev.artifact.title,
+            titleText: ev.artifact.title,
+            bodyText: ev.artifact.content,
+            matchedAt: ev.artifact.createdAt || env.timestamp
+          });
+        }
+      }
+    }
+
+    return aggregateSessionSearchHits(candidates, {
+      ...params,
+      query,
+      scope,
+      includeArchived,
+      limit,
+      offset
+    });
+  }
+
   async getChatSessionDetail(
     orgId: string,
     userId: string,
     sessionId: string,
     afterSeq = 0,
-    limit = 300
+    limit = 300,
+    includeSeq?: number
   ): Promise<SessionDetail> {
     const row = await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
     const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(sessionId, userId);
@@ -1040,7 +1229,7 @@ export class ChatSessionService {
         ? this.eventStore
             .readAfter(sessionId, afterSeq, userId, limit, clearedBeforeSeq)
             .then((events) => ({ events, hasMore: false }))
-        : this.eventStore.readRecent(sessionId, limit, userId, clearedBeforeSeq),
+        : this.eventStore.readRecent(sessionId, limit, userId, clearedBeforeSeq, includeSeq),
       row.kind !== "user_dm" && this.hooks.listSessionTickets
         ? this.hooks.listSessionTickets(sessionId, userId)
         : Promise.resolve({ tickets: [] as BotTicketCard[], pendingAttentions: [] as BotTicketAttention[] }),

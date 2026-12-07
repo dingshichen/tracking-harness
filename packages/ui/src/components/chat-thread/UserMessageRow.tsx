@@ -472,6 +472,10 @@ export const UserMessageRow: React.FC = () => {
               data-testid="user-message-attachments"
               className={`flex min-w-0 flex-wrap items-start gap-2 ${
                 isOtherMember ? "justify-start" : "justify-end"
+              } ${
+                highlighted && !isEditing && !userCopyText.trim() && !showQuotedRef
+                  ? "rounded-2xl bg-accent-soft p-1.5 ring-1 ring-accent"
+                  : ""
               }`}
             >
               {attachments.map((att) => {

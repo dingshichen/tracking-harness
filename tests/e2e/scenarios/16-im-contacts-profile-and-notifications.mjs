@@ -310,7 +310,7 @@ export async function runImContacts37Scenario(ctx) {
 }
 
 /**
- * 成员头像同步、停用 Bot/成员 IM 保护与桌面对话通知免打扰场景（41 ~ 43）。
+ * 成员头像同步、停用 Bot/成员 IM 保护、桌面对话通知免打扰与云端历史消息检索定位场景（41 ~ 44）。
  * @author ding.shichen
  */
 export async function runImProfileAndNotificationsScenarios(ctx) {
@@ -1390,6 +1390,314 @@ export async function runImProfileAndNotificationsScenarios(ctx) {
         }
         for (const bId of createdBotIds41) {
           await rpcCloud41("bot.delete", { botId: bId }, "43-clean-bot").catch(() => {});
+        }
+      }
+    });
+
+    // 44. Issue #401：云端搜索 Bot 私聊、群聊与成员一对一历史消息正文命中、归档过滤与跳转滚动高亮定位
+    await runScenario(scenarios, "44-cloud-chat-history-search-locate-401", async () => {
+      const rpcCloud44 = async (method, params = {}, id = `44-${method}`, token = e2eAuth.accessToken) => {
+        const res = await fetch(`${controlPlaneUrl}/rpc`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+        });
+        const json = await res.json();
+        if (json.error) {
+          throw new Error(`44 Cloud RPC ${method} 失败: ${JSON.stringify(json.error)}`);
+        }
+        return json.result;
+      };
+
+      const suffix44 = Date.now();
+      const peerCreds44 = {
+        email: `e2e-peer-401-${suffix44}@tracking-harness.dev`,
+        displayName: "协作者401",
+        password: "MemberPass401!",
+        orgRole: "member"
+      };
+
+      let ctx44 = null;
+      const createdBotIds44 = [];
+      const createdSessionIds44 = [];
+
+      try {
+        const createPeerRes = await fetch(`${controlPlaneUrl}/api/admin/users`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`
+          },
+          body: JSON.stringify(peerCreds44)
+        });
+        if (!createPeerRes.ok) {
+          throw new Error(`44 创建成员失败: HTTP ${createPeerRes.status}`);
+        }
+        const peerUser = await createPeerRes.json();
+        const peerUserId44 = peerUser.userId || peerUser.id;
+
+        const botCreated44 = await rpcCloud44(
+          "bot.create",
+          { name: "检索小助手401", instructions: "只按正常简短回复" },
+          "44-create-bot"
+        );
+        createdBotIds44.push(botCreated44.bot.id);
+        const botDmSessionId44 = botCreated44.session.id;
+
+        const groupCreated44 = await rpcCloud44(
+          "session.create",
+          {
+            kind: "group",
+            title: "历史搜索验证群401",
+            participantUserIds: [peerUserId44],
+            participantBotIds: [botCreated44.bot.id]
+          },
+          "44-create-group"
+        );
+        const groupSessionId44 = groupCreated44.id;
+        createdSessionIds44.push(groupSessionId44);
+
+        const dmCreated44 = await rpcCloud44(
+          "session.create",
+          {
+            kind: "user_dm",
+            peerUserId: peerUserId44
+          },
+          "44-create-user-dm"
+        );
+        const userDmSessionId44 = dmCreated44.id;
+        createdSessionIds44.push(userDmSessionId44);
+
+        // 1) 为 Bot 私聊、群聊与一对一写入早期历史消息，再填充多条后续消息彻底覆盖 lastMessagePreview 并撑出滚动条
+        const botFirst44 = await rpcCloud44(
+          "session.send",
+          {
+            sessionId: botDmSessionId44,
+            content: "早期私聊协议归档 BotDmHistProbe401 请记录该条历史消息"
+          },
+          "44-bot-hist"
+        );
+        await rpcCloud44(
+          "session.send",
+          {
+            sessionId: botDmSessionId44,
+            content: "私聊最近补充说明 BotDmTailMarker401"
+          },
+          "44-bot-tail"
+        );
+
+        const grpFirst44 = await rpcCloud44(
+          "session.send",
+          {
+            sessionId: groupSessionId44,
+            content: "早期群聊需求基线 GroupHistProbe401 请确认架构拆分边界"
+          },
+          "44-grp-hist"
+        );
+        for (let i = 1; i <= 26; i += 1) {
+          await rpcCloud44(
+            "session.send",
+            {
+              sessionId: groupSessionId44,
+              content: `群聊日常进度播报第 ${i} 条，用于验证搜索命中早期消息后的视口滚动定位。`
+            },
+            `44-grp-fill-${i}`
+          );
+        }
+
+        const dmFirst44 = await rpcCloud44(
+          "session.send",
+          {
+            sessionId: userDmSessionId44,
+            content: "早期一对一排期约定 UserDmHistProbe401 下周三联合验收"
+          },
+          "44-dm-hist"
+        );
+        for (let i = 1; i <= 26; i += 1) {
+          await rpcCloud44(
+            "session.send",
+            {
+              sessionId: userDmSessionId44,
+              content: `一对一日常同步消息第 ${i} 条。`
+            },
+            `44-dm-fill-${i}`
+          );
+        }
+        await rpcCloud44(
+          "session.update",
+          { sessionId: userDmSessionId44, isArchived: true },
+          "44-archive-dm"
+        );
+
+        // 2) 登录 Web 云端工作台并按 Ctrl+K 搜索群聊历史消息正文
+        ctx44 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        const page44 = await ctx44.newPage();
+        attachListeners(page44, "web-44-cloud-chat-search");
+        await page44.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+        await page44.locator('[data-testid="control-center-login-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        const [popup44] = await Promise.all([
+          ctx44.waitForEvent("page", { timeout: 15_000 }),
+          page44.locator('[data-testid="sso-browser-login-btn"]').click()
+        ]);
+        await popup44.waitForLoadState("domcontentloaded", { timeout: 15_000 });
+        await popup44.locator('[data-testid="admin-login-sso-banner"]').waitFor({ state: "visible", timeout: 15_000 });
+        await popup44.locator('input[aria-label="邮箱"]').fill(e2eCredentials.email);
+        await popup44.locator('input[aria-label="密码"]').fill(e2eCredentials.password);
+        await popup44.locator('button[type="submit"]').click();
+        await page44.locator('aside[aria-label="左侧导航栏"]').waitFor({ state: "visible", timeout: 20_000 });
+
+        await page44.locator('aside[aria-label="左侧导航栏"]').getByRole("button", { name: "新建对话", exact: true }).click();
+        await page44.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+
+        await page44.keyboard.press("Control+k");
+        const dialog44 = page44.locator('div[role="dialog"][aria-label="搜索对话"]');
+        await dialog44.waitFor({ state: "visible", timeout: 5_000 });
+        const searchInput44 = dialog44.locator('[data-testid="search-modal-input"]');
+
+        // 检索群聊早期历史消息
+        await searchInput44.fill("GroupHistProbe401");
+        const grpCard44 = dialog44.locator(`[data-testid="search-result-${groupSessionId44}"]`);
+        await grpCard44.locator("mark", { hasText: "GroupHistProbe401" }).first().waitFor({ state: "visible", timeout: 8_000 });
+        const modalTelemetry44 = await collectDomTelemetry(page44);
+        if (modalTelemetry44.horizontalOverflowPx > 0 || modalTelemetry44.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`44 SearchModal 浅色遥测异常: ${JSON.stringify(modalTelemetry44)}`);
+        }
+        const shotModal44 = await snap(page44, "44a-cloud-chat-search-modal-light.png");
+
+        // 点击群聊命中结果：应当关闭弹窗、进入群聊、高亮目标历史消息并将其滚入可视区域内
+        await grpCard44.locator("button").first().click();
+        await dialog44.waitFor({ state: "hidden", timeout: 5_000 });
+        const grpTargetRow = page44.locator(
+          `[data-user-message-id="${grpFirst44.messageId}"][data-search-highlighted="true"]`
+        );
+        await grpTargetRow.waitFor({ state: "visible", timeout: 10_000 });
+        await page44.waitForTimeout(250);
+
+        const grpLocateCheck = await page44.evaluate((msgId) => {
+          const row = document.querySelector(`[data-user-message-id="${msgId}"]`);
+          const rect = row ? row.getBoundingClientRect() : null;
+          const viewport = row?.closest(".slim-scroll");
+          const vpRect = viewport ? viewport.getBoundingClientRect() : null;
+          return {
+            highlighted: row?.getAttribute("data-search-highlighted") === "true",
+            rect: rect ? { top: rect.top, bottom: rect.bottom } : null,
+            vpRect: vpRect ? { top: vpRect.top, bottom: vpRect.bottom } : null,
+            scrollHeight: viewport?.scrollHeight ?? 0,
+            clientHeight: viewport?.clientHeight ?? 0,
+            scrollTop: viewport?.scrollTop ?? 0
+          };
+        }, grpFirst44.messageId);
+        if (
+          !grpLocateCheck.highlighted ||
+          !grpLocateCheck.rect ||
+          !grpLocateCheck.vpRect ||
+          grpLocateCheck.scrollHeight <= grpLocateCheck.clientHeight ||
+          grpLocateCheck.rect.bottom <= grpLocateCheck.vpRect.top ||
+          grpLocateCheck.rect.top >= grpLocateCheck.vpRect.bottom
+        ) {
+          throw new Error(`44 群聊历史消息定位视口检查失败: ${JSON.stringify(grpLocateCheck)}`);
+        }
+        const locateTelemetry44 = await collectDomTelemetry(page44);
+        if (locateTelemetry44.horizontalOverflowPx > 0 || locateTelemetry44.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`44 群聊定位后浅色遥测异常: ${JSON.stringify(locateTelemetry44)}`);
+        }
+        const shotLocateLight44 = await snap(page44, "44b-cloud-chat-search-locate-light.png");
+
+        // 3) 校验 Bot 私聊历史消息可搜出并跳转定位（含主命中与次级命中子结果按钮）
+        await page44.keyboard.press("Control+k");
+        await dialog44.waitFor({ state: "visible", timeout: 5_000 });
+        await searchInput44.fill("BotDmHistProbe401");
+        const botCard44 = dialog44.locator(`[data-testid="search-result-${botDmSessionId44}"]`);
+        await botCard44.locator("mark", { hasText: "BotDmHistProbe401" }).first().waitFor({ state: "visible", timeout: 8_000 });
+        const botSubHits44 = botCard44.locator('[aria-label="该对话中的其他命中结果"] button');
+        const botSubHitCount44 = await botSubHits44.count();
+        await botCard44.locator("button").first().click();
+        await dialog44.waitFor({ state: "hidden", timeout: 5_000 });
+        const botPrimaryHl = page44.locator('[data-search-highlighted="true"]').first();
+        await botPrimaryHl.waitFor({ state: "visible", timeout: 10_000 });
+        const botPrimaryText = (await botPrimaryHl.textContent()) ?? "";
+        if (!botPrimaryText.includes("BotDmHistProbe401")) {
+          throw new Error(`44 Bot 私聊主命中定位内容不匹配: ${botPrimaryText}`);
+        }
+        if (botSubHitCount44 > 0) {
+          await page44.keyboard.press("Control+k");
+          await dialog44.waitFor({ state: "visible", timeout: 5_000 });
+          await searchInput44.fill("BotDmHistProbe401");
+          await botSubHits44.first().waitFor({ state: "visible", timeout: 8_000 });
+          await botSubHits44.first().click();
+          await dialog44.waitFor({ state: "hidden", timeout: 5_000 });
+        }
+        await page44
+          .locator(`[data-user-message-id="${botFirst44.messageId}"][data-search-highlighted="true"]`)
+          .waitFor({ state: "visible", timeout: 10_000 });
+
+        // 4) 先切至深色主题与 1024x768 视口（弹窗关闭状态避免背景 inert），再开启 SearchModal 校验已归档一对一筛选与跳转定位
+        await setWorkbenchTheme(page44, "dark");
+        await page44.setViewportSize({ width: 1024, height: 768 });
+        await page44.waitForTimeout(150);
+
+        await page44.keyboard.press("Control+k");
+        await dialog44.waitFor({ state: "visible", timeout: 5_000 });
+        await searchInput44.fill("UserDmHistProbe401");
+        const dmCard44 = dialog44.locator(`[data-testid="search-result-${userDmSessionId44}"]`);
+        await dmCard44.locator("mark", { hasText: "UserDmHistProbe401" }).first().waitFor({ state: "visible", timeout: 8_000 });
+        const archiveBtn44 = dialog44.getByRole("button", { name: "已归档", exact: true });
+        await archiveBtn44.click();
+        await dialog44.locator('[data-testid="search-empty-state"]').waitFor({ state: "visible", timeout: 5_000 });
+        await archiveBtn44.click();
+        await dmCard44.locator("mark", { hasText: "UserDmHistProbe401" }).first().waitFor({ state: "visible", timeout: 8_000 });
+
+        await dmCard44.locator("button").first().click();
+        await dialog44.waitFor({ state: "hidden", timeout: 5_000 });
+        await page44
+          .locator(`[data-user-message-id="${dmFirst44.messageId}"][data-search-highlighted="true"]`)
+          .waitFor({ state: "visible", timeout: 10_000 });
+        await page44.waitForTimeout(250);
+        const dmLocateCheck = await page44.evaluate((msgId) => {
+          const row = document.querySelector(`[data-user-message-id="${msgId}"]`);
+          const rect = row ? row.getBoundingClientRect() : null;
+          const viewport = row?.closest(".slim-scroll");
+          const vpRect = viewport ? viewport.getBoundingClientRect() : null;
+          return {
+            highlighted: row?.getAttribute("data-search-highlighted") === "true",
+            rect: rect ? { top: rect.top, bottom: rect.bottom } : null,
+            vpRect: vpRect ? { top: vpRect.top, bottom: vpRect.bottom } : null,
+            scrollHeight: viewport?.scrollHeight ?? 0,
+            clientHeight: viewport?.clientHeight ?? 0
+          };
+        }, dmFirst44.messageId);
+        if (
+          !dmLocateCheck.highlighted ||
+          !dmLocateCheck.rect ||
+          !dmLocateCheck.vpRect ||
+          dmLocateCheck.scrollHeight <= dmLocateCheck.clientHeight ||
+          dmLocateCheck.rect.bottom <= dmLocateCheck.vpRect.top ||
+          dmLocateCheck.rect.top >= dmLocateCheck.vpRect.bottom
+        ) {
+          throw new Error(`44 一对一深色 1024px 历史消息定位视口检查失败: ${JSON.stringify(dmLocateCheck)}`);
+        }
+        const dmDarkTelemetry44 = await collectDomTelemetry(page44);
+        if (dmDarkTelemetry44.horizontalOverflowPx > 0 || dmDarkTelemetry44.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`44 一对一深色 1024px 定位遥测异常: ${JSON.stringify(dmDarkTelemetry44)}`);
+        }
+        const shotDark44 = await snap(page44, "44c-cloud-chat-search-dark-1024.png");
+
+        return {
+          modalShot: shotModal44,
+          locateLightShot: shotLocateLight44,
+          locateDarkShot: shotDark44,
+          telemetry: locateTelemetry44
+        };
+      } finally {
+        if (ctx44) await ctx44.close().catch(() => {});
+        for (const sid of createdSessionIds44) {
+          await rpcCloud44("session.delete", { sessionId: sid }, "44-clean-session").catch(() => {});
+        }
+        for (const bId of createdBotIds44) {
+          await rpcCloud44("bot.delete", { botId: bId }, "44-clean-bot").catch(() => {});
         }
       }
     });
