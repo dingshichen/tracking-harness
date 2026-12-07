@@ -32,6 +32,7 @@ import {
   formatMessagePreview,
   isBotDisabled,
   mapBotAvatar,
+  mapUserAvatar,
   type BotRow,
   type ChatSessionRow
 } from "./types.js";
