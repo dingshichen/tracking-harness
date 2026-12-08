@@ -40,7 +40,7 @@ import { RightInspector } from "../components/RightInspector.js";
 import { CustomizeModal, SettingsModal } from "../components/Modals.js";
 import { SettingsMcpSection } from "../components/SettingsMcpPluginsSections.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { readCustomSelectOptions, REAL_INIT, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import { readCustomSelectOptions, REAL_INIT, registerUiWorkbenchHooks, selectCustomSelectOption } from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -251,7 +251,7 @@ describe("Customize Skills & Memory (#98)", () => {
     // 2. 预览 SKILL.md 内容
     fireEvent.click(screen.getByRole("button", { name: "预览 proj-alpha 的 SKILL.md" }));
     const previewBox = await screen.findByTestId("skill-preview-proj-alpha");
-    expect(previewBox.textContent).toContain("# Alpha Skill Guide");
+    expect(await within(previewBox).findByText(/# Alpha Skill Guide/)).toBeTruthy();
 
     // 3. 禁用 proj-alpha 后，右侧 Context Monitor Skills Token 从 200 降至 80
     fireEvent.click(screen.getByRole("switch", { name: "停用 Skill proj-alpha" }));
@@ -830,6 +830,8 @@ describe("Customize Skills & Memory (#98)", () => {
       fireEvent.keyDown(window, { key: "k", ctrlKey: true });
       const dialog = screen.getByRole("dialog", { name: "搜索对话" });
       const input = within(dialog).getByTestId("search-modal-input");
+      expect(input.getAttribute("placeholder")).toBe("搜索");
+      expect(within(dialog).queryByText(/支持检索/)).toBeNull();
       fireEvent.change(input, { target: { value: "Probe401" } });
 
       const resultCard = await within(dialog).findByTestId(`search-result-${groupSession.id}`);
@@ -840,7 +842,7 @@ describe("Customize Skills & Memory (#98)", () => {
       // 切换「已归档」开关关闭时，应以 includeArchived: false 重查并隐藏已归档群聊
       const archiveToggle = within(dialog).getByRole("button", { name: "已归档" });
       fireEvent.click(archiveToggle);
-      await within(dialog).findByTestId("search-empty-state");
+      expect((await within(dialog).findByTestId("search-empty-state")).textContent).toBe("未找到");
       fireEvent.click(archiveToggle);
       await within(dialog).findByTestId(`search-result-${groupSession.id}`);
 
@@ -1447,10 +1449,11 @@ describe("Customize Skills & Memory (#98)", () => {
     );
   });
 
-  it("#103 SettingsModal Permissions section enforces org policy lock & deniedTools display and persists tool rules", async () => {
+  it("keeps permission settings quiet on success while preserving rules, policy locks and warnings (#103, #446)", async () => {
     const now = "2026-11-26T00:00:00.000Z";
     const call = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "settings.update") {
+        if (params?.permissionMode === "manual") throw new Error("保存权限模式失败");
         const prev = useHarnessStore.getState().settings!;
         return {
           ...prev,
@@ -1480,7 +1483,7 @@ describe("Customize Skills & Memory (#98)", () => {
         policy: {
           defaultPermissionMode: "manual",
           allowedPermissionModes: ["manual", "accept_edits"],
-          deniedTools: ["execute", "mcp__danger_*"],
+          deniedTools: [],
           systemInstructionsPrefix: ""
         }
       },
@@ -1490,7 +1493,7 @@ describe("Customize Skills & Memory (#98)", () => {
         models: [],
         systemInstructions: "",
         permissionMode: "manual",
-        toolPermissionRules: { allow: [], ask: [], deny: [] },
+        toolPermissionRules: { allow: [], ask: [], deny: ["mcp__personal_*"] },
         autocompactThresholdRatio: 0.82,
         autocompactBufferRatio: 0.15,
         mcpServers: [],
@@ -1520,41 +1523,62 @@ describe("Customize Skills & Memory (#98)", () => {
     expect(acceptEditsOpt?.disabled).toBe(false);
     expect(bypassOpt?.disabled).toBe(true);
 
-    // 展示只读组织黑名单
-    const orgDeniedBox = within(section).getByTestId("settings-org-denied-tools");
-    expect(orgDeniedBox.textContent).toContain("execute");
-    expect(orgDeniedBox.textContent).toContain("mcp__danger_*");
+    expect(within(section).queryByTestId("settings-org-denied-tools")).toBeNull();
+    expect(section.textContent).not.toMatch(/通配符|变更前始终询问确认|优先级|匹配的工具|暂未配置/);
+    for (const input of within(section).getAllByRole("textbox")) {
+      expect(input.getAttribute("placeholder")).toBe("工具名称");
+    }
+    expect(within(section).queryByRole("button", { name: /^\+.*\*/ })).toBeNull();
 
-    // 添加 Allow / Ask / Deny 工具规则并通过 settings.update 持久化
+    selectCustomSelectOption(defaultSelect, "accept_edits");
+    await waitFor(() => {
+      expect(defaultSelect.getAttribute("data-value")).toBe("accept_edits");
+      expect(defaultSelect.disabled).toBe(false);
+    });
+    expect(within(section).queryByTestId("settings-permissions-feedback")).toBeNull();
+
+    selectCustomSelectOption(defaultSelect, "manual");
+    expect((await within(section).findByRole("alert")).textContent).toBe("保存权限模式失败");
+    expect(defaultSelect.getAttribute("data-value")).toBe("accept_edits");
+
+    const removeRule = within(section).getByRole("button", { name: "移除拒绝规则 mcp__personal_*" });
+    fireEvent.click(removeRule);
+    await waitFor(() => {
+      expect(within(section).queryByRole("button", { name: "移除拒绝规则 mcp__personal_*" })).toBeNull();
+      expect(defaultSelect.disabled).toBe(false);
+    });
+    expect(within(section).queryByTestId("settings-permissions-feedback")).toBeNull();
+
+    const catalog = useHarnessStore.getState().effectiveCatalog!;
+    act(() => {
+      useHarnessStore.setState({
+        effectiveCatalog: {
+          ...catalog,
+          policy: { ...catalog.policy!, deniedTools: ["execute", "mcp__danger_*"] }
+        }
+      });
+    });
+    const orgDeniedBox = within(section).getByTestId("settings-org-denied-tools");
+    expect(orgDeniedBox.textContent).toBe("组织策略禁用列表executemcp__danger_*");
+
     fireEvent.change(within(section).getByTestId("tool-rule-input-allow"), {
       target: { value: "write_file" }
     });
     fireEvent.click(within(section).getByTestId("tool-rule-add-allow"));
-
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("settings.update", {
-        toolPermissionRules: {
-          allow: ["write_file"],
-          ask: [],
-          deny: []
-        }
+        toolPermissionRules: { allow: ["write_file"], ask: [], deny: [] }
       });
+      expect(defaultSelect.disabled).toBe(false);
     });
+    expect(within(section).queryByTestId("settings-permissions-feedback")).toBeNull();
 
-    fireEvent.change(within(section).getByTestId("tool-rule-input-deny"), {
-      target: { value: "delete" }
+    fireEvent.change(within(section).getByTestId("tool-rule-input-allow"), {
+      target: { value: "execute" }
     });
-    fireEvent.click(within(section).getByTestId("tool-rule-add-deny"));
-
-    await waitFor(() => {
-      expect(call).toHaveBeenCalledWith("settings.update", {
-        toolPermissionRules: {
-          allow: ["write_file"],
-          ask: [],
-          deny: ["delete"]
-        }
-      });
-    });
+    fireEvent.click(within(section).getByTestId("tool-rule-add-allow"));
+    expect((await within(section).findByRole("alert")).textContent).toBe("组织策略仍会拦截：execute。");
+    expect(within(section).getByRole("button", { name: "移除允许规则 execute" })).toBeTruthy();
   });
 });
 

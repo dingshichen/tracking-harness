@@ -2,8 +2,9 @@
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { HarnessSettings, MemoryFileSummary, SkillSummary } from "@tracking-harness/protocol";
+import type { EffectiveCatalogResponse, HarnessSettings, MemoryFileSummary, SkillSummary } from "@tracking-harness/protocol";
 import { SettingsModal } from "../components/Modals.js";
+import { searchSettings } from "../components/settings/settings-registry.js";
 import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore, type SettingsSection } from "../store/useHarnessStore.js";
 
@@ -186,6 +187,26 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     expect(within(dialog).getByTestId("settings-auto-archive-section")).toBeTruthy();
   });
 
+  it("未加载设置时从模型供应商页直接切换到「网关与连接」(#451)", () => {
+    useHarnessStore.setState({ settings: null, settingsModalOpen: true });
+    render(<SettingsModal />);
+
+    fireEvent.click(screen.getByTestId("settings-nav-providers"));
+    const pane = screen.getByTestId("settings-content-pane");
+    expect(pane.textContent).toBe("模型与供应商网关与连接");
+
+    const searchInput = screen.getByRole("textbox", { name: "搜索设置" });
+    fireEvent.change(searchInput, { target: { value: "模型供应商与模型列表" } });
+    expect(within(pane).getByTestId("settings-search-empty")).toBeTruthy();
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+
+    fireEvent.click(within(pane).getByRole("button", { name: "网关与连接" }));
+
+    expect(screen.getByTestId("settings-nav-gateway").getAttribute("aria-current")).toBe("page");
+    expect(within(pane).getByRole("textbox", { name: "网关或本地守护进程地址" })).toBeTruthy();
+    expect(within(pane).getByRole("button", { name: "连接" })).toBeTruthy();
+  });
+
   it("中控模式下显示并拆分「账户与安全」与「用量与配额」菜单，按需懒加载用量数据", async () => {
     const loadUsageSpy = vi.fn(async () => {});
     const now = new Date().toISOString();
@@ -306,6 +327,64 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     // 6. 搜索框为空时按 Esc 正常关闭弹窗
     fireEvent.keyDown(window, { key: "Escape" });
     expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
+  });
+
+  it("搜索仅展示标题和分类，不索引静态说明文字，但仍能检索动态条目 (#449)", () => {
+    useHarnessStore.setState({
+      settings: createTestSettings(),
+      settingsModalOpen: true,
+      executionMode: "local-daemon",
+      refreshCustomizeAssets: vi.fn(async () => {})
+    });
+    render(<SettingsModal />);
+    const searchInput = screen.getByRole("textbox", { name: "搜索设置" });
+
+    fireEvent.change(searchInput, { target: { value: "夜间" } });
+    expect(screen.getByTestId("settings-search-hit-appearance-theme").textContent).toBe(
+      "主题模式偏好设置 · 常规与外观"
+    );
+    expect(screen.getByRole("status").textContent).toBe("找到 1 项匹配设置");
+
+    fireEvent.change(searchInput, { target: { value: "自动同步界面主题" } });
+    expect(screen.getByTestId("settings-search-empty")).toBeTruthy();
+
+    fireEvent.change(searchInput, { target: { value: "Documentation lookup" } });
+    const connector = screen.getByTestId("settings-search-hit-dyn-mcp-context7-mcp");
+    expect(connector.textContent).toContain("Context7 Docs");
+    expect(connector.textContent).not.toContain("Documentation lookup");
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    expect(screen.getByTestId("settings-mcp-section")).toBeTruthy();
+  });
+
+  it("只在策略确实禁用工具且权限设置可见时返回禁用列表 (#449)", () => {
+    const context = {
+      isControlCenterMode: true,
+      isDesktop: false,
+      hasSettings: true,
+      settings: createTestSettings(),
+      skills: [],
+      memories: []
+    };
+    const catalog: EffectiveCatalogResponse = {
+      models: [],
+      policy: {
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["auto"],
+        systemInstructionsPrefix: "",
+        deniedTools: []
+      }
+    };
+    const query = "组织策略禁用列表";
+
+    expect(searchSettings(query, { ...context, effectiveCatalog: null }).hits).toHaveLength(0);
+    expect(searchSettings(query, { ...context, effectiveCatalog: catalog }).hits).toHaveLength(0);
+    const catalogWithDeniedTools = { ...catalog, policy: { ...catalog.policy, deniedTools: ["execute"] } };
+    expect(searchSettings(query, { ...context, effectiveCatalog: catalogWithDeniedTools }).hits).toMatchObject([
+      { anchorId: "permissions-org-denied" }
+    ]);
+    expect(searchSettings(query, {
+      ...context, hasSettings: false, settings: null, effectiveCatalog: catalogWithDeniedTools
+    }).hits).toHaveLength(0);
   });
 
   it("openSettings(section) 覆盖全部 14 种 SettingsSection 并定位到对应菜单", async () => {

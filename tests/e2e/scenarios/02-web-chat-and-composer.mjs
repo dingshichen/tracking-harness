@@ -106,7 +106,7 @@ export async function runWebChatAndComposerScenarios(ctx) {
       await page.mouse.click(700, 20);
       await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
 
-      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await page.locator('button[title="侧边对话"]').click();
       await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.keyboard.press("Escape");
       await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "hidden", timeout: 3_000 });

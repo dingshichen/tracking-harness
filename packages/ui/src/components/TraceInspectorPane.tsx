@@ -271,24 +271,7 @@ export const TraceInspectorPane: React.FC = () => {
         </div>
       </header>
 
-      {traceRuns.length === 0 || !activeRun ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-fg-muted">
-          <Activity className="h-7 w-7 text-fg-muted" />
-          <div className="font-medium text-fg-secondary">暂无执行轨迹记录</div>
-          <p className="max-w-[280px] text-[11px] leading-relaxed">
-            发送指令后，这里会自动呈现每次大模型推理耗时、工具调用耗时与执行瀑布流；如需查看完整提示词与工具结果，可在设置中开启「深度追踪」。
-          </p>
-          <Button
-            variant="secondary"
-            size="xs"
-            onClick={() => openSettings("trace")}
-            className="mt-1"
-          >
-            <Settings className="h-3 w-3" />
-            <span>前往追踪设置</span>
-          </Button>
-        </div>
-      ) : (
+      {activeRun && (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden text-xs">
           {/* 2. 轮次切换与四宫格总览 */}
           <div className="shrink-0 space-y-2.5 border-b border-subtle bg-sidebar px-3 py-2.5">
@@ -580,9 +563,8 @@ export const TraceInspectorPane: React.FC = () => {
                             )}
                           </div>
                         ) : traceLoadingSpanId === selectedSpan.spanId && !selectedPayload ? (
-                          <div className="flex items-center gap-2 py-4 text-[11px] text-fg-muted">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            <span>正在加载完整提示词栈...</span>
+                          <div role="status" aria-label="加载中" className="py-4 text-fg-muted">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                           </div>
                         ) : selectedPayload?.kind === "llm" ? (
                           <div className="space-y-2.5" data-testid="trace-full-prompt-view">
@@ -870,9 +852,8 @@ export const TraceInspectorPane: React.FC = () => {
                         </button>
                       </div>
                       {traceLoadingSpanId === selectedSpan.spanId && !selectedPayload ? (
-                        <div className="flex items-center gap-1.5 py-2 text-[11px] text-fg-muted">
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                          <span>正在加载完整结果...</span>
+                        <div role="status" aria-label="加载中" className="py-2 text-fg-muted">
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                         </div>
                       ) : (
                         <pre className="slim-scroll max-h-60 overflow-auto whitespace-pre-wrap break-words font-code text-[11px] text-fg">

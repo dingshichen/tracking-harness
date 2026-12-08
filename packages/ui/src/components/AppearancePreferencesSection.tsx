@@ -84,7 +84,6 @@ export const AppearancePreferencesSection: React.FC<{
     sendShortcut,
     notificationsEnabled,
     preventSleepEnabled,
-    preventSleepActive,
     updateCheckMode,
     appVersion,
     appUpdateStatus,
@@ -312,14 +311,9 @@ export const AppearancePreferencesSection: React.FC<{
             data-setting-anchor="appearance-send-shortcut"
             className={`space-y-2 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-send-shortcut")}`}
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
-                <CornerDownLeft className="h-3.5 w-3.5 text-fg-secondary" />
-                <span>消息发送快捷键</span>
-              </span>
-              <span className="text-[10.5px] text-fg-muted">
-                已启用中文 IME 输入法候选回车保护
-              </span>
+            <div className="flex items-center gap-1.5 text-xs font-medium text-fg">
+              <CornerDownLeft className="h-3.5 w-3.5 text-fg-secondary" />
+              <span>消息发送快捷键</span>
             </div>
             <div
               role="radiogroup"
@@ -361,31 +355,10 @@ export const AppearancePreferencesSection: React.FC<{
               <div className="flex flex-wrap items-center gap-2">
                 <Bell className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
                 <span className="text-xs font-medium text-fg">系统通知</span>
-                {!isDesktop && (
-                  <span
-                    data-testid="browser-notification-permission-badge"
-                    data-permission-state={browserPermission}
-                    className={`font-code rounded px-1.5 py-0.5 text-[10px] ${
-                      browserPermission === "granted"
-                        ? "bg-accent-soft text-accent"
-                        : browserPermission === "denied"
-                          ? "bg-status-warn-bg text-status-warn-fg border border-warn/25"
-                          : "bg-elevated text-fg-muted"
-                    }`}
-                  >
-                    {browserPermission === "granted"
-                      ? "浏览器已允许"
-                      : browserPermission === "denied"
-                        ? "浏览器已拦截"
-                        : browserPermission === "default"
-                          ? "需要授权"
-                          : "浏览器不支持通知 API"}
-                  </span>
-                )}
               </div>
-              <p className="text-[11px] leading-snug text-fg-muted">
-                窗口不在前台时，提醒新消息、被点名、Bot 回复以及任务待处理或结束。
-              </p>
+              {!isDesktop && browserPermission === "unsupported" && (
+                <p className="text-[11px] text-fg-muted">浏览器不支持通知 API</p>
+              )}
               {!isDesktop && notificationsEnabled && browserPermission === "default" && (
                 <Button
                   variant="primary"
@@ -403,10 +376,8 @@ export const AppearancePreferencesSection: React.FC<{
                   data-testid="browser-notification-denied-hint"
                   className="mt-1.5 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] leading-snug bg-status-warn-bg text-status-warn-fg border border-warn/25"
                 >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    当前站点通知权限已被浏览器拦截。请点击地址栏左侧的站点权限图标，将「通知」改为「允许」并刷新页面后即可恢复提醒。
-                  </span>
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>浏览器已拦截通知</span>
                 </div>
               )}
             </div>
@@ -424,23 +395,11 @@ export const AppearancePreferencesSection: React.FC<{
             <div
               data-testid="desktop-prevent-sleep-row"
               data-setting-anchor="appearance-prevent-sleep"
-              className={`flex items-start justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-prevent-sleep")}`}
+              className={`flex items-center justify-between gap-3 py-3 ${anchorHighlightClass(highlightedAnchor === "appearance-prevent-sleep")}`}
             >
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <BatteryCharging
-                    className={`h-3.5 w-3.5 shrink-0 ${preventSleepActive ? "text-accent" : "text-fg-secondary"}`}
-                  />
-                  <span className="text-xs font-medium text-fg">运行时防止系统休眠</span>
-                  {preventSleepActive && (
-                    <Badge data-testid="prevent-sleep-active-badge" tone="soft" size="xs" mono>
-                      已激活
-                    </Badge>
-                  )}
-                </div>
-                <p className="text-[11px] leading-snug text-fg-muted">
-                  本地助手执行任务期间保持电脑唤醒；任务空闲、暂停或中止后自动释放。
-                </p>
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <BatteryCharging className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
+                <span className="text-xs font-medium text-fg">运行时防止系统休眠</span>
               </div>
               <Switch
                 checked={preventSleepEnabled}

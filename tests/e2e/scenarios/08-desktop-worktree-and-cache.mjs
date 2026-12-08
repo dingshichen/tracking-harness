@@ -205,24 +205,19 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await permSection.waitFor({ state: "visible", timeout: 5_000 });
 
+        const allowRule = permSection.getByRole("button", { name: "移除允许规则 write_file", exact: true });
+        const denyRule = permSection.getByRole("button", { name: "移除拒绝规则 delete", exact: true });
+
         await permSection.getByTestId("tool-rule-input-allow").fill("write_file");
         await permSection.getByTestId("tool-rule-add-allow").click();
-        await permSection.getByTestId("settings-permissions-feedback").waitFor({ state: "visible", timeout: 5_000 });
+        await allowRule.waitFor({ state: "visible", timeout: 8_000 });
 
         await permSection.getByTestId("tool-rule-input-deny").fill("delete");
         await permSection.getByTestId("tool-rule-add-deny").click();
-        await desktopPage.waitForFunction(
-          () => {
-            const allowBox = document.querySelector('[data-testid="tool-rule-bucket-allow"]');
-            const denyBox = document.querySelector('[data-testid="tool-rule-bucket-deny"]');
-            return Boolean(
-              allowBox?.textContent?.includes("write_file") &&
-                denyBox?.textContent?.includes("delete")
-            );
-          },
-          undefined,
-          { timeout: 8_000 }
-        );
+        await denyRule.waitFor({ state: "visible", timeout: 8_000 });
+        if (await permSection.getByTestId("settings-permissions-feedback").isVisible()) {
+          throw new Error("工具规则保存成功不应显示反馈");
+        }
 
         await closeAnyModal(desktopPage);
         await desktopPage.reload({ waitUntil: "domcontentloaded", timeout: 15_000 });
@@ -240,17 +235,8 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.getByTestId("settings-nav-permissions").click();
         await permSection.evaluate((el) => el.scrollIntoView({ block: "center" }));
-        const persistedRulesOk = await desktopPage.evaluate(() => {
-          const allowBox = document.querySelector('[data-testid="tool-rule-bucket-allow"]');
-          const denyBox = document.querySelector('[data-testid="tool-rule-bucket-deny"]');
-          return Boolean(
-            allowBox?.textContent?.includes("write_file") &&
-              denyBox?.textContent?.includes("delete")
-          );
-        });
-        if (!persistedRulesOk) {
-          throw new Error("刷新页面后 Permissions 细粒度工具规则未能持久化回显");
-        }
+        await allowRule.waitFor({ state: "visible", timeout: 5_000 });
+        await denyRule.waitFor({ state: "visible", timeout: 5_000 });
 
         const permLightTelemetry = await collectDomTelemetry(desktopPage);
         if (permLightTelemetry.horizontalOverflowPx > 0 || permLightTelemetry.unlabeledVisibleButtonsCount > 0) {

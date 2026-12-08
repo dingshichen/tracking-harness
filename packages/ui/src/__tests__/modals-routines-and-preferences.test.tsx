@@ -584,9 +584,7 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
         dialogName: "搜索对话",
         checkInitialFocus: (dialog) => {
           expect(document.activeElement).toBe(
-            within(dialog).getByPlaceholderText(
-              "搜索对话标题、消息内容、工具输出或产物..."
-            )
+            within(dialog).getByRole("textbox", { name: "搜索对话" })
           );
         }
       },
@@ -985,6 +983,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     // 3. 在 Settings 切换发送键为 Ctrl+Enter：普通 Enter 不发送，Ctrl+Enter 正常发送（且组词期间仍拦截）
     fireEvent.click(screen.getByTitle("设置"));
     const appearanceSection = await screen.findByTestId("settings-appearance-section");
+    expect(appearanceSection.textContent).not.toContain("IME 输入法候选回车保护");
     fireEvent.click(within(appearanceSection).getByTestId("send-shortcut-option-ctrl_enter"));
     fireEvent.click(screen.getByRole("button", { name: "关闭弹窗" }));
 
@@ -1007,6 +1006,39 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
 
     fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(sentContents).toEqual(["你好", "Line 1"]));
+  });
+
+  it("浏览器通知仅在待授权时显示授权按钮，授权成功后保留开关但不显示状态徽章 (#447)", async () => {
+    const notification = {
+      permission: "default" as NotificationPermission,
+      requestPermission: vi.fn(async () => {
+        notification.permission = "granted";
+        return "granted";
+      })
+    };
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      writable: true,
+      value: notification
+    });
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      notificationsEnabled: true,
+      settings: baseSettings,
+      settingsModalOpen: true,
+      settingsFocusSection: "appearance"
+    });
+
+    render(<SettingsModal />);
+    const toggle = screen.getByRole("switch", { name: "开启系统通知" });
+    const row = toggle.closest('[data-setting-anchor="appearance-notifications"]') as HTMLElement;
+    expect(row.textContent).toBe("系统通知允许浏览器通知");
+
+    fireEvent.click(within(row).getByRole("button", { name: "允许浏览器通知" }));
+
+    await waitFor(() => expect(row.textContent).toBe("系统通知"));
+    expect(notification.requestPermission).toHaveBeenCalledTimes(1);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
 
   it("窗口失焦时触发双端异步任务通知（聚焦静默、可开关控制），并验证 Desktop 运行中防休眠启停闭环", async () => {
@@ -1171,6 +1203,9 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     });
     expect(useHarnessStore.getState().preventSleepActive).toBe(true);
     expect(preventSleepSpy).toHaveBeenLastCalledWith(true, "Tracking Harness agent task running");
+    const preventSleepRow = await screen.findByTestId("desktop-prevent-sleep-row");
+    expect(within(preventSleepRow).getByRole("switch").getAttribute("aria-checked")).toBe("true");
+    expect(preventSleepRow.textContent).toBe("运行时防止系统休眠");
 
     // 等待澄清 -> 释放防休眠，并发送 Desktop 原生通知
     act(() => {

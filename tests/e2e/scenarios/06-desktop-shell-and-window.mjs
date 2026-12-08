@@ -656,7 +656,7 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
 
       // 13b. 深色打开 Side Chat -> 控件位于 Side Chat 顶栏，且关闭按钮悬停红色高亮
       await setWorkbenchTheme(ctx.desktopPage, "dark");
-      await ctx.desktopPage.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await ctx.desktopPage.locator('button[title="侧边对话"]').click();
       await ctx.desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await ctx.desktopPage.waitForTimeout(250);
       const sideChatCheck = await assertDesktopControlsState(
@@ -701,7 +701,7 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       const compactScreenshot = await snap(ctx.desktopPage, "13c-desktop-compact-1024.png");
 
       // 13d. 1024x768 紧凑屏打开 Side Chat -> Side Chat 顶栏唯一承接窗口控件，且同步验证 Artifacts 正文与标题不被裁切 (#50)
-      await ctx.desktopPage.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await ctx.desktopPage.locator('button[title="侧边对话"]').click();
       await ctx.desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await ctx.desktopPage.locator('section[aria-label="产物预览"]').waitFor({ state: "visible", timeout: 5_000 });
       await ctx.desktopPage.waitForTimeout(250);
@@ -774,7 +774,8 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
           sideHeaderHeightPx,
           headersHeightAligned44,
           paneFitsInMain: Boolean(mainRect && paneRect && paneRect.left >= mainRect.left - 0.5 && paneRect.right <= mainRect.right + 0.5),
-          paneClearOfSideChat: Boolean(paneRect && sideRect && paneRect.right <= sideRect.left + 0.5),
+          sideChatOverlaysPane: Boolean(side && paneRect && sideRect &&
+            getComputedStyle(side).position === "fixed" && paneRect.right > sideRect.left),
           titleText,
           titleAttr,
           titleSingleLine: Boolean(titleRect && titleRect.height > 0 && titleRect.height <= 24),
@@ -797,18 +798,18 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
         compactSideChatTelemetry.horizontalOverflowPx > 0 ||
         !compactSideChatTelemetry.conversationVisible ||
         !compactSideChatTelemetry.composerVisible ||
-        !compactSideChatTelemetry.composerUnobstructed ||
+        compactSideChatTelemetry.composerUnobstructed || // 遮罩下底层不可点击
         compactSideChatTelemetry.unlabeledVisibleButtonsCount > 0 ||
-        compactArtifactSideChatCheck.convWidth < 380 ||
+        compactArtifactSideChatCheck.convWidth < 420 ||
         !compactArtifactSideChatCheck.headersHeightAligned44 ||
         !compactArtifactSideChatCheck.paneFitsInMain ||
-        !compactArtifactSideChatCheck.paneClearOfSideChat ||
+        !compactArtifactSideChatCheck.sideChatOverlaysPane ||
         compactArtifactSideChatCheck.titleText !== "Architecture Summary" ||
         compactArtifactSideChatCheck.titleAttr !== "Architecture Summary" ||
         !compactArtifactSideChatCheck.titleSingleLine ||
         !compactArtifactSideChatCheck.titleNotTruncated ||
         compactArtifactSideChatCheck.sideTitleText !== "侧边对话" ||
-        !compactArtifactSideChatCheck.sideTitleTooltip.includes("独立上下文") ||
+        compactArtifactSideChatCheck.sideTitleTooltip !== "" ||
         compactArtifactSideChatCheck.sideCloseIcon !== "panel-right-close" ||
         !compactArtifactSideChatCheck.sideTitleNotTruncated ||
         !compactArtifactSideChatCheck.titleWithinPane ||
@@ -824,7 +825,10 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       }
       const compactSideChatScreenshot = await snap(ctx.desktopPage, "13d-desktop-compact-1024-sidechat.png");
 
-      // 校验紧凑屏下 Artifacts 顶栏收纳菜单的展开与 Esc 独立关闭（不误关侧边对话）
+      // 先关闭覆盖抽屉，再检查底层产物菜单仍可使用。
+      await ctx.desktopPage.keyboard.press("Escape");
+      await ctx.desktopPage.getByLabel("侧边对话抽屉").waitFor({ state: "hidden", timeout: 3_000 });
+      await ctx.desktopPage.setViewportSize({ width: 760, height: 768 });
       const moreArtifactBtn = ctx.desktopPage.getByTestId("artifact-more-actions-btn");
       await moreArtifactBtn.waitFor({ state: "visible", timeout: 3_000 });
       await moreArtifactBtn.click();
@@ -834,15 +838,12 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       await moreArtifactMenu.getByTestId("artifact-menu-export-btn").waitFor({ state: "visible", timeout: 3_000 });
       await ctx.desktopPage.keyboard.press("Escape");
       await moreArtifactMenu.waitFor({ state: "hidden", timeout: 3_000 });
-      if (!(await ctx.desktopPage.locator('aside[aria-label="侧边对话抽屉"]').isVisible())) {
-        throw new Error("13d 按 Escape 关闭产物更多菜单时误关闭了侧边对话抽屉");
-      }
+      await ctx.desktopPage.setViewportSize({ width: 1024, height: 768 });
 
-      // 13e. Issue #69 (情形 A + 1024px 检查器抽屉化)：在 1024x768 + Side Chat + Artifacts 状态下，
-      // 核对 ContextRingGauge 文案并单击顶栏 Expand right inspector -> 立即关闭 Side Chat 并以 fixed 覆盖抽屉打开 RightInspector
+      // 13e. 关闭侧边对话后，检查器仍可独立打开并以固定抽屉覆盖产物。
       const desktopRingLabel = (await ctx.desktopPage.getByTestId("context-ring-gauge").getAttribute("aria-label")) ?? "";
       if (!desktopRingLabel.includes("点击展开上下文检视")) {
-        throw new Error(`1024px Side Chat 打开时 ContextRingGauge aria-label 异常: ${desktopRingLabel}`);
+        throw new Error(`1024px 检查器收起时 ContextRingGauge aria-label 异常: ${desktopRingLabel}`);
       }
       await ctx.desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true }).click();
       await ctx.desktopPage.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "hidden", timeout: 3_000 });

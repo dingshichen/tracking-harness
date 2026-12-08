@@ -16,9 +16,9 @@ export function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
 
 export const SLASH_COMMANDS = [
   { cmd: "/new", desc: "开启新对话" },
-  { cmd: "/compact", desc: "压缩历史对话为摘要（/compact [焦点]）" },
-  { cmd: "/side ", desc: "发起零污染侧边对话提问（Ctrl+;）" },
-  { cmd: "/mode auto", desc: "切换执行模式为「自动」（推荐）" },
+  { cmd: "/compact", desc: "压缩历史对话为摘要" },
+  { cmd: "/side ", desc: "打开侧边对话" },
+  { cmd: "/mode auto", desc: "切换执行模式为「自动」" },
   { cmd: "/mode manual", desc: "切换执行模式为「手动确认」" },
   { cmd: "/mode accept_edits", desc: "切换执行模式为「自动接受编辑」" },
   { cmd: "/mode plan", desc: "切换执行模式为「规划」" },

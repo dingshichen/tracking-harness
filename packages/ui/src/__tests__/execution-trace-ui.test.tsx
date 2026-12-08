@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type {
   HarnessSettings,
   TraceRunSummary,
@@ -84,6 +84,17 @@ describe("TraceSettingsSection and TraceInspectorPane UI", () => {
     await waitFor(() => {
       expect(clearTracePayloads).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("leaves an empty trace body quiet and keeps the trace settings shortcut", () => {
+    const openSettings = vi.fn();
+    useHarnessStore.setState({ activeSessionId: null, traceRuns: [], openSettings });
+
+    render(<TraceInspectorPane />);
+
+    expect(screen.getByLabelText("执行分析").textContent).not.toMatch(/暂无执行轨迹|发送指令后/);
+    fireEvent.click(screen.getByTestId("trace-pane-mode-btn"));
+    expect(openSettings).toHaveBeenCalledWith("trace");
   });
 
   it("renders execution waterfall and lazy-loads full prompt details on demand", async () => {
@@ -174,13 +185,8 @@ describe("TraceSettingsSection and TraceInspectorPane UI", () => {
       originalBytes: 300
     };
 
-    const loadTraceSpanPayload = vi.fn().mockImplementation(async (spanId: string) => {
-      if (spanId === "spn_llm_1") {
-        useHarnessStore.setState((s) => ({
-          tracePayloadsBySpanId: { ...s.tracePayloadsBySpanId, [spanId]: llmPayload }
-        }));
-        return llmPayload;
-      }
+    const loadTraceSpanPayload = vi.fn(async (spanId: string) => {
+      useHarnessStore.setState({ traceLoadingSpanId: spanId });
       return null;
     });
 
@@ -208,6 +214,12 @@ describe("TraceSettingsSection and TraceInspectorPane UI", () => {
     expect(screen.getByTestId("trace-waterfall-list").textContent).toContain("read_file");
 
     fireEvent.click(screen.getByTestId("trace-tab-prompt"));
+    expect(loadTraceSpanPayload).toHaveBeenCalledWith("spn_llm_1");
+    expect(screen.getByRole("status", { name: "加载中" }).textContent).toBe("");
+    act(() => useHarnessStore.setState({
+      traceLoadingSpanId: null,
+      tracePayloadsBySpanId: { spn_llm_1: llmPayload }
+    }));
     await waitFor(() => {
       expect(screen.getByTestId("trace-full-prompt-view")).toBeTruthy();
       expect(screen.getByTestId("trace-full-prompt-view").textContent).toContain(

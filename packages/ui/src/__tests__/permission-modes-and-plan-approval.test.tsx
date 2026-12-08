@@ -31,7 +31,7 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
 
   const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
 
-  it("renders Claude Desktop style PermissionModeMenu with header, descriptions, recommended badge, 1~5 shortcuts, policy locks, and digit quick-select", () => {
+  it("shows only mode labels and selection or policy state, without removing digit quick-select (#446)", () => {
     const onValueChange = vi.fn();
     const onOpenChange = vi.fn();
 
@@ -46,11 +46,12 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     );
 
     const menu = screen.getByTestId("permission-mode-menu");
-    expect(within(menu).getByText("模式")).toBeTruthy();
-    expect(within(menu).getByTestId("permission-mode-recommended-badge").textContent).toBe("推荐");
+    const labels = ["自动", "手动确认", "自动接受编辑", "规划", "跳过权限（策略已锁定）"];
+    expect(screen.getByTestId("composer-permission-mode-trigger").title).toBe("权限模式（Shift+Tab）");
+    expect(menu.textContent).toBe(labels.join(""));
 
     const options = within(menu).getAllByRole("option");
-    expect(options).toHaveLength(5);
+    expect(options.map((el) => el.textContent)).toEqual(labels);
     expect(options.map((el) => el.getAttribute("data-value"))).toEqual([
       "auto",
       "manual",
@@ -58,11 +59,9 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
       "plan",
       "bypass_permissions"
     ]);
-    expect(menu.textContent).toContain("由智能体自动判断权限");
-    expect(menu.textContent).toContain("变更前始终询问确认");
-    expect(menu.textContent).toContain("自动放行所有文件编辑");
-    expect(menu.textContent).toContain("先制定计划再进行变更");
-    expect(menu.textContent).toContain("自动放行全部权限检查");
+    const selected = within(menu).getByRole("option", { selected: true });
+    expect(selected.textContent).toBe("自动");
+    expect(selected.querySelector("svg[aria-hidden='true']")).toBeTruthy();
 
     // 组织禁用 bypass_permissions 时应置灰禁用并展示策略已锁定
     const bypassOpt = screen.getByTestId("permission-mode-option-bypass_permissions") as HTMLButtonElement;
@@ -81,6 +80,7 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
 
   it("cycles allowed modes via Shift+Tab and handles /mode slash commands including legacy aliases ask/code", async () => {
     const setPermissionMode = vi.fn(async (mode) => {
+      if (mode === "plan") throw new Error("该会话无法切换到规划模式");
       useHarnessStore.setState({ pendingSessionPermissionMode: mode });
     });
     const showToast = vi.fn();
@@ -141,17 +141,27 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
 
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. Shift+Tab 循环切换：auto -> manual -> accept_edits（跳过被锁定的 bypass_permissions）
+    // 1. Shift+Tab 循环切换：auto -> manual -> accept_edits，不提示成功。
     await act(async () => {
       fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
     });
     expect(setPermissionMode).toHaveBeenLastCalledWith("manual");
-    expect(showToast).toHaveBeenLastCalledWith("执行模式已切换为「手动确认」");
+    expect(showToast).not.toHaveBeenCalled();
 
     await act(async () => {
       fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
     });
     expect(setPermissionMode).toHaveBeenLastCalledWith("accept_edits");
+    expect(showToast).not.toHaveBeenCalled();
+
+    // 菜单切换失败仍显示错误，不改变当前模式。
+    const trigger = screen.getByTestId("composer-permission-mode-trigger");
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByTestId("permission-mode-option-plan"));
+    await waitFor(() => {
+      expect(showToast).toHaveBeenLastCalledWith("切换权限模式失败：该会话无法切换到规划模式");
+    });
+    expect(trigger.getAttribute("data-value")).toBe("accept_edits");
 
     // 2. /mode 旧别名 ask 归一化为 manual；被组织禁用的 bypass_permissions 弹窗提示拒绝
     const input = screen.getByRole("textbox") as HTMLTextAreaElement;

@@ -70,7 +70,7 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
             搜索“{cleanQuery}”
           </h3>
           <p className="mt-0.5 text-[11px] text-fg-secondary" role="status" aria-live="polite">
-            找到 {hits.length} 项匹配设置，点击或按 Enter 跳转到对应分类。
+            找到 {hits.length} 项匹配设置
           </p>
         </div>
         <button

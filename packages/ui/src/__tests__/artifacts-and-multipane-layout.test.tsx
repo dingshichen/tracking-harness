@@ -291,7 +291,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       availableMainWidthPx: 920
     });
 
-    // 1024px 紧凑屏：无 SideChat 时可用主宽 1024px >= 968px，允许 Files + Main + Diff 共存；打开 SideChat(280) 后收敛 Files
+    // 1024px 紧凑屏：侧边对话覆盖层不占宽，打开前后均保留文件树与 Diff (#464)
     expect(
       resolveWorkspacePaneLayout({
         viewportWidth: 1024,
@@ -322,8 +322,8 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       ).toEqual({
         renderLeftSidebarInline: false,
         renderRightInspectorInline: false,
-        renderFilesPane: false,
-        availableMainWidthPx: 744
+        renderFilesPane: true,
+        availableMainWidthPx: 1024
       });
 
       // 1280px 下同时打开 ThreadPanel(340) 与右侧栏(308) 时：自动收敛左侧栏，主列 632px >= 420px 与双侧栏并存 (#330)
@@ -414,7 +414,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       expect(splitBtn.className).toContain("whitespace-nowrap");
 
       // 打开侧边对话抽屉时保持 Diff 审查与单行顶栏，不重现被压窄消失
-      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      fireEvent.click(screen.getByTitle("侧边对话"));
       expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
       expect(screen.getByLabelText("Diff 审查")).toBeTruthy();
       expect(within(screen.getByLabelText("Diff 审查")).getByTestId("diff-pane-title")).toBeTruthy();
@@ -974,7 +974,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     }
   });
 
-  it("keeps 30d Org usage badge single-line, aligns Context Compaction header actions, and shows denied notification recovery hint (#117)", () => {
+  it("keeps 30d Org usage badge single-line, aligns Context Compaction header actions, and shows a short denied notification hint (#117, #447)", () => {
     useHarnessStore.setState({
       authStatus: "authenticated",
       controlCenterUrl: "http://127.0.0.1:17721",
@@ -1040,19 +1040,17 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       });
       render(<AppearancePreferencesSection />);
 
-      const badge = screen.getByTestId("browser-notification-permission-badge");
-      expect(badge.getAttribute("data-permission-state")).toBe("denied");
-      expect(badge.classList).toContain("bg-status-warn-bg");
-      expect(badge.classList).toContain("text-status-warn-fg");
-      expect(badge.style.backgroundColor).toBe("");
+      expect(screen.queryByTestId("browser-notification-permission-badge")).toBeNull();
 
       const toggle = screen.getByTestId("setting-notifications-toggle");
       expect(toggle.classList).toContain("bg-warn");
       expect(toggle.style.backgroundColor).toBe("");
 
       const hint = screen.getByTestId("browser-notification-denied-hint");
-      expect(hint.textContent).toContain("站点权限");
-      expect(hint.textContent).toContain("允许");
+      expect(hint.textContent).toBe("浏览器已拦截通知");
+      expect(hint.classList).toContain("bg-status-warn-bg");
+      expect(hint.classList).toContain("text-status-warn-fg");
+      expect(hint.style.backgroundColor).toBe("");
 
       fireEvent.click(toggle);
       expect(screen.queryByTestId("browser-notification-denied-hint")).toBeNull();

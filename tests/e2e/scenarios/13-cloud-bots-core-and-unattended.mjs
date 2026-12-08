@@ -233,7 +233,7 @@ export async function runCloudBotsCoreAndUnattendedScenarios(ctx) {
             popoverCount: document.querySelectorAll('[data-testid="group-members-popover"]').length,
             headerExportCount: document.querySelectorAll('[data-testid="workbench-export-btn"]').length,
             headerShareCount: document.querySelectorAll('[data-testid="header-share-session-btn"]').length,
-            headerSideChatCount: document.querySelectorAll('button[title="打开侧边对话 (Ctrl+;)"]').length,
+            headerSideChatCount: document.querySelectorAll('button[title="侧边对话"]').length,
             artifactPaneCount: document.querySelectorAll('[data-testid="artifact-pane-header"]').length
           }));
           if (Object.values(check).some((count) => count !== 0)) {

@@ -116,15 +116,8 @@ export const MyUsageView: React.FC<{
         </div>
       )}
 
-      <PanelCard
-        title="配额使用进度"
-        subtitle={undefined}
-      >
-        {quotas.length === 0 ? (
-          <div className="py-4 text-center text-xs text-fg-muted">
-            当前组织暂未设置个人或组织配额上限
-          </div>
-        ) : (
+      <PanelCard title="配额使用进度">
+        {quotas.length === 0 ? null : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {quotas.map((q) => {
               const pct = Math.min(100, Math.round(q.utilizationRatio * 100));

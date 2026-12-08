@@ -143,6 +143,16 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
       ) {
         throw new Error(`01 云端空态侧栏分段/入口断言失败 (#282/#350): ${JSON.stringify(cloudSectionsEmptyCheck)}`);
       }
+      await page.keyboard.press("Control+k");
+      const search = page.getByRole("dialog", { name: "搜索对话" });
+      await search.waitFor({ state: "visible", timeout: 5_000 });
+      const searchInput = search.getByTestId("search-modal-input");
+      if ((await searchInput.getAttribute("placeholder")) !== "搜索" ||
+          /暂无对话|最近对话|支持检索/.test((await search.textContent()) ?? "")) {
+        throw new Error("无最近对话时搜索弹窗应只保留搜索控件 (#448)");
+      }
+      await closeAnyModal(page);
+
       const starterPromptCount = await page.locator("button[data-starter-prompt]").count();
       if (starterPromptCount !== 0) {
         throw new Error(`空会话欢迎页不应渲染示例问题卡片，实际为: ${starterPromptCount}`);
@@ -282,7 +292,7 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
     // 3. 验证 Web 端禁止自定义供应商，改由中控管理员下发组织 Mock 模型并在 Settings 启用使用
     await runScenario(scenarios, "03-settings-provider-mock", async () => {
       // 先校验无启用模型时 Side Chat 温和引导与直达 Settings（#66）
-      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await page.locator('button[title="侧边对话"]').click();
       const sideGuideDrawer = page.locator('aside[aria-label="侧边对话抽屉"]');
       await sideGuideDrawer.waitFor({ state: "visible", timeout: 5_000 });
       await sideGuideDrawer
