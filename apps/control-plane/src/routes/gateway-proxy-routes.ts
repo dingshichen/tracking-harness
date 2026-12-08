@@ -34,7 +34,7 @@ import WebSocket from "ws";
 import { extractBearerToken, extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { isBotDisabled } from "../chat/types.js";
-import { sha256Hex } from "../db/crypto.js";
+import { verifySha256Hex } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { RoutineScheduler } from "../scheduler.js";
@@ -600,10 +600,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     if (!record.webhookEnabled) {
       return reply.status(403).send({ ok: false, error: "Webhook trigger is disabled for this routine." });
     }
-    if (record.webhookSecretHash) {
-      if (!providedSecret || sha256Hex(providedSecret) !== record.webhookSecretHash) {
-        return reply.status(401).send({ ok: false, error: "Invalid webhook secret." });
-      }
+    const storedHash = record.webhookSecretHash?.trim() || "";
+    if (!storedHash || !providedSecret || !verifySha256Hex(providedSecret, storedHash)) {
+      return reply.status(401).send({ ok: false, error: "Invalid webhook secret." });
     }
 
     try {
@@ -1546,15 +1545,29 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           }
           const parsedRoutine = RoutineDefinitionSchema.safeParse(params);
           if (!parsedRoutine.success) {
-            return sendJsonRpcError(reply, rpcId, -32602, "Invalid params for routine.upsert");
+            return sendJsonRpcError(
+              reply,
+              rpcId,
+              -32602,
+              `Invalid params for routine.upsert: ${parsedRoutine.error.message}`
+            );
           }
-          const saved = await deps.runtimeDataService.upsertUserBotRoutine(
-            ctx.activeOrg.id,
-            ctx.user.id,
-            parsedRoutine.data
-          );
-          deps.scheduler.registerRoutine(ctx.user.id, saved, ctx.activeOrg.id);
-          return sendJsonRpcResult(reply, rpcId, saved);
+          try {
+            const { routine: saved, webhookSecretHash, issuedWebhookSecret } =
+              await deps.runtimeDataService.upsertUserBotRoutine(
+                ctx.activeOrg.id,
+                ctx.user.id,
+                parsedRoutine.data
+              );
+            deps.scheduler.registerRoutine(ctx.user.id, saved, ctx.activeOrg.id, webhookSecretHash);
+            return sendJsonRpcResult(
+              reply,
+              rpcId,
+              issuedWebhookSecret ? { ...saved, webhookSecret: issuedWebhookSecret } : saved
+            );
+          } catch (err) {
+            return sendRpcException(reply, rpcId, err);
+          }
         }
       }
 
@@ -1595,6 +1608,44 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
       }
 
+      let preparedCloudSecret:
+        | { webhookSecretHash: string | null; issuedWebhookSecret?: string }
+        | undefined;
+      let sanitizedUpsertRoutine: RoutineDefinition | undefined;
+      let forwardBody: unknown = req.body;
+      if (method === "routine.upsert") {
+        const parsedRoutine = RoutineDefinitionSchema.safeParse(params);
+        if (!parsedRoutine.success) {
+          return sendJsonRpcError(
+            reply,
+            rpcId,
+            -32602,
+            `Invalid params for routine.upsert: ${parsedRoutine.error.message}`
+          );
+        }
+        try {
+          preparedCloudSecret = await deps.runtimeDataService.prepareCloudRoutineWebhookSecret(
+            ctx.activeOrg.id,
+            ctx.user.id,
+            parsedRoutine.data
+          );
+        } catch (err) {
+          return sendRpcException(reply, rpcId, err);
+        }
+        // 不向沙箱 SQLite 落盘明文 webhookSecret，仅在中控 PostgreSQL/PGlite 保存哈希
+        const { webhookSecret: _discardSecret, ...withoutSecret } = parsedRoutine.data;
+        sanitizedUpsertRoutine = withoutSecret.scheduleCron
+          ? {
+              ...withoutSecret,
+              scheduleTimezone: resolveRoutineTimezone(withoutSecret.scheduleTimezone)
+            }
+          : withoutSecret;
+        forwardBody = {
+          ...(body as Record<string, unknown>),
+          params: sanitizedUpsertRoutine
+        };
+      }
+
       const endpoint = await deps.sandboxManager.ensureSandbox(ctx.user.id, routineSpaceKey);
       const runtimeCtxB64 = await buildEncodedRuntimeContext(
         deps,
@@ -1608,7 +1659,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       const upstream = await fetch(`${endpoint.serverUrl}/rpc`, {
         method: "POST",
         headers,
-        body: JSON.stringify(req.body)
+        body: JSON.stringify(forwardBody)
       });
       const text = await upstream.text();
       if (method === "routine.list" && upstream.ok) {
@@ -1619,11 +1670,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           );
           const parsed = JSON.parse(text) as { result?: RoutineDefinition[] };
           if (Array.isArray(parsed.result)) {
-            parsed.result = parsed.result.map((r) =>
-              r.scheduleCron
-                ? { ...r, scheduleTimezone: resolveRoutineTimezone(r.scheduleTimezone) }
-                : r
-            );
+            parsed.result = parsed.result.map((r) => {
+              const { webhookSecret: _ignored, ...rest } = r;
+              return rest.scheduleCron
+                ? { ...rest, scheduleTimezone: resolveRoutineTimezone(rest.scheduleTimezone) }
+                : rest;
+            });
             const seen = new Set(parsed.result.map((r) => r.id));
             for (const br of botRoutines) {
               if (!seen.has(br.id)) parsed.result.push(br);
@@ -1634,27 +1686,68 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           // ignore
         }
       }
-      if (method === "routine.upsert" || method === "routine.delete") {
+      if ((method === "routine.upsert" || method === "routine.delete") && upstream.ok) {
+        let upstreamParsed: { result?: unknown; error?: unknown } | null = null;
         try {
-          await deps.scheduler.syncWorkspaceRoutines(ctx.activeOrg.id, routineSpaceKey, ctx.user.id);
-          const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
-          });
-          if (listRes.ok) {
-            const parsed = (await listRes.json()) as { result?: RoutineDefinition[] };
-            if (Array.isArray(parsed.result)) {
-              await deps.runtimeDataService.syncCloudRoutinesToDb(
-                ctx.activeOrg.id,
-                routineSpaceKey,
-                ctx.user.id,
-                parsed.result
-              );
+          upstreamParsed = JSON.parse(text) as { result?: unknown; error?: unknown };
+        } catch {
+          upstreamParsed = null;
+        }
+        if (upstreamParsed && !upstreamParsed.error) {
+          try {
+            const listRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ jsonrpc: "2.0", id: "sync_db", method: "routine.list", params: {} })
+            });
+            if (!listRes.ok) {
+              throw new Error(`Failed to fetch routine.list after ${method} (HTTP ${listRes.status})`);
             }
+            const parsedList = (await listRes.json()) as { result?: RoutineDefinition[] };
+            if (!Array.isArray(parsedList.result)) {
+              throw new Error(`Invalid routine.list response after ${method}`);
+            }
+            const sanitizedList = parsedList.result.map((r) => {
+              const { webhookSecret: _ignored, ...rest } = r;
+              return rest;
+            });
+            const overrides =
+              sanitizedUpsertRoutine && preparedCloudSecret
+                ? new Map<string, string | null>([
+                    [sanitizedUpsertRoutine.id, preparedCloudSecret.webhookSecretHash]
+                  ])
+                : undefined;
+            await deps.runtimeDataService.syncCloudRoutinesToDb(
+              ctx.activeOrg.id,
+              routineSpaceKey,
+              ctx.user.id,
+              sanitizedList,
+              overrides ? { secretHashOverrides: overrides } : undefined
+            );
+            await deps.scheduler.syncWorkspaceRoutines(
+              ctx.activeOrg.id,
+              routineSpaceKey,
+              ctx.user.id
+            );
+
+            if (method === "routine.upsert" && upstreamParsed.result && typeof upstreamParsed.result === "object") {
+              const rawResult = upstreamParsed.result as RoutineDefinition;
+              const { webhookSecret: _ignored, ...cleanResult } = rawResult;
+              const normalizedResult: RoutineDefinition = {
+                ...cleanResult,
+                ...(cleanResult.scheduleCron
+                  ? { scheduleTimezone: resolveRoutineTimezone(cleanResult.scheduleTimezone) }
+                  : {}),
+                ...(preparedCloudSecret?.issuedWebhookSecret
+                  ? { webhookSecret: preparedCloudSecret.issuedWebhookSecret }
+                  : {})
+              };
+              return sendJsonRpcResult(reply, rpcId, normalizedResult);
+            }
+          } catch (err) {
+            console.error("[control-plane] Failed to sync cloud routines after RPC:", err);
+            return sendRpcException(reply, rpcId, err);
           }
-        } catch (err) {
-          console.error("[control-plane] Failed to sync cloud routines after RPC:", err);
         }
       }
       return reply.status(upstream.status).type("application/json").send(text);

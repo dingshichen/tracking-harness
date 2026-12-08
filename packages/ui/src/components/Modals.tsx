@@ -1053,10 +1053,17 @@ export const RoutinesModal: React.FC = () => {
     kind: "run" | "toggle" | "delete";
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [issuedSecret, setIssuedSecret] = useState<{
+    routineId: string;
+    routineName: string;
+    secret: string;
+  } | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const secretCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const resetFormState = () => {
     setEditingRoutine(null);
@@ -1067,13 +1074,15 @@ export const RoutinesModal: React.FC = () => {
     setCronError(null);
   };
 
-  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关、编辑状态与提示信息，避免再次打开时串态
+  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关、编辑状态、一次性密钥与提示信息，避免再次打开时串态
   useEffect(() => {
     if (!routinesModalOpen) {
       resetFormState();
       setFeedback(null);
       setActionError(null);
       setCopiedId(null);
+      setIssuedSecret(null);
+      setCopiedSecret(false);
       setBusyAction(null);
     }
   }, [routinesModalOpen]);
@@ -1081,6 +1090,7 @@ export const RoutinesModal: React.FC = () => {
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (secretCopyTimerRef.current) clearTimeout(secretCopyTimerRef.current);
     };
   }, []);
 
@@ -1091,6 +1101,8 @@ export const RoutinesModal: React.FC = () => {
     setFeedback(null);
     setActionError(null);
     setCopiedId(null);
+    setIssuedSecret(null);
+    setCopiedSecret(false);
     setModalOpen("routines", false);
   };
 
@@ -1146,7 +1158,22 @@ export const RoutinesModal: React.FC = () => {
             workspaceId: activeWorkspaceId || "default",
             lastStatus: "idle"
           };
-      await upsertRoutine(targetRoutine);
+      const saved = await upsertRoutine(targetRoutine);
+      if (saved?.webhookSecret) {
+        setIssuedSecret({
+          routineId: saved.id,
+          routineName: saved.name,
+          secret: saved.webhookSecret
+        });
+        setCopiedSecret(false);
+      } else if (
+        editingRoutine &&
+        !webhookEnabled &&
+        issuedSecret?.routineId === editingRoutine.id
+      ) {
+        setIssuedSecret(null);
+        setCopiedSecret(false);
+      }
       resetFormState();
       setFeedback({ ok: true, text: isEditing ? "例行任务已更新。" : "例行任务已添加。" });
     } catch (err) {
@@ -1204,6 +1231,10 @@ export const RoutinesModal: React.FC = () => {
       if (editingRoutine?.id === routine.id) {
         resetFormState();
       }
+      if (issuedSecret?.routineId === routine.id) {
+        setIssuedSecret(null);
+        setCopiedSecret(false);
+      }
     } catch (err) {
       setActionError(
         `删除「${routine.name}」失败：${err instanceof Error ? err.message : String(err)}`
@@ -1230,6 +1261,25 @@ export const RoutinesModal: React.FC = () => {
         `复制「${routine.name}」的 Webhook URL 失败：${
           err instanceof Error ? err.message : String(err)
         }`
+      );
+    }
+  };
+
+  const handleCopyIssuedSecret = async (secret: string) => {
+    setActionError(null);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("剪贴板 API 不可用。");
+      }
+      await navigator.clipboard.writeText(secret);
+      setCopiedSecret(true);
+      if (secretCopyTimerRef.current) clearTimeout(secretCopyTimerRef.current);
+      secretCopyTimerRef.current = setTimeout(() => {
+        setCopiedSecret(false);
+      }, 1800);
+    } catch (err) {
+      setActionError(
+        `复制 Webhook 密钥失败：${err instanceof Error ? err.message : String(err)}`
       );
     }
   };
@@ -1398,6 +1448,51 @@ export const RoutinesModal: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {issuedSecret && (
+          <div
+            role="status"
+            data-testid="routine-webhook-secret-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-elevated px-3 py-2 text-xs text-fg"
+          >
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <span className="font-medium text-accent">
+                「{issuedSecret.routineName}」Webhook 密钥（仅展示一次，请妥善保存）：
+              </span>
+              <code
+                data-testid="routine-webhook-secret-value"
+                className="font-code min-w-0 break-all rounded-lg bg-sidebar px-2 py-0.5 text-[11px] text-fg"
+              >
+                {issuedSecret.secret}
+              </code>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="routine-copy-webhook-secret-btn"
+                aria-label="复制 Webhook 密钥"
+                onClick={() => void handleCopyIssuedSecret(issuedSecret.secret)}
+                className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-sidebar px-2 py-1 text-[11px] text-fg-secondary transition hover:bg-hover"
+              >
+                {copiedSecret ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
+                <span>{copiedSecret ? "已复制" : "复制密钥"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="routine-dismiss-webhook-secret-btn"
+                aria-label="隐藏 Webhook 密钥"
+                onClick={() => {
+                  setIssuedSecret(null);
+                  setCopiedSecret(false);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-sidebar px-2 py-1 text-[11px] text-fg-secondary transition hover:bg-hover"
+              >
+                <X className="h-3 w-3" />
+                <span>隐藏</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {actionError && (
           <div

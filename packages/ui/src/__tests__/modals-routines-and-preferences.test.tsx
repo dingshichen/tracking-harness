@@ -482,6 +482,76 @@ describe("packages/ui form state sync & feedback", () => {
     }
   });
 
+  it("Routines 弹窗在 upsert 返回一次性 webhookSecret 时展示密钥卡片、支持复制与隐藏并在关闭时清除 (#431)", async () => {
+    const prev = useHarnessStore.getState();
+    const origClipboard = navigator.clipboard;
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText }
+    });
+
+    try {
+      const issuedSecret = `whs_${"a".repeat(48)}`;
+      const upsertRoutine = vi.fn(async (next: RoutineDefinition) => ({
+        ...next,
+        webhookSecret: next.webhookEnabled ? issuedSecret : undefined
+      }));
+      useHarnessStore.setState({
+        routinesModalOpen: true,
+        routines: [],
+        upsertRoutine
+      });
+
+      render(<RoutinesModal />);
+      fireEvent.click(screen.getByLabelText("启用 Webhook 触发"));
+      fireEvent.change(screen.getByLabelText("例行任务名称"), {
+        target: { value: "Secret Notice Job" }
+      });
+      fireEvent.change(screen.getByLabelText("例行任务提示词"), {
+        target: { value: "Verify webhook secret banner" }
+      });
+      fireEvent.click(screen.getByText("添加例行任务"));
+
+      const banner = await screen.findByTestId("routine-webhook-secret-banner");
+      expect(banner.textContent).toContain("Secret Notice Job");
+      expect(screen.getByTestId("routine-webhook-secret-value").textContent).toBe(issuedSecret);
+
+      fireEvent.click(screen.getByTestId("routine-copy-webhook-secret-btn"));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith(issuedSecret);
+        expect(screen.getByTestId("routine-copy-webhook-secret-btn").textContent).toContain("已复制");
+      });
+
+      fireEvent.click(screen.getByTestId("routine-dismiss-webhook-secret-btn"));
+      expect(screen.queryByTestId("routine-webhook-secret-banner")).toBeNull();
+
+      // 再次触发生成密钥后关闭弹窗并重开，不应残留旧密钥卡片
+      fireEvent.click(screen.getByLabelText("启用 Webhook 触发"));
+      fireEvent.change(screen.getByLabelText("例行任务名称"), {
+        target: { value: "Secret Reset Job" }
+      });
+      fireEvent.change(screen.getByLabelText("例行任务提示词"), {
+        target: { value: "Ensure banner clears on close" }
+      });
+      fireEvent.click(screen.getByText("添加例行任务"));
+      await screen.findByTestId("routine-webhook-secret-banner");
+
+      fireEvent.click(screen.getByLabelText("关闭弹窗"));
+      act(() => {
+        useHarnessStore.getState().setModalOpen("routines", true);
+      });
+      expect(screen.queryByTestId("routine-webhook-secret-banner")).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+      useHarnessStore.setState({
+        routinesModalOpen: prev.routinesModalOpen,
+        routines: prev.routines,
+        upsertRoutine: prev.upsertRoutine
+      });
+    }
+  });
+
   it("Settings 连接失败时在弹窗内展示错误，即使未加载 settings 也可见网关输入", async () => {
     useHarnessStore.setState({
       settingsModalOpen: true,

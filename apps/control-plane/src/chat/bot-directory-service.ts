@@ -830,9 +830,10 @@ export class BotDirectoryService {
         `UPDATE cc_routines
          SET enabled = FALSE,
              webhook_enabled = FALSE,
+             webhook_secret_hash = NULL,
              updated_at = NOW()
          WHERE org_id = $1 AND bot_id = $2
-           AND (enabled = TRUE OR webhook_enabled = TRUE)`,
+           AND (enabled = TRUE OR webhook_enabled = TRUE OR webhook_secret_hash IS NOT NULL)`,
         [orgId, row.id]
       );
       if (dmSessionIds.length > 0) {

@@ -2177,9 +2177,10 @@ export class SuperagentOrchestrator {
       `UPDATE cc_routines
        SET enabled = FALSE,
            webhook_enabled = FALSE,
+           webhook_secret_hash = NULL,
            updated_at = NOW()
        WHERE bot_id = $1
-         AND (enabled = TRUE OR webhook_enabled = TRUE)
+         AND (enabled = TRUE OR webhook_enabled = TRUE OR webhook_secret_hash IS NOT NULL)
        RETURNING id`,
       [botId]
     );

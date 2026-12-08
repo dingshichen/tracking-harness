@@ -19,7 +19,9 @@ import {
   RoutineScheduler,
   runControlPlaneMigrations
 } from "../index.js";
+import { sha256Hex } from "../db/crypto.js";
 import { scheduleSuperagentRoutine } from "../superagent/sources/routine-source.js";
+import { setupSuperagentCluster } from "./helpers/cloud-bots-helpers.js";
 import { cleanups, registerControlPlaneCleanup } from "./helpers/control-plane-helpers.js";
 
 registerControlPlaneCleanup();
@@ -137,7 +139,7 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
       })
     });
 
-    const upsertRoutine = async (routine: RoutineDefinition) => {
+    const upsertRoutine = async (routine: RoutineDefinition): Promise<RoutineDefinition> => {
       const res = await fetch(`${baseUrl}/rpc`, {
         method: "POST",
         headers: {
@@ -154,6 +156,20 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
       const json = (await res.json()) as JsonRpcResponse;
       expect(res.status).toBe(200);
       expect(json.error).toBeUndefined();
+      return json.result as RoutineDefinition;
+    };
+
+    const listRoutines = async (): Promise<RoutineDefinition[]> => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: `rtn_list_${Date.now()}`, method: "routine.list", params: {} })
+      });
+      const json = (await res.json()) as JsonRpcResponse;
+      return (json.result as RoutineDefinition[]) ?? [];
     };
 
     const listSessions = async () => {
@@ -169,7 +185,7 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
       return (json.result as Array<{ id: string }>) ?? [];
     };
 
-    await upsertRoutine({
+    const disabledCreated = await upsertRoutine({
       id: "rtn-guard-disabled-hook",
       name: "Webhook Disabled Guard",
       prompt: "Must stay rejected",
@@ -178,7 +194,9 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
       workspaceId: "cloud",
       lastStatus: "idle"
     });
-    await upsertRoutine({
+    expect(disabledCreated.webhookSecret).toBeUndefined();
+
+    const pausedCreated = await upsertRoutine({
       id: "rtn-guard-paused",
       name: "Paused Guard",
       prompt: "Must stay rejected while paused",
@@ -187,6 +205,11 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
       workspaceId: "cloud",
       lastStatus: "idle"
     });
+    expect(pausedCreated.webhookSecret).toMatch(/^whs_[0-9a-f]{48}$/);
+    const issuedPausedSecret = pausedCreated.webhookSecret!;
+
+    const listedAfterCreate = await listRoutines();
+    expect(listedAfterCreate.find((r) => r.id === "rtn-guard-paused")?.webhookSecret).toBeUndefined();
 
     const sessionsBefore = (await listSessions()).length;
 
@@ -196,7 +219,10 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
     expect(noHookJson.ok).toBe(false);
     expect(noHookJson.error).toContain("Webhook trigger is disabled");
 
-    const pausedRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, { method: "POST" });
+    const pausedRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, {
+      method: "POST",
+      headers: { "x-webhook-secret": issuedPausedSecret }
+    });
     expect(pausedRes.status).toBe(403);
     const pausedJson = (await pausedRes.json()) as { ok: boolean; error: string };
     expect(pausedJson.ok).toBe(false);
@@ -205,8 +231,8 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
     const sessionsAfterRejected = (await listSessions()).length;
     expect(sessionsAfterRejected).toBe(sessionsBefore);
 
-    // 恢复启用后再触发应正常放行 (200)
-    await upsertRoutine({
+    // 恢复启用时不重发密钥，但强制校验已有密钥：无密钥或错密钥均返回 401，正确密钥返回 200 (#431)
+    const resumedUpsert = await upsertRoutine({
       id: "rtn-guard-paused",
       name: "Paused Guard",
       prompt: "Resumed run",
@@ -215,8 +241,22 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
       workspaceId: "cloud",
       lastStatus: "idle"
     });
+    expect(resumedUpsert.webhookSecret).toBeUndefined();
 
-    const resumedRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, { method: "POST" });
+    const missingSecretRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, { method: "POST" });
+    expect(missingSecretRes.status).toBe(401);
+
+    const wrongSecretRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, {
+      method: "POST",
+      headers: { "x-webhook-secret": "wrong-secret" }
+    });
+    expect(wrongSecretRes.status).toBe(401);
+    expect((await listSessions()).length).toBe(sessionsBefore);
+
+    const resumedRes = await fetch(`${baseUrl}/webhooks/rtn-guard-paused`, {
+      method: "POST",
+      headers: { "x-webhook-secret": issuedPausedSecret }
+    });
     expect(resumedRes.status).toBe(200);
     const resumedJson = (await resumedRes.json()) as { ok: boolean; sessionId: string };
     expect(resumedJson.ok).toBe(true);
@@ -713,4 +753,255 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
     const badRpcJson = (await badRpcRes.json()) as JsonRpcResponse;
     expect(badRpcJson.error?.code).toBe(-32602);
   }, 20_000);
+
+  it("auto-issues one-time webhook secret on cloud & bot routine upsert, enforces fail-closed 401 on empty hash, and scrubs secrets from list/disable (#431)", async () => {
+    const { cp, db, baseUrl, adminAuth, alice } = await setupSuperagentCluster();
+    const botCreateRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "bot_create_431",
+        method: "bot.create",
+        params: { name: "Webhook 哨兵", instructions: "负责处理 Webhook 巡检" }
+      })
+    });
+    expect(botCreateRes.status).toBe(200);
+    const botCreateJson = (await botCreateRes.json()) as JsonRpcResponse;
+    const botData = botCreateJson.result as { bot: { id: string; dmSessionId: string } };
+
+    // 1) 云端例行任务首次开启 Webhook：自动铸造一次性密钥，Bearer 与 x-webhook-secret 均生效，列表与管理端不得泄露明文
+    const cloudUpsert = async (params: RoutineDefinition): Promise<RoutineDefinition> => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${alice.accessToken}`
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `cloud_${params.id}_${Date.now()}`,
+          method: "routine.upsert",
+          params
+        })
+      });
+      const json = (await res.json()) as JsonRpcResponse;
+      expect(res.status).toBe(200);
+      expect(json.error).toBeUndefined();
+      return json.result as RoutineDefinition;
+    };
+
+    const cloudCreated = await cloudUpsert({
+      id: "rtn-cloud-431",
+      name: "Cloud Auto Secret",
+      prompt: "Run cloud check",
+      webhookEnabled: true,
+      enabled: true,
+      workspaceId: "cloud",
+      lastStatus: "idle"
+    });
+    expect(cloudCreated.webhookSecret).toMatch(/^whs_[0-9a-f]{48}$/);
+    const cloudSecret1 = cloudCreated.webhookSecret!;
+
+    const cloudRow1 = await db.query<{ webhook_secret_hash: string | null }>(
+      "SELECT webhook_secret_hash FROM cc_routines WHERE id = $1",
+      ["rtn-cloud-431"]
+    );
+    expect(cloudRow1.rows[0]?.webhook_secret_hash).toBe(sha256Hex(cloudSecret1));
+
+    const cloudListRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: "cloud_list_431", method: "routine.list", params: {} })
+    });
+    const cloudListJson = (await cloudListRes.json()) as JsonRpcResponse;
+    const cloudListed = (cloudListJson.result as RoutineDefinition[]).find((r) => r.id === "rtn-cloud-431");
+    expect(cloudListed?.webhookSecret).toBeUndefined();
+
+    // 支持 Authorization: Bearer 触发
+    const cloudBearerOk = await fetch(`${baseUrl}/webhooks/rtn-cloud-431`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${cloudSecret1}` }
+    });
+    expect(cloudBearerOk.status).toBe(200);
+
+    // 关闭 Webhook 必须清空哈希并拒绝触发 (403)；重新开启必须铸造全新密钥且旧密钥失效 (401)
+    const cloudTurnOff = await cloudUpsert({
+      ...cloudCreated,
+      webhookSecret: undefined,
+      webhookEnabled: false
+    });
+    expect(cloudTurnOff.webhookSecret).toBeUndefined();
+    const cloudRowOff = await db.query<{ webhook_secret_hash: string | null }>(
+      "SELECT webhook_secret_hash FROM cc_routines WHERE id = $1",
+      ["rtn-cloud-431"]
+    );
+    expect(cloudRowOff.rows[0]?.webhook_secret_hash).toBeNull();
+    expect(
+      (await fetch(`${baseUrl}/webhooks/rtn-cloud-431`, {
+        method: "POST",
+        headers: { "x-webhook-secret": cloudSecret1 }
+      })).status
+    ).toBe(403);
+
+    const cloudTurnOnAgain = await cloudUpsert({
+      ...cloudTurnOff,
+      webhookEnabled: true
+    });
+    expect(cloudTurnOnAgain.webhookSecret).toMatch(/^whs_[0-9a-f]{48}$/);
+    const cloudSecret2 = cloudTurnOnAgain.webhookSecret!;
+    expect(cloudSecret2).not.toBe(cloudSecret1);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/rtn-cloud-431`, {
+        method: "POST",
+        headers: { "x-webhook-secret": cloudSecret1 }
+      })).status
+    ).toBe(401);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/rtn-cloud-431`, {
+        method: "POST",
+        headers: { "x-webhook-secret": cloudSecret2 }
+      })).status
+    ).toBe(200);
+
+    // 2) Bot 口头例行任务：默认无 Webhook 且无哈希；upsert 开启时铸造一次性密钥并强制校验
+    const botRoutine = await scheduleSuperagentRoutine({
+      db,
+      orgId: alice.activeOrg.id,
+      ownerUserId: alice.user.id,
+      botId: botData.bot.id,
+      targetSessionId: botData.bot.dmSessionId,
+      name: "Bot 口头巡检",
+      prompt: "汇总今日告警",
+      scheduleCron: "0 9 * * *",
+      onRoutineCreated: (orgId, ownerUserId, def) => {
+        cp.scheduler.registerRoutine(ownerUserId, def, orgId);
+      }
+    });
+    const initBotDb = await db.query<{ webhook_enabled: boolean; webhook_secret_hash: string | null }>(
+      "SELECT webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
+      [botRoutine.id]
+    );
+    expect(initBotDb.rows[0]?.webhook_enabled).toBe(false);
+    expect(initBotDb.rows[0]?.webhook_secret_hash).toBeNull();
+
+    const botEnableHook = await cloudUpsert({
+      ...botRoutine,
+      webhookEnabled: true
+    });
+    expect(botEnableHook.webhookSecret).toMatch(/^whs_[0-9a-f]{48}$/);
+    const botSecret1 = botEnableHook.webhookSecret!;
+
+    const botDbAfterEnable = await db.query<{ webhook_enabled: boolean; webhook_secret_hash: string | null }>(
+      "SELECT webhook_enabled, webhook_secret_hash FROM cc_routines WHERE id = $1",
+      [botRoutine.id]
+    );
+    expect(botDbAfterEnable.rows[0]?.webhook_enabled).toBe(true);
+    expect(botDbAfterEnable.rows[0]?.webhook_secret_hash).toBe(sha256Hex(botSecret1));
+
+    // 无密钥与错密钥均返回 401；正确密钥返回 200
+    expect((await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, { method: "POST" })).status).toBe(401);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, {
+        method: "POST",
+        headers: { "x-webhook-secret": "invalid-bot-secret" }
+      })).status
+    ).toBe(401);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, {
+        method: "POST",
+        headers: { "x-webhook-secret": botSecret1 }
+      })).status
+    ).toBe(200);
+
+    // 再次 upsert 修改提示词：保留原哈希且不重复返回明文
+    const botUpdatePrompt = await cloudUpsert({
+      ...botRoutine,
+      webhookEnabled: true,
+      prompt: "汇总今日告警（含延迟指标）"
+    });
+    expect(botUpdatePrompt.webhookSecret).toBeUndefined();
+    expect(
+      (await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, {
+        method: "POST",
+        headers: { "x-webhook-secret": botSecret1 }
+      })).status
+    ).toBe(200);
+
+    // 管理员轮换 Bot 例行任务密钥：旧密钥 401，新密钥 200，审计不泄露明文
+    const botRotateRes = await fetch(`${baseUrl}/api/admin/routines/${botRoutine.id}/rotate-secret`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(botRotateRes.status).toBe(200);
+    const { webhookSecret: botRotatedSecret } = (await botRotateRes.json()) as { webhookSecret: string };
+    expect(botRotatedSecret).toMatch(/^whs_[0-9a-f]{48}$/);
+    expect(botRotatedSecret).not.toBe(botSecret1);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, {
+        method: "POST",
+        headers: { "x-webhook-secret": botSecret1 }
+      })).status
+    ).toBe(401);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, {
+        method: "POST",
+        headers: { "x-webhook-secret": botRotatedSecret }
+      })).status
+    ).toBe(200);
+
+    const botAuditRes = await fetch(`${baseUrl}/api/admin/audit-logs?action=routine.rotate_secret`, {
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(JSON.stringify(await botAuditRes.json())).not.toContain(botRotatedSecret);
+
+    // 3) 遗留脏数据 Fail-Closed 防护：即使库中出现 webhook_enabled=TRUE 且 webhook_secret_hash IS NULL，也一律 401
+    await db.query(
+      "UPDATE cc_routines SET webhook_enabled = TRUE, webhook_secret_hash = NULL WHERE id = $1 OR id = $2",
+      ["rtn-cloud-431", botRoutine.id]
+    );
+    cp.scheduler.registerRoutine(alice.user.id, { ...botRoutine, webhookEnabled: true }, alice.activeOrg.id, null);
+
+    for (const dirtyId of ["rtn-cloud-431", botRoutine.id]) {
+      expect((await fetch(`${baseUrl}/webhooks/${dirtyId}`, { method: "POST" })).status).toBe(401);
+      expect(
+        (await fetch(`${baseUrl}/webhooks/${dirtyId}`, {
+          method: "POST",
+          headers: { "x-webhook-secret": "anything" }
+        })).status
+      ).toBe(401);
+    }
+
+    // 脏数据通过 routine.upsert 重新保存后自动补齐密钥并恢复可用
+    const healedBot = await cloudUpsert({
+      ...botRoutine,
+      webhookEnabled: true
+    });
+    expect(healedBot.webhookSecret).toMatch(/^whs_[0-9a-f]{48}$/);
+    expect(
+      (await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, {
+        method: "POST",
+        headers: { "x-webhook-secret": healedBot.webhookSecret! }
+      })).status
+    ).toBe(200);
+
+    // 关闭 Bot 例行任务 Webhook 后清空哈希
+    const botDisableHook = await cloudUpsert({
+      ...botRoutine,
+      webhookEnabled: false
+    });
+    expect(botDisableHook.webhookSecret).toBeUndefined();
+    const botDbAfterOff = await db.query<{ webhook_secret_hash: string | null }>(
+      "SELECT webhook_secret_hash FROM cc_routines WHERE id = $1",
+      [botRoutine.id]
+    );
+    expect(botDbAfterOff.rows[0]?.webhook_secret_hash).toBeNull();
+    expect((await fetch(`${baseUrl}/webhooks/${botRoutine.id}`, { method: "POST" })).status).toBe(403);
+  }, 30_000);
 });

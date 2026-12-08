@@ -17,6 +17,47 @@ import type { CloudSessionSpaceService } from "./cloud-session-space-service.js"
 import type { WorkspaceService } from "./workspace-service.js";
 
 /**
+ * 剥离 RoutineDefinition 中的明文 webhookSecret 并规范化 Cron 时区。
+ * @author ding.shichen
+ */
+function stripRoutineWebhookSecret(routine: RoutineDefinition): RoutineDefinition {
+  const { webhookSecret: _ignored, ...rest } = routine;
+  return rest.scheduleCron
+    ? { ...rest, scheduleTimezone: resolveRoutineTimezone(rest.scheduleTimezone) }
+    : rest;
+}
+
+/**
+ * 统一解析启停 Webhook 时的目标密钥哈希与一次性明文：
+ * - 关闭 Webhook 时清空哈希；
+ * - 显式传入密钥时使用其哈希；
+ * - 否则保留既有有效哈希，若缺失则铸造新密钥并仅回传一次明文。
+ * @author ding.shichen
+ */
+function resolveWebhookSecretTransition(input: {
+  webhookEnabled: boolean;
+  suppliedSecret?: string;
+  existingSecretHash?: string | null;
+}): { webhookSecretHash: string | null; issuedWebhookSecret?: string } {
+  if (!input.webhookEnabled) {
+    return { webhookSecretHash: null };
+  }
+  const supplied = input.suppliedSecret?.trim();
+  if (supplied) {
+    return { webhookSecretHash: sha256Hex(supplied) };
+  }
+  const existing = input.existingSecretHash?.trim();
+  if (existing) {
+    return { webhookSecretHash: existing };
+  }
+  const issuedWebhookSecret = `whs_${randomTokenHex(24)}`;
+  return {
+    webhookSecretHash: sha256Hex(issuedWebhookSecret),
+    issuedWebhookSecret
+  };
+}
+
+/**
  * 中控运行数据管理服务：通过受内部令牌保护的网关 RPC 从会话隔离空间（及兼容工作区沙箱）SQLite 按需拉取元数据，
  * 同时持久化调度 Routine（含 webhookSecret 校验与轮换）。
  * @author ding.shichen
@@ -105,11 +146,7 @@ export class RuntimeDataService {
         if (rpcRes.ok) {
           const parsed = (await rpcRes.json()) as { result?: RoutineDefinition[] };
           if (Array.isArray(parsed.result) && parsed.result.length > 0) {
-            return parsed.result.map((r) =>
-              r.scheduleCron
-                ? { ...r, scheduleTimezone: resolveRoutineTimezone(r.scheduleTimezone) }
-                : r
-            );
+            return parsed.result.map(stripRoutineWebhookSecret);
           }
         }
       } catch {
@@ -283,26 +320,76 @@ export class RuntimeDataService {
     return result;
   }
 
+  /**
+   * 为云端例行任务计算本次 upsert 应写入的 Webhook 密钥哈希及一次性明文（同时校验任务归属，避免跨用户或跨类型覆盖）。
+   * @author ding.shichen
+   */
+  async prepareCloudRoutineWebhookSecret(
+    orgId: string,
+    ownerUserId: string,
+    routine: RoutineDefinition
+  ): Promise<{ webhookSecretHash: string | null; issuedWebhookSecret?: string }> {
+    const existingRes = await this.db.query<{
+      org_id: string;
+      owner_user_id: string;
+      workspace_id: string | null;
+      bot_id: string | null;
+      webhook_secret_hash: string | null;
+    }>(
+      "SELECT org_id, owner_user_id, workspace_id, bot_id, webhook_secret_hash FROM cc_routines WHERE id = $1 LIMIT 1",
+      [routine.id]
+    );
+    const existing = existingRes.rows[0];
+    if (
+      existing &&
+      (existing.org_id !== orgId ||
+        existing.owner_user_id !== ownerUserId ||
+        existing.workspace_id !== null ||
+        existing.bot_id !== null)
+    ) {
+      throw new HttpError(403, "ROUTINE_ID_CONFLICT", "无权修改该例行任务。");
+    }
+    return resolveWebhookSecretTransition({
+      webhookEnabled: routine.webhookEnabled,
+      suppliedSecret: routine.webhookSecret,
+      existingSecretHash: existing?.webhook_secret_hash ?? null
+    });
+  }
+
   async syncCloudRoutinesToDb(
     orgId: string,
     routineSpaceId: string,
     ownerUserId: string,
-    routines: RoutineDefinition[]
+    routines: RoutineDefinition[],
+    options?: { secretHashOverrides?: ReadonlyMap<string, string | null> }
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
       const existingIds = new Set(routines.map((r) => r.id));
-      const dbRes = await tx.query<{ id: string }>(
-        "SELECT id FROM cc_routines WHERE org_id = $1 AND owner_user_id = $2 AND workspace_id IS NULL AND bot_id IS NULL",
+      const dbRes = await tx.query<{ id: string; webhook_secret_hash: string | null }>(
+        "SELECT id, webhook_secret_hash FROM cc_routines WHERE org_id = $1 AND owner_user_id = $2 AND workspace_id IS NULL AND bot_id IS NULL",
         [orgId, ownerUserId]
       );
+      const existingHashById = new Map<string, string | null>();
       for (const row of dbRes.rows) {
+        existingHashById.set(row.id, row.webhook_secret_hash);
         if (!existingIds.has(row.id)) {
           await tx.query("DELETE FROM cc_routines WHERE id = $1", [row.id]);
         }
       }
 
       for (const r of routines) {
-        const secretHash = r.webhookSecret ? sha256Hex(r.webhookSecret) : null;
+        let secretHash: string | null = null;
+        if (r.webhookEnabled) {
+          if (options?.secretHashOverrides?.has(r.id)) {
+            secretHash =
+              options.secretHashOverrides.get(r.id) ?? sha256Hex(`whs_${randomTokenHex(24)}`);
+          } else if (r.webhookSecret?.trim()) {
+            secretHash = sha256Hex(r.webhookSecret.trim());
+          } else {
+            const existingHash = existingHashById.get(r.id)?.trim();
+            secretHash = existingHash || sha256Hex(`whs_${randomTokenHex(24)}`);
+          }
+        }
         const scheduleTimezone = r.scheduleCron ? resolveRoutineTimezone(r.scheduleTimezone) : null;
         await tx.query(
           `INSERT INTO cc_routines
@@ -315,12 +402,16 @@ export class RuntimeDataService {
              schedule_cron = EXCLUDED.schedule_cron,
              schedule_timezone = EXCLUDED.schedule_timezone,
              webhook_enabled = EXCLUDED.webhook_enabled,
-             webhook_secret_hash = COALESCE(EXCLUDED.webhook_secret_hash, cc_routines.webhook_secret_hash),
+             webhook_secret_hash = EXCLUDED.webhook_secret_hash,
              enabled = EXCLUDED.enabled,
              last_run_at = EXCLUDED.last_run_at,
              next_run_at = EXCLUDED.next_run_at,
              last_status = EXCLUDED.last_status,
-             updated_at = NOW()`,
+             updated_at = NOW()
+           WHERE cc_routines.org_id = EXCLUDED.org_id
+             AND cc_routines.owner_user_id = EXCLUDED.owner_user_id
+             AND cc_routines.workspace_id IS NULL
+             AND cc_routines.bot_id IS NULL`,
           [
             r.id,
             orgId,
@@ -395,7 +486,9 @@ export class RuntimeDataService {
         .then((r) => r.json() as Promise<{ ok: boolean; mode?: string; vncAvailable?: boolean }>)
         .catch(() => ({ ok: false })),
       this.callSandboxRpc<SessionSummary[]>(workspaceId, "session.list", {}).catch(() => []),
-      this.callSandboxRpc<RoutineDefinition[]>(workspaceId, "routine.list", {}).catch(() => []),
+      this.callSandboxRpc<RoutineDefinition[]>(workspaceId, "routine.list", {})
+        .then((list) => list.map(stripRoutineWebhookSecret))
+        .catch(() => []),
       this.callSandboxRpc<WorkspaceStorageStats | undefined>(
         workspaceId,
         "workspace.storageStats",
@@ -581,43 +674,83 @@ export class RuntimeDataService {
     return Boolean(res.rows[0]);
   }
 
+  /**
+   * 更新用户名下 Bot 例行任务，并在首次启用 Webhook 或缺失哈希时铸造密钥并仅返回一次明文。
+   * @author ding.shichen
+   */
   async upsertUserBotRoutine(
     orgId: string,
     ownerUserId: string,
     routine: RoutineDefinition
-  ): Promise<RoutineDefinition> {
+  ): Promise<{
+    routine: RoutineDefinition;
+    webhookSecretHash: string | null;
+    issuedWebhookSecret?: string;
+  }> {
     const spaceKey = `rtn_${orgId}_${ownerUserId}`;
     const scheduleTimezone = routine.scheduleCron
       ? resolveRoutineTimezone(routine.scheduleTimezone)
       : null;
-    await this.db.query(
-      `UPDATE cc_routines
-       SET name = $1,
-           prompt = $2,
-           schedule_cron = $3,
-           schedule_timezone = $4,
-           run_at = $5::timestamptz,
-           one_shot = $6,
-           enabled = $7,
-           webhook_enabled = $8,
-           updated_at = NOW()
-       WHERE id = $9 AND org_id = $10 AND owner_user_id = $11`,
-      [
-        routine.name,
-        routine.prompt,
-        routine.scheduleCron ?? null,
-        scheduleTimezone,
-        routine.runAt ?? null,
-        Boolean(routine.oneShot),
-        routine.enabled,
-        routine.webhookEnabled,
-        routine.id,
-        orgId,
-        ownerUserId
-      ]
-    );
+
+    const transition = await this.db.transaction(async (tx) => {
+      const existingRes = await tx.query<{
+        id: string;
+        webhook_secret_hash: string | null;
+      }>(
+        "SELECT id, webhook_secret_hash FROM cc_routines WHERE id = $1 AND org_id = $2 AND owner_user_id = $3 AND bot_id IS NOT NULL LIMIT 1",
+        [routine.id, orgId, ownerUserId]
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new HttpError(404, "ROUTINE_NOT_FOUND", "未找到对应的 Bot 例行任务。");
+      }
+
+      const nextSecret = resolveWebhookSecretTransition({
+        webhookEnabled: routine.webhookEnabled,
+        suppliedSecret: routine.webhookSecret,
+        existingSecretHash: existing.webhook_secret_hash
+      });
+
+      await tx.query(
+        `UPDATE cc_routines
+         SET name = $1,
+             prompt = $2,
+             schedule_cron = $3,
+             schedule_timezone = $4,
+             run_at = $5::timestamptz,
+             one_shot = $6,
+             enabled = $7,
+             webhook_enabled = $8,
+             webhook_secret_hash = $9,
+             updated_at = NOW()
+         WHERE id = $10 AND org_id = $11 AND owner_user_id = $12 AND bot_id IS NOT NULL`,
+        [
+          routine.name,
+          routine.prompt,
+          routine.scheduleCron ?? null,
+          scheduleTimezone,
+          routine.runAt ?? null,
+          Boolean(routine.oneShot),
+          routine.enabled,
+          routine.webhookEnabled,
+          nextSecret.webhookSecretHash,
+          routine.id,
+          orgId,
+          ownerUserId
+        ]
+      );
+      return nextSecret;
+    });
+
     const list = await this.listUserBotRoutines(orgId, ownerUserId);
-    return list.find((r) => r.id === routine.id) ?? { ...routine, workspaceId: spaceKey };
+    const saved =
+      list.find((r) => r.id === routine.id) ??
+      stripRoutineWebhookSecret({ ...routine, workspaceId: spaceKey });
+    return {
+      routine: saved,
+      webhookSecretHash: transition.webhookSecretHash,
+      issuedWebhookSecret: transition.issuedWebhookSecret
+    };
   }
 
   async deleteUserBotRoutine(
@@ -636,22 +769,36 @@ export class RuntimeDataService {
     orgId: string,
     workspaceId: string,
     ownerUserId: string,
-    routines: RoutineDefinition[]
+    routines: RoutineDefinition[],
+    options?: { secretHashOverrides?: ReadonlyMap<string, string | null> }
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
       const existingIds = new Set(routines.map((r) => r.id));
-      const dbRes = await tx.query<{ id: string }>(
-        "SELECT id FROM cc_routines WHERE workspace_id = $1",
+      const dbRes = await tx.query<{ id: string; webhook_secret_hash: string | null }>(
+        "SELECT id, webhook_secret_hash FROM cc_routines WHERE workspace_id = $1",
         [workspaceId]
       );
+      const existingHashById = new Map<string, string | null>();
       for (const row of dbRes.rows) {
+        existingHashById.set(row.id, row.webhook_secret_hash);
         if (!existingIds.has(row.id)) {
           await tx.query("DELETE FROM cc_routines WHERE id = $1", [row.id]);
         }
       }
 
       for (const r of routines) {
-        const secretHash = r.webhookSecret ? sha256Hex(r.webhookSecret) : null;
+        let secretHash: string | null = null;
+        if (r.webhookEnabled) {
+          if (options?.secretHashOverrides?.has(r.id)) {
+            secretHash =
+              options.secretHashOverrides.get(r.id) ?? sha256Hex(`whs_${randomTokenHex(24)}`);
+          } else if (r.webhookSecret?.trim()) {
+            secretHash = sha256Hex(r.webhookSecret.trim());
+          } else {
+            const existingHash = existingHashById.get(r.id)?.trim();
+            secretHash = existingHash || sha256Hex(`whs_${randomTokenHex(24)}`);
+          }
+        }
         const scheduleTimezone = r.scheduleCron ? resolveRoutineTimezone(r.scheduleTimezone) : null;
         await tx.query(
           `INSERT INTO cc_routines
@@ -663,12 +810,14 @@ export class RuntimeDataService {
              schedule_cron = EXCLUDED.schedule_cron,
              schedule_timezone = EXCLUDED.schedule_timezone,
              webhook_enabled = EXCLUDED.webhook_enabled,
-             webhook_secret_hash = COALESCE(EXCLUDED.webhook_secret_hash, cc_routines.webhook_secret_hash),
+             webhook_secret_hash = EXCLUDED.webhook_secret_hash,
              enabled = EXCLUDED.enabled,
              last_run_at = EXCLUDED.last_run_at,
              next_run_at = EXCLUDED.next_run_at,
              last_status = EXCLUDED.last_status,
-             updated_at = NOW()`,
+             updated_at = NOW()
+           WHERE cc_routines.org_id = EXCLUDED.org_id
+             AND cc_routines.workspace_id = EXCLUDED.workspace_id`,
           [
             r.id,
             orgId,
@@ -700,11 +849,13 @@ export class RuntimeDataService {
       org_id: string;
       workspace_id: string | null;
       session_id: string | null;
+      bot_id: string | null;
+      webhook_enabled: boolean;
       owner_user_id: string;
-    }>("SELECT id, org_id, workspace_id, session_id, owner_user_id FROM cc_routines WHERE id = $1 AND org_id = $2", [
-      routineId,
-      orgId
-    ]);
+    }>(
+      "SELECT id, org_id, workspace_id, session_id, bot_id, webhook_enabled, owner_user_id FROM cc_routines WHERE id = $1 AND org_id = $2",
+      [routineId, orgId]
+    );
     const row = res.rows[0];
     if (!row) {
       await this.audit.record({
@@ -722,6 +873,44 @@ export class RuntimeDataService {
     }
     if (row.workspace_id) {
       return this.rotateRoutineWebhookSecret(orgId, row.workspace_id, routineId, actor);
+    }
+    if (row.bot_id) {
+      if (!row.webhook_enabled) {
+        await this.audit.record({
+          orgId,
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          action: "routine.rotate_secret",
+          targetType: "routine",
+          targetId: routineId,
+          sourceIp: actor.sourceIp,
+          result: "denied",
+          detail: { reason: "webhook_disabled", botId: row.bot_id }
+        });
+        throw new HttpError(
+          409,
+          "WEBHOOK_DISABLED",
+          "Cannot rotate webhook secret because webhook trigger is disabled for this routine."
+        );
+      }
+      const newSecret = `whs_${randomTokenHex(24)}`;
+      const hash = sha256Hex(newSecret);
+      await this.db.query(
+        "UPDATE cc_routines SET webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2 AND org_id = $3 AND webhook_enabled = TRUE",
+        [hash, routineId, orgId]
+      );
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "routine.rotate_secret",
+        targetType: "routine",
+        targetId: routineId,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { botId: row.bot_id }
+      });
+      return { webhookSecret: newSecret };
     }
     if (!this.sandboxManager) {
       throw new HttpError(500, "SANDBOX_MANAGER_UNAVAILABLE", "沙箱管理器未初始化。");
@@ -774,14 +963,13 @@ export class RuntimeDataService {
 
     const newSecret = `whs_${randomTokenHex(24)}`;
     const hash = sha256Hex(newSecret);
-    await callSpaceRpc("routine.upsert", {
-      ...target,
-      webhookEnabled: true,
-      webhookSecret: newSecret
-    });
+    if (target.webhookSecret !== undefined) {
+      // 清除历史沙箱 SQLite 中遗留的明文密钥，不再向沙箱写入新明文
+      await callSpaceRpc("routine.upsert", stripRoutineWebhookSecret({ ...target, webhookEnabled: true }));
+    }
     await this.db.query(
-      "UPDATE cc_routines SET webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2 AND webhook_enabled = TRUE",
-      [hash, routineId]
+      "UPDATE cc_routines SET webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2 AND org_id = $3 AND webhook_enabled = TRUE",
+      [hash, routineId, orgId]
     );
     await this.audit.record({
       orgId,
@@ -848,15 +1036,17 @@ export class RuntimeDataService {
     const newSecret = `whs_${randomTokenHex(24)}`;
     const hash = sha256Hex(newSecret);
 
-    await this.callSandboxRpc(workspaceId, "routine.upsert", {
-      ...target,
-      webhookEnabled: true,
-      webhookSecret: newSecret
-    });
+    if (target.webhookSecret !== undefined) {
+      await this.callSandboxRpc(
+        workspaceId,
+        "routine.upsert",
+        stripRoutineWebhookSecret({ ...target, webhookEnabled: true })
+      );
+    }
 
     await this.db.query(
-      "UPDATE cc_routines SET webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2 AND webhook_enabled = TRUE",
-      [hash, routineId]
+      "UPDATE cc_routines SET webhook_secret_hash = $1, updated_at = NOW() WHERE id = $2 AND org_id = $3 AND webhook_enabled = TRUE",
+      [hash, routineId, orgId]
     );
 
     await this.audit.record({

@@ -48,6 +48,20 @@ export function sha256Hex(value: string): string {
   return crypto.createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+/**
+ * 使用常量时间比对验证明文凭证与存储的 SHA-256 十六进制哈希是否一致。
+ * @author ding.shichen
+ */
+export function verifySha256Hex(plaintext: string, expectedHex: string): boolean {
+  const normalizedExpected = expectedHex.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalizedExpected)) {
+    return false;
+  }
+  const actualBuf = crypto.createHash("sha256").update(plaintext, "utf8").digest();
+  const expectedBuf = Buffer.from(normalizedExpected, "hex");
+  return actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
 export function randomTokenHex(bytes = 32): string {
   return crypto.randomBytes(bytes).toString("hex");
 }
