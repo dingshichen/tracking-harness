@@ -1,0 +1,1792 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  Bot,
+  Compass,
+  Cpu,
+  Feather,
+  ListChecks,
+  Orbit,
+  Power,
+  PowerOff,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Square,
+  StopCircle,
+  Terminal,
+  Trash2,
+  X
+} from "lucide-react";
+import {
+  formatRoutineTimezoneLabel,
+  type AdminBotEffectItem,
+  type AdminBotRuntimeDetail,
+  type AdminBotSummary,
+  type AdminBotTicketDetail,
+  type AdminBotTicketItem,
+  type BotAvatar
+} from "@tracking-harness/protocol";
+import { Button, Select, Switch } from "@tracking-harness/ui/primitives";
+import type { AdminControlCenterClient } from "../api/admin-client.js";
+import {
+  formatAdminBotHealthIssueLabel,
+  formatAdminBotStatusLabel,
+  formatBotAssignmentStateLabel,
+  formatBotBgJobKindLabel,
+  formatBotBgJobStatusLabel,
+  formatBotDecisionKindLabel,
+  formatBotEffectKindLabel,
+  formatBotOutboxKindLabel,
+  formatBotOutboxStatusLabel,
+  formatBotReportStateLabel,
+  formatBotRoutineStatusLabel,
+  formatBotTicketStateLabel,
+  formatBotTraceLevelLabel,
+  formatBotTraceRoleLabel,
+  formatLlmLogStatusLabel,
+  formatRuntimeModeLabel,
+  formatSandboxStatusLabel,
+  getBotTicketStateTone
+} from "../utils/labels.js";
+import {
+  PanelCard,
+  StatCard,
+  StatusBadge,
+  formatDateTime,
+  formatTokens,
+  useBusyGuard
+} from "./AdminPrimitives.js";
+import { useAdminToast } from "./AdminToast.js";
+
+const AUTO_REFRESH_INTERVAL_MS = 10_000;
+
+const PRESET_ICON_MAP = {
+  spark: Sparkles,
+  bot: Bot,
+  compass: Compass,
+  feather: Feather,
+  terminal: Terminal,
+  planet: Orbit
+} as const;
+
+const AVATAR_TONE_CLASS_MAP: Record<string, string> = {
+  terracotta: "bot-avatar-tone-terracotta",
+  ocean: "bot-avatar-tone-ocean",
+  sage: "bot-avatar-tone-sage",
+  amber: "bot-avatar-tone-amber",
+  plum: "bot-avatar-tone-plum",
+  slate: "bot-avatar-tone-slate"
+};
+
+export const BotBadgeIcon: React.FC<{ avatar?: BotAvatar | null }> = ({ avatar }) => {
+  const presetId = avatar?.kind === "preset" ? avatar.presetId : "bot";
+  const colorId = avatar?.kind === "preset" ? avatar.color : "slate";
+  const Icon = PRESET_ICON_MAP[presetId] ?? Bot;
+  const toneClass = AVATAR_TONE_CLASS_MAP[colorId] ?? "bg-accent-soft text-accent";
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${toneClass}`}
+    >
+      <Icon className="h-3.5 w-3.5" />
+    </span>
+  );
+};
+
+export interface InlineBotConfirmBarProps {
+  bot: Pick<AdminBotSummary, "id" | "name" | "ownerDisplayName">;
+  action: "disable" | "delete";
+  busy: boolean;
+  testId: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+export const InlineBotConfirmBar: React.FC<InlineBotConfirmBarProps> = ({
+  bot,
+  action,
+  busy,
+  testId,
+  onConfirm,
+  onCancel
+}) => {
+  const isDelete = action === "delete";
+  const message = isDelete
+    ? `删除 Bot「${bot.name}」（所属人：${bot.ownerDisplayName}）：将永久删除该 Bot 定义，不可恢复；与它的一对一对话会一并删除，并从所在群聊移出。`
+    : `停用「${bot.name}」（所属人：${bot.ownerDisplayName}）后，成员不能再与它聊天，群聊也不再处理它的新消息，创建者不能自行解除停用。`;
+
+  return (
+    <div
+      data-testid={testId}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-xs"
+    >
+      <span className="text-fg-secondary">{message}</span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button
+          variant="dangerSolid"
+          size="xs"
+          disabled={busy}
+          aria-label={isDelete ? `确认删除 Bot ${bot.name}` : `确认停用 Bot ${bot.name}`}
+          onClick={onConfirm}
+          className="whitespace-nowrap"
+        >
+          {isDelete ? "删除 Bot" : "确认停用"}
+        </Button>
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={busy}
+          onClick={onCancel}
+          className="whitespace-nowrap font-normal"
+        >
+          取消
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * 单个任务工单的完整排障详情卡片（含触发原文、任务目标、执行轮次汇报、投递错误、关联队列与发件箱）。
+ * @author ding.shichen
+ */
+export const BotTicketDetailPanel: React.FC<{
+  detail: AdminBotTicketDetail | null;
+  loading: boolean;
+  canWrite: boolean;
+  busy: boolean;
+  onClose: () => void;
+  onStop?: (ticket: AdminBotTicketDetail) => void;
+  onRetry?: (ticket: AdminBotTicketDetail) => void;
+  onRetryEffect?: (effect: AdminBotEffectItem) => void;
+  onDiscardEffect?: (effect: AdminBotEffectItem) => void;
+}> = ({
+  detail,
+  loading,
+  canWrite,
+  busy,
+  onClose,
+  onStop,
+  onRetry,
+  onRetryEffect,
+  onDiscardEffect
+}) => {
+  if (!loading && !detail) return null;
+
+  const isEnded = Boolean(detail?.ended);
+  return (
+    <PanelCard
+      data-testid="admin-bot-ticket-detail-panel"
+      title={detail ? `任务排障详情 · ${detail.title}` : "任务排障详情"}
+      actions={
+        <div className="flex items-center gap-1.5">
+          {canWrite && detail && !isEnded && onStop && (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              aria-label={`停止任务 ${detail.title}`}
+              onClick={() => onStop(detail)}
+              className="gap-1 bg-sidebar px-2.5 font-normal text-warn hover:bg-warn/10"
+            >
+              <StopCircle className="h-3 w-3" />
+              <span>停止任务</span>
+            </Button>
+          )}
+          {canWrite && detail && detail.canRetry && detail.botStatus === "active" && onRetry && (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={busy}
+              aria-label={`重试任务 ${detail.title}`}
+              onClick={() => onRetry(detail)}
+              className="gap-1 bg-sidebar px-2.5 font-normal text-accent hover:bg-hover"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>重试任务</span>
+            </Button>
+          )}
+          <button
+            type="button"
+            aria-label="关闭任务排障详情"
+            onClick={onClose}
+            className="rounded-lg px-2 py-1 text-xs text-fg-secondary hover:bg-hover hover:text-fg"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      }
+    >
+      {loading && !detail ? (
+        <div className="py-4 text-xs text-fg-muted">加载任务详情中...</div>
+      ) : (
+        detail && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <div className="text-[11px] text-fg-muted">任务状态</div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <StatusBadge
+                    tone={getBotTicketStateTone(detail.state)}
+                    label={formatBotTicketStateLabel(detail.state)}
+                  />
+                  <span className="font-code text-[11px] text-fg-muted">{detail.shortName}</span>
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-fg-muted">所属 Bot / 发起人</div>
+                <div className="mt-1 font-medium text-fg">{detail.botName}</div>
+                <div className="text-[11px] text-fg-muted">发起人：{detail.requestedBy || "未知"}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-fg-muted">创建 / 更新时间</div>
+                <div className="mt-1 text-fg-secondary">{formatDateTime(detail.createdAt)}</div>
+                <div className="text-[11px] text-fg-muted">{formatDateTime(detail.updatedAt)}</div>
+              </div>
+              <div>
+                <div className="text-[11px] text-fg-muted">任务标识 / 待投递输入</div>
+                <div className="font-code mt-1 truncate text-[11px] text-fg-secondary" title={detail.ticketId}>
+                  {detail.ticketId}
+                </div>
+                <div className="text-[11px] text-fg-muted">待投递输入：{detail.undeliveredCount} 条</div>
+              </div>
+            </div>
+
+            {detail.deliveryError && (
+              <div
+                data-testid="ticket-delivery-error-box"
+                className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-danger"
+              >
+                <div className="font-medium">
+                  投递异常（{formatDateTime(detail.deliveryError.at)}）
+                </div>
+                <div className="mt-1 whitespace-pre-wrap break-all font-code text-[11px]">
+                  {detail.deliveryError.error}
+                </div>
+              </div>
+            )}
+
+            {detail.attention && (
+              <div className="rounded-xl border border-warn/30 bg-warn/10 px-3 py-2">
+                <div className="font-medium text-warn">待回答问题</div>
+                <div className="mt-1 whitespace-pre-wrap text-fg">{detail.attention.question}</div>
+              </div>
+            )}
+
+            {detail.ended && (
+              <div className="rounded-xl border border-subtle bg-sidebar px-3 py-2 text-fg-secondary">
+                <span className="font-medium text-fg">
+                  已结束（{formatBotTicketStateLabel(detail.ended.outcome)}）
+                </span>
+                <span className="ml-2 text-[11px] text-fg-muted">
+                  {formatDateTime(detail.ended.at)} · 来源：{detail.ended.by === "human" ? "人工" : "执行器"}
+                </span>
+                {detail.ended.reason && (
+                  <div className="mt-1 text-fg-secondary">原因：{detail.ended.reason}</div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div>
+                <div className="text-[11px] text-fg-muted">任务目标</div>
+                <div
+                  data-testid="ticket-detail-scope"
+                  className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2 leading-relaxed text-fg"
+                >
+                  {detail.scope || "—"}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-fg-muted">触发原文</div>
+                <div
+                  data-testid="ticket-detail-origin-text"
+                  className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2 leading-relaxed text-fg"
+                >
+                  {detail.originText || "—"}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-fg-muted">
+                执行轮次与 Worker 汇报（{detail.assignments.length}）
+              </div>
+              {detail.assignments.length === 0 ? (
+                <div className="text-fg-muted">暂无执行轮次记录</div>
+              ) : (
+                <div className="space-y-2">
+                  {detail.assignments.map((a, idx) => (
+                    <div
+                      key={a.id}
+                      className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-code text-[11px] font-medium text-fg">
+                            第 {idx + 1} 轮 · {a.id}
+                          </span>
+                          <StatusBadge
+                            tone={
+                              a.state === "running"
+                                ? "accent"
+                                : a.report?.state === "failed" || a.report?.state === "blocked"
+                                  ? "danger"
+                                  : a.report?.state === "ready"
+                                    ? "success"
+                                    : "neutral"
+                            }
+                            label={formatBotAssignmentStateLabel(a.state)}
+                          />
+                          {a.report && (
+                            <StatusBadge
+                              tone={
+                                a.report.state === "failed" || a.report.state === "blocked"
+                                  ? "danger"
+                                  : a.report.state === "ready"
+                                    ? "success"
+                                    : a.report.state === "waiting"
+                                      ? "warn"
+                                      : "neutral"
+                              }
+                              label={`汇报：${formatBotReportStateLabel(a.report.state)}`}
+                            />
+                          )}
+                        </div>
+                        <div className="text-[11px] text-fg-muted">
+                          创建 {formatDateTime(a.createdAt)}
+                          {a.startedAt ? ` · 开始 ${formatDateTime(a.startedAt)}` : ""}
+                          {a.endedAt ? ` · 结束 ${formatDateTime(a.endedAt)}` : ""}
+                        </div>
+                      </div>
+                      {a.endedReason && (
+                        <div className="mt-1 text-[11px] text-fg-secondary">
+                          结束原因：{a.endedReason}
+                        </div>
+                      )}
+                      {a.report?.summary && (
+                        <div className="mt-1.5 whitespace-pre-wrap rounded-lg bg-elevated px-2.5 py-1.5 text-fg">
+                          {a.report.summary}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {detail.relatedEffects.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-[11px] font-medium text-fg-muted">
+                  关联副作用队列（{detail.relatedEffects.length}）
+                </div>
+                <div className="space-y-1.5">
+                  {detail.relatedEffects.map((eff) => (
+                    <div
+                      key={`${eff.kind}:${eff.key}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge
+                            tone={eff.exhausted ? "danger" : eff.lastError ? "warn" : "neutral"}
+                            label={formatBotEffectKindLabel(eff.kind)}
+                          />
+                          <span className="font-code text-[11px] text-fg-secondary">{eff.key}</span>
+                          <span className="font-code text-[11px] text-fg-muted">
+                            尝试 {eff.attempts}/{eff.maxAttempts}
+                          </span>
+                          {eff.exhausted && <StatusBadge tone="danger" label="已耗尽" />}
+                        </div>
+                        {eff.lastError && (
+                          <div className="mt-1 break-all font-code text-[11px] text-danger">
+                            {eff.lastError}
+                          </div>
+                        )}
+                      </div>
+                      {canWrite && onRetryEffect && onDiscardEffect && (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => onRetryEffect(eff)}
+                            className="bg-elevated px-2 font-normal text-accent"
+                          >
+                            重试
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            disabled={busy}
+                            onClick={() => onDiscardEffect(eff)}
+                            className="font-normal"
+                          >
+                            丢弃
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {detail.relatedOutbox.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-[11px] font-medium text-fg-muted">
+                  关联发件箱消息（{detail.relatedOutbox.length}）
+                </div>
+                <div className="space-y-1.5">
+                  {detail.relatedOutbox.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <StatusBadge
+                            tone={
+                              item.status === "sent"
+                                ? "success"
+                                : item.status === "dropped"
+                                  ? "danger"
+                                  : "warn"
+                            }
+                            label={formatBotOutboxStatusLabel(item.status)}
+                          />
+                          <span className="text-[11px] text-fg-muted">
+                            {formatBotOutboxKindLabel(item.kind)}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-fg-muted">
+                          {formatDateTime(item.createdAt)}
+                        </span>
+                      </div>
+                      <div className="mt-1 whitespace-pre-wrap text-fg">{item.text}</div>
+                      {item.droppedReason && (
+                        <div className="mt-1 font-code text-[11px] text-danger">
+                          丢弃原因：{item.droppedReason}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      )}
+    </PanelCard>
+  );
+};
+
+type BotDetailTabId = "overview" | "tickets" | "queues" | "diagnostics";
+type TicketFilterGroup = "all" | "active" | "attention" | "error" | "ended";
+
+function matchesTicketGroup(state: string, group: TicketFilterGroup): boolean {
+  if (group === "all") return true;
+  if (group === "attention") return state === "person/answer" || state === "person/review";
+  if (group === "error") {
+    return state === "person/failed" || state === "person/blocked" || state === "person/delivery";
+  }
+  if (group === "ended") {
+    return (
+      state === "completed" ||
+      state === "merged" ||
+      state === "closed" ||
+      state === "dropped" ||
+      state === "stopped"
+    );
+  }
+  return !matchesTicketGroup(state, "ended");
+}
+
+/**
+ * 单个 Bot 宽屏二级运行态与故障排查视图（4 个 Tab：概览与资料 / 任务工单 / 队列与决策 / 沙箱与模型诊断）。
+ * @author ding.shichen
+ */
+export const BotDetailView: React.FC<{
+  client: AdminControlCenterClient;
+  botId: string;
+  initialBotName?: string;
+  initialTab?: BotDetailTabId;
+  initialTicketId?: string | null;
+  canWrite: boolean;
+  onBack: () => void;
+  onBotMutated: () => void;
+  onBotDeleted: () => void;
+}> = ({
+  client,
+  botId,
+  initialBotName,
+  initialTab = "overview",
+  initialTicketId = null,
+  canWrite,
+  onBack,
+  onBotMutated,
+  onBotDeleted
+}) => {
+  const [detail, setDetail] = useState<AdminBotRuntimeDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<BotDetailTabId>(initialTab);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [ticketGroup, setTicketGroup] = useState<TicketFilterGroup>("all");
+  const [traceOnlyErrors, setTraceOnlyErrors] = useState(false);
+
+  const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
+  const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<"disable" | "delete" | null>(null);
+
+  const reqSeqRef = useRef(0);
+  const ticketReqSeqRef = useRef(0);
+  const busy = useBusyGuard();
+  const toast = useAdminToast();
+
+  const loadDetail = async (silent = false) => {
+    const seq = ++reqSeqRef.current;
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
+    try {
+      const res = await client.getBotRuntimeDetail(botId);
+      if (seq !== reqSeqRef.current) return;
+      setDetail(res);
+      setError(null);
+    } catch (err) {
+      if (seq !== reqSeqRef.current) return;
+      if (!silent) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (seq === reqSeqRef.current && !silent) {
+        setLoading(false);
+      }
+    }
+  };
+
+  const openTicketDetail = async (ticketId: string) => {
+    const seq = ++ticketReqSeqRef.current;
+    setTicketDetailLoading(true);
+    try {
+      const res = await client.getBotTicketDetail(botId, ticketId);
+      if (seq !== ticketReqSeqRef.current) return;
+      setSelectedTicketDetail(res);
+    } catch (err) {
+      if (seq !== ticketReqSeqRef.current) return;
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === ticketReqSeqRef.current) {
+        setTicketDetailLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    setSelectedTicketDetail(null);
+    setPendingConfirm(null);
+    setActiveTab(initialTab);
+    void loadDetail(false);
+    if (initialTicketId) {
+      setActiveTab("tickets");
+      void openTicketDetail(initialTicketId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [botId, initialTicketId]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      if (pendingConfirm || busy.isBusy(botId)) return;
+      void loadDetail(true);
+    }, AUTO_REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRefresh, botId, pendingConfirm]);
+
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPendingConfirm(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [pendingConfirm]);
+
+  const handleStopTicket = async (ticket: Pick<AdminBotTicketItem, "ticketId" | "title">) => {
+    if (!canWrite) return;
+    await busy.run(`ticket:${ticket.ticketId}`, async () => {
+      try {
+        await client.stopBotTicket(botId, ticket.ticketId);
+        toast.success(`已停止任务「${ticket.title}」`);
+        await loadDetail(true);
+        if (selectedTicketDetail?.ticketId === ticket.ticketId) {
+          await openTicketDetail(ticket.ticketId);
+        }
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleRetryTicket = async (ticket: Pick<AdminBotTicketItem, "ticketId" | "title">) => {
+    if (!canWrite) return;
+    await busy.run(`ticket:${ticket.ticketId}`, async () => {
+      try {
+        await client.retryBotTicket(botId, ticket.ticketId);
+        toast.success(`已重新调度任务「${ticket.title}」`);
+        await loadDetail(true);
+        if (selectedTicketDetail?.ticketId === ticket.ticketId) {
+          await openTicketDetail(ticket.ticketId);
+        }
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleRetryEffect = async (eff: AdminBotEffectItem) => {
+    if (!canWrite) return;
+    await busy.run(`effect:${eff.kind}:${eff.key}`, async () => {
+      try {
+        await client.retryBotEffect(botId, eff.kind, eff.key);
+        toast.success(`已重置并重试队列项（${formatBotEffectKindLabel(eff.kind)}）`);
+        await loadDetail(true);
+        if (selectedTicketDetail) {
+          await openTicketDetail(selectedTicketDetail.ticketId);
+        }
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleDiscardEffect = async (eff: AdminBotEffectItem) => {
+    if (!canWrite) return;
+    await busy.run(`effect:${eff.kind}:${eff.key}`, async () => {
+      try {
+        await client.discardBotEffect(botId, eff.kind, eff.key);
+        toast.success(`已丢弃队列项（${formatBotEffectKindLabel(eff.kind)}）`);
+        await loadDetail(true);
+        if (selectedTicketDetail) {
+          await openTicketDetail(selectedTicketDetail.ticketId);
+        }
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleStopSandbox = async () => {
+    if (!canWrite) return;
+    await busy.run("sandbox:stop", async () => {
+      try {
+        await client.stopBotSandbox(botId);
+        toast.success("已停止 Bot 沙箱实例");
+        await loadDetail(true);
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleRestartSandbox = async () => {
+    if (!canWrite) return;
+    await busy.run("sandbox:restart", async () => {
+      try {
+        await client.restartBotSandbox(botId);
+        toast.success("已重启 Bot 沙箱实例");
+        await loadDetail(true);
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleStopRouter = async () => {
+    if (!canWrite) return;
+    await busy.run("router:stop", async () => {
+      try {
+        const res = await client.stopBotRouter(botId);
+        toast.success(res.stopped ? "已中止正在运行的 Router 会话" : "当前无运行中的 Router 会话");
+        await loadDetail(true);
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleDisable = async () => {
+    if (!canWrite || !detail) return;
+    await busy.run(botId, async () => {
+      try {
+        await client.disableBot(botId);
+        setPendingConfirm(null);
+        toast.success(`已停用 Bot「${detail.profile.name}」`);
+        await loadDetail(true);
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleEnable = async () => {
+    if (!canWrite || !detail) return;
+    await busy.run(botId, async () => {
+      try {
+        await client.enableBot(botId);
+        toast.success(`已重新启用 Bot「${detail.profile.name}」`);
+        await loadDetail(true);
+        onBotMutated();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleDelete = async () => {
+    if (!canWrite || !detail) return;
+    await busy.run(botId, async () => {
+      try {
+        await client.deleteBot(botId);
+        setPendingConfirm(null);
+        toast.success(`已删除 Bot「${detail.profile.name}」`);
+        onBotDeleted();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const botName = detail?.profile.name ?? initialBotName ?? "Bot 详情";
+  const filteredTickets = (detail?.tickets ?? []).filter((t) =>
+    matchesTicketGroup(t.state, ticketGroup)
+  );
+  const filteredTraces = (detail?.sandboxDiagnostics.recentEvents ?? []).filter((ev) =>
+    traceOnlyErrors ? ev.level === "error" || ev.level === "warn" : true
+  );
+
+  const tabs: Array<{ id: BotDetailTabId; label: string; count?: number }> = [
+    { id: "overview", label: "概览与资料" },
+    { id: "tickets", label: "任务工单", count: detail?.tickets.length },
+    {
+      id: "queues",
+      label: "队列与决策",
+      count: detail ? detail.effects.length + detail.outbox.filter((o) => o.status !== "sent").length : undefined
+    },
+    { id: "diagnostics", label: "沙箱与模型诊断" }
+  ];
+
+  return (
+    <div className="space-y-4" data-testid="admin-bot-detail-view">
+      {/* 顶部面包屑与控制栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="返回 Bot 列表"
+            onClick={onBack}
+            className="gap-1 bg-elevated px-2.5 font-normal text-fg"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>返回</span>
+          </Button>
+          <span className="text-xs text-fg-muted">/</span>
+          {detail && <BotBadgeIcon avatar={detail.profile.avatar} />}
+          <h1 className="font-editorial truncate text-xl font-semibold">{botName}</h1>
+          {detail?.profile.status === "disabled" && (
+            <StatusBadge tone="neutral" label={formatAdminBotStatusLabel("disabled")} />
+          )}
+          {detail?.profile.status === "active" && detail.runtime.isWorking && (
+            <StatusBadge tone="accent" label="工作中" />
+          )}
+          {detail?.profile.status === "active" && detail.profile.healthIssue && (
+            <StatusBadge
+              tone="danger"
+              label={formatAdminBotHealthIssueLabel(detail.profile.healthIssue)}
+            />
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-xs text-fg-secondary">
+            <Switch
+              checked={autoRefresh}
+              onCheckedChange={setAutoRefresh}
+              aria-label="开启详情页自动刷新"
+            />
+            <span>自动刷新</span>
+          </label>
+          <Button
+            variant="secondary"
+            size="md"
+            disabled={loading}
+            onClick={() => void loadDetail(false)}
+            className="px-3 py-1.5 font-normal"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
+          {error}
+        </div>
+      )}
+
+      {loading && !detail ? (
+        <PanelCard>
+          <div className="py-8 text-center text-xs text-fg-muted">加载 Bot 运行态与排障数据中...</div>
+        </PanelCard>
+      ) : (
+        detail && (
+          <>
+            {canWrite && pendingConfirm && (
+              <InlineBotConfirmBar
+                bot={detail.profile}
+                action={pendingConfirm}
+                busy={busy.isBusy(botId)}
+                testId={`bot-detail-${pendingConfirm}-confirm-${botId}`}
+                onConfirm={() => {
+                  if (pendingConfirm === "delete") void handleDelete();
+                  else void handleDisable();
+                }}
+                onCancel={() => setPendingConfirm(null)}
+              />
+            )}
+
+            {/* 顶部 4 指标概览 */}
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <StatCard
+                label="沙箱与 Router 状态"
+                value={formatSandboxStatusLabel(detail.runtime.sandboxStatus)}
+                hint={detail.runtime.routerRunning ? "Router 正在评估" : "Router 待命"}
+                tone={
+                  detail.runtime.sandboxStatus === "error"
+                    ? "danger"
+                    : detail.runtime.sandboxStatus === "running"
+                      ? "success"
+                      : "default"
+                }
+              />
+              <StatCard
+                label="进行中 / 活跃任务"
+                value={`${detail.runtime.workingTicketCount + detail.runtime.queuedTicketCount} / ${detail.runtime.activeTicketCount}`}
+                hint={
+                  detail.runtime.attentionTicketCount > 0
+                    ? `待处理：${detail.runtime.attentionTicketCount} 条`
+                    : `最大并发槽位：${detail.runtimeConfig.maxWorkers}`
+                }
+                tone={detail.runtime.workingTicketCount > 0 ? "accent" : "default"}
+              />
+              <StatCard
+                label="异常任务 / 失败队列"
+                value={`${detail.runtime.errorTicketCount} / ${detail.runtime.failedEffectCount}`}
+                hint={
+                  detail.runtime.droppedOutboxCount > 0
+                    ? `丢弃消息：${detail.runtime.droppedOutboxCount} 条`
+                    : `队列待处理：${detail.runtime.pendingEffectCount} 条`
+                }
+                tone={
+                  detail.runtime.errorTicketCount > 0 || detail.runtime.failedEffectCount > 0
+                    ? "danger"
+                    : "default"
+                }
+              />
+              <StatCard
+                label="沙箱诊断 / 例行任务"
+                value={detail.sandboxDiagnostics.reachable ? "在线" : "离线"}
+                hint={`启用例行任务：${detail.runtime.activeRoutineCount} 条`}
+                tone={detail.sandboxDiagnostics.reachable ? "success" : "default"}
+              />
+            </div>
+
+            {detail.runtime.lastError && (
+              <div
+                data-testid="bot-detail-last-error-banner"
+                className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">
+                    最近故障摘要
+                    {detail.runtime.lastErrorAt && (
+                      <span className="ml-2 font-normal text-[11px]">
+                        {formatDateTime(detail.runtime.lastErrorAt)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 break-all font-code text-[11px]">
+                    {detail.runtime.lastError}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 4 个分段 Tab */}
+            <div
+              role="tablist"
+              aria-label="Bot 详情分区"
+              className="flex flex-wrap items-center gap-1.5 border-b border-subtle pb-2"
+            >
+              {tabs.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`bot-detail-tab-${tab.id}`}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? "bg-accent-soft text-accent"
+                        : "text-fg-secondary hover:bg-hover hover:text-fg"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {tab.count !== undefined && tab.count > 0 && (
+                      <span className="font-code ml-1.5 text-[11px] opacity-80">{tab.count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Tab 1: 概览与资料 */}
+            {activeTab === "overview" && (
+              <div className="space-y-4" data-testid="admin-bot-profile-panel">
+                <PanelCard
+                  title="基础资料与运行配置"
+                  actions={
+                    canWrite ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          disabled={busy.isBusy("router:stop")}
+                          aria-label={`中止 Router ${detail.profile.name}`}
+                          onClick={() => void handleStopRouter()}
+                          className="gap-1 font-normal"
+                        >
+                          <Square className="h-3 w-3" />
+                          <span>中止 Router</span>
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          disabled={busy.isBusy("sandbox:stop")}
+                          aria-label={`停止沙箱 ${detail.profile.name}`}
+                          onClick={() => void handleStopSandbox()}
+                          className="gap-1 font-normal"
+                        >
+                          <StopCircle className="h-3 w-3" />
+                          <span>停止沙箱</span>
+                        </Button>
+                        {detail.profile.status === "active" && (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={busy.isBusy("sandbox:restart")}
+                            aria-label={`重启沙箱 ${detail.profile.name}`}
+                            onClick={() => void handleRestartSandbox()}
+                            className="gap-1 font-normal"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>重启沙箱</span>
+                          </Button>
+                        )}
+                        {detail.profile.status === "active" ? (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={busy.isBusy(botId)}
+                            aria-label={`在资料页停用 Bot ${detail.profile.name}`}
+                            onClick={() => setPendingConfirm("disable")}
+                            className="gap-1 bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
+                          >
+                            <PowerOff className="h-3 w-3" />
+                            <span>停用</span>
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={busy.isBusy(botId)}
+                            aria-label={`在资料页启用 Bot ${detail.profile.name}`}
+                            onClick={() => void handleEnable()}
+                            className="gap-1 bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
+                          >
+                            <Power className="h-3 w-3" />
+                            <span>启用</span>
+                          </Button>
+                        )}
+                        <Button
+                          variant="danger"
+                          size="xs"
+                          disabled={busy.isBusy(botId)}
+                          aria-label={`在资料页删除 Bot ${detail.profile.name}`}
+                          onClick={() => setPendingConfirm("delete")}
+                          className="gap-1 font-normal"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>删除</span>
+                        </Button>
+                      </div>
+                    ) : undefined
+                  }
+                >
+                  <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                    <div>
+                      <div className="text-[11px] text-fg-muted">所属人</div>
+                      <div className="mt-1 font-medium text-fg">{detail.profile.ownerDisplayName}</div>
+                      <div className="font-code text-[11px] text-fg-muted">
+                        {detail.profile.ownerEmail} · 共 {detail.profile.ownerBotCount} 只 Bot
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-fg-muted">运行空间 ID / 策略版本</div>
+                      <div className="font-code mt-1 truncate text-[11px] text-fg" title={detail.runtimeSpaceId}>
+                        {detail.runtimeSpaceId}
+                      </div>
+                      <div className="text-[11px] text-fg-muted">
+                        策略 {detail.runtimeConfig.policyVersion} · 个人连接
+                        {detail.allowOwnerConnections ? "允许" : "关闭"}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-fg-muted">Router / Worker 模型</div>
+                      <div className="font-code mt-1 text-[11px] text-fg">
+                        Router：{detail.runtimeConfig.routerModelId || "默认"}
+                      </div>
+                      <div className="font-code text-[11px] text-fg-muted">
+                        Worker：{detail.runtimeConfig.workerModelId || "默认"}（并发上限 {detail.runtimeConfig.maxWorkers}）
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-fg-muted">创建时间</div>
+                      <div className="mt-1 text-fg-secondary">{formatDateTime(detail.profile.createdAt)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-fg-muted">最近更新 / 最近活跃</div>
+                      <div className="mt-1 text-fg-secondary">{formatDateTime(detail.profile.updatedAt)}</div>
+                      {detail.runtime.lastActivityAt && (
+                        <div className="text-[11px] text-fg-muted">
+                          活跃于 {formatDateTime(detail.runtime.lastActivityAt)}
+                        </div>
+                      )}
+                    </div>
+                    {detail.profile.status === "disabled" && detail.profile.disabledAt && (
+                      <div>
+                        <div className="text-[11px] text-fg-muted">停用时间</div>
+                        <div className="mt-1 text-fg-secondary">
+                          {formatDateTime(detail.profile.disabledAt)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {detail.profile.instructions?.trim() && (
+                    <div className="mt-4" data-testid="admin-bot-profile-instructions">
+                      <div className="text-[11px] text-fg-muted">职责</div>
+                      <div className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs leading-relaxed text-fg">
+                        {detail.profile.instructions.trim()}
+                      </div>
+                    </div>
+                  )}
+
+                  {detail.memoryContent?.trim() && (
+                    <div className="mt-4" data-testid="admin-bot-profile-memory">
+                      <div className="text-[11px] text-fg-muted">长期记忆</div>
+                      <div className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs leading-relaxed text-fg">
+                        {detail.memoryContent.trim()}
+                      </div>
+                    </div>
+                  )}
+                </PanelCard>
+              </div>
+            )}
+
+            {/* Tab 2: 任务工单 */}
+            {activeTab === "tickets" && (
+              <div className="space-y-4" data-testid="admin-bot-tickets-tab">
+                <PanelCard
+                  title={`任务工单（${filteredTickets.length}）`}
+                  actions={
+                    <Select
+                      aria-label="按任务状态筛选"
+                      surface="composer"
+                      controlSize="sm"
+                      alignWidth="content"
+                      value={ticketGroup}
+                      onValueChange={(v) => setTicketGroup(v as TicketFilterGroup)}
+                      options={[
+                        { value: "all", label: "全部状态" },
+                        { value: "active", label: "进行中" },
+                        { value: "attention", label: "待回答 / 待验收" },
+                        { value: "error", label: "异常 / 失败" },
+                        { value: "ended", label: "已结束" }
+                      ]}
+                    />
+                  }
+                >
+                  {filteredTickets.length === 0 ? (
+                    <div className="py-4 text-xs text-fg-muted">暂无匹配的任务工单</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-subtle text-fg-muted">
+                            <th className="py-2 pr-3 font-medium">任务</th>
+                            <th className="py-2 pr-3 font-medium">状态</th>
+                            <th className="py-2 pr-3 font-medium">进展 / 报错</th>
+                            <th className="py-2 pr-3 font-medium">轮次</th>
+                            <th className="py-2 pr-3 font-medium">更新时间</th>
+                            <th className="py-2 font-medium">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredTickets.map((t) => {
+                            const rowBusy = busy.isBusy(`ticket:${t.ticketId}`);
+                            return (
+                              <tr
+                                key={t.ticketId}
+                                data-testid={`bot-detail-ticket-row-${t.ticketId}`}
+                                className="border-b border-subtle"
+                              >
+                                <td className="py-2.5 pr-3">
+                                  <button
+                                    type="button"
+                                    onClick={() => void openTicketDetail(t.ticketId)}
+                                    className="text-left font-medium text-fg hover:text-accent hover:underline"
+                                  >
+                                    {t.title}
+                                  </button>
+                                  <div className="font-code text-[11px] text-fg-muted">
+                                    {t.shortName} · {t.ticketId}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 pr-3">
+                                  <StatusBadge
+                                    tone={getBotTicketStateTone(t.state)}
+                                    label={formatBotTicketStateLabel(t.state)}
+                                  />
+                                </td>
+                                <td className="max-w-xs py-2.5 pr-3">
+                                  {t.deliveryError ? (
+                                    <div className="truncate font-code text-[11px] text-danger" title={t.deliveryError.error}>
+                                      {t.deliveryError.error}
+                                    </div>
+                                  ) : t.attention ? (
+                                    <div className="truncate text-warn" title={t.attention.question}>
+                                      {t.attention.question}
+                                    </div>
+                                  ) : t.preview ? (
+                                    <div className="truncate text-fg-secondary" title={t.preview}>
+                                      {t.preview}
+                                    </div>
+                                  ) : (
+                                    <span className="text-fg-muted">—</span>
+                                  )}
+                                </td>
+                                <td className="font-code py-2.5 pr-3 text-fg-secondary">
+                                  {t.assignmentCount}
+                                </td>
+                                <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                                  {formatDateTime(t.updatedAt)}
+                                </td>
+                                <td className="py-2.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => void openTicketDetail(t.ticketId)}
+                                      className="bg-sidebar px-2 font-normal text-fg"
+                                    >
+                                      排查
+                                    </Button>
+                                    {canWrite && !t.ended && (
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        disabled={rowBusy}
+                                        aria-label={`停止任务 ${t.title}`}
+                                        onClick={() => void handleStopTicket(t)}
+                                        className="bg-sidebar px-2 font-normal text-warn hover:bg-warn/10"
+                                      >
+                                        停止
+                                      </Button>
+                                    )}
+                                    {canWrite && t.canRetry && detail.profile.status === "active" && (
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        disabled={rowBusy}
+                                        aria-label={`重试任务 ${t.title}`}
+                                        onClick={() => void handleRetryTicket(t)}
+                                        className="bg-sidebar px-2 font-normal text-accent"
+                                      >
+                                        重试
+                                      </Button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </PanelCard>
+
+                <BotTicketDetailPanel
+                  detail={selectedTicketDetail}
+                  loading={ticketDetailLoading}
+                  canWrite={canWrite}
+                  busy={
+                    selectedTicketDetail
+                      ? busy.isBusy(`ticket:${selectedTicketDetail.ticketId}`)
+                      : false
+                  }
+                  onClose={() => setSelectedTicketDetail(null)}
+                  onStop={(t) => void handleStopTicket(t)}
+                  onRetry={(t) => void handleRetryTicket(t)}
+                  onRetryEffect={(e) => void handleRetryEffect(e)}
+                  onDiscardEffect={(e) => void handleDiscardEffect(e)}
+                />
+              </div>
+            )}
+
+            {/* Tab 3: 队列与决策 */}
+            {activeTab === "queues" && (
+              <div className="space-y-4" data-testid="admin-bot-queues-tab">
+                <PanelCard title={`副作用队列（${detail.effects.length}）`}>
+                  {detail.effects.length === 0 ? (
+                    <div className="py-3 text-xs text-fg-muted">队列为空</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-subtle text-fg-muted">
+                            <th className="py-2 pr-3 font-medium">类型 / 键值</th>
+                            <th className="py-2 pr-3 font-medium">重试进度</th>
+                            <th className="py-2 pr-3 font-medium">最新报错</th>
+                            <th className="py-2 pr-3 font-medium">下次调度</th>
+                            {canWrite && <th className="py-2 font-medium">操作</th>}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.effects.map((eff) => {
+                            const effBusy = busy.isBusy(`effect:${eff.kind}:${eff.key}`);
+                            return (
+                              <tr
+                                key={`${eff.kind}:${eff.key}`}
+                                data-testid={`bot-effect-row-${eff.kind}-${eff.key}`}
+                                className="border-b border-subtle"
+                              >
+                                <td className="py-2 pr-3">
+                                  <div className="flex items-center gap-1.5">
+                                    <StatusBadge
+                                      tone={eff.exhausted ? "danger" : eff.lastError ? "warn" : "neutral"}
+                                      label={formatBotEffectKindLabel(eff.kind)}
+                                    />
+                                    {eff.exhausted && <StatusBadge tone="danger" label="死信" />}
+                                  </div>
+                                  <div className="font-code mt-0.5 text-[11px] text-fg-muted">
+                                    {eff.key}
+                                  </div>
+                                </td>
+                                <td className="font-code py-2 pr-3 text-fg-secondary">
+                                  {eff.attempts} / {eff.maxAttempts}
+                                  {eff.leaseOwner && (
+                                    <div className="text-[11px] text-fg-muted">租约中</div>
+                                  )}
+                                </td>
+                                <td className="max-w-md py-2 pr-3">
+                                  {eff.lastError ? (
+                                    <div className="break-all font-code text-[11px] text-danger">
+                                      {eff.lastError}
+                                    </div>
+                                  ) : (
+                                    <span className="text-fg-muted">—</span>
+                                  )}
+                                </td>
+                                <td className="py-2 pr-3 text-[11px] text-fg-secondary">
+                                  {formatDateTime(eff.dueAt)}
+                                </td>
+                                {canWrite && (
+                                  <td className="py-2">
+                                    <div className="flex items-center gap-1.5">
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        disabled={effBusy || detail.profile.status === "disabled"}
+                                        aria-label={`重试队列项 ${eff.key}`}
+                                        onClick={() => void handleRetryEffect(eff)}
+                                        className="bg-sidebar px-2 font-normal text-accent"
+                                      >
+                                        重试
+                                      </Button>
+                                      <Button
+                                        variant="danger"
+                                        size="xs"
+                                        disabled={effBusy}
+                                        aria-label={`丢弃队列项 ${eff.key}`}
+                                        onClick={() => void handleDiscardEffect(eff)}
+                                        className="font-normal"
+                                      >
+                                        丢弃
+                                      </Button>
+                                    </div>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </PanelCard>
+
+                <PanelCard title={`发件箱消息（最近 ${detail.outbox.length} 条）`}>
+                  {detail.outbox.length === 0 ? (
+                    <div className="py-3 text-xs text-fg-muted">暂无发件箱记录</div>
+                  ) : (
+                    <div className="space-y-2 text-xs">
+                      {detail.outbox.map((item) => (
+                        <div
+                          key={item.id}
+                          className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <StatusBadge
+                                tone={
+                                  item.status === "sent"
+                                    ? "success"
+                                    : item.status === "dropped"
+                                      ? "danger"
+                                      : "warn"
+                                }
+                                label={formatBotOutboxStatusLabel(item.status)}
+                              />
+                              <span className="text-fg-secondary">
+                                {formatBotOutboxKindLabel(item.kind)}
+                              </span>
+                              {item.ticketId && (
+                                <span className="font-code text-[11px] text-fg-muted">
+                                  工单 {item.ticketId}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-fg-muted">
+                              {formatDateTime(item.createdAt)} · 尝试 {item.attempts} 次
+                            </span>
+                          </div>
+                          <div className="mt-1 whitespace-pre-wrap text-fg">{item.text}</div>
+                          {item.droppedReason && (
+                            <div className="mt-1 font-code text-[11px] text-danger">
+                              丢弃原因：{item.droppedReason}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </PanelCard>
+
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <PanelCard title={`Router 近期决策（${detail.decisions.length}）`}>
+                    {detail.decisions.length === 0 ? (
+                      <div className="py-3 text-xs text-fg-muted">暂无决策记录</div>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {detail.decisions.map((d) => (
+                          <div
+                            key={d.id}
+                            className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <StatusBadge
+                                  tone={
+                                    d.kind === "accept"
+                                      ? "accent"
+                                      : d.kind === "unavailable"
+                                        ? "danger"
+                                        : d.kind === "stop"
+                                          ? "warn"
+                                          : "neutral"
+                                  }
+                                  label={formatBotDecisionKindLabel(d.kind)}
+                                />
+                                <span className="font-code truncate text-[11px] text-fg-muted">
+                                  {d.threadKey}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-fg-muted">{formatDateTime(d.at)}</span>
+                            </div>
+                            {(d.summary || d.reason) && (
+                              <div className="mt-1 text-fg-secondary">
+                                {d.summary || d.reason}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </PanelCard>
+
+                  <PanelCard title={`绑定的例行任务（${detail.routines.length}）`}>
+                    {detail.routines.length === 0 ? (
+                      <div className="py-3 text-xs text-fg-muted">暂无绑定的例行任务</div>
+                    ) : (
+                      <div className="space-y-2 text-xs">
+                        {detail.routines.map((r) => (
+                          <div
+                            key={r.id}
+                            className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-medium text-fg">{r.name}</span>
+                              <div className="flex items-center gap-1.5">
+                                <StatusBadge
+                                  tone={r.enabled ? "success" : "neutral"}
+                                  label={r.enabled ? "已启用" : "已停用"}
+                                />
+                                <StatusBadge
+                                  tone={
+                                    r.lastStatus === "failed" || r.lastStatus === "error"
+                                      ? "danger"
+                                      : r.lastStatus === "running"
+                                        ? "accent"
+                                        : "neutral"
+                                  }
+                                  label={formatBotRoutineStatusLabel(r.lastStatus)}
+                                />
+                              </div>
+                            </div>
+                            <div className="mt-1 text-[11px] text-fg-muted">
+                              {r.scheduleCron
+                                ? `Cron：${r.scheduleCron}（${formatRoutineTimezoneLabel(r.scheduleTimezone ?? undefined)}）`
+                                : "一次性 / 手动触发"}
+                              {r.webhookEnabled ? " · 已开启 Webhook" : ""}
+                            </div>
+                            {r.nextRunAt && (
+                              <div className="mt-0.5 text-[11px] text-fg-muted">
+                                下次运行：{formatDateTime(r.nextRunAt)}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </PanelCard>
+                </div>
+              </div>
+            )}
+
+            {/* Tab 4: 沙箱与模型诊断 */}
+            {activeTab === "diagnostics" && (
+              <div className="space-y-4" data-testid="admin-bot-diagnostics-tab">
+                <PanelCard
+                  title="沙箱实时快照"
+                  actions={
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <StatusBadge
+                        tone={detail.sandboxDiagnostics.reachable ? "success" : "neutral"}
+                        label={detail.sandboxDiagnostics.reachable ? "诊断在线" : "沙箱未运行或不可达"}
+                      />
+                      {detail.sandboxDiagnostics.mode && (
+                        <StatusBadge
+                          tone="neutral"
+                          label={formatRuntimeModeLabel(detail.sandboxDiagnostics.mode)}
+                        />
+                      )}
+                    </div>
+                  }
+                >
+                  {detail.sandboxDiagnostics.error && (
+                    <div className="mb-3 rounded-xl bg-danger/10 px-3 py-2 font-code text-[11px] text-danger">
+                      {detail.sandboxDiagnostics.error}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-4 text-xs lg:grid-cols-2">
+                    <div>
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-fg-muted">
+                        <Activity className="h-3.5 w-3.5" />
+                        <span>活跃 Router（{detail.sandboxDiagnostics.routers.length}）</span>
+                      </div>
+                      {detail.sandboxDiagnostics.routers.length === 0 ? (
+                        <div className="rounded-xl border border-subtle bg-sidebar px-3 py-2 text-fg-muted">
+                          当前沙箱无常驻 Router 实例
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {detail.sandboxDiagnostics.routers.map((r) => (
+                            <div
+                              key={r.sessionId}
+                              className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-code font-medium text-fg">{r.sessionId}</span>
+                                <StatusBadge
+                                  tone={r.running ? "accent" : "neutral"}
+                                  label={r.running ? "思考中" : "待命"}
+                                />
+                              </div>
+                              <div className="mt-1 text-[11px] text-fg-muted">
+                                模型：{r.modelId || "默认"} · 排队批次：{r.queuedCount}
+                              </div>
+                              {r.lastError && (
+                                <div className="mt-1 break-all font-code text-[11px] text-danger">
+                                  最近报错：{r.lastError}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-fg-muted">
+                        <Cpu className="h-3.5 w-3.5" />
+                        <span>活跃 Worker（{detail.sandboxDiagnostics.workers.length}）</span>
+                      </div>
+                      {detail.sandboxDiagnostics.workers.length === 0 ? (
+                        <div className="rounded-xl border border-subtle bg-sidebar px-3 py-2 text-fg-muted">
+                          当前沙箱无活跃 Worker 会话
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {detail.sandboxDiagnostics.workers.map((w) => (
+                            <div
+                              key={w.sessionId}
+                              className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-fg">
+                                  {w.title || w.shortName || w.ticketId}
+                                </span>
+                                <StatusBadge
+                                  tone={w.running ? "accent" : w.settling ? "warn" : "neutral"}
+                                  label={w.running ? "执行中" : w.settling ? "等待后台作业" : "空闲"}
+                                />
+                              </div>
+                              <div className="font-code mt-1 text-[11px] text-fg-muted">
+                                工单 {w.ticketId} · 模型 {w.modelId || "默认"} · 后台作业 {w.runningJobs} 个
+                              </div>
+                              {w.lastError && (
+                                <div className="mt-1 break-all font-code text-[11px] text-danger">
+                                  最近报错：{w.lastError}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {detail.sandboxDiagnostics.backgroundJobs.length > 0 && (
+                    <div className="mt-4">
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-fg-muted">
+                        <ListChecks className="h-3.5 w-3.5" />
+                        <span>后台命令与子代理作业（{detail.sandboxDiagnostics.backgroundJobs.length}）</span>
+                      </div>
+                      <div className="space-y-2 text-xs">
+                        {detail.sandboxDiagnostics.backgroundJobs.map((job) => (
+                          <div
+                            key={job.jobId}
+                            className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <StatusBadge
+                                  tone={
+                                    job.status === "running"
+                                      ? "accent"
+                                      : job.status === "completed"
+                                        ? "success"
+                                        : job.status === "failed"
+                                          ? "danger"
+                                          : "neutral"
+                                  }
+                                  label={formatBotBgJobStatusLabel(job.status)}
+                                />
+                                <span className="text-[11px] text-fg-muted">
+                                  {formatBotBgJobKindLabel(job.kind)}
+                                </span>
+                                <span className="font-code text-[11px] font-medium text-fg">
+                                  {job.label}
+                                </span>
+                              </div>
+                              <span className="text-[11px] text-fg-muted">
+                                {formatDateTime(job.startedAt)}
+                                {job.exitCode !== undefined ? ` · 退出码 ${job.exitCode}` : ""}
+                              </span>
+                            </div>
+                            {job.error && (
+                              <div className="mt-1 break-all font-code text-[11px] text-danger">
+                                {job.error}
+                              </div>
+                            )}
+                            {job.outputPreview && (
+                              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-elevated p-2 font-code text-[11px] text-fg-secondary">
+                                {job.outputPreview}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </PanelCard>
+
+                <PanelCard
+                  title={`沙箱运行轨迹（${filteredTraces.length}）`}
+                  actions={
+                    <label className="flex items-center gap-1.5 text-xs text-fg-secondary">
+                      <Switch
+                        checked={traceOnlyErrors}
+                        onCheckedChange={setTraceOnlyErrors}
+                        aria-label="仅查看警告与错误轨迹"
+                      />
+                      <span>仅看异常</span>
+                    </label>
+                  }
+                >
+                  {filteredTraces.length === 0 ? (
+                    <div className="py-3 text-xs text-fg-muted">暂无运行轨迹事件</div>
+                  ) : (
+                    <div className="max-h-80 space-y-1.5 overflow-y-auto text-xs">
+                      {filteredTraces.map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge
+                                tone={
+                                  ev.level === "error"
+                                    ? "danger"
+                                    : ev.level === "warn"
+                                      ? "warn"
+                                      : "neutral"
+                                }
+                                label={formatBotTraceLevelLabel(ev.level)}
+                              />
+                              <span className="text-[11px] font-medium text-fg-secondary">
+                                {formatBotTraceRoleLabel(ev.role)}
+                              </span>
+                              <span className="text-fg">{ev.summary}</span>
+                            </div>
+                            <span className="font-code text-[11px] text-fg-muted">
+                              {formatDateTime(ev.at)}
+                            </span>
+                          </div>
+                          {ev.detail && (
+                            <pre className="mt-1 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-elevated p-2 font-code text-[11px] text-danger">
+                              {ev.detail}
+                            </pre>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </PanelCard>
+
+                <PanelCard title={`近期模型调用流水（${detail.llmLogs.length}）`}>
+                  {detail.llmLogs.length === 0 ? (
+                    <div className="py-3 text-xs text-fg-muted">暂无模型调用记录</div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-subtle text-fg-muted">
+                            <th className="py-2 pr-3 font-medium">时间</th>
+                            <th className="py-2 pr-3 font-medium">模型</th>
+                            <th className="py-2 pr-3 font-medium">状态</th>
+                            <th className="py-2 pr-3 font-medium">Token</th>
+                            <th className="py-2 pr-3 font-medium">耗时</th>
+                            <th className="py-2 font-medium">错误信息</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {detail.llmLogs.map((log) => (
+                            <tr key={log.requestId} className="border-b border-subtle">
+                              <td className="py-2 pr-3 text-[11px] text-fg-secondary">
+                                {formatDateTime(log.createdAt)}
+                              </td>
+                              <td className="font-code py-2 pr-3 text-fg">{log.modelKey}</td>
+                              <td className="py-2 pr-3">
+                                <StatusBadge
+                                  tone={
+                                    log.status === "ok"
+                                      ? "success"
+                                      : log.status === "quota_rejected"
+                                        ? "warn"
+                                        : "danger"
+                                  }
+                                  label={formatLlmLogStatusLabel(log.status)}
+                                />
+                              </td>
+                              <td className="font-code py-2 pr-3 text-fg-secondary">
+                                {formatTokens(log.totalTokens)}
+                              </td>
+                              <td className="font-code py-2 pr-3 text-fg-secondary">
+                                {Math.round(log.latencyMs)} ms
+                              </td>
+                              <td className="max-w-md py-2">
+                                {log.errorCode ? (
+                                  <div className="break-all font-code text-[11px] text-danger">
+                                    HTTP {log.httpStatus} · {log.errorCode}
+                                  </div>
+                                ) : log.status !== "ok" ? (
+                                  <div className="font-code text-[11px] text-danger">
+                                    HTTP {log.httpStatus}
+                                  </div>
+                                ) : (
+                                  <span className="text-fg-muted">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </PanelCard>
+              </div>
+            )}
+          </>
+        )
+      )}
+    </div>
+  );
+};

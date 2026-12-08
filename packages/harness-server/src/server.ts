@@ -457,6 +457,16 @@ export async function createHarnessServer(
     return engine.getSuperagentHost().getStatusSnapshot();
   });
 
+  app.get("/internal/superagent/diagnostics", async (request) => {
+    const q = (request.query ?? {}) as { botId?: string };
+    const botId = typeof q.botId === "string" && q.botId.trim() ? q.botId.trim() : undefined;
+    return {
+      mode: driver.mode,
+      checkedAt: new Date().toISOString(),
+      ...engine.getSuperagentHost().getDiagnosticsSnapshot(botId)
+    };
+  });
+
   app.post("/rpc", async (request, reply) => {
     const rawBody = request.body as { id?: unknown; method?: string } | undefined;
     if (draining && typeof rawBody?.method === "string" && DRAIN_BLOCKED_RPC_METHODS.has(rawBody.method)) {

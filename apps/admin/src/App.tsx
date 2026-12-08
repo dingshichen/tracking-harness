@@ -52,7 +52,7 @@ import { BotsView } from "./components/BotsView.js";
 import { MyProfileView } from "./components/MyProfileView.js";
 import { MyResourcesView } from "./components/MyResourcesView.js";
 import { MyUsageView } from "./components/MyUsageView.js";
-import { OverviewView } from "./components/OverviewView.js";
+import { OverviewView, type OverviewNavigateBotsTarget } from "./components/OverviewView.js";
 import { PolicyView } from "./components/PolicyView.js";
 import { ProvidersModelsView } from "./components/ProvidersModelsView.js";
 import { QuotasUsageView } from "./components/QuotasUsageView.js";
@@ -168,6 +168,7 @@ const AdminPortalRoot: React.FC<{
     displayName: string;
     email: string;
   } | null>(null);
+  const [botsInitialTarget, setBotsInitialTarget] = useState<OverviewNavigateBotsTarget | null>(null);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadPersistedAdminTheme()
   );
@@ -630,12 +631,22 @@ const AdminPortalRoot: React.FC<{
             />
           )}
           {currentTab === "my-resources" && <MyResourcesView client={client} />}
-          {hasAdminAccess && currentTab === "overview" && <OverviewView client={client} />}
+          {hasAdminAccess && currentTab === "overview" && (
+            <OverviewView
+              client={client}
+              onNavigateBots={(target) => {
+                setBotOwnerFilter(null);
+                setBotsInitialTarget(target ?? null);
+                setActiveTab("bots");
+              }}
+            />
+          )}
           {hasAdminAccess && currentTab === "users" && (
             <UsersView
               client={client}
               canWrite={canWrite}
               onInspectUserBots={(member) => {
+                setBotsInitialTarget(null);
                 setBotOwnerFilter({
                   userId: member.userId,
                   displayName: member.displayName,
@@ -646,7 +657,14 @@ const AdminPortalRoot: React.FC<{
             />
           )}
           {hasAdminAccess && currentTab === "bots" && (
-            <BotsView client={client} canWrite={canWrite} initialOwner={botOwnerFilter} />
+            <BotsView
+              client={client}
+              canWrite={canWrite}
+              initialOwner={botOwnerFilter}
+              initialViewMode={botsInitialTarget?.viewMode}
+              initialRuntimeFilter={botsInitialTarget?.runtimeFilter}
+              initialTicketStateGroup={botsInitialTarget?.ticketStateGroup}
+            />
           )}
           {hasAdminAccess && currentTab === "workspaces" && (
             <WorkspacesView

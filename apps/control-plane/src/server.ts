@@ -38,6 +38,7 @@ import {
   type GitHubCloudConnectionConfig
 } from "./services/cloud-connection-service.js";
 import { CloudSessionSpaceService } from "./services/cloud-session-space-service.js";
+import { BotAdminRuntimeService } from "./superagent/bot-admin-runtime-service.js";
 import { registerSuperagentCallbackRoutes } from "./superagent/callback-routes.js";
 import {
   deriveSuperagentCallbackSecret,
@@ -736,12 +737,21 @@ export async function createControlPlaneServer(
     cloudConnectionService,
     resolvePublicBaseUrl
   });
+  const botAdminRuntimeService = new BotAdminRuntimeService(
+    db,
+    sandboxManager,
+    auditService,
+    superagentOrchestrator,
+    quotaUsageService
+  );
+
   registerAdminRoutes(app, {
     authService,
     orgUserService,
     workspaceService,
     cloudSessionSpaceService,
     botDirectoryService: superagentOrchestrator.botDirectory,
+    botAdminRuntimeService,
     sandboxUpgradeService,
     lifecycle,
     providerModelService,

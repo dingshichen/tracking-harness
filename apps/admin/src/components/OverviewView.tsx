@@ -6,11 +6,20 @@ import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { formatQuotaPeriodLabel, formatQuotaTargetTypeLabel } from "../utils/labels.js";
 import { PanelCard, StatCard, StatusBadge, formatTokens, formatUsd } from "./AdminPrimitives.js";
 
+export interface OverviewNavigateBotsTarget {
+  viewMode?: "bots" | "tickets";
+  runtimeFilter?: "all" | "working" | "error";
+  ticketStateGroup?: "all" | "active" | "attention" | "error" | "ended";
+}
+
 /**
- * 中控台总览仪表盘视图：用户/工作区/沙箱规模、今日与本月用量、模型健康状态与配额预警。
+ * 中控台总览仪表盘视图：用户/工作区/沙箱规模、Bot 运行态势、今日与本月用量、模型健康状态与配额预警。
  * @author ding.shichen
  */
-export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ client }) => {
+export const OverviewView: React.FC<{
+  client: AdminControlCenterClient;
+  onNavigateBots?: (target?: OverviewNavigateBotsTarget) => void;
+}> = ({ client, onNavigateBots }) => {
   const [data, setData] = useState<AdminOverviewStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -83,6 +92,97 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
               hint={`组织花费 ${formatUsd(data.monthUsage.orgCostUsd)}`}
             />
           </div>
+
+          {data.botsSummary && (
+            <PanelCard
+              data-testid="admin-overview-bots-card"
+              title="Bot 运行态势"
+              actions={
+                onNavigateBots ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => onNavigateBots({ viewMode: "bots", runtimeFilter: "all" })}
+                    className="bg-sidebar px-2.5 font-normal text-accent"
+                  >
+                    管理 Bot
+                  </Button>
+                ) : undefined
+              }
+            >
+              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <button
+                  type="button"
+                  disabled={!onNavigateBots}
+                  onClick={() => onNavigateBots?.({ viewMode: "bots", runtimeFilter: "working" })}
+                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
+                >
+                  <StatCard
+                    label="工作中 / 启用 Bot"
+                    value={`${data.botsSummary.workingBots} / ${data.botsSummary.activeBots}`}
+                    hint={`共 ${data.botsSummary.totalBots} 只`}
+                    tone={data.botsSummary.workingBots > 0 ? "accent" : "default"}
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={!onNavigateBots}
+                  onClick={() => onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "active" })}
+                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
+                >
+                  <StatCard
+                    label="进行中任务"
+                    value={data.botsSummary.runningTickets + data.botsSummary.queuedTickets}
+                    hint={`执行中 ${data.botsSummary.runningTickets} · 排队中 ${data.botsSummary.queuedTickets}`}
+                    tone={data.botsSummary.runningTickets > 0 ? "accent" : "default"}
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={!onNavigateBots}
+                  onClick={() => onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "attention" })}
+                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
+                >
+                  <StatCard
+                    label="待你回答 / 待验收"
+                    value={data.botsSummary.attentionTickets}
+                    tone={data.botsSummary.attentionTickets > 0 ? "warn" : "default"}
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={!onNavigateBots}
+                  onClick={() =>
+                    onNavigateBots?.(
+                      data.botsSummary!.errorTickets > 0
+                        ? { viewMode: "tickets", ticketStateGroup: "error" }
+                        : { viewMode: "bots", runtimeFilter: "error" }
+                    )
+                  }
+                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
+                >
+                  <StatCard
+                    label="异常 Bot / 故障告警"
+                    value={`${data.botsSummary.errorBots + data.botsSummary.offlineBots} / ${data.botsSummary.errorTickets + data.botsSummary.failedEffects}`}
+                    hint={
+                      data.botsSummary.errorTickets + data.botsSummary.failedEffects > 0
+                        ? `异常任务 ${data.botsSummary.errorTickets} · 失败队列 ${data.botsSummary.failedEffects}`
+                        : "运行正常"
+                    }
+                    tone={
+                      data.botsSummary.errorBots +
+                        data.botsSummary.offlineBots +
+                        data.botsSummary.errorTickets +
+                        data.botsSummary.failedEffects >
+                      0
+                        ? "danger"
+                        : "success"
+                    }
+                  />
+                </button>
+              </div>
+            </PanelCard>
+          )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <PanelCard title="模型调用">

@@ -432,6 +432,58 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     memberApp.unmount();
 
     // 2) 组织管理员：在「用户与角色」看到 Bot 数量并点击跳转「Bot」且带上该所属人筛选
+    const getBotRuntimeDetailSpy = vi.fn(async (botId: string) => {
+      const profile = await getBotProfileSpy(botId);
+      return {
+        profile,
+        memoryContent: "",
+        runtimeSpaceId: `bot_rt_${botId}`,
+        dmSessionId: `sess_dm_${botId}`,
+        allowOwnerConnections: true,
+        runtimeConfig: {
+          routerSessionId: "sa-router",
+          policyVersion: "v1",
+          paused: false,
+          maxWorkers: 3,
+          routerModelId: "gpt-4o-mini",
+          workerModelId: "gpt-4o",
+          updatedAt: now
+        },
+        runtime: {
+          sandboxStatus: "stopped" as const,
+          isWorking: false,
+          routerRunning: false,
+          activeTicketCount: 0,
+          workingTicketCount: 0,
+          queuedTicketCount: 0,
+          attentionTicketCount: 0,
+          errorTicketCount: 0,
+          failedEffectCount: 0,
+          pendingEffectCount: 0,
+          droppedOutboxCount: 0,
+          activeRoutineCount: 0,
+          lastError: null,
+          lastErrorAt: null,
+          lastActivityAt: null
+        },
+        tickets: [],
+        effects: [],
+        outbox: [],
+        decisions: [],
+        routines: [],
+        llmLogs: [],
+        sandboxDiagnostics: {
+          reachable: false,
+          sandboxStatus: "stopped" as const,
+          checkedAt: now,
+          routers: [],
+          workers: [],
+          backgroundJobs: [],
+          recentEvents: []
+        }
+      };
+    });
+
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "refresh-admin"
@@ -442,6 +494,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
           refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
           listBots: listBotsSpy as AdminControlCenterClient["listBots"],
           getBotProfile: getBotProfileSpy,
+          getBotRuntimeDetail: getBotRuntimeDetailSpy,
           disableBot: disableBotSpy,
           enableBot: enableBotSpy,
           deleteBot: deleteBotSpy
@@ -488,14 +541,14 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     selectCustomSelectOption(screen.getByLabelText("按状态筛选 Bot"), "");
     await screen.findByTestId("admin-bot-row-bot-1");
 
-    // 查看只读资料：不含「可见范围」「分享」「长期记忆」「运行空间」「模型」与编辑框
-    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "查看资料" }));
+    // 查看宽屏二级详情页：展示职责且无编辑框，返回列表后继续操作
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情排障" }));
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
     expect(within(profilePanel).getByText("负责核对发布清单与变更记录。")).toBeTruthy();
     expect(within(profilePanel).queryByText(/可见范围|分享|全组织|指定成员/)).toBeNull();
-    expect(within(profilePanel).queryByText(/长期记忆/)).toBeNull();
-    expect(within(profilePanel).queryByText(/运行空间/)).toBeNull();
     expect(within(profilePanel).queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "返回 Bot 列表" }));
+    await screen.findByTestId("admin-bot-row-bot-1");
 
     // 行内停用确认（点明名称和所属人，支持 Esc 取消，确认后停用）
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "停用 Bot 巡检官" }));
@@ -551,7 +604,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
         initialClient={makeMockAdminClient({
           refreshWithToken: vi.fn(async () => makeTokens("auditor")),
           listBots: listBotsSpy as AdminControlCenterClient["listBots"],
-          getBotProfile: getBotProfileSpy
+          getBotProfile: getBotProfileSpy,
+          getBotRuntimeDetail: getBotRuntimeDetailSpy
         })}
       />
     );
@@ -561,10 +615,10 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(screen.queryByRole("button", { name: /停用 Bot/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /启用 Bot/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /删除 Bot/ })).toBeNull();
-    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "查看资料" }));
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情排障" }));
     const auditorProfile = await screen.findByTestId("admin-bot-profile-panel");
     await within(auditorProfile).findByText("负责核对发布清单与变更记录。");
-    expect(within(auditorProfile).queryByRole("button", { name: /在资料页/ })).toBeNull();
+    expect(within(auditorProfile).queryByRole("button", { name: /在资料页|停止沙箱|重启沙箱|中止 Router/ })).toBeNull();
     auditorApp.unmount();
   });
 
@@ -631,7 +685,55 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
               ],
               total: 1
             })) as AdminControlCenterClient["listBots"],
-            getBotProfile: vi.fn(async () => ({ ...botWithoutInstructions }))
+            getBotProfile: vi.fn(async () => ({ ...botWithoutInstructions })),
+            getBotRuntimeDetail: vi.fn(async () => ({
+              profile: { ...botWithoutInstructions },
+              memoryContent: "   ",
+              runtimeSpaceId: "bot_rt_quiet",
+              dmSessionId: "sess_dm_quiet",
+              allowOwnerConnections: true,
+              runtimeConfig: {
+                routerSessionId: "sa-router",
+                policyVersion: "v1",
+                paused: false,
+                maxWorkers: 3,
+                routerModelId: null,
+                workerModelId: null,
+                updatedAt: now
+              },
+              runtime: {
+                sandboxStatus: "stopped" as const,
+                isWorking: false,
+                routerRunning: false,
+                activeTicketCount: 0,
+                workingTicketCount: 0,
+                queuedTicketCount: 0,
+                attentionTicketCount: 0,
+                errorTicketCount: 0,
+                failedEffectCount: 0,
+                pendingEffectCount: 0,
+                droppedOutboxCount: 0,
+                activeRoutineCount: 0,
+                lastError: null,
+                lastErrorAt: null,
+                lastActivityAt: null
+              },
+              tickets: [],
+              effects: [],
+              outbox: [],
+              decisions: [],
+              routines: [],
+              llmLogs: [],
+              sandboxDiagnostics: {
+                reachable: false,
+                sandboxStatus: "stopped" as const,
+                checkedAt: now,
+                routers: [],
+                workers: [],
+                backgroundJobs: [],
+                recentEvents: []
+              }
+            }))
           })}
           canWrite={false}
         />
@@ -641,11 +743,12 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     await screen.findByText("Bot 名单 · 共 1 条");
     fireEvent.click(
       within(screen.getByTestId("admin-bot-row-bot-quiet-376")).getByRole("button", {
-        name: "查看资料"
+        name: "详情排障"
       })
     );
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
     expect(within(profilePanel).queryByTestId("admin-bot-profile-instructions")).toBeNull();
+    expect(within(profilePanel).queryByTestId("admin-bot-profile-memory")).toBeNull();
     expect(within(profilePanel).queryByText("未填写")).toBeNull();
     expect(within(profilePanel).queryByText("职责")).toBeNull();
     populatedView.unmount();
