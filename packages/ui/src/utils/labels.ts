@@ -297,10 +297,9 @@ export function formatDurationCompact(ms?: number | null): string {
   const rounded = Math.max(0, Math.round(ms));
   if (rounded < 1000) return `${rounded}ms`;
   const sec = rounded / 1000;
-  if (sec < 60) return `${sec.toFixed(sec >= 10 ? 1 : 2)}s`;
-  const mins = Math.floor(sec / 60);
-  const remSec = Math.round(sec % 60);
-  return `${mins}m ${remSec}s`;
+  if (rounded < 59_950) return `${sec.toFixed(sec >= 10 ? 1 : 2)}s`;
+  const totalSeconds = Math.round(sec);
+  return `${Math.floor(totalSeconds / 60)}m ${totalSeconds % 60}s`;
 }
 
 export function formatBytesCompact(bytes?: number | null): string {

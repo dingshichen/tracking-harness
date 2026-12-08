@@ -89,6 +89,58 @@ export async function runWebChatAndComposerScenarios(ctx) {
       return { screenshot, telemetry, composerAndMarkdown };
     });
 
+    await runScenario(scenarios, "04-trace-summary", async () => {
+      const summary = page.getByTestId("msg-trace-summary");
+      await summary.waitFor({ state: "visible", timeout: 10_000 });
+      const assertQuiet = async () => {
+        const state = await summary.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            text: el.textContent.trim(),
+            background: style.backgroundColor,
+            border: style.borderWidth,
+            shadow: style.boxShadow,
+            hint: el.getAttribute("title")
+          };
+        });
+        if (!/^\d+(?:\.\d+)?(?:ms|s|m \d+s)$/.test(state.text) ||
+            state.background !== "rgba(0, 0, 0, 0)" || state.border !== "0px" ||
+            state.shadow !== "none" || state.hint !== null) {
+          throw new Error(`追踪入口只应展示无描边、无底色的耗时: ${JSON.stringify(state)}`);
+        }
+      };
+      await assertQuiet();
+      await summary.hover();
+      await assertQuiet();
+      const screenshot = await snap(page, "04-trace-summary.png");
+
+      const viewport = page.viewportSize();
+      let darkScreenshot;
+      try {
+        await setWorkbenchTheme(page, "dark");
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await summary.hover();
+        await assertQuiet();
+        darkScreenshot = await snap(page, "04-trace-summary-dark.png");
+      } finally {
+        await page.setViewportSize(viewport);
+        await page.getByRole("button", { name: "展开左侧导航栏", exact: true }).click();
+        await page.getByRole("button", { name: "展开右侧检查器", exact: true }).click();
+        await setWorkbenchTheme(page, "light");
+      }
+
+      await summary.click();
+      const tracePane = page.getByTestId("trace-inspector-pane");
+      await tracePane.getByTestId("trace-waterfall-list").waitFor({ state: "visible", timeout: 10_000 });
+      const metrics = await tracePane.getByTestId("trace-run-metrics").innerText();
+      if (!metrics.includes("模型推理") || !metrics.includes("工具调用") ||
+          (await page.getByTestId("workbench-toast").count()) !== 0) {
+        throw new Error("追踪统计应保留在执行分析中，且打开面板不应弹出通知");
+      }
+      await tracePane.getByRole("button", { name: "关闭执行分析面板" }).click();
+      return { screenshot, darkScreenshot };
+    });
+
     // 4b. 浮层 Esc / 外部点击收起、Side Chat Esc 关闭、Ctrl+U 默认行为拦截
     await runScenario(scenarios, "04b-overlay-dismissal", async () => {
       const addBtn = page.locator('button[aria-label="添加上下文"]');
