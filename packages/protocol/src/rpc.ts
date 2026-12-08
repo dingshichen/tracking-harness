@@ -49,6 +49,7 @@ import {
   ContextSnapshotSchema,
   FileDiffRecordSchema,
   HarnessEventEnvelopeSchema,
+  LocalUsageHeatmapSchema,
   LocalUsageSummarySchema,
   MessageReplyPreviewSchema,
   SessionUsageSummarySchema,
@@ -907,6 +908,14 @@ export const RpcMethodSchemas = {
       })
       .optional(),
     result: LocalUsageSummarySchema
+  },
+  "usage.localHeatmap": {
+    params: z
+      .object({
+        timezone: z.string().optional()
+      })
+      .optional(),
+    result: LocalUsageHeatmapSchema
   },
   "trace.listRuns": {
     params: z.object({

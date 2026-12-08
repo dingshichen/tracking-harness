@@ -37,6 +37,7 @@ import type {
   UpdateMyProfileInput,
   UpdateWorkspacePreferencesInput,
   UsageDashboardStats,
+  UsageHeatmapResponse,
   UsageLogRecord,
   WorkspaceSummary,
   WsTicketPurpose,
@@ -425,6 +426,21 @@ export class ControlCenterClient {
     range: "today" | "7d" | "30d" = "30d"
   ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
     return this.request(`/api/me/usage?range=${range}`);
+  }
+
+  async getMyUsageHeatmap(tz?: string): Promise<UsageHeatmapResponse> {
+    const qs = tz ? `?tz=${encodeURIComponent(tz)}` : "";
+    return this.request<UsageHeatmapResponse>(`/api/me/usage/heatmap${qs}`);
+  }
+
+  async getMyUsageLogsByDate(
+    date: string,
+    tz?: string,
+    limit = 100
+  ): Promise<{ items: UsageLogRecord[]; total: number }> {
+    const qs = new URLSearchParams({ date, limit: String(limit) });
+    if (tz) qs.set("tz", tz);
+    return this.request<{ items: UsageLogRecord[]; total: number }>(`/api/me/usage/logs?${qs.toString()}`);
   }
 
   async getMyQuotas(): Promise<MyQuotaStatusItem[]> {

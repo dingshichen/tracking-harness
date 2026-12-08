@@ -269,6 +269,11 @@ export function mapFocusSectionToMenu(
       return { menuId: ctx.isControlCenterMode ? "account" : "appearance" };
     case "usage":
       return { menuId: ctx.isControlCenterMode ? "usage" : "appearance" };
+    case "usageHeatmap":
+      return {
+        menuId: ctx.isControlCenterMode ? "usage" : "appearance",
+        anchorId: ctx.isControlCenterMode ? "usage-heatmap" : undefined
+      };
     case "providers":
       return { menuId: "providers" };
     case "permissions":
@@ -384,6 +389,26 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     title: "活跃设备会话",
     description: "查看已登录设备与 IP 活跃时间，支持吊销非当前设备会话。",
     keywords: ["session", "device", "security", "revoke", "ip", "设备", "会话", "安全", "吊销"],
+    isVisible: (ctx) => ctx.isControlCenterMode
+  },
+  {
+    id: "usage-heatmap",
+    menuId: "usage",
+    anchorId: "usage-heatmap",
+    title: "Tokens 消耗热力图",
+    description: "查看最近 53 周及历年每日用量热力图、真实消耗 Tokens、缓存命中率与当日明细。",
+    keywords: [
+      "heatmap",
+      "token",
+      "tokens",
+      "usage",
+      "cache",
+      "热力图",
+      "消耗",
+      "真实消耗",
+      "缓存命中率",
+      "用量"
+    ],
     isVisible: (ctx) => ctx.isControlCenterMode
   },
   {

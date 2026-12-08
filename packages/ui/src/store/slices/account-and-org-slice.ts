@@ -13,6 +13,9 @@ import {
 import {
   clearCloudSessionBuckets
 } from "../../utils/session-memory-cache.js";
+import {
+  getBrowserTimeZone
+} from "../../utils/usage-heatmap.js";
 import type {
   HarnessStoreSlice
 } from "../types.js";
@@ -27,14 +30,21 @@ import {
 type AccountAndOrgSliceKeys =
   | "myUsageRange"
   | "myUsageDashboard"
+  | "myUsageHeatmap"
   | "myUsageLogs"
+  | "selectedHeatmapDate"
+  | "selectedDateLogs"
+  | "selectedDateLogsLoading"
+  | "selectedDateLogsError"
   | "myQuotas"
   | "myAuthSessions"
   | "localUsageSummary"
+  | "localUsageHeatmap"
   | "accountUsageLoading"
   | "accountUsageError"
   | "orgMembers"
   | "loadAccountUsageData"
+  | "selectHeatmapDate"
   | "switchOrganization"
   | "revokeAuthSession"
   | "updateMyDisplayName"
@@ -46,13 +56,25 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
 
   myUsageDashboard: null,
 
+  myUsageHeatmap: null,
+
   myUsageLogs: [],
+
+  selectedHeatmapDate: null,
+
+  selectedDateLogs: [],
+
+  selectedDateLogsLoading: false,
+
+  selectedDateLogsError: null,
 
   myQuotas: [],
 
   myAuthSessions: [],
 
   localUsageSummary: null,
+
+  localUsageHeatmap: null,
 
   accountUsageLoading: false,
 
@@ -64,6 +86,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     const { controlCenterClient, client, executionMode, connected } = get();
     if (!controlCenterClient.getAccessToken()) return;
     const targetRange = range ?? get().myUsageRange ?? "30d";
+    const tz = getBrowserTimeZone();
     const reqSeq = ++storeRuntime.accountUsageReqSeq;
     set({
       myUsageRange: targetRange,
@@ -71,45 +94,52 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
       accountUsageError: null
     });
     try {
-      const [meRes, usageRes, quotasRes, sessionsRes, localUsageRes] = await Promise.all([
-        typeof controlCenterClient.getMe === "function"
-          ? controlCenterClient.getMe().catch(() => null)
-          : Promise.resolve(null),
-        typeof controlCenterClient.getMyUsage === "function"
-          ? controlCenterClient.getMyUsage(targetRange)
-          : Promise.resolve({
-              dashboard: {
-                range: targetRange,
-                from: new Date().toISOString(),
-                to: new Date().toISOString(),
-                totals: {
-                  requests: 0,
-                  inputTokens: 0,
-                  outputTokens: 0,
-                  totalTokens: 0,
-                  costUsd: 0,
-                  orgCostUsd: 0,
-                  personalByokCostUsd: 0,
-                  orgTokens: 0,
-                  personalByokTokens: 0
+      const [meRes, usageRes, heatmapRes, quotasRes, sessionsRes, localUsageRes, localHeatmapRes] =
+        await Promise.all([
+          typeof controlCenterClient.getMe === "function"
+            ? controlCenterClient.getMe().catch(() => null)
+            : Promise.resolve(null),
+          typeof controlCenterClient.getMyUsage === "function"
+            ? controlCenterClient.getMyUsage(targetRange)
+            : Promise.resolve({
+                dashboard: {
+                  range: targetRange,
+                  from: new Date().toISOString(),
+                  to: new Date().toISOString(),
+                  totals: {
+                    requests: 0,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    totalTokens: 0,
+                    costUsd: 0,
+                    orgCostUsd: 0,
+                    personalByokCostUsd: 0,
+                    orgTokens: 0,
+                    personalByokTokens: 0
+                  },
+                  byDay: [],
+                  byModel: [],
+                  byUser: [],
+                  byWorkspace: []
                 },
-                byDay: [],
-                byModel: [],
-                byUser: [],
-                byWorkspace: []
-              },
-              logs: []
-            }),
-        typeof controlCenterClient.getMyQuotas === "function"
-          ? controlCenterClient.getMyQuotas()
-          : Promise.resolve([]),
-        typeof controlCenterClient.listMySessions === "function"
-          ? controlCenterClient.listMySessions()
-          : Promise.resolve([]),
-        executionMode === "local-daemon" && connected
-          ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
-          : Promise.resolve(null)
-      ]);
+                logs: []
+              }),
+          typeof controlCenterClient.getMyUsageHeatmap === "function"
+            ? controlCenterClient.getMyUsageHeatmap(tz).catch(() => null)
+            : Promise.resolve(null),
+          typeof controlCenterClient.getMyQuotas === "function"
+            ? controlCenterClient.getMyQuotas()
+            : Promise.resolve([]),
+          typeof controlCenterClient.listMySessions === "function"
+            ? controlCenterClient.listMySessions()
+            : Promise.resolve([]),
+          executionMode === "local-daemon" && connected
+            ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
+            : Promise.resolve(null),
+          executionMode === "local-daemon" && connected
+            ? client.call("usage.localHeatmap", { timezone: tz }).catch(() => null)
+            : Promise.resolve(null)
+        ]);
       if (reqSeq !== storeRuntime.accountUsageReqSeq) return;
       set((s) => ({
         ...(meRes
@@ -122,11 +152,14 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
             }
           : {}),
         myUsageDashboard: usageRes.dashboard,
+        myUsageHeatmap: heatmapRes ?? s.myUsageHeatmap,
         myUsageLogs: usageRes.logs,
         myQuotas: quotasRes,
         myAuthSessions: sessionsRes,
         localUsageSummary:
           executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
+        localUsageHeatmap:
+          executionMode === "local-daemon" ? (localHeatmapRes ?? s.localUsageHeatmap) : null,
         accountUsageLoading: false,
         accountUsageError: null
       }));
@@ -135,6 +168,47 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
       set({
         accountUsageLoading: false,
         accountUsageError: err instanceof Error ? err.message : String(err)
+      });
+    }
+  },
+
+  selectHeatmapDate: async (date) => {
+    const { controlCenterClient } = get();
+    const reqSeq = ++storeRuntime.heatmapDateLogsSeq;
+    if (!date) {
+      set({
+        selectedHeatmapDate: null,
+        selectedDateLogs: [],
+        selectedDateLogsLoading: false,
+        selectedDateLogsError: null
+      });
+      return;
+    }
+    const tz = getBrowserTimeZone();
+    const canFetchLogs =
+      Boolean(controlCenterClient.getAccessToken()) &&
+      typeof controlCenterClient.getMyUsageLogsByDate === "function";
+    set({
+      selectedHeatmapDate: date,
+      selectedDateLogs: [],
+      selectedDateLogsLoading: canFetchLogs,
+      selectedDateLogsError: null
+    });
+    if (!canFetchLogs) return;
+    try {
+      const res = await controlCenterClient.getMyUsageLogsByDate(date, tz, 100);
+      if (reqSeq !== storeRuntime.heatmapDateLogsSeq) return;
+      set({
+        selectedDateLogs: res.items ?? [],
+        selectedDateLogsLoading: false,
+        selectedDateLogsError: null
+      });
+    } catch (err) {
+      if (reqSeq !== storeRuntime.heatmapDateLogsSeq) return;
+      set({
+        selectedDateLogs: [],
+        selectedDateLogsLoading: false,
+        selectedDateLogsError: err instanceof Error ? err.message : String(err)
       });
     }
   },
@@ -165,6 +239,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     });
 
     clearCloudSessionBuckets();
+    storeRuntime.heatmapDateLogsSeq += 1;
 
     if (executionMode === "cloud") {
       storeRuntime.selectSessionSeq += 1;
@@ -186,7 +261,12 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
       bots: [],
       orgMembers: [],
       myUsageDashboard: null,
+      myUsageHeatmap: null,
       myUsageLogs: [],
+      selectedHeatmapDate: null,
+      selectedDateLogs: [],
+      selectedDateLogsLoading: false,
+      selectedDateLogsError: null,
       myQuotas: [],
       shareModalOpen: false,
       shareTargetArtifactId: null,

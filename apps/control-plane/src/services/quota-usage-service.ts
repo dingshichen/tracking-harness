@@ -11,6 +11,8 @@ import type {
   QuotaWarningItem,
   UsageBreakdownItem,
   UsageDashboardStats,
+  UsageHeatmapDay,
+  UsageHeatmapResponse,
   UsageLogRecord,
   UsageTotals
 } from "@tracking-harness/protocol";
@@ -113,6 +115,23 @@ function periodStartIso(period: QuotaPeriod): string {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)).toISOString();
   }
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)).toISOString();
+}
+
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * 校验并规范化 IANA 时区标识；无效值统一回退为 UTC，防止数据库 AT TIME ZONE 报错。
+ * @author ding.shichen
+ */
+export function resolveSafeTimeZone(raw?: string | null): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return "UTC";
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: trimmed });
+    return trimmed;
+  } catch {
+    return "UTC";
+  }
 }
 
 export interface RecordUsageInput {
@@ -438,6 +457,8 @@ export class QuotaUsageService {
     billingSource?: BillingSource;
     status?: "ok" | "error" | "quota_rejected";
     query?: string;
+    date?: string;
+    timezone?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: UsageLogRecord[]; total: number }> {
@@ -459,6 +480,19 @@ export class QuotaUsageService {
     if (query.status) {
       params.push(query.status);
       clauses.push(`l.status = $${params.length}`);
+    }
+    if (query.date?.trim()) {
+      const dateStr = query.date.trim();
+      if (!DATE_KEY_RE.test(dateStr)) {
+        throw new HttpError(400, "VALIDATION_ERROR", "日期参数格式必须为 YYYY-MM-DD。");
+      }
+      const tz = resolveSafeTimeZone(query.timezone);
+      params.push(dateStr, tz);
+      const dateParam = `$${params.length - 1}`;
+      const tzParam = `$${params.length}`;
+      clauses.push(
+        `l.created_at >= ((${dateParam}::text)::date::timestamp AT TIME ZONE ${tzParam}::text) AND l.created_at < (((${dateParam}::text)::date + INTERVAL '1 day')::timestamp AT TIME ZONE ${tzParam}::text)`
+      );
     }
     if (query.query?.trim()) {
       params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
@@ -607,6 +641,64 @@ export class QuotaUsageService {
       byModel: byModelRes.rows.map(mapBreakdown),
       byWorkspace: [],
       byDay: byDayRes.rows.map(mapBreakdown)
+    };
+  }
+
+  /**
+   * 按请求时区聚合当前用户在所属组织下的全历史每日 Token 消耗与缓存命中，供热力图分段展示与跨年统一色阶对比。
+   * @author ding.shichen
+   */
+  async getUserUsageHeatmap(
+    orgId: string,
+    userId: string,
+    opts: { timezone?: string } = {}
+  ): Promise<UsageHeatmapResponse> {
+    const timezone = resolveSafeTimeZone(opts.timezone);
+    const res = await this.db.query<{
+      day_key: string;
+      requests: unknown;
+      input_tokens: unknown;
+      output_tokens: unknown;
+      cached_input_tokens: unknown;
+      reasoning_tokens: unknown;
+      total_tokens: unknown;
+      real_tokens: unknown;
+      cost_usd: unknown;
+    }>(
+      `SELECT TO_CHAR((l.created_at AT TIME ZONE $3::text)::date, 'YYYY-MM-DD') AS day_key,
+              COUNT(*)::int AS requests,
+              COALESCE(SUM(l.input_tokens), 0)::bigint AS input_tokens,
+              COALESCE(SUM(l.output_tokens), 0)::bigint AS output_tokens,
+              COALESCE(SUM(l.cached_input_tokens), 0)::bigint AS cached_input_tokens,
+              COALESCE(SUM(l.reasoning_tokens), 0)::bigint AS reasoning_tokens,
+              COALESCE(SUM(l.total_tokens), 0)::bigint AS total_tokens,
+              COALESCE(SUM(GREATEST(0, l.total_tokens - l.cached_input_tokens)), 0)::bigint AS real_tokens,
+              COALESCE(SUM(l.cost_usd), 0)::numeric AS cost_usd
+       FROM cc_llm_usage_logs l
+       WHERE l.org_id = $1
+         AND l.user_id = $2
+         AND l.status = 'ok'
+       GROUP BY (l.created_at AT TIME ZONE $3::text)::date
+       ORDER BY day_key ASC`,
+      [orgId, userId, timezone]
+    );
+
+    const days: UsageHeatmapDay[] = res.rows.map((r) => ({
+      date: r.day_key,
+      requests: toNum(r.requests),
+      inputTokens: toNum(r.input_tokens),
+      outputTokens: toNum(r.output_tokens),
+      cachedInputTokens: toNum(r.cached_input_tokens),
+      reasoningTokens: toNum(r.reasoning_tokens),
+      totalTokens: toNum(r.total_tokens),
+      realTokens: toNum(r.real_tokens),
+      costUsd: toNum(r.cost_usd)
+    }));
+
+    return {
+      timezone,
+      earliestDate: days[0]?.date ?? null,
+      days
     };
   }
 

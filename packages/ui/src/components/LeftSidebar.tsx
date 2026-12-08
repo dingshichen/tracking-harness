@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  BarChart3,
   BellOff,
   BookOpen,
   Check,
@@ -2136,7 +2137,19 @@ export const LeftSidebar: React.FC = () => {
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5 text-accent" />
-                    <span>账户与个人用量</span>
+                    <span>账户与安全</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="sidebar-usage-heatmap-btn"
+                    onClick={() => {
+                      close();
+                      openSettings("usageHeatmap");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5 text-accent" />
+                    <span>Tokens 消耗热力图</span>
                   </button>
                   <button
                     type="button"

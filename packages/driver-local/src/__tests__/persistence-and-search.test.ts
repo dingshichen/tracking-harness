@@ -832,4 +832,33 @@ describe("driver-local SQLite persistence, sessions & FTS5 search", () => {
     expect(sAsk?.permissionMode).toBe("manual");
     expect(sCode?.permissionMode).toBe("accept_edits");
   });
+
+  it("kvStore.list 按 namespace 前缀在 SQL 层精准过滤，不被其他命名空间热写数据挤出 (#418)", async () => {
+    const ws = await makeTempWorkspace();
+    const dbPath = path.join(ws, "kv-prefix-418.db");
+    const driver = createTrackedDriver({ workspaceRoot: ws, dbPath, enableBrowser: false });
+
+    try {
+      // 先写入目标用量命名空间记录
+      for (let i = 0; i < 150; i++) {
+        const d = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+        await driver.persistence.kvStore.put(["usage", "daily_v1"], d, {
+          date: d,
+          entries: []
+        });
+      }
+      // 再写入 700 条更新的无关命名空间记录（若按全表 limit 截断会完全遮蔽 usage 记录）
+      for (let i = 0; i < 700; i++) {
+        await driver.persistence.kvStore.put(["system", "noise_bucket"], `k-${i}`, { i });
+      }
+      // 干扰近似前缀（不得误匹配）
+      await driver.persistence.kvStore.put(["usage", "daily_v10"], "2026-01-01", { bad: true });
+
+      const listed = await driver.persistence.kvStore.list(["usage", "daily_v1"], 200, 0);
+      expect(listed).toHaveLength(150);
+      expect(listed.every((item) => item.namespace.join("/") === "usage/daily_v1")).toBe(true);
+    } finally {
+      await driver.close();
+    }
+  });
 });

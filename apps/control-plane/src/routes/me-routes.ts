@@ -288,6 +288,28 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     return { dashboard, logs: logs.items };
   });
 
+  app.get("/api/me/usage/heatmap", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const query = (req.query ?? {}) as { tz?: string };
+    return deps.quotaUsageService.getUserUsageHeatmap(ctx.activeOrg.id, ctx.user.id, {
+      timezone: query.tz
+    });
+  });
+
+  app.get("/api/me/usage/logs", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    const query = (req.query ?? {}) as { date?: string; tz?: string; limit?: string; offset?: string };
+    const { limit, offset } = parsePaginationParams(query, { limit: 100, maxLimit: 200 });
+    return deps.quotaUsageService.listUsageLogs({
+      orgId: ctx.activeOrg.id,
+      userId: ctx.user.id,
+      date: query.date,
+      timezone: query.tz,
+      limit,
+      offset
+    });
+  });
+
   app.get("/api/me/quotas", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     return deps.quotaUsageService.getUserQuotaStatuses(ctx.activeOrg.id, ctx.user.id);

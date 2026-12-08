@@ -916,6 +916,10 @@ async function executeRpcMethod(
       const p = (params as { range?: "today" | "7d" | "30d" } | undefined) ?? {};
       return engine.getLocalUsageSummary(p.range ?? "30d");
     }
+    case "usage.localHeatmap": {
+      const p = (params as { timezone?: string } | undefined) ?? {};
+      return engine.getLocalUsageHeatmap(p.timezone);
+    }
     case "trace.listRuns": {
       const p = params as { sessionId: string };
       return engine.listTraceRuns(p.sessionId);

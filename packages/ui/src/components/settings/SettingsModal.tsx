@@ -150,6 +150,11 @@ export const SettingsModal: React.FC = () => {
       clearSettingsFocusSection();
       appearanceSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       appearanceSectionRef.current?.focus();
+    } else if (settingsFocusSection === "usageHeatmap") {
+      clearSettingsFocusSection();
+      contentScrollRef.current
+        ?.querySelector<HTMLElement>('[data-setting-anchor="usage-heatmap"]')
+        ?.scrollIntoView?.({ block: "nearest" });
     } else {
       clearSettingsFocusSection();
     }
@@ -393,7 +398,7 @@ export const SettingsModal: React.FC = () => {
   return (
     <ModalBackdrop
       title="设置"
-      maxWidthClass="max-w-4xl"
+      maxWidthClass="max-w-5xl"
       dialogClassName="h-[min(84vh,720px)]"
       bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden p-0 text-xs sm:flex-row"
       onClose={() => setModalOpen("settings", false)}
