@@ -7,6 +7,7 @@
  */
 import fs from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
+import { textFileRevision } from "./file-edit.js";
 import type { ReadTextWindowOptions, ReadTextWindowResult } from "@tracking-harness/protocol";
 
 export const DEFAULT_READ_LIMIT_LINES = 500;
@@ -34,91 +35,96 @@ export async function readTextFileWindow(
   absPath: string,
   options: ReadTextWindowOptions = {}
 ): Promise<ReadTextWindowResult> {
-  const stat = await fs.stat(absPath);
-  if (stat.isDirectory()) {
-    throw new Error(`Cannot read directory as text file: ${absPath}`);
-  }
-
-  const allowLarge = options.allowLarge === true;
-  const rejectBinary = options.rejectBinary !== false;
-  const offset = Math.max(0, Math.floor(options.offset ?? 0));
-  const requestedLimit =
-    options.limit !== undefined
-      ? Math.max(1, Math.floor(options.limit))
-      : allowLarge
-        ? ALLOW_LARGE_HARD_MAX_LINES
-        : DEFAULT_READ_LIMIT_LINES;
-  const effectiveLimit = allowLarge
-    ? Math.min(requestedLimit, ALLOW_LARGE_HARD_MAX_LINES)
-    : requestedLimit;
-
-  const maxOutputBytes = allowLarge ? ALLOW_LARGE_HARD_MAX_BYTES : DEFAULT_READ_MAX_BYTES;
-  const maxOutputChars = allowLarge ? ALLOW_LARGE_HARD_MAX_CHARS : DEFAULT_READ_MAX_CHARS;
-
-  if (stat.size === 0) {
-    return {
-      content: "",
-      startLine: 1,
-      endLine: 0,
-      hasMore: false,
-      partial: offset > 0,
-      truncatedByBudget: false,
-      fileSizeBytes: 0,
-      totalLines: 0
-    };
-  }
-
   const fh = await fs.open(absPath, "r");
-  const decoder = new StringDecoder("utf8");
-  const buffer = Buffer.allocUnsafe(STREAM_CHUNK_SIZE);
-
-  let currentLineIndex = 0;
-  let pendingLine = "";
-  let collectedBytes = 0;
-  let collectedChars = 0;
-  let truncatedByBudget = false;
-  let reachedEof = false;
-  let checkedFirstChunk = false;
-  const collectedLines: string[] = [];
-
-  const pushCompletedLine = (rawLine: string): boolean => {
-    const line = normalizeLineText(rawLine);
-    const idx = currentLineIndex;
-    currentLineIndex += 1;
-
-    if (idx < offset) {
-      return true;
-    }
-
-    if (collectedLines.length >= effectiveLimit) {
-      return false;
-    }
-
-    const lineBytes = Buffer.byteLength(line, "utf8") + (collectedLines.length > 0 ? 1 : 0);
-    const lineChars = line.length + (collectedLines.length > 0 ? 1 : 0);
-
-    // 若单行自身极端庞大，也确保不会突破硬内存预算；至少在首个收集行时保留安全前缀
-    if (
-      collectedBytes + lineBytes > maxOutputBytes ||
-      collectedChars + lineChars > maxOutputChars
-    ) {
-      if (collectedLines.length === 0) {
-        const safeCharCap = Math.max(256, maxOutputChars);
-        collectedLines.push(line.slice(0, safeCharCap));
-        collectedBytes += Buffer.byteLength(collectedLines[0]!, "utf8");
-        collectedChars += collectedLines[0]!.length;
-      }
-      truncatedByBudget = true;
-      return false;
-    }
-
-    collectedLines.push(line);
-    collectedBytes += lineBytes;
-    collectedChars += lineChars;
-    return true;
-  };
-
   try {
+    const stat = await fh.stat({ bigint: true });
+    const revision = textFileRevision(stat);
+    const size = Number(stat.size);
+    if (stat.isDirectory()) {
+      throw new Error(`Cannot read directory as text file: ${absPath}`);
+    }
+
+    const allowLarge = options.allowLarge === true;
+    const rejectBinary = options.rejectBinary !== false;
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const requestedLimit =
+      options.limit !== undefined
+        ? Math.max(1, Math.floor(options.limit))
+        : allowLarge
+          ? ALLOW_LARGE_HARD_MAX_LINES
+          : DEFAULT_READ_LIMIT_LINES;
+    const effectiveLimit = allowLarge
+      ? Math.min(requestedLimit, ALLOW_LARGE_HARD_MAX_LINES)
+      : requestedLimit;
+
+    const maxOutputBytes = allowLarge ? ALLOW_LARGE_HARD_MAX_BYTES : DEFAULT_READ_MAX_BYTES;
+    const maxOutputChars = allowLarge ? ALLOW_LARGE_HARD_MAX_CHARS : DEFAULT_READ_MAX_CHARS;
+
+    if (size === 0) {
+      return {
+        content: "",
+        startLine: 1,
+        endLine: 0,
+        hasMore: false,
+        partial: offset > 0,
+        truncatedByBudget: false,
+        fileSizeBytes: 0,
+        totalLines: 0,
+        revision
+      };
+    }
+
+    const decoder = new StringDecoder("utf8");
+    const buffer = Buffer.allocUnsafe(STREAM_CHUNK_SIZE);
+
+    let currentLineIndex = 0;
+    let pendingLine = "";
+    let collectedBytes = 0;
+    let collectedChars = 0;
+    let truncatedByBudget = false;
+    let incompleteLastLine = false;
+    let reachedEof = false;
+    let checkedFirstChunk = false;
+    const collectedLines: string[] = [];
+
+    const pushCompletedLine = (rawLine: string): boolean => {
+      const line = normalizeLineText(rawLine);
+      const idx = currentLineIndex;
+      currentLineIndex += 1;
+
+      if (idx < offset) {
+        return true;
+      }
+
+      if (collectedLines.length >= effectiveLimit) {
+        return false;
+      }
+
+      const lineBytes = Buffer.byteLength(line, "utf8") + (collectedLines.length > 0 ? 1 : 0);
+      const lineChars = line.length + (collectedLines.length > 0 ? 1 : 0);
+
+      // 若单行自身极端庞大，也确保不会突破硬内存预算；至少在首个收集行时保留安全前缀
+      if (
+        collectedBytes + lineBytes > maxOutputBytes ||
+        collectedChars + lineChars > maxOutputChars
+      ) {
+        if (collectedLines.length === 0) {
+          incompleteLastLine = true;
+          const safeCharCap = Math.max(256, maxOutputChars);
+          collectedLines.push(line.slice(0, safeCharCap));
+          collectedBytes += Buffer.byteLength(collectedLines[0]!, "utf8");
+          collectedChars += collectedLines[0]!.length;
+        }
+        truncatedByBudget = true;
+        return false;
+      }
+
+      collectedLines.push(line);
+      collectedBytes += lineBytes;
+      collectedChars += lineChars;
+      return true;
+    };
+
     let position = 0;
     let stopReading = false;
     let endedWithNewline = false;
@@ -127,7 +133,7 @@ export async function readTextFileWindow(
       const { bytesRead } = await fh.read(buffer, 0, STREAM_CHUNK_SIZE, position);
       if (bytesRead === 0) {
         if (endedWithNewline && !stopReading) {
-          pushCompletedLine("");
+          if (!pushCompletedLine("")) break;
         }
         reachedEof = true;
         break;
@@ -168,6 +174,7 @@ export async function readTextFileWindow(
             const safeSlice = pendingLine.slice(0, maxOutputChars);
             collectedLines.push(safeSlice);
             truncatedByBudget = true;
+            incompleteLastLine = true;
             stopReading = true;
           }
           break;
@@ -182,7 +189,7 @@ export async function readTextFileWindow(
         }
       }
 
-      if (!stopReading && position >= stat.size) {
+      if (!stopReading && position >= size) {
         const trailing = decoder.end();
         const finalLine = pendingLine + trailing;
         pendingLine = "";
@@ -196,24 +203,29 @@ export async function readTextFileWindow(
         break;
       }
     }
+
+    if (textFileRevision(await fh.stat({ bigint: true })) !== revision) {
+      throw new Error("File changed during read. Call read_file again.");
+    }
+    const hasMore = !reachedEof;
+    const startLine = offset + 1;
+    const endLine = collectedLines.length > 0 ? offset + collectedLines.length : offset;
+    const partial = offset > 0 || hasMore;
+
+    return {
+      content: collectedLines.join("\n"),
+      startLine,
+      endLine,
+      ...(hasMore ? { nextOffset: endLine } : {}),
+      hasMore,
+      partial,
+      truncatedByBudget,
+      fileSizeBytes: size,
+      ...(incompleteLastLine ? { incompleteLastLine } : {}),
+      revision,
+      ...(reachedEof ? { totalLines: currentLineIndex } : {})
+    };
   } finally {
-    await fh.close().catch(() => {});
+    await fh.close();
   }
-
-  const hasMore = !reachedEof;
-  const startLine = offset + 1;
-  const endLine = collectedLines.length > 0 ? offset + collectedLines.length : offset;
-  const partial = offset > 0 || hasMore;
-
-  return {
-    content: collectedLines.join("\n"),
-    startLine,
-    endLine,
-    ...(hasMore ? { nextOffset: endLine } : {}),
-    hasMore,
-    partial,
-    truncatedByBudget,
-    fileSizeBytes: stat.size,
-    ...(reachedEof ? { totalLines: currentLineIndex } : {})
-  };
 }

@@ -22,74 +22,30 @@ import {
 import {
   ArtifactDeliveryRoleSchema,
   inferBinaryMimeTypeFromFilename,
+  validateSafeUtf8Text,
   type ArtifactDeliveryRole,
+  type PrepareTextFileMutation,
   type ReadTextWindowResult
 } from "@tracking-harness/protocol";
 import { z } from "zod";
 import {
   DriverSandboxBackend,
-  resolveDriverSandboxBackend
+  resolveDriverSandboxBackend,
+  textContentRevision,
+  windowFromText
 } from "../backends/driver-backend-adapter.js";
 import { prepareImageForModel, preparePdfForModel } from "../backends/media-file-reader.js";
 import { normalizePosixPath } from "../utils/id.js";
+import { FileReadStateTracker } from "./file-read-state.js";
+
+export { FileReadStateTracker };
 
 const DEFAULT_READ_LINES = 500;
 const DEFAULT_GREP_LIMIT = 200;
 
-interface FileReadRecord {
-  fullRead: boolean;
-  hasExplicitSlice: boolean;
-  onlyAutoPartial: boolean;
-  ranges: Array<{ start: number; end: number }>;
-}
-
-/**
- * 追踪单个运行上下文中文件的读取完整性，防止模型基于未续读的 `PARTIAL view` 盲改文件。
- *
- * @author ding.shichen
- */
-export class FileReadStateTracker {
-  private readonly records = new Map<string, FileReadRecord>();
-
-  recordFullRead(filePath: string): void {
-    this.records.set(filePath, {
-      fullRead: true,
-      hasExplicitSlice: false,
-      onlyAutoPartial: false,
-      ranges: []
-    });
-  }
-
-  recordPartialRead(
-    filePath: string,
-    startLine: number,
-    endLine: number,
-    explicitPagination: boolean
-  ): void {
-    const prev = this.records.get(filePath);
-    if (prev?.fullRead) {
-      return;
-    }
-    const nextRanges = [...(prev?.ranges ?? [])];
-    if (explicitPagination && endLine >= startLine) {
-      nextRanges.push({ start: startLine, end: endLine });
-    }
-    const hasExplicitSlice = Boolean(prev?.hasExplicitSlice || explicitPagination);
-    this.records.set(filePath, {
-      fullRead: false,
-      hasExplicitSlice,
-      onlyAutoPartial: !hasExplicitSlice,
-      ranges: nextRanges
-    });
-  }
-
-  invalidate(filePath: string): void {
-    this.records.delete(filePath);
-  }
-
-  getRecord(filePath: string): FileReadRecord | undefined {
-    return this.records.get(filePath);
-  }
+// Deep Agents 虚拟后端用字符串而非错误码返回文件不存在。
+function isMissingFileError(error: string): boolean {
+  return /^(?:ENOENT\b|(?:Error: )?(?:File '[^']+'|File) not found(?:$|:)|(?:Memory|Skill) file not found:)/i.test(error);
 }
 
 function normalizeFilePathInput(input: unknown): unknown {
@@ -173,19 +129,19 @@ async function resolveCanonicalToolPath(
   return normalizePosixPath(rawPath);
 }
 
-function formatLineNumberedWindow(content: string, startLine: number): string {
-  if (!content) return "";
+function formatLineNumberedWindow(content: string, startLine: number, endLine: number): string {
+  if (endLine < startLine) return "";
   const lines = content.split("\n");
   return lines.map((line, idx) => `${startLine + idx}\t${line}`).join("\n");
 }
 
-function formatReadWindowOutput(filePath: string, win: ReadTextWindowResult, requestedLimit: number): string {
+function formatReadWindowOutput(win: ReadTextWindowResult, requestedLimit: number, allowLarge: boolean): string {
   if (win.fileSizeBytes === 0 && win.content === "") {
     return "System reminder: File exists but has empty contents";
   }
 
   const sizeKb = (win.fileSizeBytes / 1024).toFixed(1);
-  const body = formatLineNumberedWindow(win.content, win.startLine);
+  const body = formatLineNumberedWindow(win.content, win.startLine, win.endLine);
 
   if (!win.partial) {
     return `@@ lines ${win.startLine}-${win.endLine} | ${sizeKb} KB | complete @@\n${body}`;
@@ -206,13 +162,16 @@ function formatReadWindowOutput(filePath: string, win: ReadTextWindowResult, req
       `To continue reading, call read_file with offset=${win.nextOffset} and limit=${requestedLimit}.`
     );
   }
-  if (win.truncatedByBudget) {
+  if (win.incompleteLastLine) {
+    nextHints.push(`Line ${win.endLine} is incomplete and cannot be edited.`);
+  }
+  if (win.truncatedByBudget && !allowLarge) {
     nextHints.push(
       "If remaining context allows reading more at once, pass allow_large=true (still capped at hard safety limits)."
     );
   }
   nextHints.push(
-    "This PARTIAL view is NOT treated as having read the full file for edit_file; read the target section explicitly with offset/limit or allow_large=true before editing."
+    "Only complete lines returned by read_file can be edited. Read any missing lines before editing or overwriting."
   );
 
   return `@@ ${headerParts.join(" | ")} @@\n${body}\n\n${nextHints.join(" ")}`;
@@ -237,20 +196,6 @@ function formatGrepMatchesOutput(
   return matches.map((m) => `${m.path}:${m.line}: ${m.text}`).join("\n");
 }
 
-function doesEditTargetFallInRanges(
-  fileContent: string,
-  oldString: string,
-  ranges: readonly { start: number; end: number }[]
-): boolean {
-  if (!oldString || ranges.length === 0) return false;
-  const idx = fileContent.indexOf(oldString);
-  if (idx < 0) return true; // 交给 edit 报精确未找到错误
-  const startLine = fileContent.slice(0, idx).split(/\r?\n/).length;
-  const spanLines = oldString.split(/\r?\n/).length;
-  const endLine = startLine + spanLines - 1;
-  return ranges.some((r) => startLine >= r.start && endLine <= r.end);
-}
-
 export interface FileWrittenNotification {
   path: string;
   sizeBytes: number;
@@ -271,24 +216,24 @@ export interface EnhancedFilesystemMiddlewareOptions {
 
 const READ_FILE_DESC = [
   "Reads a file from the filesystem with built-in size, token, and media guardrails.",
-  "- Text files: returns up to 500 lines (and <= 256KB / 25,000 tokens by default). Large files return a `[PARTIAL VIEW]` with `offset`/`limit` continuation instructions instead of loading the entire file into memory.",
+  "- Text files: defaults to up to 500 lines and 256KB / 25,000 estimated tokens. Large files return a `[PARTIAL VIEW]` with `offset`/`limit` continuation instructions instead of loading the entire file into memory.",
   "- Pass `allow_large=true` only when remaining context budget is sufficient (still enforced with hard memory limits).",
-  "- A `[PARTIAL VIEW]` is NOT treated as having read the entire file for `edit_file`; read the target section explicitly with `offset`/`limit` or read the full file first.",
+  "- Only complete lines returned by `read_file` can be edited. Page again to read missing lines.",
   "- PDF files: short PDFs (<= 10 pages and <= 4MB) can be read whole; longer PDFs require `pages` (e.g. `\"1-5\"`, max 20 pages per call).",
   "- Images: automatically downscaled and compressed to fit model limits; oversized files return actionable resize guidance."
 ].join("\n");
 
 const WRITE_FILE_DESC = [
   "Writes content to a file. Creates the file if it does not exist; overwrites it if it does.",
-  "- For existing files, strongly prefer `edit_file` over `write_file` so diffs remain minimal and verifiable.",
+  "- New files need no read. Overwriting an existing file requires reading its entire current version; use `edit_file` for partial changes.",
   "- Defaults to `delivery_role=\"intermediate\"` (working scratch/code files stay quiet without surfacing deliverable cards). Set `delivery_role=\"final\"` only when the file itself is a deliverable to present to the user, and reuse `deliverable_id` across revisions.",
   "- Rejects malformed encoding or NUL bytes."
 ].join("\n");
 
 const EDIT_FILE_DESC = [
   "Performs exact, strict string replacements in files.",
-  "- You MUST read the file first with `read_file`; a `[PARTIAL VIEW]` cannot be treated as having read the whole file.",
-  "- Strict matching (no fuzzy whitespace matching): when `replace_all=false` (default), `old_string` MUST match exactly 1 time. Zero matches or multiple matches fail with guidance to inspect context or set `replace_all=true`.",
+  "- Read the target lines with `read_file` first. Re-read if the file changed outside this session.",
+  "- Strict matching (no fuzzy whitespace matching): when `replace_all=false` (default), `old_string` MUST match exactly 1 time. Every replaced occurrence must be in the lines you read.",
   "- Rejects non-UTF-8 files and malformed encoding."
 ].join("\n");
 
@@ -439,62 +384,29 @@ export function createEnhancedFilesystemMiddleware(
         ];
       }
 
-      const explicitPagination = requestedOffset !== undefined || requestedLimit !== undefined;
       const offset = requestedOffset ?? 0;
-      const limit = requestedLimit ?? DEFAULT_READ_LINES;
-
+      const limit = requestedLimit ?? (allow_large ? 20_000 : DEFAULT_READ_LINES);
+      const windowOptions = { offset, limit: requestedLimit, allowLarge: allow_large };
       let windowRes: ReadTextWindowResult;
       try {
         if (driverBackend) {
-          windowRes = await driverBackend.readWindow(routedPath, {
-            offset,
-            limit,
-            allowLarge: allow_large
-          });
+          windowRes = await driverBackend.readWindow(routedPath, windowOptions);
         } else {
-          const readRes = await resolvedBackend.read(normalizedPath, offset, limit + 1);
-          if (readRes.error) {
-            return makeToolError(runtime.toolCall?.id, "read_file", `Error: ${readRes.error}`);
+          const raw = await routedBackend.readRaw(routedPath);
+          if (raw.error || typeof raw.data?.content !== "string") {
+            return makeToolError(runtime.toolCall?.id, "read_file", `Error: ${raw.error ?? "Cannot read text file"}`);
           }
-          const text = typeof readRes.content === "string" ? readRes.content : "";
-          const lines = text.split("\n");
-          const hasMore = lines.length > limit;
-          const sliced = hasMore ? lines.slice(0, limit) : lines;
-          const joined = sliced.join("\n");
-          windowRes = {
-            content: joined,
-            startLine: offset + 1,
-            endLine: joined === "" && offset === 0 ? 0 : offset + sliced.length,
-            ...(hasMore ? { nextOffset: offset + sliced.length } : {}),
-            hasMore,
-            partial: offset > 0 || hasMore,
-            truncatedByBudget: false,
-            fileSizeBytes: Buffer.byteLength(joined, "utf8")
-          };
+          windowRes = windowFromText(raw.data.content, windowOptions);
         }
       } catch (err) {
-        return makeToolError(
-          runtime.toolCall?.id,
-          "read_file",
-          `Error: ${err instanceof Error ? err.message : String(err)}`
-        );
+        return makeToolError(runtime.toolCall?.id, "read_file", `Error: ${err instanceof Error ? err.message : String(err)}`);
       }
-
-      if (!windowRes.partial) {
-        tracker.recordFullRead(normalizedPath);
-      } else {
-        tracker.recordPartialRead(
-          normalizedPath,
-          windowRes.startLine,
-          windowRes.endLine,
-          explicitPagination
-        );
-      }
+      tracker.recordWindow(normalizedPath, windowRes);
 
       return [
         {
           type: "text",
-          text: formatReadWindowOutput(normalizedPath, windowRes, limit)
+          text: formatReadWindowOutput(windowRes, limit, allow_large)
         }
       ];
     },
@@ -518,7 +430,7 @@ export function createEnhancedFilesystemMiddleware(
             .int()
             .positive()
             .optional()
-            .describe("Maximum number of lines to read (default: 500)"),
+            .describe("Maximum lines to read (default: 500, or up to 20,000 with allow_large)"),
           allow_large: z
             .boolean()
             .optional()
@@ -533,6 +445,28 @@ export function createEnhancedFilesystemMiddleware(
     }
   );
 
+  async function mutate(backend: BackendProtocolV2, filePath: string, prepare: PrepareTextFileMutation) {
+    try {
+      const { routedBackend, routedPath } = resolveRouteTarget(backend, filePath);
+      const driver = resolveDriverSandboxBackend(routedBackend);
+      if (driver?.fsDriver.mutateText) return await driver.mutateText(routedPath, prepare);
+
+      return await tracker.queueWrite(filePath, async () => {
+        const raw = await backend.readRaw(filePath);
+        if (raw.error && !isMissingFileError(raw.error)) return { error: raw.error };
+        const content = raw.data?.content;
+        if (content !== undefined && typeof content !== "string") return { error: "Cannot edit binary content." };
+        const next = prepare(typeof content === "string" ? { content, revision: textContentRevision(content) } : null);
+        if ("error" in next) return next;
+        const result = await backend.write(filePath, next.content);
+        if (!result.error) next.onCommit?.(textContentRevision(next.content));
+        return result;
+      });
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   const enhancedWriteTool = baseWriteTool
     ? tool(
         async (input, runtime) => {
@@ -540,15 +474,23 @@ export function createEnhancedFilesystemMiddleware(
           const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
             allowWorkspaceAlias: false
           });
+          const checkOverwrite = tracker.prepareOverwrite(normalizedPath);
           const permErr = checkFsPermission(resolvePermissions(), "write", normalizedPath);
           if (permErr) {
             return makeToolError(runtime.toolCall?.id, "write_file", permErr);
           }
-          const result = await resolvedBackend.write(normalizedPath, input.content);
-          if (result.error) {
-            return makeToolError(runtime.toolCall?.id, "write_file", result.error);
-          }
-          tracker.recordFullRead(normalizedPath);
+          const validationError = validateSafeUtf8Text(input.content);
+          if (validationError) return makeToolError(runtime.toolCall?.id, "write_file", validationError);
+          const readDenied = checkFsPermission(resolvePermissions(), "read", normalizedPath);
+          if (readDenied) return makeToolError(runtime.toolCall?.id, "write_file", readDenied);
+          const result = await mutate(resolvedBackend, normalizedPath, (snapshot) => {
+            const error = checkOverwrite(snapshot);
+            return error ? { error } : {
+              content: input.content,
+              onCommit: (revision) => tracker.recordFull(normalizedPath, revision, input.content)
+            };
+          });
+          if (result.error) return makeToolError(runtime.toolCall?.id, "write_file", result.error);
           options.onFileWritten?.({
             path: result.path ?? normalizedPath,
             sizeBytes: Buffer.byteLength(input.content, "utf8"),
@@ -609,60 +551,21 @@ export function createEnhancedFilesystemMiddleware(
             return makeToolError(runtime.toolCall?.id, "edit_file", permErr);
           }
 
-          const readRecord = tracker.getRecord(normalizedPath);
-          if (!readRecord) {
-            return makeToolError(
-              runtime.toolCall?.id,
-              "edit_file",
-              `Error: You must read '${normalizedPath}' with read_file before editing it.`
+          const readDenied = checkFsPermission(resolvePermissions(), "read", normalizedPath);
+          if (readDenied) return makeToolError(runtime.toolCall?.id, "edit_file", readDenied);
+          let occurrences = 0;
+          let sizeBytes = 0;
+          const result = await mutate(resolvedBackend, normalizedPath, (snapshot) => {
+            const replacement = tracker.prepareEdit(
+              normalizedPath, snapshot, input.old_string, input.new_string, input.replace_all ?? false
             );
-          }
-
-          if (!readRecord.fullRead) {
-            if (readRecord.onlyAutoPartial) {
-              return makeToolError(
-                runtime.toolCall?.id,
-                "edit_file",
-                `Error: '${normalizedPath}' was only read as an auto-truncated PARTIAL view and cannot be treated as fully read. ` +
-                  `Use read_file with explicit offset/limit on the target lines or read_file with allow_large=true before calling edit_file.`
-              );
-            }
-
-            // 已显式分页读取过区段：校验待替换内容是否确实落在已读行区间内
-            const rawRes = await Promise.resolve(resolvedBackend.readRaw(normalizedPath)).catch(() => null);
-            const rawData = rawRes?.data;
-            if (rawData && typeof rawData.content === "string") {
-              if (!doesEditTargetFallInRanges(rawData.content, input.old_string, readRecord.ranges)) {
-                return makeToolError(
-                  runtime.toolCall?.id,
-                  "edit_file",
-                  `Error: The target text in '${normalizedPath}' is outside the line ranges you explicitly read. ` +
-                    `Call read_file with offset/limit covering the target section (or allow_large=true) before editing.`
-                );
-              }
-            }
-          }
-
-          const result = await resolvedBackend.edit(
-            normalizedPath,
-            input.old_string,
-            input.new_string,
-            input.replace_all ?? false
-          );
-          if (result.error) {
-            return makeToolError(runtime.toolCall?.id, "edit_file", result.error);
-          }
+            if ("error" in replacement) return replacement;
+            occurrences = replacement.occurrences;
+            sizeBytes = Buffer.byteLength(replacement.updated, "utf8");
+            return { content: replacement.updated, onCommit: replacement.onCommit };
+          });
+          if (result.error) return makeToolError(runtime.toolCall?.id, "edit_file", result.error);
           if (options.onFileWritten) {
-            const rawAfter = await Promise.resolve(resolvedBackend.readRaw(normalizedPath)).catch(
-              () => null
-            );
-            const rawContent = rawAfter?.data?.content;
-            const sizeBytes =
-              typeof rawContent === "string"
-                ? Buffer.byteLength(rawContent, "utf8")
-                : Array.isArray(rawContent)
-                  ? Buffer.byteLength(rawContent.join("\n"), "utf8")
-                  : Buffer.byteLength(input.new_string, "utf8");
             options.onFileWritten({
               path: result.path ?? normalizedPath,
               sizeBytes,
@@ -674,7 +577,7 @@ export function createEnhancedFilesystemMiddleware(
             });
           }
           const message = new ToolMessage({
-            content: `Successfully replaced ${result.occurrences} occurrence(s) in '${input.file_path}'`,
+            content: `Successfully replaced ${occurrences} occurrence(s) in '${input.file_path}'`,
             tool_call_id: runtime.toolCall?.id ?? "",
             name: "edit_file"
           });

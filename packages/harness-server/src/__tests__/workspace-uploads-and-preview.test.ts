@@ -3,8 +3,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createLocalDriver } from "@tracking-harness/driver-local";
-import { DeterministicMockChatModel } from "@tracking-harness/harness-core";
+import { createLocalDriver, LocalFileSystemDriver, LocalShellDriver } from "@tracking-harness/driver-local";
+import {
+  createEnhancedFilesystemMiddleware,
+  createHarnessCompositeBackend,
+  DeterministicMockChatModel
+} from "@tracking-harness/harness-core";
 import type { JsonRpcResponse } from "@tracking-harness/protocol";
 import { createHarnessServer } from "../index.js";
 import { execFileAsync, cleanups, registerServerCleanup } from "./helpers/harness-server-helpers.js";
@@ -12,6 +16,34 @@ import { execFileAsync, cleanups, registerServerCleanup } from "./helpers/harnes
 registerServerCleanup();
 
 describe("harness-server workspace files, uploads & preview", () => {
+  it("preserves every edit to a partially read real workspace file in one tool batch", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "th-file-tool-batch-"));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const driver = new LocalFileSystemDriver(root);
+    const tools = createEnhancedFilesystemMiddleware({
+      backend: createHarnessCompositeBackend(driver, new LocalShellDriver(root))
+    }).tools ?? [];
+    const file_path = "/tickets.ts";
+    let callId = 0;
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await tools.find((tool) => tool.name === name)!.invoke({ file_path, ...args }, {
+        toolCall: { id: `batch-${++callId}` }, state: {}, config: {}, context: {}, store: null, writer: null
+      });
+      return JSON.stringify(result);
+    };
+    const lines = Array.from({ length: 598 }, (_, i) => `row:${i + 1};`);
+    await driver.write(file_path, lines.join("\r\n"));
+    expect(await call("read_file", {})).toContain("lines 1-500");
+    expect(await call("read_file", { offset: 490 })).toContain("lines 491-598");
+    const targets = [...Array.from({ length: 23 }, (_, i) => i + 34), ...Array.from({ length: 7 }, (_, i) => i + 492)];
+    const edits = await Promise.all(targets.map((row) => call("edit_file", {
+      old_string: `row:${row};`, new_string: `// ${row}\nupdated:${row};`
+    })));
+    expect(edits.every((result) => result.includes("Successfully replaced 1"))).toBe(true);
+    const expected = lines.map((line, i) => targets.includes(i + 1) ? `// ${i + 1}\r\nupdated:${i + 1};` : line).join("\r\n");
+    expect(await fs.readFile(path.join(root, "tickets.ts"), "utf8")).toBe(expected);
+  });
+
   it("handles workspace.writeFile RPC with traversal guard and local apiKeyEnv without plaintext persistence (#104)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-issue104-"));
     const dbPath = path.join(tmpDir, "harness.db");
@@ -996,14 +1028,14 @@ describe("harness-server workspace files, uploads & preview", () => {
     expect(r4?.result).toContain("[PARTIAL VIEW]");
     expect(r4?.result).toContain("offset=500");
 
-    // 5. 仅有 PARTIAL 视图时 edit_file 必须被拒绝
+    // 5. 默认读取返回的完整行可编辑
     const t5 = await runTurn(
       '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]'
     );
     const e5 = findToolEv(t5.turnEvents, "edit_file");
-    expect(e5?.isError).toBe(true);
-    expect(e5?.result).toContain("PARTIAL view");
-    expect(await fs.readFile(bigFilePath, "utf8")).toContain("HEADER_BEFORE");
+    expect(e5?.isError).toBe(false);
+    expect(e5?.result).toContain("Successfully replaced 1");
+    expect(await fs.readFile(bigFilePath, "utf8")).toContain("HEADER_MUTATED");
 
     // 6. 显式分页读取尾部区段
     const t6 = await runTurn('[call-tool:read_file:{"file_path":"/large-notes.txt","offset":610,"limit":30}]');
@@ -1011,13 +1043,14 @@ describe("harness-server workspace files, uploads & preview", () => {
     expect(r6?.isError).toBe(false);
     expect(r6?.result).toContain("line-0620: tail-anchor=TAIL_BEFORE");
 
-    // 7. 未在显式分页区段内的文本仍被 edit_file 拒绝
+    // 7. 两页之间未读的文本仍被 edit_file 拒绝
     const t7 = await runTurn(
-      '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]'
+      '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0550: payload=0550","new_string":"UNREAD_MUTATED","replace_all":false}]'
     );
     const e7 = findToolEv(t7.turnEvents, "edit_file");
     expect(e7?.isError).toBe(true);
     expect(e7?.result).toContain("outside the line ranges");
+    expect(e7?.result).toContain("offset=549 and limit=1");
 
     // 8. 在显式读取区段内唯一匹配编辑成功
     const t8 = await runTurn(
@@ -1028,7 +1061,8 @@ describe("harness-server workspace files, uploads & preview", () => {
     expect(e8?.result).toContain("Successfully replaced 1");
     const bigAfter = await fs.readFile(bigFilePath, "utf8");
     expect(bigAfter).toContain("TAIL_AFTER");
-    expect(bigAfter).toContain("HEADER_BEFORE");
+    expect(bigAfter).toContain("HEADER_MUTATED");
+    expect(bigAfter).not.toContain("UNREAD_MUTATED");
 
     // 9. 完整读取 strict-edit.ts
     const t9 = await runTurn('[call-tool:read_file:{"file_path":"/strict-edit.ts"}]');
@@ -1071,7 +1105,7 @@ describe("harness-server workspace files, uploads & preview", () => {
     const recordedDiffPaths = t12.det.events
       .filter((e) => e.event.type === "diff.recorded")
       .map((e) => e.event.diff?.filePath);
-    expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/strict-edit.ts"]);
+    expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/large-notes.txt", "/strict-edit.ts"]);
   }, 30_000);
 
   it("rejects empty and >10MB payloads on POST /upload before writing to disk (#406)", async () => {

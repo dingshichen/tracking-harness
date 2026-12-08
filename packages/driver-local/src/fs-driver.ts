@@ -9,12 +9,13 @@ import type {
   GrepSearchOptions,
   GrepSearchResult,
   IFileSystemDriver,
+  PrepareTextFileMutation,
   ReadTextWindowOptions,
   ReadTextWindowResult,
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
-import { editTextFileStrict, validateSafeUtf8Text } from "./file-edit.js";
+import { editTextFileStrict, mutateTextFile, queueFileWrite, validateSafeUtf8Text } from "./file-edit.js";
 import { readTextFileWindow } from "./file-read-guard.js";
 import { runRipgrepGlob, runRipgrepSearch } from "./ripgrep.js";
 import { resolveSafeWorkspacePath } from "./workspace-path.js";
@@ -128,8 +129,10 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
         return { error: validationErr };
       }
       const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content, "utf8");
+      await queueFileWrite(abs, async () => {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, content, "utf8");
+      });
       return { path: relPosix };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
@@ -143,9 +146,20 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
   async writeBinary(filePath: string, content: Uint8Array): Promise<WriteFileResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content);
+      await queueFileWrite(abs, async () => {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, content);
+      });
       return { path: relPosix };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async mutateText(filePath: string, prepare: PrepareTextFileMutation): Promise<WriteFileResult> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      return await mutateTextFile(abs, relPosix, prepare);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }

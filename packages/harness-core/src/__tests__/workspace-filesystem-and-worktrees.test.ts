@@ -617,17 +617,17 @@ describe("HarnessEngine workspace mounting, binary files, FS guards & Git worktr
 
     const runtime = { toolCall: { id: "tc_1" }, state: {}, config: {}, context: {}, store: null, writer: null };
 
-    // 2. 超限读取返回 PARTIAL VIEW，且不得被 edit_file 当成已完整读取
+    // 2. 超限读取返回 PARTIAL VIEW，仅实际返回的行允许编辑
     const partialMsg = await readTool.invoke({ file_path: "/big.ts" }, runtime);
     const partialText = JSON.stringify(partialMsg);
     expect(partialText).toContain("[PARTIAL VIEW]");
     expect(partialText).toContain("offset=500");
 
-    const blockedEdit = await editTool.invoke(
+    const firstPageEdit = await editTool.invoke(
       { file_path: "/big.ts", old_string: "line-2: value=2", new_string: "line-2: value=200", replace_all: false },
       runtime
     );
-    expect(String((blockedEdit as { content?: unknown }).content)).toContain("PARTIAL view");
+    expect(String((firstPageEdit as { content?: unknown }).content)).toContain("Successfully replaced 1");
 
     // 3. 显式分页读取目标区段后，仅该区段允许 edit_file
     await readTool.invoke({ file_path: "/big.ts", offset: 0, limit: 20 }, runtime);
@@ -638,11 +638,11 @@ describe("HarnessEngine workspace mounting, binary files, FS guards & Git worktr
     expect(String((outOfRangeEdit as { content?: unknown }).content)).toContain("outside the line ranges");
 
     const allowedEdit = await editTool.invoke(
-      { file_path: "/big.ts", old_string: "line-2: value=2", new_string: "line-2: value=200", replace_all: false },
+      { file_path: "/big.ts", old_string: "line-2: value=200", new_string: "line-2: value=201", replace_all: false },
       runtime
     );
     expect(String((allowedEdit as { content?: unknown }).content)).toContain("Successfully replaced 1");
-    expect(driver.files.get("/big.ts")).toContain("line-2: value=200");
+    expect(driver.files.get("/big.ts")).toContain("line-2: value=201");
 
     // 4. 大尺寸 PNG 自动缩放压缩（使用 zlib 构造 1800x1200 RGBA PNG）
     const zlib = await import("node:zlib");
@@ -797,20 +797,20 @@ describe("HarnessEngine workspace mounting, binary files, FS guards & Git worktr
       "offset=500"
     );
 
-    // Turn 2: 新回合下仅有 PARTIAL 视图时 edit_file 仍被拒绝，不得当成未读取或静默放行
+    // Turn 2: 下一回合仍可编辑自动分页已经返回的第 10 行
     const prevSeq2 = ev1[ev1.length - 1]?.seq ?? 0;
     const ev2 = await runTurn(
       '[call-tool:edit_file:{"file_path":"/big-241.txt","old_string":"line-10: value=10","new_string":"line-10: mutated","replace_all":false}]',
       2
     );
-    const blockedEditEv = ev2.find(
+    const firstPageEditEv = ev2.find(
       (e) => e.seq > prevSeq2 && e.event.type === "tool.completed" && e.event.toolName === "edit_file"
     );
-    expect(blockedEditEv?.event.type === "tool.completed" && blockedEditEv.event.isError).toBe(true);
-    expect(blockedEditEv?.event.type === "tool.completed" ? blockedEditEv.event.result : "").toContain(
-      "PARTIAL view"
+    expect(firstPageEditEv?.event.type === "tool.completed" && firstPageEditEv.event.isError).toBe(false);
+    expect(firstPageEditEv?.event.type === "tool.completed" ? firstPageEditEv.event.result : "").toContain(
+      "Successfully replaced 1"
     );
-    expect(driver.files.get("/big-241.txt")).toContain("line-10: value=10");
+    expect(driver.files.get("/big-241.txt")).toContain("line-10: mutated");
 
     // Turn 3: 显式按 offset/limit 读取尾部区段 (611-640)
     const prevSeq3 = ev2[ev2.length - 1]?.seq ?? 0;
@@ -826,10 +826,10 @@ describe("HarnessEngine workspace mounting, binary files, FS guards & Git worktr
       "line-620: value=620"
     );
 
-    // Turn 4: 跨回合修改第 10 行（仅出现在早期自动 PARTIAL，不在显式分页 611-640 内）仍须被拒绝
+    // Turn 4: 跨回合修改两次读取之间未覆盖的第 550 行，仍须被拒绝
     const prevSeq4 = ev3[ev3.length - 1]?.seq ?? 0;
     const ev4 = await runTurn(
-      '[call-tool:edit_file:{"file_path":"/big-241.txt","old_string":"line-10: value=10","new_string":"line-10: mutated","replace_all":false}]',
+      '[call-tool:edit_file:{"file_path":"/big-241.txt","old_string":"line-550: value=550","new_string":"line-550: mutated","replace_all":false}]',
       4
     );
     const outOfRangeEv = ev4.find(
@@ -839,7 +839,7 @@ describe("HarnessEngine workspace mounting, binary files, FS guards & Git worktr
     expect(outOfRangeEv?.event.type === "tool.completed" ? outOfRangeEv.event.result : "").toContain(
       "outside the line ranges"
     );
-    expect(driver.files.get("/big-241.txt")).toContain("line-10: value=10");
+    expect(driver.files.get("/big-241.txt")).toContain("line-550: value=550");
 
     // Turn 5: 跨回合修改第 620 行（落在显式分页 611-640 内）成功落盘
     const prevSeq5 = ev4[ev4.length - 1]?.seq ?? 0;

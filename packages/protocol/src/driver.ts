@@ -138,7 +138,16 @@ export interface ReadTextWindowResult {
   fileSizeBytes: number;
   /** 若已扫描到文件末尾，记录文件总行数 */
   totalLines?: number;
+  /** 最后一行只返回了前缀，不计入可编辑范围 */
+  incompleteLastLine?: boolean;
+  /** 与文本快照绑定的版本标识，不提供时不得用于受保护的写入 */
+  revision?: string;
 }
+
+/** 在同文件写入队列内校验当前快照，并在写回成功后更新读状态。 */
+export type PrepareTextFileMutation = (
+  snapshot: { content: string; revision: string } | null
+) => { error: string } | { content: string; onCommit?: (revision: string) => void };
 
 /**
  * 文件写入操作结果。
@@ -240,6 +249,8 @@ export interface IFileSystemDriver {
   readBinary?(filePath: string): Promise<Uint8Array>;
   /** 写入完整文件内容（覆盖或新建） */
   write(filePath: string, content: string): Promise<WriteFileResult>;
+  /** 在同文件队列内读取、校验并写回同一快照；不提供时由后端适配器兼容。 */
+  mutateText?(filePath: string, prepare: PrepareTextFileMutation): Promise<WriteFileResult>;
   /** 写入文件原始字节内容（覆盖或新建，自动创建父目录） */
   writeBinary?(filePath: string, content: Uint8Array): Promise<WriteFileResult>;
   /** 对文件内容执行字符串替换编辑 */

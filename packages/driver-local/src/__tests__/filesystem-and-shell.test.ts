@@ -8,6 +8,39 @@ import { resources, makeTempWorkspace, createTrackedDriver, registerDriverCleanu
 registerDriverCleanup();
 
 describe("driver-local filesystem, ripgrep & shell", () => {
+  it("preserves every concurrent edit across driver instances and serializes overwrites", async () => {
+    const root = await makeTempWorkspace();
+    const first = new LocalFileSystemDriver(root);
+    const second = new LocalFileSystemDriver(root);
+    const filePath = "/tickets.ts";
+    const original = Array.from({ length: 30 }, (_, i) => `row:${i};`).join("\n");
+    expect((await first.write(filePath, original)).error).toBeUndefined();
+    const results = await Promise.all(Array.from({ length: 30 }, (_, i) =>
+      (i % 2 ? first : second).edit(filePath, `row:${i};`, `edited:${i};`)
+    ));
+    expect(results.every((result) => result.occurrences === 1)).toBe(true);
+    expect(await first.read(filePath)).toBe(original.replaceAll("row:", "edited:"));
+
+    const revision = (await first.readWindow(filePath)).revision;
+    const [edit, overwrite] = await Promise.all([
+      first.edit(filePath, "edited:0;", "short"),
+      second.mutateText(filePath, (snapshot) => snapshot?.revision === revision
+        ? { content: "stale overwrite" }
+        : { error: "stale revision" })
+    ]);
+    expect(edit.occurrences).toBe(1);
+    expect(overwrite.error).toBe("stale revision");
+    expect(await first.read(filePath)).toBe(original.replaceAll("row:", "edited:").replace("edited:0;", "short"));
+
+    const [write, editAfterWrite] = await Promise.all([
+      first.write(filePath, "new body"),
+      second.edit(filePath, "new body", "shorter")
+    ]);
+    expect(write.error).toBeUndefined();
+    expect(editAfterWrite.occurrences).toBe(1);
+    expect(await first.read(filePath)).toBe("shorter");
+  });
+
   it("performs safe FS read/write/edit/grep/tree and blocks traversal", async () => {
     const root = await makeTempWorkspace();
     const driver = createTrackedDriver({

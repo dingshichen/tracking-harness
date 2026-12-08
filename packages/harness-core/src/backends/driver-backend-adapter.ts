@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   CompositeBackend,
   StateBackend,
@@ -30,11 +31,54 @@ import {
   type IFileSystemDriver,
   type IShellDriver,
   type MemoryFileSummary,
+  type PrepareTextFileMutation,
   type ReadTextWindowOptions,
   type ReadTextWindowResult,
   type SkillSummary
 } from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
+
+export function textContentRevision(content: string): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+/** 对没有流式读取能力的虚拟后端，直接在同一快照上切页。 */
+export function windowFromText(text: string, options: ReadTextWindowOptions): ReadTextWindowResult {
+  const offset = options.offset ?? 0;
+  const limit = options.allowLarge ? Math.min(options.limit ?? 20_000, 20_000) : options.limit ?? 500;
+  const maxBytes = options.allowLarge ? 8 * 1024 * 1024 : 256 * 1024;
+  const maxChars = options.allowLarge ? 800_000 : 100_000;
+  const lines = text === "" ? [] : text.split("\n");
+  const kept: string[] = [];
+  let bytes = 0;
+  let chars = 0;
+  let truncatedByBudget = false;
+  let incompleteLastLine = false;
+  for (const line of lines.slice(offset, offset + limit)) {
+    const sep = kept.length > 0 ? 1 : 0;
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (bytes + lineBytes + sep > maxBytes || chars + line.length + sep > maxChars) {
+      truncatedByBudget = true;
+      if (kept.length === 0) {
+        const prefix = Buffer.from(line, "utf8").subarray(0, maxBytes).toString("utf8").slice(0, maxChars);
+        kept.push(prefix);
+        incompleteLastLine = true;
+      }
+      break;
+    }
+    kept.push(line);
+    bytes += lineBytes + sep;
+    chars += line.length + sep;
+  }
+  const endLine = offset + kept.length;
+  const hasMore = endLine < lines.length || incompleteLastLine;
+  return {
+    content: kept.join("\n"), startLine: offset + 1, endLine, totalLines: lines.length,
+    partial: offset > 0 || hasMore, hasMore, truncatedByBudget, incompleteLastLine,
+    ...(hasMore ? { nextOffset: endLine } : {}),
+    fileSizeBytes: Buffer.byteLength(text, "utf8"), revision: textContentRevision(text)
+  };
+}
 
 function escapesRootViaDotDot(relPath: string): boolean {
   let depth = 0;
@@ -240,46 +284,8 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     if (this.fsDriver.readWindow) {
       return this.fsDriver.readWindow(normalized, options);
     }
-    const offset = Math.max(0, options.offset ?? 0);
-    const limit = Math.max(1, options.limit ?? 500);
-    const maxBytes = options.allowLarge ? 8 * 1024 * 1024 : 256 * 1024;
-    const maxChars = options.allowLarge ? 800_000 : 100_000;
-    const text = await this.fsDriver.read(normalized, offset, limit + 1);
-    const lines = text.split("\n");
-    const hasMoreByLines = lines.length > limit;
-    const candidateLines = hasMoreByLines ? lines.slice(0, limit) : lines;
-
-    const keptLines: string[] = [];
-    let usedBytes = 0;
-    let usedChars = 0;
-    let truncatedByBudget = false;
-    for (const line of candidateLines) {
-      const addBytes = Buffer.byteLength(line, "utf8") + (keptLines.length > 0 ? 1 : 0);
-      const addChars = line.length + (keptLines.length > 0 ? 1 : 0);
-      if (usedBytes + addBytes > maxBytes || usedChars + addChars > maxChars) {
-        if (keptLines.length === 0) {
-          keptLines.push(line.slice(0, maxChars));
-        }
-        truncatedByBudget = true;
-        break;
-      }
-      keptLines.push(line);
-      usedBytes += addBytes;
-      usedChars += addChars;
-    }
-
-    const joined = keptLines.join("\n");
-    const hasMore = hasMoreByLines || truncatedByBudget;
-    return {
-      content: joined,
-      startLine: offset + 1,
-      endLine: offset + keptLines.length,
-      ...(hasMore ? { nextOffset: offset + keptLines.length } : {}),
-      hasMore,
-      partial: offset > 0 || hasMore,
-      truncatedByBudget,
-      fileSizeBytes: Buffer.byteLength(text, "utf8")
-    };
+    const raw = await this.fsDriver.readRaw(normalized);
+    return windowFromText(raw.content.join("\n"), options);
   }
 
   /**
@@ -393,6 +399,13 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
       path: res.path ?? normalized,
       filesUpdate: null
     };
+  }
+
+  async mutateText(filePath: string, prepare: PrepareTextFileMutation): Promise<WriteResult> {
+    const mutate = this.fsDriver.mutateText;
+    if (!mutate) return { error: "Text mutation is not supported by this driver." };
+    const res = await mutate.call(this.fsDriver, filePath, prepare);
+    return { ...res, filesUpdate: null };
   }
 
   async edit(

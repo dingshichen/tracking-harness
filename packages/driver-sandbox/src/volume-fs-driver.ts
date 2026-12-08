@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {
   editTextFileStrict,
+  mutateTextFile,
+  queueFileWrite,
   readTextFileWindow,
   resolveSafeWorkspacePath,
   runRipgrepGlob,
@@ -17,6 +19,7 @@ import type {
   GrepSearchOptions,
   GrepSearchResult,
   IFileSystemDriver,
+  PrepareTextFileMutation,
   ReadTextWindowOptions,
   ReadTextWindowResult,
   WorkspaceTreeNode,
@@ -119,8 +122,10 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
         return { error: validationErr };
       }
       const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content, "utf8");
+      await queueFileWrite(abs, async () => {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, content, "utf8");
+      });
       return { path: relPosix };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
@@ -134,9 +139,20 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
   async writeBinary(filePath: string, content: Uint8Array): Promise<WriteFileResult> {
     try {
       const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
-      await fs.mkdir(path.dirname(abs), { recursive: true });
-      await fs.writeFile(abs, content);
+      await queueFileWrite(abs, async () => {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, content);
+      });
       return { path: relPosix };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async mutateText(filePath: string, prepare: PrepareTextFileMutation): Promise<WriteFileResult> {
+    try {
+      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      return await mutateTextFile(abs, relPosix, prepare);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
