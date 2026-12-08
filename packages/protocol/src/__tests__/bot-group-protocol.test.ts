@@ -480,4 +480,25 @@ describe("superagent bot & group chat protocol contracts", () => {
     expect(isFinalProducedFile({ deliveryRole: "intermediate", source: "bot_produced" })).toBe(false);
     expect(collapsedFiles.map((f) => f.fileId)).toEqual(["f_upload", "f_v2", "f_other"]);
   });
+
+  it("rejects removed shareScope and sharedUserIds fields in bot.update params (#423)", () => {
+    const valid = RpcMethodSchemas["bot.update"].params.safeParse({
+      botId: "bot_1",
+      name: "研发助手",
+      allowOwnerConnections: true
+    });
+    expect(valid.success).toBe(true);
+
+    const withShareScope = RpcMethodSchemas["bot.update"].params.safeParse({
+      botId: "bot_1",
+      shareScope: "org"
+    });
+    expect(withShareScope.success).toBe(false);
+
+    const withSharedUsers = RpcMethodSchemas["bot.update"].params.safeParse({
+      botId: "bot_1",
+      sharedUserIds: ["usr_2"]
+    });
+    expect(withSharedUsers.success).toBe(false);
+  });
 });

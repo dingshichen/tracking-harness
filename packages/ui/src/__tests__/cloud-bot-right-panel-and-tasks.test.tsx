@@ -1208,7 +1208,6 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
       instructions: "简明回答问题",
       memoryContent: "",
       isOwner: false,
-      shareScope: "org",
       avatar: { kind: "preset", presetId: "spark", color: "ocean" },
       createdAt: "2026-12-04T09:00:00.000Z",
       updatedAt: "2026-12-04T09:00:00.000Z"

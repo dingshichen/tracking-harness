@@ -2475,8 +2475,6 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
             id: "bot-347",
             name: "巡检 Bot",
             instructions: "",
-            shareScope: "private",
-            sharedUserIds: [],
             dmSessionId: botSession.id,
             isOwner: true,
             createdAt: now,

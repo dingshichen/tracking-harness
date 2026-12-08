@@ -806,7 +806,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
       const parsed = RpcMethodSchemas["bot.update"].params.safeParse(params);
       if (!parsed.success) {
-        return sendJsonRpcError(reply, rpcId, -32602, "Bot 更新参数无效。");
+        return sendJsonRpcError(reply, rpcId, -32602, "Bot 更新参数无效。", 200, {
+          code: "INVALID_PARAMS",
+          status: 400
+        });
       }
       try {
         const { botId, ...patch } = parsed.data;

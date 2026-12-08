@@ -389,15 +389,3 @@ export function formatAdminBotHealthIssueLabel(issue: string): string {
       return issue;
   }
 }
-
-export function formatBotShareScopeLabel(scope: string | undefined): string {
-  switch (scope) {
-    case "org":
-      return "全组织";
-    case "users":
-      return "指定成员";
-    case "private":
-    default:
-      return "仅创建者";
-  }
-}

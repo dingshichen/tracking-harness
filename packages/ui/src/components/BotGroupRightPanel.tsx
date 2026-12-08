@@ -646,7 +646,7 @@ export const BotGroupRightPanel: React.FC<{
   const existingBotIds = new Set(
     participants.filter((p) => p.type === "bot").map((p) => p.id)
   );
-  const candidateBots = bots.filter((b) => !existingBotIds.has(b.id));
+  const candidateBots = bots.filter((b) => b.isOwner !== false && !existingBotIds.has(b.id));
   const candidateUsers = orgMembers.filter(
     (m) => m.userId !== currentUser?.id && !existingUserIds.has(m.userId)
   );

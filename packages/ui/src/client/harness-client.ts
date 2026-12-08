@@ -175,7 +175,23 @@ export class HarnessRpcClient {
     }
     const json = (await res.json()) as JsonRpcResponse;
     if (json.error) {
-      throw new Error(json.error.message);
+      const err = new Error(json.error.message) as Error & {
+        rpcCode?: number;
+        code?: string;
+        status?: number;
+      };
+      err.rpcCode = json.error.code;
+      const errData =
+        json.error.data && typeof json.error.data === "object"
+          ? (json.error.data as { code?: unknown; status?: unknown })
+          : undefined;
+      if (typeof errData?.code === "string") {
+        err.code = errData.code;
+      }
+      if (typeof errData?.status === "number") {
+        err.status = errData.status;
+      }
+      throw err;
     }
     return json.result as RpcResult<M>;
   }

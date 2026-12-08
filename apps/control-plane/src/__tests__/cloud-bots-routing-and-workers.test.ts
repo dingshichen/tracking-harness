@@ -690,12 +690,12 @@ describe("Super-agent Cloud Bot routing, parallel workers, attention & routines"
   it("supports ticket readable labels (#334), selective session.abort & thinking router stop (#339), and permanent bot.delete group cleanup (#343)", async () => {
     const { baseUrl, alice, bob, db } = await setupSuperagentCluster();
 
-    // #343: 张三创建两个 Bot 并共享 botA 给李四，再一起拉入群聊
+    // #343: 张三创建两个 Bot 并一起拉入群聊
     const createdA = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
       baseUrl,
       alice.accessToken,
       "bot.create",
-      { name: "待删共享助手", instructions: "协助清理验证" }
+      { name: "待删群助手", instructions: "协助清理验证" }
     );
     const createdB = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
       baseUrl,
@@ -703,15 +703,6 @@ describe("Super-agent Cloud Bot routing, parallel workers, attention & routines"
       "bot.create",
       { name: "保留群助手", instructions: "保留在群里" }
     );
-    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
-      botId: createdA.bot.id,
-      shareScope: "users",
-      sharedUserIds: [bob.user.id]
-    });
-    const bobViewA = await rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", {
-      botId: createdA.bot.id
-    });
-    expect(bobViewA.dmSessionId).toBeTruthy();
 
     const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
       kind: "group",
@@ -760,7 +751,10 @@ describe("Super-agent Cloud Bot routing, parallel workers, attention & routines"
       bob.accessToken,
       "session.list"
     );
-    expect(bobSessionsAfter.some((s) => s.id === bobViewA.dmSessionId)).toBe(false);
+    const bobGroupAfter = bobSessionsAfter.find((s) => s.id === group.id);
+    expect(
+      bobGroupAfter?.participants?.some((p) => p.type === "bot" && p.id === createdA.bot.id)
+    ).toBe(false);
 
     // #334 & #339: 启动两个慢任务，校验详情可读标签与按 ticketId 选择性停止
     await rpcCall(baseUrl, alice.accessToken, "session.send", {

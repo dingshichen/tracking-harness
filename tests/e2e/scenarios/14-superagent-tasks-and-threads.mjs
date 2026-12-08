@@ -274,14 +274,22 @@ export async function runSuperagentTasksAndThreadsScenarios(ctx) {
         if (!attStillWaiting || !runBStillAlive) {
           throw new Error(`33 定向停止误伤其余任务 (#339): ${JSON.stringify(listAfterSelective33)}`);
         }
-        // 停止剩余 runB，并校验 #335 共享 Bot 详情不显示隐私隔离旁白
+        // 停止剩余 runB，并校验 #423 移除 Bot 分享后 bot.update 拒绝分享参数且详情页干净
         await page33.locator('[data-testid="composer-stop-btn"]').click();
-        await rpcCloud33("bot.update", { botId: opsBot.id, shareScope: "org" }, "33-share-org");
+        let shareRejected33 = false;
+        try {
+          await rpcCloud33("bot.update", { botId: opsBot.id, shareScope: "org" }, "33-share-org-denied");
+        } catch {
+          shareRejected33 = true;
+        }
+        if (!shareRejected33) {
+          throw new Error("33 bot.update 不应再接受 shareScope 参数 (#423)");
+        }
         await page33.locator(`[data-session-id="${opsBot.dmSessionId}"]`).click();
         await page33.locator('[data-testid="im-right-tab-details"]').click();
         await page33.locator('[data-testid="im-detail-name"]').waitFor({ state: "visible", timeout: 5_000 });
         if ((await page33.locator('[data-testid="im-detail-shared-privacy-note"]').count()) > 0) {
-          throw new Error("33 共享 Bot 详情不得再出现隐私隔离说明 (#335)");
+          throw new Error("33 Bot 详情不得出现分享或隐私隔离说明 (#335/#423)");
         }
 
         // 7) #343: 在左侧导航栏右键创建者的 Bot 私聊 -> 「删除 Bot」-> 二次确认永久删除并从群聊移除

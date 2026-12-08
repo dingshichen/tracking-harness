@@ -52,8 +52,7 @@ describe("Super-agent Cloud Bot group mentions, addressing & quote replies", () 
       "bot.create",
       {
         name: "引用与群权限助手",
-        instructions: "验证群聊 ownerUserId 与引用回复独立时间线",
-        shareScope: "org"
+        instructions: "验证群聊 ownerUserId 与引用回复独立时间线"
       }
     );
 

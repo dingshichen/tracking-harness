@@ -12,7 +12,6 @@ import type {
   BotAvatarInput,
   BotDetail,
   BotRouterState,
-  BotShareScope,
   BotSummary,
   BotTicketAttention,
   BotTicketCard,
@@ -1081,8 +1080,6 @@ export interface HarnessUiState {
     memoryContent?: string;
     avatar?: BotAvatarInput;
     allowOwnerConnections?: boolean;
-    shareScope?: BotShareScope;
-    sharedUserIds?: string[];
   }) => Promise<BotDetail>;
   deleteCloudBot: (botId: string) => Promise<void>;
   openOrCreateUserDm: (peerUserId: string) => Promise<SessionSummary | null>;

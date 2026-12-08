@@ -23,8 +23,7 @@ import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatAdminBotHealthIssueLabel,
-  formatAdminBotStatusLabel,
-  formatBotShareScopeLabel
+  formatAdminBotStatusLabel
 } from "../utils/labels.js";
 import {
   PanelCard,
@@ -726,12 +725,6 @@ export const BotsView: React.FC<{
                     </div>
                     <div className="font-code text-[11px] text-fg-muted">
                       {selectedProfile.ownerEmail} · 共 {selectedProfile.ownerBotCount} 只 Bot
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[11px] text-fg-muted">可见范围</div>
-                    <div className="mt-1 font-medium text-fg">
-                      {formatBotShareScopeLabel(selectedProfile.shareScope)}
                     </div>
                   </div>
                   <div>

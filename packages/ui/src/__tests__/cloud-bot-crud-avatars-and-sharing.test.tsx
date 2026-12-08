@@ -99,7 +99,7 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
     });
   });
 
-  it("supports short on-demand sharing selector for owners and read-only view for shared recipients", async () => {
+  it("removes bot sharing UI in CustomizeModal and quietly exits revoked bot_dm sessions without toast or error wall (#423)", async () => {
     const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "bot.list") {
         return [
@@ -108,41 +108,17 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
             name: "我的助理",
             dmSessionId: "sess_own",
             isOwner: true,
-            shareScope: "private",
-            sharedUserIds: [],
-            createdAt: "2026-12-02T10:00:00.000Z",
-            updatedAt: "2026-12-02T10:00:00.000Z"
-          },
-          {
-            id: "bot_shared",
-            name: "同事助理",
-            dmSessionId: "sess_shared",
-            isOwner: false,
             createdAt: "2026-12-02T10:00:00.000Z",
             updatedAt: "2026-12-02T10:00:00.000Z"
           }
         ];
       }
       if (method === "bot.get") {
-        if (params?.botId === "bot_shared") {
-          return {
-            id: "bot_shared",
-            name: "同事助理",
-            dmSessionId: "sess_shared",
-            isOwner: false,
-            instructions: "同事创建的职责",
-            memoryContent: "- 我的个人记忆",
-            createdAt: "2026-12-02T10:00:00.000Z",
-            updatedAt: "2026-12-02T10:00:00.000Z"
-          };
-        }
         return {
           id: "bot_own",
           name: "我的助理",
           dmSessionId: "sess_own",
           isOwner: true,
-          shareScope: "private",
-          sharedUserIds: [],
           instructions: "个人职责",
           memoryContent: "",
           createdAt: "2026-12-02T10:00:00.000Z",
@@ -152,22 +128,54 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       if (method === "bot.update") {
         return {
           id: "bot_own",
-          name: "我的助理",
+          name: typeof params?.name === "string" ? params.name : "我的助理",
           dmSessionId: "sess_own",
           isOwner: true,
-          shareScope: params?.shareScope ?? "users",
-          sharedUserIds: params?.sharedUserIds ?? ["usr_lisi"],
-          instructions: "个人职责",
-          memoryContent: "",
+          instructions: typeof params?.instructions === "string" ? params.instructions : "个人职责",
+          memoryContent: typeof params?.memoryContent === "string" ? params.memoryContent : "",
           createdAt: "2026-12-02T10:00:00.000Z",
           updatedAt: "2026-12-02T10:10:00.000Z"
         };
       }
-      if (method === "org.members") {
-        return [
-          { userId: "usr_zhangsan", displayName: "张三" },
-          { userId: "usr_lisi", displayName: "李四" }
-        ];
+      if (method === "session.get") {
+        if (params?.sessionId === "sess_revoked_bot_dm") {
+          const err = new Error("无权访问该私聊对话。") as Error & { status?: number; code?: string };
+          err.status = 403;
+          err.code = "FORBIDDEN";
+          throw err;
+        }
+        return {
+          session: {
+            id: "sess_own",
+            title: "我的助理",
+            kind: "bot_dm",
+            botId: "bot_own",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: "云端沙箱",
+            mode: "sandbox",
+            platform: "linux",
+            workspaceRoots: [],
+            activeRoot: "",
+            vncAvailable: false
+          }
+        };
+      }
+      if (method === "session.send") {
+        const err = new Error("无权访问该私聊对话。") as Error & { status?: number; code?: string };
+        err.status = 403;
+        err.code = "FORBIDDEN";
+        throw err;
       }
       if (method === "skills.list" || method === "memories.list") {
         return [];
@@ -175,10 +183,12 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       return {};
     });
 
+    const showToastSpy = vi.fn();
     useHarnessStore.setState({
       executionMode: "cloud",
       authStatus: "unauthenticated",
       customizeModalOpen: true,
+      showToast: showToastSpy,
       currentUser: {
         id: "usr_zhangsan",
         email: "zhangsan@bot.test",
@@ -197,16 +207,32 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
           name: "我的助理",
           dmSessionId: "sess_own",
           isOwner: true,
-          shareScope: "private",
-          sharedUserIds: [],
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        }
+      ],
+      sessions: [
+        {
+          id: "sess_own",
+          title: "我的助理",
+          kind: "bot_dm",
+          botId: "bot_own",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 0,
           createdAt: "2026-12-02T10:00:00.000Z",
           updatedAt: "2026-12-02T10:00:00.000Z"
         },
         {
-          id: "bot_shared",
-          name: "同事助理",
-          dmSessionId: "sess_shared",
-          isOwner: false,
+          id: "sess_revoked_bot_dm",
+          title: "同事助理",
+          kind: "bot_dm",
+          botId: "bot_other",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "",
+          lastSeq: 0,
           createdAt: "2026-12-02T10:00:00.000Z",
           updatedAt: "2026-12-02T10:00:00.000Z"
         }
@@ -221,43 +247,61 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
     render(<CustomizeModal />);
     fireEvent.click(screen.getByTestId("customize-bots-toggle-btn"));
 
-    // 创建者看到分享短选择，可以选「指定的人」并勾选李四后保存
-    await screen.findByTestId("customize-bot-share-section");
     await waitFor(() => {
       expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe(
         "我的助理"
       );
     });
-    fireEvent.click(screen.getByTestId("customize-bot-share-users"));
-    fireEvent.click(await screen.findByTestId("customize-bot-share-user-usr_lisi"));
-    fireEvent.click(screen.getByTestId("customize-bot-save-btn"));
+    // 不再存在分享范围或指定成员设置，也不保留灰掉的分享项
+    expect(screen.queryByTestId("customize-bot-share-section")).toBeNull();
+    expect(screen.queryByText(/分享范围|指定的人|当前组织|分享已关闭/)).toBeNull();
 
+    fireEvent.click(screen.getByTestId("customize-bot-save-btn"));
     await waitFor(() => {
       const updateCall = callSpy.mock.calls.find(([m]) => m === "bot.update");
-      expect(updateCall?.[1]).toMatchObject({
-        botId: "bot_own",
-        shareScope: "users",
-        sharedUserIds: ["usr_lisi"]
-      });
+      expect(updateCall?.[1]).toBeTruthy();
+      expect(updateCall?.[1]).not.toHaveProperty("shareScope");
+      expect(updateCall?.[1]).not.toHaveProperty("sharedUserIds");
     });
 
-    // 切换到非自己创建的被分享 Bot：只读态、无分享开关、无保存按钮
-    fireEvent.click(screen.getByTestId("customize-select-bot-bot_shared"));
-    const nameInput = (await screen.findByTestId(
-      "customize-bot-name-input"
-    )) as HTMLInputElement;
-    await waitFor(() => {
-      expect(nameInput.value).toBe("同事助理");
+    // 尝试打开已收回的旧 bot_dm：安静退出到下一个可用会话，不弹 Toast，不设错误墙
+    await act(async () => {
+      await useHarnessStore.getState().selectSession("sess_revoked_bot_dm", true);
     });
-    expect(nameInput.readOnly).toBe(true);
-    expect(
-      (screen.getByTestId("customize-bot-instructions-input") as HTMLTextAreaElement).readOnly
-    ).toBe(true);
-    expect(
-      (screen.getByTestId("customize-bot-memory-input") as HTMLTextAreaElement).readOnly
-    ).toBe(true);
-    expect(screen.queryByTestId("customize-bot-share-section")).toBeNull();
-    expect(screen.queryByTestId("customize-bot-save-btn")).toBeNull();
+    expect(useHarnessStore.getState().sessions.some((s) => s.id === "sess_revoked_bot_dm")).toBe(false);
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess_own");
+    expect(useHarnessStore.getState().sessionLoadError).toBeNull();
+    expect(useHarnessStore.getState().deepLinkError).toBeNull();
+    expect(showToastSpy).not.toHaveBeenCalled();
+
+    // 若仍停留在已收回的旧 bot_dm 上尝试发消息：安静移除并切走，不弹 Toast、不设 sessionError
+    act(() => {
+      useHarnessStore.setState((s) => ({
+        sessions: [
+          ...s.sessions,
+          {
+            id: "sess_revoked_bot_dm",
+            title: "同事助理",
+            kind: "bot_dm",
+            botId: "bot_other",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: "",
+            lastSeq: 0,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          }
+        ],
+        activeSessionId: "sess_revoked_bot_dm"
+      }));
+    });
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("你好");
+    });
+    expect(useHarnessStore.getState().sessions.some((s) => s.id === "sess_revoked_bot_dm")).toBe(false);
+    expect(useHarnessStore.getState().activeSessionId).toBe("sess_own");
+    expect(useHarnessStore.getState().sessionError).toBeNull();
+    expect(showToastSpy).not.toHaveBeenCalled();
   });
 
   it("supports removing a member/bot and leaving a group from the member popover without badges or toasts", async () => {
@@ -454,6 +498,14 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
             updatedAt: "2026-12-02T10:00:00.000Z"
           },
           {
+            id: "bot_own_keep",
+            name: "保留助理",
+            dmSessionId: "sess_dm_keep",
+            isOwner: true,
+            createdAt: "2026-12-02T10:00:00.000Z",
+            updatedAt: "2026-12-02T10:00:00.000Z"
+          },
+          {
             id: "bot_other",
             name: "他人助理",
             dmSessionId: "sess_dm_other",
@@ -567,6 +619,14 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
           updatedAt: "2026-12-02T10:00:00.000Z"
         },
         {
+          id: "bot_own_keep",
+          name: "保留助理",
+          dmSessionId: "sess_dm_keep",
+          isOwner: true,
+          createdAt: "2026-12-02T10:00:00.000Z",
+          updatedAt: "2026-12-02T10:00:00.000Z"
+        },
+        {
           id: "bot_other",
           name: "他人助理",
           dmSessionId: "sess_dm_other",
@@ -592,17 +652,10 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
     // 侧栏会话行上不常驻删除 Bot 按钮
     expect(screen.queryByTestId("sidebar-delete-bot-bot_own")).toBeNull();
 
-    // 切到非创建者的 Bot：看不到删除入口
-    fireEvent.click(screen.getByTestId("customize-select-bot-bot_other"));
-    await waitFor(() => {
-      expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe(
-        "他人助理"
-      );
-    });
-    expect(screen.queryByTestId("customize-bot-delete-btn")).toBeNull();
+    // 非创建者的 Bot 不再出现在自定义列表中
+    expect(screen.queryByTestId("customize-select-bot-bot_other")).toBeNull();
 
-    // 切回自己的 Bot，打开行内短确认 -> 取消 -> 再确认删除
-    fireEvent.click(screen.getByTestId("customize-select-bot-bot_own"));
+    // 自己的 Bot：加载后支持行内短确认 -> 取消 -> 再确认删除
     await waitFor(() => {
       expect((screen.getByTestId("customize-bot-name-input") as HTMLInputElement).value).toBe(
         "待删助理"
@@ -632,7 +685,8 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
     // 只删对话（deleteSession）不误删 remaining bot
     await useHarnessStore.getState().deleteSession("sess_grp_keep");
     expect(callSpy.mock.calls.some(([m]) => m === "session.delete")).toBe(true);
-    expect(useHarnessStore.getState().bots.some((b) => b.id === "bot_other")).toBe(true);
+    expect(useHarnessStore.getState().bots.some((b) => b.id === "bot_own_keep")).toBe(true);
+    expect(useHarnessStore.getState().bots.some((b) => b.id === "bot_other")).toBe(false);
   });
 
   it("unifies create-group candidate picker with mention list, removes section headers/empty copy and placeholder hint (#271)", async () => {
@@ -717,8 +771,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
               name: "周报助手",
               dmSessionId: "sess_dm_1",
               isOwner: true,
-              shareScope: "private",
-              sharedUserIds: [],
               createdAt: nowIso,
               updatedAt: nowIso
             }
@@ -794,8 +846,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
             avatar: normalizedAvatar,
             dmSessionId: dmId,
             isOwner: true,
-            shareScope: "private",
-            sharedUserIds: [],
             instructions: String(params?.instructions ?? ""),
             memoryContent: "",
             createdAt: nowIso,
@@ -978,8 +1028,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       avatar: initialAvatar,
       dmSessionId: "sess_dm_281",
       isOwner: true,
-      shareScope: "private",
-      sharedUserIds: [],
       instructions: "汇总每日与每周进展",
       memoryContent: "- 按要点分栏",
       createdAt: nowIso,
@@ -1242,7 +1290,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       instructions: "负责测试安排",
       memoryContent: "保留此记忆",
       isOwner: true,
-      shareScope: "org",
       avatar: { kind: "preset", presetId: "compass", color: "terracotta" },
       createdAt: "2026-12-04T09:00:00.000Z",
       updatedAt: "2026-12-04T09:00:00.000Z"
@@ -1252,8 +1299,7 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       id: "bot_other_343",
       name: "他人共享助手",
       dmSessionId: "sess_dm_other_343",
-      isOwner: false,
-      shareScope: "org"
+      isOwner: false
     };
     const sessions: SessionSummary[] = [
       {
@@ -1414,8 +1460,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       avatar: { kind: "preset", presetId: "spark", color: "terracotta" },
       dmSessionId: "sess_dm_340_1",
       isOwner: true,
-      shareScope: "private",
-      sharedUserIds: [],
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -1427,8 +1471,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       avatar: { kind: "upload", avatarId: "avt_340_2", url: "/api/bot-avatars/avt_340_2" },
       dmSessionId: "sess_dm_340_2",
       isOwner: true,
-      shareScope: "private",
-      sharedUserIds: [],
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -1574,8 +1616,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       memoryContent: "",
       dmSessionId: "sess_dm_342_del",
       isOwner: true,
-      shareScope: "private",
-      sharedUserIds: [],
       createdAt: nowIso,
       updatedAt: nowIso
     };
@@ -1586,8 +1626,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       memoryContent: "",
       dmSessionId: "sess_dm_342_keep",
       isOwner: true,
-      shareScope: "private",
-      sharedUserIds: [],
       createdAt: nowIso,
       updatedAt: nowIso
     };

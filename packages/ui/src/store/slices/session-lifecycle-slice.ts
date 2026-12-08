@@ -40,6 +40,8 @@ import {
 import {
   disposeActiveEphemeralSession,
   EMPTY_ACTIVE_SESSION_STATE,
+  isRevokedCloudSessionError,
+  quietlyExitRevokedSession,
   syncCurrentBucketMetaToCache,
   writeSessionDraft,
   removeSessionDraft,
@@ -487,6 +489,11 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       if (reqSeq !== storeRuntime.selectSessionSeq || startEpoch !== storeRuntime.serverEpoch) return;
       const errMsg = err instanceof Error ? err.message : String(err);
       const isCloudMode = get().executionMode === "cloud";
+      const knownKind = get().sessions.find((s) => s.id === sessionId)?.kind;
+      if (isCloudMode && isRevokedCloudSessionError(err, knownKind)) {
+        await quietlyExitRevokedSession(get, set, sessionId);
+        return;
+      }
       const offlineNow =
         get().cloudSyncStatus === "offline" ||
         (typeof navigator !== "undefined" && navigator.onLine === false);

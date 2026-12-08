@@ -375,8 +375,6 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       memoryContent: "",
       avatar: botAvatar,
       isOwner: true,
-      shareScope: "private",
-      sharedUserIds: [],
       createdAt: "2026-12-04T01:00:00.000Z",
       updatedAt: "2026-12-04T01:00:00.000Z"
     };
@@ -586,8 +584,6 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
           avatar: botDetail.avatar,
           dmSessionId: dmSession.id,
           isOwner: true,
-          shareScope: "private",
-          sharedUserIds: [],
           createdAt: botDetail.createdAt,
           updatedAt: botDetail.updatedAt
         }
@@ -1401,7 +1397,6 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
             instructions: "负责巡检",
             dmSessionId: "sess_bot_active_381",
             isOwner: true,
-            shareScope: "org",
             createdAt: nowIso,
             updatedAt: nowIso
           },
@@ -1411,7 +1406,6 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
             instructions: "可添加",
             dmSessionId: "sess_bot_candidate_381",
             isOwner: true,
-            shareScope: "org",
             createdAt: nowIso,
             updatedAt: nowIso
           }

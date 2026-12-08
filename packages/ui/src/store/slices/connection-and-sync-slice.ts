@@ -40,7 +40,9 @@ import {
   snapshotCurrentBucketToCache,
   syncCurrentBucketMetaToCache,
   buildHydrationPatchFromBucket,
-  ensureActiveSessionId
+  ensureActiveSessionId,
+  isRevokedCloudSessionError,
+  quietlyExitRevokedSession
 } from "../helpers/session-cache-and-drafts.js";
 import {
   needsLocalDaemonRuntimeContextRefresh,
@@ -193,6 +195,13 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       if (!Array.isArray(sessions) || startEpoch !== storeRuntime.serverEpoch) return;
       const filteredForSubCheck = sessions.filter((item) => !item.isEphemeral);
       const curState = get();
+      const activeDisappearedId =
+        curState.executionMode === "cloud" &&
+        curState.activeSessionId &&
+        curState.activeEphemeralSession?.id !== curState.activeSessionId &&
+        !filteredForSubCheck.some((item) => item.id === curState.activeSessionId)
+          ? curState.activeSessionId
+          : null;
       if (
         curState.activeSessionId &&
         curState.activeEphemeralSession?.id !== curState.activeSessionId &&
@@ -242,10 +251,25 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
                   ? { sessionControlTakenOverBy: null }
                   : {})
               }
-            : {})
+            : activeDisappearedId && s.activeSessionId === activeDisappearedId
+              ? {
+                  ...EMPTY_ACTIVE_SESSION_STATE,
+                  loadingSessionId: null,
+                  sessionLoadError: null,
+                  sessionError: null,
+                  deepLinkError: null,
+                  composerDraftEpoch: s.composerDraftEpoch + 1
+                }
+              : {})
         };
       });
       syncCurrentBucketMetaToCache(get());
+      if (activeDisappearedId && get().activeSessionId === null) {
+        const fallback = get().sessions.find((item) => !item.isArchived && !item.isEphemeral);
+        if (fallback) {
+          await get().selectSession(fallback.id, false);
+        }
+      }
     } catch {
       // 忽略后台列表同步异常
     }
@@ -844,11 +868,16 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       } else {
         await get().selectSession(resolved.sessionId, true);
         if (get().activeSessionId !== resolved.sessionId) {
-          throw new Error("无法打开指定云端会话：会话不存在或当前账号无权访问。");
+          return false;
         }
       }
       return true;
     } catch (err) {
+      const knownKind = get().sessions.find((s) => s.id === cleanSessionId)?.kind;
+      if (isRevokedCloudSessionError(err, knownKind)) {
+        await quietlyExitRevokedSession(get, set, cleanSessionId);
+        return false;
+      }
       const msg =
         err instanceof Error && err.message.trim()
           ? err.message
@@ -1187,9 +1216,14 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
                 deepLinkLoaded = false;
               }
               if (!deepLinkLoaded) {
-                const msg = "无法打开指定云端会话：会话不存在或当前账号无权访问。";
-                set({ deepLinkError: msg });
-                get().showToast(msg);
+                const hadLoadErr = get().sessionLoadError?.sessionId === options.preferredSessionId;
+                if (hadLoadErr) {
+                  const msg = "无法打开指定云端会话：会话不存在或当前账号无权访问。";
+                  set({ deepLinkError: msg });
+                  get().showToast(msg);
+                } else {
+                  set({ deepLinkError: null });
+                }
                 if (mergedSessions.length > 0) {
                   const fallback =
                     mergedSessions.find((item) => !item.isArchived) ?? mergedSessions[0]!;

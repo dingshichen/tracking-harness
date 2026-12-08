@@ -764,9 +764,113 @@ export async function ensureActiveSessionId(
   return materializeDraftSession(get, set, options);
 }
 
+const REVOKED_BOT_DM_ERROR_CODES = new Set([
+  "BOT_DM_REVOKED",
+  "BOT_NOT_FOUND",
+  "BOT_DISABLED"
+]);
+
+const GENERIC_ACCESS_ERROR_CODES = new Set([
+  "FORBIDDEN",
+  "SESSION_NOT_FOUND",
+  "CLOUD_SESSION_NOT_FOUND",
+  "CLOUD_SESSION_UNAVAILABLE"
+]);
+
 /**
- * 回合结束或异常终止时收口所有未完成的流式助手消息；
- * 在错误终止路径下，将仍处于 running 状态的工具调用同步标记为失败，避免胶囊永久转圈或误显成功。
- *
+ * 判断异常是否属于已收回/已停用的 Bot 私聊访问拒绝（用于安静退出而不弹提示或说明墙），
+ * 同时保留普通跨用户云端会话深链的无权访问提示。
  * @author ding.shichen
  */
+export function isRevokedCloudSessionError(
+  err: unknown,
+  knownSessionKind?: SessionSummary["kind"]
+): boolean {
+  if (!err || typeof err !== "object") return false;
+  const typed = err as { status?: unknown; code?: unknown; message?: unknown };
+  const status = typeof typed.status === "number" ? typed.status : undefined;
+  const code = typeof typed.code === "string" ? typed.code : undefined;
+  const message = typeof typed.message === "string" ? typed.message : "";
+
+  if (code && REVOKED_BOT_DM_ERROR_CODES.has(code)) {
+    return true;
+  }
+  if (
+    message.includes("仅 Bot 创建者可与其一对一对话") ||
+    message.includes("已失去该 Bot 的访问权限") ||
+    message.includes("该 Bot 已被组织管理员停用")
+  ) {
+    return true;
+  }
+  if (knownSessionKind === "bot_dm") {
+    if (status === 403 || status === 404) return true;
+    if (code && GENERIC_ACCESS_ERROR_CODES.has(code)) return true;
+    if (
+      message.includes("无权访问") ||
+      message.includes("未找到对应的云端对话") ||
+      message.includes("会话不存在或当前账号无权访问")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 安静退出已收回或不再存在的云端会话：
+ * 从本地列表、缓存与活跃态静默移除，若有其他可用会话则切入下一个，否则回到干净空态，不弹 Toast 也不显示错误横幅。
+ * @author ding.shichen
+ */
+export async function quietlyExitRevokedSession(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  sessionId: string
+): Promise<void> {
+  const before = get();
+  const wasCurrent =
+    before.activeSessionId === sessionId || before.loadingSessionId === sessionId;
+  if (before.activeSessionId === sessionId) {
+    storeRuntime.clearActiveSubscription();
+  }
+  if (wasCurrent) {
+    storeRuntime.selectSessionSeq += 1;
+  }
+
+  set((s) => {
+    const nextSessions = s.sessions.filter((item) => item.id !== sessionId);
+    const nextActiveCloudSessions = s.activeCloudSessions.filter(
+      (entry) => entry.session.id !== sessionId
+    );
+    const nextSyncById = { ...s.sessionSyncById };
+    delete nextSyncById[sessionId];
+    const shouldResetActive =
+      s.activeSessionId === sessionId || s.loadingSessionId === sessionId;
+    return {
+      sessions: nextSessions,
+      activeCloudSessions: nextActiveCloudSessions,
+      sessionDrafts: removeSessionDraft(s.sessionDrafts, sessionId),
+      sessionSyncById: nextSyncById,
+      deepLinkError: null,
+      ...(shouldResetActive
+        ? {
+            ...EMPTY_ACTIVE_SESSION_STATE,
+            loadingSessionId: null,
+            sessionLoadError: null,
+            sessionError: null,
+            cloudSyncError: null,
+            composerDraftEpoch: s.composerDraftEpoch + 1
+          }
+        : {})
+    };
+  });
+
+  syncCurrentBucketMetaToCache(get());
+
+  if (wasCurrent) {
+    const remaining = get().sessions.filter((item) => !item.isArchived && !item.isEphemeral);
+    const fallback = remaining[0];
+    if (fallback && fallback.id !== sessionId) {
+      await get().selectSession(fallback.id, false);
+    }
+  }
+}

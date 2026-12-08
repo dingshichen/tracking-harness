@@ -252,12 +252,12 @@ export class ChatSessionService {
     }
     if (row.kind === "bot_dm") {
       if (row.owner_user_id !== actor.userId) {
-        throw new HttpError(403, "FORBIDDEN", "无权访问该私聊对话。");
+        throw new HttpError(403, "BOT_DM_REVOKED", "无权访问该私聊对话。");
       }
       if (row.bot_id) {
         const bot = await this.botDirectory.getBotRow(row.bot_id);
-        if (!bot || !(await this.botDirectory.canUserAccessBot(bot, actor.userId))) {
-          throw new HttpError(403, "FORBIDDEN", "已失去该 Bot 的访问权限。");
+        if (!bot || bot.owner_user_id !== actor.userId) {
+          throw new HttpError(403, "BOT_DM_REVOKED", "无权访问该私聊对话。");
         }
         if (isBotDisabled(bot)) {
           throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法继续对话。");
@@ -282,7 +282,7 @@ export class ChatSessionService {
   }
 
   /**
-   * 幂等打开或创建同组织内用户与可见 Bot 的一对一会话（bot_dm）。
+   * 幂等打开当前用户自有 Bot 的一对一会话（bot_dm）；非所属人禁止发起或打开私聊。
    * @author ding.shichen
    */
   async openOrCreateBotDmSession(
@@ -298,21 +298,8 @@ export class ChatSessionService {
     if (!bot || bot.org_id !== orgId) {
       throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
     }
-    let allowed = await this.botDirectory.canUserAccessBot(bot, actor.userId);
-    if (!allowed) {
-      const coGroup = await this.db.query<{ present: number }>(
-        `SELECT 1 AS present
-         FROM cc_session_participants pu
-         JOIN cc_session_participants pb
-           ON pb.session_id = pu.session_id AND pb.participant_type = 'bot' AND pb.participant_id = $2
-         WHERE pu.participant_type = 'user' AND pu.participant_id = $1
-         LIMIT 1`,
-        [actor.userId, cleanBotId]
-      );
-      allowed = Boolean(coGroup.rows[0]);
-    }
-    if (!allowed) {
-      throw new HttpError(403, "FORBIDDEN", "无权访问该 Bot。");
+    if (bot.owner_user_id !== actor.userId) {
+      throw new HttpError(403, "FORBIDDEN", "仅 Bot 创建者可与其一对一对话。");
     }
     if (isBotDisabled(bot)) {
       throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法发起对话。");
@@ -924,23 +911,15 @@ export class ChatSessionService {
        WHERE s.org_id = $1
          AND s.kind IN ('bot_dm', 'user_dm', 'group')
          AND p.is_hidden = FALSE
-         AND (
-           s.kind IN ('group', 'user_dm')
-           OR (
-             b.id IS NOT NULL
-             AND b.status = 'active'
-             AND (
-               b.owner_user_id = $2
-               OR b.share_scope = 'org'
-               OR (
-                 b.share_scope = 'users'
-                 AND EXISTS (
-                   SELECT 1 FROM cc_bot_shares sh WHERE sh.bot_id = b.id AND sh.user_id = $2
-                 )
-               )
+           AND (
+             s.kind IN ('group', 'user_dm')
+             OR (
+               b.id IS NOT NULL
+               AND b.status = 'active'
+               AND b.owner_user_id = $2
+               AND s.owner_user_id = $2
              )
            )
-         )
        ORDER BY p.is_pinned DESC, s.updated_at DESC`,
       [orgId, userId]
     );

@@ -6,7 +6,6 @@ import {
   type BotAvatarColor,
   type BotAvatarPresetId,
   type BotDetail,
-  type BotShareScope,
   type BotSummary,
   type HarnessEventEnvelope
 } from "@tracking-harness/protocol";
@@ -25,7 +24,6 @@ export interface BotRow extends Record<string, unknown> {
   memory_content: string;
   dm_session_id: string;
   runtime_space_id: string;
-  share_scope?: BotShareScope;
   allow_owner_connections?: boolean;
   avatar_kind?: "preset" | "upload";
   avatar_preset_id?: string | null;
@@ -236,8 +234,7 @@ export function mapBotAvatar(row: {
 export function mapBotSummary(
   row: BotRow,
   dmSessionIdOverride?: string,
-  viewerUserId?: string,
-  sharedUserIds?: string[]
+  viewerUserId?: string
 ): BotSummary {
   const isOwner = viewerUserId ? row.owner_user_id === viewerUserId : undefined;
   return {
@@ -250,8 +247,6 @@ export function mapBotSummary(
     ...(isOwner === true
       ? { allowOwnerConnections: row.allow_owner_connections !== false }
       : {}),
-    shareScope: row.share_scope ?? "private",
-    ...(sharedUserIds ? { sharedUserIds } : {}),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
   };
@@ -260,11 +255,10 @@ export function mapBotSummary(
 export function mapBotDetail(
   row: BotRow,
   dmSessionIdOverride?: string,
-  viewerUserId?: string,
-  sharedUserIds?: string[]
+  viewerUserId?: string
 ): BotDetail {
   return {
-    ...mapBotSummary(row, dmSessionIdOverride, viewerUserId, sharedUserIds),
+    ...mapBotSummary(row, dmSessionIdOverride, viewerUserId),
     instructions: row.instructions ?? "",
     memoryContent: row.memory_content ?? ""
   };

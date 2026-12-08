@@ -1175,9 +1175,35 @@ export class CloudSessionSpaceService {
         .catch(() => {});
       throw new HttpError(403, "CLOUD_SESSION_UNAVAILABLE", "会话不存在或当前账号无权访问。");
     }
-    if (row.owner_user_id !== userId) {
+    if (row.kind === "bot_dm") {
+      let botAllowed = false;
+      if (row.owner_user_id === userId && row.bot_id) {
+        const botRes = await this.db.query<{ owner_user_id: string; status: string | null }>(
+          "SELECT owner_user_id, status FROM cc_bots WHERE id = $1 AND org_id = $2 LIMIT 1",
+          [row.bot_id, orgId]
+        );
+        const bot = botRes.rows[0];
+        botAllowed = Boolean(bot && bot.owner_user_id === userId && bot.status !== "disabled");
+      }
+      if (!botAllowed) {
+        await this.audit
+          .record({
+            orgId,
+            actorUserId: userId,
+            actorEmail: actor.email,
+            action: "cloud_session.deeplink.denied",
+            targetType: "session",
+            targetId: cleanId,
+            sourceIp: actor.sourceIp,
+            result: "denied",
+            detail: { sessionId: cleanId }
+          })
+          .catch(() => {});
+        throw new HttpError(403, "BOT_DM_REVOKED", "会话不存在或当前账号无权访问。");
+      }
+    } else if (row.owner_user_id !== userId) {
       let memberAllowed = false;
-      if (row.kind === "group" || row.kind === "bot_dm" || row.kind === "user_dm") {
+      if (row.kind === "group" || row.kind === "user_dm") {
         const partRes = await this.db.query<{ participant_id: string }>(
           `SELECT participant_id FROM cc_session_participants
            WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,

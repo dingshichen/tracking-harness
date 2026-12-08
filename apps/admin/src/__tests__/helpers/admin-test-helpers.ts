@@ -610,7 +610,6 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
       status: "active",
       healthIssue: null,
       instructions: "",
-      shareScope: "private",
       disabledAt: null,
       createdAt: now,
       updatedAt: now
@@ -626,7 +625,6 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
       status: "disabled",
       healthIssue: null,
       instructions: "",
-      shareScope: "private",
       disabledAt: now,
       createdAt: now,
       updatedAt: now
@@ -642,7 +640,6 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
       status: "active",
       healthIssue: null,
       instructions: "",
-      shareScope: "private",
       disabledAt: null,
       createdAt: now,
       updatedAt: now
