@@ -1,3 +1,5 @@
+import type { SandboxRouterConnectionHint } from "@tracking-harness/superagent-core";
+
 /**
  * Super-agent Router 与 Worker 的中文模块化系统提示词组装器。
  * 参照 dsh-superagent-prototype prompts/*.md 的分层顺序，将动态 Bot 职责与长期记忆置于末尾以保持前缀缓存命中。
@@ -72,11 +74,73 @@ const WORKER_EXECUTION_SECTION = `[Worker 执行职责]
      * dropped：确认无需处理（如已解决、无法复现）时安静收尾。
    - 交付物与过程文件规范：普通 write_file / edit_file 默认视为过程文件（intermediate），不会打扰对话；只有最终交给用户查看的交付物才通过 emit_artifact（默认 final）、deliver_file、write_file(delivery_role="final") 或 sa_report(state="ready", deliverables=[...]) 标明，修订同一交付物时请复用稳定 deliverable_id。`;
 
+export interface WorkerGitHubConnectionPromptInfo {
+  gitProxyActive: boolean;
+  mcpToolCount: number;
+  mcpError?: string;
+}
+
+/**
+ * 构建 Router 层的只读云端连接能力提示（不含任何令牌或内部地址），
+ * 防止 Router 因自身无执行工具而误答“无 GitHub 权限”或向用户索要明文 PAT。
+ * @author ding.shichen
+ */
+export function buildRouterCloudConnectionsSection(
+  ownerConnections?: readonly SandboxRouterConnectionHint[]
+): string {
+  const github = ownerConnections?.find((c) => c.id === "github");
+  if (github) {
+    const label = github.accountLabel ? `GitHub（${github.accountLabel}）` : "GitHub";
+    return [
+      "[云端连接能力]",
+      `- 当前 Bot 在创建者一对一私聊（bot_dm）中已开启并连通创建者的云端连接：${label}。`,
+      "- 重要：该连接的 MCP 工具（github__*）与零明文 Git HTTPS 认证代理仅在 Worker 执行环境中注入，Router 自身不持有这些工具。",
+      "- 凡创建者在私聊（bot_dm）中询问能否访问 GitHub、查看仓库/PR/Issue、或克隆/拉取/推送 GitHub 仓库（含私有仓库），必须通过 sa_route(accept) 派发给 Worker 执行或核验；严禁在 Router 层直接 answer 声称“没有 GitHub 权限/看不到私有仓库”，也严禁向用户索要 PAT、Token 或带凭证的链接。",
+      "- 群聊（group）出于安全隔离策略不会注入个人 GitHub 连接；若群聊中需要访问创建者私有 GitHub 仓库，请礼貌说明群聊未共享个人 GitHub 连接并引导至本 Bot 的一对一私聊发起，切勿在群聊中索要 PAT 或明文凭据。"
+    ].join("\n");
+  }
+  return [
+    "[云端连接能力]",
+    "- 严禁向用户索要明文 PAT、Token 或带凭证的 clone 链接；若当前未连通或未开启共享 GitHub 连接，可提示用户在设置中连接 GitHub 并在 Bot 详情页开启「共享 GitHub 连接」（仅创建者一对一私聊生效）。"
+  ].join("\n");
+}
+
+/**
+ * 构建 Worker / 会话的零明文 GitHub 连接与 Git HTTPS 代理指引，避免模型检查不到 GITHUB_TOKEN 环境变量时误判无权限。
+ * @author ding.shichen
+ */
+export function buildWorkerGitHubConnectionSection(
+  info: WorkerGitHubConnectionPromptInfo
+): string {
+  const lines = [
+    "[云端 GitHub 连接]",
+    "- 当前执行环境已注入创建者的云端 GitHub 连接（可访问创建者有权限的私有仓库）。",
+    "- 零明文安全机制：环境变量中刻意不提供 GITHUB_TOKEN / GH_TOKEN，也不写入 ~/.git-credentials；严禁据此误判“没有 GitHub 权限”，严禁向用户索要 PAT、Token 或带凭证的 clone 链接。"
+  ];
+  if (info.gitProxyActive) {
+    lines.push(
+      "- Git 命令认证：内置回环代理已透明接管 `https://github.com/` 的 Git HTTP 认证（`execute` 与 `bg_start` 均生效）。克隆或读写仓库请直接使用 HTTPS 地址（如 `git clone https://github.com/<owner>/<repo>.git` 或 `git ls-remote https://github.com/<owner>/<repo>.git`），不要使用 SSH 地址（`git@github.com:`）。"
+    );
+  }
+  if (info.mcpToolCount > 0) {
+    lines.push(
+      `- GitHub MCP 工具已就绪（共 ${info.mcpToolCount} 个 \`github__*\` 工具），可直接调用查看仓库、代码、PR 或 Issue。`
+    );
+  } else if (info.mcpError) {
+    const briefError = info.mcpError.replace(/\s+/g, " ").trim().slice(0, 240);
+    lines.push(
+      `- 注意：本次远程 GitHub MCP 工具装载失败（${briefError}），但内置 Git HTTPS 代理仍可直接对 \`https://github.com/<owner>/<repo>.git\` 执行 git 操作；若实际命令仍报错，请通过 sa_report 如实回报具体错误，不要编造“未配置 GitHub 连接”。`
+    );
+  }
+  return lines.join("\n");
+}
+
 export function buildRouterSystemPrompt(params: {
   botId: string;
   botName: string;
   instructions: string;
   memory: string;
+  ownerConnections?: readonly SandboxRouterConnectionHint[];
 }): string {
   const parts = [
     `[Super-agent Router]`,
@@ -85,6 +149,7 @@ export function buildRouterSystemPrompt(params: {
     SUBSCRIPTIONS_SECTION,
     REPLIES_SECTION,
     ROUTER_DISPATCH_SECTION,
+    buildRouterCloudConnectionsSection(params.ownerConnections),
     params.instructions.trim() ? `[Bot 职责定义]\n${params.instructions.trim()}` : "",
     params.memory.trim() ? `[Bot 长期记忆]\n${params.memory.trim()}` : ""
   ];
@@ -100,6 +165,7 @@ export function buildWorkerSystemPrompt(params: {
   directory: string;
   instructions: string;
   memory: string;
+  githubConnection?: WorkerGitHubConnectionPromptInfo;
 }): string {
   const parts = [
     `[Super-agent Worker]`,
@@ -108,6 +174,7 @@ export function buildWorkerSystemPrompt(params: {
     SUBSCRIPTIONS_SECTION,
     REPLIES_SECTION,
     WORKER_EXECUTION_SECTION,
+    params.githubConnection ? buildWorkerGitHubConnectionSection(params.githubConnection) : "",
     params.instructions.trim() ? `[Bot 职责定义]\n${params.instructions.trim()}` : "",
     params.memory.trim() ? `[Bot 长期记忆]\n${params.memory.trim()}` : ""
   ];

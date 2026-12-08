@@ -534,6 +534,9 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
 
       const routerCall = capturedCalls.find((c) => c.endpoint === "router/deliver");
       expect(routerCall).toBeDefined();
+      expect(routerCall?.payload.ownerConnections).toEqual([
+        { id: "github", name: "GitHub", accountLabel: "@alice-gh" }
+      ]);
       const routerRt = routerCall?.runtimeContext;
       expect(routerRt?.llmToken).toBeTruthy();
       expect(routerRt?.cloudConnections ?? []).toEqual([]);
@@ -703,6 +706,8 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
           }),
         (list) => list.length >= 2 && list.every((t) => t.state === "completed")
       );
+      const disabledRouterCall = capturedCalls.find((c) => c.endpoint === "router/deliver");
+      expect(disabledRouterCall?.payload.ownerConnections).toEqual([]);
       const disabledLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch")!;
       expect(disabledLaunch.payload.connections).toEqual([]);
       expect(disabledLaunch.runtimeContext?.cloudConnections ?? []).toEqual([]);

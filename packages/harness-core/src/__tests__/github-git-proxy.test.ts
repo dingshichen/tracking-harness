@@ -8,8 +8,11 @@ import {
 } from "@tracking-harness/protocol";
 import {
   buildGitHubProxyEnv,
+  buildRouterSystemPrompt,
+  buildWorkerGitHubConnectionSection,
   GitHubGitProxy,
   HarnessEngine,
+  SuperagentBackgroundJobManager,
   wrapShellDriverWithGitHubProxy
 } from "../index.js";
 import {
@@ -268,6 +271,143 @@ describe("GitHubGitProxy & local-managed GitHub one-click sharing", () => {
       expect(kept?.transport).toBe("stdio");
     } finally {
       await mcpStub.close();
+      await new Promise<void>((resolve) => oauthGateway.close(() => resolve()));
+    }
+  });
+
+  it("guides Router/Worker on zero-plaintext GitHub connections, preserves connection on MCP 403, and wraps bg_start shell with GitHubGitProxy", async () => {
+    // 1) Router 提示词：已共享连接时强制要求私聊派发 Worker 且禁止索要 PAT；未共享时同样禁止索要 PAT
+    const routerPromptWithGh = buildRouterSystemPrompt({
+      botId: "bot_gh_1",
+      botName: "研发助手",
+      instructions: "",
+      memory: "",
+      ownerConnections: [{ id: "github", name: "GitHub", accountLabel: "@dingshichen" }]
+    });
+    expect(routerPromptWithGh).toContain("GitHub（@dingshichen）");
+    expect(routerPromptWithGh).toContain("sa_route(accept)");
+    expect(routerPromptWithGh).toContain("严禁向用户索要 PAT");
+
+    const routerPromptNoGh = buildRouterSystemPrompt({
+      botId: "bot_gh_2",
+      botName: "普通助手",
+      instructions: "",
+      memory: "",
+      ownerConnections: []
+    });
+    expect(routerPromptNoGh).not.toContain("GitHub（@");
+    expect(routerPromptNoGh).toContain("严禁向用户索要明文 PAT");
+
+    // 2) Worker 提示词：即便远端 MCP 加载失败，也明确告知零明文安全机制与内置 Git HTTPS 代理可用
+    const workerSection = buildWorkerGitHubConnectionSection({
+      gitProxyActive: true,
+      mcpToolCount: 0,
+      mcpError: "HTTP 403 Forbidden"
+    });
+    expect(workerSection).toContain("GITHUB_TOKEN");
+    expect(workerSection).toContain("https://github.com/");
+    expect(workerSection).toContain("HTTP 403 Forbidden");
+    expect(workerSection).toContain("bg_start");
+
+    // 3) bg_start 后台 shell 走 prepareShell 注入 GitHubGitProxy 并在结束后自动 dispose
+    let seenBgEnv: Record<string, string> | undefined;
+    let seenBgCwd: string | undefined;
+    let disposed = false;
+    const baseDriver = createInMemoryDriver();
+    const bgJobs = new SuperagentBackgroundJobManager();
+    const completed = new Promise<string>((resolve) => {
+      bgJobs.startShellJob({
+        sessionId: "sa-worker-tkt_bg_gh",
+        workDirRelative: "work/clone-repo",
+        workDirPath: "/workspace/work/clone-repo",
+        command: "git clone https://github.com/dingshichen/tracking_harness.git",
+        driver: baseDriver,
+        prepareShell: async () => ({
+          shellDriver: wrapShellDriverWithGitHubProxy(
+            {
+              id: "bg-stub",
+              async execute(_cmd, opts) {
+                seenBgEnv = opts?.env;
+                seenBgCwd = opts?.cwd;
+                return { output: "cloned ok", exitCode: 0, truncated: false };
+              }
+            },
+            "http://127.0.0.1:45678/gh-git/0123456789abcdef0123456789abcdef"
+          ),
+          dispose: async () => {
+            disposed = true;
+          }
+        }),
+        onComplete: (c) => resolve(c.messageText)
+      });
+    });
+    const bgMsg = await completed;
+    expect(bgMsg).toContain("cloned ok");
+    expect(seenBgCwd).toBe("/workspace/work/clone-repo");
+    expect(seenBgEnv?.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(seenBgEnv?.GIT_CONFIG_VALUE_0).toBe("https://github.com/");
+    expect(seenBgEnv?.GIT_CONFIG_KEY_0).toContain("http://127.0.0.1:45678/gh-git/");
+    await vi.waitFor(() => expect(disposed).toBe(true));
+
+    // 4) 远端 MCP 返回 403 Forbidden 时不应误报 report-expired 吊销有效连接
+    const forbiddenMcp = http.createServer((_req, res) => {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden: Copilot MCP entitlement required" }));
+    });
+    const expiredReports: string[] = [];
+    const oauthGateway = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        if (req.url === "/mcp-oauth/resolve") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              connected: true,
+              authorizationHeader: "Bearer ghp_valid_for_git_but_403_mcp"
+            })
+          );
+          return;
+        }
+        if (req.url === "/mcp-oauth/report-expired") {
+          expiredReports.push(Buffer.concat(chunks).toString("utf8"));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => forbiddenMcp.listen(0, "127.0.0.1", () => resolve()));
+    await new Promise<void>((resolve) => oauthGateway.listen(0, "127.0.0.1", () => resolve()));
+    const mcpAddr = forbiddenMcp.address();
+    const gwAddr = oauthGateway.address();
+    if (!mcpAddr || typeof mcpAddr === "string" || !gwAddr || typeof gwAddr === "string") {
+      throw new Error("Failed to bind mock servers");
+    }
+    const forbiddenUrl = `http://127.0.0.1:${mcpAddr.port}/mcp/`;
+    const gwOrigin = `http://127.0.0.1:${gwAddr.port}`;
+    try {
+      const engine = new HarnessEngine({
+        driver: createInMemoryDriver(),
+        allowLocalCustomProviders: false
+      });
+      engine.setManagedContext({
+        managed: true,
+        allowLocalCustomProviders: false,
+        llmGatewayBaseUrl: `${gwOrigin}/llm`,
+        mcpOAuthGatewayBaseUrl: `${gwOrigin}/mcp-oauth`,
+        llmToken: "exec-jwt-403-check",
+        models: [],
+        cloudOneClickEndpoints: { github: forbiddenUrl },
+        cloudConnections: [buildCloudGitHubMcpServerConfig({ url: forbiddenUrl })]
+      });
+      const res = await engine.testMcpServer({ id: "github" });
+      expect(res.ok).toBe(false);
+      expect(expiredReports).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => forbiddenMcp.close(() => resolve()));
       await new Promise<void>((resolve) => oauthGateway.close(() => resolve()));
     }
   });

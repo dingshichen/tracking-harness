@@ -857,6 +857,7 @@ export const BotGroupRightPanel: React.FC<{
                 matchedBot.isOwner !== false && (() => {
                   const githubConn = cloudConnections.find((c) => c.id === "github");
                   const githubConnected = Boolean(githubConn?.connected);
+                  const githubExpired = githubConn?.status === "expired";
                   const allowConnections = matchedBot.allowOwnerConnections !== false;
                   return (
                     <div
@@ -872,7 +873,9 @@ export const BotGroupRightPanel: React.FC<{
                           <span className="truncate">
                             {githubConnected
                               ? githubConn?.accountLabel || "已连接"
-                              : "未连接"}
+                              : githubExpired
+                                ? "授权已失效"
+                                : "未连接"}
                           </span>
                           {!githubConnected && (
                             <button
@@ -881,7 +884,7 @@ export const BotGroupRightPanel: React.FC<{
                               onClick={() => openSettings("mcp")}
                               className="shrink-0 text-[11px] font-medium text-accent hover:underline"
                             >
-                              去连接
+                              {githubExpired ? "重新连接" : "去连接"}
                             </button>
                           )}
                         </div>

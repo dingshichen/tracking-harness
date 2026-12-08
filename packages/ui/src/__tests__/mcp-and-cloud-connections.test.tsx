@@ -1964,6 +1964,33 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
         })
       );
 
+      // 授权失效时应明确显示「授权已失效」与「重新连接」，而非笼统显示「未连接」
+      act(() => {
+        useHarnessStore.setState({
+          cloudConnections: [
+            {
+              id: "github",
+              name: "GitHub",
+              status: "expired",
+              connected: false,
+              accountLabel: "@desktop-octocat",
+              accountLogin: "desktop-octocat",
+              accountName: "Desktop Octocat",
+              accountAvatarUrl: null,
+              authMethod: "pat",
+              oauthAvailable: false,
+              patFallbackAvailable: true,
+              lastError: "GitHub 授权已失效，请重新连接。",
+              updatedAt: "2026-12-07T00:00:00Z"
+            }
+          ]
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("im-detail-bot-github-status").textContent).toContain("授权已失效");
+        expect(screen.getByTestId("im-detail-connect-github-btn").textContent).toContain("重新连接");
+      });
+
       // 切换到非 owner 共享 Bot 时隐藏该开关
       act(() => {
         useHarnessStore.setState({ activeSessionId: "sess_shared_dm" });

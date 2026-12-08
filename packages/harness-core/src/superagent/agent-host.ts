@@ -17,12 +17,14 @@ import {
   type ArtifactDeliveryRole,
   type ArtifactRecord,
   type IHarnessDriver,
+  type IShellDriver,
   type ManagedRuntimeContext,
   type McpServerConfig,
   type ReasoningEffort
 } from "@tracking-harness/protocol";
 import {
   sanitizeShortName,
+  type SandboxRouterConnectionHint,
   type SandboxRouterDeliverRequest,
   type SandboxRouterStopRequest,
   type SandboxWorkerDeliverRequest,
@@ -103,6 +105,14 @@ export interface SuperagentAgentHostDeps {
     runId: string;
   }) => Promise<{ model: BaseChatModel; contextWindowTokens: number }>;
   buildWorkerAgent: (input: BuildWorkerAgentInput) => Promise<BuiltWorkerAgent>;
+  prepareWorkerShellDriver?: (input: {
+    connections?: McpServerConfig[];
+    managedContext?: ManagedRuntimeContext;
+    resolveGatewayToken?: GatewayTokenResolver;
+  }) => Promise<{
+    shellDriver: IShellDriver;
+    dispose?: () => Promise<void>;
+  }>;
   onActivityChange?: () => void;
 }
 
@@ -110,6 +120,7 @@ interface RouterSessionState {
   botId: string;
   sessionId: string;
   callback: SuperagentCallbackConfig;
+  ownerConnections?: SandboxRouterConnectionHint[];
   modelId?: string;
   reasoningEffort?: ReasoningEffort;
   managedContext?: ManagedRuntimeContext;
@@ -293,6 +304,7 @@ export class SuperagentAgentHost {
         botId: req.botId,
         sessionId: req.sessionId,
         callback: req.callback,
+        ownerConnections: req.ownerConnections,
         modelId: req.modelId,
         reasoningEffort: req.reasoningEffort,
         managedContext,
@@ -308,6 +320,7 @@ export class SuperagentAgentHost {
       this.routers.set(req.sessionId, state);
     } else {
       state.callback = req.callback;
+      if (req.ownerConnections !== undefined) state.ownerConnections = req.ownerConnections;
       if (req.modelId !== undefined) state.modelId = req.modelId;
       if (req.reasoningEffort !== undefined) state.reasoningEffort = req.reasoningEffort;
       if (managedContext) state.managedContext = managedContext;
@@ -740,7 +753,8 @@ export class SuperagentAgentHost {
               botId: state.botId,
               botName: state.callback.botName,
               instructions: state.callback.botInstructions,
-              memory: state.callback.botMemory
+              memory: state.callback.botMemory,
+              ownerConnections: state.ownerConnections
             });
 
             const steeringMiddleware = createSteeringMiddleware(
@@ -896,8 +910,19 @@ export class SuperagentAgentHost {
               assignmentId: state.assignmentId,
               sessionId: state.sessionId,
               workDirRelative: state.workDirRelative,
+              workDirPath: state.workDirPath,
               client: this.callbackClient,
               driver: this.deps.driver,
+              prepareShell: this.deps.prepareWorkerShellDriver
+                ? () =>
+                    this.deps.prepareWorkerShellDriver!({
+                      connections: state.connections,
+                      managedContext: state.managedContext,
+                      resolveGatewayToken: state.managedContext?.managed
+                        ? state.tokenResolver
+                        : undefined
+                    })
+                : undefined,
               bgJobs: this.bgJobs,
               runSubagent: async (prompt, subSignal) => {
                 if (state.managedContext?.managed) {

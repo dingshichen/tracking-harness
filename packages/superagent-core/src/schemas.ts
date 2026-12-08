@@ -138,12 +138,23 @@ export const SuperagentCallbackConfigSchema = z.object({
 
 export const SandboxDeliveryModeSchema = z.enum(["steer", "queue", "inject"]);
 
+/**
+ * 向 Router 声明当前 Bot 在创建者私聊中已共享的云端连接只读摘要（严禁含令牌、密钥或内部端点）。
+ * @author ding.shichen
+ */
+export const SandboxRouterConnectionHintSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  accountLabel: z.string().min(1).optional()
+});
+
 export const SandboxRouterDeliverRequestSchema = z.object({
   botId: z.string().min(1),
   sessionId: z.string().min(1),
   messageId: z.string().min(1),
   mode: SandboxDeliveryModeSchema,
   text: z.string().min(1),
+  ownerConnections: z.array(SandboxRouterConnectionHintSchema).optional(),
   modelId: z.string().min(1).optional(),
   reasoningEffort: z.enum(["off", "low", "medium", "high", "xhigh", "max"]).optional(),
   callback: SuperagentCallbackConfigSchema
@@ -324,6 +335,7 @@ export const SuperagentTokenRefreshResponseSchema = z.object({
 
 export type SuperagentCallbackConfig = z.infer<typeof SuperagentCallbackConfigSchema>;
 export type SandboxDeliveryMode = z.infer<typeof SandboxDeliveryModeSchema>;
+export type SandboxRouterConnectionHint = z.infer<typeof SandboxRouterConnectionHintSchema>;
 export type SandboxRouterDeliverRequest = z.infer<typeof SandboxRouterDeliverRequestSchema>;
 export type SandboxRouterStopRequest = z.infer<typeof SandboxRouterStopRequestSchema>;
 export type SandboxStagedAttachment = z.infer<typeof SandboxStagedAttachmentSchema>;

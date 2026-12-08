@@ -286,6 +286,8 @@ export class HarnessEngine {
         return { model, contextWindowTokens: cfg.contextWindowTokens };
       },
       buildWorkerAgent: (input) => this.agentBuilder.buildSuperagentWorkerAgent(input),
+      prepareWorkerShellDriver: (input) =>
+        this.agentBuilder.prepareWorkerShellDriverForBackgroundJob(input),
       onActivityChange: () => {
         this.runtimeState.notifyIdleWaitersIfIdle();
       }

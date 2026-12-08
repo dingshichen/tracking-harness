@@ -1,5 +1,5 @@
 import { tool } from "@langchain/core/tools";
-import type { IHarnessDriver } from "@tracking-harness/protocol";
+import type { IHarnessDriver, IShellDriver } from "@tracking-harness/protocol";
 import {
   BgStartSchema,
   BgStopSchema,
@@ -109,8 +109,13 @@ export function createWorkerTools(deps: {
   assignmentId: string;
   sessionId: string;
   workDirRelative: string;
+  workDirPath?: string;
   client: SuperagentCallbackClient;
   driver: IHarnessDriver;
+  prepareShell?: () => Promise<{
+    shellDriver: IShellDriver;
+    dispose?: () => Promise<void>;
+  }>;
   bgJobs: SuperagentBackgroundJobManager;
   runSubagent: (prompt: string, signal: AbortSignal) => Promise<string>;
   onJobComplete: (completion: BackgroundJobCompletion) => void;
@@ -181,9 +186,11 @@ export function createWorkerTools(deps: {
           const job = deps.bgJobs.startShellJob({
             sessionId: deps.sessionId,
             workDirRelative: deps.workDirRelative,
+            workDirPath: deps.workDirPath,
             command: args.command,
             timeoutMinutes: args.timeout_minutes,
             driver: deps.driver,
+            prepareShell: deps.prepareShell,
             onComplete: deps.onJobComplete
           });
           return JSON.stringify({ job_id: job.jobId, status: "started", kind: "shell" });

@@ -3,6 +3,7 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import { StateSchema } from "@langchain/langgraph";
 import {
   classifyLibraryCategoryFromPath,
+  CLOUD_ONE_CLICK_GITHUB_ID,
   getEnabledModels,
   inferMimeTypeFromFilename,
   isCloudOneClickMcpServer,
@@ -17,6 +18,7 @@ import {
   type HarnessEventEnvelope,
   type HarnessSettings,
   type IHarnessDriver,
+  type IShellDriver,
   type ManagedRuntimeContext,
   type McpServerConfig,
   type ModelConfig,
@@ -70,6 +72,7 @@ import {
 import { createWebToolsMiddleware } from "../middleware/web-tools.js";
 import { createChatModel } from "../models/provider-factory.js";
 import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
+import { buildWorkerGitHubConnectionSection } from "../superagent/prompts.js";
 import { createId, nowIso } from "../utils/id.js";
 import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
@@ -505,6 +508,18 @@ export class SessionAgentBuilder {
         managedCtx?.managed ? this.settingsService.getManagedTokenResolver() : undefined
       );
 
+    const sessionGitHubFailure = mcpToolset.failures.find(
+      (f) => f.serverId === CLOUD_ONE_CLICK_GITHUB_ID
+    );
+    const sessionGitHubPromptBlock = disposeSessionGitProxy
+      ? `\n\n${buildWorkerGitHubConnectionSection({
+          gitProxyActive: true,
+          mcpToolCount: mcpToolset.serverToolCounts[CLOUD_ONE_CLICK_GITHUB_ID] ?? 0,
+          ...(sessionGitHubFailure ? { mcpError: sessionGitHubFailure.error } : {})
+        })}`
+      : "";
+    const finalSessionSystemPrompt = `${systemPrompt}${sessionGitHubPromptBlock}`;
+
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
       effectiveShellDriver,
@@ -694,7 +709,7 @@ export class SessionAgentBuilder {
       name: "tracking-harness-agent",
       model,
       tools: mcpToolset.tools,
-      systemPrompt,
+      systemPrompt: finalSessionSystemPrompt,
       backend: compositeBackend,
       store: this.storeAdapter,
       checkpointer,
@@ -721,6 +736,55 @@ export class SessionAgentBuilder {
           ...(disposeSessionGitProxy ? [disposeSessionGitProxy()] : [])
         ]);
       }
+    };
+  }
+
+  private resolveAllowedWorkerMcpServers(
+    connections: McpServerConfig[] | undefined,
+    effectiveCtx: ManagedRuntimeContext | null | undefined,
+    settings?: HarnessSettings
+  ): McpServerConfig[] {
+    if (connections !== undefined) {
+      return connections.filter(
+        (srv) => srv.enabled && this.settingsService.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
+      );
+    }
+    if (this.settingsService.isCloudManagedSandbox(effectiveCtx)) {
+      return (effectiveCtx?.cloudConnections ?? []).filter(
+        (srv) => srv.enabled && this.settingsService.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
+      );
+    }
+    return settings ? this.settingsService.getAllowedMcpServers(settings, effectiveCtx) : [];
+  }
+
+  /**
+   * 为 Worker 后台异步命令（bg_start）签发独立生命周期的 GitHub Git 回环代理驱动，
+   * 防止主回合结束后清理路由导致后台 git clone/fetch/push 失去认证。
+   * @author ding.shichen
+   */
+  async prepareWorkerShellDriverForBackgroundJob(input: {
+    connections?: McpServerConfig[];
+    managedContext?: ManagedRuntimeContext;
+    resolveGatewayToken?: GatewayTokenResolver;
+  }): Promise<{ shellDriver: IShellDriver; dispose?: () => Promise<void> }> {
+    const effectiveCtx = input.managedContext ?? this.settingsService.getManagedContext();
+    const effectiveTokenResolver =
+      input.resolveGatewayToken ??
+      (input.managedContext === undefined && effectiveCtx?.managed
+        ? this.settingsService.getManagedTokenResolver()
+        : undefined);
+    const allowedMcpServers = this.resolveAllowedWorkerMcpServers(
+      input.connections,
+      effectiveCtx
+    );
+    const { shellDriver, disposeProxy } = await this.prepareShellDriverWithGitHubProxy(
+      allowedMcpServers,
+      effectiveCtx,
+      effectiveTokenResolver
+    );
+    return {
+      shellDriver,
+      ...(disposeProxy ? { dispose: disposeProxy } : {})
     };
   }
 
@@ -765,16 +829,11 @@ export class SessionAgentBuilder {
       )
     );
 
-    const allowedMcpServers =
-      input.connections !== undefined
-        ? input.connections.filter(
-            (srv) => srv.enabled && this.settingsService.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
-          )
-        : this.settingsService.isCloudManagedSandbox(effectiveCtx)
-          ? (effectiveCtx?.cloudConnections ?? []).filter(
-              (srv) => srv.enabled && this.settingsService.checkMcpSandboxPolicy(srv, effectiveCtx).allowed
-            )
-          : this.settingsService.getAllowedMcpServers(settings, effectiveCtx);
+    const allowedMcpServers = this.resolveAllowedWorkerMcpServers(
+      input.connections,
+      effectiveCtx,
+      settings
+    );
     const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
       this.mcpService.loadEnabledTools(allowedMcpServers, effectiveCtx, effectiveTokenResolver),
       this.skillsAndMemoryService.loadActiveSkillsAndMemories(
@@ -783,6 +842,9 @@ export class SessionAgentBuilder {
       )
     ]);
     for (const failure of mcpToolset.failures) {
+      console.warn(
+        `[SuperagentWorker] MCP connector "${failure.serverId}" failed to load: ${failure.error}`
+      );
       const srv = allowedMcpServers.find((s) => s.id === failure.serverId);
       if (
         srv &&
@@ -843,6 +905,22 @@ export class SessionAgentBuilder {
         effectiveTokenResolver
       );
 
+    const hasWorkerGitHubServer = allowedMcpServers.some(
+      (srv) => srv.enabled && srv.id === CLOUD_ONE_CLICK_GITHUB_ID
+    );
+    const workerGitHubFailure = mcpToolset.failures.find(
+      (f) => f.serverId === CLOUD_ONE_CLICK_GITHUB_ID
+    );
+    const workerGitHubToolCount = mcpToolset.serverToolCounts[CLOUD_ONE_CLICK_GITHUB_ID] ?? 0;
+    const workerSystemPrompt =
+      hasWorkerGitHubServer || Boolean(disposeWorkerGitProxy)
+        ? `${input.systemPrompt}\n\n${buildWorkerGitHubConnectionSection({
+            gitProxyActive: Boolean(disposeWorkerGitProxy),
+            mcpToolCount: workerGitHubToolCount,
+            ...(workerGitHubFailure ? { mcpError: workerGitHubFailure.error } : {})
+          })}`
+        : input.systemPrompt;
+
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
       workerShellDriver,
@@ -894,7 +972,7 @@ export class SessionAgentBuilder {
         model,
         totalTokens: modelConfig.contextWindowTokens,
         autocompactThresholdRatio: settings.autocompactThresholdRatio,
-        staticOverheadTokens: Math.ceil(input.systemPrompt.length / 3),
+        staticOverheadTokens: Math.ceil(workerSystemPrompt.length / 3),
         emit: () => {}
       }),
       input.steeringMiddleware,
@@ -938,7 +1016,7 @@ export class SessionAgentBuilder {
       name: "tracking-harness-superagent-worker",
       model,
       tools: [...mcpToolset.tools, ...input.extraTools],
-      systemPrompt: input.systemPrompt,
+      systemPrompt: workerSystemPrompt,
       backend: compositeBackend,
       store: this.storeAdapter,
       checkpointer,

@@ -1,5 +1,6 @@
 import type { ReasoningEffort } from "@tracking-harness/protocol";
 import type {
+  SandboxRouterConnectionHint,
   SandboxRouterDeliverRequest,
   SandboxRouterStopRequest,
   SandboxWorkerDeliverRequest,
@@ -33,6 +34,10 @@ export interface SandboxClientDeps {
     worker: { modelId: string; reasoningEffort?: ReasoningEffort };
     maxWorkers: number;
   }>;
+  resolveOwnerCloudConnectionHints?: (
+    orgId: string,
+    userId: string
+  ) => Promise<SandboxRouterConnectionHint[]>;
   waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
   idleSleepMs?: number;
 }
@@ -102,13 +107,24 @@ export class SuperagentSandboxClient {
 
   async deliverToRouter(
     bot: BotRow,
-    input: Omit<SandboxRouterDeliverRequest, "botId" | "callback" | "modelId" | "reasoningEffort">
+    input: Omit<
+      SandboxRouterDeliverRequest,
+      "botId" | "callback" | "modelId" | "reasoningEffort" | "ownerConnections"
+    >
   ): Promise<{ accepted: boolean; deduplicated?: boolean }> {
     this.cancelIdleSleep(bot.runtime_space_id);
-    const models = await this.deps.resolveBotRoleModels(bot.org_id);
+    const [models, ownerConnections] = await Promise.all([
+      this.deps.resolveBotRoleModels(bot.org_id),
+      bot.allow_owner_connections !== false && this.deps.resolveOwnerCloudConnectionHints
+        ? this.deps
+            .resolveOwnerCloudConnectionHints(bot.org_id, bot.owner_user_id)
+            .catch(() => [] as SandboxRouterConnectionHint[])
+        : Promise.resolve([] as SandboxRouterConnectionHint[])
+    ]);
     const body: SandboxRouterDeliverRequest = {
       ...input,
       botId: bot.id,
+      ownerConnections,
       modelId: models.router.modelId,
       ...(models.router.reasoningEffort ? { reasoningEffort: models.router.reasoningEffort } : {}),
       callback: this.buildCallbackConfig(bot)

@@ -1609,6 +1609,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                   {(() => {
                     const githubConn = cloudConnections.find((c) => c.id === "github");
                     const githubConnected = Boolean(githubConn?.connected);
+                    const githubExpired = githubConn?.status === "expired";
                     return (
                       <div
                         data-testid="customize-bot-connections-section"
@@ -1624,7 +1625,9 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                               ? githubConn?.accountLabel
                                 ? `GitHub · ${githubConn.accountLabel}`
                                 : "GitHub · 已连接"
-                              : "GitHub · 未连接"}
+                              : githubExpired
+                                ? "GitHub · 授权已失效"
+                                : "GitHub · 未连接"}
                           </div>
                         </div>
                         <Switch

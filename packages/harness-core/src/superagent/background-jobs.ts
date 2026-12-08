@@ -1,4 +1,4 @@
-import type { IHarnessDriver } from "@tracking-harness/protocol";
+import type { IHarnessDriver, IShellDriver } from "@tracking-harness/protocol";
 import { createId } from "../utils/id.js";
 
 /**
@@ -56,9 +56,14 @@ export class SuperagentBackgroundJobManager {
   startShellJob(params: {
     sessionId: string;
     workDirRelative: string;
+    workDirPath?: string;
     command: string;
     timeoutMinutes?: number;
     driver: IHarnessDriver;
+    prepareShell?: () => Promise<{
+      shellDriver: IShellDriver;
+      dispose?: () => Promise<void>;
+    }>;
     onComplete: (completion: BackgroundJobCompletion) => void;
   }): BackgroundJobRecord {
     const jobId = createId("bg");
@@ -82,8 +87,13 @@ export class SuperagentBackgroundJobManager {
     const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
 
     void (async () => {
+      let disposeShell: (() => Promise<void>) | undefined;
       try {
-        const res = await params.driver.shell.execute(params.command, {
+        const prepared = params.prepareShell ? await params.prepareShell() : undefined;
+        disposeShell = prepared?.dispose;
+        const shellDriver = prepared?.shellDriver ?? params.driver.shell;
+        const res = await shellDriver.execute(params.command, {
+          ...(params.workDirPath ? { cwd: params.workDirPath } : {}),
           timeoutMs,
           signal: controller.signal
         });
@@ -130,6 +140,8 @@ export class SuperagentBackgroundJobManager {
           error: record.error
         });
         params.onComplete({ job: { ...record }, messageText: msg });
+      } finally {
+        await disposeShell?.().catch(() => {});
       }
     })();
 

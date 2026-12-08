@@ -52,6 +52,7 @@ import {
   type Candidate,
   type Repositories,
   type SandboxCloudConnection,
+  type SandboxRouterConnectionHint,
   type SandboxStagedAttachment,
   type SuperagentFactEvent,
   type SuperagentTokenRefreshRequest,
@@ -114,6 +115,10 @@ export interface SuperagentOrchestratorOptions {
     allowCloudConnections: boolean;
   }) => Promise<SuperagentTokenRefreshResponse>;
   resolveUserCloudConnections?: (orgId: string, userId: string) => Promise<McpServerConfig[]>;
+  resolveOwnerCloudConnectionHints?: (
+    orgId: string,
+    userId: string
+  ) => Promise<SandboxRouterConnectionHint[]>;
   resolveBotRoleModels: (orgId: string) => Promise<{
     router: { modelId: string; reasoningEffort?: ReasoningEffort };
     worker: { modelId: string; reasoningEffort?: ReasoningEffort };
@@ -210,6 +215,7 @@ export class SuperagentOrchestrator {
       resolveControlPlaneCallbackUrl: options.resolveControlPlaneCallbackUrl,
       buildRuntimeContextHeader: options.buildRuntimeContextHeader,
       resolveBotRoleModels: options.resolveBotRoleModels,
+      resolveOwnerCloudConnectionHints: options.resolveOwnerCloudConnectionHints,
       waitForSpaceUpgrade: options.waitForSpaceUpgrade,
       idleSleepMs: options.idleSleepMs
     });

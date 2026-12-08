@@ -58,8 +58,12 @@ export class McpConnectorService {
     }
   }
 
+  /**
+   * 仅将明确的 401 / 令牌无效错误识别为授权失效，避免远端 MCP 返回 403（如缺少 Copilot MCP 端点权限）时误将用户有效 GitHub 连接标记为 expired。
+   * @author ding.shichen
+   */
   isAuthFailureError(errorText: string): boolean {
-    return /\b(401|403)\b|unauthorized|invalid_token|bad credentials|token expired/i.test(
+    return /\b401\b|unauthorized|invalid_token|bad credentials|token expired/i.test(
       errorText
     );
   }

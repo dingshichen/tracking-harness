@@ -404,6 +404,25 @@ export async function createControlPlaneServer(
       },
       resolveUserCloudConnections: (orgId, userId) =>
         cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId),
+      resolveOwnerCloudConnectionHints: async (orgId, userId) => {
+        const [effective, summaries] = await Promise.all([
+          cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId),
+          cloudConnectionService.listConnections(orgId, userId)
+        ]);
+        const summaryById = new Map<string, (typeof summaries)[number]>(
+          summaries.map((item) => [item.id, item])
+        );
+        return effective
+          .filter((srv) => srv.enabled)
+          .map((srv) => {
+            const summary = summaryById.get(srv.id);
+            return {
+              id: srv.id,
+              name: srv.name,
+              ...(summary?.accountLabel ? { accountLabel: summary.accountLabel } : {})
+            };
+          });
+      },
       resolveBotRoleModels: (orgId) => providerModelService.resolveOrgBotRoleModels(orgId),
       passIntervalMs: options.superagentPassIntervalMs,
       effectPollIntervalMs: options.superagentEffectPollIntervalMs,
