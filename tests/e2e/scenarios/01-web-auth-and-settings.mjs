@@ -656,10 +656,12 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
           throw new Error(`云端 settings.get 不应返回自定义连接: ${JSON.stringify(getAfterJson?.result?.mcpServers)}`);
         }
 
+        const telemetry = await collectDomTelemetry(page);
         return {
           screenshot,
           darkScreenshot,
-          telemetry: darkTelemetry
+          telemetry,
+          darkDialogTelemetry: darkTelemetry
         };
       } finally {
         await closeAnyModal(page).catch(() => {});
@@ -742,12 +744,17 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         }
 
         await dialog.locator('[data-testid="settings-nav-usage"]').click();
-        await dialog.locator('[data-testid="kpi-org-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="usage-heatmap-section"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="heatmap-kpi-real-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="usage-range-7d"]').click();
         await dialog.locator('[data-testid="usage-range-30d"]').click();
 
         const accountText = await dialog.innerText();
-        if (!accountText.includes("组织网关") || accountText.includes(e2eAuth.accessToken)) {
+        if (
+          !accountText.includes("用量热力图") ||
+          !accountText.includes("网关模型明细") ||
+          accountText.includes(e2eAuth.accessToken)
+        ) {
           throw new Error(`用量看板内容异常或疑似泄露令牌: ${accountText.slice(0, 300)}`);
         }
 

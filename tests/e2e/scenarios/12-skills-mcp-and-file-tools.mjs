@@ -125,14 +125,14 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
 
         desktopCtx21 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
         await desktopCtx21.grantPermissions(["clipboard-read", "clipboard-write"], { origin: desktopUrl }).catch(() => {});
-        await desktopCtx21.addInitScript((daemonUrl) => {
+        await desktopCtx21.addInitScript(({ daemonUrl, wsRoot }) => {
           const storageKey = "desktop-e2e-cc-auth-207";
           window.__DESKTOP_TEST_BRIDGE__ = {
             platform: "win32",
             minimizeWindow: async () => {},
             toggleMaximizeWindow: async () => {},
             closeWindow: async () => {},
-            pickFolder: async () => null,
+            pickFolder: async () => wsRoot,
             pickFiles: async () => [],
             getDaemonUrl: async () => daemonUrl,
             openExternalUrl: async () => {},
@@ -151,7 +151,7 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
               else window.localStorage.setItem(storageKey, JSON.stringify(session));
             }
           };
-        }, serverUrl);
+        }, { daemonUrl: serverUrl, wsRoot: tempWs21 });
 
         const dPage21 = await desktopCtx21.newPage();
         attachListeners(dPage21, "desktop-21-skill-allowed-tools");
@@ -205,6 +205,20 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         // 2) 通过 / 斜杠面板选用技能并发送：越权工具不执行，允许工具正常执行
         await dPage21.getByRole("button", { name: "新建对话" }).click();
         await dPage21.locator('[data-draft-new-session="true"]').waitFor({ state: "visible", timeout: 8_000 });
+        // 新建对话默认保留原会话工作目录，显式切换草稿工作目录至 tempWs21
+        const wsBtn21 = dPage21.locator('[data-testid="composer-workspace-btn"]');
+        await wsBtn21.waitFor({ state: "visible", timeout: 5_000 });
+        await wsBtn21.click();
+        const openFolderBtn21 = dPage21.locator('[data-testid="workspace-open-folder-btn"]');
+        await openFolderBtn21.waitFor({ state: "visible", timeout: 5_000 });
+        await openFolderBtn21.click();
+        const tempWsBase21 = path.basename(tempWs21);
+        await dPage21.waitForFunction(
+          (expectedName) =>
+            (document.querySelector('[data-testid="composer-workspace-btn"]')?.textContent ?? "").includes(expectedName),
+          tempWsBase21,
+          { timeout: 8_000 }
+        );
 
         const composer21 = dPage21.locator('[data-testid="composer-input"]');
         await composer21.click();
