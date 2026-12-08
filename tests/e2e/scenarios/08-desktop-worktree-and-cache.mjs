@@ -416,26 +416,34 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
         await dialog.locator('[data-testid="settings-nav-usage"]').click();
+        await dialog.locator('[data-testid="usage-heatmap-section"]').waitFor({ state: "visible", timeout: 8_000 });
         await dialog.locator('[data-testid="local-direct-usage-card"]').waitFor({ state: "visible", timeout: 8_000 });
         const localRowCount = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr').count();
         const localCardText = await dialog.locator('[data-testid="local-direct-usage-card"]').innerText();
         if (!localCardText.includes("不计 USD 费用") || localRowCount < 1) {
           throw new Error(`Desktop 本地供应商用量分区内容异常 (rows=${localRowCount}): ${localCardText}`);
         }
-        // 校验顶部第 4 张本地 KPI 卡片与下方明细表口径严格一致（绝不显示 0 / 0 turns）
-        const kpiLocalValue = (await dialog.locator('[data-testid="kpi-local-or-session"]').innerText()).trim();
-        const kpiLocalMeta = (await dialog.locator('[data-testid="kpi-local-or-session-meta"]').innerText()).trim();
-        const kpiSplitText = (await dialog.locator('[data-testid="kpi-local-source-split"]').innerText()).trim();
+        // 校验热力图组件在桌面端本地模式下展示来源筛选器，且本地供应商明细汇总与明细表口径严格一致（绝不显示 0 / 0 轮）
+        await dialog.locator('[data-testid="heatmap-source-filter"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="heatmap-source-local"]').waitFor({ state: "visible", timeout: 5_000 });
+        const heatmapRealTokens = (await dialog.locator('[data-testid="heatmap-kpi-real-tokens"]').innerText()).trim();
+        const heatmapRequests = (await dialog.locator('[data-testid="heatmap-kpi-requests"]').innerText()).trim();
+        const localSummaryText = (await dialog.locator('[data-testid="local-direct-usage-summary"]').innerText()).trim();
         const tableTurnCells = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr td:nth-child(3)').allInnerTexts();
         const expectedTurns = tableTurnCells.reduce((acc, txt) => acc + (Number(txt.replace(/,/g, "").trim()) || 0), 0);
-        if (kpiLocalValue === "0" || expectedTurns <= 0) {
-          throw new Error(`15l 本地汇总 KPI 与明细表矛盾: kpi=${kpiLocalValue}, expectedTurns=${expectedTurns}`);
+        if (!heatmapRealTokens || !heatmapRequests || expectedTurns <= 0) {
+          throw new Error(
+            `15l 热力图与本地明细数据异常: tokens=${heatmapRealTokens}, requests=${heatmapRequests}, expectedTurns=${expectedTurns}`
+          );
         }
-        if (!kpiLocalMeta.includes(`${expectedTurns.toLocaleString("zh-CN")} 轮`)) {
-          throw new Error(`15l 本地汇总 KPI turns 与明细表不一致: meta="${kpiLocalMeta}", expectedTurns=${expectedTurns}`);
+        if (
+          localSummaryText.startsWith("0（") ||
+          !localSummaryText.includes(`${expectedTurns.toLocaleString("zh-CN")} 轮`)
+        ) {
+          throw new Error(`15l 本地汇总与明细表轮次不一致: summary="${localSummaryText}", expectedTurns=${expectedTurns}`);
         }
-        if (!kpiSplitText.includes("直连") || !kpiSplitText.includes("Mock")) {
-          throw new Error(`15l 本地汇总 KPI 缺少 Direct/Mock 拆分副文案: split="${kpiSplitText}"`);
+        if (!localSummaryText.includes("直连") || !localSummaryText.includes("Mock")) {
+          throw new Error(`15l 本地汇总缺少直连/Mock 拆分副文案: summary="${localSummaryText}"`);
         }
 
         // 触发弹窗内复制 Toast（Issue #137）：验证 Toast 位于弹窗正上方独立安全区且零压盖弹窗顶边
@@ -489,7 +497,15 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         await closeAnyModal(desktopPage);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });
         const telemetry = await collectDomTelemetry(desktopPage);
-        return { screenshot, telemetry, dialogTelemetry, localCardText, kpiLocalValue, kpiLocalMeta, kpiSplitText };
+        return {
+          screenshot,
+          telemetry,
+          dialogTelemetry,
+          localCardText,
+          heatmapRealTokens,
+          heatmapRequests,
+          localSummaryText
+        };
       } finally {
         await desktopPage.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
         await closeAnyModal(desktopPage).catch(() => {});
