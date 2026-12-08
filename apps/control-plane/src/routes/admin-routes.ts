@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import {
+  AdminBotEffectKindSchema,
   ControlModelUpsertInputSchema,
   ControlProviderUpsertInputSchema,
   CreateOrgUserInputSchema,
@@ -19,6 +20,11 @@ import type { AuthService } from "../auth/auth-service.js";
 import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
 import type { BotDirectoryService } from "../chat/bot-directory-service.js";
+import type {
+  BotAdminRuntimeService,
+  BotRuntimeFilter,
+  BotTicketStateGroup
+} from "../superagent/bot-admin-runtime-service.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
@@ -38,6 +44,7 @@ export interface AdminRoutesDeps {
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
   botDirectoryService?: BotDirectoryService;
+  botAdminRuntimeService?: BotAdminRuntimeService;
   sandboxUpgradeService?: SandboxUpgradeService;
   lifecycle?: ControlPlaneLifecycleController;
   providerModelService: ProviderModelService;
@@ -82,12 +89,30 @@ const SessionActionSchema = z.object({
   action: z.enum(["abort", "archive", "delete"])
 });
 
+const AdminBotEffectActionSchema = z.object({
+  kind: AdminBotEffectKindSchema,
+  key: z.string().trim().min(1).max(300)
+});
+
+const AdminBotStopReasonSchema = z.object({
+  reason: z.string().trim().max(300).optional()
+});
+
 export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps): void {
   // --- 总览 ---
   app.get("/api/admin/overview", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
-    return deps.quotaUsageService.getAdminOverview(ctx.activeOrg.id);
+    const [overview, botsSummary] = await Promise.all([
+      deps.quotaUsageService.getAdminOverview(ctx.activeOrg.id),
+      deps.botAdminRuntimeService
+        ? deps.botAdminRuntimeService.getBotsOverview(ctx.activeOrg.id).catch(() => undefined)
+        : Promise.resolve(undefined)
+    ]);
+    return {
+      ...overview,
+      ...(botsSummary ? { botsSummary } : {})
+    };
   });
 
   // --- 组织与策略 ---
@@ -211,22 +236,87 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     return { revoked };
   });
 
-  // --- 组织内 Bot 名单与管理员处置 ---
+  // --- 组织内 Bot 名单、运行态观测、任务管理与管理员处置 ---
+  app.get("/api/admin/bots/overview", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botAdminRuntimeService) {
+      return {
+        totalBots: 0,
+        activeBots: 0,
+        disabledBots: 0,
+        workingBots: 0,
+        errorBots: 0,
+        offlineBots: 0,
+        runningTickets: 0,
+        queuedTickets: 0,
+        attentionTickets: 0,
+        errorTickets: 0,
+        failedEffects: 0,
+        pendingEffects: 0
+      };
+    }
+    return deps.botAdminRuntimeService.getBotsOverview(ctx.activeOrg.id);
+  });
+
+  app.get("/api/admin/bots/tickets", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botAdminRuntimeService) {
+      return { items: [], total: 0 };
+    }
+    const q = (req.query ?? {}) as {
+      botId?: string;
+      stateGroup?: string;
+      query?: string;
+      limit?: string;
+      offset?: string;
+    };
+    const stateGroup: BotTicketStateGroup =
+      q.stateGroup === "active" ||
+      q.stateGroup === "attention" ||
+      q.stateGroup === "error" ||
+      q.stateGroup === "ended"
+        ? q.stateGroup
+        : "all";
+    const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
+    return deps.botAdminRuntimeService.listOrgTickets(ctx.activeOrg.id, {
+      botId: q.botId,
+      stateGroup,
+      query: q.query,
+      limit,
+      offset
+    });
+  });
+
   app.get("/api/admin/bots", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
-    if (!deps.botDirectoryService) {
-      return { items: [], total: 0 };
-    }
     const q = (req.query ?? {}) as {
       query?: string;
       ownerUserId?: string;
       status?: string;
+      runtimeFilter?: string;
       limit?: string;
       offset?: string;
     };
     const status = q.status === "active" || q.status === "disabled" ? q.status : undefined;
+    const runtimeFilter: BotRuntimeFilter =
+      q.runtimeFilter === "working" || q.runtimeFilter === "error" ? q.runtimeFilter : "all";
     const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
+    if (deps.botAdminRuntimeService) {
+      return deps.botAdminRuntimeService.listOrgBotsWithRuntime(ctx.activeOrg.id, {
+        query: q.query,
+        ownerUserId: q.ownerUserId,
+        status,
+        runtimeFilter,
+        limit,
+        offset
+      });
+    }
+    if (!deps.botDirectoryService) {
+      return { items: [], total: 0 };
+    }
     return deps.botDirectoryService.listOrgBotsPaginated(ctx.activeOrg.id, {
       query: q.query,
       ownerUserId: q.ownerUserId,
@@ -244,6 +334,155 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     }
     const { botId } = req.params as { botId: string };
     return deps.botDirectoryService.getOrgBotProfile(ctx.activeOrg.id, botId);
+  });
+
+  app.get("/api/admin/bots/:botId/runtime", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botAdminRuntimeService.getBotRuntimeDetail(ctx.activeOrg.id, botId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.get("/api/admin/bots/:botId/tickets/:ticketId", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId, ticketId } = req.params as { botId: string; ticketId: string };
+    return deps.botAdminRuntimeService.getOrgTicketDetail(ctx.activeOrg.id, botId, ticketId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.post("/api/admin/bots/:botId/tickets/:ticketId/stop", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId, ticketId } = req.params as { botId: string; ticketId: string };
+    const parsed = AdminBotStopReasonSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new HttpError(400, "INVALID_INPUT", "停止原因参数无效。", parsed.error.flatten());
+    }
+    return deps.botAdminRuntimeService.stopTicket(
+      ctx.activeOrg.id,
+      botId,
+      ticketId,
+      { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp },
+      parsed.data.reason
+    );
+  });
+
+  app.post("/api/admin/bots/:botId/tickets/:ticketId/retry", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId, ticketId } = req.params as { botId: string; ticketId: string };
+    return deps.botAdminRuntimeService.retryTicket(ctx.activeOrg.id, botId, ticketId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.post("/api/admin/bots/:botId/effects/retry", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    const parsed = AdminBotEffectActionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new HttpError(400, "INVALID_INPUT", "副作用队列重试参数无效。", parsed.error.flatten());
+    }
+    return deps.botAdminRuntimeService.retryEffect(
+      ctx.activeOrg.id,
+      botId,
+      parsed.data.kind,
+      parsed.data.key,
+      { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp }
+    );
+  });
+
+  app.post("/api/admin/bots/:botId/effects/discard", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    const parsed = AdminBotEffectActionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new HttpError(400, "INVALID_INPUT", "副作用队列丢弃参数无效。", parsed.error.flatten());
+    }
+    return deps.botAdminRuntimeService.discardEffect(
+      ctx.activeOrg.id,
+      botId,
+      parsed.data.kind,
+      parsed.data.key,
+      { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp }
+    );
+  });
+
+  app.post("/api/admin/bots/:botId/sandbox/stop", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botAdminRuntimeService.stopBotSandbox(ctx.activeOrg.id, botId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.post("/api/admin/bots/:botId/sandbox/restart", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    return deps.botAdminRuntimeService.restartBotSandbox(ctx.activeOrg.id, botId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.post("/api/admin/bots/:botId/router/stop", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    const parsed = AdminBotStopReasonSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      throw new HttpError(400, "INVALID_INPUT", "中止原因参数无效。", parsed.error.flatten());
+    }
+    return deps.botAdminRuntimeService.stopBotRouter(
+      ctx.activeOrg.id,
+      botId,
+      { userId: ctx.user.id, email: ctx.user.email, sourceIp: ctx.sourceIp },
+      parsed.data.reason
+    );
   });
 
   app.post("/api/admin/bots/:botId/disable", async (req) => {

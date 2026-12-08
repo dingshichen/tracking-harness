@@ -1,7 +1,12 @@
 import type {
+  AdminBotEffectKind,
   AdminBotProfile,
+  AdminBotRuntimeDetail,
+  AdminBotsOverview,
   AdminBotStatus,
   AdminBotSummary,
+  AdminBotTicketDetail,
+  AdminBotTicketItem,
   AdminOverviewStats,
   AuditLogRecord,
   AuthBootstrapRequest,
@@ -606,11 +611,18 @@ export class AdminControlCenterClient {
     );
   }
 
-  // --- 组织内 Bot 名单与处置 ---
+  // --- 组织内 Bot 名单、运行态观测与处置 ---
+  getBotsOverview(): Promise<AdminBotsOverview> {
+    return this.rawRequest<AdminBotsOverview>("/api/admin/bots/overview", {
+      method: "GET"
+    });
+  }
+
   listBots(params?: {
     query?: string;
     ownerUserId?: string;
     status?: AdminBotStatus;
+    runtimeFilter?: "all" | "working" | "error";
     limit?: number;
     offset?: number;
   }): Promise<PaginatedListResponse<AdminBotSummary>> {
@@ -618,6 +630,9 @@ export class AdminControlCenterClient {
     if (params?.query?.trim()) qs.set("query", params.query.trim());
     if (params?.ownerUserId?.trim()) qs.set("ownerUserId", params.ownerUserId.trim());
     if (params?.status) qs.set("status", params.status);
+    if (params?.runtimeFilter && params.runtimeFilter !== "all") {
+      qs.set("runtimeFilter", params.runtimeFilter);
+    }
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
@@ -631,6 +646,99 @@ export class AdminControlCenterClient {
     return this.rawRequest<AdminBotProfile>(
       `/api/admin/bots/${encodeURIComponent(botId)}`,
       { method: "GET" }
+    );
+  }
+
+  getBotRuntimeDetail(botId: string): Promise<AdminBotRuntimeDetail> {
+    return this.rawRequest<AdminBotRuntimeDetail>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/runtime`,
+      { method: "GET" }
+    );
+  }
+
+  listBotTickets(params?: {
+    botId?: string;
+    stateGroup?: "all" | "active" | "attention" | "error" | "ended";
+    query?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<PaginatedListResponse<AdminBotTicketItem>> {
+    const qs = new URLSearchParams();
+    if (params?.botId?.trim()) qs.set("botId", params.botId.trim());
+    if (params?.stateGroup && params.stateGroup !== "all") {
+      qs.set("stateGroup", params.stateGroup);
+    }
+    if (params?.query?.trim()) qs.set("query", params.query.trim());
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<PaginatedListResponse<AdminBotTicketItem>>(
+      `/api/admin/bots/tickets${suffix}`,
+      { method: "GET" }
+    );
+  }
+
+  getBotTicketDetail(botId: string, ticketId: string): Promise<AdminBotTicketDetail> {
+    return this.rawRequest<AdminBotTicketDetail>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/tickets/${encodeURIComponent(ticketId)}`,
+      { method: "GET" }
+    );
+  }
+
+  stopBotTicket(botId: string, ticketId: string, reason?: string): Promise<AdminBotTicketItem> {
+    return this.rawRequest<AdminBotTicketItem>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/tickets/${encodeURIComponent(ticketId)}/stop`,
+      { method: "POST", body: JSON.stringify(reason ? { reason } : {}) }
+    );
+  }
+
+  retryBotTicket(botId: string, ticketId: string): Promise<AdminBotTicketItem> {
+    return this.rawRequest<AdminBotTicketItem>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/tickets/${encodeURIComponent(ticketId)}/retry`,
+      { method: "POST", body: JSON.stringify({}) }
+    );
+  }
+
+  retryBotEffect(
+    botId: string,
+    kind: AdminBotEffectKind,
+    key: string
+  ): Promise<{ retried: boolean }> {
+    return this.rawRequest<{ retried: boolean }>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/effects/retry`,
+      { method: "POST", body: JSON.stringify({ kind, key }) }
+    );
+  }
+
+  discardBotEffect(
+    botId: string,
+    kind: AdminBotEffectKind,
+    key: string
+  ): Promise<{ discarded: boolean }> {
+    return this.rawRequest<{ discarded: boolean }>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/effects/discard`,
+      { method: "POST", body: JSON.stringify({ kind, key }) }
+    );
+  }
+
+  stopBotSandbox(botId: string): Promise<{ stopped: boolean }> {
+    return this.rawRequest<{ stopped: boolean }>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/sandbox/stop`,
+      { method: "POST", body: JSON.stringify({}) }
+    );
+  }
+
+  restartBotSandbox(botId: string): Promise<{ restarted: boolean; sandboxStatus: string }> {
+    return this.rawRequest<{ restarted: boolean; sandboxStatus: string }>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/sandbox/restart`,
+      { method: "POST", body: JSON.stringify({}) }
+    );
+  }
+
+  stopBotRouter(botId: string, reason?: string): Promise<{ stopped: boolean }> {
+    return this.rawRequest<{ stopped: boolean }>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/router/stop`,
+      { method: "POST", body: JSON.stringify(reason ? { reason } : {}) }
     );
   }
 

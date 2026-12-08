@@ -117,10 +117,32 @@ describe("harness-server internal Super-agent worker endpoints", () => {
         botId: "bot_srv_1",
         ticketId: "tkt_srv_1",
         sessionId: "sa-worker-tkt_srv_1",
-        reason: "stopped_by_test"
+        reason: "stopped_by_test Bearer super_secret_token_999 sk-live-secret-1234567890"
       })
     });
     expect(stopRes.status).toBe(200);
     expect(((await stopRes.json()) as { stopped: boolean }).stopped).toBe(true);
+
+    // 校验 /internal/superagent/diagnostics 必须强制 internalToken 且对轨迹脱敏
+    const unauthDiagRes = await fetch(`${baseUrl}/internal/superagent/diagnostics`);
+    expect(unauthDiagRes.status).toBe(401);
+
+    const diagRes = await fetch(`${baseUrl}/internal/superagent/diagnostics?botId=bot_srv_1`, {
+      headers: { "x-harness-internal-token": internalToken }
+    });
+    expect(diagRes.status).toBe(200);
+    const diag = (await diagRes.json()) as {
+      mode: string;
+      workers: Array<{ botId: string; ticketId: string; shortName?: string }>;
+      recentEvents: Array<{ event: string; summary: string; detail?: string }>;
+    };
+    expect(diag.mode).toBe("local");
+    expect(diag.workers.some((w) => w.botId === "bot_srv_1" && w.ticketId === "tkt_srv_1")).toBe(true);
+    expect(diag.recentEvents.some((e) => e.event === "worker.launched")).toBe(true);
+    const stopEv = diag.recentEvents.find((e) => e.event === "worker.stopped");
+    expect(stopEv).toBeTruthy();
+    expect(stopEv!.summary).toContain("[REDACTED]");
+    expect(stopEv!.summary).not.toContain("super_secret_token_999");
+    expect(stopEv!.summary).not.toContain("sk-live-secret-1234567890");
   }, 20_000);
 });

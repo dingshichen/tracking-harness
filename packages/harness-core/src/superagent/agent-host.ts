@@ -16,6 +16,8 @@ import {
   normalizeLibraryFilePath,
   type ArtifactDeliveryRole,
   type ArtifactRecord,
+  type BotSandboxBackgroundJob,
+  type BotSandboxTraceEvent,
   type IHarnessDriver,
   type IShellDriver,
   type ManagedRuntimeContext,
@@ -60,6 +62,22 @@ import { createRouterTools, createWorkerTools } from "./tools.js";
  */
 
 const BACKGROUND_SETTLE_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_DIAGNOSTIC_TRACE_EVENTS = 200;
+
+/**
+ * 对沙箱诊断日志与异常摘要做敏感凭证脱敏与长度截断，严禁泄露 Token / API Key。
+ * @author ding.shichen
+ */
+function sanitizeDiagnosticText(raw: string | undefined, maxLen = 600): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]")
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,})\b/g, "[REDACTED]")
+    .replace(/(token|api[_-]?key|secret|password)\s*[:=]\s*["']?[^\s"',;}]+/gi, "$1=[REDACTED]")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
+}
 
 export interface WorkerFileWrittenInfo {
   path: string;
@@ -132,6 +150,8 @@ interface RouterSessionState {
   activeTurnChatSessionIds: Set<string>;
   pendingInjects: string[];
   running: boolean;
+  lastError?: string;
+  lastErrorAt?: string;
   controller?: AbortController;
   loopPromise?: Promise<void>;
 }
@@ -178,6 +198,8 @@ interface WorkerSessionState {
   settleTimer?: ReturnType<typeof setTimeout>;
   hadReportInTurn: boolean;
   lastAssistantText: string;
+  lastError?: string;
+  lastErrorAt?: string;
   controller?: AbortController;
   loopPromise?: Promise<void>;
 }
@@ -248,9 +270,41 @@ export class SuperagentAgentHost {
   private readonly bgJobs = new SuperagentBackgroundJobManager();
   private readonly callbackClient: SuperagentCallbackClient;
   private readonly fallbackCheckpointer = new MemorySaver();
+  private readonly traceEvents: BotSandboxTraceEvent[] = [];
 
   constructor(private readonly deps: SuperagentAgentHostDeps) {
     this.callbackClient = deps.callbackClient ?? createHttpSuperagentCallbackClient();
+  }
+
+  private recordTrace(input: {
+    role: BotSandboxTraceEvent["role"];
+    level: BotSandboxTraceEvent["level"];
+    botId: string;
+    sessionId: string;
+    ticketId?: string;
+    assignmentId?: string;
+    event: string;
+    summary: string;
+    detail?: string;
+  }): void {
+    const safeSummary = sanitizeDiagnosticText(input.summary, 240) ?? input.event;
+    const safeDetail = sanitizeDiagnosticText(input.detail, 600);
+    this.traceEvents.push({
+      id: `tr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
+      at: new Date().toISOString(),
+      role: input.role,
+      level: input.level,
+      botId: input.botId,
+      sessionId: input.sessionId,
+      ...(input.ticketId ? { ticketId: input.ticketId } : {}),
+      ...(input.assignmentId ? { assignmentId: input.assignmentId } : {}),
+      event: input.event,
+      summary: safeSummary,
+      ...(safeDetail ? { detail: safeDetail } : {})
+    });
+    if (this.traceEvents.length > MAX_DIAGNOSTIC_TRACE_EVENTS) {
+      this.traceEvents.splice(0, this.traceEvents.length - MAX_DIAGNOSTIC_TRACE_EVENTS);
+    }
   }
 
   getActiveCount(): number {
@@ -292,6 +346,89 @@ export class SuperagentAgentHost {
         runningJobs: this.bgJobs.listJobs(w.sessionId).filter((j) => j.status === "running").length
       }))
     };
+  }
+
+  getDiagnosticsSnapshot(botId?: string): {
+    routers: Array<{
+      botId: string;
+      sessionId: string;
+      running: boolean;
+      modelId?: string;
+      queuedCount: number;
+      lastError?: string;
+      lastErrorAt?: string;
+    }>;
+    workers: Array<{
+      botId: string;
+      ticketId: string;
+      assignmentId: string;
+      sessionId: string;
+      shortName?: string;
+      title?: string;
+      running: boolean;
+      settling: boolean;
+      modelId?: string;
+      runningJobs: number;
+      lastError?: string;
+      lastErrorAt?: string;
+    }>;
+    backgroundJobs: BotSandboxBackgroundJob[];
+    recentEvents: BotSandboxTraceEvent[];
+  } {
+    const routers = Array.from(this.routers.values())
+      .filter((r) => !botId || r.botId === botId)
+      .map((r) => ({
+        botId: r.botId,
+        sessionId: r.sessionId,
+        running: r.running,
+        ...(r.modelId ? { modelId: r.modelId } : {}),
+        queuedCount:
+          (this.deps.mailbox.hasPendingStep(r.sessionId) ? 1 : 0) +
+          (this.deps.mailbox.hasPendingTurn(r.sessionId) ? 1 : 0) +
+          r.pendingInjects.length,
+        ...(r.lastError ? { lastError: r.lastError } : {}),
+        ...(r.lastErrorAt ? { lastErrorAt: r.lastErrorAt } : {})
+      }));
+
+    const matchedWorkers = Array.from(this.workers.values()).filter(
+      (w) => !botId || w.botId === botId
+    );
+    const workers = matchedWorkers.map((w) => ({
+      botId: w.botId,
+      ticketId: w.ticketId,
+      assignmentId: w.assignmentId,
+      sessionId: w.sessionId,
+      shortName: w.shortName,
+      title: w.title,
+      running: w.running,
+      settling: w.settling,
+      ...(w.modelId ? { modelId: w.modelId } : {}),
+      runningJobs: this.bgJobs.listJobs(w.sessionId).filter((j) => j.status === "running").length,
+      ...(w.lastError ? { lastError: w.lastError } : {}),
+      ...(w.lastErrorAt ? { lastErrorAt: w.lastErrorAt } : {})
+    }));
+
+    const backgroundJobs: BotSandboxBackgroundJob[] = [];
+    for (const w of matchedWorkers) {
+      for (const job of this.bgJobs.listJobs(w.sessionId)) {
+        backgroundJobs.push({
+          ...job,
+          ticketId: w.ticketId,
+          ...(job.outputPreview
+            ? { outputPreview: sanitizeDiagnosticText(job.outputPreview, 600) }
+            : {}),
+          ...(job.error ? { error: sanitizeDiagnosticText(job.error, 400) } : {})
+        });
+      }
+    }
+    backgroundJobs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+
+    const recentEvents = this.traceEvents
+      .filter((ev) => !botId || ev.botId === botId)
+      .slice()
+      .reverse();
+
+    return { routers, workers, backgroundJobs, recentEvents };
   }
 
   async deliverToRouter(
@@ -431,6 +568,17 @@ export class SuperagentAgentHost {
       this.startWorkerLoop(state);
     }
 
+    this.recordTrace({
+      role: "worker",
+      level: "info",
+      botId: state.botId,
+      sessionId: state.sessionId,
+      ticketId: state.ticketId,
+      assignmentId: state.assignmentId,
+      event: "worker.launched",
+      summary: `启动任务执行器「${state.title}」(${state.shortName})`
+    });
+
     return { accepted: true, ...(deduplicated ? { deduplicated: true } : {}) };
   }
 
@@ -548,6 +696,14 @@ export class SuperagentAgentHost {
     }
 
     if (abortedRunning || removedQueued) {
+      this.recordTrace({
+        role: "router",
+        level: "warn",
+        botId: state.botId,
+        sessionId: state.sessionId,
+        event: "router.stopped",
+        summary: req.reason ? `Router 已中止：${req.reason}` : "Router 已中止"
+      });
       this.deps.onActivityChange?.();
       return { stopped: true };
     }
@@ -574,6 +730,16 @@ export class SuperagentAgentHost {
         new Promise<void>((resolve) => setTimeout(resolve, 3_000))
       ]);
     }
+    this.recordTrace({
+      role: "worker",
+      level: "warn",
+      botId: state.botId,
+      sessionId: state.sessionId,
+      ticketId: state.ticketId,
+      assignmentId: state.assignmentId,
+      event: "worker.stopped",
+      summary: req.reason ? `执行器已停止：${req.reason}` : "执行器已停止"
+    });
     this.deps.onActivityChange?.();
     return { stopped: true };
   }
@@ -746,7 +912,20 @@ export class SuperagentAgentHost {
             const routerTools = createRouterTools({
               callback: state.callback,
               client: this.callbackClient,
-              signal: controller.signal
+              signal: controller.signal,
+              onToolCall: (trace) => {
+                this.recordTrace({
+                  role: "router",
+                  level: trace.ok ? "info" : "error",
+                  botId: state.botId,
+                  sessionId: state.sessionId,
+                  event: "router.tool_call",
+                  summary: trace.ok
+                    ? `Router 调用 ${trace.tool} (${trace.durationMs}ms)`
+                    : `Router 调用 ${trace.tool} 失败 (${trace.durationMs}ms)`,
+                  ...(trace.error ? { detail: trace.error } : {})
+                });
+              }
             });
 
             const systemPrompt = buildRouterSystemPrompt({
@@ -788,6 +967,15 @@ export class SuperagentAgentHost {
               middleware: [steeringMiddleware, compactionMiddleware]
             });
 
+            this.recordTrace({
+              role: "router",
+              level: "info",
+              botId: state.botId,
+              sessionId: state.sessionId,
+              event: "router.turn_start",
+              summary: `Router 开始评估（批次 ${batch.length} 条，模型 ${state.modelId ?? "默认"}）`
+            });
+
             await (agent as unknown as BuiltWorkerAgent).invoke(
               { messages },
               {
@@ -795,8 +983,31 @@ export class SuperagentAgentHost {
                 signal: controller.signal
               }
             );
+            this.recordTrace({
+              role: "router",
+              level: "info",
+              botId: state.botId,
+              sessionId: state.sessionId,
+              event: "router.turn_end",
+              summary: "Router 本轮评估完成"
+            });
           } catch (err) {
             if (isAbortErr(err)) break;
+            const errMsg = sanitizeDiagnosticText(
+              err instanceof Error ? err.message : String(err),
+              500
+            );
+            state.lastError = errMsg;
+            state.lastErrorAt = new Date().toISOString();
+            this.recordTrace({
+              role: "router",
+              level: "error",
+              botId: state.botId,
+              sessionId: state.sessionId,
+              event: "router.turn_error",
+              summary: `Router 评估异常：${errMsg ?? "未知错误"}`,
+              ...(err instanceof Error && err.stack ? { detail: err.stack } : {})
+            });
             console.error(`[SuperagentHost] Router turn failed (${state.botId}):`, err);
           } finally {
             state.activeTurnSteerIds.clear();
@@ -949,7 +1160,24 @@ export class SuperagentAgentHost {
               onReportSubmitted: () => {
                 state.hadReportInTurn = true;
               },
-              signal: controller.signal
+              signal: controller.signal,
+              onToolCall: (trace) => {
+                this.recordTrace({
+                  role: "worker",
+                  level: trace.ok ? "info" : "error",
+                  botId: state.botId,
+                  sessionId: state.sessionId,
+                  ticketId: state.ticketId,
+                  assignmentId: state.assignmentId,
+                  event: "worker.tool_call",
+                  summary:
+                    trace.summary ??
+                    (trace.ok
+                      ? `Worker 调用 ${trace.tool} (${trace.durationMs}ms)`
+                      : `Worker 调用 ${trace.tool} 失败 (${trace.durationMs}ms)`),
+                  ...(trace.error ? { detail: trace.error } : {})
+                });
+              }
             });
 
             built = await this.deps.buildWorkerAgent({
@@ -1007,6 +1235,17 @@ export class SuperagentAgentHost {
               }
             });
 
+            this.recordTrace({
+              role: "worker",
+              level: "info",
+              botId: state.botId,
+              sessionId: state.sessionId,
+              ticketId: state.ticketId,
+              assignmentId: state.assignmentId,
+              event: "worker.turn_start",
+              summary: `Worker 开始执行回合（模型 ${state.modelId ?? "默认"}）`
+            });
+
             const result = await built.invoke(
               { messages },
               {
@@ -1015,12 +1254,36 @@ export class SuperagentAgentHost {
               }
             );
             state.lastAssistantText = extractLastAiText(result);
+            this.recordTrace({
+              role: "worker",
+              level: "info",
+              botId: state.botId,
+              sessionId: state.sessionId,
+              ticketId: state.ticketId,
+              assignmentId: state.assignmentId,
+              event: "worker.turn_end",
+              summary: state.hadReportInTurn ? "Worker 回合结束（已提交汇报）" : "Worker 回合结束"
+            });
           } catch (err) {
             if (isAbortErr(err) || controller.signal.aborted) {
               aborted = true;
               break;
             }
             const errMsg = err instanceof Error ? err.message : String(err);
+            const safeErr = sanitizeDiagnosticText(errMsg, 500);
+            state.lastError = safeErr;
+            state.lastErrorAt = new Date().toISOString();
+            this.recordTrace({
+              role: "worker",
+              level: "error",
+              botId: state.botId,
+              sessionId: state.sessionId,
+              ticketId: state.ticketId,
+              assignmentId: state.assignmentId,
+              event: "worker.turn_error",
+              summary: `Worker 执行失败：${safeErr ?? "未知错误"}`,
+              ...(err instanceof Error && err.stack ? { detail: err.stack } : {})
+            });
             await this.callbackClient
               .emitFact(state.callback, {
                 fact: "turn.failed",
@@ -1073,6 +1336,18 @@ export class SuperagentAgentHost {
   ): void {
     const current = this.workers.get(state.sessionId);
     if (!current || current.assignmentId !== state.assignmentId) return;
+
+    this.recordTrace({
+      role: "background_job",
+      level: completion.job.status === "failed" ? "error" : "info",
+      botId: state.botId,
+      sessionId: state.sessionId,
+      ticketId: state.ticketId,
+      assignmentId: state.assignmentId,
+      event: "bg_job.completed",
+      summary: `后台作业 ${completion.job.jobId}（${completion.job.kind}）${completion.job.status === "completed" ? "完成" : completion.job.status === "failed" ? "失败" : "已停止"}：${completion.job.label}`,
+      ...(completion.job.error ? { detail: completion.job.error } : {})
+    });
 
     this.deps.mailbox.enqueue(state.sessionId, {
       steerId: `bg_done_${completion.job.jobId}`,

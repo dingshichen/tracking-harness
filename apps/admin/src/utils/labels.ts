@@ -389,3 +389,225 @@ export function formatAdminBotHealthIssueLabel(issue: string): string {
       return issue;
   }
 }
+
+export function formatBotTicketStateLabel(state: string): string {
+  switch (state) {
+    case "person/answer":
+      return "待你回答";
+    case "person/review":
+      return "待验收";
+    case "person/delivery":
+      return "投递异常";
+    case "person/blocked":
+      return "受阻";
+    case "person/failed":
+      return "失败";
+    case "working/queued":
+      return "排队中";
+    case "working":
+      return "执行中";
+    case "idle":
+      return "等待中";
+    case "completed":
+      return "已完成";
+    case "merged":
+      return "已合并";
+    case "closed":
+      return "已关闭";
+    case "dropped":
+      return "已放弃";
+    case "stopped":
+      return "已停止";
+    default:
+      return state;
+  }
+}
+
+export function getBotTicketStateTone(
+  state: string
+): "neutral" | "success" | "warn" | "danger" | "accent" {
+  switch (state) {
+    case "working":
+    case "working/queued":
+      return "accent";
+    case "person/answer":
+    case "person/review":
+      return "warn";
+    case "person/delivery":
+    case "person/blocked":
+    case "person/failed":
+      return "danger";
+    case "completed":
+    case "merged":
+      return "success";
+    default:
+      return "neutral";
+  }
+}
+
+export function formatBotEffectKindLabel(kind: string): string {
+  switch (kind) {
+    case "assessment":
+      return "消息评估";
+    case "launch":
+      return "启动执行器";
+    case "delivery":
+      return "投递输入";
+    case "relay":
+      return "状态中继";
+    case "notice":
+      return "系统通知";
+    case "reply":
+      return "发送回复";
+    case "stop":
+      return "停止任务";
+    default:
+      return kind;
+  }
+}
+
+export function formatBotOutboxKindLabel(kind: string): string {
+  switch (kind) {
+    case "acknowledgement":
+      return "认领回执";
+    case "reply":
+      return "回复消息";
+    case "attention":
+      return "待回答提醒";
+    case "notice":
+      return "系统通知";
+    default:
+      return kind;
+  }
+}
+
+export function formatBotOutboxStatusLabel(status: string): string {
+  switch (status) {
+    case "pending":
+      return "待发送";
+    case "sent":
+      return "已发送";
+    case "dropped":
+      return "已丢弃";
+    default:
+      return status;
+  }
+}
+
+export function formatBotDecisionKindLabel(kind: string): string {
+  switch (kind) {
+    case "accept":
+      return "派工执行";
+    case "ignore":
+      return "忽略";
+    case "answer":
+      return "直接回答";
+    case "stop":
+      return "停止工单";
+    case "unavailable":
+      return "不可用";
+    default:
+      return kind;
+  }
+}
+
+export function formatBotAssignmentStateLabel(state: string): string {
+  switch (state) {
+    case "pending":
+      return "排队中";
+    case "running":
+      return "执行中";
+    case "ended":
+      return "已结束";
+    default:
+      return state;
+  }
+}
+
+export function formatBotReportStateLabel(state: string): string {
+  switch (state) {
+    case "progress":
+      return "进展中";
+    case "waiting":
+      return "等待回复";
+    case "ready":
+      return "待验收";
+    case "blocked":
+      return "受阻";
+    case "failed":
+      return "失败";
+    case "dropped":
+      return "已放弃";
+    default:
+      return state;
+  }
+}
+
+export function formatBotBgJobKindLabel(kind: string): string {
+  switch (kind) {
+    case "shell":
+      return "命令作业";
+    case "subagent":
+      return "子代理作业";
+    default:
+      return kind;
+  }
+}
+
+export function formatBotBgJobStatusLabel(status: string): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "stopped":
+      return "已停止";
+    default:
+      return status;
+  }
+}
+
+export function formatBotTraceRoleLabel(role: string): string {
+  switch (role) {
+    case "router":
+      return "Router";
+    case "worker":
+      return "Worker";
+    case "background_job":
+      return "后台作业";
+    default:
+      return role;
+  }
+}
+
+export function formatBotTraceLevelLabel(level: string): string {
+  switch (level) {
+    case "info":
+      return "信息";
+    case "warn":
+      return "警告";
+    case "error":
+      return "错误";
+    default:
+      return level;
+  }
+}
+
+export function formatBotRoutineStatusLabel(status: string): string {
+  switch (status) {
+    case "idle":
+      return "空闲";
+    case "running":
+      return "运行中";
+    case "ok":
+    case "success":
+      return "成功";
+    case "failed":
+    case "error":
+      return "失败";
+    default:
+      return status;
+  }
+}

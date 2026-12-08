@@ -114,6 +114,48 @@ export class SuperagentEffectsQueue {
     return this.activePromises.size;
   }
 
+  getMaxAttempts(kind: EffectKind): number {
+    return this.handlers.get(kind)?.maxAttempts ?? 3;
+  }
+
+  /**
+   * 管理员手动重试单条副作用队列项（重置失败计数、清空租约与错误并立即重新调度）。
+   * @author ding.shichen
+   */
+  async retryEffect(botId: string, kind: EffectKind, key: string): Promise<boolean> {
+    const res = await this.db.query<{ key: string }>(
+      `UPDATE sa_effects
+       SET attempts = 0,
+           last_error = NULL,
+           due_at = NOW(),
+           lease_owner = NULL,
+           lease_expires_at = NULL,
+           generation = generation + 1
+       WHERE bot_id = $1 AND kind = $2 AND key = $3
+       RETURNING key`,
+      [botId, kind, key]
+    );
+    if (res.rows.length > 0) {
+      this.kick(true);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * 管理员手动丢弃卡死或已耗尽的副作用队列项。
+   * @author ding.shichen
+   */
+  async discardEffect(botId: string, kind: EffectKind, key: string): Promise<boolean> {
+    const res = await this.db.query<{ key: string }>(
+      `DELETE FROM sa_effects
+       WHERE bot_id = $1 AND kind = $2 AND key = $3
+       RETURNING key`,
+      [botId, kind, key]
+    );
+    return res.rows.length > 0;
+  }
+
   async drain(timeoutMs = 60_000): Promise<boolean> {
     this.draining = true;
     if (this.timer) {
