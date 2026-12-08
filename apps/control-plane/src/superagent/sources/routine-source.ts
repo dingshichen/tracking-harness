@@ -1,5 +1,10 @@
 import { Cron } from "croner";
-import type { RoutineDefinition } from "@tracking-harness/protocol";
+import {
+  resolveRoutineTimezone,
+  validateCronExpression,
+  validateCronTimezone,
+  type RoutineDefinition
+} from "@tracking-harness/protocol";
 import { key, type Trigger } from "@tracking-harness/superagent-core";
 import type { ControlPlaneDatabase } from "../../db/client.js";
 import { newId } from "../../errors.js";
@@ -62,19 +67,34 @@ export async function scheduleSuperagentRoutine(deps: {
   name: string;
   prompt: string;
   scheduleCron?: string;
+  scheduleTimezone?: string;
   delayMinutes?: number;
   runAt?: string;
   onRoutineCreated?: (orgId: string, ownerUserId: string, routine: RoutineDefinition) => Promise<void> | void;
 }): Promise<RoutineDefinition> {
-  let scheduleCron = deps.scheduleCron?.trim() || undefined;
+  const scheduleCron = deps.scheduleCron?.trim() || undefined;
+  let scheduleTimezone: string | undefined;
   let runAtIso: string | undefined;
   let oneShot = false;
 
   if (scheduleCron) {
+    scheduleTimezone = resolveRoutineTimezone(deps.scheduleTimezone);
+    if (!validateCronTimezone(scheduleTimezone).valid) {
+      throw new Error(`无效的时区标识：${scheduleTimezone}`);
+    }
+    if (!validateCronExpression(scheduleCron, scheduleTimezone).valid) {
+      throw new Error(`无效的 Cron 表达式：${scheduleCron}`);
+    }
+    let probe: Cron | undefined;
     try {
-      new Cron(scheduleCron);
+      probe = new Cron(scheduleCron, { timezone: scheduleTimezone, paused: true });
+      if (!probe.nextRun()) {
+        throw new Error(`无效的 Cron 表达式：${scheduleCron}`);
+      }
     } catch {
       throw new Error(`无效的 Cron 表达式：${scheduleCron}`);
+    } finally {
+      probe?.stop();
     }
   } else if (deps.runAt?.trim()) {
     const parsedMs = Date.parse(deps.runAt.trim());
@@ -95,8 +115,8 @@ export async function scheduleSuperagentRoutine(deps: {
   await deps.db.query(
     `INSERT INTO cc_routines (
        id, org_id, owner_user_id, session_id, bot_id, target_session_id,
-       name, prompt, schedule_cron, run_at, one_shot, webhook_enabled, enabled, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11, FALSE, TRUE, $12::timestamptz, $12::timestamptz)`,
+       name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, enabled, created_at, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12, FALSE, TRUE, $13::timestamptz, $13::timestamptz)`,
     [
       id,
       deps.orgId,
@@ -107,6 +127,7 @@ export async function scheduleSuperagentRoutine(deps: {
       deps.name.trim(),
       deps.prompt.trim(),
       scheduleCron ?? null,
+      scheduleTimezone ?? null,
       runAtIso ?? null,
       oneShot,
       nowIso
@@ -118,6 +139,7 @@ export async function scheduleSuperagentRoutine(deps: {
     name: deps.name.trim(),
     prompt: deps.prompt.trim(),
     ...(scheduleCron ? { scheduleCron } : {}),
+    ...(scheduleTimezone ? { scheduleTimezone } : {}),
     ...(runAtIso ? { runAt: runAtIso } : {}),
     oneShot,
     botId: deps.botId,

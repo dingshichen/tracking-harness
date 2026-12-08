@@ -1,6 +1,9 @@
 import { Cron } from "croner";
 import {
+  INVALID_CRON_TIMEZONE_MESSAGE,
+  resolveRoutineTimezone,
   validateCronExpression,
+  validateCronTimezone,
   type JsonRpcResponse,
   type RoutineDefinition
 } from "@tracking-harness/protocol";
@@ -115,6 +118,7 @@ export class RoutineScheduler {
       name: string;
       prompt: string;
       schedule_cron: string | null;
+      schedule_timezone?: string | null;
       webhook_enabled: boolean;
       webhook_secret_hash: string | null;
       enabled: boolean;
@@ -146,6 +150,9 @@ export class RoutineScheduler {
           name: row.name,
           prompt: row.prompt,
           scheduleCron: row.schedule_cron ?? undefined,
+          ...(row.schedule_cron
+            ? { scheduleTimezone: resolveRoutineTimezone(row.schedule_timezone) }
+            : {}),
           ...(runAtIso ? { runAt: runAtIso } : {}),
           ...(row.one_shot ? { oneShot: true } : {}),
           ...(row.bot_id ? { botId: row.bot_id } : {}),
@@ -322,7 +329,17 @@ export class RoutineScheduler {
     }
 
     if (routine.scheduleCron != null) {
-      const validation = validateCronExpression(routine.scheduleCron);
+      const timezone = resolveRoutineTimezone(routine.scheduleTimezone);
+      const tzValidation = validateCronTimezone(timezone);
+      if (!tzValidation.valid) {
+        this.recordRegistrationError(
+          routine,
+          tzValidation.error ?? INVALID_CRON_TIMEZONE_MESSAGE
+        );
+        return false;
+      }
+
+      const validation = validateCronExpression(routine.scheduleCron, timezone);
       if (!validation.valid) {
         this.recordRegistrationError(routine, validation.error ?? "Invalid cron expression.");
         return false;
@@ -332,6 +349,7 @@ export class RoutineScheduler {
         const job = new Cron(
           routine.scheduleCron.trim(),
           {
+            timezone,
             catch: (err) => {
               console.error(
                 `[RoutineScheduler] Cron execution failed for routine "${routine.id}":`,
@@ -409,6 +427,22 @@ export class RoutineScheduler {
 
   getRegistrationError(routineId: string): string | undefined {
     return this.registrationErrors.get(routineId);
+  }
+
+  /**
+   * 返回已注册 Cron 任务实际绑定的时区标识。
+   * @author ding.shichen
+   */
+  getScheduledTimezone(routineId: string): string | undefined {
+    return this.jobs.get(routineId)?.options.timezone;
+  }
+
+  /**
+   * 按任务绑定的时区计算给定基准时间之后的下一次触发时刻。
+   * @author ding.shichen
+   */
+  getNextRunAt(routineId: string, from?: Date): Date | null {
+    return this.jobs.get(routineId)?.nextRun(from) ?? null;
   }
 
   private recordRegistrationError(routine: RoutineDefinition, reason: string): void {

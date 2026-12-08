@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type {
   AuthTokensResponse,
@@ -11,7 +12,14 @@ import type {
 } from "@tracking-harness/protocol";
 import { createLocalDriver } from "@tracking-harness/driver-local";
 import { createHarnessServer } from "@tracking-harness/harness-server";
-import { createControlPlaneServer, LocalProcessSandboxLifecycleManager, RoutineScheduler } from "../index.js";
+import {
+  createControlPlaneServer,
+  createPgliteDatabase,
+  LocalProcessSandboxLifecycleManager,
+  RoutineScheduler,
+  runControlPlaneMigrations
+} from "../index.js";
+import { scheduleSuperagentRoutine } from "../superagent/sources/routine-source.js";
 import { cleanups, registerControlPlaneCleanup } from "./helpers/control-plane-helpers.js";
 
 registerControlPlaneCleanup();
@@ -467,4 +475,242 @@ describe("apps/control-plane routine scheduler & webhook security", () => {
     );
     await new Promise((r) => setTimeout(r, 200));
   }, 15_000);
+
+  it("binds default cron schedules to Asia/Shanghai regardless of process TZ and migrates legacy routines (#409)", async () => {
+    const migrationsDir = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../migrations"
+    );
+    const migrationSql = await fs.readFile(
+      path.join(migrationsDir, "0026_routine_schedule_timezone.sql"),
+      "utf8"
+    );
+    expect(migrationSql).toContain("ding.shichen");
+    expect(migrationSql).not.toMatch(/\bPREPARE\b/i);
+    expect(migrationSql).not.toMatch(/\bEXECUTE\b/i);
+    expect(migrationSql).not.toMatch(/\bDO\s+\$\$/i);
+
+    const db = await createPgliteDatabase();
+    cleanups.push(async () => {
+      await db.close();
+    });
+
+    // 先执行 0001..0025，插入无 schedule_timezone 列的存量记录，再执行 0026 验证静态回填为 Asia/Shanghai
+    const allMigrations = (await fs.readdir(migrationsDir))
+      .filter((f) => f.endsWith(".sql"))
+      .sort((a, b) => a.localeCompare(b));
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS cc_schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    for (const file of allMigrations) {
+      if (file === "0026_routine_schedule_timezone.sql") break;
+      const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
+      await db.exec?.(sql);
+      await db.query("INSERT INTO cc_schema_migrations (version) VALUES ($1)", [file]);
+    }
+
+    await db.query("INSERT INTO cc_organizations (id, name, slug) VALUES ($1, $2, $3)", [
+      "org_tz",
+      "TZ Org",
+      "tz-org"
+    ]);
+    await db.query(
+      "INSERT INTO cc_users (id, email, display_name, password_hash) VALUES ($1, $2, $3, $4)",
+      ["usr_tz", "tz@acme.test", "TZ User", "hash"]
+    );
+    await db.query(
+      "INSERT INTO cc_workspaces (id, org_id, owner_user_id, name, internal_token_encrypted) VALUES ($1, $2, $3, $4, $5)",
+      ["ws_tz", "org_tz", "usr_tz", "TZ WS", "enc-token"]
+    );
+    await db.query(
+      `INSERT INTO cc_routines (id, org_id, workspace_id, owner_user_id, name, prompt, schedule_cron, enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE)`,
+      ["rtn_legacy_9am", "org_tz", "ws_tz", "usr_tz", "Legacy 9AM", "Check daily", "0 9 * * *"]
+    );
+
+    const applied = await runControlPlaneMigrations(db);
+    expect(applied).toContain("0026_routine_schedule_timezone.sql");
+
+    const backfilledRow = await db.query<{ schedule_timezone: string | null }>(
+      "SELECT schedule_timezone FROM cc_routines WHERE id = $1",
+      ["rtn_legacy_9am"]
+    );
+    expect(backfilledRow.rows[0]?.schedule_timezone).toBe("Asia/Shanghai");
+
+    // 再插入一条未写 schedule_timezone 的记录（如历史导入），验证 bootstrapFromDb 仍确定性使用 Asia/Shanghai
+    await db.query(
+      `INSERT INTO cc_routines (id, org_id, workspace_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, enabled)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, TRUE)`,
+      ["rtn_null_tz_9am", "org_tz", "ws_tz", "usr_tz", "Null TZ 9AM", "Check daily", "0 9 * * *"]
+    );
+
+    const prevTz = process.env.TZ;
+    const scheduler = new RoutineScheduler(
+      {
+        ensureSandbox: async (userId, workspaceId) => ({
+          sandboxId: "stub-sbx",
+          userId,
+          workspaceId,
+          status: "running",
+          serverUrl: "http://127.0.0.1:1",
+          vncWsUrl: "ws://127.0.0.1:6080",
+          createdAt: new Date().toISOString()
+        }),
+        stopSandbox: async () => true,
+        listSandboxes: async () => [],
+        getSandbox: async () => null,
+        close: async () => {}
+      },
+      { db }
+    );
+    cleanups.push(async () => {
+      scheduler.stopAll();
+    });
+
+    try {
+      for (const procTz of ["UTC", "America/New_York"]) {
+        process.env.TZ = procTz;
+        await scheduler.bootstrapFromDb();
+
+        for (const id of ["rtn_legacy_9am", "rtn_null_tz_9am"]) {
+          expect(scheduler.getScheduledTimezone(id)).toBe("Asia/Shanghai");
+          // 北京时间 09:00 = UTC 01:00
+          expect(scheduler.getNextRunAt(id, new Date("2026-12-08T00:00:00Z"))?.toISOString()).toBe(
+            "2026-12-08T01:00:00.000Z"
+          );
+          expect(scheduler.getNextRunAt(id, new Date("2026-12-08T01:00:00Z"))?.toISOString()).toBe(
+            "2026-12-09T01:00:00.000Z"
+          );
+        }
+
+        // 显式绑定 UTC 时区应按 09:00 UTC 计算
+        expect(
+          scheduler.registerRoutine("usr_tz", {
+            id: "rtn_explicit_utc",
+            name: "Explicit UTC",
+            prompt: "Run UTC",
+            scheduleCron: "0 9 * * *",
+            scheduleTimezone: "UTC",
+            webhookEnabled: false,
+            enabled: true,
+            workspaceId: "ws_tz",
+            lastStatus: "idle"
+          })
+        ).toBe(true);
+        expect(scheduler.getScheduledTimezone("rtn_explicit_utc")).toBe("UTC");
+        expect(
+          scheduler
+            .getNextRunAt("rtn_explicit_utc", new Date("2026-12-08T00:00:00Z"))
+            ?.toISOString()
+        ).toBe("2026-12-08T09:00:00.000Z");
+
+        // 非法时区会被安全跳过并记录错误，不影响其余已注册任务
+        expect(
+          scheduler.registerRoutine("usr_tz", {
+            id: "rtn_invalid_tz",
+            name: "Bad TZ",
+            prompt: "Should skip",
+            scheduleCron: "0 9 * * *",
+            scheduleTimezone: "Invalid/Zone",
+            webhookEnabled: false,
+            enabled: true,
+            workspaceId: "ws_tz",
+            lastStatus: "idle"
+          })
+        ).toBe(false);
+        expect(scheduler.hasScheduledJob("rtn_invalid_tz")).toBe(false);
+        expect(scheduler.getRoutine("rtn_invalid_tz")?.lastStatus).toBe("error");
+        expect(scheduler.getRegistrationError("rtn_invalid_tz")).toContain("Invalid timezone");
+      }
+
+      // Super-agent 口头例行任务默认绑定 Asia/Shanghai 并拒绝非法时区
+      process.env.TZ = "UTC";
+      const createdBotRoutine = await scheduleSuperagentRoutine({
+        db,
+        orgId: "org_tz",
+        ownerUserId: "usr_tz",
+        botId: "bot_tz",
+        targetSessionId: "sess_tz",
+        name: "每日早报",
+        prompt: "发送今日汇总",
+        scheduleCron: "0 9 * * *"
+      });
+      expect(createdBotRoutine.scheduleTimezone).toBe("Asia/Shanghai");
+      const dbBotRow = await db.query<{ schedule_timezone: string | null }>(
+        "SELECT schedule_timezone FROM cc_routines WHERE id = $1",
+        [createdBotRoutine.id]
+      );
+      expect(dbBotRow.rows[0]?.schedule_timezone).toBe("Asia/Shanghai");
+
+      await expect(
+        scheduleSuperagentRoutine({
+          db,
+          orgId: "org_tz",
+          ownerUserId: "usr_tz",
+          botId: "bot_tz",
+          targetSessionId: "sess_tz",
+          name: "非法时区",
+          prompt: "Should reject",
+          scheduleCron: "0 9 * * *",
+          scheduleTimezone: "Invalid/Zone"
+        })
+      ).rejects.toThrow(/无效的时区标识/);
+    } finally {
+      if (prevTz === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = prevTz;
+      }
+    }
+
+    // 校验 RPC 层对非法 scheduleTimezone 返回 -32602
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-tz-rpc-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "TZ RPC Org",
+        email: "tz-rpc@acme.test",
+        displayName: "TZ Admin",
+        password: "Password123!"
+      })
+    });
+    const auth = (await bootRes.json()) as AuthTokensResponse;
+    const badRpcRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${auth.accessToken}`
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "rpc-bad-tz",
+        method: "routine.upsert",
+        params: {
+          id: "rtn-bad-tz-rpc",
+          name: "Bad TZ RPC",
+          prompt: "Should reject",
+          scheduleCron: "0 9 * * *",
+          scheduleTimezone: "Invalid/Zone",
+          webhookEnabled: false,
+          enabled: true,
+          workspaceId: "cloud",
+          lastStatus: "idle"
+        }
+      })
+    });
+    const badRpcJson = (await badRpcRes.json()) as JsonRpcResponse;
+    expect(badRpcJson.error?.code).toBe(-32602);
+  }, 20_000);
 });

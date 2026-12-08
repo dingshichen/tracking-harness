@@ -1,11 +1,12 @@
-import type {
-  CloudSessionSpaceRuntimeDetail,
-  JsonRpcResponse,
-  RoutineDefinition,
-  SessionDetail,
-  SessionSummary,
-  WorkspaceRuntimeDetail,
-  WorkspaceStorageStats
+import {
+  resolveRoutineTimezone,
+  type CloudSessionSpaceRuntimeDetail,
+  type JsonRpcResponse,
+  type RoutineDefinition,
+  type SessionDetail,
+  type SessionSummary,
+  type WorkspaceRuntimeDetail,
+  type WorkspaceStorageStats
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { randomTokenHex, sha256Hex } from "../db/crypto.js";
@@ -72,13 +73,14 @@ export class RuntimeDataService {
       name: string;
       prompt: string;
       schedule_cron: string | null;
+      schedule_timezone: string | null;
       webhook_enabled: boolean;
       enabled: boolean;
       last_run_at: unknown;
       next_run_at: unknown;
       last_status: string | null;
     }>(
-      `SELECT id, session_id, name, prompt, schedule_cron, webhook_enabled, enabled, last_run_at, next_run_at, last_status
+      `SELECT id, session_id, name, prompt, schedule_cron, schedule_timezone, webhook_enabled, enabled, last_run_at, next_run_at, last_status
        FROM cc_routines
        WHERE org_id = $1 AND owner_user_id = $2 AND workspace_id IS NULL
        ORDER BY created_at ASC`,
@@ -103,7 +105,11 @@ export class RuntimeDataService {
         if (rpcRes.ok) {
           const parsed = (await rpcRes.json()) as { result?: RoutineDefinition[] };
           if (Array.isArray(parsed.result) && parsed.result.length > 0) {
-            return parsed.result;
+            return parsed.result.map((r) =>
+              r.scheduleCron
+                ? { ...r, scheduleTimezone: resolveRoutineTimezone(r.scheduleTimezone) }
+                : r
+            );
           }
         }
       } catch {
@@ -120,7 +126,12 @@ export class RuntimeDataService {
       name: r.name,
       prompt: r.prompt,
       workspaceId: r.session_id || spaceKey,
-      ...(r.schedule_cron ? { scheduleCron: r.schedule_cron } : {}),
+      ...(r.schedule_cron
+        ? {
+            scheduleCron: r.schedule_cron,
+            scheduleTimezone: resolveRoutineTimezone(r.schedule_timezone)
+          }
+        : {}),
       webhookEnabled: Boolean(r.webhook_enabled),
       enabled: Boolean(r.enabled),
       ...(toIso(r.last_run_at) ? { lastRunAt: toIso(r.last_run_at) } : {}),
@@ -292,15 +303,17 @@ export class RuntimeDataService {
 
       for (const r of routines) {
         const secretHash = r.webhookSecret ? sha256Hex(r.webhookSecret) : null;
+        const scheduleTimezone = r.scheduleCron ? resolveRoutineTimezone(r.scheduleTimezone) : null;
         await tx.query(
           `INSERT INTO cc_routines
-           (id, org_id, workspace_id, session_id, owner_user_id, name, prompt, schedule_cron, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
-           VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz,$12::timestamptz,$13)
+           (id, org_id, workspace_id, session_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
+           VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14)
            ON CONFLICT (id) DO UPDATE SET
              session_id = EXCLUDED.session_id,
              name = EXCLUDED.name,
              prompt = EXCLUDED.prompt,
              schedule_cron = EXCLUDED.schedule_cron,
+             schedule_timezone = EXCLUDED.schedule_timezone,
              webhook_enabled = EXCLUDED.webhook_enabled,
              webhook_secret_hash = COALESCE(EXCLUDED.webhook_secret_hash, cc_routines.webhook_secret_hash),
              enabled = EXCLUDED.enabled,
@@ -316,6 +329,7 @@ export class RuntimeDataService {
             r.name,
             r.prompt,
             r.scheduleCron ?? null,
+            scheduleTimezone,
             r.webhookEnabled,
             secretHash,
             r.enabled,
@@ -502,6 +516,7 @@ export class RuntimeDataService {
       name: string;
       prompt: string;
       schedule_cron: string | null;
+      schedule_timezone: string | null;
       run_at: unknown;
       one_shot: boolean;
       webhook_enabled: boolean;
@@ -511,7 +526,7 @@ export class RuntimeDataService {
       last_status: string | null;
     }>(
       `SELECT id, session_id, bot_id, target_session_id, name, prompt,
-              schedule_cron, run_at, one_shot, webhook_enabled, enabled,
+              schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, enabled,
               last_run_at, next_run_at, last_status
        FROM cc_routines
        WHERE org_id = $1 AND owner_user_id = $2 AND bot_id IS NOT NULL
@@ -527,7 +542,12 @@ export class RuntimeDataService {
       id: r.id,
       name: r.name,
       prompt: r.prompt,
-      ...(r.schedule_cron ? { scheduleCron: r.schedule_cron } : {}),
+      ...(r.schedule_cron
+        ? {
+            scheduleCron: r.schedule_cron,
+            scheduleTimezone: resolveRoutineTimezone(r.schedule_timezone)
+          }
+        : {}),
       ...(fmtIso(r.run_at) ? { runAt: fmtIso(r.run_at) } : {}),
       ...(r.one_shot ? { oneShot: true } : {}),
       botId: r.bot_id,
@@ -567,21 +587,26 @@ export class RuntimeDataService {
     routine: RoutineDefinition
   ): Promise<RoutineDefinition> {
     const spaceKey = `rtn_${orgId}_${ownerUserId}`;
+    const scheduleTimezone = routine.scheduleCron
+      ? resolveRoutineTimezone(routine.scheduleTimezone)
+      : null;
     await this.db.query(
       `UPDATE cc_routines
        SET name = $1,
            prompt = $2,
            schedule_cron = $3,
-           run_at = $4::timestamptz,
-           one_shot = $5,
-           enabled = $6,
-           webhook_enabled = $7,
+           schedule_timezone = $4,
+           run_at = $5::timestamptz,
+           one_shot = $6,
+           enabled = $7,
+           webhook_enabled = $8,
            updated_at = NOW()
-       WHERE id = $8 AND org_id = $9 AND owner_user_id = $10`,
+       WHERE id = $9 AND org_id = $10 AND owner_user_id = $11`,
       [
         routine.name,
         routine.prompt,
         routine.scheduleCron ?? null,
+        scheduleTimezone,
         routine.runAt ?? null,
         Boolean(routine.oneShot),
         routine.enabled,
@@ -627,14 +652,16 @@ export class RuntimeDataService {
 
       for (const r of routines) {
         const secretHash = r.webhookSecret ? sha256Hex(r.webhookSecret) : null;
+        const scheduleTimezone = r.scheduleCron ? resolveRoutineTimezone(r.scheduleTimezone) : null;
         await tx.query(
           `INSERT INTO cc_routines
-           (id, org_id, workspace_id, owner_user_id, name, prompt, schedule_cron, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz,$12::timestamptz,$13)
+           (id, org_id, workspace_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14)
            ON CONFLICT (id) DO UPDATE SET
              name = EXCLUDED.name,
              prompt = EXCLUDED.prompt,
              schedule_cron = EXCLUDED.schedule_cron,
+             schedule_timezone = EXCLUDED.schedule_timezone,
              webhook_enabled = EXCLUDED.webhook_enabled,
              webhook_secret_hash = COALESCE(EXCLUDED.webhook_secret_hash, cc_routines.webhook_secret_hash),
              enabled = EXCLUDED.enabled,
@@ -650,6 +677,7 @@ export class RuntimeDataService {
             r.name,
             r.prompt,
             r.scheduleCron ?? null,
+            scheduleTimezone,
             r.webhookEnabled,
             secretHash,
             r.enabled,

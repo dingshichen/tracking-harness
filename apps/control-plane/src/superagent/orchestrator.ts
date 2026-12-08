@@ -1125,6 +1125,7 @@ export class SuperagentOrchestrator {
           name: args.name,
           prompt: args.prompt,
           scheduleCron: args.schedule_cron,
+          scheduleTimezone: args.schedule_timezone,
           delayMinutes: args.delay_minutes,
           runAt: args.run_at,
           onRoutineCreated: this.options.onRoutineCreated

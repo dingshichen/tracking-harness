@@ -10,6 +10,8 @@ import {
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
   redactMcpServerConfig,
+  resolveRoutineTimezone,
+  RoutineDefinitionSchema,
   RpcMethodSchemas,
   TerminalIdSchema,
   type AttachmentRef,
@@ -1508,10 +1510,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               );
             }
           }
+          const parsedRoutine = RoutineDefinitionSchema.safeParse(params);
+          if (!parsedRoutine.success) {
+            return sendJsonRpcError(reply, rpcId, -32602, "Invalid params for routine.upsert");
+          }
           const saved = await deps.runtimeDataService.upsertUserBotRoutine(
             ctx.activeOrg.id,
             ctx.user.id,
-            params as unknown as RoutineDefinition
+            parsedRoutine.data
           );
           deps.scheduler.registerRoutine(ctx.user.id, saved, ctx.activeOrg.id);
           return sendJsonRpcResult(reply, rpcId, saved);
@@ -1577,15 +1583,18 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             ctx.activeOrg.id,
             ctx.user.id
           );
-          if (botRoutines.length > 0) {
-            const parsed = JSON.parse(text) as { result?: RoutineDefinition[] };
-            if (Array.isArray(parsed.result)) {
-              const seen = new Set(parsed.result.map((r) => r.id));
-              for (const br of botRoutines) {
-                if (!seen.has(br.id)) parsed.result.push(br);
-              }
-              return reply.status(200).type("application/json").send(JSON.stringify(parsed));
+          const parsed = JSON.parse(text) as { result?: RoutineDefinition[] };
+          if (Array.isArray(parsed.result)) {
+            parsed.result = parsed.result.map((r) =>
+              r.scheduleCron
+                ? { ...r, scheduleTimezone: resolveRoutineTimezone(r.scheduleTimezone) }
+                : r
+            );
+            const seen = new Set(parsed.result.map((r) => r.id));
+            for (const br of botRoutines) {
+              if (!seen.has(br.id)) parsed.result.push(br);
             }
+            return reply.status(200).type("application/json").send(JSON.stringify(parsed));
           }
         } catch {
           // ignore
