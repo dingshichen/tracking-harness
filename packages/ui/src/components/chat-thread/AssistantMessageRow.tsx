@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useMemo } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   useShallow
 } from "zustand/react/shallow";
@@ -11,6 +11,7 @@ import {
   CornerUpLeft,
   FileDiff,
   GitBranch,
+  Loader2,
   MessageSquare
 } from "lucide-react";
 import {
@@ -24,7 +25,8 @@ import {
   normalizeLibraryFilePath,
   resolveArtifactDeliverableKey,
   resolveFileDeliverableKey,
-  type SessionLibraryFileRecord
+  type SessionLibraryFileRecord,
+  type TraceRunSummary
 } from "@tracking-harness/protocol";
 import {
   formatDurationCompact
@@ -80,6 +82,40 @@ import {
 import {
   ToolCallCapsule
 } from "./ToolCallCapsule.js";
+
+function MessageTraceSummary({ run, onOpen }: { run: TraceRunSummary; onOpen: () => void }) {
+  const live = run.status === "running" || (run.status === "interrupted" && !run.completedAt);
+  const [now, setNow] = useState(Date.now);
+  const startedAt = Date.parse(run.startedAt);
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+
+  const duration = formatDurationCompact(
+    live && Number.isFinite(startedAt)
+      ? Math.max(run.totalDurationMs, now - startedAt)
+      : run.totalDurationMs
+  );
+
+  return (
+    <button
+      type="button"
+      data-testid="msg-trace-summary"
+      aria-label={`执行分析：${duration}`}
+      onClick={onOpen}
+      className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 py-0.5 text-xs text-fg-muted transition-colors hover:text-fg-secondary"
+    >
+      {run.status === "running" ? (
+        <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+      ) : (
+        <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      )}
+      <span className="tabular-nums">{duration}</span>
+    </button>
+  );
+}
 
 export const AssistantMessageRow: React.FC = () => {
   const message = useAuiState((s) => s.message);
@@ -1024,20 +1060,11 @@ export const AssistantMessageRow: React.FC = () => {
       )}
 
       {!isImSession && matchedTraceRun && (
-        <div className="mt-1.5 flex items-center">
-          <button
-            type="button"
-            data-testid="msg-trace-summary-pill"
-            onClick={() => void openTracePanel(matchedTraceRun.runId)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-subtle bg-sidebar px-2.5 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-          >
-            <Activity className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
-            <span className="font-code">
-              {matchedTraceRun.llmCallCount} 次推理 · {matchedTraceRun.toolCallCount} 次工具 ·{" "}
-              {formatDurationCompact(matchedTraceRun.totalDurationMs)}
-            </span>
-          </button>
-        </div>
+        <MessageTraceSummary
+          key={matchedTraceRun.runId}
+          run={matchedTraceRun}
+          onOpen={() => void openTracePanel(matchedTraceRun.runId)}
+        />
       )}
     </div>
     </>
