@@ -123,7 +123,12 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     set((s) => {
       if (s.executionMode !== "cloud") return {};
       const nextBots = Array.isArray(botsRes)
-        ? botsRes.filter((b) => !storeRuntime.deletingBotIds.has(b.id) && !storeRuntime.deletedBotIds.has(b.id))
+        ? botsRes.filter(
+            (b) =>
+              b.isOwner !== false &&
+              !storeRuntime.deletingBotIds.has(b.id) &&
+              !storeRuntime.deletedBotIds.has(b.id)
+          )
         : null;
       const memberMap = Array.isArray(membersRes)
         ? new Map(membersRes.map((m) => [m.userId, m]))
@@ -260,8 +265,6 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
         ...(updated.allowOwnerConnections !== undefined
           ? { allowOwnerConnections: updated.allowOwnerConnections }
           : {}),
-        ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
-        ...(updated.sharedUserIds !== undefined ? { sharedUserIds: updated.sharedUserIds } : {}),
         createdAt: updated.createdAt,
         updatedAt: updated.updatedAt
       };
@@ -279,10 +282,6 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
                     ...(updated.isOwner !== undefined ? { isOwner: updated.isOwner } : {}),
                     ...(updated.allowOwnerConnections !== undefined
                       ? { allowOwnerConnections: updated.allowOwnerConnections }
-                      : {}),
-                    ...(updated.shareScope !== undefined ? { shareScope: updated.shareScope } : {}),
-                    ...(updated.sharedUserIds !== undefined
-                      ? { sharedUserIds: updated.sharedUserIds }
                       : {}),
                     updatedAt: updated.updatedAt
                   }

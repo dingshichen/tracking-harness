@@ -182,9 +182,6 @@ export class SuperagentOrchestrator {
         this.reposByBot.delete(botId);
         if (routineIds.length > 0) options.onRoutinesDeleted?.(routineIds);
         if (dmSessionIds.length > 0) options.onSessionsDeleted?.(dmSessionIds);
-      },
-      onSessionsRevoked: (sessionIds) => {
-        if (sessionIds.length > 0) options.onSessionsDeleted?.(sessionIds);
       }
     });
 
@@ -720,8 +717,8 @@ export class SuperagentOrchestrator {
   }
 
   /**
-   * 仅当任务归属于 Bot 所有者本人、该 Bot 已开启「共享我的连接」、来源非群聊/非共享他人私聊且工单内无其他人类成员参与时，
-   * 注入所有者云端连接；群聊（即便由本人发起）、分享来的 Bot、关闭开关的 Bot 或非所有者触发/跟进的任务一律不注入，防止越权使用或通过群聊外泄凭证。
+   * 仅当任务归属于 Bot 所有者本人、该 Bot 已开启「共享我的连接」、来源为本人私聊且工单内无其他人类成员参与时，
+   * 注入所有者云端连接；群聊（即便由本人发起）、关闭开关的 Bot 或非所有者触发/跟进的任务一律不注入，防止越权使用或通过群聊外泄凭证。
    * @author ding.shichen
    */
   private async resolveBotWorkerConnections(

@@ -52,6 +52,9 @@ import {
 import {
   storeRuntime
 } from "../runtime-context.js";
+import {
+  isRevokedCloudSessionError
+} from "./session-cache-and-drafts.js";
 
 export function pickNextActiveModelId(
   settings: HarnessSettings,
@@ -506,12 +509,16 @@ export async function hydrateControlCenterSession(
         resolvedDeepLinkSessionId = resolved.sessionId;
       } catch (err) {
         if (seq !== storeRuntime.bootstrapSeq) return;
-        const msg =
-          err instanceof Error && err.message.trim()
-            ? err.message
-            : "无法打开指定云端会话：会话不存在或当前账号无权访问。";
-        set({ deepLinkError: msg });
-        get().showToast(msg);
+        if (isRevokedCloudSessionError(err)) {
+          set({ deepLinkError: null });
+        } else {
+          const msg =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "无法打开指定云端会话：会话不存在或当前账号无权访问。";
+          set({ deepLinkError: msg });
+          get().showToast(msg);
+        }
       }
     } else {
       resolvedDeepLinkSessionId = deepLinkSessionId;

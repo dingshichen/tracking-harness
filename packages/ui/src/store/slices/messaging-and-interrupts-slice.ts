@@ -25,7 +25,9 @@ import {
 import {
   writeSessionDraft,
   resolveCurrentDraftOwnerId,
-  ensureActiveSessionId
+  ensureActiveSessionId,
+  isRevokedCloudSessionError,
+  quietlyExitRevokedSession
 } from "../helpers/session-cache-and-drafts.js";
 import {
   buildMessagesFromEvents
@@ -498,6 +500,16 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             })
           };
         });
+      }
+
+      if (
+        get().executionMode === "cloud" &&
+        targetSessionId &&
+        currentActiveSessForSend?.kind === "bot_dm" &&
+        isRevokedCloudSessionError(err, "bot_dm")
+      ) {
+        await quietlyExitRevokedSession(get, set, targetSessionId);
+        return false;
       }
 
       if (!targetSessionId || get().activeSessionId === targetSessionId) {

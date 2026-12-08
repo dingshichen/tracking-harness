@@ -17,7 +17,6 @@ import {
   AttachmentRefSchema,
   BotAvatarInputSchema,
   BotDetailSchema,
-  BotShareScopeSchema,
   BotSummarySchema,
   DiscoveredModelSchema,
   EnvironmentInfoSchema,
@@ -969,16 +968,16 @@ export const RpcMethodSchemas = {
     })
   },
   "bot.update": {
-    params: z.object({
-      botId: z.string().trim().min(1),
-      name: z.string().trim().min(1).max(80).optional(),
-      instructions: z.string().optional(),
-      memoryContent: z.string().optional(),
-      avatar: BotAvatarInputSchema.optional(),
-      allowOwnerConnections: z.boolean().optional(),
-      shareScope: BotShareScopeSchema.optional(),
-      sharedUserIds: z.array(z.string().trim().min(1)).optional()
-    }),
+    params: z
+      .object({
+        botId: z.string().trim().min(1),
+        name: z.string().trim().min(1).max(80).optional(),
+        instructions: z.string().optional(),
+        memoryContent: z.string().optional(),
+        avatar: BotAvatarInputSchema.optional(),
+        allowOwnerConnections: z.boolean().optional()
+      })
+      .strict(),
     result: BotDetailSchema
   },
   "bot.delete": {

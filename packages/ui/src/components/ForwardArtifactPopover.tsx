@@ -206,7 +206,9 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
   const filteredBots = useMemo(() => {
     if (!isCloudMode) return [];
     return bots.filter(
-      (b) => !normalizedQuery || b.name.toLowerCase().includes(normalizedQuery)
+      (b) =>
+        b.isOwner !== false &&
+        (!normalizedQuery || b.name.toLowerCase().includes(normalizedQuery))
     );
   }, [bots, isCloudMode, normalizedQuery]);
 

@@ -1879,7 +1879,6 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
         dmSessionId: "sess_owned_dm",
         isOwner: true,
         allowOwnerConnections: false,
-        shareScope: "private",
         createdAt: "2026-12-07T00:00:00Z",
         updatedAt: "2026-12-07T00:00:00Z"
       });
@@ -1922,7 +1921,6 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
               dmSessionId: "sess_owned_dm",
               isOwner: true,
               allowOwnerConnections: true,
-              shareScope: "private",
               createdAt: "2026-12-07T00:00:00Z",
               updatedAt: "2026-12-07T00:00:00Z"
             },
@@ -1931,7 +1929,6 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
               name: "同事的 Bot",
               dmSessionId: "sess_shared_dm",
               isOwner: false,
-              shareScope: "users",
               createdAt: "2026-12-07T00:00:00Z",
               updatedAt: "2026-12-07T00:00:00Z"
             }

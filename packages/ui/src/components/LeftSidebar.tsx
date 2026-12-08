@@ -474,13 +474,15 @@ export const LeftSidebar: React.FC = () => {
   const groupChatCandidates = useMemo<
     Array<{ key: string; kind: "bot" | "user"; id: string; name: string; avatar?: BotAvatar }>
   >(() => {
-    const botItems = bots.map((b) => ({
-      key: `bot:${b.id}`,
-      kind: "bot" as const,
-      id: b.id,
-      name: b.name,
-      avatar: b.avatar
-    }));
+    const botItems = bots
+      .filter((b) => b.isOwner !== false)
+      .map((b) => ({
+        key: `bot:${b.id}`,
+        kind: "bot" as const,
+        id: b.id,
+        name: b.name,
+        avatar: b.avatar
+      }));
     const userItems = orgMembers
       .filter((m) => m.userId !== currentUser?.id)
       .map((m) => ({

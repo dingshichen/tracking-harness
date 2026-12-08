@@ -326,7 +326,6 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
         status: "active",
         healthIssue: null,
         instructions: "负责核对发布清单与变更记录。",
-        shareScope: "org",
         disabledAt: null,
         createdAt: now,
         updatedAt: now
@@ -343,7 +342,6 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
         status: "active",
         healthIssue: "offline",
         instructions: "值班告警分诊。",
-        shareScope: "users",
         disabledAt: null,
         createdAt: now,
         updatedAt: now
@@ -360,7 +358,6 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
         status: "disabled",
         healthIssue: null,
         instructions: "整理历史周报。",
-        shareScope: "private",
         disabledAt: now,
         createdAt: now,
         updatedAt: now
@@ -388,7 +385,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
       const offset = params?.offset ?? 0;
       const limit = params?.limit ?? 20;
       return {
-        items: filtered.slice(offset, offset + limit).map(({ instructions: _i, shareScope: _s, disabledAt: _d, ...summary }) => summary),
+        items: filtered.slice(offset, offset + limit).map(({ instructions: _i, disabledAt: _d, ...summary }) => summary),
         total: filtered.length
       };
     });
@@ -491,10 +488,11 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     selectCustomSelectOption(screen.getByLabelText("按状态筛选 Bot"), "");
     await screen.findByTestId("admin-bot-row-bot-1");
 
-    // 查看只读资料：不含「长期记忆」「运行空间」「模型」与编辑框
+    // 查看只读资料：不含「可见范围」「分享」「长期记忆」「运行空间」「模型」与编辑框
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "查看资料" }));
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
     expect(within(profilePanel).getByText("负责核对发布清单与变更记录。")).toBeTruthy();
+    expect(within(profilePanel).queryByText(/可见范围|分享|全组织|指定成员/)).toBeNull();
     expect(within(profilePanel).queryByText(/长期记忆/)).toBeNull();
     expect(within(profilePanel).queryByText(/运行空间/)).toBeNull();
     expect(within(profilePanel).queryByRole("textbox")).toBeNull();
@@ -606,7 +604,6 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
       status: "active",
       healthIssue: null,
       instructions: "   ",
-      shareScope: "private",
       disabledAt: null,
       createdAt: now,
       updatedAt: now

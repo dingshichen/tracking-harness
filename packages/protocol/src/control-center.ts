@@ -4,7 +4,6 @@ import { McpSecurityPolicySchema, OrgMcpCatalogItemSchema } from "./mcp.js";
 import {
   BotAvatarInputSchema,
   BotAvatarSchema,
-  BotShareScopeSchema,
   DiscoveredModelSchema,
   ImageGenerationConfigSchema,
   LlmProviderIdSchema,
@@ -1642,7 +1641,6 @@ export type AdminBotSummary = z.infer<typeof AdminBotSummarySchema>;
  */
 export const AdminBotProfileSchema = AdminBotSummarySchema.extend({
   instructions: z.string().default(""),
-  shareScope: BotShareScopeSchema.optional(),
   disabledAt: z.string().nullable().optional()
 });
 export type AdminBotProfile = z.infer<typeof AdminBotProfileSchema>;

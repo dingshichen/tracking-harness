@@ -33,6 +33,7 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(files).toContain("0019_bot_admin_status.sql");
     expect(files).toContain("0020_cloud_one_click_connections.sql");
     expect(files).toContain("0023_chat_message_search.sql");
+    expect(files).toContain("0027_remove_bot_sharing.sql");
 
     for (const file of files) {
       const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
@@ -133,62 +134,55 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(created.bot.isOwner).toBe(true);
     expect(created.session.kind).toBe("bot_dm");
 
-    // 未分享前，李四看不到 Bot 且无法访问其头像
+    // 李四看不到张三的 Bot 且无法访问其头像，也无法私聊或拉入群聊
     const bobBotsBefore = await rpcCall<BotSummary[]>(baseUrl, bob.accessToken, "bot.list");
     expect(bobBotsBefore).toHaveLength(0);
     const bobAvatarDenied = await fetch(`${baseUrl}${uploadedAvatar.url}`, {
       headers: { Authorization: `Bearer ${bob.accessToken}` }
     });
     expect(bobAvatarDenied.status).toBe(403);
-
-    // 分享给李四后，并发请求 bot.get 不会创建重复的私聊会话（uq_cc_cloud_sessions_bot_dm）
-    await rpcCall<BotDetail>(baseUrl, alice.accessToken, "bot.update", {
-      botId: created.bot.id,
-      shareScope: "users",
-      sharedUserIds: [bob.user.id]
-    });
-    const [bobBot1, bobBot2, bobBot3] = await Promise.all([
-      rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", { botId: created.bot.id }),
-      rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", { botId: created.bot.id }),
-      rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", { botId: created.bot.id })
-    ]);
-    expect(bobBot1.dmSessionId).toBe(bobBot2.dmSessionId);
-    expect(bobBot2.dmSessionId).toBe(bobBot3.dmSessionId);
-    expect(bobBot1.dmSessionId).not.toBe(created.bot.dmSessionId);
-
-    const dmCountRes = await db.query<{ cnt: string }>(
-      "SELECT COUNT(*)::text AS cnt FROM cc_cloud_sessions WHERE bot_id = $1 AND owner_user_id = $2 AND kind = 'bot_dm'",
-      [created.bot.id, bob.user.id]
-    );
-    expect(Number(dmCountRes.rows[0]?.cnt)).toBe(1);
-
-    // 分享后李四可访问 Bot 头像
-    const bobAvatarOk = await fetch(`${baseUrl}${uploadedAvatar.url}`, {
-      headers: { Authorization: `Bearer ${bob.accessToken}` }
-    });
-    expect(bobAvatarOk.status).toBe(200);
-
-    // 撤销分享后清理 cc_user_cloud_preferences（修复原 cc_cloud_preferences 表名错误）
-    await rpcCall<BotDetail>(baseUrl, alice.accessToken, "bot.update", {
-      botId: created.bot.id,
-      shareScope: "private"
-    });
     await expect(
-      rpcCall(baseUrl, bob.accessToken, "session.get", { sessionId: bobBot1.dmSessionId })
-    ).rejects.toThrow(/访问权限|无权/);
+      rpcCall(baseUrl, bob.accessToken, "bot.get", { botId: created.bot.id })
+    ).rejects.toThrow(/无权/);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: created.bot.id })
+    ).rejects.toThrow(/仅 Bot 创建者|无权/);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", {
+        kind: "group",
+        title: "越权拉群",
+        participantBotIds: [created.bot.id]
+      })
+    ).rejects.toThrow(/无权/);
+
+    // #423: bot.update 不再接受 shareScope / sharedUserIds，显式返回参数无效错误
+    await expect(
+      rpcCall(baseUrl, alice.accessToken, "bot.update", {
+        botId: created.bot.id,
+        shareScope: "users",
+        sharedUserIds: [bob.user.id]
+      })
+    ).rejects.toThrow(/参数无效/);
 
     // Bot 私聊不可直接 session.delete
     await expect(
       rpcCall(baseUrl, alice.accessToken, "session.delete", { sessionId: created.bot.dmSessionId })
     ).rejects.toThrow(/不可单独删除/);
 
-    // 群聊权限与个人置顶/归档隔离（P0）
+    // 群聊权限与个人置顶/归档隔离（P0）：由所属人拉入群聊后，李四在群内可查看该 Bot 头像，但仍不能私聊该 Bot
     const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
       kind: "group",
       title: "核心研发群",
       participantUserIds: [bob.user.id],
       participantBotIds: [created.bot.id]
     });
+    const bobAvatarInGroup = await fetch(`${baseUrl}${uploadedAvatar.url}`, {
+      headers: { Authorization: `Bearer ${bob.accessToken}` }
+    });
+    expect(bobAvatarInGroup.status).toBe(200);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: created.bot.id })
+    ).rejects.toThrow(/仅 Bot 创建者|无权/);
 
     // 普通成员（李四）不能改群名、不能解散群聊
     await expect(
@@ -390,30 +384,20 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       })
     ).bot;
 
-    // 给 botA1 写入长期记忆并分享全组织，同时建立群聊
+    // 给 botA1 写入长期记忆；Alice 建群拉入 Bob 与 botA1，再由 Bob 将自己的 botB1 拉入群聊
     await db.query("UPDATE cc_bots SET memory_content = $1 WHERE id = $2", [
       "绝密长期记忆正文：不应在中控接口泄漏",
       botA1.id
     ]);
-    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
-      botId: botA1.id,
-      shareScope: "org"
-    });
-    // Bob 打开与 botA1 的私聊会话
-    const bobBotA1Dm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
-      kind: "bot_dm",
-      botId: botA1.id
-    });
-    // Alice 建群拉入 botA1 与 botB1（先让 botB1 全组织共享）
-    await rpcCall(baseUrl, bob.accessToken, "bot.update", {
-      botId: botB1.id,
-      shareScope: "org"
-    });
     const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
       kind: "group",
       title: "联调协同群",
       participantUserIds: [bob.user.id],
-      participantBotIds: [botA1.id, botB1.id]
+      participantBotIds: [botA1.id]
+    });
+    await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.updateParticipants", {
+      sessionId: group.id,
+      addBotIds: [botB1.id]
     });
 
     // 2. /api/admin/users 返回精确 botCount，普通成员通讯录 /api/org/members 不暴露该字段
@@ -492,7 +476,7 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(profile.ownerUserId).toBe(alice.user.id);
     expect(profile.ownerBotCount).toBe(2);
     expect(profile.instructions).toBe("负责核对发布清单与构建产物。");
-    expect(profile.shareScope).toBe("org");
+    expect(profile).not.toHaveProperty("shareScope");
     expect(profile).not.toHaveProperty("memoryContent");
     expect(profile).not.toHaveProperty("runtimeSpaceId");
     expect(profile).not.toHaveProperty("dmSessionId");
@@ -534,18 +518,18 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(disabledProfile.status).toBe("disabled");
     expect(disabledProfile.disabledAt).toBeTruthy();
 
-    // 成员侧 bot.list 与 session.list 不再出现 botA1 与其私聊（botB1 已设为 org 共享故仍在）
+    // 成员侧 bot.list 与 session.list 不再出现 botA1 与其私聊
     const aliceBotsDisabled = await rpcCall<BotSummary[]>(baseUrl, alice.accessToken, "bot.list");
-    expect(aliceBotsDisabled.map((b) => b.id)).toEqual([botA2.id, botB1.id]);
+    expect(aliceBotsDisabled.map((b) => b.id)).toEqual([botA2.id]);
     const bobBotsDisabled = await rpcCall<BotSummary[]>(baseUrl, bob.accessToken, "bot.list");
     expect(bobBotsDisabled.map((b) => b.id)).toEqual([botB1.id]);
 
-    const bobSessionsDisabled = await rpcCall<SessionSummary[]>(
+    const aliceSessionsDisabled = await rpcCall<SessionSummary[]>(
       baseUrl,
-      bob.accessToken,
+      alice.accessToken,
       "session.list"
     );
-    expect(bobSessionsDisabled.some((s) => s.id === bobBotA1Dm.id)).toBe(false);
+    expect(aliceSessionsDisabled.some((s) => s.id === botA1.dmSessionId)).toBe(false);
 
     // 创建者不能查看、修改、发私聊消息或拉入新群
     await expect(
@@ -555,7 +539,7 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       rpcCall(baseUrl, alice.accessToken, "bot.update", { botId: botA1.id, name: "试图自解" })
     ).rejects.toThrow(/停用/);
     await expect(
-      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
+      rpcCall(baseUrl, alice.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
     ).rejects.toThrow(/停用/);
     await expect(
       rpcCall(baseUrl, alice.accessToken, "session.send", {
@@ -611,12 +595,12 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(enabledProfile.disabledAt).toBeNull();
 
     const aliceBotsEnabled = await rpcCall<BotSummary[]>(baseUrl, alice.accessToken, "bot.list");
-    expect(aliceBotsEnabled.map((b) => b.id)).toEqual([botA1.id, botA2.id, botB1.id]);
-    const reopenedDm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
+    expect(aliceBotsEnabled.map((b) => b.id)).toEqual([botA1.id, botA2.id]);
+    const reopenedDm = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
       kind: "bot_dm",
       botId: botA1.id
     });
-    expect(reopenedDm.id).toBe(bobBotA1Dm.id);
+    expect(reopenedDm.id).toBe(botA1.dmSessionId);
 
     // 9. 验证异常沙箱或投递出错时返回 healthIssue，正常时为 null（设置未来 due_at 模拟退避重试中，避免被后台 80ms effects 轮询消费）
     await db.query(
@@ -715,24 +699,16 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       })
     ).bot;
 
-    // botA1 与 botB1 设为全组织共享；Bob 打开与 botA1 的私聊；Alice 建群拉入 Bob、botA1 与 botB1
-    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
-      botId: botA1.id,
-      shareScope: "org"
-    });
-    await rpcCall(baseUrl, bob.accessToken, "bot.update", {
-      botId: botB1.id,
-      shareScope: "org"
-    });
-    const bobBotA1Dm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
-      kind: "bot_dm",
-      botId: botA1.id
-    });
+    // Alice 建群拉入 Bob 与 botA1，Bob 将自己的 botB1 加入群聊
     const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
       kind: "group",
       title: "成员禁用联动群",
       participantUserIds: [bob.user.id],
-      participantBotIds: [botA1.id, botB1.id]
+      participantBotIds: [botA1.id]
+    });
+    await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.updateParticipants", {
+      sessionId: group.id,
+      addBotIds: [botB1.id]
     });
 
     // 在禁用 Alice 之前，先由管理员单独停用 botA3，记录其 disabledAt
@@ -841,26 +817,13 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(botA2Disables[0]?.detailJson?.reason).toBe("owner_disabled");
     expect(botA3Disables).toHaveLength(1);
 
-    // Bob 侧不再把 botA1 当作可聊对象，私聊被拒绝，群聊中 @共享巡检官 不再生成 Trigger，Bob 自己的 botB1 仍正常
+    // Bob 侧只保留自己的 botB1；群聊中 @共享巡检官 不再生成 Trigger，Bob 自己的 botB1 仍正常
     const bobBotsAfterDisable = await rpcCall<BotSummary[]>(baseUrl, bob.accessToken, "bot.list");
     expect(bobBotsAfterDisable.map((b) => b.id)).toEqual([botB1.id]);
 
-    const bobSessionsAfterDisable = await rpcCall<SessionSummary[]>(
-      baseUrl,
-      bob.accessToken,
-      "session.list"
-    );
-    expect(bobSessionsAfterDisable.some((s) => s.id === bobBotA1Dm.id)).toBe(false);
-
     await expect(
       rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
-    ).rejects.toThrow(/停用/);
-    await expect(
-      rpcCall(baseUrl, bob.accessToken, "session.send", {
-        sessionId: bobBotA1Dm.id,
-        content: "成员被禁用后尝试私聊其 Bot"
-      })
-    ).rejects.toThrow(/停用/);
+    ).rejects.toThrow(/仅 Bot 创建者|无权/);
 
     const groupMention = await rpcCall<{ messageId: string }>(
       baseUrl,
@@ -910,7 +873,7 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       aliceReauthed.accessToken,
       "bot.list"
     );
-    expect(aliceBotsAfterReenable.map((b) => b.id)).toEqual([botB1.id]);
+    expect(aliceBotsAfterReenable.map((b) => b.id)).toEqual([]);
 
     await expect(
       rpcCall(baseUrl, aliceReauthed.accessToken, "bot.get", { botId: botA1.id })
@@ -928,7 +891,7 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       })
     ).rejects.toThrow(/停用/);
     await expect(
-      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
+      rpcCall(baseUrl, aliceReauthed.accessToken, "session.create", { kind: "bot_dm", botId: botA1.id })
     ).rejects.toThrow(/停用/);
 
     // 4. 管理员手动重新启用 botA1 后恢复正常，botA2 仍停用，activeBotCount 更新为 1
@@ -943,12 +906,17 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       aliceReauthed.accessToken,
       "bot.list"
     );
-    expect(aliceBotsAfterBotEnable.map((b) => b.id)).toEqual([botA1.id, botB1.id]);
-    const reopenedBobDm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
-      kind: "bot_dm",
-      botId: botA1.id
-    });
-    expect(reopenedBobDm.id).toBe(bobBotA1Dm.id);
+    expect(aliceBotsAfterBotEnable.map((b) => b.id)).toEqual([botA1.id]);
+    const reopenedOwnerDm = await rpcCall<SessionSummary>(
+      baseUrl,
+      aliceReauthed.accessToken,
+      "session.create",
+      {
+        kind: "bot_dm",
+        botId: botA1.id
+      }
+    );
+    expect(reopenedOwnerDm.id).toBe(botA1.dmSessionId);
 
     const usersAfterBotEnableRes = await fetch(`${baseUrl}/api/admin/users?limit=20&offset=0`, {
       headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
@@ -959,5 +927,185 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     const aliceRowFinal = usersAfterBotEnable.items.find((m) => m.userId === alice.user.id);
     expect(aliceRowFinal?.botCount).toBe(3);
     expect(aliceRowFinal?.activeBotCount).toBe(1);
+  }, 40_000);
+
+  it("removes bot sharing, hard-deletes legacy non-owner bot_dm via migration 0027, blocks non-owner DM/invite, and preserves group chat mentions (#423)", async () => {
+    const { baseUrl, db, org, alice, bob } = await setupSuperagentCluster();
+
+    const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      alice.accessToken,
+      "bot.create",
+      { name: "研发值班官", instructions: "协助排查线上问题" }
+    );
+    expect(bot).not.toHaveProperty("shareScope");
+    expect(bot).not.toHaveProperty("sharedUserIds");
+
+    // 1. 模拟升级前历史库数据：share_scope='org'、cc_bot_shares、非所属人 bot_dm 会话、指针、记忆与 Super-agent 运行态记录
+    const legacyBobDmId = "sess_legacy_bob_dm_423";
+    await db.query("UPDATE cc_bots SET share_scope = 'org' WHERE id = $1", [bot.id]);
+    await db.query(
+      "INSERT INTO cc_bot_shares (bot_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+      [bot.id, bob.user.id]
+    );
+    await db.query(
+      `INSERT INTO cc_cloud_sessions (id, org_id, owner_user_id, title, kind, bot_id, session_status, space_status)
+       VALUES ($1, $2, $3, $4, 'bot_dm', $5, 'idle', 'stopped')`,
+      [legacyBobDmId, org.id, bob.user.id, bot.name, bot.id]
+    );
+    await db.query(
+      `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
+       VALUES ($1, 'user', $2, $2), ($1, 'bot', $3, $2)`,
+      [legacyBobDmId, bob.user.id, bot.id]
+    );
+    await db.query(
+      `INSERT INTO cc_user_cloud_preferences (org_id, user_id, last_active_session_id, last_session_updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (org_id, user_id) DO UPDATE SET last_active_session_id = EXCLUDED.last_active_session_id`,
+      [org.id, bob.user.id, legacyBobDmId]
+    );
+    await db.query(
+      `INSERT INTO cc_bot_memories (bot_id, scope_type, scope_id, memory_content)
+       VALUES ($1, 'user_dm', $2, '所属人记忆'), ($1, 'user_dm', $3, '历史被分享人记忆')`,
+      [bot.id, alice.user.id, bob.user.id]
+    );
+    const legacyTriggerId = `trig_legacy_423`;
+    await db.query(
+      `INSERT INTO sa_triggers (id, bot_id, source, actor_id, human, addressed, conversation_id, text, value, at)
+       VALUES ($1, $2, 'chat', $3, TRUE, 'direct', $4, '旧私聊消息', '{}'::jsonb, NOW())`,
+      [legacyTriggerId, bot.id, bob.user.id, legacyBobDmId]
+    );
+    await db.query(
+      `INSERT INTO sa_threads (bot_id, thread_key) VALUES ($1, $2)`,
+      [bot.id, `chat:${legacyBobDmId}`]
+    );
+    await db.query(
+      `INSERT INTO sa_outbox (id, bot_id, channel, kind, text, status)
+       VALUES ('out_legacy_423', $1, $2::jsonb, 'reply', '旧回复', 'pending')`,
+      [
+        bot.id,
+        JSON.stringify({
+          source: "chat",
+          thread: `chat:${legacyBobDmId}`,
+          address: { sessionId: legacyBobDmId }
+        })
+      ]
+    );
+
+    // 即使在执行 0027 迁移之前，应用层也必须彻底屏蔽非所属人私聊列表、搜索、详情、深链与发送
+    const bobSessionsBeforeMig = await rpcCall<SessionSummary[]>(
+      baseUrl,
+      bob.accessToken,
+      "session.list"
+    );
+    expect(bobSessionsBeforeMig.some((s) => s.id === legacyBobDmId)).toBe(false);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.get", { sessionId: legacyBobDmId })
+    ).rejects.toThrow(/无权访问/);
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.send", {
+        sessionId: legacyBobDmId,
+        content: "尝试续聊旧私聊"
+      })
+    ).rejects.toThrow(/无权访问/);
+    const resolveDenied = await fetch(
+      `${baseUrl}/api/me/cloud-sessions/resolve?sessionId=${encodeURIComponent(legacyBobDmId)}`,
+      { headers: { Authorization: `Bearer ${bob.accessToken}` } }
+    );
+    expect(resolveDenied.status).toBe(403);
+
+    // 2. 执行静态迁移 0027：清空分享记录、重置 share_scope、硬删除历史非所属人 bot_dm 与其关联数据，保留所属人数据
+    const migrationSql = await fs.readFile(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "../../migrations/0027_remove_bot_sharing.sql"
+      ),
+      "utf8"
+    );
+    if (db.exec) {
+      await db.exec(migrationSql);
+    } else {
+      await db.query(migrationSql);
+    }
+
+    const shareRows = await db.query<{ bot_id: string }>("SELECT bot_id FROM cc_bot_shares");
+    expect(shareRows.rows).toHaveLength(0);
+    const botScopeRow = await db.query<{ share_scope: string }>(
+      "SELECT share_scope FROM cc_bots WHERE id = $1",
+      [bot.id]
+    );
+    expect(botScopeRow.rows[0]?.share_scope).toBe("private");
+    const bobDmLeft = await db.query<{ id: string }>(
+      "SELECT id FROM cc_cloud_sessions WHERE id = $1",
+      [legacyBobDmId]
+    );
+    expect(bobDmLeft.rows).toHaveLength(0);
+    const ownerDmLeft = await db.query<{ id: string }>(
+      "SELECT id FROM cc_cloud_sessions WHERE id = $1",
+      [bot.dmSessionId]
+    );
+    expect(ownerDmLeft.rows).toHaveLength(1);
+    const bobPref = await db.query<{ last_active_session_id: string | null }>(
+      "SELECT last_active_session_id FROM cc_user_cloud_preferences WHERE org_id = $1 AND user_id = $2",
+      [org.id, bob.user.id]
+    );
+    expect(bobPref.rows[0]?.last_active_session_id).toBeNull();
+    const memRows = await db.query<{ scope_id: string }>(
+      "SELECT scope_id FROM cc_bot_memories WHERE bot_id = $1 AND scope_type = 'user_dm'",
+      [bot.id]
+    );
+    expect(memRows.rows.map((r) => r.scope_id)).toEqual([alice.user.id]);
+    const triggerLeft = await db.query<{ id: string }>(
+      "SELECT id FROM sa_triggers WHERE id = $1",
+      [legacyTriggerId]
+    );
+    expect(triggerLeft.rows).toHaveLength(0);
+    const outboxLeft = await db.query<{ id: string }>(
+      "SELECT id FROM sa_outbox WHERE id = 'out_legacy_423'"
+    );
+    expect(outboxLeft.rows).toHaveLength(0);
+
+    // 3. 所属人将自己的 Bot 拉进群聊后，非所属人可在群里 @ 点名并收到回复，但仍不能私聊或把别人的 Bot 拉进其他群
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "值班协同群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: bot.id })
+    ).rejects.toThrow(/仅 Bot 创建者|无权/);
+
+    const otherGroup = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
+      kind: "group",
+      title: "李四自建群",
+      participantUserIds: [alice.user.id]
+    });
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "session.updateParticipants", {
+        sessionId: otherGroup.id,
+        addBotIds: [bot.id]
+      })
+    ).rejects.toThrow(/无权/);
+
+    await rpcCall(baseUrl, bob.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "@研发值班官 [sa-answer] 帮我看下今日发布状态"
+    });
+    const groupDetail = await waitForCondition(
+      () =>
+        rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+          sessionId: group.id
+        }),
+      (detail) =>
+        detail.events.some(
+          (env) => env.event.type === "message.completed" && env.event.sender?.id === bot.id
+        )
+    );
+    expect(
+      groupDetail.events.some(
+        (env) => env.event.type === "message.completed" && env.event.sender?.id === bot.id
+      )
+    ).toBe(true);
   }, 40_000);
 });

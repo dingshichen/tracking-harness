@@ -509,20 +509,12 @@ describe("Super-agent Cloud Bot contacts directory, user_dm & IM history isolati
         instructions: "协助值班"
       })
     ).bot;
-    await rpcCall(baseUrl, alice.accessToken, "bot.update", {
-      botId: botA.id,
-      shareScope: "org"
-    });
     const botB = (
       await rpcCall<{ bot: BotDetail }>(baseUrl, bob.accessToken, "bot.create", {
         name: "Bob助手B",
         instructions: "协助核对"
       })
     ).bot;
-    await rpcCall(baseUrl, bob.accessToken, "bot.update", {
-      botId: botB.id,
-      shareScope: "org"
-    });
 
     // 由 Bob 发起与 Alice 的一对一，并互发消息与附件
     const userDm = await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.create", {
@@ -555,12 +547,16 @@ describe("Super-agent Cloud Bot contacts directory, user_dm & IM history isolati
       content: "Alice 收到历史记录"
     });
 
-    // 建群拉入 Alice、Bob、王五、botA、botB，并产生历史消息
+    // 建群拉入 Alice、Bob、王五、botA，再由 Bob 将自己的 botB 拉入群，并产生历史消息
     const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
       kind: "group",
       title: "停用成员与Bot隔离群",
       participantUserIds: [bob.user.id, carol.user.id],
-      participantBotIds: [botA.id, botB.id]
+      participantBotIds: [botA.id]
+    });
+    await rpcCall<SessionSummary>(baseUrl, bob.accessToken, "session.updateParticipants", {
+      sessionId: group.id,
+      addBotIds: [botB.id]
     });
     await rpcCall(baseUrl, bob.accessToken, "session.send", {
       sessionId: group.id,

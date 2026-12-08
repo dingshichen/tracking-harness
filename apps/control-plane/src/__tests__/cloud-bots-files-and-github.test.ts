@@ -499,7 +499,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       });
       expect(bobConnRes.status).toBe(200);
 
-      // Alice 创建自己拥有的 Bot，默认开启共享连接；分享给 Bob 后非创建者不可见 allowOwnerConnections
+      // Alice 创建自己拥有的 Bot，默认开启共享连接；非创建者 Bob 不可获取或私聊该 Bot
       const { bot: aliceBot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
         baseUrl,
         alice.accessToken,
@@ -507,16 +507,12 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
         { name: "代码助手", instructions: "只处理研发任务" }
       );
       expect(aliceBot.allowOwnerConnections).toBe(true);
-      await rpcCall<BotDetail>(baseUrl, alice.accessToken, "bot.update", {
-        botId: aliceBot.id,
-        shareScope: "users",
-        sharedUserIds: [bob.user.id]
-      });
-      const bobSharedBot = await rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", {
-        botId: aliceBot.id
-      });
-      expect(bobSharedBot.isOwner).toBe(false);
-      expect(bobSharedBot.allowOwnerConnections).toBeUndefined();
+      await expect(
+        rpcCall<BotDetail>(baseUrl, bob.accessToken, "bot.get", { botId: aliceBot.id })
+      ).rejects.toThrow(/无权/);
+      await expect(
+        rpcCall(baseUrl, bob.accessToken, "session.create", { kind: "bot_dm", botId: aliceBot.id })
+      ).rejects.toThrow(/仅 Bot 创建者|无权/);
 
       // 场景 1：Alice 本人触发自有 Bot -> Router 不注入连接；Worker 获得 alice-gh 且令牌可解析出 alicePat
       const aliceSend = await rpcCall<{ messageId: string; threadRootId: string }>(
@@ -585,39 +581,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
         authorizationHeader: `Bearer ${alicePat}`
       });
 
-      // 场景 2：Bob 在分享给他的 aliceBot 私聊触发 Worker -> 绝不获得 Alice 或 Bob 的 GitHub 连接
-      capturedCalls.length = 0;
-      await rpcCall(baseUrl, bob.accessToken, "session.send", {
-        sessionId: bobSharedBot.dmSessionId,
-        content: "[sa-task] 检查共享任务"
-      });
-      await waitForCondition(
-        () =>
-          rpcCall<BotTicketCard[]>(baseUrl, bob.accessToken, "bot.ticket.list", {
-            sessionId: bobSharedBot.dmSessionId
-          }),
-        (list) => list.length >= 1 && list.every((t) => t.state === "completed")
-      );
-
-      const sharedLaunch = capturedCalls.find((c) => c.endpoint === "worker/launch");
-      expect(sharedLaunch).toBeDefined();
-      expect(sharedLaunch?.payload.connections).toEqual([]);
-      const sharedWorkerRt = sharedLaunch?.runtimeContext;
-      expect(sharedWorkerRt?.cloudConnections ?? []).toEqual([]);
-      const sharedResolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${sharedWorkerRt?.llmToken ?? ""}`
-        },
-        body: JSON.stringify({ mcpServerId: "github" })
-      });
-      expect(await sharedResolveRes.json()).toMatchObject({
-        connected: false,
-        authorizationHeader: null
-      });
-
-      // 场景 3：群聊严格本人隔离：即便由 Alice 本人在群聊中 @ 自己的 Bot，也不得注入 GitHub 连接；Bob 追问同样不注入
+      // 场景 2：群聊严格本人隔离：即便由 Alice 本人在群聊中 @ 自己的 Bot，也不得注入 GitHub 连接；Bob 追问同样不注入
       const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
         kind: "group",
         title: "GitHub 隔离测试群",

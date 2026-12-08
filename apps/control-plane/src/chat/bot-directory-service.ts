@@ -9,7 +9,6 @@ import {
   type BotAvatarInput,
   type BotAvatarUploadResponse,
   type BotDetail,
-  type BotShareScope,
   type BotSummary,
   type SessionSummary
 } from "@tracking-harness/protocol";
@@ -37,14 +36,12 @@ import {
 } from "./types.js";
 
 /**
- * 云端 Bot 目录、头像、分享权限、组织级管理员治理与全局长期记忆管理服务。
- * 修复原有表名错误（cc_user_cloud_preferences）与并发重复创建私聊会话竞态。
+ * 云端 Bot 目录、头像、归属鉴权、组织级管理员治理与全局长期记忆管理服务。
  * @author ding.shichen
  */
 export interface BotDirectoryHooks {
   onBotDisabled?: (botId: string, dmSessionIds: string[], routineIds: string[]) => Promise<void> | void;
   onBotDeleted?: (botId: string, dmSessionIds: string[], routineIds: string[]) => Promise<void> | void;
-  onSessionsRevoked?: (sessionIds: string[], userIds: string[]) => void;
 }
 
 export class BotDirectoryService {
@@ -62,73 +59,17 @@ export class BotDirectoryService {
   }
 
   async canUserAccessBot(bot: BotRow, userId: string): Promise<boolean> {
-    if (bot.owner_user_id === userId) return true;
-    const scope: BotShareScope = bot.share_scope ?? "private";
-    if (scope === "org") return true;
-    if (scope === "users") {
-      const res = await this.db.query<{ user_id: string }>(
-        "SELECT user_id FROM cc_bot_shares WHERE bot_id = $1 AND user_id = $2 LIMIT 1",
-        [bot.id, userId]
-      );
-      return Boolean(res.rows[0]);
-    }
-    return false;
-  }
-
-  async listBotSharedUserIds(botId: string): Promise<string[]> {
-    const res = await this.db.query<{ user_id: string }>(
-      "SELECT user_id FROM cc_bot_shares WHERE bot_id = $1 ORDER BY created_at ASC",
-      [botId]
-    );
-    return res.rows.map((r) => r.user_id);
+    return bot.owner_user_id === userId;
   }
 
   /**
-   * 原子幂等确保用户在指定 Bot 下拥有唯一私聊会话（利用 uq_cc_cloud_sessions_bot_dm 唯一索引消除并发重复创建）。
+   * 仅允许 Bot 所属人获取其唯一一对一私聊会话标识；非所属人一律拒绝。
    */
-  async ensureUserBotDmSession(orgId: string, userId: string, bot: BotRow): Promise<string> {
-    if (bot.owner_user_id === userId) {
-      return bot.dm_session_id;
+  async ensureUserBotDmSession(_orgId: string, userId: string, bot: BotRow): Promise<string> {
+    if (bot.owner_user_id !== userId) {
+      throw new HttpError(403, "FORBIDDEN", "仅 Bot 创建者可与其一对一对话。");
     }
-    const existing = await this.db.query<{ id: string }>(
-      `SELECT id FROM cc_cloud_sessions
-       WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2 AND owner_user_id = $3
-       LIMIT 1`,
-      [orgId, bot.id, userId]
-    );
-    if (existing.rows[0]) {
-      return existing.rows[0].id;
-    }
-
-    const candidateId = newId("sess");
-    return this.db.transaction(async (tx) => {
-      const ins = await tx.query<{ id: string }>(
-        `INSERT INTO cc_cloud_sessions (
-           id, org_id, owner_user_id, title, kind, bot_id, session_status, space_status
-         ) VALUES ($1, $2, $3, $4, 'bot_dm', $5, 'idle', 'stopped')
-         ON CONFLICT (bot_id, owner_user_id) WHERE kind = 'bot_dm' DO NOTHING
-         RETURNING id`,
-        [candidateId, orgId, userId, bot.name, bot.id]
-      );
-      const dmId =
-        ins.rows[0]?.id ??
-        (
-          await tx.query<{ id: string }>(
-            `SELECT id FROM cc_cloud_sessions
-             WHERE bot_id = $1 AND owner_user_id = $2 AND kind = 'bot_dm'
-             LIMIT 1`,
-            [bot.id, userId]
-          )
-        ).rows[0]!.id;
-
-      await tx.query(
-        `INSERT INTO cc_session_participants (session_id, participant_type, participant_id, added_by_user_id)
-         VALUES ($1, 'user', $2, $2), ($1, 'bot', $3, $2)
-         ON CONFLICT DO NOTHING`,
-        [dmId, userId, bot.id]
-      );
-      return dmId;
-    });
+    return bot.dm_session_id;
   }
 
   async listBots(orgId: string, userId: string): Promise<BotSummary[]> {
@@ -137,54 +78,11 @@ export class BotDirectoryService {
        FROM cc_bots b
        WHERE b.org_id = $1
          AND b.status = 'active'
-         AND (
-           b.owner_user_id = $2
-           OR b.share_scope = 'org'
-           OR (
-             b.share_scope = 'users'
-             AND EXISTS (
-               SELECT 1 FROM cc_bot_shares s
-               WHERE s.bot_id = b.id AND s.user_id = $2
-             )
-           )
-         )
-       ORDER BY (b.owner_user_id = $2) DESC, b.created_at ASC`,
+         AND b.owner_user_id = $2
+       ORDER BY b.created_at ASC`,
       [orgId, userId]
     );
-    if (res.rows.length === 0) return [];
-
-    // 批量查询已有私聊会话与分享名单，避免 N+1 查询
-    const botIds = res.rows.map((r) => r.id);
-    const [dmRes, shareRes] = await Promise.all([
-      this.db.query<{ bot_id: string; id: string }>(
-        `SELECT bot_id, id FROM cc_cloud_sessions
-         WHERE org_id = $1 AND kind = 'bot_dm' AND owner_user_id = $2 AND bot_id = ANY($3::text[])`,
-        [orgId, userId, botIds]
-      ),
-      this.db.query<{ bot_id: string; user_id: string }>(
-        `SELECT bot_id, user_id FROM cc_bot_shares WHERE bot_id = ANY($1::text[]) ORDER BY created_at ASC`,
-        [botIds]
-      )
-    ]);
-    const dmMap = new Map(dmRes.rows.map((r) => [r.bot_id, r.id]));
-    const sharesMap = new Map<string, string[]>();
-    for (const s of shareRes.rows) {
-      const list = sharesMap.get(s.bot_id) ?? [];
-      list.push(s.user_id);
-      sharesMap.set(s.bot_id, list);
-    }
-
-    const out: BotSummary[] = [];
-    for (const row of res.rows) {
-      const dmId =
-        row.owner_user_id === userId
-          ? row.dm_session_id
-          : dmMap.get(row.id) ?? (await this.ensureUserBotDmSession(orgId, userId, row));
-      const sharedUserIds =
-        row.owner_user_id === userId ? (sharesMap.get(row.id) ?? []) : undefined;
-      out.push(mapBotSummary(row, dmId, userId, sharedUserIds));
-    }
-    return out;
+    return res.rows.map((row) => mapBotSummary(row, row.dm_session_id, userId));
   }
 
   async getBot(orgId: string, userId: string, botId: string): Promise<BotDetail> {
@@ -196,16 +94,13 @@ export class BotDirectoryService {
     if (!row) {
       throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
     }
-    if (!(await this.canUserAccessBot(row, userId))) {
+    if (row.owner_user_id !== userId) {
       throw new HttpError(403, "FORBIDDEN", "无权访问该 Bot。");
     }
     if (isBotDisabled(row)) {
       throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用。");
     }
-    const dmSessionId = await this.ensureUserBotDmSession(orgId, userId, row);
-    const sharedUserIds =
-      row.owner_user_id === userId ? await this.listBotSharedUserIds(row.id) : undefined;
-    return mapBotDetail(row, dmSessionId, userId, sharedUserIds);
+    return mapBotDetail(row, row.dm_session_id, userId);
   }
 
   async updateBotMemory(botId: string, content: string): Promise<void> {
@@ -429,7 +324,7 @@ export class BotDirectoryService {
     };
 
     return {
-      bot: mapBotDetail(botRow, dmSessionId, owner.userId, []),
+      bot: mapBotDetail(botRow, dmSessionId, owner.userId),
       session: sessionSummary
     };
   }
@@ -444,8 +339,6 @@ export class BotDirectoryService {
       memoryContent?: string;
       avatar?: BotAvatarInput;
       allowOwnerConnections?: boolean;
-      shareScope?: BotShareScope;
-      sharedUserIds?: string[];
     }
   ): Promise<BotDetail> {
     const existing = await this.getBotRow(botId);
@@ -453,37 +346,10 @@ export class BotDirectoryService {
       throw new HttpError(404, "BOT_NOT_FOUND", "未找到对应的 Bot。");
     }
     if (existing.owner_user_id !== actor.userId) {
-      throw new HttpError(403, "FORBIDDEN", "只有 Bot 创建者可以修改定义、头像、记忆与分享设置。");
+      throw new HttpError(403, "FORBIDDEN", "只有 Bot 创建者可以修改定义、头像与记忆。");
     }
     if (isBotDisabled(existing)) {
       throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法修改。");
-    }
-
-    const nextShareScope: BotShareScope = patch.shareScope ?? existing.share_scope ?? "private";
-    const shouldUpdateShares = patch.shareScope !== undefined || patch.sharedUserIds !== undefined;
-    let normalizedShareUserIds: string[] = [];
-    if (nextShareScope === "users") {
-      if (patch.sharedUserIds !== undefined) {
-        normalizedShareUserIds = Array.from(
-          new Set(
-            patch.sharedUserIds
-              .map((id) => id.trim())
-              .filter((id) => Boolean(id) && id !== actor.userId)
-          )
-        );
-      } else {
-        normalizedShareUserIds = await this.listBotSharedUserIds(botId);
-      }
-      if (normalizedShareUserIds.length > 0) {
-        const memberCheck = await this.db.query<{ user_id: string }>(
-          `SELECT user_id FROM cc_org_memberships
-           WHERE org_id = $1 AND status = 'active' AND user_id = ANY($2::text[])`,
-          [orgId, normalizedShareUserIds]
-        );
-        if (memberCheck.rows.length !== normalizedShareUserIds.length) {
-          throw new HttpError(400, "INVALID_SHARED_USERS", "部分分享成员不属于当前组织或已禁用。");
-        }
-      }
     }
 
     const sets: string[] = ["updated_at = NOW()"];
@@ -501,10 +367,6 @@ export class BotDirectoryService {
     if (patch.memoryContent !== undefined) {
       values.push(patch.memoryContent.slice(0, 4000));
       sets.push(`memory_content = $${values.length}`);
-    }
-    if (patch.shareScope !== undefined) {
-      values.push(nextShareScope);
-      sets.push(`share_scope = $${values.length}`);
     }
     if (patch.allowOwnerConnections !== undefined) {
       values.push(Boolean(patch.allowOwnerConnections));
@@ -562,19 +424,6 @@ export class BotDirectoryService {
         }
       }
 
-      if (shouldUpdateShares) {
-        await tx.query("DELETE FROM cc_bot_shares WHERE bot_id = $1", [botId]);
-        if (nextShareScope === "users" && normalizedShareUserIds.length > 0) {
-          for (const targetUid of normalizedShareUserIds) {
-            await tx.query(
-              `INSERT INTO cc_bot_shares (bot_id, user_id)
-               VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-              [botId, targetUid]
-            );
-          }
-        }
-      }
-
       if (patch.name !== undefined) {
         await tx.query(
           "UPDATE cc_cloud_sessions SET title = $1, updated_at = NOW() WHERE kind = 'bot_dm' AND bot_id = $2",
@@ -584,33 +433,6 @@ export class BotDirectoryService {
 
       return updatedRes.rows[0]!;
     });
-
-    // 取消分享后清理已撤销用户的私聊订阅与最近会话指针（修复表名 cc_user_cloud_preferences）
-    if (shouldUpdateShares) {
-      const otherDmRes = await this.db.query<{ id: string; owner_user_id: string }>(
-        `SELECT id, owner_user_id FROM cc_cloud_sessions
-         WHERE org_id = $1 AND kind = 'bot_dm' AND bot_id = $2 AND owner_user_id <> $3`,
-        [orgId, botId, actor.userId]
-      );
-      const revokedSessionIds: string[] = [];
-      const revokedUsers: string[] = [];
-      for (const dmRow of otherDmRes.rows) {
-        if (!(await this.canUserAccessBot(updated, dmRow.owner_user_id))) {
-          revokedSessionIds.push(dmRow.id);
-          revokedUsers.push(dmRow.owner_user_id);
-          this.eventStore.revokeSessionSubscriber(dmRow.id, dmRow.owner_user_id);
-        }
-      }
-      if (revokedSessionIds.length > 0) {
-        await this.db.query(
-          `UPDATE cc_user_cloud_preferences
-           SET last_active_session_id = NULL, updated_at = NOW()
-           WHERE org_id = $1 AND last_active_session_id = ANY($2::text[])`,
-          [orgId, revokedSessionIds]
-        );
-        this.hooks?.onSessionsRevoked?.(revokedSessionIds, revokedUsers);
-      }
-    }
 
     await this.audit.record({
       orgId,
@@ -627,9 +449,7 @@ export class BotDirectoryService {
       }
     });
 
-    const dmSessionId = await this.ensureUserBotDmSession(orgId, actor.userId, updated);
-    const sharedUserIds = await this.listBotSharedUserIds(botId);
-    return mapBotDetail(updated, dmSessionId, actor.userId, sharedUserIds);
+    return mapBotDetail(updated, updated.dm_session_id, actor.userId);
   }
 
   async deleteBot(
@@ -815,7 +635,7 @@ export class BotDirectoryService {
   }
 
   /**
-   * 中控管理后台查看单个 Bot 只读资料（仅名称、所属人、职责与可见范围，绝不暴露长期记忆与引擎字段）。
+   * 中控管理后台查看单个 Bot 只读资料（仅名称、所属人与职责，绝不暴露长期记忆与引擎字段）。
    * @author ding.shichen
    */
   async getOrgBotProfile(orgId: string, botId: string): Promise<AdminBotProfile> {
@@ -825,7 +645,7 @@ export class BotDirectoryService {
       owner_bot_count: number | string;
     };
     const res = await this.db.query<AdminBotProfileRow>(
-      `SELECT b.id, b.org_id, b.owner_user_id, b.name, b.instructions, b.share_scope,
+      `SELECT b.id, b.org_id, b.owner_user_id, b.name, b.instructions,
               b.runtime_space_id, b.avatar_kind, b.avatar_preset_id, b.avatar_color, b.avatar_asset_id,
               b.status, b.disabled_at, b.created_at, b.updated_at,
               u.display_name AS owner_display_name,
@@ -865,7 +685,6 @@ export class BotDirectoryService {
       status: isBotDisabled(row) ? "disabled" : "active",
       healthIssue: healthMap.get(row.id) ?? null,
       instructions: row.instructions ?? "",
-      shareScope: row.share_scope ?? "private",
       disabledAt: isBotDisabled(row) ? toNullableIso(row.disabled_at) : null,
       createdAt: toIso(row.created_at),
       updatedAt: toIso(row.updated_at)
