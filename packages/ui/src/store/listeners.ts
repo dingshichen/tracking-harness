@@ -47,7 +47,7 @@ export function registerHarnessStoreSideEffects(store: StoreApi<HarnessUiState>)
       if (state.authStatus !== "authenticated") return;
       try {
         const ccOrigin = new URL(state.controlCenterUrl).origin;
-        if (event.origin && event.origin !== ccOrigin) return;
+        if (!event.origin || event.origin !== ccOrigin) return;
       } catch {
         return;
       }
