@@ -19,7 +19,7 @@ export const MAX_PDF_PAGES_PER_REQUEST = 20; // 按页区间单次最多渲染�
 
 export type MediaBlock =
   | { type: "image"; mimeType: string; data: string }
-  | { type: "file"; mimeType: string; data: string };
+  | { type: "file"; mimeType: string; data: string; metadata?: { filename?: string } };
 
 export interface MediaReadOutcome {
   ok: true;
@@ -743,7 +743,10 @@ export async function preparePdfForModel(params: {
               mimeType: "application/pdf",
               data: Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength).toString(
                 "base64"
-              )
+              ),
+              metadata: {
+                filename: path.posix.basename(filePath) || "document.pdf"
+              }
             }
           ],
           notices: []

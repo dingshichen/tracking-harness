@@ -1437,4 +1437,130 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     expect(blockedRes.status).toBe(402);
     expect(((await blockedRes.json()) as { code: string }).code).toBe("QUOTA_EXCEEDED");
   }, 15_000);
+
+  it("normalizes LangChain v1 image and file blocks in /llm/deepseek chat/completions proxy payload", async () => {
+    const upstreamPayloads: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      upstreamPayloads.push(parsed);
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl-ds-1",
+          choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-ds-img-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: mockFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "DeepSeek Multimodal Lab",
+          email: "owner@ds-mm.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const dsProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "DeepSeek Official",
+          type: "deepseek",
+          baseUrl: "https://api.deepseek.test/v1",
+          apiKey: "sk-ds-mm-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const dsModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: dsProv.id,
+          modelKey: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          supportsVision: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const res = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/deepseek/${dsModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "deepseek-v4.1-flash",
+          stream: false,
+          messages: [
+            { role: "user", content: "看看图片和文档" },
+            {
+              role: "tool",
+              tool_call_id: "call_img",
+              name: "read_file",
+              content: [
+                { type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+                {
+                  type: "file",
+                  mimeType: "application/pdf",
+                  data: "JVBERi0=",
+                  metadata: { filename: "notes.pdf" }
+                }
+              ]
+            }
+          ]
+        })
+      }
+    );
+    expect(res.status).toBe(200);
+    expect(upstreamPayloads).toHaveLength(1);
+    expect(upstreamPayloads[0]!.messages[1]!.content).toEqual([
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,iVBORw0KGgo=" }
+      },
+      {
+        type: "file",
+        file: {
+          filename: "notes.pdf",
+          file_data: "data:application/pdf;base64,JVBERi0="
+        }
+      }
+    ]);
+  }, 15_000);
 });

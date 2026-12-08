@@ -7,6 +7,7 @@ export * from "./backends/driver-backend-adapter.js";
 export * from "./backends/driver-store-adapter.js";
 export * from "./backends/media-file-reader.js";
 export * from "./models/provider-factory.js";
+export * from "./models/openai-completions-multimodal.js";
 export * from "./models/builtin-model-catalog.js";
 export * from "./models/model-catalog-sync.js";
 export * from "./models/mock-model.js";

@@ -2509,7 +2509,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     ).toBe("complete");
   });
 
-  it("跨消息重复 tool.started 与同 runId 统计胶囊在回放和实时流路径下自动去重 (#415)", async () => {
+  it("跨消息重复 tool.started 与同 runId 追踪入口在回放和实时流路径下自动去重 (#415)", async () => {
     const sessReplay = makeSessionSummary("sess-415-replay", "Replay Duplicate Tools");
     const sessLive = makeSessionSummary("sess-415-live", "Live Duplicate Tools");
     const ts = "2026-12-06T10:00:00.000Z";
@@ -2521,7 +2521,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       status: "completed" as const,
       userPromptPreview: "Run git status",
       startedAt: ts,
-      endedAt: ts,
+      completedAt: ts,
       totalDurationMs: 1200,
       activeDurationMs: 900,
       waitDurationMs: 300,
@@ -2618,6 +2618,9 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       if (method === "trace.listRuns") {
         return { runs: [traceRun] };
       }
+      if (method === "trace.getRun") {
+        return { run: traceRun, spans: [] };
+      }
       return {};
     });
 
@@ -2652,6 +2655,35 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       }
     });
 
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      act(() => {
+        useHarnessStore.setState({
+          traceRuns: [{
+            ...traceRun,
+            sessionId: sessLive.id,
+            status: "running",
+            startedAt: new Date().toISOString(),
+            completedAt: undefined,
+            totalDurationMs: 0
+          }]
+        });
+      });
+      const liveSummary = screen.getByTestId("msg-trace-summary");
+      expect(liveSummary.textContent).toBe("0ms");
+      expect(liveSummary.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
+      act(() => vi.advanceTimersByTime(1000));
+      expect(liveSummary.textContent).toBe("1.00s");
+      act(() => useHarnessStore.setState({
+        traceRuns: [{ ...traceRun, sessionId: sessLive.id }]
+      }));
+      act(() => vi.advanceTimersByTime(2000));
+      expect(liveSummary.textContent).toBe("1.20s");
+      expect(liveSummary.querySelector("svg")?.getAttribute("class")).not.toContain("animate-spin");
+    } finally {
+      vi.useRealTimers();
+    }
+
     const liveTools = useHarnessStore.getState().messages.flatMap((m) => m.toolCalls);
     expect(liveTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
     expect(liveTools[0]?.status).toBe("running");
@@ -2669,7 +2701,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(completedLiveTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
     expect(completedLiveTools[0]?.status).toBe("complete");
 
-    // 2. 回放路径：历史日志中跨消息的重复 tool.started 自动去重，且同 runId 仅显示 1 枚统计胶囊
+    // 2. 回放路径：历史日志中跨消息的重复 tool.started 自动去重，且同 runId 仅显示 1 个追踪入口
     await act(async () => {
       await useHarnessStore.getState().selectSession(sessReplay.id, false);
     });
@@ -2678,7 +2710,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     });
 
     await waitFor(() => {
-      expect(screen.getAllByTestId("msg-trace-summary-pill")).toHaveLength(1);
+      expect(screen.getAllByTestId("msg-trace-summary")).toHaveLength(1);
     });
     const replayedTools = useHarnessStore.getState().messages.flatMap((m) => m.toolCalls);
     expect(replayedTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
@@ -2692,6 +2724,19 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const executeCapsules = container.querySelectorAll('[data-tool-name="execute"]');
     expect(executeCapsules).toHaveLength(1);
     expect(executeCapsules[0]?.getAttribute("data-tool-status")).toBe("complete");
-    expect(container.querySelectorAll('[data-testid="msg-trace-summary-pill"]')).toHaveLength(1);
+    const summary = screen.getByTestId("msg-trace-summary");
+    expect(summary.textContent).toBe("1.20s");
+    expect(summary.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe("ast-415-2");
+    fireEvent.click(summary);
+    await waitFor(() => {
+      expect(call).toHaveBeenCalledWith("trace.getRun", { sessionId: sessReplay.id, runId: traceRun.runId });
+      expect(screen.getByTestId("trace-inspector-pane")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("workbench-toast")).toBeNull();
+
+    act(() => useHarnessStore.setState({
+      sessions: [{ ...sessReplay, kind: "group" }, sessLive]
+    }));
+    expect(screen.queryByTestId("msg-trace-summary")).toBeNull();
   });
 });

@@ -379,7 +379,10 @@ export function createEnhancedFilesystemMiddleware(
             mimeType: binaryMime,
             data: Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength).toString(
               "base64"
-            )
+            ),
+            metadata: {
+              filename: normalizedPath.split("/").pop() || "attachment.bin"
+            }
           }
         ];
       }
