@@ -8,7 +8,7 @@ import {
   within
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_MCP_SECURITY_POLICY, type OrgMcpCatalogItem, type OrganizationSummary } from "@tracking-harness/protocol";
+import { DEFAULT_MCP_SECURITY_POLICY, type EffectiveCatalogResponse, type OrgMcpCatalogItem, type OrganizationSummary } from "@tracking-harness/protocol";
 import {
   AdminControlCenterClient,
   resolveDefaultAdminControlCenterUrl,
@@ -17,6 +17,7 @@ import {
 import { App } from "../App.js";
 import { AdminToastProvider } from "../components/AdminToast.js";
 import { McpCatalogView } from "../components/McpCatalogView.js";
+import { MyResourcesView } from "../components/MyResourcesView.js";
 import {
   readCustomSelectOptions,
   now,
@@ -117,6 +118,42 @@ describe("apps/admin security policy & MCP catalog", () => {
     const effortOpts = readCustomSelectOptions(effortSelect);
     expect(effortOpts.some((o) => o.value === "off")).toBe(true);
     expect(effortOpts.some((o) => o.value === "max" && o.text === "最高")).toBe(true);
+  });
+
+  it("keeps empty personal resources quiet and shows models and policy after refresh (#452)", async () => {
+    const models = await makeMockAdminClient().listModels();
+    const initial = createDeferred<EffectiveCatalogResponse>();
+    const policy: EffectiveCatalogResponse["policy"] = {
+      defaultPermissionMode: "auto",
+      allowedPermissionModes: ["auto"],
+      deniedTools: [],
+      systemInstructionsPrefix: ""
+    };
+    const getMyCatalog = vi.fn(async (): Promise<EffectiveCatalogResponse> => ({
+      models,
+      policy: { ...policy, deniedTools: ["execute"], systemInstructionsPrefix: "遵守组织安全要求" }
+    })).mockImplementationOnce(() => initial.promise);
+    render(<MyResourcesView client={makeMockAdminClient({ getMyCatalog })} />);
+
+    expect(screen.getByText("已授权的组织模型")).toBeTruthy();
+    expect(screen.getByText("组织安全策略摘要")).toBeTruthy();
+    expect(screen.queryByText("暂无策略信息")).toBeNull();
+    expect(screen.queryByText("默认权限模式")).toBeNull();
+
+    initial.resolve({ models: [], policy });
+    expect(await screen.findByText("默认权限模式")).toBeTruthy();
+    expect(screen.getByText("已授权的组织模型")).toBeTruthy();
+    expect(screen.queryByText(/暂未分配可用组织模型/)).toBeNull();
+    expect(screen.queryByText(/组织强制禁用工具|未配置强制禁用工具/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("已授权的组织模型 (1)")).toBeTruthy();
+    expect(screen.getByText("GPT-4o Enterprise")).toBeTruthy();
+    expect(within(screen.getByTestId("my-resources-denied-tools")).getByText("execute")).toBeTruthy();
+    expect(screen.getByText("组织统一系统指令")).toBeTruthy();
+    expect(screen.getByText("遵守组织安全要求")).toBeTruthy();
+    expect(screen.queryByText(/前缀/)).toBeNull();
+    expect(getMyCatalog).toHaveBeenCalledTimes(2);
   });
 
   it("hides MCP catalog navigation and removes cloud sandbox MCP policy card from PolicyView (#375)", async () => {

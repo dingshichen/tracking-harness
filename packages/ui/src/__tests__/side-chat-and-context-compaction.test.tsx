@@ -529,7 +529,7 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     expect(ring.textContent).toContain("点击收起上下文检视");
 
     // 情形 B：从检查器展开态打开 Side Chat（sideChatOpen=true 且 rightInspectorOpen=true）
-    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    fireEvent.click(screen.getByTitle("侧边对话"));
     expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     expect(screen.queryByLabelText("右侧检查器")).toBeNull();
     expect(ring.getAttribute("aria-label")).toContain("点击展开上下文检视");
@@ -543,7 +543,7 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     expect(ring.getAttribute("aria-label")).toContain("点击收起上下文检视");
 
     // 3. 再次打开 Side Chat 后点击左侧栏 Toggle inspector panel，同样一次生效
-    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    fireEvent.click(screen.getByTitle("侧边对话"));
     expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     fireEvent.click(screen.getByTitle("打开/关闭右侧检查器"));
     expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
@@ -599,7 +599,7 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
       });
 
       // 打开 Side Chat，再直接点击 Expand right inspector -> 立即切换为 RightInspector 固定覆盖抽屉
-      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      fireEvent.click(screen.getByTitle("侧边对话"));
       expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
       expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
@@ -618,7 +618,7 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
 
       // 主对话列与 Artifacts 分屏保留，桌面窗口控件唯一留在 RightInspector 顶栏
       expect(screen.getByLabelText("产物预览")).toBeTruthy();
-      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(420px,100%)]");
       const controlsInInspector = screen.getAllByTestId("desktop-window-controls");
       expect(controlsInInspector).toHaveLength(1);
       expect(inspector.contains(controlsInInspector[0]!)).toBe(true);
@@ -942,7 +942,9 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     // 3. 在 Composer 输入 /compact <focus> 应执行 session.compact 而非发送普通消息
     const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
     fireEvent.change(composerInput, { target: { value: "/" } });
-    expect(screen.getByRole("button", { name: /\/compact/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^\/compact 压缩历史对话为摘要$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^\/side 打开侧边对话$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^\/mode auto 切换执行模式为「自动」$/ })).toBeTruthy();
 
     fireEvent.change(composerInput, { target: { value: "/compact Keep TS contracts" } });
     fireEvent.keyDown(composerInput, { key: "Enter", code: "Enter" });

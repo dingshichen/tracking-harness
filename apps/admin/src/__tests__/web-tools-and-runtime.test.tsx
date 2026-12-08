@@ -9,7 +9,6 @@ import {
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
-  type AdminOverviewStats,
   type CloudSessionSpaceRuntimeDetail,
   type CloudSessionSpaceSummary,
   type ControlProviderSummary,
@@ -17,7 +16,6 @@ import {
 } from "@tracking-harness/protocol";
 import { resolveDefaultAdminControlCenterUrl, savePersistedAdminSession } from "../api/admin-client.js";
 import { App } from "../App.js";
-import { AdminToastProvider } from "../components/AdminToast.js";
 import { OverviewView } from "../components/OverviewView.js";
 import { now, makeTokens, makeMockAdminClient, registerAdminCleanup } from "./helpers/admin-test-helpers.js";
 
@@ -705,75 +703,34 @@ describe("apps/admin web tools, runtime & overview", () => {
     }
   });
 
-  it("hides zero error counts and empty model health boilerplate on OverviewView (#394)", async () => {
-    const now = new Date().toISOString();
-    const healthyOverview: AdminOverviewStats = {
-      activeUsers: 2,
-      totalUsers: 2,
-      activeLoginSessions: 1,
-      totalWorkspaces: 2,
-      runningSandboxes: 1,
-      errorSandboxes: 0,
-      runningSessionSpaces: 1,
-      retainedSessionSpaces: 2,
-      errorSessionSpaces: 0,
-      todayUsage: {
-        requests: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        costUsd: 0,
-        orgCostUsd: 0,
-        personalByokCostUsd: 0,
-        orgTokens: 0,
-        personalByokTokens: 0
-      },
-      monthUsage: {
-        requests: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0,
-        costUsd: 0,
-        orgCostUsd: 0,
-        personalByokCostUsd: 0,
-        orgTokens: 0,
-        personalByokTokens: 0
-      },
-      modelHealth: [],
-      quotaWarnings: []
-    };
+  it("keeps the overview quiet without data and shows model calls without protocols and quota warnings after refresh (#394, #450)", async () => {
+    const overview = await makeMockAdminClient().getOverview();
+    const getOverview = vi.fn(async () => ({ ...overview, errorSessionSpaces: 2 }))
+      .mockResolvedValueOnce({ ...overview, modelHealth: [], quotaWarnings: [] });
+    render(<OverviewView client={makeMockAdminClient({ getOverview })} />);
 
-    const healthyClient = makeMockAdminClient({
-      getOverview: vi.fn(async () => healthyOverview)
-    });
-    const healthyRender = render(
-      <AdminToastProvider>
-        <OverviewView client={healthyClient} />
-      </AdminToastProvider>
-    );
-    await waitFor(() => expect(screen.getByTestId("admin-overview-view")).toBeTruthy());
-    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(await screen.findByText("模型调用")).toBeTruthy();
+    expect(screen.queryByText("模型网关健康度")).toBeNull();
+    expect(screen.getByText("3 / 8")).toBeTruthy();
     expect(screen.queryByText(/异常空间:\s*0/)).toBeNull();
     expect(screen.queryByText("暂无模型调用记录")).toBeNull();
     expect(screen.queryByText(/仅展示调用过组织托管模型/)).toBeNull();
     expect(screen.getByTestId("admin-overview-model-health-empty")).toBeTruthy();
-    healthyRender.unmount();
+    expect(screen.getByText("配额使用预警")).toBeTruthy();
+    expect(screen.queryByText("当前无高水位配额预警")).toBeNull();
+    expect(screen.queryByText(/达到或接近上限/)).toBeNull();
 
-    const errorClient = makeMockAdminClient({
-      getOverview: vi.fn(async () => ({
-        ...healthyOverview,
-        errorSessionSpaces: 2,
-        errorSandboxes: 2
-      }))
-    });
-    const errorRender = render(
-      <AdminToastProvider>
-        <OverviewView client={errorClient} />
-      </AdminToastProvider>
-    );
-    await waitFor(() => expect(screen.getByTestId("admin-overview-view")).toBeTruthy());
-    expect(screen.getByText("异常空间: 2")).toBeTruthy();
-    errorRender.unmount();
-    void now;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByText("异常空间: 2")).toBeTruthy();
+    const calls = within(screen.getByRole("table"));
+    expect(calls.getAllByRole("columnheader").map((header) => header.textContent))
+      .toEqual(["模型", "请求/错误", "成功率", "均耗"]);
+    expect(calls.getAllByRole("cell").map((cell) => cell.textContent))
+      .toEqual(["GPT-4o Enterprise", "18 / 0", "100.0%", "620 ms"]);
+    expect(screen.getByText("Acme Corp")).toBeTruthy();
+    expect(screen.getByText("（组织 · 每月）")).toBeTruthy();
+    expect(screen.getByText("85%")).toBeTruthy();
+    expect(screen.queryByText(/达到或接近上限/)).toBeNull();
+    expect(getOverview).toHaveBeenCalledTimes(2);
   });
 });

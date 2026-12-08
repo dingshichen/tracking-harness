@@ -221,7 +221,7 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       expect(screen.getByTestId("workbench-header-title").textContent).toBe("发布助手");
       expect(screen.queryByTestId("workbench-export-btn")).toBeNull();
       expect(screen.queryByTestId("header-share-session-btn")).toBeNull();
-      expect(screen.queryByTitle("打开侧边对话 (Ctrl+;)")).toBeNull();
+      expect(screen.queryByTitle("侧边对话")).toBeNull();
       fireEvent.keyDown(window, { key: ";", ctrlKey: true });
       act(() => {
         useHarnessStore.getState().setModalOpen("sideChat", true);
@@ -264,7 +264,7 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       expect(screen.getByTestId("header-group-members-btn")).toBeTruthy();
       expect(screen.queryByTestId("workbench-export-btn")).toBeNull();
       expect(screen.queryByTestId("header-share-session-btn")).toBeNull();
-      expect(screen.queryByTitle("打开侧边对话 (Ctrl+;)")).toBeNull();
+      expect(screen.queryByTitle("侧边对话")).toBeNull();
 
       const emptyImGroup = screen.getByTestId("empty-im-session");
       expect(within(emptyImGroup).getByTestId("empty-im-group-avatar").getAttribute("data-group-avatar-shape")).toBe("circle");
@@ -287,7 +287,7 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       expect(screen.queryByTestId("header-im-group-avatar")).toBeNull();
       expect(screen.getByTestId("workbench-export-btn")).toBeTruthy();
       expect(screen.getByTestId("header-share-session-btn")).toBeTruthy();
-      expect(screen.getByTitle("打开侧边对话 (Ctrl+;)")).toBeTruthy();
+      expect(screen.getByTitle("侧边对话")).toBeTruthy();
       expect(screen.getByTestId("artifact-pane-header")).toBeTruthy();
     } finally {
       Object.defineProperty(window, "innerWidth", {

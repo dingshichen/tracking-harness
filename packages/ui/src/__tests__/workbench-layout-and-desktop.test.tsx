@@ -244,10 +244,10 @@ describe("packages/ui Workbench", () => {
     expect(useHarnessStore.getState().viewDensity).toBe("verbose");
 
     // 切换 Side Chat 抽屉
-    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    fireEvent.click(screen.getByTitle("侧边对话"));
     expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     expect(screen.queryByLabelText("右侧检查器")).toBeNull();
-    expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+    expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(420px,100%)]");
   });
 
   it("collapses outer navigation at 1024px and preserves the conversation and Side Chat", async () => {
@@ -270,7 +270,7 @@ describe("packages/ui Workbench", () => {
         expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       });
       expect(screen.getByTestId("main-conversation-column")).toBeTruthy();
-      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      fireEvent.click(screen.getByTitle("侧边对话"));
       expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     } finally {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
@@ -931,7 +931,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       assertSingleControlsAndClick(mainHeader, 2);
 
       // 3. 在折叠态下打开 Side Chat：控件迁移至 Side Chat 抽屉顶栏且保留拖拽属性与关闭按钮
-      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      fireEvent.click(screen.getByTitle("侧边对话"));
       const sideDrawer = screen.getByLabelText("侧边对话抽屉");
       const sideHeader = sideDrawer.querySelector("header") as HTMLElement;
       expect(sideHeader).toBeTruthy();
@@ -943,7 +943,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       fireEvent.click(within(sideHeader).getByRole("button", { name: "收起侧边对话" }));
       fireEvent.click(screen.getByTitle("展开右侧检查器"));
       expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
-      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      fireEvent.click(screen.getByTitle("侧边对话"));
       const sideHeaderReopened = screen.getByLabelText("侧边对话抽屉").querySelector("header") as HTMLElement;
       assertSingleControlsAndClick(sideHeaderReopened, 4);
 
@@ -961,7 +961,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       assertSingleControlsAndClick(compactMainHeader, 5);
 
       // 在 1024px 紧凑屏再次打开 Side Chat，主工作区不再重复渲染控件
-      fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+      fireEvent.click(screen.getByTitle("侧边对话"));
       const compactSideHeader = screen.getByLabelText("侧边对话抽屉").querySelector("header") as HTMLElement;
       assertSingleControlsAndClick(compactSideHeader, 6);
     } finally {
@@ -993,7 +993,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
     expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
 
     // 打开 Side Chat
-    fireEvent.click(screen.getByTitle("打开侧边对话 (Ctrl+;)"));
+    fireEvent.click(screen.getByTitle("侧边对话"));
     expect(screen.queryByTestId("desktop-window-controls")).toBeNull();
   });
 
@@ -1158,7 +1158,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       expect(previewBody.textContent).toContain("Prompt: [artifact] Produce architecture overview artifact");
 
       // 主对话列保持 420px 最小可用宽度且与同屏辅助面板互不挤压
-      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[420px]");
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(420px,100%)]");
 
       // 同屏切到 Diff Reviewer / Built-in Browser 时同样允许收缩而不强制溢出
       act(() => {
@@ -1938,23 +1938,23 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
         useHarnessStore.getState().setModalOpen("sideChat", true);
       });
       const desktopSideTitle = screen.getByTestId("side-chat-title");
-      expect(desktopSideTitle.textContent).toBe("侧边对话（独立上下文 · Ctrl+;）");
+      expect(desktopSideTitle.textContent).toBe("侧边对话");
       const desktopSideClose = screen.getByRole("button", { name: "收起侧边对话" });
       expect(desktopSideClose.getAttribute("data-icon")).toBe("panel-right-close");
 
-      // 3. 切到 1024px 紧凑屏：检查 Side Chat 精简标题、完整 tooltip 及左右抽屉遮罩半透明暗化
+      // 3. 切到 1024px 紧凑屏：检查侧边对话标题和三类抽屉的遮罩
       act(() => {
         Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
         resizeLayout?.();
       });
-      await waitFor(() => {
-        expect(screen.getByTestId("side-chat-title").textContent).toBe("侧边对话");
-      });
-      const compactSideTitle = screen.getByTestId("side-chat-title");
-      expect(compactSideTitle.parentElement?.getAttribute("title")).toBe("侧边对话（独立上下文 · Ctrl+;）");
+      const sideBackdrop = await screen.findByRole("button", { name: "关闭侧边对话遮罩" });
+      expect(screen.getByTestId("side-chat-title").textContent).toBe("侧边对话");
+      expect(screen.getByLabelText("侧边对话抽屉").className).toContain("fixed inset-y-0 right-0");
+      expect(sideBackdrop.className).toContain("bg-black/25");
+      fireEvent.click(sideBackdrop);
+      expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
 
-      // 关闭 Side Chat，分别打开紧凑左侧栏与右侧检查器验证遮罩暗化类
-      fireEvent.click(screen.getByRole("button", { name: "收起侧边对话" }));
+      // 分别打开紧凑左侧栏与右侧检查器验证遮罩暗化类
       fireEvent.click(screen.getByRole("button", { name: "展开左侧导航栏" }));
       const navBackdrop = screen.getByRole("button", { name: "关闭紧凑导航栏" });
       expect(navBackdrop.className).toContain("bg-black/25");

@@ -1,32 +1,23 @@
 import React, { useMemo, useState } from "react";
-import { Check, Lock, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { Lock, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import {
   normalizePermissionMode,
   normalizeToolPermissionRules,
   normalizeToolRulePatternList,
   PERMISSION_MODE_METADATA,
+  type HarnessSettingsPatch,
   type PermissionMode,
   type ToolPermissionDecision
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Button, Card, Input, Select } from "../primitives/index.js";
-import { formatPermissionModeLabel } from "../utils/labels.js";
 
-const ALL_MODES: Array<{ value: PermissionMode; label: string; hint: string }> =
-  PERMISSION_MODE_METADATA.map((item) => ({
-    value: item.value,
-    label: item.label,
-    hint: item.description
-  }));
-
-const SUGGESTED_PATTERNS = ["write_file", "edit_file", "execute", "delete", "browser_*", "web_search", "web_fetch", "web_*", "mcp__*"];
+const SUGGESTED_PATTERNS = ["write_file", "edit_file", "execute", "delete", "web_search", "web_fetch"];
 
 interface RuleBucketMeta {
   key: ToolPermissionDecision;
   shortLabel: string;
   title: string;
-  description: string;
-  placeholder: string;
   badgeClass: string;
 }
 
@@ -35,24 +26,18 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     key: "allow",
     shortLabel: "允许",
     title: "始终允许",
-    description: "匹配的工具跳过人工审批提示（仍受组织禁用列表约束）。",
-    placeholder: "例如 write_file, mcp__docs_*",
     badgeClass: "bg-accent-soft text-accent border border-subtle"
   },
   {
     key: "ask",
     shortLabel: "询问",
     title: "始终询问",
-    description: "即使处于自动或自动接受编辑模式，调用匹配工具前仍暂停等待人工审批。",
-    placeholder: "例如 execute, browser_*",
     badgeClass: "bg-elevated text-fg border border-strong"
   },
   {
     key: "deny",
     shortLabel: "拒绝",
     title: "始终拒绝",
-    description: "在所有模式下隐藏并阻止匹配工具（无法通过审批绕过）。",
-    placeholder: "例如 delete, mcp__*",
     badgeClass: "bg-status-danger-bg text-danger border border-danger/25"
   }
 ];
@@ -75,8 +60,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
   embedded = false,
   highlightedAnchor = null
 }) => {
-  const { settings, effectiveCatalog, authStatus, currentUser, updateSettings } = useHarnessStore();
-  const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
+  const { settings, effectiveCatalog, updateSettings } = useHarnessStore();
   const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
   const orgDeniedTools = effectiveCatalog?.policy?.deniedTools ?? [];
 
@@ -91,42 +75,25 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
     deny: ""
   });
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: "warning" | "error"; text: string } | null>(null);
 
   if (!settings) return null;
 
   const currentDefaultMode = normalizePermissionMode(settings.permissionMode ?? "auto");
 
-  const handleDefaultModeChange = async (nextMode: PermissionMode) => {
+  const savePermissions = async (patch: HarnessSettingsPatch, warning?: string) => {
     setFeedback(null);
     setBusy(true);
     try {
-      await updateSettings({ permissionMode: nextMode });
-      setFeedback({ ok: true, text: `默认权限模式已更新为「${formatPermissionModeLabel(nextMode)}」。` });
+      await updateSettings(patch);
+      if (warning) setFeedback({ kind: "warning", text: warning });
+      return true;
     } catch (err) {
       setFeedback({
-        ok: false,
+        kind: "error",
         text: err instanceof Error ? err.message : String(err)
       });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const commitRules = async (
-    nextRules: ReturnType<typeof normalizeToolPermissionRules>,
-    notice?: string
-  ) => {
-    setFeedback(null);
-    setBusy(true);
-    try {
-      await updateSettings({ toolPermissionRules: nextRules });
-      if (notice) setFeedback({ ok: true, text: notice });
-    } catch (err) {
-      setFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : String(err)
-      });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -148,15 +115,11 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       deny: bucket === "deny" ? mergedBucket : rules.deny.filter((item) => !addedSet.has(item))
     });
 
-    setDrafts((prev) => ({ ...prev, [bucket]: "" }));
-    const blockedByOrg =
-      bucket === "allow" ? incoming.filter((p) => orgDeniedTools.includes(p)) : [];
-    const bucketLabel = RULE_BUCKETS.find((b) => b.key === bucket)?.shortLabel ?? bucket;
-    const notice =
-      blockedByOrg.length > 0
-        ? `已保存规则（${incoming.join(", ")}），但组织策略禁用列表仍拦截：${blockedByOrg.join(", ")}。`
-        : `已更新「${bucketLabel}」规则列表（${incoming.join(", ")}）。`;
-    await commitRules(nextRules, notice);
+    const blockedByOrg = bucket === "allow" ? incoming.filter((p) => orgDeniedTools.includes(p)) : [];
+    const warning = blockedByOrg.length > 0 ? `组织策略仍会拦截：${blockedByOrg.join(", ")}。` : undefined;
+    if (await savePermissions({ toolPermissionRules: nextRules }, warning)) {
+      setDrafts((prev) => ({ ...prev, [bucket]: "" }));
+    }
   };
 
   const handleRemoveRule = async (bucket: ToolPermissionDecision, pattern: string) => {
@@ -164,8 +127,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       ...rules,
       [bucket]: rules[bucket].filter((item) => item !== pattern)
     });
-    const bucketLabel = RULE_BUCKETS.find((b) => b.key === bucket)?.shortLabel ?? bucket;
-    await commitRules(nextRules, `已从「${bucketLabel}」规则中移除「${pattern}」。`);
+    await savePermissions({ toolPermissionRules: nextRules });
   };
 
   return (
@@ -180,28 +142,21 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       }
     >
       {!embedded && (
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-              <Shield className="h-3.5 w-3.5 text-accent" />
-              <span>权限与工具规则</span>
-            </h3>
-            <p className="mt-0.5 text-[11px] text-fg-secondary">
-              配置默认执行权限模式与按工具粒度的允许 / 询问 / 拒绝规则（支持 * 通配符匹配）。
-            </p>
-          </div>
-        </div>
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+          <Shield className="h-3.5 w-3.5 text-accent" />
+          权限与工具规则
+        </h3>
       )}
 
       {feedback && (
         <div
+          role="alert"
           data-testid="settings-permissions-feedback"
-          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] ${
-            feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-danger"
+          className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+            feedback.kind === "warning" ? "bg-status-warn-bg text-status-warn-fg" : "bg-danger/10 text-danger"
           }`}
         >
-          {feedback.ok && <Check className="h-3 w-3 shrink-0 text-accent" />}
-          <span>{feedback.text}</span>
+          {feedback.text}
         </div>
       )}
 
@@ -213,17 +168,9 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
         className={highlightedAnchor === "permissions-default-mode" ? "ring-2 ring-accent/50 transition" : ""}
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <label
-              htmlFor="settings-default-permission-mode"
-              className="block text-xs font-medium"
-            >
-              默认权限模式
-            </label>
-            <p className="mt-0.5 text-[11px] text-fg-muted">
-              {ALL_MODES.find((m) => m.value === currentDefaultMode)?.hint}
-            </p>
-          </div>
+          <label htmlFor="settings-default-permission-mode" className="text-xs font-medium">
+            默认权限模式
+          </label>
           <Select
             ref={permissionModeSelectRef}
             id="settings-default-permission-mode"
@@ -231,10 +178,10 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
             aria-label="默认权限模式"
             disabled={busy}
             value={currentDefaultMode}
-            onChange={(e) => void handleDefaultModeChange(e.target.value as PermissionMode)}
+            onChange={(e) => void savePermissions({ permissionMode: e.target.value as PermissionMode })}
             className="shrink-0"
           >
-            {ALL_MODES.map((m) => {
+            {PERMISSION_MODE_METADATA.map((m) => {
               const policyLocked = Boolean(allowedModes && !allowedModes.includes(m.value));
               return (
                 <option key={m.value} value={m.value} disabled={policyLocked}>
@@ -248,7 +195,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
       </Card>
 
       {/* Organization Enforced Denylist (Read-only) */}
-      {(isControlCenterMode || orgDeniedTools.length > 0) && (
+      {orgDeniedTools.length > 0 && (
         <Card
           data-testid="settings-org-denied-tools"
           data-setting-anchor="permissions-org-denied"
@@ -256,33 +203,22 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
           padding="sm"
           className={`space-y-2 ${highlightedAnchor === "permissions-org-denied" ? "ring-2 ring-accent/50 transition" : ""}`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-medium">
-              <Lock className="h-3.5 w-3.5 text-danger" />
-              <span>组织策略禁用列表（只读）</span>
-            </div>
-            <span className="text-[10px] text-fg-muted">
-              在全部执行模式下均强制生效，无法绕过
-            </span>
+          <div className="flex items-center gap-1.5 text-xs font-medium">
+            <Lock className="h-3.5 w-3.5 text-danger" />
+            <span>组织策略禁用列表</span>
           </div>
-          {orgDeniedTools.length > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              {orgDeniedTools.map((pattern) => (
-                <span
-                  key={pattern}
-                  data-testid="settings-org-denied-tool-pill"
-                  className="font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] bg-status-danger-bg text-danger border border-danger/25"
-                >
-                  <ShieldAlert className="h-3 w-3" />
-                  <span>{pattern}</span>
-                </span>
-              ))}
-            </div>
-          ) : (
-            <p className="text-[11px] text-fg-muted">
-              当前组织策略未禁用任何工具。
-            </p>
-          )}
+          <div className="flex flex-wrap gap-1.5">
+            {orgDeniedTools.map((pattern) => (
+              <span
+                key={pattern}
+                data-testid="settings-org-denied-tool-pill"
+                className="font-code inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] bg-status-danger-bg text-danger border border-danger/25"
+              >
+                <ShieldAlert className="h-3 w-3" />
+                <span>{pattern}</span>
+              </span>
+            ))}
+          </div>
         </Card>
       )}
 
@@ -294,14 +230,9 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
         padding="sm"
         className={`space-y-2.5 ${highlightedAnchor === "permissions-tool-rules" ? "ring-2 ring-accent/50 transition" : ""}`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-medium">
-            <ShieldCheck className="h-3.5 w-3.5 text-accent" />
-            <span>按工具权限规则</span>
-          </div>
-          <span className="text-[10px] text-fg-muted">
-            优先级：组织拒绝 &gt; 个人拒绝 &gt; 个人询问 &gt; 个人允许
-          </span>
+        <div className="flex items-center gap-1.5 text-xs font-medium">
+          <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+          <span>按工具权限规则</span>
         </div>
 
         <div className="space-y-2.5">
@@ -315,14 +246,9 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                 padding="none"
                 className="space-y-2 rounded-lg p-2.5"
               >
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <span className="text-xs font-medium">{bucket.title}</span>
-                  <span className="text-[10px] text-fg-muted">
-                    {bucket.description}
-                  </span>
-                </div>
+                <span className="block text-xs font-medium">{bucket.title}</span>
 
-                {list.length > 0 ? (
+                {list.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
                     {list.map((pattern) => (
                       <span
@@ -342,10 +268,6 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                       </span>
                     ))}
                   </div>
-                ) : (
-                  <div className="text-[11px] text-fg-muted">
-                    暂未配置「{bucket.shortLabel}」规则。
-                  </div>
                 )}
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -354,7 +276,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                     disabled={busy}
                     data-testid={`tool-rule-input-${bucket.key}`}
                     aria-label={`${bucket.title}工具匹配模式`}
-                    placeholder={bucket.placeholder}
+                    placeholder="工具名称"
                     value={drafts[bucket.key]}
                     onChange={(e) =>
                       setDrafts((prev) => ({ ...prev, [bucket.key]: e.target.value }))
@@ -383,7 +305,6 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                  <span className="text-fg-muted">快捷添加：</span>
                   {SUGGESTED_PATTERNS.map((preset) => (
                     <button
                       key={preset}

@@ -444,6 +444,38 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     myUsageView.unmount();
   });
 
+  it("keeps personal quotas quiet when empty and shows progress after refresh (#452)", async () => {
+    const dashboard = await makeMockAdminClient().getUsageDashboard({ range: "30d" });
+    const getMyUsage = vi.fn(async (range: "today" | "7d" | "30d" = "30d") => ({
+      dashboard: { ...dashboard, range },
+      logs: []
+    }));
+    const getMyQuotas = vi.fn(async () => [{
+      quotaId: "q-user-1",
+      targetType: "user" as const,
+      targetId: "u-member",
+      period: "monthly" as const,
+      usedCostUsd: 4,
+      maxCostUsd: 5,
+      usedTokens: 8000,
+      maxTotalTokens: 10000,
+      utilizationRatio: 0.8
+    }]).mockResolvedValueOnce([]);
+    render(<MyUsageView client={makeMockAdminClient({ getMyUsage, getMyQuotas })} />);
+
+    expect(await screen.findByText("我的请求总数")).toBeTruthy();
+    expect(screen.getByText("配额使用进度")).toBeTruthy();
+    expect(screen.queryByText("当前组织暂未设置个人或组织配额上限")).toBeNull();
+    expect(screen.queryByText("个人配额")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新个人用量" }));
+    expect(await screen.findByText("个人配额")).toBeTruthy();
+    expect(screen.getByText("80%")).toBeTruthy();
+    expect(screen.getByText("Token：8.0K / 10.0K")).toBeTruthy();
+    expect(getMyUsage.mock.calls).toEqual([["30d"], ["30d"]]);
+    expect(getMyQuotas).toHaveBeenCalledTimes(2);
+  });
+
   it("omits whitepaper implementation details and capability checklists across admin views (#186)", async () => {
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),

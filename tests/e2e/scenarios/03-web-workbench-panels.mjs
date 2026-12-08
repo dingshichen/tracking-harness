@@ -190,7 +190,7 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       await page.waitForTimeout(250);
       const codeDiffHeaderCheck = await assertDiffHeaderSingleLine(page, "07-code-files-diff-1440");
 
-      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await page.locator('button[title="侧边对话"]').click();
       const sideDrawer07 = page.locator('aside[aria-label="侧边对话抽屉"]');
       await sideDrawer07.waitFor({ state: "visible", timeout: 5_000 });
       await filesPane.waitFor({ state: "visible", timeout: 3_000 });
@@ -732,7 +732,7 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       });
 
       await page.keyboard.press("Control+KeyO");
-      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await page.locator('button[title="侧边对话"]').click();
       await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
       await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').fill("Layout draft must remain editable");
       const mainSend = page.getByRole("button", { name: "发送消息" });
@@ -1059,13 +1059,13 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
         throw new Error(`切回 RightInspector 后 ContextRingGauge aria-label 未更新: ${ringLabelAfterSwitch}`);
       }
 
-      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await page.locator('button[title="侧边对话"]').click();
       await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
       await page.locator('aside[aria-label="左侧导航栏"] button[title="打开/关闭右侧检查器"]').click();
       await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
       await rightInspector.waitFor({ state: "visible", timeout: 3_000 });
 
-      await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+      await page.locator('button[title="侧边对话"]').click();
       await sideDrawer.waitFor({ state: "visible", timeout: 3_000 });
       await page.getByRole("button", { name: "展开右侧检查器", exact: true }).click();
       await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
@@ -1297,6 +1297,59 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       await page.keyboard.press("Control+`");
       await page.locator('section[aria-label="终端"]').waitFor({ state: "hidden", timeout: 5_000 });
 
+      // #464：覆盖抽屉不占宽；1024px 保留文件树，900px 只按原有宽度预算收起文件树。
+      const sideDrawer = page.getByLabel("侧边对话抽屉");
+      const sideBackdrop = page.getByRole("button", { name: "关闭侧边对话遮罩" });
+      const files = page.getByRole("region", { name: "文件浏览" });
+      let compactSideScreenshot;
+      for (const width of [1024, 900]) {
+        await page.setViewportSize({ width, height: 768 });
+        const fileState = width === 1024 ? "visible" : "hidden";
+        await files.waitFor({ state: fileState });
+        const before = await mainCol.boundingBox();
+        await page.keyboard.press("Control+Semicolon");
+        await sideDrawer.waitFor({ state: "visible", timeout: 5_000 });
+        await sideBackdrop.waitFor({ state: "visible" });
+        const measuredFileState = await page.locator('section[aria-label="文件浏览"]').isVisible();
+        if (measuredFileState !== (fileState === "visible") || !(await page.locator('section[aria-label="Diff 审查"]').isVisible())) {
+          throw new Error(`${width}px 打开侧边对话后其他面板状态发生变化`);
+        }
+        if (!(await sideDrawer.getByRole("textbox", { name: "输入侧边追问" }).evaluate((input) => input === document.activeElement))) {
+          throw new Error(`${width}px 打开侧边对话后未将焦点移入抽屉`);
+        }
+        const check = await mainCol.evaluate((col) => {
+          const rect = col.getBoundingClientRect();
+          const withinColumn = (selector) => {
+            const item = col.querySelector(selector)?.getBoundingClientRect();
+            return Boolean(item && item.width > 0 && item.left >= rect.left - 1 && item.right <= rect.right + 1);
+          };
+          const composer = col.querySelector('[data-testid="composer-input"]')?.getBoundingClientRect();
+          const add = col.querySelector('[aria-label="添加上下文"]')?.getBoundingClientRect();
+          const drawer = document.querySelector('aside[aria-label="侧边对话抽屉"]');
+          return {
+            width: rect.width,
+            visibleWidth: Math.min(rect.right, innerWidth, col.parentElement.getBoundingClientRect().right) - Math.max(rect.left, 0),
+            drawerPosition: drawer && getComputedStyle(drawer).position,
+            pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            composerAligned: Boolean(composer && add && composer.width > 180 && composer.left >= add.right && composer.bottom >= add.top && composer.top <= add.bottom),
+            statusFits: ['[aria-label="当前模型"]', '[data-testid="composer-permission-mode-trigger"]', '[data-testid="context-ring-gauge"]'].every(withinColumn)
+          };
+        });
+        if (!before || Math.abs(check.width - before.width) > 1 || check.visibleWidth < 419 ||
+            check.drawerPosition !== "fixed" || check.pageOverflow > 0 || !check.composerAligned || !check.statusFits) {
+          throw new Error(`${width}px 侧边对话覆盖时主列或输入区异常: ${JSON.stringify({ before, check })}`);
+        }
+        if (width === 1024) {
+          compactSideScreenshot = await snap(page, "09d-compact-1024-sidechat-files-diff.png");
+          await sideBackdrop.click({ position: { x: 20, y: 150 } });
+        } else {
+          await page.keyboard.press("Escape");
+        }
+        await sideDrawer.waitFor({ state: "hidden", timeout: 5_000 });
+      }
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await files.waitFor({ state: "visible" });
+
       // 清理临时开启的文件与 Diff 面板
       await page.locator('section[aria-label="Diff 审查"] button[aria-label="关闭 Diff 审查"]').click();
       await page.locator('section[aria-label="文件浏览"] button[aria-label="关闭文件浏览"]').click();
@@ -1304,6 +1357,7 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       return {
         screenshot,
         emptyWelcomeScreenshot,
+        compactSideScreenshot,
         verboseScrolledScreenshot,
         telemetry,
         verboseLongLineChecks,

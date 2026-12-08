@@ -82,7 +82,6 @@ export const WORKBENCH_LAYOUT_WIDTHS = {
   rightInspector: 308,
   threadWide: 340,
   sideChatWide: 360,
-  sideChatCompact: 280,
   fileTree: 288,
   minConversation: 420,
   minRightSplit: 260
@@ -143,11 +142,7 @@ export function resolveWorkspacePaneLayout(
   const renderRightInspectorInline =
     !compactWorkspace && !sideChatOpen && rightInspectorOpen;
 
-  const sideChatWidth = sideChatOpen
-    ? compactWorkspace
-      ? WORKBENCH_LAYOUT_WIDTHS.sideChatCompact
-      : WORKBENCH_LAYOUT_WIDTHS.sideChatWide
-    : 0;
+  const sideChatWidth = !compactWorkspace && sideChatOpen ? WORKBENCH_LAYOUT_WIDTHS.sideChatWide : 0;
 
   const threadWidth =
     !compactWorkspace && !sideChatOpen && input.threadOpen
@@ -163,13 +158,12 @@ export function resolveWorkspacePaneLayout(
 
   let availableMainWidthPx = computeMainWidth(renderLeftSidebarInline);
 
-  const effectiveShowFiles = showFiles && !(compactWorkspace && sideChatOpen);
   const requiredCoreMainWidth =
     WORKBENCH_LAYOUT_WIDTHS.minConversation +
     (hasRightSplit ? WORKBENCH_LAYOUT_WIDTHS.minRightSplit : 0);
   const requiredTargetWidth =
     requiredCoreMainWidth +
-    (effectiveShowFiles ? WORKBENCH_LAYOUT_WIDTHS.fileTree : 0);
+    (showFiles ? WORKBENCH_LAYOUT_WIDTHS.fileTree : 0);
 
   // 优先收敛左侧导航栏（保留顶栏展开按钮供按需呼出），保全已显式打开的文件树与右侧分屏面板
   if (renderLeftSidebarInline && availableMainWidthPx < requiredTargetWidth) {
@@ -181,7 +175,7 @@ export function resolveWorkspacePaneLayout(
   const requiredWithFilesWidth =
     requiredCoreMainWidth + WORKBENCH_LAYOUT_WIDTHS.fileTree;
   const renderFilesPane =
-    effectiveShowFiles && availableMainWidthPx >= requiredWithFilesWidth;
+    showFiles && availableMainWidthPx >= requiredWithFilesWidth;
 
   return {
     renderLeftSidebarInline,
@@ -710,6 +704,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const isAnyPaneExpanded = effectiveExpandedPane !== null;
   const isImLibraryExpanded = effectiveExpandedPane === "im-library";
   const isMainAreaExpanded = isAnyPaneExpanded && !isImLibraryExpanded;
+  const compactSideChatOpen = compactWorkspace && effectiveSideChatOpen && !isMainAreaExpanded;
+  const sideChatTriggerRef = useRef<HTMLButtonElement>(null);
+  const wasCompactSideChatOpen = useRef(false);
+  useEffect(() => {
+    if (wasCompactSideChatOpen.current && !compactSideChatOpen && document.activeElement === document.body) {
+      sideChatTriggerRef.current?.focus({ preventScroll: true });
+    }
+    wasCompactSideChatOpen.current = compactSideChatOpen;
+  }, [compactSideChatOpen]);
 
   const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
     viewportWidth,
@@ -781,7 +784,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const [deferredLeftOverlayOpen, setDeferredLeftOverlayOpen] = useState(false);
   const leftSidebarVisibleAnywhere =
     renderLeftSidebarInline ||
-    (compactWorkspace && leftSidebarOpen) ||
+    (compactWorkspace && leftSidebarOpen && !compactSideChatOpen) ||
     (leftSidebarDeferredByWidth && deferredLeftOverlayOpen);
 
   useEffect(() => {
@@ -1158,7 +1161,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       className="flex h-screen w-screen overflow-hidden bg-canvas text-fg"
     >
       {renderLeftSidebarInline && <LeftSidebar />}
-      {((compactWorkspace && leftSidebarOpen) ||
+      {((compactWorkspace && leftSidebarOpen && !compactSideChatOpen) ||
         (leftSidebarDeferredByWidth && deferredLeftOverlayOpen)) && (
         <>
           <button
@@ -1187,6 +1190,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         className="relative flex min-w-0 flex-1 overflow-hidden"
       >
       <main
+        inert={compactSideChatOpen}
         className={`flex min-w-0 flex-1 flex-col overflow-hidden ${
           isImLibraryExpanded ? "hidden" : ""
         }`}
@@ -1417,7 +1421,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 variant={sideChatOpen ? "soft" : "ghost"}
                 size="xs"
                 pill
-                title="打开侧边对话 (Ctrl+;)"
+                ref={sideChatTriggerRef}
+                title="侧边对话"
+                aria-expanded={effectiveSideChatOpen}
                 onClick={() => setModalOpen("sideChat", !sideChatOpen)}
                 className="px-2.5 py-1 font-normal"
               >
@@ -1512,7 +1518,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 className={
                   isMainAreaExpanded
                     ? "hidden"
-                    : "relative flex min-w-[420px] flex-1 flex-col overflow-hidden"
+                    : "relative flex min-w-[min(420px,100%)] flex-1 flex-col overflow-hidden"
                 }
               >
                 {isFileDragOver && (
@@ -1694,7 +1700,18 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       </main>
 
       {isMainAreaExpanded ? null : effectiveSideChatOpen ? (
-        <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
+        <>
+          {compactWorkspace && (
+            <button
+              type="button"
+              aria-label="关闭侧边对话遮罩"
+              tabIndex={-1}
+              className="fixed inset-0 z-40 cursor-default bg-black/25 backdrop-blur-[1px] transition-opacity"
+              onClick={() => setModalOpen("sideChat", false)}
+            />
+          )}
+          <SideChatDrawer platformBridge={platformBridge} compact={compactWorkspace} />
+        </>
       ) : isImSession ? (
         compactWorkspace ? (
           <>

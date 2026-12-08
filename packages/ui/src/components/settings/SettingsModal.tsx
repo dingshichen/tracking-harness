@@ -311,7 +311,11 @@ export const SettingsModal: React.FC = () => {
         return isControlCenterMode ? (
           <ControlCenterProvidersSection highlightedAnchor={highlightedAnchor} />
         ) : (
-          <StandaloneProvidersPanel modalOpen={settingsModalOpen} />
+          <StandaloneProvidersPanel
+            modalOpen={settingsModalOpen}
+            onOpenGateway={() => handleSelectMenu("gateway")}
+            highlightedAnchor={highlightedAnchor}
+          />
         );
       case "permissions":
         return (
@@ -435,10 +439,7 @@ export const SettingsModal: React.FC = () => {
           />
         ) : (
           <div>
-            <SettingsPanelHeader
-              title={activeMenuMeta.title}
-              description={activeMenuMeta.description}
-            />
+            <SettingsPanelHeader title={activeMenuMeta.title} />
             {renderActivePanel()}
           </div>
         )}

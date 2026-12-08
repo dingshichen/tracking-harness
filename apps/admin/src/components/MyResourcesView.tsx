@@ -38,6 +38,9 @@ export const MyResourcesView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const models = catalog?.models;
+  const deniedTools = catalog?.policy.deniedTools;
+
   return (
     <div className="space-y-4" data-testid="portal-my-resources-view">
       <div className="flex items-center justify-between">
@@ -60,14 +63,10 @@ export const MyResourcesView: React.FC<{
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <PanelCard title={`已授权的组织模型 (${catalog?.models.length ?? 0})`}>
-          {!catalog || catalog.models.length === 0 ? (
-            <div className="py-4 text-center text-xs text-fg-muted">
-              暂未分配可用组织模型，请联系组织管理员
-            </div>
-          ) : (
+        <PanelCard title={models?.length ? `已授权的组织模型 (${models.length})` : "已授权的组织模型"}>
+          {models?.length ? (
             <div className="space-y-2">
-              {catalog.models.map((m) => (
+              {models.map((m) => (
                 <div
                   key={m.id}
                   className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
@@ -87,7 +86,7 @@ export const MyResourcesView: React.FC<{
                 </div>
               ))}
             </div>
-          )}
+          ) : null}
         </PanelCard>
 
         <PanelCard title="组织安全策略摘要">
@@ -108,24 +107,22 @@ export const MyResourcesView: React.FC<{
                   ))}
                 </div>
               </div>
-              <div className="rounded-xl px-3 py-2 bg-sidebar">
-                <div className="mb-1 text-[11px] text-fg-muted">
-                  组织强制禁用工具（不可被个人放行）
-                </div>
-                {(catalog.policy.deniedTools?.length ?? 0) > 0 ? (
+              {deniedTools?.length ? (
+                <div className="rounded-xl px-3 py-2 bg-sidebar">
+                  <div className="mb-1 text-[11px] text-fg-muted">
+                    组织强制禁用工具（不可被个人放行）
+                  </div>
                   <div className="flex flex-wrap gap-1" data-testid="my-resources-denied-tools">
-                    {(catalog.policy.deniedTools ?? []).map((pattern) => (
+                    {deniedTools.map((pattern) => (
                       <StatusBadge key={pattern} tone="danger" label={pattern} />
                     ))}
                   </div>
-                ) : (
-                  <span className="text-fg-muted">未配置强制禁用工具</span>
-                )}
-              </div>
+                </div>
+              ) : null}
               {catalog.policy.systemInstructionsPrefix && (
                 <div className="rounded-xl px-3 py-2 bg-sidebar">
                   <div className="mb-1 text-[11px] text-fg-muted">
-                    组织统一系统指令前缀
+                    组织统一系统指令
                   </div>
                   <div className="font-code text-[11px] whitespace-pre-wrap">
                     {catalog.policy.systemInstructionsPrefix}
@@ -133,11 +130,7 @@ export const MyResourcesView: React.FC<{
                 </div>
               )}
             </div>
-          ) : (
-            <div className="py-4 text-center text-xs text-fg-muted">
-              暂无策略信息
-            </div>
-          )}
+          ) : null}
         </PanelCard>
       </div>
     </div>

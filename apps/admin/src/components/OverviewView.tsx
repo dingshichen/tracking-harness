@@ -3,11 +3,7 @@ import { RefreshCw } from "lucide-react";
 import type { AdminOverviewStats } from "@tracking-harness/protocol";
 import { Button } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import {
-  formatProviderTypeLabel,
-  formatQuotaPeriodLabel,
-  formatQuotaTargetTypeLabel
-} from "../utils/labels.js";
+import { formatQuotaPeriodLabel, formatQuotaTargetTypeLabel } from "../utils/labels.js";
 import { PanelCard, StatCard, StatusBadge, formatTokens, formatUsd } from "./AdminPrimitives.js";
 
 /**
@@ -89,7 +85,7 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <PanelCard title="模型网关健康度">
+            <PanelCard title="模型调用">
               {data.modelHealth.length === 0 ? (
                 <div data-testid="admin-overview-model-health-empty" className="py-3" />
               ) : (
@@ -98,7 +94,6 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                     <thead>
                       <tr className="text-fg-muted border-b border-subtle">
                         <th className="py-2 pr-3 font-medium">模型</th>
-                        <th className="py-2 pr-3 font-medium">协议</th>
                         <th className="py-2 pr-3 font-medium">请求/错误</th>
                         <th className="py-2 pr-3 font-medium">成功率</th>
                         <th className="py-2 font-medium">均耗</th>
@@ -111,9 +106,6 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
                           className="border-b border-subtle"
                         >
                           <td className="py-2 pr-3 font-medium">{m.label}</td>
-                          <td className="py-2 pr-3">
-                            <StatusBadge tone="neutral" label={formatProviderTypeLabel(m.providerType)} />
-                          </td>
                           <td className="font-code py-2 pr-3">
                             {m.requests} / {m.errorCount}
                           </td>
@@ -132,15 +124,8 @@ export const OverviewView: React.FC<{ client: AdminControlCenterClient }> = ({ c
               )}
             </PanelCard>
 
-            <PanelCard
-              title="配额使用预警"
-              subtitle="达到或接近上限（>= 80%）的组织/成员/模型配额规则"
-            >
-              {data.quotaWarnings.length === 0 ? (
-                <div className="py-6 text-center text-xs text-fg-muted">
-                  当前无高水位配额预警
-                </div>
-              ) : (
+            <PanelCard title="配额使用预警">
+              {data.quotaWarnings.length === 0 ? null : (
                 <div className="space-y-2.5">
                   {data.quotaWarnings.map((w) => {
                     const pct = Math.round(w.utilizationRatio * 100);

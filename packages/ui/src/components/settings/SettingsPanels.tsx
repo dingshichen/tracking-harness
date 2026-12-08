@@ -1,23 +1,18 @@
 import React, { useEffect, useState } from "react";
 import { Loader2, SlidersHorizontal } from "lucide-react";
 import { useHarnessStore } from "../../store/useHarnessStore.js";
+import { Button } from "../../primitives/index.js";
 import { CustomizeMemorySection, CustomizeSkillsSection } from "../CustomizeSections.js";
 import { LocalProvidersManager } from "../LocalProvidersManager.js";
 
 /**
- * 右侧面板统一标题栏：展示分类名称与简明说明。
+ * 右侧面板统一标题栏。
  *
  * @author ding.shichen
  */
-export const SettingsPanelHeader: React.FC<{
-  title: string;
-  description: string;
-}> = ({ title, description }) => (
+export const SettingsPanelHeader: React.FC<{ title: string }> = ({ title }) => (
   <div className="mb-4 border-b border-subtle pb-3">
     <h3 className="text-sm font-semibold text-fg">{title}</h3>
-    {description.trim().length > 0 && (
-      <p className="mt-0.5 text-[11px] text-fg-secondary">{description}</p>
-    )}
   </div>
 );
 
@@ -28,18 +23,27 @@ export const SettingsPanelHeader: React.FC<{
  */
 export const StandaloneProvidersPanel: React.FC<{
   modalOpen: boolean;
-}> = ({ modalOpen }) => {
-  const settings = useHarnessStore((s) => s.settings);
+  onOpenGateway: () => void;
+  highlightedAnchor?: string | null;
+}> = ({ modalOpen, onOpenGateway, highlightedAnchor = null }) => {
+  const hasSettings = useHarnessStore((s) => Boolean(s.settings));
 
-  if (!settings) {
+  if (!hasSettings) {
     return (
-      <div className="rounded-xl border border-dashed border-strong bg-sidebar/50 px-3.5 py-4 text-[11px] text-fg-muted">
-        当前尚未连接到本地守护进程或网关，请先前往「网关与连接」建立连接后再配置模型供应商。
-      </div>
+      <Button type="button" variant="secondary" size="xs" onClick={onOpenGateway}>
+        网关与连接
+      </Button>
     );
   }
 
-  return <LocalProvidersManager mode="standalone" modalOpen={modalOpen} />;
+  return (
+    <div
+      data-setting-anchor="providers-local-custom"
+      className={highlightedAnchor === "providers-local-custom" ? "rounded-xl ring-2 ring-accent/50 transition" : undefined}
+    >
+      <LocalProvidersManager mode="standalone" modalOpen={modalOpen} />
+    </div>
+  );
 };
 
 /**

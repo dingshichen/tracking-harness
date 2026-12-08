@@ -680,7 +680,7 @@ export const SearchModal: React.FC = () => {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleInputKeyDown}
-          placeholder="搜索对话标题、消息内容、工具输出或产物..."
+          placeholder="搜索"
           className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none bg-composer border border-subtle text-fg"
         />
         {query.length > 0 && (
@@ -730,10 +730,8 @@ export const SearchModal: React.FC = () => {
         </button>
       </div>
 
-      {trimmedQuery && (
-        <div
-          className="mb-2 flex items-center justify-between text-[11px] text-fg-muted"
-        >
+      {trimmedQuery && (loading || error || total > 0) && (
+        <div className="mb-2 flex items-center justify-between text-[11px] text-fg-muted">
           <span role="status" aria-live="polite">
             {loading
               ? "正在搜索对话..."
@@ -762,21 +760,10 @@ export const SearchModal: React.FC = () => {
       )}
 
       {!trimmedQuery ? (
-        <div className="space-y-1">
-          <div
-            className="mb-1.5 flex items-center justify-between px-1 text-[11px] text-fg-muted"
-          >
-            <span>最近对话</span>
-            <span>支持检索标题、消息、工具与产物</span>
-          </div>
-          {recentSessions.length === 0 ? (
-            <div
-              className="rounded-xl px-3 py-6 text-center text-xs text-fg-muted"
-            >
-              暂无对话。
-            </div>
-          ) : (
-            recentSessions.map((s, idx) => (
+        recentSessions.length > 0 && (
+          <div className="space-y-1">
+            <div className="mb-1.5 px-1 text-[11px] text-fg-muted">最近对话</div>
+            {recentSessions.map((s, idx) => (
               <button
                 key={s.id}
                 type="button"
@@ -800,17 +787,18 @@ export const SearchModal: React.FC = () => {
                   )}
                 </div>
               </button>
-            ))
-          )}
-        </div>
+            ))}
+          </div>
+        )
       ) : (
         <div className="space-y-2" data-testid="search-results-list">
-          {!loading && !error && results.length === 0 && (
+          {!loading && !error && searchedQuery === trimmedQuery && results.length === 0 && (
             <div
               data-testid="search-empty-state"
+              role="status"
               className="rounded-xl px-3 py-6 text-center text-xs bg-sidebar border border-subtle text-fg-muted"
             >
-              未找到与“{trimmedQuery}”匹配的对话、消息、工具或产物。
+              未找到
             </div>
           )}
 

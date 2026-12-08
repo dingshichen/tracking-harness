@@ -69,12 +69,19 @@ export const SideChatDrawer: React.FC<{
     };
   }, []);
 
-  // 抽屉非模态，但 Esc 应可收起；浮层（+/slash/@）若已消费 Esc 会 stopPropagation，模态弹窗打开时让位给弹窗。
+  useEffect(() => {
+    if (compact && sideChatOpen) inputRef.current?.focus({ preventScroll: true });
+  }, [compact, sideChatOpen]);
+
+  // 浮层和模态弹窗优先处理 Esc。
   useEffect(() => {
     if (!sideChatOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[data-modal-backdrop="true"]')) return;
-      if (e.key === "Escape") setModalOpen("sideChat", false);
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      if (document.querySelector(
+        '[data-modal-backdrop="true"], [data-context-menu-portal="true"], [data-floating-portal="true"]'
+      )) return;
+      setModalOpen("sideChat", false);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -139,6 +146,8 @@ export const SideChatDrawer: React.FC<{
 
   return (
     <aside
+      role={compact ? "dialog" : undefined}
+      aria-modal={compact || undefined}
       aria-label="侧边对话抽屉"
       onContextMenu={(e) => {
         if (!ctxMenu) return;
@@ -164,7 +173,7 @@ export const SideChatDrawer: React.FC<{
         ];
         ctxMenu.openContextMenu(e, items);
       }}
-      className={`flex h-full ${compact ? "w-[280px]" : "w-[360px]"} shrink-0 flex-col bg-elevated border-l border-subtle shadow-popover`}
+      className={`flex h-full ${compact ? "fixed inset-y-0 right-0 z-50 w-[280px] max-w-full" : "w-[360px]"} shrink-0 flex-col bg-elevated border-l border-subtle shadow-popover`}
     >
       <header
         data-tauri-drag-region
@@ -172,14 +181,13 @@ export const SideChatDrawer: React.FC<{
       >
         <div
           className="flex min-w-0 items-center gap-2 text-xs font-semibold"
-          title="侧边对话（独立上下文 · Ctrl+;）"
         >
           <MessageSquareDashed
             className="h-4 w-4 shrink-0 text-accent"
             aria-hidden="true"
           />
           <span data-testid="side-chat-title" className="truncate">
-            {compact ? "侧边对话" : "侧边对话（独立上下文 · Ctrl+;）"}
+            侧边对话
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -201,7 +209,7 @@ export const SideChatDrawer: React.FC<{
           <Button
             variant="ghost"
             size="iconXs"
-            title="收起侧边对话 (Esc)"
+            title="收起侧边对话"
             aria-label="收起侧边对话"
             data-icon="panel-right-close"
             onClick={() => setModalOpen("sideChat", false)}

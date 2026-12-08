@@ -8,7 +8,8 @@ import {
 } from "@tracking-harness/protocol";
 import {
   FLOATING_MENU_SURFACE_CLASS,
-  FloatingMenuPortal
+  FloatingMenuPortal,
+  getFloatingOptionItemClass
 } from "../primitives/FloatingMenu.js";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 
@@ -39,8 +40,7 @@ function findNextEnabledIndex(
 }
 
 /**
- * 对齐 Claude Desktop 的五档执行权限模式富下拉选择器：
- * 展示分组标题「模式」、各模式简体中文名与副标题说明、「推荐」徽标、选中对勾以及右侧 1~5 数字快选提示。
+ * 五档执行权限模式选择器，保留键盘快选与组织策略限制。
  *
  * @author ding.shichen
  */
@@ -182,7 +182,7 @@ export const PermissionModeMenu: React.FC<PermissionModeMenuProps> = ({
         data-testid="composer-permission-mode-trigger"
         data-select-trigger="true"
         data-value={normalizedValue}
-        title="切换执行模式（Shift+Tab）"
+        title="权限模式（Shift+Tab）"
         onClick={(e) => {
           e.stopPropagation();
           if (disabled) return;
@@ -202,8 +202,6 @@ export const PermissionModeMenu: React.FC<PermissionModeMenuProps> = ({
         anchorRef={triggerRef}
         onClose={closeMenu}
         placement="top-start"
-        matchTriggerWidth={false}
-        minWidthFloor={276}
         deps={[normalizedValue, allowedModes]}
       >
         {({ menuRef, style: menuStyle }) => (
@@ -215,88 +213,47 @@ export const PermissionModeMenu: React.FC<PermissionModeMenuProps> = ({
             aria-label="执行权限模式列表"
             style={menuStyle}
             onClick={(e) => e.stopPropagation()}
-            className={`${FLOATING_MENU_SURFACE_CLASS} w-[288px] max-w-[calc(100vw-24px)] p-1.5`}
+            className={`${FLOATING_MENU_SURFACE_CLASS} w-max min-w-36 max-w-[calc(100vw-24px)] space-y-0.5`}
           >
-            <div className="px-2.5 pb-1.5 pt-1 text-[11px] font-medium text-fg-muted">
-              模式
-            </div>
-            <div className="space-y-0.5">
-              {PERMISSION_MODE_METADATA.map((meta, idx) => {
-                const locked = isLocked(meta.value);
-                const selected = meta.value === normalizedValue;
-                const highlighted = idx === highlightedIndex;
-                const itemLabel = `${meta.label}${locked ? "（策略已锁定）" : ""}`;
+            {PERMISSION_MODE_METADATA.map((meta, idx) => {
+              const locked = isLocked(meta.value);
+              const selected = meta.value === normalizedValue;
+              const highlighted = idx === highlightedIndex;
 
-                return (
-                  <button
-                    key={meta.value}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    data-value={meta.value}
-                    data-testid={`permission-mode-option-${meta.value}`}
-                    data-highlighted={highlighted ? "true" : "false"}
-                    disabled={locked}
-                    onMouseEnter={() => {
-                      if (!locked) setHighlightedIndex(idx);
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      commitMode(meta.value);
-                    }}
-                    className={`flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition ${
-                      locked
-                        ? "cursor-not-allowed opacity-45 text-fg-muted"
-                        : highlighted
-                          ? "bg-hover text-fg cursor-pointer"
-                          : selected
-                            ? "bg-hover/70 text-fg cursor-pointer"
-                            : "text-fg hover:bg-hover cursor-pointer"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`text-[13px] font-medium leading-tight ${
-                            meta.dangerous && !locked ? "text-danger" : ""
-                          }`}
-                        >
-                          {itemLabel}
-                        </span>
-                        {meta.recommended && !locked && (
-                          <span
-                            data-testid="permission-mode-recommended-badge"
-                            className="rounded-full bg-sidebar border border-subtle px-1.5 py-0.5 text-[10px] font-medium leading-none text-fg-secondary"
-                          >
-                            推荐
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-fg-muted">
-                        {meta.description}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2 self-center">
-                      {selected && !locked && (
-                        <Check
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            meta.dangerous ? "text-danger" : "text-accent"
-                          }`}
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span
-                        aria-hidden="true"
-                        className="w-3 text-right text-[11px] tabular-nums text-fg-muted"
-                      >
-                        {meta.shortcutKey}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+              return (
+                <button
+                  key={meta.value}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  data-value={meta.value}
+                  data-testid={`permission-mode-option-${meta.value}`}
+                  data-highlighted={highlighted ? "true" : "false"}
+                  disabled={locked}
+                  onMouseEnter={() => {
+                    if (!locked) setHighlightedIndex(idx);
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    commitMode(meta.value);
+                  }}
+                  className={getFloatingOptionItemClass({
+                    disabled: locked,
+                    highlighted,
+                    selected,
+                    tone: meta.dangerous ? "danger" : "default"
+                  })}
+                >
+                  <span>{meta.label}{locked ? "（策略已锁定）" : ""}</span>
+                  {selected && !locked && (
+                    <Check
+                      className={`h-3.5 w-3.5 shrink-0 ${meta.dangerous ? "text-danger" : "text-accent"}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
       </FloatingMenuPortal>

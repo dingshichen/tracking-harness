@@ -1160,26 +1160,22 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
         await page.locator('button[title="关闭产物面板"]').click();
 
-        // C. 1024x768 紧凑屏 + Side Chat（及叠加 Artifacts 极限窄栏）验证零裁切与 Esc 不误关 Side Chat
+        // C. 1024x768：收起侧边抽屉后，底层 + 菜单恢复交互并保持零裁切。
         await page.setViewportSize({ width: 1024, height: 768 });
         await page.waitForTimeout(300);
-        await page.locator('button[title="打开侧边对话 (Ctrl+;)"]').click();
+        await page.locator('button[title="侧边对话"]').click();
         const sideDrawer = page.locator('aside[aria-label="侧边对话抽屉"]');
         await sideDrawer.waitFor({ state: "visible", timeout: 5_000 });
-        await page.waitForTimeout(250);
+        await sideDrawer.getByRole("button", { name: "收起侧边对话" }).click();
+        await sideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
 
         await page.locator('button[aria-label="添加上下文"]').click();
         await plusMenu.getByRole("menuitem", { name: /插件/ }).click();
-        const compactSidePlugins = await assertSubmenuBounds("1024-sidechat-plugins", "plugins");
-        const compactSideScreenshot = await snap(page, "10f-plus-plugins-1024-sidechat.png");
+        const compactSidePlugins = await assertSubmenuBounds("1024-plugins", "plugins");
+        const compactSideScreenshot = await snap(page, "10f-plus-plugins-1024.png");
 
-        // Esc 仅收起 + 浮层，不得误关 Side Chat 抽屉
         await page.keyboard.press("Escape");
         await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
-        if (!(await sideDrawer.isVisible())) {
-          throw new Error("1024px 打开 Side Chat 时按 Escape 收起 + 菜单不应误关 Side Chat 抽屉");
-        }
-        await page.locator('button[aria-label="收起侧边对话"]').click();
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(250);
 

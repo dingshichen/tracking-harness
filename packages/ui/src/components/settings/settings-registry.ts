@@ -50,7 +50,6 @@ export interface SettingsMenuMeta {
   groupId: SettingsGroupId;
   label: string;
   title: string;
-  description: string;
   Icon: React.FC<{ className?: string }>;
   controlCenterOnly?: boolean;
 }
@@ -74,10 +73,10 @@ export interface SettingsSearchItem {
   menuId: SettingsMenuId;
   anchorId?: string;
   title: string;
-  description: string;
+  description?: string;
   keywords: string[];
   badge?: string;
-  isVisible?: (ctx: SettingsVisibilityContext) => boolean;
+  isVisible?: (ctx: SettingsSearchContext) => boolean;
 }
 
 export interface SettingsSearchHit {
@@ -88,10 +87,9 @@ export interface SettingsSearchHit {
   menuLabel: string;
   anchorId?: string;
   title: string;
-  description: string;
+  description?: string;
   badge?: string;
   titleRanges: SearchMatchRange[];
-  descriptionRanges: SearchMatchRange[];
   score: number;
 }
 
@@ -107,7 +105,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "常规与外观",
     title: "常规与外观",
-    description: "",
     Icon: SlidersHorizontal
   },
   {
@@ -115,7 +112,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "账户与安全",
     title: "账户与安全",
-    description: "",
     Icon: User,
     controlCenterOnly: true
   },
@@ -124,7 +120,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "preferences",
     label: "用量与配额",
     title: "用量与配额",
-    description: "",
     Icon: BarChart3,
     controlCenterOnly: true
   },
@@ -133,7 +128,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "模型与供应商",
     title: "模型与供应商",
-    description: "",
     Icon: Cpu
   },
   {
@@ -141,7 +135,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "权限与规则",
     title: "权限与规则",
-    description: "",
     Icon: Shield
   },
   {
@@ -149,7 +142,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "对话与上下文",
     title: "对话与上下文",
-    description: "",
     Icon: MessageSquare
   },
   {
@@ -157,7 +149,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "独立工作区",
     title: "独立工作区",
-    description: "",
     Icon: GitBranch
   },
   {
@@ -165,7 +156,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "workspace",
     label: "网关与连接",
     title: "网关与连接",
-    description: "",
     Icon: Server
   },
   {
@@ -173,7 +163,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "指令与记忆",
     title: "指令与记忆",
-    description: "",
     Icon: FileText
   },
   {
@@ -181,7 +170,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "Skills",
     title: "Skills",
-    description: "",
     Icon: BookOpen
   },
   {
@@ -189,7 +177,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "MCP 连接器",
     title: "MCP 连接器",
-    description: "",
     Icon: Plug
   },
   {
@@ -197,7 +184,6 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     groupId: "customize",
     label: "插件",
     title: "插件",
-    description: "",
     Icon: Blocks
   }
 ];
@@ -217,14 +203,7 @@ function resolveMenuMetaForContext(
     return {
       ...menu,
       label: "连接",
-      title: "连接",
-      description: ""
-    };
-  }
-  if (menu.id === "plugins" && ctx?.isCloudMode) {
-    return {
-      ...menu,
-      description: ""
+      title: "连接"
     };
   }
   return menu;
@@ -307,7 +286,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-theme",
     title: "主题模式",
-    description: "切换浅色、深色或跟随系统自动同步界面主题。",
     keywords: ["theme", "appearance", "dark", "light", "system", "深色", "浅色", "夜间", "外观", "皮肤"]
   },
   {
@@ -315,7 +293,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-font-size",
     title: "正文字号大小",
-    description: "同步缩放助手正文、用户气泡、侧边对话与 Markdown 产物字号。",
     keywords: ["font", "size", "scale", "typography", "字号", "字体", "大小", "缩放"]
   },
   {
@@ -323,7 +300,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-view-density",
     title: "对话视图密度",
-    description: "切换摘要、标准或详细三种对话展示密度（默认标准，支持 Ctrl+O 快捷切换）。",
     keywords: ["density", "view", "summary", "normal", "verbose", "ctrl+o", "视图密度", "密度", "摘要", "标准", "详细", "折叠", "展开"]
   },
   {
@@ -331,7 +307,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-send-shortcut",
     title: "消息发送快捷键",
-    description: "选择 Enter 或 Ctrl+Enter 发送消息（支持中文 IME 候选保护）。",
     keywords: ["shortcut", "send", "enter", "ctrl+enter", "ime", "快捷键", "回车", "发送"]
   },
   {
@@ -339,7 +314,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-notifications",
     title: "系统通知",
-    description: "窗口不在前台时，提醒新消息、被点名、Bot 回复以及任务待处理或结束。",
     keywords: ["notification", "alert", "bell", "mute", "通知", "提醒", "桌面通知", "系统通知", "任务状态通知", "免打扰"]
   },
   {
@@ -347,7 +321,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-prevent-sleep",
     title: "运行时防止系统休眠",
-    description: "桌面端本地助手执行任务期间保持电脑唤醒，空闲后自动释放。",
     keywords: ["sleep", "awake", "desktop", "休眠", "唤醒", "防休眠", "桌面端"],
     isVisible: (ctx) => ctx.isDesktop
   },
@@ -356,7 +329,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "appearance",
     anchorId: "appearance-app-update",
     title: "应用更新与版本检查",
-    description: "配置不获取更新提醒、仅提醒不下载或自动更新模式，并支持手动检查与安装更新。",
     keywords: [
       "update",
       "upgrade",
@@ -378,7 +350,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "account",
     anchorId: "account-profile",
     title: "个人资料与当前组织",
-    description: "设置个人头像、修改显示名称、查看邮箱与角色、切换当前组织、打开中控门户或退出登录。",
     keywords: ["account", "profile", "avatar", "org", "organization", "logout", "账户", "账号", "头像", "组织", "资料", "名称", "退出"],
     isVisible: (ctx) => ctx.isControlCenterMode
   },
@@ -387,7 +358,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "account",
     anchorId: "account-sessions",
     title: "活跃设备会话",
-    description: "查看已登录设备与 IP 活跃时间，支持吊销非当前设备会话。",
     keywords: ["session", "device", "security", "revoke", "ip", "设备", "会话", "安全", "吊销"],
     isVisible: (ctx) => ctx.isControlCenterMode
   },
@@ -396,7 +366,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "usage",
     anchorId: "usage-heatmap",
     title: "Tokens 消耗热力图",
-    description: "查看最近 53 周及历年每日用量热力图、真实消耗 Tokens、缓存命中率与当日明细。",
     keywords: [
       "heatmap",
       "token",
@@ -416,7 +385,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "usage",
     anchorId: "usage-quotas",
     title: "个人配额与用量统计",
-    description: "查看今日/近 7 天/近 30 天组织与个人配额、Token 预算、费用与请求明细。",
     keywords: ["usage", "quota", "token", "cost", "usd", "billing", "用量", "配额", "预算", "费用", "统计", "日志"],
     isVisible: (ctx) => ctx.isControlCenterMode
   },
@@ -425,7 +393,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "providers",
     anchorId: "providers-org-models",
     title: "组织托管模型",
-    description: "查看并切换组织统一提供并计量的托管大模型。",
     keywords: ["model", "org", "gateway", "llm", "模型", "组织模型", "托管"],
     isVisible: (ctx) => ctx.isControlCenterMode
   },
@@ -434,16 +401,14 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "providers",
     anchorId: "providers-org-web-tools",
     title: "组织联网工具",
-    description: "查看中控统一代理的网页搜索与网页抓取服务状态。",
     keywords: ["web", "search", "fetch", "联网", "网页搜索", "网页抓取"],
-    isVisible: (ctx) => ctx.isControlCenterMode
+    isVisible: (ctx) => ctx.isControlCenterMode && Boolean(ctx.effectiveCatalog?.webTools)
   },
   {
     id: "providers-local-custom",
     menuId: "providers",
     anchorId: "providers-local-custom",
     title: "模型供应商与模型列表",
-    description: "配置 OpenAI、Anthropic、Google Gemini、DeepSeek 或兼容供应商及 API Key。",
     keywords: [
       "provider",
       "api key",
@@ -461,79 +426,78 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
       "模型",
       "密钥",
       "直连"
-    ]
+    ],
+    isVisible: (ctx) => ctx.hasSettings && !(ctx.isControlCenterMode && ctx.isCloudMode)
   },
   {
     id: "permissions-default-mode",
     menuId: "permissions",
     anchorId: "permissions-default-mode",
     title: "默认权限模式",
-    description: "配置自动、询问、规划或编码等默认执行权限模式。",
-    keywords: ["permission", "mode", "auto", "ask", "plan", "code", "权限", "审批", "默认模式"]
+    keywords: ["permission", "mode", "auto", "ask", "plan", "code", "权限", "审批", "默认模式"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "permissions-org-denied",
     menuId: "permissions",
     anchorId: "permissions-org-denied",
     title: "组织策略禁用列表",
-    description: "只读查看组织级强制禁用的高风险工具清单。",
     keywords: ["denied", "policy", "org", "禁用", "策略", "组织禁用"],
-    isVisible: (ctx) => ctx.isControlCenterMode
+    isVisible: (ctx) => ctx.hasSettings && Boolean(ctx.effectiveCatalog?.policy?.deniedTools?.length)
   },
   {
     id: "permissions-tool-rules",
     menuId: "permissions",
     anchorId: "permissions-tool-rules",
     title: "按工具权限规则（允许 / 询问 / 拒绝）",
-    description: "配置细粒度工具名称与 * 通配符匹配规则（Allow / Ask / Deny）。",
-    keywords: ["allow", "ask", "deny", "rule", "tool", "wildcard", "规则", "允许", "询问", "拒绝", "通配符"]
+    keywords: ["allow", "ask", "deny", "rule", "tool", "wildcard", "规则", "允许", "询问", "拒绝", "通配符"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "session-compaction",
     menuId: "session",
     anchorId: "session-compaction",
     title: "上下文压缩阈值与预留缓冲",
-    description: "设置触发自动摘要压缩的上下文占用百分比与摘要预留缓冲比例。",
-    keywords: ["compact", "compaction", "autocompact", "buffer", "threshold", "context", "压缩", "上下文", "阈值", "缓冲"]
+    keywords: ["compact", "compaction", "autocompact", "buffer", "threshold", "context", "压缩", "上下文", "阈值", "缓冲"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "session-auto-archive",
     menuId: "session",
     anchorId: "session-auto-archive",
     title: "对话自动归档策略",
-    description: "设置超过指定天数无活动时自动归档普通对话并支持跳过置顶对话。",
-    keywords: ["archive", "autoarchive", "inactive", "pinned", "归档", "自动归档", "天数", "置顶"]
+    keywords: ["archive", "autoarchive", "inactive", "pinned", "归档", "自动归档", "天数", "置顶"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "session-trace",
     menuId: "session",
     anchorId: "session-trace",
     title: "执行追踪与分析（深度追踪开关）",
-    description: "默认常驻轻量摘要；开启深度追踪后额外捕获完整提示词消息栈与工具输入输出。",
-    keywords: ["trace", "debug", "prompt", "tool", "log", "追踪", "深度追踪", "提示词", "分析", "日志", "耗时"]
+    keywords: ["trace", "debug", "prompt", "tool", "log", "追踪", "深度追踪", "提示词", "分析", "日志", "耗时"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "worktree-preferences",
     menuId: "worktree",
     anchorId: "worktree-preferences",
     title: "独立工作区偏好",
-    description: "",
-    keywords: ["git", "worktree", "branch", "prefix", "隔离", "分支", "前缀"]
+    keywords: ["git", "worktree", "branch", "prefix", "隔离", "分支", "前缀"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "remote-control-default",
     menuId: "worktree",
     anchorId: "worktree-preferences",
     title: "默认允许远程接管",
-    description: "配置新建会话是否默认允许从其他设备或窗口查看状态并接管运行中的任务。",
-    keywords: ["remote", "remote control", "takeover", "远程接管", "接管", "控制权", "跨设备"]
+    keywords: ["remote", "remote control", "takeover", "远程接管", "接管", "控制权", "跨设备"],
+    isVisible: (ctx) => ctx.hasSettings
   },
   {
     id: "gateway-connection",
     menuId: "gateway",
     anchorId: "gateway-connection",
     title: "网关与连接配置",
-    description: "查看中控连接信息与本地守护进程地址，或手动连接远程网关。",
     keywords: ["gateway", "server", "url", "daemon", "control center", "网关", "中控", "守护进程", "连接", "地址"]
   },
   {
@@ -541,7 +505,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "instructions",
     anchorId: "customize-instructions",
     title: "自定义系统指令",
-    description: "编写对所有对话生效的编码规范、回复风格或领域约束。",
     keywords: ["instruction", "system", "prompt", "customize", "指令", "提示词", "系统指令", "风格"]
   },
   {
@@ -549,7 +512,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "instructions",
     anchorId: "customize-memory",
     title: "记忆文件（AGENTS.md / MEMORY.md）",
-    description: "在线查看、编辑、创建或按文件启停持久化团队记忆文件。",
     keywords: ["memory", "agents.md", "memory.md", "记忆", "记忆文件"]
   },
   {
@@ -557,7 +519,6 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "skills",
     anchorId: "customize-skills",
     title: "Skills 技能管理",
-    description: "按项目级与全局作用域启停已发现的 Skills 并预览 SKILL.md 内容。",
     keywords: ["skill", "skills", "skill.md", "技能", "能力"]
   },
   {
@@ -565,36 +526,32 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     menuId: "mcp",
     anchorId: "mcp-connectors",
     title: "MCP 连接器与 OAuth 授权",
-    description: "",
     keywords: ["mcp", "connector", "stdio", "sse", "http", "oauth", "template", "连接器", "模板", "测试"],
-    isVisible: (ctx) => !ctx.isCloudMode
+    isVisible: (ctx) => ctx.hasSettings && !ctx.isCloudMode
   },
   {
     id: "cloud-connections",
     menuId: "mcp",
     anchorId: "cloud-connections",
     title: "一键连接（GitHub）",
-    description: "连接 GitHub 并在会话与自有 Bot 间共享。",
     keywords: ["connection", "connections", "github", "连接", "一键连接"],
-    isVisible: (ctx) => Boolean(ctx.isCloudMode || ctx.isControlCenterMode)
+    isVisible: (ctx) => Boolean(ctx.isCloudMode || (ctx.isControlCenterMode && ctx.hasSettings))
   },
   {
     id: "plugins-packs",
     menuId: "plugins",
     anchorId: "plugins-packs",
     title: "插件与能力包",
-    description: "",
     keywords: ["plugin", "plugins", "bundle", "插件", "能力包"],
-    isVisible: (ctx) => !ctx.isCloudMode
+    isVisible: (ctx) => ctx.hasSettings && !ctx.isCloudMode
   },
   {
     id: "cloud-plugins-packs",
     menuId: "plugins",
     anchorId: "plugins-packs",
     title: "插件与能力包",
-    description: "创建、编辑、启停能力包。",
     keywords: ["plugin", "plugins", "bundle", "插件", "能力包"],
-    isVisible: (ctx) => Boolean(ctx.isCloudMode)
+    isVisible: (ctx) => ctx.hasSettings && Boolean(ctx.isCloudMode)
   }
 ];
 
@@ -764,7 +721,7 @@ export function searchSettings(
     if (!groupMeta) continue;
 
     const titleLower = item.title.toLowerCase();
-    const descLower = item.description.toLowerCase();
+    const descLower = item.description?.toLowerCase() ?? "";
     const menuLower = menuMeta.label.toLowerCase();
     const groupLower = groupMeta.label.toLowerCase();
     const keywordsJoined = item.keywords.join(" ").toLowerCase();
@@ -805,7 +762,6 @@ export function searchSettings(
       description: item.description,
       badge: item.badge,
       titleRanges: findHighlightRanges(item.title, cleanQuery),
-      descriptionRanges: findHighlightRanges(item.description, cleanQuery),
       score
     });
   }

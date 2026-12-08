@@ -528,6 +528,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     setStopMenuOpen(false);
   }, [activeSessionId]);
 
+  const changePermissionMode = useCallback(async (mode: PermissionMode) => {
+    try {
+      await setPermissionMode(mode);
+    } catch (err) {
+      showToast(`切换权限模式失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [setPermissionMode, showToast]);
+
   // 工作台 Shift+Tab 快捷循环切换组织允许的执行模式
   useEffect(() => {
     if (isCloudImSession) return;
@@ -556,12 +564,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       e.preventDefault();
       const curIdx = available.indexOf(sessionPermissionMode);
       const nextMode = available[(curIdx + 1 + available.length) % available.length]!;
-      void setPermissionMode(nextMode);
-      showToast(`执行模式已切换为「${formatPermissionModeLabel(nextMode)}」`);
+      void changePermissionMode(nextMode);
     };
     window.addEventListener("keydown", handleShiftTabModeCycle);
     return () => window.removeEventListener("keydown", handleShiftTabModeCycle);
-  }, [isCloudImSession, permissionLocked, sessionPermissionMode, setPermissionMode, showToast]);
+  }, [changePermissionMode, isCloudImSession, permissionLocked, sessionPermissionMode]);
 
   useEffect(() => {
     if (folderPromptOpen) {
@@ -692,7 +699,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         return true;
       }
       setComposerText("");
-      void setPermissionMode(mode);
+      void changePermissionMode(mode);
       focusComposerInput();
       return true;
     }
@@ -1187,7 +1194,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         setSessionReasoningEffort={setSessionReasoningEffort}
         sessionPermissionMode={sessionPermissionMode}
         allowedPermissionModes={allowedPermissionModes}
-        setPermissionMode={setPermissionMode}
+        setPermissionMode={changePermissionMode}
         contextSnapshot={contextSnapshot}
         rightInspectorOpen={rightInspectorOpen}
         sideChatOpen={sideChatOpen}
