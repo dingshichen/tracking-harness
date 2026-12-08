@@ -583,28 +583,32 @@ export class SandboxUpgradeService {
         }
         continue;
       }
-      const status = await this.probeSandboxStatus(sbx);
+      const resolvedSbx =
+        !sbx.internalToken && this.sandboxManager.getSandbox
+          ? ((await this.sandboxManager.getSandbox(sbx.workspaceId).catch(() => null)) ?? sbx)
+          : sbx;
+      const status = await this.probeSandboxStatus(resolvedSbx);
       if (status?.busy) {
         remainingOutdated += 1;
         continue;
       }
-      const drainRes = await this.requestAtomicDrainIfIdle(sbx);
+      const drainRes = await this.requestAtomicDrainIfIdle(resolvedSbx);
       if (drainRes.supported && !drainRes.drained) {
         remainingOutdated += 1;
         continue;
       }
-      await this.runWithSpaceLock(sbx.workspaceId, async () => {
-        if (sbx.workspaceId.startsWith("bot_")) {
+      await this.runWithSpaceLock(resolvedSbx.workspaceId, async () => {
+        if (resolvedSbx.workspaceId.startsWith("bot_")) {
           // Bot 轻量沙箱只需安全停机并移除旧容器壳（保留卷），下次唤醒即自动使用最新镜像
-          await this.sandboxManager.stopSandbox(sbx.workspaceId).catch(() => {});
+          await this.sandboxManager.stopSandbox(resolvedSbx.workspaceId).catch(() => {});
           if (this.sandboxManager.removeSandbox) {
-            await this.sandboxManager.removeSandbox(sbx.workspaceId, false).catch(() => {});
+            await this.sandboxManager.removeSandbox(resolvedSbx.workspaceId, false).catch(() => {});
           }
         } else if (this.sandboxManager.recreateSandbox) {
           await this.sandboxManager
-            .recreateSandbox(sbx.userId, sbx.workspaceId, {
+            .recreateSandbox(resolvedSbx.userId, resolvedSbx.workspaceId, {
               image: target.image,
-              internalToken: sbx.internalToken,
+              internalToken: resolvedSbx.internalToken,
               stopTimeoutSec: this.stopTimeoutSec
             })
             .catch(() => {

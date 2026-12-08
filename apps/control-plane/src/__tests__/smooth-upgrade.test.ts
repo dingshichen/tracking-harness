@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -578,4 +579,127 @@ describe("Control Plane blue/green smooth upgrade & zero-interruption sandbox ro
     expect(finalSummary.currentCount).toBe(2);
     expect(finalSummary.pendingBusyCount).toBe(0);
   }, 20_000);
+
+  it("recovers missing internalToken via getSandbox when rolling out idle bot sandboxes after control-plane restart", async () => {
+    const db = await createPgliteDatabase();
+    cleanups.push(() => db.close());
+
+    const botSpaceId = "bot_rt_bot_idle_restart";
+    const expectedToken = "bot-internal-token-secret";
+    let removed = false;
+
+    const botSrv = http.createServer((req, res) => {
+      if (req.headers["x-harness-internal-token"] !== expectedToken) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
+      if (req.url === "/internal/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            mode: "sandbox",
+            draining: false,
+            busy: false,
+            busyReasons: [],
+            activeRuns: 0,
+            startingRuns: 0,
+            activeBotInvocations: 0,
+            pendingInterrupts: 0,
+            activePtys: 0,
+            activeSseStreams: 0,
+            activeWsConnections: 0,
+            startedAt: new Date().toISOString(),
+            uptimeSec: 120
+          })
+        );
+        return;
+      }
+      if (req.url === "/internal/drain" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ drained: true }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => botSrv.listen(0, "127.0.0.1", () => resolve()));
+    cleanups.push(() => new Promise<void>((resolve) => botSrv.close(() => resolve())));
+    const port = (botSrv.address() as { port: number }).port;
+    const serverUrl = `http://127.0.0.1:${port}`;
+
+    const mockMgr: ISandboxLifecycleManager = {
+      getTargetImageInfo: async () => ({
+        image: "tracking-harness/sandbox:latest",
+        imageId: "sha256:new-bot-img"
+      }),
+      ensureSandbox: async (userId, workspaceId) => ({
+        sandboxId: `th-sandbox-${workspaceId}`,
+        workspaceId,
+        userId,
+        status: "running",
+        image: "tracking-harness/sandbox:latest",
+        imageId: "sha256:new-bot-img",
+        serverUrl,
+        vncWsUrl: "",
+        internalToken: expectedToken,
+        createdAt: new Date().toISOString()
+      }),
+      stopSandbox: async () => true,
+      removeSandbox: async (workspaceId) => {
+        if (workspaceId === botSpaceId) removed = true;
+        return true;
+      },
+      // 模拟蓝绿新槽位刚启动时 listSandboxes 内存缓存为空，internalToken 为 undefined
+      listSandboxes: async () =>
+        removed
+          ? []
+          : [
+              {
+                sandboxId: `th-sandbox-${botSpaceId}`,
+                workspaceId: botSpaceId,
+                userId: "u_owner",
+                status: "running",
+                image: "tracking-harness/sandbox:latest",
+                imageId: "sha256:old-bot-img",
+                serverUrl,
+                vncWsUrl: "",
+                internalToken: undefined,
+                createdAt: new Date().toISOString()
+              }
+            ],
+      // getSandbox 懒检容器环境变量并恢复 internalToken
+      getSandbox: async (workspaceId) =>
+        workspaceId === botSpaceId && !removed
+          ? {
+              sandboxId: `th-sandbox-${botSpaceId}`,
+              workspaceId: botSpaceId,
+              userId: "u_owner",
+              status: "running",
+              image: "tracking-harness/sandbox:latest",
+              imageId: "sha256:old-bot-img",
+              serverUrl,
+              vncWsUrl: "",
+              internalToken: expectedToken,
+              createdAt: new Date().toISOString()
+            }
+          : null,
+      close: async () => {}
+    };
+
+    const cp = await createControlPlaneServer({
+      db,
+      sandboxManager: mockMgr,
+      jwtSecret: "jwt-secret-bot-rollout-32-chars!!",
+      encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      autoSyncModelCatalog: false,
+      autoSandboxUpgradeLoop: false
+    });
+    cleanups.push(() => cp.close());
+
+    const summary = await cp.sandboxUpgradeService.triggerRollout();
+    expect(removed).toBe(true);
+    expect(summary.botSpacesOutdatedCount).toBe(0);
+  }, 15_000);
 });
