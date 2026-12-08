@@ -1385,4 +1385,84 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       ensureSpy.mockRestore();
     }
   }, 45_000);
+
+  it("falls back to legacy double-nested /work/<shortName>/work/<shortName> path when previewing historical bot deliverables", async () => {
+    const { baseUrl, db, cp, tempDir, alice, bob } = await setupSuperagentCluster();
+    const bot = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "UX 历史嵌套兼容Bot",
+        instructions: "验证群聊历史嵌套产物预览回退"
+      })
+    ).bot;
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "UX 历史产物回退群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [bot.id]
+    });
+    const privateGroup = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "仅管理员可见群",
+      participantUserIds: [],
+      participantBotIds: [bot.id]
+    });
+
+    const botSpaceRow = await db.query<{ runtime_space_id: string }>(
+      "SELECT runtime_space_id FROM cc_bots WHERE id = $1",
+      [bot.id]
+    );
+    const botSpaceId = botSpaceRow.rows[0]!.runtime_space_id;
+
+    // 模拟历史事件记录为 /work/ux-inspiration-push/history.md，但实际文件落在旧版双重嵌套目录
+    const recordedPath = "/work/ux-inspiration-push/history.md";
+    const legacyDiskPath = path.join(
+      tempDir,
+      "sandboxes",
+      botSpaceId,
+      "work/ux-inspiration-push/work/ux-inspiration-push/history.md"
+    );
+    await fs.mkdir(path.dirname(legacyDiskPath), { recursive: true });
+    await fs.writeFile(legacyDiskPath, "# UX 灵感分享查重台账\nApple HIG 手势规范\n", "utf8");
+
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_legacy_nested", {
+      type: "bot.file.produced",
+      file: {
+        fileId: "file_legacy_nested_1",
+        path: recordedPath,
+        name: "UX 灵感分享查重台账",
+        category: "page",
+        botId: bot.id,
+        mimeType: "text/markdown",
+        deliveryRole: "final",
+        source: "bot_produced",
+        createdAt: new Date().toISOString()
+      }
+    });
+
+    // 群成员预览与读取均自动回退到同任务目录内的历史嵌套文件并成功返回
+    const preview = await rpcCall<{ kind: string; textContent?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.previewFile",
+      { sessionId: group.id, path: recordedPath }
+    );
+    expect(preview.kind).toBe("text");
+    expect(preview.textContent).toContain("Apple HIG 手势规范");
+
+    const readRes = await rpcCall<{ content: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.readFile",
+      { sessionId: group.id, path: recordedPath, encoding: "utf8" }
+    );
+    expect(readRes.content).toContain("Apple HIG 手势规范");
+
+    // 非群成员访问私密群依然严格拒绝
+    await expect(
+      rpcCall(baseUrl, bob.accessToken, "workspace.previewFile", {
+        sessionId: privateGroup.id,
+        path: recordedPath
+      })
+    ).rejects.toThrow();
+  }, 45_000);
 });

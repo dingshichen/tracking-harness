@@ -51,15 +51,18 @@ function escapesRootViaDotDot(relPath: string): boolean {
 }
 
 /**
- * 将工具传入的虚拟路径、工作区内绝对路径或 `/workspace` 沙箱别名统一归一化为以 `/` 为工作区根的规范路径。
+ * 将工具传入的虚拟路径、工作区内绝对路径、Worker 隔离目录重复前缀或 `/workspace` 沙箱别名统一归一化为以 `/` 为工作区根的规范路径。
  * 若工作区根下确实存在真实 `workspace` 文件或目录，或调用显式关闭别名（如 `write`/`delete`），则保留 `/workspace`。
+ * 当配置了 `stripVirtualPrefix`（如 Worker `/work/<shortName>`）时：
+ * - 写入类调用（`allowWorkspaceAlias === false`）强制剥离该前缀，避免在隔离目录内重复创建嵌套目录；
+ * - 读取/编辑类调用优先命中剥离后的规范路径，仅在剥离后不存在且历史嵌套路径真实存在时保留原路径以兼容读取。
  *
  * @author ding.shichen
  */
 export async function normalizeWorkspaceVirtualPath(
   rawPath: string,
   fsDriver: Pick<IFileSystemDriver, "getRootPath" | "exists">,
-  options?: { allowWorkspaceAlias?: boolean }
+  options?: { allowWorkspaceAlias?: boolean; stripVirtualPrefix?: string }
 ): Promise<string> {
   const trimmed = rawPath.trim();
   if (!trimmed) return "/";
@@ -90,6 +93,36 @@ export async function normalizeWorkspaceVirtualPath(
 
   const hasLeadingSlash = rawSlashed.startsWith("/");
   const normalized = normalizePosixPath(rawSlashed);
+
+  const rawStripPrefix = options?.stripVirtualPrefix?.trim();
+  if (rawStripPrefix) {
+    const prefix = normalizePosixPath(rawStripPrefix).replace(/\/+$/, "");
+    if (prefix && prefix !== "/") {
+      const workspacePrefixed = `/workspace${prefix}`;
+      const stripCandidate =
+        normalized === workspacePrefixed || normalized.startsWith(`${workspacePrefixed}/`)
+          ? normalizePosixPath(normalized.slice("/workspace".length) || "/")
+          : normalized;
+      if (stripCandidate === prefix || stripCandidate.startsWith(`${prefix}/`)) {
+        const stripped = normalizePosixPath(stripCandidate.slice(prefix.length) || "/");
+        if (options?.allowWorkspaceAlias === false) {
+          return stripped;
+        }
+        const strippedExists = await fsDriver.exists(stripped).catch(() => false);
+        if (strippedExists) {
+          return stripped;
+        }
+        if (
+          stripCandidate === normalized &&
+          (await fsDriver.exists(normalized).catch(() => false))
+        ) {
+          return normalized;
+        }
+        return stripped;
+      }
+    }
+  }
+
   if (
     options?.allowWorkspaceAlias !== false &&
     hasLeadingSlash &&
@@ -106,6 +139,11 @@ export async function normalizeWorkspaceVirtualPath(
   return normalized;
 }
 
+export interface DriverSandboxBackendOptions {
+  /** 当 fsDriver 根已隔离在子目录（如 Worker `/work/<shortName>`）时，自动剥离模型重复拼接的前缀。 */
+  stripVirtualPrefix?: string;
+}
+
 /**
  * 将平台无关的 IFileSystemDriver 和 IShellDriver 接入 Deep Agents SandboxBackendProtocolV2。
  */
@@ -113,12 +151,15 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   readonly id: string;
   private readonly textEncoder = new TextEncoder();
   private readonly textDecoder = new TextDecoder();
+  private readonly stripVirtualPrefix?: string;
 
   constructor(
     readonly fsDriver: IFileSystemDriver,
-    private readonly shellDriver: IShellDriver
+    private readonly shellDriver: IShellDriver,
+    options?: DriverSandboxBackendOptions
   ) {
     this.id = `${fsDriver.id}:${shellDriver.id}`;
+    this.stripVirtualPrefix = options?.stripVirtualPrefix;
   }
 
   /**
@@ -130,7 +171,10 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     rawPath: string,
     options?: { allowWorkspaceAlias?: boolean }
   ): Promise<string> {
-    return normalizeWorkspaceVirtualPath(rawPath, this.fsDriver, options);
+    return normalizeWorkspaceVirtualPath(rawPath, this.fsDriver, {
+      ...options,
+      ...(this.stripVirtualPrefix ? { stripVirtualPrefix: this.stripVirtualPrefix } : {})
+    });
   }
 
   async ls(dirPath: string): Promise<LsResult> {
@@ -1195,9 +1239,10 @@ export function createHarnessCompositeBackend(
   shellDriver: IShellDriver,
   store?: BaseStore,
   skillsSource?: SkillsBackendSource,
-  memoriesSource?: MemoriesBackendSource
+  memoriesSource?: MemoriesBackendSource,
+  options?: DriverSandboxBackendOptions
 ): CompositeBackend {
-  const workspaceBackend = new DriverSandboxBackend(fsDriver, shellDriver);
+  const workspaceBackend = new DriverSandboxBackend(fsDriver, shellDriver, options);
   const storeBackend = store
     ? new StoreBackend({
         store,

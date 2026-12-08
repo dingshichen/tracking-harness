@@ -1,15 +1,23 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MemorySaver } from "@langchain/langgraph";
-import type { IHarnessDriver, ManagedRuntimeContext } from "@tracking-harness/protocol";
+import type { IFileSystemDriver, IHarnessDriver, ManagedRuntimeContext } from "@tracking-harness/protocol";
 import type {
   SandboxCloudConnection,
   SuperagentCallbackConfig,
   SuperagentFactEvent,
   SuperagentToolCallRequest
 } from "@tracking-harness/superagent-core";
+import {
+  DriverSandboxBackend,
+  normalizeWorkspaceVirtualPath
+} from "../backends/driver-backend-adapter.js";
+import { resolveDeliverableFileForFs } from "../engine/event-history.js";
 import { DeterministicMockChatModel } from "../models/mock-model.js";
 import { SteeringMailbox } from "../middleware/steering.js";
 import { SuperagentAgentHost } from "../superagent/agent-host.js";
+import { SuperagentBackgroundJobManager } from "../superagent/background-jobs.js";
+import { createWorkerTools, resolveWorkerDeliverablePath } from "../superagent/tools.js";
 import { createAgent } from "langchain";
 
 function createFakeDriver(): IHarnessDriver {
@@ -494,5 +502,300 @@ describe("SuperagentAgentHost", () => {
     });
     await waitUntil(() => host.getActiveCount() === 0, 6000);
     expect(seenConnections.get("sa-worker-tkt_owner")?.at(-1)).toEqual([]);
+  });
+
+  it("strips duplicated /work/<shortName> prefix on worker writes while preserving legacy nested reads", async () => {
+    const store = new Map<string, string>();
+    const makeFs = (rootPath: string): IFileSystemDriver => {
+      const toKey = (p: string) => {
+        const clean = p.replaceAll("\\", "/").replace(/^\/+/, "");
+        return path.posix.join(rootPath.replaceAll("\\", "/"), clean);
+      };
+      return {
+        id: "mem-fs",
+        getRootPath: () => rootPath,
+        withRootPath: (nextRoot: string) => makeFs(nextRoot),
+        exists: async (p: string) => store.has(toKey(p)),
+        stat: async (p: string) => {
+          const key = toKey(p);
+          const content = store.get(key);
+          if (content === undefined) {
+            const err = new Error(`ENOENT: ${key}`) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          return {
+            path: p.startsWith("/") ? p : `/${p}`,
+            name: path.posix.basename(key),
+            isDir: false,
+            size: Buffer.byteLength(content, "utf8"),
+            modifiedAt: new Date().toISOString()
+          };
+        },
+        read: async (p: string) => store.get(toKey(p)) ?? "",
+        readRaw: async (p: string) => {
+          const content = store.get(toKey(p));
+          if (content === undefined) {
+            const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          const now = new Date().toISOString();
+          return { content: content.split("\n"), createdAt: now, modifiedAt: now };
+        },
+        write: async (p: string, content: string) => {
+          const norm = p.startsWith("/") ? p : `/${p}`;
+          store.set(toKey(norm), content);
+          return { path: norm };
+        },
+        edit: async (p: string, oldStr: string, newStr: string) => {
+          const norm = p.startsWith("/") ? p : `/${p}`;
+          const key = toKey(norm);
+          const cur = store.get(key);
+          if (cur === undefined) return { error: "not found" };
+          store.set(key, cur.replace(oldStr, newStr));
+          return { path: norm, occurrences: 1 };
+        },
+        lsInfo: async () => [],
+        globInfo: async () => [],
+        grepRaw: async () => [],
+        delete: async (p: string) => {
+          store.delete(toKey(p));
+        }
+      } as unknown as IFileSystemDriver;
+    };
+
+    const rootFs = makeFs("/workspace");
+    const workerFs = rootFs.withRootPath!("/workspace/work/ux-inspiration-push");
+    const shell = createFakeDriver().shell;
+    const backend = new DriverSandboxBackend(workerFs, shell, {
+      stripVirtualPrefix: "/work/ux-inspiration-push"
+    });
+
+    // 1. 写入带 work/<shortName> 前缀的路径时自动剥离，避免双重嵌套
+    const writeRes = await backend.write("work/ux-inspiration-push/history.md", "# 第1期\n");
+    expect(writeRes.error).toBeUndefined();
+    expect(writeRes.path).toBe("/history.md");
+    expect(store.has("/workspace/work/ux-inspiration-push/history.md")).toBe(true);
+    expect(store.has("/workspace/work/ux-inspiration-push/work/ux-inspiration-push/history.md")).toBe(false);
+
+    // 2. 写入带 /workspace/work/<shortName> 前缀同样落盘到标准位置
+    const writeRes2 = await backend.write("/workspace/work/ux-inspiration-push/notes.md", "notes");
+    expect(writeRes2.path).toBe("/notes.md");
+    expect(store.has("/workspace/work/ux-inspiration-push/notes.md")).toBe(true);
+
+    // 3. 当标准位置不存在、但磁盘留有历史双重嵌套文件时，读取与 deliver_file 仍能兼容命中
+    store.delete("/workspace/work/ux-inspiration-push/history.md");
+    store.set(
+      "/workspace/work/ux-inspiration-push/work/ux-inspiration-push/history.md",
+      "# 历史嵌套台账\n"
+    );
+    const readNorm = await normalizeWorkspaceVirtualPath("/work/ux-inspiration-push/history.md", workerFs, {
+      allowWorkspaceAlias: true,
+      stripVirtualPrefix: "/work/ux-inspiration-push"
+    });
+    expect(readNorm).toBe("/work/ux-inspiration-push/history.md");
+
+    const delivLegacy = await resolveDeliverableFileForFs(
+      workerFs,
+      "/work/ux-inspiration-push/history.md",
+      { stripWorkPrefix: "/work/ux-inspiration-push", title: "查重台账" }
+    );
+    expect("error" in delivLegacy).toBe(false);
+    if (!("error" in delivLegacy)) {
+      expect(delivLegacy.path).toBe("/work/ux-inspiration-push/history.md");
+    }
+  });
+
+  it("validates sa_report deliverables against sandbox files and reports real workspace paths", async () => {
+    const store = new Map<string, string>();
+    const makeFs = (rootPath: string): IFileSystemDriver => {
+      const toKey = (p: string) => {
+        const clean = p.replaceAll("\\", "/").replace(/^\/+/, "");
+        return path.posix.join(rootPath.replaceAll("\\", "/"), clean);
+      };
+      return {
+        id: "mem-fs",
+        getRootPath: () => rootPath,
+        withRootPath: (nextRoot: string) => makeFs(nextRoot),
+        exists: async (p: string) => store.has(toKey(p)),
+        stat: async (p: string) => {
+          const key = toKey(p);
+          const content = store.get(key);
+          if (content === undefined) {
+            const err = new Error(`ENOENT: ${key}`) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          return {
+            path: p.startsWith("/") ? p : `/${p}`,
+            name: path.posix.basename(key),
+            isDir: false,
+            size: Buffer.byteLength(content, "utf8"),
+            modifiedAt: new Date().toISOString()
+          };
+        },
+        read: async (p: string) => store.get(toKey(p)) ?? "",
+        readRaw: async (p: string) => {
+          const content = store.get(toKey(p));
+          if (content === undefined) {
+            const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          const now = new Date().toISOString();
+          return { content: content.split("\n"), createdAt: now, modifiedAt: now };
+        },
+        write: async (p: string, content: string) => {
+          const norm = p.startsWith("/") ? p : `/${p}`;
+          store.set(toKey(norm), content);
+          return { path: norm };
+        },
+        edit: async () => ({ error: "unused" }),
+        lsInfo: async () => [],
+        globInfo: async () => [],
+        grepRaw: async () => [],
+        delete: async () => {}
+      } as unknown as IFileSystemDriver;
+    };
+
+    const driver = {
+      ...createFakeDriver(),
+      fs: makeFs("/workspace")
+    } as unknown as IHarnessDriver;
+
+    // 1. 仅存在历史嵌套文件时，解析返回真实可预览的双重嵌套全局路径
+    store.set(
+      "/workspace/work/ux-inspiration-push/work/ux-inspiration-push/history.md",
+      "# 历史记录"
+    );
+    const legacyResolved = await resolveWorkerDeliverablePath(
+      driver,
+      "work/ux-inspiration-push",
+      "work/ux-inspiration-push/history.md"
+    );
+    expect(legacyResolved).toEqual({
+      path: "/work/ux-inspiration-push/work/ux-inspiration-push/history.md"
+    });
+
+    // 2. 标准路径存在时优先解析为标准全局路径
+    store.set("/workspace/work/ux-inspiration-push/history.md", "# 标准记录");
+    const stdResolved = await resolveWorkerDeliverablePath(
+      driver,
+      "work/ux-inspiration-push",
+      "/work/ux-inspiration-push/history.md"
+    );
+    expect(stdResolved).toEqual({
+      path: "/work/ux-inspiration-push/history.md"
+    });
+
+    // 3. sa_report 申报不存在的交付物时直接报错拦截，不回调中控也不标记已汇报
+    const callToolSpy = vi.fn(
+      async (_cb: SuperagentCallbackConfig, _req: SuperagentToolCallRequest) => ({ reported: true })
+    );
+    const onReportSubmitted = vi.fn();
+    const tools = createWorkerTools({
+      callback: baseCallback,
+      ticketId: "tkt_report_check",
+      assignmentId: "asg_report_check",
+      sessionId: "sa-worker-tkt_report_check",
+      workDirRelative: "work/ux-inspiration-push",
+      client: {
+        callTool: callToolSpy,
+        emitFact: vi.fn(async () => {})
+      } as never,
+      driver,
+      bgJobs: new SuperagentBackgroundJobManager(),
+      runSubagent: async () => "",
+      onJobComplete: () => {},
+      onReportSubmitted
+    });
+    const saReportTool = tools.find((t) => t.name === "sa_report")!;
+
+    const missingOut = String(
+      await saReportTool.invoke({
+        state: "ready",
+        summary: "交付缺失文件",
+        deliverables: [{ path: "/work/ux-inspiration-push/missing.md", title: "不存在的文件" }]
+      })
+    );
+    expect(missingOut).toContain("不存在或无法读取");
+    expect(callToolSpy).not.toHaveBeenCalled();
+    expect(onReportSubmitted).not.toHaveBeenCalled();
+
+    // 4. 申报真实存在的交付物时自动规整路径并正常提交
+    await saReportTool.invoke({
+      state: "ready",
+      summary: "交付标准文件",
+      deliverables: [{ path: "history.md", title: "UX 灵感分享查重台账" }]
+    });
+    expect(callToolSpy).toHaveBeenCalledTimes(1);
+    expect(callToolSpy.mock.calls[0]?.[1]).toMatchObject({
+      tool: "sa_report",
+      args: {
+        state: "ready",
+        deliverables: [
+          {
+            path: "/work/ux-inspiration-push/history.md",
+            title: "UX 灵感分享查重台账"
+          }
+        ]
+      }
+    });
+    expect(onReportSubmitted).toHaveBeenCalledTimes(1);
+
+    // 5. SuperagentAgentHost.onFileWritten 始终基于 workPrefix 拼接 sessionFs 相对路径
+    const emittedFacts: SuperagentFactEvent[] = [];
+    const mailbox = new SteeringMailbox();
+    const host = new SuperagentAgentHost({
+      driver,
+      mailbox,
+      callbackClient: {
+        callTool: async () => ({ ok: true }),
+        emitFact: async (_cb: SuperagentCallbackConfig, fact: SuperagentFactEvent) => {
+          emittedFacts.push(fact);
+        }
+      } as never,
+      resolveModelForSession: async () => ({
+        model: new DeterministicMockChatModel({ modelName: "mock-router" }),
+        contextWindowTokens: 128_000
+      }),
+      buildWorkerAgent: async (input) => ({
+        invoke: async () => {
+          input.onFileWritten?.({
+            path: "/history.md",
+            sizeBytes: 12,
+            deliveryRole: "final"
+          });
+          input.onFileWritten?.({
+            path: "/work/ux-inspiration-push/history.md",
+            sizeBytes: 12,
+            deliveryRole: "final"
+          });
+          return { messages: [] };
+        }
+      })
+    });
+
+    await host.launchWorker({
+      botId: "bot_path_emit",
+      ticketId: "tkt_path_emit",
+      assignmentId: "asg_path_emit",
+      sessionId: "sa-worker-tkt_path_emit",
+      shortName: "ux-inspiration-push",
+      title: "验证上报路径拼接",
+      messageId: "msg_path_emit",
+      text: JSON.stringify({ ticket_id: "tkt_path_emit", trigger: { trigger_id: "trg_1", text: "go" } }),
+      callback: baseCallback
+    });
+    await waitUntil(() => host.getActiveCount() === 0, 5000);
+
+    const fileFacts = emittedFacts
+      .filter((f) => f.fact === "worker.file.produced")
+      .map((f) => (f as Extract<SuperagentFactEvent, { fact: "worker.file.produced" }>).file.path);
+    expect(fileFacts).toEqual([
+      "/work/ux-inspiration-push/history.md",
+      "/work/ux-inspiration-push/work/ux-inspiration-push/history.md"
+    ]);
   });
 });

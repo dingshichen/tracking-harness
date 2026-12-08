@@ -1,5 +1,12 @@
+import path from "node:path";
 import { tool } from "@langchain/core/tools";
-import type { IHarnessDriver, IShellDriver } from "@tracking-harness/protocol";
+import {
+  isExcludedLibraryFilePath,
+  normalizeLibraryFilePath,
+  type IFileSystemDriver,
+  type IHarnessDriver,
+  type IShellDriver
+} from "@tracking-harness/protocol";
 import {
   BgStartSchema,
   BgStopSchema,
@@ -20,11 +27,124 @@ import {
   type SuperagentCallbackConfig
 } from "@tracking-harness/superagent-core";
 import { z } from "zod";
+import { resolveFsForRoot } from "../engine/prompt-and-turn-input.js";
 import type {
   BackgroundJobCompletion,
   SuperagentBackgroundJobManager
 } from "./background-jobs.js";
 import type { SuperagentCallbackClient } from "./callback-client.js";
+
+/**
+ * 探测文件系统中目标路径是否为真实存在的非目录文件。
+ * @author ding.shichen
+ */
+async function probeExistingFile(
+  fsDriver: IFileSystemDriver,
+  targetPath: string
+): Promise<"file" | "dir" | "missing"> {
+  if (fsDriver.stat) {
+    try {
+      const st = await fsDriver.stat(targetPath);
+      if (st) {
+        return st.isDir ? "dir" : "file";
+      }
+    } catch {
+      return "missing";
+    }
+  }
+  if (fsDriver.exists) {
+    try {
+      const ok = await fsDriver.exists(targetPath);
+      return ok ? "file" : "missing";
+    } catch {
+      return "missing";
+    }
+  }
+  try {
+    await fsDriver.readRaw(targetPath);
+    return "file";
+  } catch {
+    return "missing";
+  }
+}
+
+/**
+ * 校验并解析 Worker `sa_report.deliverables` 申报的文件路径，返回真实存在于沙箱磁盘的 `/workspace` 相对路径。
+ * @author ding.shichen
+ */
+export async function resolveWorkerDeliverablePath(
+  driver: IHarnessDriver,
+  workDirRelative: string,
+  rawPath: string
+): Promise<{ path: string } | { error: string }> {
+  const workPrefix = normalizeLibraryFilePath(workDirRelative);
+  const rawRoot = driver.fs.getRootPath();
+  const workDirPath =
+    rawRoot.startsWith("/") && !/^\/[A-Za-z]:/.test(rawRoot)
+      ? path.posix.resolve(rawRoot, workDirRelative.replaceAll("\\", "/"))
+      : path.resolve(rawRoot, workDirRelative);
+  const sessionFs = resolveFsForRoot(driver, workDirPath);
+
+  const rootPosix = driver.fs.getRootPath().replaceAll("\\", "/").replace(/\/+$/, "");
+  let candidateInput = rawPath.replaceAll("\\", "/").trim();
+  if (
+    rootPosix &&
+    rootPosix !== "/" &&
+    (candidateInput === rootPosix || candidateInput.startsWith(`${rootPosix}/`))
+  ) {
+    candidateInput = candidateInput.slice(rootPosix.length) || "/";
+  }
+  let rawNorm = normalizeLibraryFilePath(candidateInput);
+  if (rawNorm.startsWith("/workspace/")) {
+    rawNorm = normalizeLibraryFilePath(rawNorm.slice("/workspace".length));
+  }
+  if (!rawNorm || rawNorm === "/" || isExcludedLibraryFilePath(rawNorm)) {
+    return { error: `路径 ${rawPath} 无效或属于内部受保护目录，无法作为交付物。` };
+  }
+
+  const probes: Array<{ fs: IFileSystemDriver; probePath: string; workspacePath: string }> = [];
+  const seen = new Set<string>();
+  const addProbe = (fs: IFileSystemDriver, probePath: string, workspacePath: string) => {
+    const cleanWs = normalizeLibraryFilePath(workspacePath);
+    const key = `${fs.getRootPath()}::${probePath}::${cleanWs}`;
+    if (!cleanWs || isExcludedLibraryFilePath(cleanWs) || seen.has(key)) return;
+    seen.add(key);
+    probes.push({ fs, probePath, workspacePath: cleanWs });
+  };
+
+  if (workPrefix && workPrefix !== "/" && rawNorm.startsWith(`${workPrefix}/`)) {
+    const stripped = normalizeLibraryFilePath(rawNorm.slice(workPrefix.length));
+    addProbe(sessionFs, stripped, `${workPrefix}${stripped}`);
+    addProbe(sessionFs, rawNorm, `${workPrefix}${rawNorm}`);
+    addProbe(driver.fs, rawNorm, rawNorm);
+  } else if (rawNorm.startsWith("/work/")) {
+    addProbe(driver.fs, rawNorm, rawNorm);
+    if (workPrefix && workPrefix !== "/") {
+      addProbe(sessionFs, rawNorm, `${workPrefix}${rawNorm}`);
+    }
+  } else {
+    if (workPrefix && workPrefix !== "/") {
+      addProbe(sessionFs, rawNorm, `${workPrefix}${rawNorm}`);
+    }
+    addProbe(driver.fs, rawNorm, rawNorm);
+  }
+
+  let sawDir = false;
+  for (const probe of probes) {
+    const kind = await probeExistingFile(probe.fs, probe.probePath);
+    if (kind === "file") {
+      return { path: probe.workspacePath };
+    }
+    if (kind === "dir") {
+      sawDir = true;
+    }
+  }
+
+  if (sawDir) {
+    return { error: `路径 ${rawPath} 是目录，无法作为文件交付。` };
+  }
+  return { error: `交付物文件 ${rawPath} 不存在或无法读取，请先写入文件或核对路径后再调用 sa_report。` };
+}
 
 /**
  * Router 与 Worker 工具集定义。所有领域变更均经由回调客户端发往中控 Engine（唯一写者）。
@@ -154,7 +274,36 @@ export function createWorkerTools(deps: {
     }),
     tool(
       async (args) => {
-        const res = await invoke("sa_report", args);
+        let nextArgs = args;
+        if (args.state === "ready" && args.deliverables?.length) {
+          const resolvedDeliverables: NonNullable<typeof args.deliverables> = [];
+          const errors: string[] = [];
+          for (const item of args.deliverables) {
+            const resolved = await resolveWorkerDeliverablePath(
+              deps.driver,
+              deps.workDirRelative,
+              item.path
+            );
+            if ("error" in resolved) {
+              errors.push(resolved.error);
+            } else {
+              resolvedDeliverables.push({
+                ...item,
+                path: resolved.path
+              });
+            }
+          }
+          if (errors.length > 0) {
+            return JSON.stringify({
+              error: errors.join("；")
+            });
+          }
+          nextArgs = {
+            ...args,
+            deliverables: resolvedDeliverables
+          };
+        }
+        const res = await invoke("sa_report", nextArgs);
         deps.onReportSubmitted();
         return res;
       },
