@@ -1465,4 +1465,323 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       })
     ).rejects.toThrow();
   }, 45_000);
+
+  it("rejects excluded library paths in bot_dm and group previewFile/readFile without waking stopped sandboxes or leaking paths (#410)", async () => {
+    const { cp, baseUrl, db, sandboxManager, tempDir, alice, bob } = await setupSuperagentCluster();
+
+    const botRunning = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "运行中Bot410",
+        instructions: "包含内部记忆与技能文件的运行中 Bot"
+      })
+    ).bot;
+    const botStopped = (
+      await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name: "休眠Bot410",
+        instructions: "保持停止状态的对照组 Bot"
+      })
+    ).bot;
+
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "资料库屏蔽一致性验证群410",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botRunning.id, botStopped.id]
+    });
+
+    const spaceRows = await db.query<{ id: string; runtime_space_id: string }>(
+      "SELECT id, runtime_space_id FROM cc_bots WHERE id = ANY($1::text[])",
+      [[botRunning.id, botStopped.id]]
+    );
+    const spaceByBot = new Map(spaceRows.rows.map((r) => [r.id, r.runtime_space_id]));
+    const runningSpace = spaceByBot.get(botRunning.id)!;
+    const stoppedSpace = spaceByBot.get(botStopped.id)!;
+
+    // 1. 通过 botRunning 的私聊上传一个合法附件，启动其沙箱并保持 running 状态
+    const dmUpRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: botRunning.dmSessionId,
+        name: "dm-legit-410.txt",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from("DM_LEGIT_CONTENT_410", "utf8").toString("base64")
+      })
+    });
+    expect(dmUpRes.status).toBe(200);
+    const dmUploadAtt = (await dmUpRes.json()) as AttachmentRef;
+    expect(dmUploadAtt.path).toContain("/.tracking-harness/uploads/");
+
+    // 拒绝 ".." 异常文件名上传
+    const dotDotUpRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: group.id,
+        name: "..",
+        mimeType: "text/plain",
+        contentBase64: Buffer.from("BAD_NAME", "utf8").toString("base64")
+      })
+    });
+    expect(dotDotUpRes.status).toBe(400);
+
+    // 2. 在 botRunning 沙箱磁盘真实落盘各类内部屏蔽文件及一个合法交付物
+    const runningRoot = path.join(tempDir, "sandboxes", runningSpace);
+    const sensitiveDiskFiles: Array<[string, string]> = [
+      ["memories/MEMORY.md", "SECRET_LONG_TERM_MEMORY_410"],
+      ["memories/notes.md", "SECRET_MEMORY_NOTES_410"],
+      ["skills/internal-skill/SKILL.md", "SECRET_SKILL_DEFINITION_410"],
+      ["skills/internal-skill/references/policy.md", "SECRET_SKILL_REFERENCE_410"],
+      [".agents/skills/internal-skill/references/guide.md", "SECRET_AGENT_SKILL_GUIDE_410"],
+      [".tracking-harness/MEMORY.md", "SECRET_TH_MEMORY_410"],
+      [".tracking-harness/bots/b1/MEMORY.md", "SECRET_BOT_INTERNAL_MEMORY_410"],
+      [".tracking-harness/mcp.json", "{\"secret\":\"SECRET_MCP_TOKEN_410\"}"],
+      [".tracking-harness/harness.db", "SQLITE_SECRET_BYTES_410"],
+      ["work/t1/AGENTS.md", "SECRET_AGENTS_RULE_410"],
+      ["work/t1/CLAUDE.md", "SECRET_CLAUDE_RULE_410"],
+      ["work/t1/memory_profile.md", "SECRET_MEMORY_PROFILE_410"]
+    ];
+    for (const [relPath, content] of sensitiveDiskFiles) {
+      const absPath = path.join(runningRoot, relPath);
+      await fs.mkdir(path.dirname(absPath), { recursive: true });
+      await fs.writeFile(absPath, content, "utf8");
+    }
+
+    const publicReportPath = "/work/t1/public-report.md";
+    const publicReportDisk = path.join(runningRoot, "work/t1/public-report.md");
+    await fs.mkdir(path.dirname(publicReportDisk), { recursive: true });
+    await fs.writeFile(publicReportDisk, "# 公开交付\nPUBLIC_REPORT_410\n", "utf8");
+
+    // 3. 模拟历史事件中存在被屏蔽路径以及合法交付物路径，核对资料库过滤一致
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_excluded_mem_410", {
+      type: "bot.file.produced",
+      file: {
+        fileId: "file_excluded_mem_410",
+        path: "/memories/MEMORY.md",
+        name: "MEMORY.md",
+        category: "page",
+        botId: botStopped.id,
+        mimeType: "text/markdown",
+        sizeBytes: 32,
+        deliveryRole: "final",
+        source: "bot_produced",
+        createdAt: new Date().toISOString()
+      }
+    });
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_excluded_skill_410", {
+      type: "bot.file.produced",
+      file: {
+        fileId: "file_excluded_skill_410",
+        path: "/skills/internal-skill/SKILL.md",
+        name: "SKILL.md",
+        category: "page",
+        botId: botRunning.id,
+        mimeType: "text/markdown",
+        sizeBytes: 32,
+        deliveryRole: "final",
+        source: "bot_produced",
+        createdAt: new Date().toISOString()
+      }
+    });
+    await cp.superagentOrchestrator.eventStore.append(group.id, "run_public_report_410", {
+      type: "bot.file.produced",
+      file: {
+        fileId: "file_public_report_410",
+        path: publicReportPath,
+        name: "public-report.md",
+        category: "page",
+        botId: botRunning.id,
+        mimeType: "text/markdown",
+        sizeBytes: 34,
+        deliveryRole: "final",
+        source: "bot_produced",
+        createdAt: new Date().toISOString()
+      }
+    });
+
+    const groupDetail = await rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", {
+      sessionId: group.id
+    });
+    expect(groupDetail.libraryFiles?.map((f) => f.path)).toEqual([publicReportPath]);
+
+    // 确认 botStopped 在测试期间始终未启动
+    expect((await sandboxManager.getSandbox(stoppedSpace))?.status).not.toBe("running");
+
+    // 4. 在 botRunning 私聊、botStopped 私聊与群聊中对所有被屏蔽路径调用 previewFile / readFile
+    const blockedPaths: string[] = [
+      "/memories/MEMORY.md",
+      "/memories/notes.md",
+      "/workspace/memories/MEMORY.md",
+      "/skills/internal-skill/SKILL.md",
+      "/skills/internal-skill/references/policy.md",
+      "/workspace/skills/internal-skill/SKILL.md",
+      "/.agents/skills/internal-skill/references/guide.md",
+      "/workspace/.agents/skills/internal-skill/references/guide.md",
+      "/.tracking-harness/MEMORY.md",
+      "/.tracking-harness/bots/b1/MEMORY.md",
+      "/.tracking-harness/mcp.json",
+      "/.tracking-harness/harness.db",
+      "/work/t1/AGENTS.md",
+      "/work/t1/CLAUDE.md",
+      "/work/t1/memory_profile.md",
+      "/work/t1/MEMORY.md.",
+      "/memories./notes.md",
+      "/.tracking-harness./uploads/dm-legit-410.txt",
+      "/work/t1/../../memories/MEMORY.md",
+      "/work/t1/../../.tracking-harness/mcp.json",
+      "/chat-attachments/att_fake/../../memories/MEMORY.md",
+      "/.tracking-harness/uploads/../MEMORY.md",
+      "C:/Users/secret.txt",
+      "/C:/Users/secret.txt",
+      "/",
+      "/work/t1/a\0b.txt"
+    ];
+
+    const leakMarkers = [
+      "MEMORY.md",
+      "SKILL.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "memory_profile",
+      ".tracking-harness",
+      ".agents",
+      "memories",
+      "skills",
+      "mcp.json",
+      "harness.db",
+      ".."
+    ];
+
+    const originalFetch = globalThis.fetch;
+    const sandboxRpcUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (!url.startsWith(baseUrl) && url.endsWith("/rpc")) {
+          sandboxRpcUrls.push(url);
+        }
+        return originalFetch(input, init);
+      });
+    const ensureSpy = vi.spyOn(sandboxManager, "ensureSandbox");
+    const getSpy = vi.spyOn(sandboxManager, "getSandbox");
+
+    try {
+      const targets: Array<{ sessionId: string; token: string }> = [
+        { sessionId: botRunning.dmSessionId, token: alice.accessToken },
+        { sessionId: botStopped.dmSessionId, token: alice.accessToken },
+        { sessionId: group.id, token: bob.accessToken }
+      ];
+
+      for (const target of targets) {
+        for (const blockedPath of blockedPaths) {
+          let previewErr: (Error & { errorCode?: string; status?: number }) | null = null;
+          try {
+            await rpcCall(baseUrl, target.token, "workspace.previewFile", {
+              sessionId: target.sessionId,
+              path: blockedPath
+            });
+          } catch (err) {
+            previewErr = err as Error & { errorCode?: string; status?: number };
+          }
+          expect(previewErr).toBeTruthy();
+          expect(previewErr?.errorCode).toBe("FILE_NOT_FOUND");
+          expect(previewErr?.status).toBe(404);
+          expect(previewErr?.message).toBe("当前对话中未找到该文件记录。");
+          for (const marker of leakMarkers) {
+            expect(previewErr?.message).not.toContain(marker);
+          }
+
+          for (const encoding of ["utf8", "base64"] as const) {
+            let readErr: (Error & { errorCode?: string; status?: number }) | null = null;
+            try {
+              await rpcCall(baseUrl, target.token, "workspace.readFile", {
+                sessionId: target.sessionId,
+                path: blockedPath,
+                encoding
+              });
+            } catch (err) {
+              readErr = err as Error & { errorCode?: string; status?: number };
+            }
+            expect(readErr).toBeTruthy();
+            expect(readErr?.errorCode).toBe("FILE_NOT_FOUND");
+            expect(readErr?.status).toBe(404);
+            expect(readErr?.message).toBe("当前对话中未找到该文件记录。");
+            for (const marker of leakMarkers) {
+              expect(readErr?.message).not.toContain(marker);
+            }
+          }
+        }
+
+        // 空路径与非字符串对象参数同样不得触发沙箱唤醒或探测
+        await expect(
+          rpcCall(baseUrl, target.token, "workspace.readFile", {
+            sessionId: target.sessionId,
+            path: ""
+          })
+        ).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND", status: 404 });
+        await expect(
+          rpcCall(baseUrl, target.token, "workspace.previewFile", {
+            sessionId: target.sessionId,
+            path: { nested: "/memories/MEMORY.md" }
+          })
+        ).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND", status: 404 });
+      }
+
+      // 确认所有拒绝均未探测、未唤醒任何沙箱，也未向沙箱发起 /rpc 调用
+      expect(ensureSpy).not.toHaveBeenCalled();
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(sandboxRpcUrls).toEqual([]);
+
+      // 5. 正向回归：合法交付物与合法用户上传附件仍可在私聊与群聊中正常预览与读取
+      const dmAttPreview = await rpcCall<{ kind: string; textContent?: string }>(
+        baseUrl,
+        alice.accessToken,
+        "workspace.previewFile",
+        { sessionId: botRunning.dmSessionId, path: dmUploadAtt.path }
+      );
+      expect(dmAttPreview.kind).toBe("text");
+      expect(dmAttPreview.textContent).toContain("DM_LEGIT_CONTENT_410");
+
+      const dmReportRead = await rpcCall<{ content: string }>(
+        baseUrl,
+        alice.accessToken,
+        "workspace.readFile",
+        { sessionId: botRunning.dmSessionId, path: publicReportPath, encoding: "utf8" }
+      );
+      expect(dmReportRead.content).toContain("PUBLIC_REPORT_410");
+
+      const groupReportPreview = await rpcCall<{ kind: string; textContent?: string }>(
+        baseUrl,
+        bob.accessToken,
+        "workspace.previewFile",
+        { sessionId: group.id, path: publicReportPath }
+      );
+      expect(groupReportPreview.kind).toBe("text");
+      expect(groupReportPreview.textContent).toContain("PUBLIC_REPORT_410");
+
+      const groupReportRead = await rpcCall<{ content: string }>(
+        baseUrl,
+        bob.accessToken,
+        "workspace.readFile",
+        { sessionId: group.id, path: publicReportPath, encoding: "utf8" }
+      );
+      expect(groupReportRead.content).toContain("PUBLIC_REPORT_410");
+    } finally {
+      getSpy.mockRestore();
+      ensureSpy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  }, 45_000);
 });

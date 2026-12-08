@@ -20,6 +20,7 @@ export type ProducedFileSource = z.infer<typeof ProducedFileSourceSchema>;
 
 const EXCLUDED_LIBRARY_SEGMENTS = new Set([
   ".tracking-harness",
+  ".agents",
   ".git",
   "node_modules",
   ".cache",
@@ -28,6 +29,7 @@ const EXCLUDED_LIBRARY_SEGMENTS = new Set([
 ]);
 
 const EXCLUDED_TOP_SEGMENTS = new Set(["memories", "skills"]);
+const WINDOWS_DRIVE_SEGMENT_RE = /^[a-z]:$/i;
 
 const EXCLUDED_EXACT_FILENAMES = new Set([
   "memory.md",
@@ -68,6 +70,7 @@ export function isExcludedLibraryFilePath(rawPath: string): boolean {
 
   const segments = normalized.split("/").filter(Boolean);
   if (segments.length === 0) return true;
+  if (WINDOWS_DRIVE_SEGMENT_RE.test(segments[0]!)) return true;
 
   const isTopLevelUserUpload =
     segments.length >= 3 &&
@@ -77,16 +80,25 @@ export function isExcludedLibraryFilePath(rawPath: string): boolean {
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]!;
     if (seg === "." || seg === "..") return true;
-    if (EXCLUDED_LIBRARY_SEGMENTS.has(seg.toLowerCase())) {
+    const segCanonical = seg.replace(/[. ]+$/, "").toLowerCase();
+    if (!segCanonical) return true;
+    if (EXCLUDED_LIBRARY_SEGMENTS.has(segCanonical)) {
       if (isTopLevelUserUpload && i === 0) continue;
       return true;
     }
   }
 
-  const topSeg = segments[0]!.toLowerCase();
+  const topSeg = segments[0]!.replace(/[. ]+$/, "").toLowerCase();
   if (EXCLUDED_TOP_SEGMENTS.has(topSeg)) return true;
+  if (
+    topSeg === "workspace" &&
+    segments.length >= 2 &&
+    EXCLUDED_TOP_SEGMENTS.has(segments[1]!.replace(/[. ]+$/, "").toLowerCase())
+  ) {
+    return true;
+  }
 
-  const fileName = segments[segments.length - 1]!.toLowerCase();
+  const fileName = segments[segments.length - 1]!.replace(/[. ]+$/, "").toLowerCase();
   if (
     EXCLUDED_EXACT_FILENAMES.has(fileName) ||
     EXCLUDED_MEMORY_FILE_RE.test(fileName) ||

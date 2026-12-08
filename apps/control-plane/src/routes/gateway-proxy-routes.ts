@@ -1813,7 +1813,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             ctx.user.id,
             {
               sessionId: targetSessionId,
-              path: String(params.path ?? ""),
+              path: typeof params.path === "string" ? params.path : "",
               maxLines: typeof params.maxLines === "number" ? params.maxLines : undefined,
               maxBytes: typeof params.maxBytes === "number" ? params.maxBytes : undefined
             }
@@ -1827,7 +1827,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             ctx.user.id,
             {
               sessionId: targetSessionId,
-              path: String(params.path ?? ""),
+              path: typeof params.path === "string" ? params.path : "",
               encoding: params.encoding === "utf8" ? "utf8" : "base64"
             }
           );

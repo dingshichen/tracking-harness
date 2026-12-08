@@ -1480,7 +1480,11 @@ export class ChatSessionService {
         throw new HttpError(403, "PEER_DISABLED", "对方已停用，无法发送新消息。");
       }
     }
-    const safeName = path.basename(input.name.trim()) || "attachment";
+    const rawBaseName = path.basename(input.name.trim());
+    if (rawBaseName === "." || rawBaseName === "..") {
+      throw new HttpError(400, "INVALID_UPLOAD", "文件名无效，无法上传附件。");
+    }
+    const safeName = rawBaseName || "attachment";
     const meta = resolveAttachmentMimeAndKind(safeName, input.mimeType);
     const buffer = Buffer.from(input.contentBase64, "base64");
     if (buffer.length === 0) {
@@ -1887,12 +1891,28 @@ export class ChatSessionService {
     return att;
   }
 
+  /**
+   * 校验并规范化会话文件访问路径，与「资料库」共用 `isExcludedLibraryFilePath` 屏蔽规则，
+   * 在触发附件查库或沙箱探测/唤醒前直接拒绝非法、穿越及内部受限路径。
+   * @author ding.shichen
+   */
+  private normalizeAccessibleSessionFilePath(rawPath: string): string {
+    const normPath = normalizeLibraryFilePath(rawPath);
+    if (!normPath || isExcludedLibraryFilePath(rawPath) || isExcludedLibraryFilePath(normPath)) {
+      throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+    }
+    return normPath;
+  }
+
   private async resolveCandidateBotsForFile(
     row: ChatSessionRow,
     userId: string,
     normPath: string,
     clearedBeforeSeq: number
   ): Promise<Array<{ botId: string; authoritative: boolean }>> {
+    if (!normPath || isExcludedLibraryFilePath(normPath)) {
+      return [];
+    }
     const events = await this.eventStore.readFileReferenceEvents(row.id, userId, clearedBeforeSeq);
     const candidates: Array<{ botId: string; authoritative: boolean }> = [];
     const seenBotIds = new Set<string>();
@@ -2003,6 +2023,9 @@ export class ChatSessionService {
     failureCode: string,
     failureMessage: string
   ): Promise<TResult> {
+    if (!normPath || isExcludedLibraryFilePath(normPath)) {
+      throw new HttpError(404, "FILE_NOT_FOUND", "当前对话中未找到该文件记录。");
+    }
     const candidates = await this.resolveCandidateBotsForFile(
       row,
       userId,
@@ -2082,7 +2105,7 @@ export class ChatSessionService {
     input: { sessionId: string; path: string; maxLines?: number; maxBytes?: number }
   ): Promise<WorkspaceFilePreviewResult> {
     const row = await this.assertChatOrSpaceAccess(input.sessionId, { userId, orgId });
-    const normPath = normalizeLibraryFilePath(input.path);
+    const normPath = this.normalizeAccessibleSessionFilePath(input.path);
     const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(row.id, userId);
 
     const attMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
@@ -2169,7 +2192,7 @@ export class ChatSessionService {
     sizeBytes?: number;
   }> {
     const row = await this.assertChatOrSpaceAccess(input.sessionId, { userId, orgId });
-    const normPath = normalizeLibraryFilePath(input.path);
+    const normPath = this.normalizeAccessibleSessionFilePath(input.path);
     const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(row.id, userId);
 
     const attMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);

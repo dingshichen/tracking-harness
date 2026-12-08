@@ -309,6 +309,44 @@ describe("superagent bot & group chat protocol contracts", () => {
     expect(isExcludedLibraryFilePath("/work/task1/.tracking-harness/uploads/spec.txt")).toBe(
       true
     );
+    expect(isExcludedLibraryFilePath("/memories/MEMORY.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/memories/notes.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/workspace/memories/notes.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/skills/my-skill/SKILL.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/skills/my-skill/references/policy.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/workspace/skills/my-skill/references/policy.md")).toBe(
+      true
+    );
+    expect(isExcludedLibraryFilePath("/.agents/skills/my-skill/SKILL.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/.agents/skills/my-skill/references/guide.md")).toBe(true);
+    expect(
+      isExcludedLibraryFilePath("/workspace/.agents/skills/my-skill/references/guide.md")
+    ).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/MEMORY.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/MEMORY.md.")).toBe(true);
+    expect(isExcludedLibraryFilePath("/memories./notes.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/.tracking-harness./uploads/1730000_spec.txt")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/AGENTS.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/CLAUDE.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/SKILL.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/memory_profile.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/cache.sqlite")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/harness.db-wal")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/../../memories/MEMORY.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/./report.md")).toBe(true);
+    expect(isExcludedLibraryFilePath("/chat-attachments/att_1/../../memories/MEMORY.md")).toBe(
+      true
+    );
+    expect(isExcludedLibraryFilePath("C:/Users/secret.txt")).toBe(true);
+    expect(isExcludedLibraryFilePath("/C:/Users/secret.txt")).toBe(true);
+    expect(isExcludedLibraryFilePath("")).toBe(true);
+    expect(isExcludedLibraryFilePath("/")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/report.md\0")).toBe(true);
+    expect(isExcludedLibraryFilePath("/work/t1/report.md")).toBe(false);
+    expect(isExcludedLibraryFilePath("/workspace/report.md")).toBe(false);
+    expect(isExcludedLibraryFilePath("/chat-attachments/att_123/release-checklist.md")).toBe(
+      false
+    );
 
     // #362 协议扩展校验：message.completed.attachments 与 bot.file.produced.ticketId
     const completedEv = HarnessEventSchema.parse({
