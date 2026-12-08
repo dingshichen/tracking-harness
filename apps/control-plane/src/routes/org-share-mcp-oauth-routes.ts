@@ -1,11 +1,12 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   CompleteCloudConnectionOAuthInputSchema,
   CompleteMcpOAuthCallbackInputSchema,
   ConnectCloudConnectionPatInputSchema,
   CreateOrgShareInputSchema,
   StartCloudConnectionOAuthInputSchema,
-  StartMcpOAuthInputSchema
+  StartMcpOAuthInputSchema,
+  type SsoClientType
 } from "@tracking-harness/protocol";
 import { extractBearerToken, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
@@ -29,6 +30,149 @@ function escapeHtmlText(raw: string): string {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function resolveRequestMeta(req: FastifyRequest): { host?: string; proto?: string } {
+  const rawProto = req.headers["x-forwarded-proto"];
+  const proto =
+    (Array.isArray(rawProto) ? rawProto[0] : rawProto)?.split(",")[0]?.trim() || req.protocol;
+  return {
+    host: req.headers.host,
+    proto
+  };
+}
+
+function resolveValidatedOpenerOrigin(
+  req: FastifyRequest,
+  authService: AuthService,
+  clientType: SsoClientType,
+  bodyOpenerOrigin?: string,
+  hasLoopbackUri = false
+): string | null {
+  if (hasLoopbackUri && !bodyOpenerOrigin?.trim()) {
+    return null;
+  }
+
+  const reqMeta = resolveRequestMeta(req);
+  const rawHeaderOrigin =
+    typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  if (rawHeaderOrigin.toLowerCase() === "null") {
+    throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源无效。");
+  }
+
+  const validatedBodyOrigin = bodyOpenerOrigin?.trim()
+    ? authService.validateAllowedClientOrigin(bodyOpenerOrigin, clientType, reqMeta)
+    : null;
+  const validatedHeaderOrigin = rawHeaderOrigin
+    ? authService.validateAllowedClientOrigin(rawHeaderOrigin, clientType, reqMeta)
+    : null;
+
+  if (
+    validatedBodyOrigin &&
+    validatedHeaderOrigin &&
+    validatedBodyOrigin !== validatedHeaderOrigin
+  ) {
+    throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权请求来源与回调来源不一致。");
+  }
+
+  return validatedBodyOrigin ?? validatedHeaderOrigin ?? null;
+}
+
+function normalizeStrictHttpOrigin(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed === "*" || trimmed.toLowerCase() === "null") {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if ((parsed.pathname !== "/" && parsed.pathname !== "") || parsed.search || parsed.hash) {
+      return null;
+    }
+    const normalized = parsed.origin.replace(/\/+$/, "");
+    if (!normalized || normalized === "null") return null;
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+function safeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
+
+function mapOAuthCallbackErrorMessage(rawError: string): string {
+  const normalized = rawError.trim().toLowerCase();
+  if (normalized === "access_denied") {
+    return "已取消授权";
+  }
+  if (normalized === "invalid_scope") {
+    return "授权范围无效";
+  }
+  if (normalized === "server_error" || normalized === "temporarily_unavailable") {
+    return "授权服务暂时不可用，请稍后重试";
+  }
+  return "授权未完成，请返回工作台重试";
+}
+
+function applyOAuthCallbackSecurityHeaders(reply: FastifyReply): void {
+  reply.header("Cache-Control", "no-store");
+  reply.header("Pragma", "no-cache");
+  reply.header("Referrer-Policy", "no-referrer");
+  reply.header("X-Frame-Options", "DENY");
+  reply.header(
+    "Content-Security-Policy",
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+  );
+}
+
+function renderOAuthCallbackHtml(options: {
+  pageTitle: string;
+  heading: string;
+  statusText: string;
+  fallbackNoOpenerText: string;
+  postMessage: {
+    targetOrigin: string;
+    payload: Record<string, unknown>;
+  } | null;
+}): string {
+  const targetOrigin = normalizeStrictHttpOrigin(options.postMessage?.targetOrigin);
+  const deliverScript =
+    options.postMessage && targetOrigin
+      ? `
+    try {
+      var payload = ${safeInlineJson(options.postMessage.payload)};
+      var targetOrigin = ${safeInlineJson(targetOrigin)};
+      if (window.opener && window.opener !== window && !window.opener.closed) {
+        window.opener.postMessage(payload, targetOrigin);
+        window.close();
+      } else {
+        var el = document.getElementById("status");
+        if (el) el.textContent = ${safeInlineJson(options.fallbackNoOpenerText)};
+      }
+    } catch {
+      var el = document.getElementById("status");
+      if (el) el.textContent = ${safeInlineJson(options.fallbackNoOpenerText)};
+    }`
+      : "";
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>${escapeHtmlText(options.pageTitle)}</title></head>
+<body style="font-family:sans-serif;padding:32px;line-height:1.6;">
+  <h2>${escapeHtmlText(options.heading)}</h2>
+  <p id="status">${escapeHtmlText(options.statusText)}</p>
+  <script>
+    try { window.history.replaceState({}, "", window.location.pathname); } catch {}${deliverScript}
+  </script>
+</body>
+</html>`;
 }
 
 /**
@@ -85,7 +229,14 @@ export function registerOrgShareMcpOAuthRoutes(
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid MCP OAuth start payload.", parsed.error.flatten());
     }
-    return deps.mcpOAuthService.startAuthorization(ctx, parsed.data);
+    const openerOrigin = resolveValidatedOpenerOrigin(
+      req,
+      deps.authService,
+      parsed.data.clientType,
+      parsed.data.openerOrigin,
+      Boolean(parsed.data.loopbackUri)
+    );
+    return deps.mcpOAuthService.startAuthorization(ctx, parsed.data, { openerOrigin });
   });
 
   app.post("/api/me/mcp-oauth/callback", async (req) => {
@@ -112,41 +263,92 @@ export function registerOrgShareMcpOAuthRoutes(
     return deps.mcpOAuthService.revokeConnection(ctx, mcpServerId);
   });
 
-  // 浏览器弹窗/重定向落地页：仅回传 code/state，不直接换取或输出令牌
+  // 浏览器弹窗/重定向落地页：仅向已登记工作台 origin 回传 code/state，不在正文展示授权码
   app.get("/api/mcp-oauth/callback", async (req, reply) => {
-    const q = (req.query ?? {}) as { code?: string; state?: string; error?: string };
+    applyOAuthCallbackSecurityHeaders(reply);
+    const q = (req.query ?? {}) as {
+      code?: string;
+      state?: string;
+      error?: string;
+      error_description?: string;
+    };
     const code = q.code?.trim() ?? "";
     const state = q.state?.trim() ?? "";
-    const err = q.error?.trim() ?? "";
-    const payloadJson = JSON.stringify({
-      type: "tracking-harness-mcp-oauth-callback",
-      code,
-      state,
-      error: err
-    });
-    const statusText = err
-      ? `授权失败：${escapeHtmlText(err)}`
-      : code && state
-        ? "授权码已返回工作台，请返回原窗口完成连接。"
-        : "缺少有效的授权回调参数。";
+    const rawErr = (q.error || q.error_description || "").trim();
 
-    const html = `<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><title>远程 MCP 授权回调</title></head>
-<body style="font-family:sans-serif;padding:32px;line-height:1.6;">
-  <h2>远程 MCP OAuth 授权</h2>
-  <p>${statusText}</p>
-  ${code ? `<p>授权码（备用）：<code>${escapeHtmlText(code)}</code></p>` : ""}
-  <script>
-    try {
-      if (window.opener) {
-        window.opener.postMessage(${payloadJson}, "*");
-        window.close();
+    const target = state ? await deps.mcpOAuthService.lookupStateCallbackTarget(state) : null;
+    if (target?.loopbackUri) {
+      const loopbackTarget = new URL(target.loopbackUri);
+      loopbackTarget.searchParams.set("state", state);
+      if (rawErr) {
+        loopbackTarget.searchParams.set("error", q.error?.trim() || "access_denied");
+        if (q.error_description?.trim()) {
+          loopbackTarget.searchParams.set("error_description", q.error_description.trim());
+        }
+      } else if (code) {
+        loopbackTarget.searchParams.set("code", code);
       }
-    } catch {}
-  </script>
-</body>
-</html>`;
+      return reply.redirect(loopbackTarget.toString());
+    }
+
+    const targetOrigin = normalizeStrictHttpOrigin(target?.openerOrigin);
+    if (!target || !targetOrigin) {
+      const html = renderOAuthCallbackHtml({
+        pageTitle: "远程 MCP 授权回调",
+        heading: "远程 MCP OAuth 授权",
+        statusText: "授权会话无效或已过期，请返回工作台重新发起授权。",
+        fallbackNoOpenerText: "授权会话无效或已过期，请返回工作台重新发起授权。",
+        postMessage: null
+      });
+      return reply.status(400).type("text/html; charset=utf-8").send(html);
+    }
+
+    if (rawErr) {
+      const safeReason = mapOAuthCallbackErrorMessage(q.error || rawErr);
+      const html = renderOAuthCallbackHtml({
+        pageTitle: "远程 MCP 授权回调",
+        heading: "远程 MCP OAuth 授权",
+        statusText: safeReason,
+        fallbackNoOpenerText: "未能关联到原工作台窗口，请返回工作台重新发起授权。",
+        postMessage: {
+          targetOrigin,
+          payload: {
+            type: "tracking-harness-mcp-oauth-callback",
+            code: "",
+            state,
+            error: safeReason
+          }
+        }
+      });
+      return reply.type("text/html; charset=utf-8").send(html);
+    }
+
+    if (!code) {
+      const html = renderOAuthCallbackHtml({
+        pageTitle: "远程 MCP 授权回调",
+        heading: "远程 MCP OAuth 授权",
+        statusText: "缺少有效的授权回调参数。",
+        fallbackNoOpenerText: "缺少有效的授权回调参数，请返回工作台重新发起授权。",
+        postMessage: null
+      });
+      return reply.status(400).type("text/html; charset=utf-8").send(html);
+    }
+
+    const html = renderOAuthCallbackHtml({
+      pageTitle: "远程 MCP 授权回调",
+      heading: "远程 MCP OAuth 授权",
+      statusText: "授权已完成，正在返回工作台...",
+      fallbackNoOpenerText: "未能关联到原工作台窗口，请返回工作台重新发起授权。",
+      postMessage: {
+        targetOrigin,
+        payload: {
+          type: "tracking-harness-mcp-oauth-callback",
+          code,
+          state,
+          error: ""
+        }
+      }
+    });
     return reply.type("text/html; charset=utf-8").send(html);
   });
 
@@ -221,7 +423,16 @@ export function registerOrgShareMcpOAuthRoutes(
     const publicBaseUrl =
       deps.resolvePublicBaseUrl?.(req.headers.host, proto) ??
       `${proto === "https" ? "https" : "http"}://${req.headers.host ?? "127.0.0.1:17721"}`;
-    return deps.cloudConnectionService.startGitHubOAuth(ctx, parsed.data, publicBaseUrl);
+    const openerOrigin = resolveValidatedOpenerOrigin(
+      req,
+      deps.authService,
+      parsed.data.clientType,
+      parsed.data.openerOrigin,
+      Boolean(parsed.data.loopbackUri)
+    );
+    return deps.cloudConnectionService.startGitHubOAuth(ctx, parsed.data, publicBaseUrl, {
+      openerOrigin
+    });
   });
 
   app.post("/api/me/cloud-connections/:providerId/oauth/callback", async (req) => {
@@ -263,6 +474,7 @@ export function registerOrgShareMcpOAuthRoutes(
   });
 
   app.get("/api/cloud-connections/github/callback", async (req, reply) => {
+    applyOAuthCallbackSecurityHeaders(reply);
     const q = (req.query ?? {}) as {
       code?: string;
       state?: string;
@@ -271,54 +483,87 @@ export function registerOrgShareMcpOAuthRoutes(
     };
     const code = q.code?.trim() ?? "";
     const state = q.state?.trim() ?? "";
-    const err = (q.error_description || q.error || "").trim();
+    const rawErr = (q.error || q.error_description || "").trim();
 
-    if (state && deps.cloudConnectionService) {
-      const loopbackUri = await deps.cloudConnectionService.lookupStateLoopbackUri(state);
-      if (loopbackUri) {
-        const target = new URL(loopbackUri);
-        target.searchParams.set("state", state);
-        if (err) {
-          target.searchParams.set("error", q.error?.trim() || "access_denied");
-          if (q.error_description?.trim()) {
-            target.searchParams.set("error_description", q.error_description.trim());
-          }
-        } else if (code) {
-          target.searchParams.set("code", code);
+    const target =
+      state && deps.cloudConnectionService
+        ? await deps.cloudConnectionService.lookupStateCallbackTarget(state)
+        : null;
+
+    if (target?.loopbackUri) {
+      const loopbackTarget = new URL(target.loopbackUri);
+      loopbackTarget.searchParams.set("state", state);
+      if (rawErr) {
+        loopbackTarget.searchParams.set("error", q.error?.trim() || "access_denied");
+        if (q.error_description?.trim()) {
+          loopbackTarget.searchParams.set("error_description", q.error_description.trim());
         }
-        return reply.redirect(target.toString());
+      } else if (code) {
+        loopbackTarget.searchParams.set("code", code);
       }
+      return reply.redirect(loopbackTarget.toString());
     }
 
-    const payloadJson = JSON.stringify({
-      type: "tracking-harness-cloud-connection-callback",
-      providerId: "github",
-      code,
-      state,
-      error: err
-    });
-    const statusText = err
-      ? `授权失败：${escapeHtmlText(err)}`
-      : code && state
-        ? "GitHub 授权已完成，正在返回工作台..."
-        : "缺少有效的授权回调参数。";
+    const targetOrigin = normalizeStrictHttpOrigin(target?.openerOrigin);
+    if (!target || !targetOrigin) {
+      const html = renderOAuthCallbackHtml({
+        pageTitle: "连接 GitHub",
+        heading: "连接 GitHub",
+        statusText: "授权会话无效或已过期，请返回工作台重试。",
+        fallbackNoOpenerText: "授权会话无效或已过期，请返回工作台重试。",
+        postMessage: null
+      });
+      return reply.status(400).type("text/html; charset=utf-8").send(html);
+    }
 
-    const html = `<!doctype html>
-<html lang="zh-CN">
-<head><meta charset="utf-8"><title>连接 GitHub</title></head>
-<body style="font-family:sans-serif;padding:32px;line-height:1.6;">
-  <h2>连接 GitHub</h2>
-  <p>${statusText}</p>
-  <script>
-    try {
-      if (window.opener) {
-        window.opener.postMessage(${payloadJson}, "*");
-        window.close();
+    if (rawErr) {
+      const safeReason = mapOAuthCallbackErrorMessage(q.error || rawErr);
+      const html = renderOAuthCallbackHtml({
+        pageTitle: "连接 GitHub",
+        heading: "连接 GitHub",
+        statusText: safeReason,
+        fallbackNoOpenerText: "未能关联到原工作台窗口，请返回工作台重试。",
+        postMessage: {
+          targetOrigin,
+          payload: {
+            type: "tracking-harness-cloud-connection-callback",
+            providerId: "github",
+            code: "",
+            state,
+            error: safeReason
+          }
+        }
+      });
+      return reply.type("text/html; charset=utf-8").send(html);
+    }
+
+    if (!code) {
+      const html = renderOAuthCallbackHtml({
+        pageTitle: "连接 GitHub",
+        heading: "连接 GitHub",
+        statusText: "缺少有效的授权回调参数。",
+        fallbackNoOpenerText: "缺少有效的授权回调参数，请返回工作台重试。",
+        postMessage: null
+      });
+      return reply.status(400).type("text/html; charset=utf-8").send(html);
+    }
+
+    const html = renderOAuthCallbackHtml({
+      pageTitle: "连接 GitHub",
+      heading: "连接 GitHub",
+      statusText: "GitHub 授权已完成，正在返回工作台...",
+      fallbackNoOpenerText: "未能关联到原工作台窗口，请返回工作台重试。",
+      postMessage: {
+        targetOrigin,
+        payload: {
+          type: "tracking-harness-cloud-connection-callback",
+          providerId: "github",
+          code,
+          state,
+          error: ""
+        }
       }
-    } catch {}
-  </script>
-</body>
-</html>`;
+    });
     return reply.type("text/html; charset=utf-8").send(html);
   });
 }

@@ -7,7 +7,7 @@ import { setWorkbenchTheme, closeAnyModal } from "../helpers/workbench-ui.mjs";
  * @author ding.shichen
  */
 export async function runWebAuthAndSettingsScenarios(ctx) {
-  const { args, webUrl, controlPlaneUrl, browser, scenarios, snap, context, page, e2eCredentials, e2eAuth } = ctx;
+  const { args, webUrl, adminUrl, controlPlaneUrl, browser, scenarios, snap, context, page, e2eCredentials, e2eAuth } = ctx;
     // 0. Web 端统一浏览器单点登录与首次中控初始化
     await runScenario(scenarios, "00-web-control-center-login", async () => {
       await page.goto(webUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
@@ -566,6 +566,115 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         await darkGhRow.getByTestId("cloud-connection-disconnect-github").click();
         await darkGhRow.getByTestId("cloud-connection-confirm-disconnect-github").click();
         await darkGhRow.getByRole("button", { name: "连接 GitHub" }).waitFor({ state: "visible", timeout: 5_000 });
+
+        // 5b) OAuth 回调安全回归 (#432)：精确绑定目标 origin、移除备用授权码明文、阻断异源 opener 收码
+        const webOrigin = new URL(webUrl).origin;
+        const secGhStart = await fetch(`${controlPlaneUrl}/api/me/cloud-connections/github/oauth/start`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            Origin: webOrigin
+          },
+          body: JSON.stringify({ clientType: "web", openerOrigin: webOrigin })
+        });
+        if (!secGhStart.ok) {
+          throw new Error(`#432 E2E 发起 GitHub OAuth 校验失败: HTTP ${secGhStart.status}`);
+        }
+        const { state: secGhState } = await secGhStart.json();
+        const ghCbUrl = `${controlPlaneUrl}/api/cloud-connections/github/callback?code=e2e_sec_gh_code_432&state=${encodeURIComponent(secGhState)}`;
+        const ghCbHtmlRes = await fetch(ghCbUrl);
+        if (ghCbHtmlRes.status !== 200) {
+          throw new Error(`#432 GitHub 回调页应返回 200，实际为 ${ghCbHtmlRes.status}`);
+        }
+        const ghCbHtml = await ghCbHtmlRes.text();
+        if (!ghCbHtml.includes(JSON.stringify(webOrigin)) || ghCbHtml.includes('postMessage(payload, "*")') || ghCbHtml.includes("授权码（备用）")) {
+          throw new Error("#432 GitHub 回调页必须指定精确 targetOrigin 且禁止通配广播或明文展示授权码");
+        }
+
+        const secMcpStart = await fetch(`${controlPlaneUrl}/api/me/mcp-oauth/start`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${e2eAuth.accessToken}`,
+            Origin: webOrigin
+          },
+          body: JSON.stringify({
+            mcpServerId: "mcp-e2e-432",
+            serverName: "E2E MCP 432",
+            serverUrl: "https://mcp.e2e.test/mcp",
+            authorizationUrl: "https://oauth.e2e.test/authorize",
+            tokenUrl: "https://oauth.e2e.test/token",
+            clientId: "e2e-cid-432",
+            scopes: ["read"],
+            redirectUri: `${controlPlaneUrl}/api/mcp-oauth/callback`,
+            clientType: "web",
+            openerOrigin: webOrigin
+          })
+        });
+        if (!secMcpStart.ok) {
+          throw new Error(`#432 E2E 发起 MCP OAuth 校验失败: HTTP ${secMcpStart.status}`);
+        }
+        const { state: secMcpState } = await secMcpStart.json();
+        const mcpCbHtmlRes = await fetch(
+          `${controlPlaneUrl}/api/mcp-oauth/callback?code=e2e_sec_mcp_code_432&state=${encodeURIComponent(secMcpState)}`
+        );
+        if (mcpCbHtmlRes.status !== 200) {
+          throw new Error(`#432 MCP 回调页应返回 200，实际为 ${mcpCbHtmlRes.status}`);
+        }
+        const mcpCbHtml = await mcpCbHtmlRes.text();
+        if (
+          !mcpCbHtml.includes(JSON.stringify(webOrigin)) ||
+          mcpCbHtml.includes("授权码（备用）") ||
+          mcpCbHtml.includes("<code>e2e_sec_mcp_code_432</code>")
+        ) {
+          throw new Error("#432 MCP 回调页必须指定精确 targetOrigin 且移除备用授权码明文展示");
+        }
+
+        const invalidCbRes = await fetch(`${controlPlaneUrl}/api/mcp-oauth/callback?code=e2e_leak_432&state=invalid_state_432`);
+        if (invalidCbRes.status !== 400) {
+          throw new Error(`#432 无效 state 回调应返回 400，实际为 ${invalidCbRes.status}`);
+        }
+        const invalidCbHtml = await invalidCbRes.text();
+        if (invalidCbHtml.includes("postMessage") || invalidCbHtml.includes("e2e_leak_432")) {
+          throw new Error("#432 无效 state 回调页不得包含 postMessage 或授权码");
+        }
+
+        // 真实 Chromium 异源 opener 阻断验证（使用独立不监听 consoleErrors 的上下文）
+        const probeCtx = await browser.newContext();
+        try {
+          const probePage = await probeCtx.newPage();
+          await probePage.goto(adminUrl, { waitUntil: "domcontentloaded", timeout: 15_000 });
+          await probePage.evaluate(() => {
+            window.__receivedOAuthMessages = [];
+            window.addEventListener("message", (ev) => {
+              window.__receivedOAuthMessages.push(ev.data);
+            });
+          });
+          const popupPromise432 = probeCtx.waitForEvent("page", { timeout: 10_000 }).catch(() => null);
+          const opened = await probePage.evaluate(
+            (url) => Boolean(window.open(url, "probe-oauth-432")),
+            ghCbUrl
+          );
+          if (!opened) {
+            throw new Error("#432 异源探针窗口未打开");
+          }
+          const blockedPopup = await popupPromise432;
+          if (blockedPopup && !blockedPopup.isClosed()) {
+            await blockedPopup.waitForEvent("close", { timeout: 5_000 }).catch(() => {});
+          }
+          await probePage.waitForTimeout(300);
+          const leakedCount = await probePage.evaluate(() =>
+            (window.__receivedOAuthMessages || []).filter(
+              (m) => m && typeof m === "object" && (m.code === "e2e_sec_gh_code_432" || m.type === "tracking-harness-cloud-connection-callback")
+            ).length
+          );
+          if (leakedCount !== 0) {
+            throw new Error(`#432 异源 opener (${adminUrl}) 不应收到任何 OAuth 授权码，实际收到 ${leakedCount} 条`);
+          }
+        } finally {
+          await probeCtx.close();
+        }
 
         await closeAnyModal(page);
         await dialog.waitFor({ state: "hidden", timeout: 3_000 });

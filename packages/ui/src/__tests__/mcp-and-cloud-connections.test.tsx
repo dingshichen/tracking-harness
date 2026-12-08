@@ -1642,11 +1642,42 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
         /个人访问令牌|已同步|MCP|远程服务|连接器|OAuth|Streamable HTTP|Client ID|使用说明|安装 Skill/
       );
 
-      // 2) 点击「连接 GitHub」触发 Web OAuth（不得带 noopener）并在收到回调后静默展示 @octocat-379
+      // 2) 点击「连接 GitHub」触发 Web OAuth（带 openerOrigin 且不得带 noopener），忽略非法 origin 消息，仅在合法 origin 回调后静默展示 @octocat-379
       fireEvent.click(screen.getByRole("button", { name: "连接 GitHub" }));
-      await waitFor(() => expect(startOAuthMock).toHaveBeenCalledWith("github", { clientType: "web" }));
+      await waitFor(() =>
+        expect(startOAuthMock).toHaveBeenCalledWith("github", {
+          clientType: "web",
+          openerOrigin: window.location.origin
+        })
+      );
       expect(openSpy).toHaveBeenCalledTimes(1);
       expect(String(openSpy.mock.calls[0]?.[2] ?? "")).not.toContain("noopener");
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: "https://evil.example.com",
+            data: {
+              type: "tracking-harness-cloud-connection-callback",
+              providerId: "github",
+              state: "oauth_state_379",
+              code: "gh_auth_code_evil"
+            }
+          })
+        );
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: "",
+            data: {
+              type: "tracking-harness-cloud-connection-callback",
+              providerId: "github",
+              state: "oauth_state_379",
+              code: "gh_auth_code_empty_origin"
+            }
+          })
+        );
+      });
+      expect(completeOAuthMock).not.toHaveBeenCalled();
 
       act(() => {
         window.dispatchEvent(

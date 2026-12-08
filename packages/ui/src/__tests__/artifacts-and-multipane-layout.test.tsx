@@ -908,18 +908,54 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     try {
       render(<SettingsMcpSection modalOpen={true} />);
 
-      // 发起 OAuth 2.0 授权并显示备用授权码录入框
+      // 发起 OAuth 2.0 授权：携带 openerOrigin 且弹窗参数不含 noopener，同时拦截错误/空 origin 的 postMessage
       fireEvent.click(screen.getByTestId("mcp-oauth-authorize-mcp-notion"));
       await waitFor(() => {
         expect(mockCc.startMcpOAuth).toHaveBeenCalledTimes(1);
+        expect(mockCc.startMcpOAuth).toHaveBeenCalledWith(
+          expect.objectContaining({
+            clientType: "web",
+            openerOrigin: window.location.origin
+          })
+        );
         expect(screen.getByTestId("mcp-oauth-manual-code-mcp-notion")).toBeTruthy();
       });
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      expect(String(openSpy.mock.calls[0]?.[2] ?? "")).not.toContain("noopener");
 
-      // 提交备用授权码完成回调绑定
-      fireEvent.change(screen.getByTestId("mcp-oauth-manual-code-mcp-notion"), {
-        target: { value: "cb_code_777" }
-      });
-      fireEvent.click(screen.getByTestId("mcp-oauth-manual-submit-mcp-notion"));
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://evil.example.com",
+          data: {
+            type: "tracking-harness-mcp-oauth-callback",
+            state: "state_pkce_ui_1234",
+            code: "cb_code_evil"
+          }
+        })
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "",
+          data: {
+            type: "tracking-harness-mcp-oauth-callback",
+            state: "state_pkce_ui_1234",
+            code: "cb_code_empty"
+          }
+        })
+      );
+      expect(mockCc.completeMcpOAuthCallback).not.toHaveBeenCalled();
+
+      // 合法中控 origin 消息完成回调绑定
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "http://127.0.0.1:17721",
+          data: {
+            type: "tracking-harness-mcp-oauth-callback",
+            state: "state_pkce_ui_1234",
+            code: "cb_code_777"
+          }
+        })
+      );
       await waitFor(() => {
         expect(mockCc.completeMcpOAuthCallback).toHaveBeenCalledWith({
           state: "state_pkce_ui_1234",

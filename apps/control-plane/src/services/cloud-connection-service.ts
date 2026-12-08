@@ -79,6 +79,7 @@ interface CloudOAuthStateRow extends Record<string, unknown> {
   code_verifier_encrypted: string;
   redirect_uri: string;
   loopback_uri: string | null;
+  opener_origin: string | null;
   client_type: "web" | "desktop";
   expires_at: unknown;
   consumed_at: unknown;
@@ -115,6 +116,9 @@ function assertLoopbackRedirectUri(raw: string): string {
   try {
     parsed = new URL(raw.trim());
   } catch {
+    throw new HttpError(400, "INVALID_LOOPBACK_URI", "回调地址格式无效。");
+  }
+  if (parsed.username || parsed.password) {
     throw new HttpError(400, "INVALID_LOOPBACK_URI", "回调地址格式无效。");
   }
   if (parsed.protocol !== "http:") {
@@ -321,7 +325,8 @@ export class CloudConnectionService {
   async startGitHubOAuth(
     ctx: AuthenticatedContext,
     input: StartCloudConnectionOAuthInput,
-    publicBaseUrl: string
+    publicBaseUrl: string,
+    options?: { openerOrigin?: string | null }
   ): Promise<StartCloudConnectionOAuthResponse> {
     if (!this.github.clientId) {
       throw new HttpError(
@@ -388,11 +393,13 @@ export class CloudConnectionService {
     const state = randomTokenHex(18);
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
 
+    const openerOrigin = options?.openerOrigin?.trim() || null;
+
     await this.db.query(
       `INSERT INTO cc_mcp_oauth_states (
          state, connection_id, org_id, user_id, mcp_server_id,
-         code_verifier_encrypted, redirect_uri, loopback_uri, client_type, expires_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+         code_verifier_encrypted, redirect_uri, loopback_uri, opener_origin, client_type, expires_at
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
       [
         state,
         connectionRow.id,
@@ -402,6 +409,7 @@ export class CloudConnectionService {
         encryptSecret(codeVerifier, this.encryptionKey),
         redirectUri,
         loopbackUri,
+        openerOrigin,
         input.clientType ?? "web",
         expiresAt
       ]
@@ -438,24 +446,39 @@ export class CloudConnectionService {
     };
   }
 
-  async lookupStateLoopbackUri(state: string): Promise<string | null> {
+  /**
+   * 查询未过期且未消费的 GitHub OAuth 回调目标（本地回环地址或精确工作台 Origin）。
+   * @author ding.shichen
+   */
+  async lookupStateCallbackTarget(
+    state: string
+  ): Promise<{ loopbackUri: string | null; openerOrigin: string | null } | null> {
     const clean = state.trim();
     if (!clean) return null;
     const res = await this.db.query<{
       loopback_uri: string | null;
+      opener_origin: string | null;
       consumed_at: unknown;
       expires_at: unknown;
     }>(
-      `SELECT loopback_uri, consumed_at, expires_at
+      `SELECT loopback_uri, opener_origin, consumed_at, expires_at
        FROM cc_mcp_oauth_states
        WHERE state = $1 AND mcp_server_id = $2
        LIMIT 1`,
       [clean, CLOUD_ONE_CLICK_GITHUB_ID]
     );
     const row = res.rows[0];
-    if (!row || row.consumed_at || !row.loopback_uri) return null;
+    if (!row || row.consumed_at) return null;
     if (Date.parse(toIso(row.expires_at)) <= Date.now()) return null;
-    return row.loopback_uri;
+    return {
+      loopbackUri: row.loopback_uri ?? null,
+      openerOrigin: row.opener_origin ?? null
+    };
+  }
+
+  async lookupStateLoopbackUri(state: string): Promise<string | null> {
+    const target = await this.lookupStateCallbackTarget(state);
+    return target?.loopbackUri ?? null;
   }
 
   async completeGitHubOAuthCallback(

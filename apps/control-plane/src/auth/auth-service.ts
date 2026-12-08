@@ -947,6 +947,79 @@ export class AuthService {
   }
 
   /**
+   * 校验 OAuth 弹窗发起方工作台 Origin 白名单，与 SSO 回调白名单保持一致。
+   * @author ding.shichen
+   */
+  validateAllowedClientOrigin(
+    rawOrigin: string,
+    clientType: SsoClientType = "web",
+    reqMeta?: { host?: string; proto?: string }
+  ): string {
+    const trimmed = rawOrigin.trim();
+    if (!trimmed || trimmed === "*" || trimmed.toLowerCase() === "null") {
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源格式无效。");
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源格式无效。");
+    }
+
+    if (parsed.username || parsed.password) {
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源格式无效。");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源协议不受支持。");
+    }
+    if ((parsed.pathname !== "/" && parsed.pathname !== "") || parsed.search || parsed.hash) {
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源不能包含路径或参数。");
+    }
+
+    const origin = parsed.origin.replace(/\/+$/, "");
+    if (!origin || origin === "null") {
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "授权回调来源格式无效。");
+    }
+
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+
+    if (clientType === "desktop") {
+      if ((isLoopback && parsed.protocol === "http:") || this.allowedRedirectOrigins.includes(origin)) {
+        return origin;
+      }
+      throw new HttpError(400, "INVALID_OPENER_ORIGIN", "不允许的授权回调来源。");
+    }
+
+    if (this.allowedRedirectOrigins.length > 0) {
+      if (!this.allowedRedirectOrigins.includes(origin)) {
+        throw new HttpError(400, "INVALID_OPENER_ORIGIN", "不允许的授权回调来源。");
+      }
+      return origin;
+    }
+
+    if (isLoopback) {
+      return origin;
+    }
+
+    try {
+      const portalUrl = new URL(this.resolvePortalUrl(reqMeta));
+      const portalHost = portalUrl.hostname.toLowerCase();
+      if (
+        host === portalHost &&
+        (parsed.protocol === "https:" || parsed.protocol === portalUrl.protocol)
+      ) {
+        return origin;
+      }
+    } catch {
+      // 忽略无效门户 URL
+    }
+
+    throw new HttpError(400, "INVALID_OPENER_ORIGIN", "不允许的授权回调来源。");
+  }
+
+  /**
    * 为已登录中控门户的用户签发一次性、绑定 PKCE S256 挑战与回调地址的短时 SSO 授权码。
    * @author ding.shichen
    */

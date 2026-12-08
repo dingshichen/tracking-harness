@@ -504,6 +504,7 @@ export const SettingsMcpSection: React.FC<{
   const {
     authStatus,
     controlCenterUrl,
+    platformBridge,
     settings,
     settingsFocusSection,
     clearSettingsFocusSection,
@@ -1202,9 +1203,78 @@ export const SettingsMcpSection: React.FC<{
     }
     setOauthBusyById((prev) => ({ ...prev, [srv.id]: true }));
     setMcpFeedback(null);
+    const useDesktopLoopback = Boolean(
+      platformBridge?.isDesktop &&
+        platformBridge.startSsoLoopback &&
+        platformBridge.awaitSsoLoopback &&
+        platformBridge.openExternalUrl
+    );
     try {
       const redirectUri = `${controlCenterUrl.replace(/\/+$/, "")}/api/mcp-oauth/callback`;
       const secret = editingMcpId === srv.id ? mcpOAuthClientSecret.trim() || undefined : undefined;
+      if (useDesktopLoopback && platformBridge) {
+        const loopback = await platformBridge.startSsoLoopback!();
+        let res: Awaited<ReturnType<typeof startMcpOAuthFlow>>;
+        try {
+          res = await startMcpOAuthFlow({
+            mcpServerId: srv.id,
+            serverName: srv.name,
+            serverUrl: srv.url,
+            authorizationUrl,
+            tokenUrl,
+            clientId,
+            clientSecret: secret,
+            scopes: srv.oauth.scopes ?? [],
+            redirectUri,
+            clientType: "desktop",
+            loopbackUri: loopback.redirectUri
+          });
+        } catch (err) {
+          await platformBridge.cancelSsoLoopback?.().catch(() => {});
+          throw err;
+        }
+        if (secret) {
+          setMcpOAuthClientSecret("");
+        }
+        setPendingOAuthStateById((prev) => ({ ...prev, [srv.id]: res.state }));
+        await platformBridge.openExternalUrl!(res.authorizeUrl);
+        setMcpFeedback({
+          ok: true,
+          text: `已为「${srv.name}」打开外部浏览器完成授权。`
+        });
+        void (async () => {
+          try {
+            const cb = await platformBridge.awaitSsoLoopback!(res.state, 300_000);
+            if (cb.error) {
+              setMcpFeedback({
+                ok: false,
+                text: `完成「${srv.name}」OAuth 回调失败：${cb.errorDescription || cb.error}`
+              });
+              return;
+            }
+            if (cb.code && cb.state === res.state) {
+              await completeMcpOAuthCallback({ state: cb.state, code: cb.code });
+              setPendingOAuthStateById((prev) => {
+                const next = { ...prev };
+                delete next[srv.id];
+                return next;
+              });
+              showToast(`「${srv.name}」已完成 OAuth 2.0 授权绑定`);
+              setMcpFeedback({ ok: true, text: `「${srv.name}」已完成 OAuth 2.0 授权绑定。` });
+            }
+          } catch {
+            // 忽略超时或用户取消回环监听
+          } finally {
+            await platformBridge.cancelSsoLoopback?.().catch(() => {});
+          }
+        })();
+        return;
+      }
+
+      const openerOrigin =
+        typeof window !== "undefined" && /^https?:\/\//i.test(window.location.origin)
+          ? window.location.origin
+          : undefined;
       const res = await startMcpOAuthFlow({
         mcpServerId: srv.id,
         serverName: srv.name,
@@ -1215,23 +1285,43 @@ export const SettingsMcpSection: React.FC<{
         clientSecret: secret,
         scopes: srv.oauth.scopes ?? [],
         redirectUri,
-        clientType: "web"
+        clientType: "web",
+        ...(openerOrigin ? { openerOrigin } : {})
       });
       if (secret) {
         setMcpOAuthClientSecret("");
       }
       setPendingOAuthStateById((prev) => ({ ...prev, [srv.id]: res.state }));
+      let popupBlocked = false;
       if (typeof window !== "undefined" && typeof window.open === "function") {
         try {
-          window.open(res.authorizeUrl, "_blank", "noopener,noreferrer");
+          const width = 640;
+          const height = 760;
+          const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
+          const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
+          const popup = window.open(
+            res.authorizeUrl,
+            "tracking-harness-mcp-oauth",
+            `popup=yes,width=${width},height=${height},left=${left},top=${top}`
+          );
+          if (!popup) {
+            popupBlocked = true;
+          }
         } catch {
-          // 忽略测试环境窗口拦截
+          popupBlocked = true;
         }
       }
-      setMcpFeedback({
-        ok: true,
-        text: `已为「${srv.name}」发起 OAuth 2.0 授权，请在新窗口完成登录或粘贴备用授权码。`
-      });
+      setMcpFeedback(
+        popupBlocked
+          ? {
+              ok: false,
+              text: "授权窗口被浏览器拦截，请允许弹窗后重试。"
+            }
+          : {
+              ok: true,
+              text: `已为「${srv.name}」打开授权窗口，完成后将自动返回连接。`
+            }
+      );
     } catch (err) {
       setMcpFeedback({
         ok: false,
