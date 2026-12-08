@@ -1780,11 +1780,21 @@ export class AuthService {
     if (workspaceId && row.workspace_id !== workspaceId) {
       throw new HttpError(403, "TICKET_WORKSPACE_MISMATCH", "Ticket is not valid for this workspace.");
     }
-    if (row.session_id && binding && binding.sessionId !== row.session_id) {
-      throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session.");
-    }
-    if (row.terminal_id && binding && binding.terminalId !== row.terminal_id) {
-      throw new HttpError(403, "TICKET_TERMINAL_MISMATCH", "Ticket is not valid for this terminal.");
+    if (binding) {
+      if (binding.sessionId !== undefined) {
+        const targetSessionId = binding.sessionId.trim();
+        const matchesSession = Boolean(targetSessionId) && row.session_id === targetSessionId;
+        const matchesWorkspaceTarget =
+          Boolean(targetSessionId) && !row.session_id && row.workspace_id === targetSessionId;
+        if (!matchesSession && !matchesWorkspaceTarget) {
+          throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session.");
+        }
+      } else if (row.session_id) {
+        throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session.");
+      }
+      if (row.terminal_id && binding.terminalId !== row.terminal_id) {
+        throw new HttpError(403, "TICKET_TERMINAL_MISMATCH", "Ticket is not valid for this terminal.");
+      }
     }
 
     const userRes = await this.db.query<{ status: UserStatus }>("SELECT status FROM cc_users WHERE id = $1", [

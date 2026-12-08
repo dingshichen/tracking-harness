@@ -1519,22 +1519,18 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
           throw new Error(`26 Turn 4 read_file 未返回 PARTIAL 视图及续读引导: ${JSON.stringify(r4)}`);
         }
 
-        // Turn 5: 仅有 PARTIAL 视图时 edit_file 必须被拒绝
+        // Turn 5: 首屏 PARTIAL VIEW 已返回的完整行（第 10 行）允许直接 edit_file
         const t5 = await runTurn26(
           '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]',
-          "edit-blocked-by-partial"
+          "edit-first-page-partial"
         );
-        const e5 = findToolCompleted26(t5.turnEvents, "edit_file", "edit-blocked-by-partial");
-        if (
-          !e5.isError ||
-          !String(e5.result || "").includes("PARTIAL view") ||
-          !String(e5.result || "").includes("offset/limit")
-        ) {
-          throw new Error(`26 Turn 5 PARTIAL 视图下 edit_file 未被拒绝: ${JSON.stringify(e5)}`);
+        const e5 = findToolCompleted26(t5.turnEvents, "edit_file", "edit-first-page-partial");
+        if (e5.isError || !String(e5.result || "").includes("Successfully replaced 1")) {
+          throw new Error(`26 Turn 5 PARTIAL 视图已读首屏第 10 行 edit_file 失败: ${JSON.stringify(e5)}`);
         }
         const bigContentAfterT5 = await fs.promises.readFile(bigFilePath26, "utf8");
-        if (!bigContentAfterT5.includes("HEADER_BEFORE") || bigContentAfterT5.includes("HEADER_MUTATED")) {
-          throw new Error("26 Turn 5 被拒绝的 edit_file 不得改写磁盘文件");
+        if (!bigContentAfterT5.includes("HEADER_MUTATED") || bigContentAfterT5.includes("HEADER_BEFORE")) {
+          throw new Error("26 Turn 5 已读首屏编辑结果未按预期落盘");
         }
 
         // Turn 6: 按 offset/limit 读取目标尾部区段
@@ -1547,16 +1543,16 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
           throw new Error(`26 Turn 6 按 offset/limit 续读目标区段失败: ${JSON.stringify(r6)}`);
         }
 
-        // Turn 7: 尝试修改未通过显式分页读取的头部第 10 行，仍须被拒绝
+        // Turn 7: 尝试修改两次读取之间未覆盖的第 550 行，仍须被拒绝
         const t7 = await runTurn26(
-          '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0010: header-anchor=HEADER_BEFORE","new_string":"line-0010: header-anchor=HEADER_MUTATED","replace_all":false}]',
+          '[call-tool:edit_file:{"file_path":"/large-notes.txt","old_string":"line-0550: payload=0550","new_string":"line-0550: payload=MUTATED","replace_all":false}]',
           "edit-outside-slice"
         );
         const e7 = findToolCompleted26(t7.turnEvents, "edit_file", "edit-outside-slice");
         if (!e7.isError || !String(e7.result || "").includes("outside the line ranges")) {
           throw new Error(`26 Turn 7 未读区段编辑应被拒绝: ${JSON.stringify(e7)}`);
         }
-        if (!(await fs.promises.readFile(bigFilePath26, "utf8")).includes("HEADER_BEFORE")) {
+        if (!(await fs.promises.readFile(bigFilePath26, "utf8")).includes("line-0550: payload=0550")) {
           throw new Error("26 Turn 7 未读区段不得被改写");
         }
 
@@ -1573,7 +1569,8 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         if (
           !bigContentAfterT8.includes("TAIL_AFTER") ||
           bigContentAfterT8.includes("TAIL_BEFORE") ||
-          !bigContentAfterT8.includes("HEADER_BEFORE")
+          !bigContentAfterT8.includes("HEADER_MUTATED") ||
+          !bigContentAfterT8.includes("line-0550: payload=0550")
         ) {
           throw new Error("26 Turn 8 编辑结果未按预期落盘");
         }
@@ -1641,7 +1638,7 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
           throw new Error(`26 Turn 12 编辑落盘内容异常: ${strictAfterT12}`);
         }
 
-        // 全会话路径约束：grep 走工具主路径，绝不经 execute rg；仅两条成功编辑记录 Diff
+        // 全会话路径约束：grep 走工具主路径，绝不经 execute rg；仅三次成功编辑记录 Diff
         const executeUsed = (t12.det.events || []).some((e) => e.event?.toolName === "execute");
         if (executeUsed) {
           throw new Error("26 会话不得走 execute 作为 grep 替代路径");
@@ -1649,7 +1646,7 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         const diffPaths = (t12.det.events || [])
           .filter((e) => e.event?.type === "diff.recorded")
           .map((e) => e.event?.diff?.filePath);
-        if (JSON.stringify(diffPaths) !== JSON.stringify(["/large-notes.txt", "/strict-edit.ts"])) {
+        if (JSON.stringify(diffPaths) !== JSON.stringify(["/large-notes.txt", "/large-notes.txt", "/strict-edit.ts"])) {
           throw new Error(`26 Diff 记录与预期不符: ${JSON.stringify(diffPaths)}`);
         }
 

@@ -1321,4 +1321,389 @@ describe("apps/control-plane cross-device sessions, deep links & remote control"
     expect(bobReuseText).not.toContain("中控审批接管验证");
     expect(bobReuseText).not.toContain("CP Approval Handoff");
   }, 35_000);
+
+  it("rejects workspaceId-only and cross-session SSE/Terminal tickets without waking sandboxes or leaking events (#457)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-ticket-bind-457-"));
+    const innerManager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const ensuredSessionIds: string[] = [];
+
+    const cp = await createControlPlaneServer({ sandboxManager: innerManager });
+    const origEnsureRunning = cp.cloudSessionSpaceService.ensureSessionSpaceRunning.bind(
+      cp.cloudSessionSpaceService
+    );
+    cp.cloudSessionSpaceService.ensureSessionSpaceRunning = async (sid: string) => {
+      ensuredSessionIds.push(sid);
+      return origEnsureRunning(sid);
+    };
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    const wsBase = baseUrl.replace("http://", "ws://");
+
+    const openSockets: WebSocket[] = [];
+    const sseControllers: AbortController[] = [];
+
+    cleanups.push(async () => {
+      for (const ac of sseControllers) {
+        ac.abort();
+      }
+      for (const ws of openSockets) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Ticket Binding Org",
+        email: "admin@bind457.test",
+        displayName: "Org Admin",
+        password: "Password123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const provRes = await fetch(`${baseUrl}/api/admin/providers`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ name: "Bind Mock", type: "mock", enabled: true })
+    });
+    expect(provRes.status).toBe(201);
+    const prov = (await provRes.json()) as ControlProviderSummary;
+
+    const modelRes = await fetch(`${baseUrl}/api/admin/models`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        providerId: prov.id,
+        modelKey: "mock-echo-agent",
+        label: "Mock Bind Agent",
+        enabled: true,
+        supportsReasoning: true,
+        isDefault: true
+      })
+    });
+    expect(modelRes.status).toBe(200);
+
+    for (const [email, displayName] of [
+      ["alice@bind457.test", "Alice"],
+      ["bob@bind457.test", "Bob"]
+    ] as const) {
+      const userRes = await fetch(`${baseUrl}/api/admin/users`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({
+          email,
+          displayName,
+          password: "Password123!",
+          orgRole: "member"
+        })
+      });
+      expect(userRes.status).toBe(201);
+    }
+
+    const loginAs = async (email: string) => {
+      const res = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password: "Password123!" })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as AuthTokensResponse;
+    };
+    const aliceAuth = await loginAs("alice@bind457.test");
+    const bobAuth = await loginAs("bob@bind457.test");
+
+    const callRpc = async (token: string, method: string, params: unknown, id = 1) => {
+      const res = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as JsonRpcResponse;
+    };
+
+    const waitUntil = async (cond: () => boolean | Promise<boolean>, label: string, timeoutMs = 10_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await cond()) return;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      throw new Error(`Timed out waiting for: ${label}`);
+    };
+
+    const issueRawTicket = async (
+      token: string,
+      payload: { purpose: "sse" | "terminal"; workspaceId?: string; sessionId?: string; terminalId?: string }
+    ) => {
+      const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(payload)
+      });
+      const json = (await res.json()) as { ticket?: string; code?: string };
+      return { status: res.status, ticket: json.ticket, json };
+    };
+
+    const expectWsReject = (url: string) =>
+      new Promise<{ statusCode: number; bodyText: string; json: { code?: string; error?: string } | null }>(
+        (resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`WS reject timeout: ${url}`)), 5_000);
+          const ws = new WebSocket(url);
+          openSockets.push(ws);
+          ws.once("error", () => {});
+          ws.once("unexpected-response", (_req, res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () => {
+              clearTimeout(timer);
+              const bodyText = Buffer.concat(chunks).toString("utf8");
+              let json: { code?: string; error?: string } | null = null;
+              try {
+                json = JSON.parse(bodyText) as { code?: string; error?: string };
+              } catch {
+                json = null;
+              }
+              ws.terminate();
+              resolve({ statusCode: res.statusCode ?? 0, bodyText, json });
+            });
+          });
+          ws.once("open", () => {
+            clearTimeout(timer);
+            ws.close();
+            reject(new Error(`Expected WS rejection but opened: ${url}`));
+          });
+        }
+      );
+
+    // 1. 准备受害者 Alice 的运行中直连会话、已停止会话与托管 Bot 私聊会话
+    const aliceActiveCreated = await callRpc(aliceAuth.accessToken, "session.create", {
+      title: "Alice Secret Active Space"
+    });
+    const aliceActiveSessionId = (aliceActiveCreated.result as { id: string }).id;
+    await callRpc(
+      aliceAuth.accessToken,
+      "session.send",
+      { sessionId: aliceActiveSessionId, content: "ALICE_SECRET_EVENT_457" },
+      2
+    );
+    await waitUntil(async () => {
+      const detail = await callRpc(
+        aliceAuth.accessToken,
+        "session.get",
+        { sessionId: aliceActiveSessionId },
+        3
+      );
+      const result = detail.result as { session: { status: string }; events: HarnessEventEnvelope[] };
+      return (
+        result.session.status === "idle" &&
+        result.events.some(
+          (e) => e.event.type === "message.completed" && e.event.content.includes("ALICE_SECRET_EVENT_457")
+        )
+      );
+    }, "aliceActiveSessionId completed");
+
+    const aliceStoppedCreated = await callRpc(
+      aliceAuth.accessToken,
+      "session.create",
+      { title: "Alice Stopped Space" },
+      4
+    );
+    const aliceStoppedSessionId = (aliceStoppedCreated.result as { id: string }).id;
+    const stopRes = await fetch(`${baseUrl}/api/admin/session-spaces/${aliceStoppedSessionId}/stop`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminAuth.accessToken}` }
+    });
+    expect(stopRes.status).toBe(200);
+
+    const aliceBotCreated = await callRpc(
+      aliceAuth.accessToken,
+      "bot.create",
+      { name: "机密助手457", instructions: "只给 Alice 回复" },
+      5
+    );
+    const aliceBotSessionId = (aliceBotCreated.result as { bot: { dmSessionId: string } }).bot.dmSessionId;
+    await cp.superagentOrchestrator.eventStore.append(aliceBotSessionId, "run_secret_457", {
+      type: "message.completed",
+      messageId: "msg_secret_457",
+      content: "ALICE_BOT_SECRET_457"
+    });
+
+    // 2. 准备攻击者 Bob 自己的历史工作区记录与自己的云端会话
+    const bobWs = await cp.workspaceService.createWorkspace(
+      bobAuth.activeOrg.id,
+      bobAuth.user.id,
+      "Bob Own Workspace",
+      { userId: bobAuth.user.id, email: bobAuth.user.email }
+    );
+    const bobWorkspaceId = bobWs.id;
+
+    const bobSessCreated = await callRpc(
+      bobAuth.accessToken,
+      "session.create",
+      { title: "Bob Own Space" },
+      6
+    );
+    const bobSessionId = (bobSessCreated.result as { id: string }).id;
+
+    // 3. SSE 跨会话拦截（含 workspaceId-only、混传受害者 workspaceId 与已带 sessionId）
+    ensuredSessionIds.length = 0;
+    const victimSseTargets = [aliceActiveSessionId, aliceStoppedSessionId, aliceBotSessionId];
+    for (let i = 0; i < 4; i += 1) {
+      const targetSessionId = victimSseTargets[i % victimSseTargets.length]!;
+      const ticketRes = await issueRawTicket(bobAuth.accessToken, {
+        purpose: "sse",
+        ...(i === 0 ? { workspaceId: bobWorkspaceId } : {}),
+        ...(i === 1 ? { workspaceId: bobSessionId } : {}),
+        ...(i === 2 ? { sessionId: bobSessionId, workspaceId: targetSessionId } : {}),
+        ...(i === 3 ? { sessionId: bobSessionId } : {})
+      });
+      expect(ticketRes.status).toBe(200);
+      expect(ticketRes.ticket).toBeTruthy();
+
+      const sseRes = await fetch(
+        `${baseUrl}/events/${encodeURIComponent(targetSessionId)}?ticket=${encodeURIComponent(ticketRes.ticket!)}&afterSeq=0`
+      );
+      expect(sseRes.status).toBe(403);
+      const bodyText = await sseRes.text();
+      expect(JSON.parse(bodyText)).toMatchObject({ code: "TICKET_SESSION_MISMATCH" });
+      expect(bodyText).not.toContain("ALICE_SECRET_EVENT_457");
+      expect(bodyText).not.toContain("ALICE_BOT_SECRET_457");
+      expect(bodyText).not.toContain("Alice Secret Active Space");
+    }
+
+    // 额外校验：workspaceId-only 票据（绑定工作区 ID）访问任何其它云端会话也均被 403 拒绝（含本人名下云端会话、他人托管聊天与已停止会话）
+    for (const targetSessionId of [aliceActiveSessionId, aliceStoppedSessionId, aliceBotSessionId, bobSessionId]) {
+      const wsOnlySse = await issueRawTicket(bobAuth.accessToken, {
+        purpose: "sse",
+        workspaceId: bobWorkspaceId
+      });
+      expect(wsOnlySse.status).toBe(200);
+      const res = await fetch(
+        `${baseUrl}/events/${encodeURIComponent(targetSessionId)}?ticket=${encodeURIComponent(wsOnlySse.ticket!)}&afterSeq=0`
+      );
+      expect(res.status).toBe(403);
+      const bodyText = await res.text();
+      expect(JSON.parse(bodyText)).toMatchObject({ code: "TICKET_SESSION_MISMATCH" });
+      expect(bodyText).not.toContain("ALICE_SECRET_EVENT_457");
+      expect(bodyText).not.toContain("ALICE_BOT_SECRET_457");
+    }
+
+    // 4. Terminal 跨会话拦截（workspaceId-only 与 sessionId 错配均在握手前 403 拒绝）
+    const terminalAttackCases: Array<{
+      ticketPayload: { purpose: "terminal"; workspaceId?: string; sessionId?: string };
+      urlPath: string;
+    }> = [
+      {
+        ticketPayload: { purpose: "terminal", workspaceId: bobWorkspaceId },
+        urlPath: `/ws/terminal/${aliceActiveSessionId}`
+      },
+      {
+        ticketPayload: { purpose: "terminal", workspaceId: bobWorkspaceId },
+        urlPath: `/ws/terminal/${aliceStoppedSessionId}/term_1`
+      },
+      {
+        ticketPayload: { purpose: "terminal", workspaceId: bobSessionId },
+        urlPath: `/ws/terminal/${aliceActiveSessionId}`
+      },
+      {
+        ticketPayload: { purpose: "terminal", workspaceId: bobSessionId },
+        urlPath: `/ws/terminal/${aliceStoppedSessionId}/term_1`
+      },
+      {
+        ticketPayload: { purpose: "terminal", sessionId: bobSessionId },
+        urlPath: `/ws/terminal/${aliceActiveSessionId}`
+      },
+      {
+        ticketPayload: { purpose: "terminal", sessionId: bobSessionId, workspaceId: aliceActiveSessionId },
+        urlPath: `/ws/terminal/${aliceActiveSessionId}`
+      }
+    ];
+    for (const { ticketPayload, urlPath } of terminalAttackCases) {
+      const issued = await issueRawTicket(bobAuth.accessToken, ticketPayload);
+      expect(issued.status).toBe(200);
+      const rej = await expectWsReject(
+        `${wsBase}${urlPath}?ticket=${encodeURIComponent(issued.ticket!)}`
+      );
+      expect(rej.statusCode).toBe(403);
+      expect(rej.json?.code).toBe("TICKET_SESSION_MISMATCH");
+    }
+
+    // 严禁唤醒 Alice 的任何会话沙箱（尤其是已停止会话）
+    expect(ensuredSessionIds).not.toContain(aliceActiveSessionId);
+    expect(ensuredSessionIds).not.toContain(aliceStoppedSessionId);
+    expect(ensuredSessionIds).not.toContain(aliceBotSessionId);
+
+    // 5. AuthService.consumeWsTicket 直接校验：workspaceId-only 票据带不同 sessionId 必须抛 TICKET_SESSION_MISMATCH
+    const directWsOnly = await issueRawTicket(bobAuth.accessToken, {
+      purpose: "terminal",
+      workspaceId: bobWorkspaceId
+    });
+    await expect(
+      cp.authService.consumeWsTicket(directWsOnly.ticket!, "terminal", undefined, {
+        sessionId: aliceActiveSessionId,
+        terminalId: "term_1"
+      })
+    ).rejects.toMatchObject({ statusCode: 403, code: "TICKET_SESSION_MISMATCH" });
+
+    // 6. 正向兼容回归：把本人合法 sessionId 放在 workspaceId 字段上打开本人对应会话仍保持兼容可用
+    const compatSseTicket = await issueRawTicket(bobAuth.accessToken, {
+      purpose: "sse",
+      workspaceId: bobSessionId
+    });
+    expect(compatSseTicket.status).toBe(200);
+    const compatAc = new AbortController();
+    sseControllers.push(compatAc);
+    const compatSseRes = await fetch(
+      `${baseUrl}/events/${encodeURIComponent(bobSessionId)}?ticket=${encodeURIComponent(compatSseTicket.ticket!)}&afterSeq=0`,
+      { signal: compatAc.signal }
+    );
+    expect(compatSseRes.status).toBe(200);
+    compatAc.abort();
+    await compatSseRes.body?.cancel().catch(() => {});
+
+    const compatTermTicket = await issueRawTicket(bobAuth.accessToken, {
+      purpose: "terminal",
+      workspaceId: bobSessionId
+    });
+    expect(compatTermTicket.status).toBe(200);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("compat terminal open timeout")), 5_000);
+      const ws = new WebSocket(
+        `${wsBase}/ws/terminal/${encodeURIComponent(bobSessionId)}?ticket=${encodeURIComponent(compatTermTicket.ticket!)}`
+      );
+      openSockets.push(ws);
+      ws.once("open", () => {
+        clearTimeout(timer);
+        ws.close();
+        resolve();
+      });
+      ws.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }, 35_000);
 });

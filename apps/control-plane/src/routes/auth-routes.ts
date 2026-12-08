@@ -175,6 +175,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid ws-ticket payload.", parsed.error.flatten());
     }
     const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
+    let ticketPayload = parsed.data;
     if (parsed.data.sessionId) {
       await deps.cloudSessionSpaceService.assertSessionAccess(parsed.data.sessionId, {
         userId: ctx.user.id,
@@ -182,6 +183,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         allowAdminInOrg: true,
         isAdmin
       });
+      ticketPayload = { ...parsed.data, workspaceId: undefined };
     } else if (parsed.data.workspaceId) {
       try {
         await deps.cloudSessionSpaceService.assertSessionAccess(parsed.data.workspaceId, {
@@ -203,6 +205,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         }
       }
     }
-    return deps.authService.issueWsTicket(ctx, parsed.data);
+    return deps.authService.issueWsTicket(ctx, ticketPayload);
   });
 }

@@ -67,7 +67,14 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
     };
 
     const sess = (await callRpc("session.create", { title: "Multi Term Proxy" })).result as { id: string };
-    const issueTicket = async (sessionId?: string, terminalId?: string) => {
+    const otherSess = (await callRpc("session.create", { title: "Other Term Proxy" })).result as { id: string };
+    const wsOnlyRecord = await cp.workspaceService.createWorkspace(
+      boot.activeOrg.id,
+      boot.user.id,
+      "Term Legacy Workspace",
+      { userId: boot.user.id, email: boot.user.email }
+    );
+    const issueTicket = async (sessionId?: string, terminalId?: string, workspaceId = wsRecord.id) => {
       const res = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
         method: "POST",
         headers: {
@@ -76,7 +83,7 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
         },
         body: JSON.stringify({
           purpose: "terminal",
-          workspaceId: wsRecord.id,
+          workspaceId,
           sessionId,
           terminalId
         })
@@ -99,6 +106,40 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
         wsBadTerm.once("error", reject);
       })
     ).rejects.toThrow();
+
+    // 1b. 仅绑定 workspaceId 而缺少 sessionId 的 terminal ticket 不能越权打开任意目标会话 PTY (#457)
+    for (const targetUrl of [
+      `${wsBase}/ws/terminal/${sess.id}?ticket=${encodeURIComponent(await issueTicket(undefined, undefined, wsOnlyRecord.id))}`,
+      `${wsBase}/ws/terminal/${sess.id}/term_alpha?ticket=${encodeURIComponent(await issueTicket(undefined, "term_alpha", otherSess.id))}`
+    ]) {
+      const wsOnlyReject = await new Promise<{ statusCode: number; code?: string }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`WS reject timeout: ${targetUrl}`)), 5_000);
+        const wsBadSess = new WebSocket(targetUrl);
+        wsBadSess.once("error", () => {});
+        wsBadSess.once("unexpected-response", (_req, res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () => {
+            clearTimeout(timer);
+            let parsed: { code?: string } | null = null;
+            try {
+              parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { code?: string };
+            } catch {
+              parsed = null;
+            }
+            wsBadSess.terminate();
+            resolve({ statusCode: res.statusCode ?? 0, code: parsed?.code });
+          });
+        });
+        wsBadSess.once("open", () => {
+          clearTimeout(timer);
+          wsBadSess.close();
+          reject(new Error(`Expected 403 rejection but opened: ${targetUrl}`));
+        });
+      });
+      expect(wsOnlyReject.statusCode).toBe(403);
+      expect(wsOnlyReject.code).toBe("TICKET_SESSION_MISMATCH");
+    }
 
     // 2. 同会话并发代理开启两个独立 PTY，并支持 RPC 列出/重命名/关闭
     const tAlpha = await issueTicket(sess.id, "term_alpha");

@@ -873,6 +873,8 @@ export async function runImProfileAndNotificationsScenarios(ctx) {
         const preFwd41 = page41.getByTestId("forward-artifact-popover");
         await preFwd41.waitFor({ state: "visible", timeout: 5_000 });
         await preFwd41.getByTestId(`forward-target-bot-${disabledBotCreated41.bot.id}`).waitFor({ state: "visible", timeout: 5_000 });
+        await preFwd41.getByTestId(`forward-target-user-${linUserId41}`).waitFor({ state: "visible", timeout: 8_000 });
+        await preFwd41.getByTestId(`forward-target-user-${chenUserId41}`).waitFor({ state: "visible", timeout: 8_000 });
         await page41.keyboard.press("Escape");
         await preFwd41.waitFor({ state: "hidden", timeout: 5_000 });
 
@@ -974,15 +976,22 @@ export async function runImProfileAndNotificationsScenarios(ctx) {
         const fwdPop41 = page41.getByTestId("forward-artifact-popover");
         await fwdPop41.waitFor({ state: "visible", timeout: 5_000 });
         await page41.waitForFunction(
-          ({ dBotId, dUserId }) => {
+          ({ dBotId, dUserId, aBotId, aUserId }) => {
             const pop = document.querySelector('[data-testid="forward-artifact-popover"]');
             return (
               Boolean(pop) &&
               !pop.querySelector(`[data-testid="forward-target-bot-${dBotId}"]`) &&
-              !pop.querySelector(`[data-testid="forward-target-user-${dUserId}"]`)
+              !pop.querySelector(`[data-testid="forward-target-user-${dUserId}"]`) &&
+              Boolean(pop.querySelector(`[data-testid="forward-target-bot-${aBotId}"]`)) &&
+              Boolean(pop.querySelector(`[data-testid="forward-target-user-${aUserId}"]`))
             );
           },
-          { dBotId: disabledBotCreated41.bot.id, dUserId: linUserId41 },
+          {
+            dBotId: disabledBotCreated41.bot.id,
+            dUserId: linUserId41,
+            aBotId: activeBotCreated41.bot.id,
+            aUserId: chenUserId41
+          },
           { timeout: 8_000 }
         );
         const fwdCheck41 = await page41.evaluate(
