@@ -87,7 +87,7 @@ export function createRouterTools(deps: {
     }),
     tool(async (args) => invoke("sa_routine_schedule", args), {
       name: "sa_routine_schedule",
-      description: "根据用户口头约定在原对话中登记一条周期（cron）或一次性（delay_minutes / run_at）例行任务。",
+      description: "根据用户口头约定在原对话中登记一条周期（cron，默认北京时间）或一次性（delay_minutes / run_at）例行任务。",
       schema: SaRoutineScheduleSchema
     }),
     tool(async (args) => invoke("sa_routine_cancel", args), {

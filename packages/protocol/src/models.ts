@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { validateCronExpression } from "./cron.js";
+import {
+  INVALID_CRON_TIMEZONE_MESSAGE,
+  validateCronExpression,
+  validateCronTimezone
+} from "./cron.js";
 import {
   normalizeTracePolicy,
   TracePolicyPatchSchema,
@@ -528,6 +532,19 @@ export const RoutineDefinitionSchema = z.object({
         ctx.addIssue({
           code: "custom",
           message: result.error ?? "Invalid cron expression."
+        });
+      }
+    })
+    .optional(),
+  scheduleTimezone: z
+    .string()
+    .trim()
+    .superRefine((val, ctx) => {
+      const result = validateCronTimezone(val);
+      if (!result.valid) {
+        ctx.addIssue({
+          code: "custom",
+          message: result.error ?? INVALID_CRON_TIMEZONE_MESSAGE
         });
       }
     })

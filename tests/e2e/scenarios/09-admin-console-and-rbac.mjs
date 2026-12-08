@@ -506,6 +506,9 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         if ((await morningAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) !== 0) {
           throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook Secret 按钮");
         }
+        if ((await morningAdminRow.getByText("0 9 * * *（北京时间）", { exact: true }).count()) === 0) {
+          throw new Error("中控运行巡检页 Routine 应展示 0 9 * * *（北京时间） 徽章");
+        }
         if ((await webhookAdminRow.getByText("Webhook 已启用", { exact: true }).count()) === 0) {
           throw new Error("已启用 Webhook 的 Routine 应显示 Webhook 已启用 徽章");
         }

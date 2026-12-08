@@ -55,6 +55,7 @@ export const SaRoutineScheduleSchema = z.object({
   name: z.string().min(1).max(80),
   prompt: z.string().min(1).max(4000),
   schedule_cron: z.string().min(1).max(120).optional(),
+  schedule_timezone: z.string().min(1).max(64).optional(),
   delay_minutes: z.number().positive().max(43_200).optional(),
   run_at: z.string().min(1).max(80).optional()
 });

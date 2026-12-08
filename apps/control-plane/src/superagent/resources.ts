@@ -19,6 +19,7 @@ import {
   type Ticket,
   type Trigger
 } from "@tracking-harness/superagent-core";
+import { resolveRoutineTimezone } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import type { ChatEventStore } from "../chat/chat-event-store.js";
 import {
@@ -105,11 +106,12 @@ export async function readSuperagentResource(params: {
       name: string;
       prompt: string;
       schedule_cron: string | null;
+      schedule_timezone: string | null;
       run_at: unknown;
       one_shot: boolean;
       target_session_id: string | null;
     }>(
-      `SELECT id, name, prompt, schedule_cron, run_at, one_shot, target_session_id
+      `SELECT id, name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, target_session_id
        FROM cc_routines
        WHERE bot_id = $1 AND enabled = TRUE
        ORDER BY created_at DESC`,
@@ -122,6 +124,7 @@ export async function readSuperagentResource(params: {
         name: r.name,
         prompt: r.prompt.slice(0, 200),
         schedule_cron: r.schedule_cron,
+        schedule_timezone: r.schedule_cron ? resolveRoutineTimezone(r.schedule_timezone) : null,
         run_at: r.run_at ? String(r.run_at) : null,
         one_shot: Boolean(r.one_shot),
         session_id: r.target_session_id

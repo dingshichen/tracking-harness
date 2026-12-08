@@ -86,7 +86,18 @@ describe("apps/admin web tools, runtime & overview", () => {
         dbPath: ".tracking-harness/harness.db",
         collectedAt: now
       },
-      routines: []
+      routines: [
+        {
+          id: "rtn-runtime-daily",
+          name: "Daily Morning Check",
+          prompt: "Check repository health",
+          scheduleCron: "0 9 * * *",
+          webhookEnabled: false,
+          enabled: true,
+          workspaceId: "sess-space-local-1",
+          lastStatus: "idle"
+        }
+      ]
     };
 
     const mockClient = makeMockAdminClient({
@@ -107,11 +118,16 @@ describe("apps/admin web tools, runtime & overview", () => {
       expect(screen.getByTestId("admin-runtime-view")).toBeTruthy();
     });
 
-    // 1) local-process 模式路径与非零存储指标
+    // 1) local-process 模式路径与非零存储指标及例行任务时区标注
     expect(await screen.findByTestId("runtime-db-path")).toBeTruthy();
     expect(screen.getByTestId("runtime-db-path").textContent).toBe(".tracking-harness/harness.db");
     expect(screen.getByTestId("runtime-db-bytes").textContent).toBe("64.0 KB");
     expect(screen.getByTestId("runtime-counts").textContent).toBe("2 / 7");
+    expect(
+      within(screen.getByTestId("admin-routine-item-rtn-runtime-daily")).getByText(
+        "0 9 * * *（北京时间）"
+      )
+    ).toBeTruthy();
 
     // 2) 已归档会话不再重复显示「归档」按钮
     const activeRow = screen.getByText("Active Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;

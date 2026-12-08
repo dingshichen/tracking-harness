@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import {
   findHighlightRanges,
+  formatRoutineTimezoneLabel,
+  resolveRoutineTimezone,
   validateCronExpression,
   type RoutineDefinition,
   type SearchMatchRange,
@@ -1133,20 +1135,24 @@ export const RoutinesModal: React.FC = () => {
     setSavingForm(true);
     setActionError(null);
     const isEditing = Boolean(editingRoutine);
+    const trimmedCron = cron.trim() || undefined;
+    const scheduleTimezone = trimmedCron ? activeScheduleTimezone : undefined;
     try {
       const targetRoutine: RoutineDefinition = editingRoutine
         ? {
             ...editingRoutine,
             name: name.trim(),
             prompt: prompt.trim(),
-            scheduleCron: cron.trim() || undefined,
+            scheduleCron: trimmedCron,
+            scheduleTimezone,
             webhookEnabled
           }
         : {
             id: `rtn_${Date.now()}`,
             name: name.trim(),
             prompt: prompt.trim(),
-            scheduleCron: cron.trim() || undefined,
+            scheduleCron: trimmedCron,
+            scheduleTimezone,
             webhookEnabled,
             enabled: true,
             workspaceId: activeWorkspaceId || "default",
@@ -1242,6 +1248,8 @@ export const RoutinesModal: React.FC = () => {
 
   const baseUrl =
     typeof client?.getBaseUrl === "function" ? client.getBaseUrl().trim().replace(/\/+$/, "") : "";
+  const activeScheduleTimezone = resolveRoutineTimezone(editingRoutine?.scheduleTimezone);
+  const activeTimezoneLabel = formatRoutineTimezoneLabel(activeScheduleTimezone);
 
   return (
     <ModalBackdrop title="后台例行任务与自动化" onClose={handleClose}>
@@ -1282,12 +1290,20 @@ export const RoutinesModal: React.FC = () => {
                 />
               </div>
               <div className="min-w-0 space-y-1">
-                <label
-                  htmlFor="routine-cron-input"
-                  className="block text-[11px] font-medium text-fg-secondary"
-                >
-                  定时 Cron（可选）
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="routine-cron-input"
+                    className="block text-[11px] font-medium text-fg-secondary"
+                  >
+                    定时 Cron（可选）
+                  </label>
+                  <span
+                    data-testid="routine-cron-timezone"
+                    className="shrink-0 text-[11px] text-fg-muted"
+                  >
+                    {activeTimezoneLabel}
+                  </span>
+                </div>
                 <input
                   id="routine-cron-input"
                   type="text"
@@ -1472,7 +1488,11 @@ export const RoutinesModal: React.FC = () => {
                     <div
                       className={`font-code mt-0.5 truncate text-[11px] ${r.lastStatus === "error" ? "text-diff-del-fg" : "text-fg-muted"}`}
                     >
-                      Cron：{r.scheduleCron ?? "手动触发"} · 状态：
+                      Cron：
+                      {r.scheduleCron
+                        ? `${r.scheduleCron}（${formatRoutineTimezoneLabel(r.scheduleTimezone)}）`
+                        : "手动触发"}{" "}
+                      · 状态：
                       {r.lastStatus === "success"
                         ? "成功"
                         : r.lastStatus === "error"

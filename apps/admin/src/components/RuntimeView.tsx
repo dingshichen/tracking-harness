@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Archive, Check, Copy, Key, RefreshCw, StopCircle, Trash2, X } from "lucide-react";
-import type {
-  CloudSessionSpaceRuntimeDetail,
-  CloudSessionSpaceSummary,
-  SessionDetail
+import {
+  formatRoutineTimezoneLabel,
+  type CloudSessionSpaceRuntimeDetail,
+  type CloudSessionSpaceSummary,
+  type SessionDetail
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Select } from "@tracking-harness/ui/primitives";
@@ -444,7 +445,12 @@ export const RuntimeView: React.FC<{
                           tone={r.webhookEnabled ? "accent" : "neutral"}
                           label={r.webhookEnabled ? "Webhook 已启用" : "Webhook 未启用"}
                         />
-                        {r.scheduleCron && <StatusBadge tone="accent" label={r.scheduleCron} />}
+                        {r.scheduleCron && (
+                          <StatusBadge
+                            tone="accent"
+                            label={`${r.scheduleCron}（${formatRoutineTimezoneLabel(r.scheduleTimezone)}）`}
+                          />
+                        )}
                       </div>
                       <div className="mt-0.5 text-[11px] text-fg-secondary">
                         {r.prompt.slice(0, 120)}
