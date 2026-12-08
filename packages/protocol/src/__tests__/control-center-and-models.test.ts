@@ -5,6 +5,7 @@ import {
   AuthUserSchema,
   ControlModelUpsertInputSchema,
   ControlProviderUpsertInputSchema,
+  DEFAULT_ROUTINE_TIMEZONE,
   ImageGenerationConfigSchema,
   VideoGenerationConfigSchema,
   BuiltinSubagentTypeSchema,
@@ -13,13 +14,16 @@ import {
   LlmProviderIdSchema,
   PLAN_READ_ONLY_TOOL_NAMES,
   ChangeMyPasswordInputSchema,
+  formatRoutineTimezoneLabel,
   isValidCronExpression,
+  isValidCronTimezone,
   matchToolPermissionPattern,
   ModelCatalogEntrySchema,
   ModelConfigSchema,
   MyQuotaStatusItemSchema,
   normalizeToolPermissionRules,
   ReasoningEffortSchema,
+  resolveRoutineTimezone,
   resolveToolPermissionDecision,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
@@ -28,7 +32,8 @@ import {
   SsoAuthorizeResponseSchema,
   SsoExchangeRequestSchema,
   UpdateMyProfileInputSchema,
-  validateCronExpression
+  validateCronExpression,
+  validateCronTimezone
 } from "../index.js";
 
 describe("protocol control center, models, routines & permissions schemas", () => {
@@ -76,6 +81,45 @@ describe("protocol control center, models, routines & permissions schemas", () =
         scheduleCron: invalidExpr
       });
       expect(parsed.success).toBe(false);
+    }
+
+    // 时区默认值、格式化与 IANA 时区校验 (#409)
+    expect(DEFAULT_ROUTINE_TIMEZONE).toBe("Asia/Shanghai");
+    expect(resolveRoutineTimezone(undefined)).toBe("Asia/Shanghai");
+    expect(resolveRoutineTimezone(null)).toBe("Asia/Shanghai");
+    expect(resolveRoutineTimezone("")).toBe("Asia/Shanghai");
+    expect(resolveRoutineTimezone("  ")).toBe("Asia/Shanghai");
+    expect(resolveRoutineTimezone(" UTC ")).toBe("UTC");
+
+    expect(formatRoutineTimezoneLabel(undefined)).toBe("北京时间");
+    expect(formatRoutineTimezoneLabel("Asia/Shanghai")).toBe("北京时间");
+    expect(formatRoutineTimezoneLabel("UTC")).toBe("UTC");
+
+    for (const validTz of ["Asia/Shanghai", "UTC", "America/New_York", " Asia/Tokyo "]) {
+      expect(isValidCronTimezone(validTz)).toBe(true);
+      const parsedTz = RoutineDefinitionSchema.parse({
+        id: "rtn_tz_ok",
+        name: "TZ Routine",
+        prompt: "Check timezone",
+        scheduleCron: "0 9 * * *",
+        scheduleTimezone: validTz
+      });
+      expect(parsedTz.scheduleTimezone).toBe(validTz.trim());
+    }
+
+    for (const invalidTz of ["Not/A_Zone", "GMT+8", "", "   "]) {
+      const check = validateCronTimezone(invalidTz);
+      expect(check.valid).toBe(false);
+      expect(check.error).toBeTruthy();
+
+      const parsedTz = RpcMethodSchemas["routine.upsert"].params.safeParse({
+        id: "rtn_tz_bad",
+        name: "Bad TZ Routine",
+        prompt: "Should reject invalid tz",
+        scheduleCron: "0 9 * * *",
+        scheduleTimezone: invalidTz
+      });
+      expect(parsedTz.success).toBe(false);
     }
   });
 

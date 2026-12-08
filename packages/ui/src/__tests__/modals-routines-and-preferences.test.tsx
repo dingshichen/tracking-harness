@@ -160,7 +160,8 @@ describe("packages/ui form state sync & feedback", () => {
       expect.objectContaining({
         name: "Recovered Routine",
         prompt: "Run check",
-        scheduleCron: "*/5 * * * *"
+        scheduleCron: "*/5 * * * *",
+        scheduleTimezone: "Asia/Shanghai"
       })
     );
 
@@ -179,7 +180,8 @@ describe("packages/ui form state sync & feedback", () => {
     expect(upsertRoutine).toHaveBeenLastCalledWith(
       expect.objectContaining({
         name: "Manual Routine",
-        scheduleCron: undefined
+        scheduleCron: undefined,
+        scheduleTimezone: undefined
       })
     );
   });
@@ -292,6 +294,7 @@ describe("packages/ui form state sync & feedback", () => {
     });
 
     render(<RoutinesModal />);
+    expect(screen.getByTestId("routine-cron-timezone").textContent).toBe("北京时间");
 
     const offRow = within(screen.getByTestId("routine-item-r-cron-only"));
     expect(offRow.getByText("Cron Only Job")).toBeTruthy();
@@ -300,7 +303,7 @@ describe("packages/ui form state sync & feedback", () => {
     expect(offRow.getByTestId("routine-prompt-summary").textContent).toBe(
       "Run nightly lint and unit tests"
     );
-    expect(offRow.getByText("Cron：0 2 * * * · 状态：空闲")).toBeTruthy();
+    expect(offRow.getByText("Cron：0 2 * * *（北京时间） · 状态：空闲")).toBeTruthy();
 
     const onRow = within(screen.getByTestId("routine-item-r-webhook-on"));
     expect(onRow.getByText("External Webhook Job")).toBeTruthy();
@@ -308,7 +311,55 @@ describe("packages/ui form state sync & feedback", () => {
     expect(onRow.getByTestId("routine-prompt-summary").textContent).toBe(
       "Handle external CI dispatch"
     );
-    expect(onRow.getByText("Cron：0 9 * * * · 状态：成功")).toBeTruthy();
+    expect(onRow.getByText("Cron：0 9 * * *（北京时间） · 状态：成功")).toBeTruthy();
+  });
+
+  it("Routines 弹窗保留自定义时区标注与存量任务默认北京时间展示 (#409)", async () => {
+    const prev = useHarnessStore.getState();
+    const upsertRoutine = vi.fn(async () => {});
+    useHarnessStore.setState({
+      routinesModalOpen: true,
+      routines: [
+        {
+          id: "r-utc-custom",
+          name: "UTC Cron Job",
+          prompt: "Run in UTC",
+          scheduleCron: "0 9 * * *",
+          scheduleTimezone: "UTC",
+          webhookEnabled: false,
+          enabled: true,
+          workspaceId: "default",
+          lastStatus: "idle"
+        }
+      ],
+      upsertRoutine
+    });
+
+    try {
+      render(<RoutinesModal />);
+      const utcRow = within(screen.getByTestId("routine-item-r-utc-custom"));
+      expect(utcRow.getByText("Cron：0 9 * * *（UTC） · 状态：空闲")).toBeTruthy();
+
+      fireEvent.click(utcRow.getByRole("button", { name: "编辑例行任务 UTC Cron Job" }));
+      expect(screen.getByTestId("routine-cron-timezone").textContent).toBe("UTC");
+      fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
+
+      await waitFor(() => {
+        expect(upsertRoutine).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: "r-utc-custom",
+            scheduleCron: "0 9 * * *",
+            scheduleTimezone: "UTC"
+          })
+        );
+      });
+    } finally {
+      useHarnessStore.setState({
+        routinesModalOpen: prev.routinesModalOpen,
+        routines: prev.routines,
+        upsertRoutine: prev.upsertRoutine
+      });
+    }
   });
 
   it("Routines 弹窗支持启停切换、保留原 ID 编辑更新、Webhook URL 复制与报错告警 (#77)", async () => {
@@ -393,6 +444,7 @@ describe("packages/ui form state sync & feedback", () => {
             id: "rtn-edit-1",
             name: "Release Gate v2",
             scheduleCron: "0 */4 * * *",
+            scheduleTimezone: "Asia/Shanghai",
             enabled: false,
             webhookEnabled: true
           })

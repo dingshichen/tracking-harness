@@ -54,7 +54,11 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           throw new Error("关闭 Routines 弹窗再打开后，Enable Webhook Trigger 应恢复默认不勾选");
         }
 
-        // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记且有提示词摘要
+        // 1) 未勾选 Webhook 创建一条 Routine：列表无 webhook on 标记、显示提示词摘要与北京时间标注
+        const tzBadgeText = ((await dialog.locator('[data-testid="routine-cron-timezone"]').textContent()) || "").trim();
+        if (tzBadgeText !== "北京时间") {
+          throw new Error(`定时 Cron 标签右侧应显示 北京时间，实际为: ${tzBadgeText}`);
+        }
         await dialog.locator('input[aria-label="例行任务名称"]').fill("E2E Morning Check");
         await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Check repository health");
         await dialog.locator('button:has-text("添加例行任务")').click();
@@ -62,6 +66,10 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await morningRow.waitFor({ state: "visible", timeout: 8_000 });
         if ((await morningRow.locator('[data-testid="routine-webhook-badge"]').count()) > 0) {
           throw new Error("未开启 Webhook 的 Routine 列表行不应显示 webhook on 标记");
+        }
+        const morningRowText = (await morningRow.textContent()) || "";
+        if (!morningRowText.includes("0 9 * * *（北京时间）")) {
+          throw new Error(`Routine 列表行应显示 0 9 * * *（北京时间），实际为: ${morningRowText}`);
         }
         const morningPrompt = (await morningRow.locator('[data-testid="routine-prompt-summary"]').textContent()) || "";
         if (!morningPrompt.includes("Check repository health")) {
@@ -102,8 +110,14 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         if (!savedMorning || savedMorning.webhookEnabled !== false) {
           throw new Error(`未勾选 Webhook 提交后后端 webhookEnabled 应为 false，实际: ${JSON.stringify(savedMorning)}`);
         }
+        if (savedMorning.scheduleTimezone !== "Asia/Shanghai") {
+          throw new Error(`未显式选择时区时后端 scheduleTimezone 应为 Asia/Shanghai，实际: ${JSON.stringify(savedMorning)}`);
+        }
         if (!savedWebhook || savedWebhook.webhookEnabled !== true) {
           throw new Error(`勾选 Webhook 提交后后端 webhookEnabled 应为 true，实际: ${JSON.stringify(savedWebhook)}`);
+        }
+        if (savedWebhook.scheduleTimezone !== "Asia/Shanghai") {
+          throw new Error(`Webhook Routine 后端 scheduleTimezone 应为 Asia/Shanghai，实际: ${JSON.stringify(savedWebhook)}`);
         }
 
         // 3) Webhook URL 展示与一键复制验证 (#77 / #246 云端不含 workspaceId)
