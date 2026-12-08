@@ -82,6 +82,7 @@ export function makeOrg(): OrganizationSummary {
     maxRunningSessionSpaces: 10,
     maxRetainedSessionSpaces: 20,
     sessionSpaceRetentionDays: 30,
+    sessionSpaceIdleTimeoutMinutes: 30,
     sandboxImage: "tracking-harness-sandbox:latest",
     systemInstructionsPrefix: "Follow corporate policy.",
     createdAt: now,

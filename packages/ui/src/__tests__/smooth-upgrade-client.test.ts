@@ -139,4 +139,90 @@ describe("smooth upgrade client resilience", () => {
 
     unsub();
   });
+
+  it("enters dormant standby without reconnecting on close code 4408 and resumes seamlessly on session.send", async () => {
+    const sockets: Array<{
+      url: string;
+      sent: string[];
+      onopen?: () => void;
+      onmessage?: (ev: { data: string }) => void;
+      onclose?: (ev: { code: number; reason?: string }) => void;
+      send: (d: string) => void;
+      close: () => void;
+    }> = [];
+
+    class FakeWebSocket {
+      url: string;
+      sent: string[] = [];
+      onopen?: () => void;
+      onmessage?: (ev: { data: string }) => void;
+      onclose?: (ev: { code: number; reason?: string }) => void;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+      send(data: string) {
+        this.sent.push(data);
+      }
+      close() {}
+    }
+
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { runId: "run_wake", accepted: true } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const received: number[] = [];
+    const rpc = new HarnessRpcClient("http://127.0.0.1:17721");
+    const unsub = rpc.subscribe("sess_idle", 0, (env) => {
+      received.push(env.seq);
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sockets.length).toBe(1);
+    sockets[0]!.onopen?.();
+    sockets[0]!.onmessage?.({
+      data: JSON.stringify({
+        type: "event",
+        envelope: {
+          seq: 12,
+          sessionId: "sess_idle",
+          runId: "r1",
+          timestamp: new Date().toISOString(),
+          event: { type: "session.status", status: "idle" }
+        }
+      })
+    });
+    expect(received).toEqual([12]);
+
+    // 模拟服务端闲置自动停机发送关闭码 4408
+    sockets[0]!.onclose?.({ code: 4408, reason: "Space idle stopped" });
+    expect(rpc.isSubscriptionDormant()).toBe(true);
+
+    // 超过常规 1500ms 重连周期后，绝不自动重连复活容器
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(sockets.length).toBe(1);
+    expect(rpc.isSubscriptionDormant()).toBe(true);
+
+    // 用户回到页面发送新消息：自动唤醒并从 lastSeq=12 恢复订阅
+    await rpc.call("session.send", {
+      sessionId: "sess_idle",
+      content: "继续对话",
+      attachments: []
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(rpc.isSubscriptionDormant()).toBe(false);
+    expect(sockets.length).toBe(2);
+    sockets[1]!.onopen?.();
+    expect(JSON.parse(sockets[1]!.sent[0]!)).toEqual({
+      type: "subscribe",
+      sessionId: "sess_idle",
+      afterSeq: 12
+    });
+
+    unsub();
+  });
 });

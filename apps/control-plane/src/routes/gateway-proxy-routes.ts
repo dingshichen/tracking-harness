@@ -51,7 +51,15 @@ import type { SuperagentOrchestrator } from "../superagent/orchestrator.js";
 
 const MAX_UPLOAD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
+/** 专用 WebSocket 关闭码：云端会话空间已因闲置或管理员操作停止，前端应静默待机、切勿自动重连唤醒容器。 */
+export const WS_CLOSE_CODE_SPACE_IDLE_STOPPED = 4408;
+
 export type ConnectionKind = "ws" | "sse" | "terminal" | "vnc";
+
+export interface SessionDisconnectOptions {
+  code?: number;
+  reason?: string;
+}
 
 export interface TrackConnectionOptions {
   kind?: ConnectionKind;
@@ -61,9 +69,14 @@ export interface TrackConnectionOptions {
 
 export interface ActiveConnectionRegistry {
   track(userId: string, cleanup: () => void, options?: TrackConnectionOptions): () => void;
-  trackSession?(sessionId: string, cleanup: () => void): () => void;
+  trackSession?(
+    sessionId: string,
+    cleanup: (options?: SessionDisconnectOptions) => void,
+    options?: { kind?: ConnectionKind }
+  ): () => void;
   disconnectUser(userId: string): void;
-  disconnectSession?(sessionId: string): void;
+  disconnectSession?(sessionId: string, options?: SessionDisconnectOptions): void;
+  hasActiveSessionConnection?(sessionId: string, kinds?: ConnectionKind[]): boolean;
   getCounts(): { ws: number; sse: number; terminal: number; vnc: number };
   closeAllForRestart(): void;
   closeAll(): void;
@@ -75,9 +88,14 @@ interface TrackedConnectionEntry {
   kind?: ConnectionKind;
 }
 
+interface TrackedSessionEntry {
+  cleanup: (options?: SessionDisconnectOptions) => void;
+  kind?: ConnectionKind;
+}
+
 export function createConnectionRegistry(): ActiveConnectionRegistry {
   const byUser = new Map<string, Set<TrackedConnectionEntry>>();
-  const bySession = new Map<string, Set<() => void>>();
+  const bySession = new Map<string, Set<TrackedSessionEntry>>();
   const allEntries = new Set<TrackedConnectionEntry>();
   return {
     track(userId, cleanup, options) {
@@ -101,15 +119,16 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
         }
       };
     },
-    trackSession(sessionId, cleanup) {
+    trackSession(sessionId, cleanup, options) {
       let set = bySession.get(sessionId);
       if (!set) {
         set = new Set();
         bySession.set(sessionId, set);
       }
-      set.add(cleanup);
+      const entry: TrackedSessionEntry = { cleanup, kind: options?.kind };
+      set.add(entry);
       return () => {
-        set?.delete(cleanup);
+        set?.delete(entry);
         if (set && set.size === 0) {
           bySession.delete(sessionId);
         }
@@ -128,17 +147,28 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
       }
       byUser.delete(userId);
     },
-    disconnectSession(sessionId) {
+    disconnectSession(sessionId, options) {
       const set = bySession.get(sessionId);
       if (!set) return;
-      for (const fn of Array.from(set)) {
+      for (const entry of Array.from(set)) {
         try {
-          fn();
+          entry.cleanup(options);
         } catch {
           // ignore
         }
       }
       bySession.delete(sessionId);
+    },
+    hasActiveSessionConnection(sessionId, kinds) {
+      const set = bySession.get(sessionId);
+      if (!set || set.size === 0) return false;
+      if (!kinds || kinds.length === 0) return true;
+      for (const entry of set) {
+        if (entry.kind && kinds.includes(entry.kind)) {
+          return true;
+        }
+      }
+      return false;
     },
     getCounts() {
       let ws = 0;
@@ -200,6 +230,7 @@ export interface GatewayProxyDeps {
   scheduler: RoutineScheduler;
   connections: ActiveConnectionRegistry;
   waitForSpaceUpgrade?: (spaceId: string) => Promise<void>;
+  waitForSpaceTransition?: (spaceId: string) => Promise<void>;
   resolveLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolveWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolveMcpOAuthGatewayUrl?: (reqHost?: string, proto?: string) => string;
@@ -1879,6 +1910,45 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       throw err;
     }
 
+    // 仅更新中控台账元数据（标题/未读/置顶/归档/分组）且目标空间当前已停止时，直接更新中控表，不唤醒休眠容器
+    if (method === "session.update") {
+      const metadataOnlyKeys = new Set([
+        "sessionId",
+        "title",
+        "isUnread",
+        "isPinned",
+        "isArchived",
+        "groupId"
+      ]);
+      const isMetadataOnlyPatch = Object.keys(params).every((k) => metadataOnlyKeys.has(k));
+      if (isMetadataOnlyPatch) {
+        const runningEndpoint = await deps.cloudSessionSpaceService
+          .getRunningSessionSpaceEndpoint(targetSessionId)
+          .catch(() => null);
+        if (!runningEndpoint) {
+          try {
+            const updatedMeta = await deps.cloudSessionSpaceService.updateCloudSessionMetadata(
+              targetSessionId,
+              {
+                title: typeof params.title === "string" ? params.title : undefined,
+                isUnread: typeof params.isUnread === "boolean" ? params.isUnread : undefined,
+                isPinned: typeof params.isPinned === "boolean" ? params.isPinned : undefined,
+                isArchived: typeof params.isArchived === "boolean" ? params.isArchived : undefined,
+                groupId:
+                  params.groupId === null || typeof params.groupId === "string"
+                    ? (params.groupId as string | null)
+                    : undefined
+              },
+              { userId: ctx.user.id, orgId: ctx.activeOrg.id }
+            );
+            return sendJsonRpcResult(reply, rpcId, updatedMeta);
+          } catch (err) {
+            return sendRpcException(reply, rpcId, err);
+          }
+        }
+      }
+    }
+
     let endpoint: SandboxEndpointInfo;
     try {
       endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
@@ -1907,6 +1977,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       return { res, bodyText };
     };
 
+    const waitTransition = async (spaceId: string) => {
+      await deps.waitForSpaceUpgrade?.(spaceId);
+      await deps.waitForSpaceTransition?.(spaceId);
+    };
+
     let upstream: Response;
     let text: string;
     try {
@@ -1914,7 +1989,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       upstream = first.res;
       text = first.bodyText;
       if (upstream.status === 503 && text.includes("SANDBOX_DRAINING")) {
-        await deps.waitForSpaceUpgrade?.(endpoint.workspaceId);
+        await waitTransition(endpoint.workspaceId);
         await new Promise((r) => setTimeout(r, 300));
         endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
         const retry = await forwardRpcOnce(endpoint);
@@ -1922,8 +1997,8 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         text = retry.bodyText;
       }
     } catch (firstErr) {
-      // 若恰好撞上空闲沙箱平滑换镜重建（2~4s 窗口），等待升级完成后透明重试一次
-      await deps.waitForSpaceUpgrade?.(endpoint.workspaceId);
+      // 若恰好撞上空闲沙箱平滑换镜重建或闲置停机过渡窗口，等待完成后透明重试唤醒一次
+      await waitTransition(endpoint.workspaceId);
       try {
         endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetSessionId);
         const retry = await forwardRpcOnce(endpoint);
@@ -1938,6 +2013,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const upstreamStatus = upstream.status;
 
     if (upstreamOk) {
+      void deps.cloudSessionSpaceService.touchSessionActivity(targetSessionId);
       try {
         if (method === "session.update") {
           const updatedMeta = await deps.cloudSessionSpaceService.updateCloudSessionMetadata(
@@ -2133,6 +2209,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       headers,
       body: JSON.stringify(req.body)
     });
+    if (upstream.ok) {
+      void deps.cloudSessionSpaceService.touchSessionActivity(sessionId, { immediate: true });
+    }
     const text = await upstream.text();
     try {
       const parsed = JSON.parse(text) as unknown;
@@ -2379,7 +2458,20 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const controller = new AbortController();
     const untrack = deps.connections.track(userId, () => controller.abort(), { kind: "sse" });
     const untrackSession =
-      deps.connections.trackSession?.(sessionId, () => controller.abort()) ?? (() => {});
+      deps.connections.trackSession?.(
+        sessionId,
+        (opts) => {
+          if (opts?.code === WS_CLOSE_CODE_SPACE_IDLE_STOPPED && !reply.raw.writableEnded) {
+            try {
+              reply.raw.write('event: space_idle\ndata: {"reason":"idle_stopped"}\n\n');
+            } catch {
+              // ignore write error
+            }
+          }
+          controller.abort();
+        },
+        { kind: "sse" }
+      ) ?? (() => {});
     const releaseSse = () => {
       untrack();
       untrackSession();
@@ -2507,10 +2599,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         onRestart: () => cleanup(1012, "Service restarting")
       });
       untrackSession =
-        deps.connections.trackSession?.(targetSessionId, () => {
-          clientClosed = true;
-          cleanup(4404, "Session deleted");
-        }) ?? (() => {});
+        deps.connections.trackSession?.(
+          targetSessionId,
+          (opts) => {
+            clientClosed = true;
+            cleanup(opts?.code ?? 4404, opts?.reason ?? "Session deleted");
+          },
+          { kind: "ws" }
+        ) ?? (() => {});
 
       clientSocket.on("message", (buf) => {
         const msg = buf.toString();
@@ -2529,6 +2625,17 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             );
           }
           return;
+        }
+        try {
+          const parsedWsMsg = JSON.parse(msg) as { type?: unknown; method?: unknown };
+          if (
+            typeof parsedWsMsg?.method === "string" ||
+            (parsedWsMsg?.type !== "subscribe" && parsedWsMsg?.type !== "unsubscribe")
+          ) {
+            void deps.cloudSessionSpaceService.touchSessionActivity(targetSessionId);
+          }
+        } catch {
+          // ignore
         }
         if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
           upstreamWs.send(msg);
@@ -2814,13 +2921,18 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           onRestart: () => cleanup(1012, "Service restarting")
         });
         untrackSession =
-          deps.connections.trackSession?.(sessionId, () => {
-            clientClosed = true;
-            cleanup(4404, "Session deleted");
-          }) ?? (() => {});
+          deps.connections.trackSession?.(
+            sessionId,
+            (opts) => {
+              clientClosed = true;
+              cleanup(opts?.code ?? 4404, opts?.reason ?? "Session deleted");
+            },
+            { kind: "terminal" }
+          ) ?? (() => {});
 
         clientSocket.on("message", (d) => {
           const msg = d.toString();
+          void deps.cloudSessionSpaceService.touchSessionActivity(sessionId);
           if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
             upstreamWs.send(msg);
           } else {
@@ -2929,11 +3041,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       let clientClosed = false;
       let cleanedUp = false;
       let untrack: () => void = () => {};
+      let untrackSession: () => void = () => {};
 
       const cleanup = (closeCode?: number, closeReason?: string) => {
         if (cleanedUp) return;
         cleanedUp = true;
         untrack();
+        untrackSession();
         if (upstreamVnc) {
           try {
             if (upstreamVnc.readyState === WebSocket.OPEN) {
@@ -2961,8 +3075,18 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         kind: "vnc",
         onRestart: () => cleanup(1012, "Service restarting")
       });
+      untrackSession =
+        deps.connections.trackSession?.(
+          targetId,
+          (opts) => {
+            clientClosed = true;
+            cleanup(opts?.code ?? 4404, opts?.reason ?? "Session deleted");
+          },
+          { kind: "vnc" }
+        ) ?? (() => {});
 
       clientSocket.on("message", (data, isBinary) => {
+        void deps.cloudSessionSpaceService.touchSessionActivity(targetId);
         if (upstreamVnc && upstreamVnc.readyState === WebSocket.OPEN) {
           upstreamVnc.send(data, { binary: isBinary });
         } else if (!clientClosed) {

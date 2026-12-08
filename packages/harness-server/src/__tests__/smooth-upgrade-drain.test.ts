@@ -174,4 +174,117 @@ describe("harness-server smooth upgrade & graceful drain", () => {
       await server.close();
     }
   }, 15_000);
+
+  it("reports lastActivityAt/PTY activity and allows allowIdlePty drain without interrupting active runs", async () => {
+    const baseDriver = createLocalDriver({
+      workspaceRoot: process.cwd(),
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const fakePtyDataListeners = new Set<(chunk: string) => void>();
+    const fakePtyExitListeners = new Set<(code: number) => void>();
+    const driver = {
+      ...baseDriver,
+      shell: {
+        ...baseDriver.shell,
+        spawnPty: async () => ({
+          id: "pty-mock-1",
+          write: () => {},
+          resize: () => {},
+          kill: () => {
+            for (const fn of fakePtyExitListeners) fn(0);
+          },
+          onData: (cb: (chunk: string) => void) => {
+            fakePtyDataListeners.add(cb);
+            return () => {
+              fakePtyDataListeners.delete(cb);
+            };
+          },
+          onExit: (cb: (code: number) => void) => {
+            fakePtyExitListeners.add(cb);
+            return () => {
+              fakePtyExitListeners.delete(cb);
+            };
+          }
+        })
+      }
+    };
+
+    const internalToken = "sbx-idle-activity-token";
+    const server = await createHarnessServer({
+      driver,
+      internalToken,
+      allowLocalCustomProviders: true
+    });
+
+    try {
+      const baseUrl = await server.listen(0, "127.0.0.1");
+      const authHeaders = {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": internalToken
+      };
+
+      const initialStatus = (await fetch(`${baseUrl}/internal/status`, {
+        headers: authHeaders
+      }).then((r) => r.json())) as {
+        lastActivityAt?: string;
+        lastPtyActivityAt?: string | null;
+        attachedPtySockets?: number;
+        idleSec?: number;
+      };
+      expect(typeof initialStatus.lastActivityAt).toBe("string");
+      expect(initialStatus.lastPtyActivityAt).toBeNull();
+      expect(initialStatus.attachedPtySockets).toBe(0);
+      expect(typeof initialStatus.idleSec).toBe("number");
+
+      // 创建一个存活的后台 PTY（模拟用户曾打开终端后关闭页面）
+      const sess = await server.engine.createSession({ title: "pty-idle-test" });
+      const createPtyRes = await fetch(`${baseUrl}/rpc`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 10,
+          method: "terminal.create",
+          params: { sessionId: sess.id }
+        })
+      });
+      expect(createPtyRes.status).toBe(200);
+
+      const withPtyStatus = (await fetch(`${baseUrl}/internal/status`, {
+        headers: authHeaders
+      }).then((r) => r.json())) as {
+        busy: boolean;
+        busyReasons: string[];
+        activePtys: number;
+        attachedPtySockets?: number;
+        lastPtyActivityAt?: string | null;
+      };
+      expect(withPtyStatus.activePtys).toBe(1);
+      expect(withPtyStatus.attachedPtySockets).toBe(0);
+      expect(withPtyStatus.busy).toBe(true);
+      expect(withPtyStatus.busyReasons).toContain("pty");
+      expect(typeof withPtyStatus.lastPtyActivityAt).toBe("string");
+
+      // 平滑升级默认 drain（不传 allowIdlePty）仍保护存活 PTY
+      const defaultDrain = (await fetch(`${baseUrl}/internal/drain`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ waitMs: 0, revertIfBusy: true })
+      }).then((r) => r.json())) as { drained: boolean; status: { draining: boolean } };
+      expect(defaultDrain.drained).toBe(false);
+      expect(defaultDrain.status.draining).toBe(false);
+
+      // 闲置停机 drain（allowIdlePty=true）允许在无运行中 Agent 时原子锁定
+      const idleDrain = (await fetch(`${baseUrl}/internal/drain`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ waitMs: 0, revertIfBusy: true, allowIdlePty: true })
+      }).then((r) => r.json())) as { drained: boolean; status: { draining: boolean } };
+      expect(idleDrain.drained).toBe(true);
+      expect(idleDrain.status.draining).toBe(true);
+    } finally {
+      await server.close();
+    }
+  }, 15_000);
 });

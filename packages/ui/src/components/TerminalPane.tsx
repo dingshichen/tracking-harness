@@ -236,13 +236,15 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
               if (disposed || ws !== nextWs) return;
               onStatusChange(sessionId, tab.id, "disconnected");
               const code = ev?.code;
-              // 服务端平滑重启(1012)或短暂网络中断(1006)时自动静默重连复用沙箱内持久 PTY
+              // 服务端平滑重启(1012)或短暂网络中断(1006)时自动静默重连复用沙箱内持久 PTY；
+              // 4408 表示会话空间已因闲置停机，切勿自动重连唤醒容器，等待用户手动重连。
               const shouldAutoReconnect =
                 code === 1012 ||
                 (opened &&
                   typeof code === "number" &&
                   code !== 1000 &&
                   code !== 4404 &&
+                  code !== 4408 &&
                   code !== 4000);
               if (shouldAutoReconnect && reconnectAttempt < maxAutoReconnects) {
                 const delayMs =

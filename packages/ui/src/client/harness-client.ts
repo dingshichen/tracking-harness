@@ -30,6 +30,21 @@ export interface HarnessClientAuthOptions {
 }
 
 const TRANSIENT_RPC_HTTP_STATUSES = new Set([502, 503, 504]);
+
+/** 服务端闲置/手动停止云端会话空间时发送的专用 WebSocket 关闭码，客户端应静默待机而非自动重连复活容器。 */
+export const WS_CLOSE_CODE_SPACE_IDLE_STOPPED = 4408;
+
+const SUBSCRIPTION_WAKE_RPC_METHODS = new Set<string>([
+  "session.send",
+  "session.editAndResend",
+  "session.regenerate",
+  "session.steer",
+  "session.abort",
+  "session.resumeApproval",
+  "session.resumeClarification",
+  "session.resumeTakeover",
+  "session.get"
+]);
 const READONLY_RETRYABLE_RPC_PREFIXES = [
   "session.list",
   "session.get",
@@ -79,6 +94,8 @@ export class HarnessRpcClient {
   private lastSeq = 0;
   private eventListener: ((env: HarnessEventEnvelope) => void) | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private subscriptionDormant = false;
+  private resumeSubscriptionFn: (() => void) | null = null;
   private authOptions: HarnessClientAuthOptions;
 
   constructor(baseUrl: string, authOptions: HarnessClientAuthOptions = {}) {
@@ -193,7 +210,36 @@ export class HarnessRpcClient {
       }
       throw err;
     }
+    if (this.subscriptionDormant && SUBSCRIPTION_WAKE_RPC_METHODS.has(method)) {
+      const targetSessionId = paramSessionId ?? this.authOptions.getSessionId?.()?.trim();
+      if (!targetSessionId || targetSessionId === this.subscribedSessionId) {
+        this.resumeDormantSubscription(targetSessionId);
+      }
+    }
     return json.result as RpcResult<M>;
+  }
+
+  /**
+   * 返回当前会话事件流是否因空间闲置停机处于静默待机态。
+   * @author ding.shichen
+   */
+  isSubscriptionDormant(): boolean {
+    return this.subscriptionDormant;
+  }
+
+  /**
+   * 当用户重新与已休眠的会话交互时，从断点 lastSeq 恢复事件流订阅。
+   * @author ding.shichen
+   */
+  resumeDormantSubscription(sessionId?: string): boolean {
+    if (!this.subscriptionDormant || !this.resumeSubscriptionFn) {
+      return false;
+    }
+    if (sessionId && this.subscribedSessionId && sessionId !== this.subscribedSessionId) {
+      return false;
+    }
+    this.resumeSubscriptionFn();
+    return true;
   }
 
   /**
@@ -330,6 +376,7 @@ export class HarnessRpcClient {
     this.subscribedSessionId = sessionId;
     this.lastSeq = afterSeq;
     this.eventListener = onEvent;
+    this.subscriptionDormant = false;
     let disposed = false;
     let consecutiveWsFailures = 0;
 
@@ -371,6 +418,15 @@ export class HarnessRpcClient {
             const rawEvent = buffer.slice(0, boundaryIdx);
             buffer = buffer.slice(boundaryIdx + 2);
             boundaryIdx = buffer.indexOf("\n\n");
+            const eventLines = rawEvent
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("event:"))
+              .map((line) => line.slice(6).trim());
+            if (eventLines.includes("space_idle")) {
+              this.subscriptionDormant = true;
+              controller.abort();
+              return;
+            }
             const dataLines = rawEvent
               .split(/\r?\n/)
               .filter((line) => line.startsWith("data:"))
@@ -389,7 +445,12 @@ export class HarnessRpcClient {
       } catch {
         // 连接断开或被代理阻断时延迟重试
       } finally {
-        if (!disposed && this.subscribedSessionId === sessionId && !controller.signal.aborted) {
+        if (
+          !disposed &&
+          !this.subscriptionDormant &&
+          this.subscribedSessionId === sessionId &&
+          !controller.signal.aborted
+        ) {
           this.reconnectTimer = setTimeout(() => void connect(), 1500);
         }
       }
@@ -471,6 +532,16 @@ export class HarnessRpcClient {
       socket.onclose = (ev) => {
         if (ev.code === 4404) {
           disposed = true;
+          this.subscriptionDormant = false;
+          this.resumeSubscriptionFn = null;
+          return;
+        }
+        // 4408 表示会话空间已因闲置或运维操作停机：静默进入待机态，严禁自动重连复活容器
+        if (ev.code === WS_CLOSE_CODE_SPACE_IDLE_STOPPED) {
+          if (this.ws === socket) {
+            this.ws = null;
+          }
+          this.subscriptionDormant = true;
           return;
         }
         // 1012 (Service Restart) 表示服务端正在平滑切换槽位，不计入失败次数并带微抖动快速续连
@@ -478,7 +549,12 @@ export class HarnessRpcClient {
         if (!socketActivated && !isServiceRestart) {
           consecutiveWsFailures += 1;
         }
-        if (!disposed && this.subscribedSessionId === sessionId && this.ws === socket) {
+        if (
+          !disposed &&
+          !this.subscriptionDormant &&
+          this.subscribedSessionId === sessionId &&
+          this.ws === socket
+        ) {
           if (isServiceRestart) {
             const jitterMs = 300 + Math.floor(Math.random() * 600);
             this.reconnectTimer = setTimeout(() => void connect(), jitterMs);
@@ -492,12 +568,21 @@ export class HarnessRpcClient {
       };
     };
 
+    this.resumeSubscriptionFn = () => {
+      if (disposed || this.subscribedSessionId !== sessionId) return;
+      this.subscriptionDormant = false;
+      consecutiveWsFailures = 0;
+      void connect();
+    };
+
     void connect();
     return () => {
       disposed = true;
       if (this.subscribedSessionId === sessionId) {
         this.subscribedSessionId = null;
         this.eventListener = null;
+        this.subscriptionDormant = false;
+        this.resumeSubscriptionFn = null;
         this.disconnectWs();
       }
     };

@@ -506,13 +506,17 @@ describe("apps/admin security policy & MCP catalog", () => {
     fireEvent.change(within(policyView).getByLabelText("会话空间保留天数"), {
       target: { value: "14" }
     });
+    fireEvent.change(within(policyView).getByLabelText("闲置自动停止（分钟）"), {
+      target: { value: "20" }
+    });
     fireEvent.click(within(policyView).getByRole("button", { name: "保存组织策略" }));
     await waitFor(() => {
       expect(updateOrgSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           maxRunningSessionSpaces: 6,
           maxRetainedSessionSpaces: 15,
-          sessionSpaceRetentionDays: 14
+          sessionSpaceRetentionDays: 14,
+          sessionSpaceIdleTimeoutMinutes: 20
         })
       );
     });
