@@ -1202,10 +1202,15 @@ export class SuperagentOrchestrator {
           );
           const workPrefix = `/work/${shortName}`;
           for (const item of args.deliverables) {
-            const rawNorm = normalizeLibraryFilePath(item.path);
+            let rawNorm = normalizeLibraryFilePath(item.path);
+            if (rawNorm.startsWith("/workspace/")) {
+              rawNorm = normalizeLibraryFilePath(rawNorm.slice("/workspace".length));
+            }
             if (!rawNorm || isExcludedLibraryFilePath(rawNorm)) continue;
             const norm =
-              rawNorm === workPrefix || rawNorm.startsWith(`${workPrefix}/`)
+              rawNorm === workPrefix ||
+              rawNorm.startsWith(`${workPrefix}/`) ||
+              rawNorm.startsWith("/work/")
                 ? rawNorm
                 : normalizeLibraryFilePath(
                     `${workPrefix}${rawNorm.startsWith("/") ? rawNorm : `/${rawNorm}`}`

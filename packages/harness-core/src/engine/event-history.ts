@@ -316,35 +316,56 @@ export async function resolveDeliverableFileForFs(
   rawFilePath: string,
   options?: { stripWorkPrefix?: string; title?: string }
 ): Promise<{ path: string; name: string; sizeBytes: number; mimeType: string } | { error: string }> {
-  let norm = normalizeLibraryFilePath(rawFilePath);
+  const rawNorm = normalizeLibraryFilePath(rawFilePath);
+  let stripped = rawNorm;
   if (
     options?.stripWorkPrefix &&
-    (norm === options.stripWorkPrefix || norm.startsWith(`${options.stripWorkPrefix}/`))
+    (rawNorm === options.stripWorkPrefix || rawNorm.startsWith(`${options.stripWorkPrefix}/`))
   ) {
-    norm = normalizeLibraryFilePath(norm.slice(options.stripWorkPrefix.length) || "/");
+    stripped = normalizeLibraryFilePath(rawNorm.slice(options.stripWorkPrefix.length) || "/");
   }
-  if (!norm || isExcludedLibraryFilePath(norm)) {
+  if (!stripped || isExcludedLibraryFilePath(stripped)) {
     return { error: "该路径属于受保护或内部目录，无法作为交付物。" };
   }
-  let sizeBytes = 0;
-  try {
-    if (fsDriver.stat) {
-      const st = await fsDriver.stat(norm);
-      if (st.isDir) {
-        return { error: `路径 ${norm} 是目录，无法作为文件交付。` };
+
+  const probe = async (
+    targetPath: string
+  ): Promise<{ sizeBytes: number } | { isDir: true } | null> => {
+    try {
+      if (fsDriver.stat) {
+        const st = await fsDriver.stat(targetPath);
+        if (!st) return null;
+        if (st.isDir) return { isDir: true };
+        return { sizeBytes: st.size };
       }
-      sizeBytes = st.size;
-    } else {
-      const raw = await fsDriver.readRaw(norm);
-      sizeBytes = Buffer.byteLength(raw.content.join("\n"), "utf8");
+      const raw = await fsDriver.readRaw(targetPath);
+      return { sizeBytes: Buffer.byteLength(raw.content.join("\n"), "utf8") };
+    } catch {
+      return null;
     }
-  } catch {
-    return { error: `文件 ${norm} 不存在或无法读取，请先生成文件。` };
+  };
+
+  let resolvedPath = stripped;
+  let probed = await probe(stripped);
+  if (!probed && rawNorm !== stripped && !isExcludedLibraryFilePath(rawNorm)) {
+    const legacyProbed = await probe(rawNorm);
+    if (legacyProbed) {
+      resolvedPath = rawNorm;
+      probed = legacyProbed;
+    }
   }
-  const baseName = norm.split("/").pop() || norm;
+
+  if (!probed) {
+    return { error: `文件 ${stripped} 不存在或无法读取，请先生成文件。` };
+  }
+  if ("isDir" in probed) {
+    return { error: `路径 ${resolvedPath} 是目录，无法作为文件交付。` };
+  }
+
+  const baseName = resolvedPath.split("/").pop() || resolvedPath;
   const name = options?.title?.trim() || baseName;
   const mimeType = inferMimeTypeFromFilename(baseName);
-  return { path: norm, name, sizeBytes, mimeType };
+  return { path: resolvedPath, name, sizeBytes: probed.sizeBytes, mimeType };
 }
 
 /**

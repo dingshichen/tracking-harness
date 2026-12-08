@@ -1977,6 +1977,22 @@ export class ChatSessionService {
     return payload.result;
   }
 
+  /**
+   * 兼容历史版本因 Worker 重复拼接 `/work/<shortName>` 导致的同任务目录双重嵌套路径，
+   * 严格限定在原已授权任务目录 `/work/<shortName>/` 内部回退探测。
+   * @author ding.shichen
+   */
+  private resolveLegacyNestedWorkPath(normPath: string): string | null {
+    const match = /^\/work\/([^/]+)\/(.+)$/.exec(normPath);
+    if (!match) return null;
+    const [, shortName, rest] = match;
+    if (!shortName || !rest) return null;
+    if (rest === `work/${shortName}` || rest.startsWith(`work/${shortName}/`)) {
+      return null;
+    }
+    return `/work/${shortName}/work/${shortName}/${rest}`;
+  }
+
   private async executeBotSandboxFileRpc<TResult>(
     row: ChatSessionRow,
     userId: string,
@@ -2022,6 +2038,29 @@ export class ChatSessionService {
         }
         return res;
       } catch (err) {
+        const legacyNestedPath = this.resolveLegacyNestedWorkPath(normPath);
+        const isNotFoundErr =
+          err instanceof HttpError &&
+          (err.message.includes("文件不存在或已被移除") ||
+            /\bENOENT\b/i.test(err.message) ||
+            /no such file or directory/i.test(err.message));
+        if (legacyNestedPath && isNotFoundErr) {
+          try {
+            const fallbackRes = await this.callBotSandboxRpc<TResult>(
+              bot,
+              method,
+              { ...params, path: legacyNestedPath },
+              failureCode,
+              failureMessage,
+              { allowWake: candidate.authoritative }
+            );
+            if (fallbackRes !== null) {
+              return fallbackRes;
+            }
+          } catch {
+            // 回退路径仍不存在时保留原始错误
+          }
+        }
         lastErr = err;
       }
     }

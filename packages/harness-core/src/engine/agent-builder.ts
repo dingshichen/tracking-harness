@@ -808,6 +808,7 @@ export class SessionAgentBuilder {
     const orgDeniedTools = normalizeToolRulePatternList(effectiveCtx?.policy?.deniedTools);
     const sessionFs = resolveFsForRoot(this.driver, input.workDirPath);
     const workDirShort = path.basename(input.workDirPath);
+    const workerWorkPrefix = workDirShort ? `/work/${workDirShort}` : undefined;
     const emitWorkerFileWritten = (info: {
       path: string;
       sizeBytes: number;
@@ -848,7 +849,8 @@ export class SessionAgentBuilder {
       workerShellDriver,
       this.storeAdapter,
       skillsSource,
-      undefined
+      undefined,
+      workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : undefined
     );
 
     const artifactEmit = (ev: HarnessEvent) => {
@@ -901,7 +903,7 @@ export class SessionAgentBuilder {
       createArtifactEmitterMiddleware(artifactEmit, new Map(), {
         onDeliverFile: async ({ filePath, deliverableId, title }) => {
           const resolved = await resolveDeliverableFileForFs(sessionFs, filePath, {
-            stripWorkPrefix: workDirShort ? `/work/${workDirShort}` : undefined,
+            stripWorkPrefix: workerWorkPrefix,
             title
           });
           if ("error" in resolved) return resolved;

@@ -953,10 +953,12 @@ export class SuperagentAgentHost {
                 const rawNorm = normalizeLibraryFilePath(info.path);
                 if (!rawNorm || isExcludedLibraryFilePath(rawNorm)) return;
                 const workPrefix = `/work/${state.shortName}`;
-                const norm =
-                  rawNorm === workPrefix || rawNorm.startsWith(`${workPrefix}/`)
-                    ? rawNorm
-                    : normalizeLibraryFilePath(`${workPrefix}${rawNorm.startsWith("/") ? rawNorm : `/${rawNorm}`}`);
+                // info.path 始终来自以 workDirPath（/workspace/work/<shortName>）为根的 sessionFs，
+                // 因此上报至工作区全局路径时必须始终拼接 workPrefix，避免与真实磁盘路径错位。
+                const norm = normalizeLibraryFilePath(
+                  `${workPrefix}${rawNorm.startsWith("/") ? rawNorm : `/${rawNorm}`}`
+                );
+                if (!norm || isExcludedLibraryFilePath(norm)) return;
                 const baseName = norm.split("/").pop() || norm;
                 const displayName = info.title?.trim() || baseName;
                 const mimeType = inferMimeTypeFromFilename(baseName);
