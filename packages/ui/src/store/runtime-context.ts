@@ -47,6 +47,7 @@ export const storeRuntime = {
   selectSessionSeq: 0,
   sessionActionSeq: 0,
   accountUsageReqSeq: 0,
+  heatmapDateLogsSeq: 0,
   serverEpoch: 0,
   switchExecutionModeSeq: 0,
   workspacePrefSeq: 0,

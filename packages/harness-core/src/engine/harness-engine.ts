@@ -12,6 +12,7 @@ import type {
   IHarnessDriver,
   InlineDiffComment,
   LlmProviderId,
+  LocalUsageHeatmap,
   LocalUsageSummary,
   ManagedRuntimeContext,
   McpPromptResult,
@@ -785,6 +786,10 @@ export class HarnessEngine {
 
   getLocalUsageSummary(range: "today" | "7d" | "30d" = "30d"): Promise<LocalUsageSummary> {
     return this.usageAndTraceService.getLocalUsageSummary(range);
+  }
+
+  getLocalUsageHeatmap(timezone?: string): Promise<LocalUsageHeatmap> {
+    return this.usageAndTraceService.getLocalUsageHeatmap(timezone);
   }
 
   listTraceRuns(sessionId: string): Promise<{ runs: TraceRunSummary[] }> {

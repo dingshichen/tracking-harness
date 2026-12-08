@@ -46,6 +46,11 @@
   --color-ctx-memory: var(--ctx-memory);
   --color-ctx-buffer: var(--ctx-buffer);
   --color-ctx-track: var(--ctx-track);
+  --color-heatmap-0: var(--heatmap-0);
+  --color-heatmap-1: var(--heatmap-1);
+  --color-heatmap-2: var(--heatmap-2);
+  --color-heatmap-3: var(--heatmap-3);
+  --color-heatmap-4: var(--heatmap-4);
 }
 
 :root {
@@ -92,6 +97,11 @@
   --ctx-memory: #6d7480;
   --ctx-buffer: #8d9bb0;
   --ctx-track: #d8d4cb;
+  --heatmap-0: #ebe8df;
+  --heatmap-1: #cfe3fc;
+  --heatmap-2: #8cbcf8;
+  --heatmap-3: #3b82f6;
+  --heatmap-4: #1d4ed8;
   --bot-avatar-terracotta-bg: rgba(201, 100, 66, 0.14);
   --bot-avatar-terracotta-fg: #b44c2b;
   --bot-avatar-terracotta-swatch: #c96442;
@@ -165,6 +175,11 @@
   --ctx-memory: #b0b5bc;
   --ctx-buffer: #9aabb8;
   --ctx-track: #3e3e42;
+  --heatmap-0: #2b2a27;
+  --heatmap-1: #1e3a5f;
+  --heatmap-2: #255c99;
+  --heatmap-3: #3b82f6;
+  --heatmap-4: #60c5ff;
   --bot-avatar-terracotta-bg: rgba(217, 119, 87, 0.22);
   --bot-avatar-terracotta-fg: #f29f82;
   --bot-avatar-terracotta-swatch: #d97757;

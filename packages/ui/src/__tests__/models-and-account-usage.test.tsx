@@ -285,10 +285,16 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       effectiveCatalog: null,
       myUsageRange: "30d",
       myUsageDashboard: null,
+      myUsageHeatmap: null,
       myUsageLogs: [],
+      selectedHeatmapDate: null,
+      selectedDateLogs: [],
+      selectedDateLogsLoading: false,
+      selectedDateLogsError: null,
       myQuotas: [],
       myAuthSessions: [],
       localUsageSummary: null,
+      localUsageHeatmap: null,
       accountUsageLoading: false,
       accountUsageError: null,
       settingsModalOpen: false,
@@ -424,6 +430,24 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
           }
         ]
       }));
+    const todayKey = new Date().toISOString().slice(0, 10);
+    vi.spyOn(ControlCenterClient.prototype, "getMyUsageHeatmap").mockResolvedValue({
+      timezone: "UTC",
+      earliestDate: todayKey,
+      days: [
+        {
+          date: todayKey,
+          requests: 4,
+          inputTokens: 3200,
+          outputTokens: 1800,
+          cachedInputTokens: 800,
+          reasoningTokens: 0,
+          totalTokens: 5000,
+          realTokens: 4200,
+          costUsd: 0.16
+        }
+      ]
+    });
     vi.spyOn(ControlCenterClient.prototype, "getMyQuotas").mockResolvedValue([
       {
         quotaId: "q-monthly",
@@ -544,6 +568,23 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
               reasoningTokens: 0,
               totalTokens: 900,
               turns: 2
+            }
+          ]
+        };
+      }
+      if (method === "usage.localHeatmap") {
+        return {
+          timezone: "UTC",
+          earliestDate: todayKey,
+          days: [
+            {
+              date: todayKey,
+              bySource: {
+                org_gateway: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+                local_direct: { inputTokens: 600, outputTokens: 300, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 900, turns: 2 },
+                mock: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+                unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+              }
             }
           ]
         };
@@ -719,16 +760,17 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();
     });
 
-    // 2b. 切换到「用量与配额」菜单，验证配额、桌面端 Local Usage 汇总 KPI 与下方明细表一致、无明文令牌泄漏
+    // 2b. 切换到「用量与配额」菜单，验证热力图 2×2 KPI、配额、桌面端本地供应商明细一致、无明文令牌泄漏
     fireEvent.click(within(dialog).getByTestId("settings-nav-usage"));
     await waitFor(() => {
-      expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("4.8k");
+      expect(within(dialog).getByTestId("usage-heatmap-section")).toBeTruthy();
+      expect(within(dialog).getByTestId("heatmap-kpi-requests").textContent).toBe("6");
     });
-    expect(within(dialog).getByTestId("kpi-local-or-session").textContent).toBe("900");
-    expect(within(dialog).getByTestId("kpi-local-or-session-meta").textContent).toContain("2 轮");
-    expect(within(dialog).getByTestId("kpi-local-source-split").textContent).toContain("直连 900 · Mock 0");
+    expect(within(dialog).getByTestId("heatmap-kpi-cost").textContent).toBe("$0.16");
+    expect(within(dialog).getByTestId("heatmap-kpi-real-tokens").textContent).toBe("5.1k");
     expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("已用 15%");
     expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("Local Llama");
+    expect(within(dialog).getByTestId("local-direct-usage-summary").textContent).toContain("直连 900 · Mock 0");
     expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("不计 USD 费用");
     expect(dialog.textContent).not.toContain("jwt-initial-secret");
     expect(dialog.textContent).not.toContain("rt-initial-secret");
@@ -737,7 +779,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     fireEvent.click(within(dialog).getByTestId("usage-range-today"));
     await waitFor(() => {
       expect(getUsageSpy).toHaveBeenCalledWith("today");
-      expect(within(dialog).getByTestId("kpi-org-tokens").textContent).toBe("1.2k");
+      expect(within(dialog).getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-org");
     });
 
     // 4. 切回「账户与安全」切换组织调用 refreshWithToken(..., "org-2")
@@ -847,12 +889,10 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       }
     });
 
-    const { rerender } = render(<AccountUsageSection />);
-    expect(screen.getByText("本地用量（桌面端）")).toBeTruthy();
-    expect(screen.getByTestId("kpi-local-or-session").textContent).toBe("40.4k");
-    expect(screen.getByTestId("kpi-local-or-session").className).toContain("tabular-nums");
-    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("13 轮 · 不计 USD");
-    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("直连 0 · Mock 40.4k");
+    const { rerender } = render(<AccountUsageSection mode="usage" />);
+    expect(screen.getByTestId("local-direct-usage-summary").textContent).toContain(
+      "40.4k（13 轮 · 直连 0 · Mock 40.4k）"
+    );
     const breakdownCard = screen.getByTestId("local-direct-usage-card");
     expect(breakdownCard.textContent).toContain("Mock Reasoning E2E 103");
     expect(breakdownCard.textContent).not.toContain("GPT-5 Org");
@@ -907,10 +947,10 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         }
       });
     });
-    rerender(<AccountUsageSection />);
-    expect(screen.getByTestId("kpi-local-or-session").textContent).toBe("41.7k");
-    expect(screen.getByTestId("kpi-local-or-session-meta").textContent).toBe("15 轮 · 不计 USD");
-    expect(screen.getByTestId("kpi-local-source-split").textContent).toBe("直连 1.3k · Mock 40.4k");
+    rerender(<AccountUsageSection mode="usage" />);
+    expect(screen.getByTestId("local-direct-usage-summary").textContent).toContain(
+      "41.7k（15 轮 · 直连 1.3k · Mock 40.4k）"
+    );
 
     cleanup();
 

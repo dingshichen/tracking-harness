@@ -112,32 +112,40 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           .run(JSON.stringify(namespace), key);
       },
       list: async (namespacePrefix, limit = 100, offset = 0) => {
-        const rows = this.db
-          .prepare(
-            "SELECT namespace, key, value_json, created_at, updated_at FROM kv_store ORDER BY updated_at DESC LIMIT ? OFFSET ?"
-          )
-          .all(limit * 4, offset) as Array<{
+        let rows: Array<{
           namespace: string;
           key: string;
           value_json: string;
           created_at: string;
           updated_at: string;
         }>;
-        const result: StoreEntryRecord[] = [];
-        for (const r of rows) {
-          const ns = JSON.parse(r.namespace) as string[];
-          const matchesPrefix = namespacePrefix.every((seg, idx) => ns[idx] === seg);
-          if (!matchesPrefix) continue;
-          result.push({
-            namespace: ns,
-            key: r.key,
-            value: JSON.parse(r.value_json) as Record<string, unknown>,
-            createdAt: r.created_at,
-            updatedAt: r.updated_at
-          });
-          if (result.length >= limit) break;
+        if (namespacePrefix.length === 0) {
+          rows = this.db
+            .prepare(
+              "SELECT namespace, key, value_json, created_at, updated_at FROM kv_store ORDER BY updated_at DESC LIMIT ? OFFSET ?"
+            )
+            .all(limit, offset) as typeof rows;
+        } else {
+          const exactNs = JSON.stringify(namespacePrefix);
+          const childPrefix = `${exactNs.slice(0, -1)},`;
+          const escapedChildPrefix = childPrefix.replace(/[\\%_]/g, "\\$&");
+          rows = this.db
+            .prepare(
+              `SELECT namespace, key, value_json, created_at, updated_at
+               FROM kv_store
+               WHERE namespace = ? OR namespace LIKE ? ESCAPE '\\'
+               ORDER BY updated_at DESC
+               LIMIT ? OFFSET ?`
+            )
+            .all(exactNs, `${escapedChildPrefix}%`, limit, offset) as typeof rows;
         }
-        return result;
+        return rows.map((r) => ({
+          namespace: JSON.parse(r.namespace) as string[],
+          key: r.key,
+          value: JSON.parse(r.value_json) as Record<string, unknown>,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at
+        }));
       }
     };
 

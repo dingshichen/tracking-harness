@@ -1577,4 +1577,65 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }, 15_000);
+
+  it("getLocalUsageHeatmap 返回超过 120 天的完整日历记录并按来源分桶 (#418)", async () => {
+    const driver = createInMemoryDriver();
+    const engine = new HarnessEngine({ driver });
+
+    // 写入跨越 160 天的本地日桶记录（含 org_gateway / local_direct / mock）
+    for (let i = 0; i < 160; i++) {
+      const dateKey = new Date(Date.UTC(2025, 5, 1 + i)).toISOString().slice(0, 10);
+      await driver.persistence.kvStore.put(["usage", "daily_v1"], dateKey, {
+        date: dateKey,
+        entries: [
+          {
+            inputTokens: 100,
+            outputTokens: 50,
+            cachedInputTokens: 20,
+            reasoningTokens: 0,
+            totalTokens: 150,
+            source: "local_direct",
+            providerType: "openai",
+            modelKey: "local-gpt",
+            turns: 1
+          },
+          {
+            inputTokens: 200,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 300,
+            source: "org_gateway",
+            providerType: "openai",
+            modelKey: "org-gpt",
+            turns: 1
+          },
+          {
+            inputTokens: 900,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 1000,
+            source: "mock",
+            providerType: "mock",
+            modelKey: "mock-echo",
+            turns: 2
+          }
+        ]
+      });
+    }
+
+    const heatmap = await engine.getLocalUsageHeatmap("Asia/Shanghai");
+    expect(heatmap.timezone).toBe("Asia/Shanghai");
+    expect(heatmap.days).toHaveLength(160);
+    expect(heatmap.earliestDate).toBe("2025-06-01");
+    expect(heatmap.days[0]?.bySource.local_direct).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedInputTokens: 20,
+      totalTokens: 150,
+      turns: 1
+    });
+    expect(heatmap.days[159]!.date > heatmap.days[0]!.date).toBe(true);
+  });
 });

@@ -16,6 +16,7 @@ import type { BotAvatar, MyQuotaStatusItem } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Button, Card, Input, Select } from "../primitives/index.js";
 import { BotAvatarPicker, ParticipantAvatarView, toBotAvatarInput } from "./BotAvatar.js";
+import { UsageHeatmapSection } from "./UsageHeatmapSection.js";
 import { formatLlmLogStatusLabel, formatOrgRoleLabel } from "../utils/labels.js";
 import {
   formatTokenCount,
@@ -24,6 +25,7 @@ import {
   formatUsdAmount,
   summarizeLocalUsage
 } from "../utils/token-usage.js";
+import { formatZhCalendarDate, formatZhWeekday } from "../utils/usage-heatmap.js";
 
 const RANGE_OPTIONS: Array<{ value: "today" | "7d" | "30d"; label: string }> = [
   { value: "today", label: "今日" },
@@ -74,13 +76,18 @@ export const AccountUsageSection: React.FC<{
     myUsageRange,
     myUsageDashboard,
     myUsageLogs,
+    selectedHeatmapDate,
+    selectedDateLogs,
+    selectedDateLogsLoading,
+    selectedDateLogsError,
     myQuotas,
     myAuthSessions,
     localUsageSummary,
-    sessionUsage,
+    localUsageHeatmap,
     accountUsageLoading,
     accountUsageError,
     loadAccountUsageData,
+    selectHeatmapDate,
     switchOrganization,
     revokeAuthSession,
     updateMyDisplayName,
@@ -177,10 +184,13 @@ export const AccountUsageSection: React.FC<{
     }
   };
 
-  const totals = myUsageDashboard?.totals;
   const localOverview = summarizeLocalUsage(localUsageSummary);
   const gatewayModels = myUsageDashboard?.byModel ?? [];
   const localModels = localOverview.localModels;
+  const selectedDayLocalSummary = selectedHeatmapDate
+    ? localUsageHeatmap?.days.find((d) => d.date === selectedHeatmapDate)?.bySource.local_direct
+    : undefined;
+  const displayedLogs = selectedHeatmapDate ? selectedDateLogs : myUsageLogs.slice(0, 20);
 
   const renderQuotaCard = (quota: MyQuotaStatusItem) => {
     const maxCost = quota.maxCostUsd ?? null;
@@ -524,163 +534,109 @@ export const AccountUsageSection: React.FC<{
       </Card>
       )}
 
-      {/* 2. Usage & Quota Controls */}
+      {/* 2. Usage Heatmap, Quota & Detail Controls */}
       {showUsageBlock && (
-      <section
-        data-setting-anchor="usage-quotas"
-        className={`space-y-3 ${highlightedAnchor === "usage-quotas" ? "rounded-xl p-1 ring-2 ring-accent/50 transition" : ""}`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold">个人配额与用量</h3>
-            <p className="mt-0.5 text-[11px] text-fg-secondary">
-              网关调用计入中控台配额；本地自定义供应商仅统计 Token，不计入美元费用。
-            </p>
+      <div className="space-y-5">
+        <UsageHeatmapSection highlightedAnchor={highlightedAnchor} />
+
+        <section
+          data-setting-anchor="usage-quotas"
+          className={`space-y-3 ${highlightedAnchor === "usage-quotas" ? "rounded-xl p-1 ring-2 ring-accent/50 transition" : ""}`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">个人配额与周期明细</h3>
+              <p className="mt-0.5 text-[11px] text-fg-secondary">
+                网关调用计入中控台配额；本地自定义供应商仅统计 Token，不计入美元费用。
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div
+                className="inline-flex rounded-lg p-0.5 bg-sidebar border border-subtle"
+                role="group"
+                aria-label="用量统计时间范围"
+              >
+                {RANGE_OPTIONS.map((opt) => {
+                  const selected = myUsageRange === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      data-testid={`usage-range-${opt.value}`}
+                      aria-pressed={selected}
+                      disabled={accountUsageLoading}
+                      onClick={() => void loadAccountUsageData(opt.value)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
+                        selected ? "bg-accent-soft text-accent" : "text-fg-secondary hover:bg-hover"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                aria-label="刷新用量与配额"
+                title="刷新用量与配额"
+                disabled={accountUsageLoading}
+                onClick={() => void loadAccountUsageData(myUsageRange)}
+                className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-60 bg-sidebar border border-subtle text-fg-secondary"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${accountUsageLoading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
+
+          {accountUsageError && (
+            <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[11px] text-danger">
+              {accountUsageError}
+            </div>
+          )}
+
+          {selectedHeatmapDate && (
             <div
-              className="inline-flex rounded-lg p-0.5 bg-sidebar border border-subtle"
-              role="group"
-              aria-label="用量统计时间范围"
+              data-testid="heatmap-selected-date-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent-soft px-3 py-2 text-[11px]"
             >
-              {RANGE_OPTIONS.map((opt) => {
-                const selected = myUsageRange === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    data-testid={`usage-range-${opt.value}`}
-                    aria-pressed={selected}
-                    disabled={accountUsageLoading}
-                    onClick={() => void loadAccountUsageData(opt.value)}
-                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-60 ${
-                      selected ? "bg-accent-soft text-accent" : "text-fg-secondary hover:bg-hover"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+              <div className="flex flex-wrap items-center gap-2 text-fg">
+                <span className="font-medium">
+                  已按日期筛选：{formatZhCalendarDate(selectedHeatmapDate)}（
+                  {formatZhWeekday(selectedHeatmapDate)}）
+                </span>
+                {executionMode === "local-daemon" &&
+                  selectedDayLocalSummary &&
+                  (selectedDayLocalSummary.totalTokens > 0 || selectedDayLocalSummary.turns > 0) && (
+                    <span className="font-code text-fg-secondary">
+                      本地直连 {formatTokenCount(selectedDayLocalSummary.totalTokens)} Token（
+                      {selectedDayLocalSummary.turns.toLocaleString("zh-CN")} 轮）
+                    </span>
+                  )}
+              </div>
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="clear-heatmap-date-btn"
+                onClick={() => void selectHeatmapDate(null)}
+              >
+                <X className="h-3 w-3" />
+                <span>清除筛选</span>
+              </Button>
             </div>
-            <button
-              type="button"
-              aria-label="刷新用量与配额"
-              title="刷新用量与配额"
-              disabled={accountUsageLoading}
-              onClick={() => void loadAccountUsageData(myUsageRange)}
-              className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-60 bg-sidebar border border-subtle text-fg-secondary"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${accountUsageLoading ? "animate-spin" : ""}`} />
-            </button>
-          </div>
-        </div>
+          )}
 
-        {accountUsageError && (
-          <div role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[11px] text-danger">
-            {accountUsageError}
-          </div>
-        )}
-
-        {/* Quota Progress Cards */}
-        {myQuotas.length === 0 ? (
-          <div
-            className="rounded-xl p-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
-          >
-            当前组织暂未对你的成员身份设置显式配额上限。
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {myQuotas.map(renderQuotaCard)}
-          </div>
-        )}
-
-        {/* Summary KPI Strip */}
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <div
-            className="rounded-xl p-3 bg-sidebar border border-subtle"
-          >
-            <div className="text-[10.5px] text-fg-muted">
-              组织网关 Token
-            </div>
+          {/* Quota Progress Cards */}
+          {myQuotas.length === 0 ? (
             <div
-              data-testid="kpi-org-tokens"
-              className="font-code mt-1 text-base font-semibold tabular-nums"
-              title={`${(totals?.orgTokens ?? 0).toLocaleString("zh-CN")} Token`}
+              className="rounded-xl p-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
             >
-              {formatTokenCount(totals?.orgTokens ?? 0)}
+              当前组织暂未对你的成员身份设置显式配额上限。
             </div>
-            <div className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary">
-              {(totals?.requests ?? 0).toLocaleString("zh-CN")} 次请求
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {myQuotas.map(renderQuotaCard)}
             </div>
-          </div>
-
-          <div
-            className="rounded-xl p-3 bg-sidebar border border-subtle"
-          >
-            <div className="text-[10.5px] text-fg-muted">
-              组织网关费用
-            </div>
-            <div data-testid="kpi-org-cost" className="font-code mt-1 text-base font-semibold tabular-nums">
-              {formatUsdAmount(totals?.orgCostUsd ?? 0)}
-            </div>
-            <div className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary">
-              输入 {formatTokenCount(totals?.inputTokens ?? 0)} / 输出 {formatTokenCount(totals?.outputTokens ?? 0)}
-            </div>
-          </div>
-
-          <div
-            className="rounded-xl p-3 bg-sidebar border border-subtle"
-          >
-            <div className="text-[10.5px] text-fg-muted">
-              网关 BYOK 代理
-            </div>
-            <div className="font-code mt-1 text-base font-semibold tabular-nums">
-              {formatTokenCount(totals?.personalByokTokens ?? 0)}
-            </div>
-            <div className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary">
-              预估 {formatUsdAmount(totals?.personalByokCostUsd ?? 0)}
-            </div>
-          </div>
-
-          <div
-            className="rounded-xl p-3 bg-sidebar border border-subtle"
-          >
-            <div className="text-[10.5px] text-fg-muted">
-              {executionMode === "local-daemon" ? "本地用量（桌面端）" : "当前会话"}
-            </div>
-            <div
-              data-testid="kpi-local-or-session"
-              className="font-code mt-1 text-base font-semibold tabular-nums"
-              title={
-                executionMode === "local-daemon"
-                  ? `${localOverview.totalTokens.toLocaleString("zh-CN")} Token（${localOverview.turns.toLocaleString("zh-CN")} 轮）`
-                  : `${(sessionUsage?.totalTokens ?? 0).toLocaleString("zh-CN")} Token`
-              }
-            >
-              {executionMode === "local-daemon"
-                ? formatTokenCount(localOverview.totalTokens)
-                : formatTokenCount(sessionUsage?.totalTokens ?? 0)}
-            </div>
-            <div
-              data-testid="kpi-local-or-session-meta"
-              className="font-code mt-0.5 text-[10px] tabular-nums text-fg-secondary"
-            >
-              {executionMode === "local-daemon"
-                ? `${localOverview.turns.toLocaleString("zh-CN")} 轮 · 不计 USD`
-                : `${(sessionUsage?.turns ?? 0).toLocaleString("zh-CN")} 轮`}
-            </div>
-            {executionMode === "local-daemon" &&
-              (localOverview.directTokens > 0 || localOverview.mockTokens > 0) && (
-                <div
-                  data-testid="kpi-local-source-split"
-                  className="font-code mt-0.5 text-[10px] tabular-nums text-fg-muted"
-                >
-                  直连 {formatTokenCount(localOverview.directTokens)} · Mock{" "}
-                  {formatTokenCount(localOverview.mockTokens)}
-                </div>
-              )}
-          </div>
-        </div>
+          )}
 
         {/* Per-Model Breakdown: Org Gateway */}
         <div
@@ -746,14 +702,19 @@ export const AccountUsageSection: React.FC<{
             data-testid="local-direct-usage-card"
             className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <Laptop className="h-3.5 w-3.5 text-accent" />
                 <h4 className="text-xs font-semibold">桌面端本地供应商明细</h4>
               </div>
-              <span className="text-[10px] text-fg-muted">
-                仅统计 Token · 不计 USD 费用
-              </span>
+              <div className="font-code flex flex-wrap items-center gap-2 text-[10px] text-fg-muted">
+                <span data-testid="local-direct-usage-summary">
+                  {formatTokenCount(localOverview.totalTokens)}（{localOverview.turns.toLocaleString("zh-CN")} 轮 · 直连{" "}
+                  {formatTokenCount(localOverview.directTokens)} · Mock{" "}
+                  {formatTokenCount(localOverview.mockTokens)}）
+                </span>
+                <span>不计 USD 费用</span>
+              </div>
             </div>
             {localModels.length === 0 ? (
               <div className="text-[11px] text-fg-muted">
@@ -810,19 +771,37 @@ export const AccountUsageSection: React.FC<{
           </div>
         )}
 
-        {/* Recent Gateway Logs */}
+        {/* Recent Gateway Logs / Selected Date Logs */}
         <div
+          data-testid="gateway-usage-logs-card"
           className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
         >
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold">最近网关请求</h4>
+            <h4 className="text-xs font-semibold">
+              {selectedHeatmapDate ? `当日网关请求（${selectedHeatmapDate}）` : "最近网关请求"}
+            </h4>
             <span className="font-code text-[10px] text-fg-muted">
-              最近 {myUsageLogs.length} 条
+              {selectedHeatmapDate
+                ? selectedDateLogsLoading
+                  ? "加载中..."
+                  : `${displayedLogs.length} 条`
+                : `最近 ${myUsageLogs.length} 条`}
             </span>
           </div>
-          {myUsageLogs.length === 0 ? (
+          {selectedHeatmapDate && selectedDateLogsError ? (
+            <div role="alert" className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger">
+              {selectedDateLogsError}
+            </div>
+          ) : selectedHeatmapDate && selectedDateLogsLoading ? (
+            <div className="flex items-center gap-1.5 text-[11px] text-fg-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>正在加载当日请求明细...</span>
+            </div>
+          ) : displayedLogs.length === 0 ? (
             <div className="text-[11px] text-fg-muted">
-              该时间窗口内暂无网关请求日志。
+              {selectedHeatmapDate
+                ? "当天暂无组织网关请求记录。"
+                : "该时间窗口内暂无网关请求日志。"}
             </div>
           ) : (
             <div className="max-h-52 overflow-y-auto overflow-x-auto">
@@ -838,7 +817,7 @@ export const AccountUsageSection: React.FC<{
                   </tr>
                 </thead>
                 <tbody>
-                  {myUsageLogs.slice(0, 20).map((log) => (
+                  {displayedLogs.map((log) => (
                     <tr key={log.id} className="border-b border-subtle">
                       <td className="font-code whitespace-nowrap py-1.5 pr-2 text-[10px] text-fg-secondary">
                         {formatUsageDateTime(log.createdAt)}
@@ -873,7 +852,8 @@ export const AccountUsageSection: React.FC<{
             </div>
           )}
         </div>
-      </section>
+        </section>
+      </div>
       )}
 
       {/* 3. Active Auth Sessions & Devices */}

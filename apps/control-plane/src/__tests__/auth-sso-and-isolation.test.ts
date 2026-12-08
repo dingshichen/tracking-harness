@@ -1128,4 +1128,123 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
     expect(usagePaged.total).toBe(3);
     expect(usagePaged.items).toHaveLength(2);
   }, 25_000);
+
+  it("/api/me/usage/heatmap 与 /api/me/usage/logs 支持按时区聚合、真实消耗/缓存统计与单日明细隔离 (#418)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-hm-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "heatmap-owner@acme.dev",
+          displayName: "Heatmap Owner",
+          password: "AdminPassword123!",
+          orgName: "Heatmap Org"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const peerRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "heatmap-peer@acme.dev",
+        displayName: "Peer",
+        password: "MemberPassword123!",
+        orgRole: "member"
+      })
+    });
+    expect(peerRes.status).toBe(201);
+    const peerMember = (await peerRes.json()) as { userId: string };
+
+    // 2026-12-07T18:00:00Z 在 UTC 为 2026-12-07，在 Asia/Shanghai 为 2026-12-08 02:00
+    await cp.db.query(
+      `INSERT INTO cc_llm_usage_logs
+       (id, request_id, org_id, user_id, workspace_id, provider_id, model_id, provider_type, model_key, billing_source, call_source,
+        input_tokens, output_tokens, cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, http_status, status, created_at)
+       VALUES
+         ('hm-1', 'req-hm-1', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 1000, 500, 600, 50, 1500, 0.05, 100, 200, 'ok', '2026-12-07T18:00:00Z'),
+         ('hm-2', 'req-hm-2', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 400, 100, 100, 0, 500, 0.02, 90, 200, 'ok', '2026-12-07T10:00:00Z'),
+         ('hm-err', 'req-hm-err', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 999, 999, 0, 0, 1998, 9.99, 90, 500, 'error', '2026-12-07T12:00:00Z'),
+         ('hm-peer', 'req-hm-peer', $1, $3, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 8000, 1000, 0, 0, 9000, 5.00, 90, 200, 'ok', '2026-12-07T18:00:00Z')`,
+      [boot.activeOrg.id, boot.user.id, peerMember.userId]
+    );
+
+    // 1. Asia/Shanghai 时区拆分为 2026-12-07 与 2026-12-08 两天，且剔除失败与他人的记录
+    const shRes = await fetch(`${baseUrl}/api/me/usage/heatmap?tz=Asia/Shanghai`, {
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    expect(shRes.status).toBe(200);
+    const shData = (await shRes.json()) as {
+      timezone: string;
+      earliestDate: string | null;
+      days: Array<{
+        date: string;
+        requests: number;
+        inputTokens: number;
+        cachedInputTokens: number;
+        totalTokens: number;
+        realTokens: number;
+        costUsd: number;
+      }>;
+    };
+    expect(shData.timezone).toBe("Asia/Shanghai");
+    expect(shData.earliestDate).toBe("2026-12-07");
+    expect(shData.days).toHaveLength(2);
+    expect(shData.days[0]).toMatchObject({
+      date: "2026-12-07",
+      requests: 1,
+      inputTokens: 400,
+      cachedInputTokens: 100,
+      totalTokens: 500,
+      realTokens: 400,
+      costUsd: 0.02
+    });
+    expect(shData.days[1]).toMatchObject({
+      date: "2026-12-08",
+      requests: 1,
+      inputTokens: 1000,
+      cachedInputTokens: 600,
+      totalTokens: 1500,
+      realTokens: 900,
+      costUsd: 0.05
+    });
+
+    // 2. 非法时区安全回退为 UTC（两天在 UTC 合并为 2026-12-07）
+    const utcFallbackRes = await fetch(`${baseUrl}/api/me/usage/heatmap?tz=Invalid%2FZone`, {
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    expect(utcFallbackRes.status).toBe(200);
+    const utcData = (await utcFallbackRes.json()) as typeof shData;
+    expect(utcData.timezone).toBe("UTC");
+    expect(utcData.days).toHaveLength(1);
+    expect(utcData.days[0]?.date).toBe("2026-12-07");
+    expect(utcData.days[0]?.totalTokens).toBe(2000);
+    expect(utcData.days[0]?.realTokens).toBe(1300);
+
+    // 3. 按具体日期 + 时区筛选本人网关请求明细（不泄露他人记录）
+    const dayLogsRes = await fetch(
+      `${baseUrl}/api/me/usage/logs?date=2026-12-08&tz=Asia/Shanghai`,
+      { headers: { Authorization: `Bearer ${boot.accessToken}` } }
+    );
+    expect(dayLogsRes.status).toBe(200);
+    const dayLogs = (await dayLogsRes.json()) as {
+      items: Array<{ requestId: string; userId: string }>;
+      total: number;
+    };
+    expect(dayLogs.total).toBe(1);
+    expect(dayLogs.items.map((i) => i.requestId)).toEqual(["req-hm-1"]);
+  }, 20_000);
 });

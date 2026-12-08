@@ -306,6 +306,40 @@ export const LocalUsageSummarySchema = z.object({
 export type LocalUsageSummary = z.infer<typeof LocalUsageSummarySchema>;
 
 /**
+ * 本机守护进程单日分来源 Token 消耗热力图条目数据结构 Schema。
+ * @author ding.shichen
+ */
+export const LocalUsageHeatmapDaySchema = z.object({
+  date: z.string(),
+  bySource: z.object({
+    org_gateway: SessionUsageSourceTotalsSchema,
+    local_direct: SessionUsageSourceTotalsSchema,
+    mock: SessionUsageSourceTotalsSchema,
+    unknown: SessionUsageSourceTotalsSchema
+  })
+});
+/**
+ * 本机守护进程单日分来源 Token 消耗热力图条目类型。
+ * @author ding.shichen
+ */
+export type LocalUsageHeatmapDay = z.infer<typeof LocalUsageHeatmapDaySchema>;
+
+/**
+ * 本机守护进程跨会话 Token 消耗热力图汇总数据结构 Schema。
+ * @author ding.shichen
+ */
+export const LocalUsageHeatmapSchema = z.object({
+  timezone: z.string(),
+  earliestDate: z.string().nullable(),
+  days: z.array(LocalUsageHeatmapDaySchema)
+});
+/**
+ * 本机守护进程跨会话 Token 消耗热力图汇总类型。
+ * @author ding.shichen
+ */
+export type LocalUsageHeatmap = z.infer<typeof LocalUsageHeatmapSchema>;
+
+/**
  * 消息回复引用摘要数据结构 Schema（用于主时间线引用回复显示原发送人与摘要）。
  * @author ding.shichen
  */

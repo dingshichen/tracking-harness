@@ -936,6 +936,42 @@ export const UsageDashboardStatsSchema = z.object({
 export type UsageDashboardStats = z.infer<typeof UsageDashboardStatsSchema>;
 
 /**
+ * 单日 Token 消耗热力图统计条目数据结构 Schema（按请求指定时区日历日聚合）。
+ * @author ding.shichen
+ */
+export const UsageHeatmapDaySchema = z.object({
+  date: z.string(),
+  requests: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  realTokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative()
+});
+/**
+ * 单日 Token 消耗热力图统计条目类型。
+ * @author ding.shichen
+ */
+export type UsageHeatmapDay = z.infer<typeof UsageHeatmapDaySchema>;
+
+/**
+ * 中控个人 Token 消耗热力图响应数据结构 Schema。
+ * @author ding.shichen
+ */
+export const UsageHeatmapResponseSchema = z.object({
+  timezone: z.string(),
+  earliestDate: z.string().nullable(),
+  days: z.array(UsageHeatmapDaySchema)
+});
+/**
+ * 中控个人 Token 消耗热力图响应类型。
+ * @author ding.shichen
+ */
+export type UsageHeatmapResponse = z.infer<typeof UsageHeatmapResponseSchema>;
+
+/**
  * 审计日志记录数据结构 Schema。
  * @author ding.shichen
  */

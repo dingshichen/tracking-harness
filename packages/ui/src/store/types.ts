@@ -35,6 +35,7 @@ import type {
   HarnessSettingsPatch,
   InlineDiffComment,
   LlmProviderId,
+  LocalUsageHeatmap,
   LocalUsageSummary,
   McpOAuthConnectionSummary,
   McpPromptResult,
@@ -92,6 +93,7 @@ import type {
   TokenUsageSummary,
   UpdateMyProfileInput,
   UsageDashboardStats,
+  UsageHeatmapResponse,
   UsageLogRecord,
   ViewDensity,
   WorkspaceFilePreviewResult,
@@ -329,6 +331,7 @@ export type SettingsSection =
   | "gateway"
   | "account"
   | "usage"
+  | "usageHeatmap"
   | "instructions"
   | "skills";
 
@@ -457,10 +460,16 @@ export interface HarnessUiState {
   effectiveCatalog: EffectiveCatalogResponse | null;
   myUsageRange: "today" | "7d" | "30d";
   myUsageDashboard: UsageDashboardStats | null;
+  myUsageHeatmap: UsageHeatmapResponse | null;
   myUsageLogs: UsageLogRecord[];
+  selectedHeatmapDate: string | null;
+  selectedDateLogs: UsageLogRecord[];
+  selectedDateLogsLoading: boolean;
+  selectedDateLogsError: string | null;
   myQuotas: MyQuotaStatusItem[];
   myAuthSessions: AuthSessionSummary[];
   localUsageSummary: LocalUsageSummary | null;
+  localUsageHeatmap: LocalUsageHeatmap | null;
   accountUsageLoading: boolean;
   accountUsageError: string | null;
 
@@ -653,6 +662,7 @@ export interface HarnessUiState {
   takeoverSessionControl: (sessionId?: string) => Promise<boolean>;
   refreshControlCenterData: () => Promise<void>;
   loadAccountUsageData: (range?: "today" | "7d" | "30d") => Promise<void>;
+  selectHeatmapDate: (date: string | null) => Promise<void>;
   switchOrganization: (orgId: string) => Promise<void>;
   revokeAuthSession: (sessionId: string) => Promise<void>;
   updateMyDisplayName: (displayName: string) => Promise<AuthUser>;

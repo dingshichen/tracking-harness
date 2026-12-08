@@ -228,20 +228,20 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     expect(within(dialog).getByTestId("settings-nav-account")).toBeTruthy();
     expect(within(dialog).getByTestId("settings-nav-usage")).toBeTruthy();
 
-    // 切到「账户与安全」：仅渲染资料与设备会话，不渲染配额 KPI
+    // 切到「账户与安全」：仅渲染资料与设备会话，不渲染热力图与配额
     fireEvent.click(within(dialog).getByTestId("settings-nav-account"));
     await waitFor(() => {
       expect(loadUsageSpy).toHaveBeenCalledTimes(1);
     });
     expect(within(dialog).getByTestId("account-display-name").textContent).toBe("Alice");
-    expect(within(dialog).queryByTestId("kpi-org-tokens")).toBeNull();
+    expect(within(dialog).queryByTestId("usage-heatmap-section")).toBeNull();
 
-    // 切到「用量与配额」：渲染配额 KPI，不渲染个人资料与设备会话
+    // 切到「用量与配额」：渲染热力图与配额，不渲染个人资料与设备会话
     fireEvent.click(within(dialog).getByTestId("settings-nav-usage"));
     await waitFor(() => {
       expect(loadUsageSpy).toHaveBeenCalledTimes(2);
     });
-    expect(within(dialog).getByTestId("kpi-org-tokens")).toBeTruthy();
+    expect(within(dialog).getByTestId("usage-heatmap-section")).toBeTruthy();
     expect(within(dialog).queryByTestId("account-display-name")).toBeNull();
   });
 
@@ -308,7 +308,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     expect(useHarnessStore.getState().settingsModalOpen).toBe(false);
   });
 
-  it("openSettings(section) 覆盖全部 13 种 SettingsSection 并定位到对应菜单", async () => {
+  it("openSettings(section) 覆盖全部 14 种 SettingsSection 并定位到对应菜单", async () => {
     const now = new Date().toISOString();
     useHarnessStore.setState({
       platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
@@ -349,7 +349,8 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     const cases: Array<{ section: SettingsSection; expectedTestId: string }> = [
       { section: "appearance", expectedTestId: "settings-appearance-section" },
       { section: "account", expectedTestId: "account-display-name" },
-      { section: "usage", expectedTestId: "kpi-org-tokens" },
+      { section: "usage", expectedTestId: "usage-heatmap-section" },
+      { section: "usageHeatmap", expectedTestId: "usage-heatmap-section" },
       { section: "providers", expectedTestId: "control-center-providers-section" },
       { section: "permissions", expectedTestId: "settings-permissions-section" },
       { section: "compaction", expectedTestId: "settings-compaction-section" },
