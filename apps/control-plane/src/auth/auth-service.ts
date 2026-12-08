@@ -163,6 +163,7 @@ interface UserAvatarRow extends Record<string, unknown> {
 
 interface AuthSessionRow extends Record<string, unknown> {
   id: string;
+  family_id?: string | null;
   user_id: string;
   active_org_id: string;
   refresh_token_hash: string;
@@ -173,6 +174,16 @@ interface AuthSessionRow extends Record<string, unknown> {
   revoked_at: unknown;
   created_at: unknown;
   last_seen_at: unknown;
+}
+
+interface RotatedRefreshTokenRow extends Record<string, unknown> {
+  token_hash: string;
+  session_id: string;
+  family_id: string;
+  user_id: string;
+  org_id: string;
+  rotated_at: unknown;
+  expires_at: unknown;
 }
 
 function parseMcpPolicy(raw: unknown): McpSecurityPolicy {
@@ -392,9 +403,10 @@ export class AuthService {
         [identityId, userId, normalizedEmail]
       );
       await tx.query(
-        `INSERT INTO cc_auth_sessions (id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+        `INSERT INTO cc_auth_sessions (id, family_id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)`,
         [
+          sessionId,
           sessionId,
           userId,
           orgId,
@@ -523,9 +535,10 @@ export class AuthService {
         userRow.id
       ]);
       await tx.query(
-        `INSERT INTO cc_auth_sessions (id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+        `INSERT INTO cc_auth_sessions (id, family_id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)`,
         [
+          sessionId,
           sessionId,
           userRow.id,
           org.id,
@@ -573,6 +586,87 @@ export class AuthService {
     };
   }
 
+  /**
+   * 检测到已轮换刷新令牌被复用或并发冲突时，原子吊销所属会话族并断开长连接、留存审计。
+   * @author ding.shichen
+   */
+  private async handleRefreshTokenReuse(params: {
+    sessionId: string;
+    familyId: string;
+    userId: string;
+    orgId: string;
+    actorEmail?: string | null;
+    sourceIp?: string;
+    trigger: "rotated_token_replay" | "concurrent_rotation_conflict";
+  }): Promise<void> {
+    let actorEmail = params.actorEmail ?? null;
+    if (!actorEmail) {
+      const userRes = await this.db.query<{ email: string }>(
+        "SELECT email FROM cc_users WHERE id = $1 LIMIT 1",
+        [params.userId]
+      );
+      actorEmail = userRes.rows[0]?.email ?? null;
+    }
+
+    await this.db.transaction(async (tx) => {
+      const revRes = await tx.query<{ id: string }>(
+        `UPDATE cc_auth_sessions
+         SET revoked_at = COALESCE(revoked_at, NOW())
+         WHERE (id = $1 OR family_id = $2) AND revoked_at IS NULL
+         RETURNING id`,
+        [params.sessionId, params.familyId]
+      );
+      await this.invalidateTicketsForUser(params.userId, tx);
+      await this.audit.record(
+        {
+          orgId: params.orgId,
+          actorUserId: params.userId,
+          actorEmail,
+          action: "auth.refresh.reuse_detected",
+          targetType: "auth_session",
+          targetId: params.sessionId,
+          sourceIp: params.sourceIp,
+          result: "denied",
+          detail: {
+            reason: "refresh_token_reuse",
+            trigger: params.trigger,
+            sessionId: params.sessionId,
+            familyId: params.familyId,
+            revokedSessions: revRes.rowCount ?? revRes.rows.length
+          }
+        },
+        tx
+      );
+    });
+
+    await this.onSessionRevoked?.(params.userId, params.sessionId);
+    await this.db
+      .publishChannel?.(
+        "th_cp_events",
+        JSON.stringify({ type: "session_revoked", userId: params.userId, sessionId: params.sessionId })
+      )
+      .catch(() => {});
+  }
+
+  /**
+   * 清理已不再活跃且超过宽限期的历史轮换刷新令牌哈希，避免长期累积。
+   * @author ding.shichen
+   */
+  private async purgeExpiredRotatedRefreshTokens(): Promise<void> {
+    await this.db
+      .query(
+        `DELETE FROM cc_auth_rotated_refresh_tokens r
+         WHERE r.expires_at < NOW() - INTERVAL '1 day'
+           AND NOT EXISTS (
+             SELECT 1 FROM cc_auth_sessions s
+             WHERE s.id = r.session_id
+               AND s.revoked_at IS NULL
+               AND s.expires_at > NOW()
+           )`
+      )
+      .catch(() => {});
+  }
+
   async refresh(
     refreshToken: string,
     targetOrgId?: string,
@@ -584,7 +678,25 @@ export class AuthService {
       [hash]
     );
     const sess = sessRes.rows[0];
-    if (!sess || sess.revoked_at != null) {
+    if (!sess) {
+      const rotatedRes = await this.db.query<RotatedRefreshTokenRow>(
+        "SELECT * FROM cc_auth_rotated_refresh_tokens WHERE token_hash = $1 LIMIT 1",
+        [hash]
+      );
+      const rotated = rotatedRes.rows[0];
+      if (rotated) {
+        await this.handleRefreshTokenReuse({
+          sessionId: rotated.session_id,
+          familyId: rotated.family_id,
+          userId: rotated.user_id,
+          orgId: rotated.org_id,
+          sourceIp: meta.sourceIp,
+          trigger: "rotated_token_replay"
+        });
+      }
+      throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
+    }
+    if (sess.revoked_at != null) {
       throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
     }
     if (Date.parse(toIso(sess.expires_at)) <= Date.now()) {
@@ -608,16 +720,70 @@ export class AuthService {
     }
 
     const org = await this.loadOrganizationOrThrow(chosen.orgId);
+    const familyId = sess.family_id || sess.id;
     const nextRefresh = randomTokenHex(32);
     const nextHash = sha256Hex(nextRefresh);
     const nextExpiresAt = new Date(Date.now() + this.refreshTokenTtlSec * 1000).toISOString();
 
-    await this.db.query(
-      `UPDATE cc_auth_sessions
-       SET refresh_token_hash = $1, active_org_id = $2, expires_at = $3::timestamptz, last_seen_at = NOW(), ip_address = COALESCE($4, ip_address)
-       WHERE id = $5`,
-      [nextHash, org.id, nextExpiresAt, meta.sourceIp ?? null, sess.id]
-    );
+    const rotatedSession = await this.db.transaction(async (tx) => {
+      const updateRes = await tx.query<AuthSessionRow>(
+        `UPDATE cc_auth_sessions
+         SET refresh_token_hash = $1,
+             active_org_id = $2,
+             expires_at = $3::timestamptz,
+             last_seen_at = NOW(),
+             ip_address = COALESCE($4, ip_address),
+             family_id = COALESCE(family_id, id)
+         WHERE id = $5
+           AND refresh_token_hash = $6
+           AND revoked_at IS NULL
+           AND expires_at > NOW()
+         RETURNING *`,
+        [nextHash, org.id, nextExpiresAt, meta.sourceIp ?? null, sess.id, hash]
+      );
+      const updated = updateRes.rows[0];
+      if (!updated) {
+        return null;
+      }
+      await tx.query(
+        `INSERT INTO cc_auth_rotated_refresh_tokens
+         (token_hash, session_id, family_id, user_id, org_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6::timestamptz)
+         ON CONFLICT (token_hash) DO NOTHING`,
+        [hash, sess.id, familyId, sess.user_id, org.id, nextExpiresAt]
+      );
+      return updated;
+    });
+
+    if (!rotatedSession) {
+      const [latestRes, rotatedRes] = await Promise.all([
+        this.db.query<AuthSessionRow>("SELECT * FROM cc_auth_sessions WHERE id = $1 LIMIT 1", [sess.id]),
+        this.db.query<RotatedRefreshTokenRow>(
+          "SELECT * FROM cc_auth_rotated_refresh_tokens WHERE token_hash = $1 LIMIT 1",
+          [hash]
+        )
+      ]);
+      const latest = latestRes.rows[0];
+      const rotatedRecord = rotatedRes.rows[0];
+      if ((latest && latest.refresh_token_hash !== hash) || rotatedRecord) {
+        await this.handleRefreshTokenReuse({
+          sessionId: sess.id,
+          familyId,
+          userId: sess.user_id,
+          orgId: latest?.active_org_id ?? sess.active_org_id,
+          actorEmail: userRow.email,
+          sourceIp: meta.sourceIp,
+          trigger: "concurrent_rotation_conflict"
+        });
+        throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
+      }
+      if (latest && latest.revoked_at == null && Date.parse(toIso(latest.expires_at)) <= Date.now()) {
+        throw new HttpError(401, "SESSION_EXPIRED", "Refresh token has expired.");
+      }
+      throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
+    }
+
+    await this.purgeExpiredRotatedRefreshTokens();
 
     const user = mapUserRow(userRow);
     const accessToken = await this.signAccessToken({
@@ -956,9 +1122,10 @@ export class AuthService {
         userRow.id
       ]);
       await tx.query(
-        `INSERT INTO cc_auth_sessions (id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+        `INSERT INTO cc_auth_sessions (id, family_id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)`,
         [
+          sessionId,
           sessionId,
           userRow.id,
           org.id,

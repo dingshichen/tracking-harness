@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type {
@@ -13,7 +14,11 @@ import type {
   UsageDashboardStats,
   WorkspaceSummary
 } from "@tracking-harness/protocol";
-import { createControlPlaneServer, LocalProcessSandboxLifecycleManager } from "../index.js";
+import {
+  createControlPlaneServer,
+  createPgliteDatabase,
+  LocalProcessSandboxLifecycleManager
+} from "../index.js";
 import { cleanups, registerControlPlaneCleanup } from "./helpers/control-plane-helpers.js";
 
 registerControlPlaneCleanup();
@@ -1246,5 +1251,464 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
     };
     expect(dayLogs.total).toBe(1);
     expect(dayLogs.items.map((i) => i.requestId)).toEqual(["req-hm-1"]);
+  }, 20_000);
+
+  it("applies 0029_auth_refresh_token_rotation.sql statically, idempotently, and backfills existing sessions (#458)", async () => {
+    const migrationsDir = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../migrations"
+    );
+    const files = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
+    expect(files).toContain("0029_auth_refresh_token_rotation.sql");
+
+    const sql29 = await fs.readFile(
+      path.join(migrationsDir, "0029_auth_refresh_token_rotation.sql"),
+      "utf8"
+    );
+    expect(sql29).toContain("ding.shichen");
+    expect(sql29).not.toMatch(/\bPREPARE\b/i);
+    expect(sql29).not.toMatch(/\bEXECUTE\b/i);
+    expect(sql29).not.toMatch(/\bDO\s+\$\$/i);
+
+    const db = await createPgliteDatabase();
+    cleanups.push(() => db.close());
+
+    const before0029 = files.filter((f) => f < "0029_auth_refresh_token_rotation.sql");
+    for (const file of before0029) {
+      const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
+      await db.exec!(sql);
+    }
+
+    await db.query("INSERT INTO cc_organizations (id, slug, name) VALUES ('org_rot', 'rot', 'Rot Org')");
+    await db.query(
+      "INSERT INTO cc_users (id, email, display_name, password_hash) VALUES ('usr_rot', 'rot@test.dev', 'Rot User', 'hash')"
+    );
+    await db.query(
+      `INSERT INTO cc_auth_sessions (id, user_id, active_org_id, refresh_token_hash, expires_at)
+       VALUES ('auths_legacy_1', 'usr_rot', 'org_rot', 'legacy_rt_hash', NOW() + INTERVAL '1 day')`
+    );
+
+    // 重复执行静态迁移验证幂等与存量 family_id 回填
+    await db.exec!(sql29);
+    await db.exec!(sql29);
+
+    const sessRes = await db.query<{ id: string; family_id: string | null }>(
+      "SELECT id, family_id FROM cc_auth_sessions WHERE id = 'auths_legacy_1'"
+    );
+    expect(sessRes.rows[0]?.family_id).toBe("auths_legacy_1");
+
+    await db.query(
+      `INSERT INTO cc_auth_rotated_refresh_tokens (token_hash, session_id, family_id, user_id, org_id, expires_at)
+       VALUES ('old_hash_1', 'auths_legacy_1', 'auths_legacy_1', 'usr_rot', 'org_rot', NOW() + INTERVAL '1 day')`
+    );
+    const rotatedRes = await db.query<{ session_id: string; family_id: string }>(
+      "SELECT session_id, family_id FROM cc_auth_rotated_refresh_tokens WHERE token_hash = 'old_hash_1'"
+    );
+    expect(rotatedRes.rows[0]).toEqual({
+      session_id: "auths_legacy_1",
+      family_id: "auths_legacy_1"
+    });
+  }, 15_000);
+
+  it("detects rotated refresh token replay across multi-hop rotations, revokes session family & WS, and keeps sibling devices isolated (#458)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-rt-reuse-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Rotation Security Org",
+        email: "admin-rot@acme.dev",
+        displayName: "Admin Rot",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    const createMember = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "alice-rot@acme.dev",
+        displayName: "Alice Rot",
+        password: "UserPassword123!",
+        orgRole: "member"
+      })
+    });
+    expect(createMember.status).toBe(201);
+
+    const loginDevice = async (deviceLabel: string) => {
+      const r = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "alice-rot@acme.dev",
+          password: "UserPassword123!",
+          deviceLabel
+        })
+      });
+      expect(r.status).toBe(200);
+      return (await r.json()) as AuthTokensResponse;
+    };
+
+    const devA0 = await loginDevice("Device Alpha");
+    const devB0 = await loginDevice("Device Beta");
+
+    const meDevA0 = (await (
+      await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${devA0.accessToken}` }
+      })
+    ).json()) as { currentSessionId: string };
+
+    // 创建真实隔离会话以便签发合规的 WS 连接票据
+    const createSessRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${devA0.accessToken}`
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "alice_rot_sess",
+        method: "session.create",
+        params: { title: "Alice Rotation Test Space" }
+      })
+    });
+    expect(createSessRes.status).toBe(200);
+    const aliceSessId = ((await createSessRes.json()) as JsonRpcResponse & { result: { id: string } }).result.id;
+
+    // 为 Device Alpha 建立活跃 WS 连接并保留第二张未消费 WS 票据
+    const issueWsTicket = async (accessToken: string) => {
+      const r = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ purpose: "ws", sessionId: aliceSessId })
+      });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { ticket: string }).ticket;
+    };
+
+    const wsTicketActive = await issueWsTicket(devA0.accessToken);
+    const wsTicketPending = await issueWsTicket(devA0.accessToken);
+    const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws?ticket=${wsTicketActive}`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    const wsClosedPromise = new Promise<void>((resolve) => {
+      if (ws.readyState === WebSocket.CLOSED) resolve();
+      else ws.once("close", () => resolve());
+    });
+
+    // 多跳正常轮换：R0 -> R1 -> R2
+    const r1Res = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: devA0.refreshToken })
+    });
+    expect(r1Res.status).toBe(200);
+    const devA1 = (await r1Res.json()) as AuthTokensResponse;
+    expect(devA1.refreshToken).not.toBe(devA0.refreshToken);
+
+    const r2Res = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: devA1.refreshToken })
+    });
+    expect(r2Res.status).toBe(200);
+    const devA2 = (await r2Res.json()) as AuthTokensResponse;
+
+    const meA2 = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${devA2.accessToken}` }
+    });
+    expect(meA2.status).toBe(200);
+
+    // 重放最初旧令牌 R0：必须 401 并吊销 Device Alpha 整族会话（R2/A2/WS/未消费票据均失效）
+    const replayR0 = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: devA0.refreshToken })
+    });
+    expect(replayR0.status).toBe(401);
+    const replayBody = (await replayR0.json()) as { code?: string };
+    expect(replayBody.code).toBe("SESSION_REVOKED");
+
+    await wsClosedPromise;
+
+    await expect(
+      new Promise<void>((resolve, reject) => {
+        const wsPending = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws?ticket=${wsTicketPending}`);
+        wsPending.once("open", () => {
+          wsPending.close();
+          resolve();
+        });
+        wsPending.once("close", (code) => {
+          if (code === 4401) reject(new Error("rejected"));
+        });
+        wsPending.once("error", reject);
+      })
+    ).rejects.toThrow();
+
+    const refreshR2AfterReplay = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: devA2.refreshToken })
+    });
+    expect(refreshR2AfterReplay.status).toBe(401);
+
+    const meA2AfterReplay = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${devA2.accessToken}` }
+    });
+    expect(meA2AfterReplay.status).toBe(401);
+
+    // 验证审计记录留痕且不含明文 refreshToken
+    const auditRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs?action=auth.refresh.reuse_detected&limit=10&offset=0`,
+      { headers: { Authorization: `Bearer ${adminAuth.accessToken}` } }
+    );
+    expect(auditRes.status).toBe(200);
+    const auditData = (await auditRes.json()) as {
+      items: Array<{
+        action: string;
+        result: string;
+        targetId: string | null;
+        detailJson: Record<string, unknown>;
+      }>;
+    };
+    const reuseLog = auditData.items.find((item) => item.targetId === meDevA0.currentSessionId);
+    expect(reuseLog).toBeDefined();
+    expect(reuseLog?.result).toBe("denied");
+    expect(reuseLog?.detailJson.reason).toBe("refresh_token_reuse");
+    expect(reuseLog?.detailJson.trigger).toBe("rotated_token_replay");
+    const serializedAudit = JSON.stringify(auditData);
+    expect(serializedAudit).not.toContain(devA0.refreshToken);
+    expect(serializedAudit).not.toContain(devA1.refreshToken);
+    expect(serializedAudit).not.toContain(devA2.refreshToken);
+
+    // 另一设备独立会话 Device Beta 不受影响
+    const devB1Res = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: devB0.refreshToken })
+    });
+    expect(devB1Res.status).toBe(200);
+    const devB1 = (await devB1Res.json()) as AuthTokensResponse;
+    const meB1 = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${devB1.accessToken}` }
+    });
+    expect(meB1.status).toBe(200);
+  }, 20_000);
+
+  it("enforces atomic CAS refresh rotation under concurrent HTTP requests and deterministic post-SELECT race barrier (#458)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-rt-race-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Race Org",
+        email: "race-admin@acme.dev",
+        displayName: "Race Admin",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const adminAuth = (await bootRes.json()) as AuthTokensResponse;
+
+    // 场景 A：HTTP 并行双刷同一 refreshToken，至多 1 个 200，且触发复用吊销保护
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "race-admin@acme.dev",
+        password: "AdminPassword123!",
+        deviceLabel: "HTTP Race Device"
+      })
+    });
+    expect(loginRes.status).toBe(200);
+    const raceLogin = (await loginRes.json()) as AuthTokensResponse;
+
+    const createRaceSessRes = await fetch(`${baseUrl}/rpc`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${raceLogin.accessToken}`
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "race_sess_init",
+        method: "session.create",
+        params: { title: "Race Test Space" }
+      })
+    });
+    expect(createRaceSessRes.status).toBe(200);
+    const raceSessId = ((await createRaceSessRes.json()) as JsonRpcResponse & { result: { id: string } }).result.id;
+
+    const ticketRes = await fetch(`${baseUrl}/api/auth/ws-ticket`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${raceLogin.accessToken}`
+      },
+      body: JSON.stringify({ purpose: "ws", sessionId: raceSessId })
+    });
+    expect(ticketRes.status).toBe(200);
+    const { ticket } = (await ticketRes.json()) as { ticket: string };
+    const ws = new WebSocket(`${baseUrl.replace("http://", "ws://")}/ws?ticket=${ticket}`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once("open", () => resolve());
+      ws.once("error", reject);
+    });
+    const wsClosedPromise = new Promise<void>((resolve) => {
+      if (ws.readyState === WebSocket.CLOSED) resolve();
+      else ws.once("close", () => resolve());
+    });
+
+    const [res1, res2] = await Promise.all([
+      fetch(`${baseUrl}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: raceLogin.refreshToken })
+      }),
+      fetch(`${baseUrl}/api/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: raceLogin.refreshToken })
+      })
+    ]);
+
+    const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 401]);
+
+    const winnerRes = res1.status === 200 ? res1 : res2;
+    const loserRes = res1.status === 200 ? res2 : res1;
+    const winnerTokens = (await winnerRes.json()) as AuthTokensResponse;
+    const loserErr = (await loserRes.json()) as { code?: string };
+    expect(loserErr.code).toBe("SESSION_REVOKED");
+
+    await wsClosedPromise;
+
+    const winnerNextRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: winnerTokens.refreshToken })
+    });
+    expect(winnerNextRes.status).toBe(401);
+
+    const winnerMeRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${winnerTokens.accessToken}` }
+    });
+    expect(winnerMeRes.status).toBe(401);
+
+    const origReuseRes = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: raceLogin.refreshToken })
+    });
+    expect(origReuseRes.status).toBe(401);
+
+    // 场景 B：确定性 post-SELECT CAS 屏障，强制两个并发调用同时跨过 SELECT 再竞争原子 UPDATE
+    const barrierLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "race-admin@acme.dev",
+        password: "AdminPassword123!",
+        deviceLabel: "Barrier Race Device"
+      })
+    });
+    expect(barrierLoginRes.status).toBe(200);
+    const barrierTokens = (await barrierLoginRes.json()) as AuthTokensResponse;
+    const barrierMe = (await (
+      await fetch(`${baseUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${barrierTokens.accessToken}` }
+      })
+    ).json()) as { currentSessionId: string };
+
+    const originalDbQuery = cp.db.query.bind(cp.db);
+    let reached = 0;
+    const waiters: Array<() => void> = [];
+    cp.db.query = (async <T extends Record<string, unknown>>(text: string, values?: unknown[]) => {
+      const result = await originalDbQuery<T>(text, values);
+      if (text.includes("FROM cc_auth_sessions WHERE refresh_token_hash = $1")) {
+        reached += 1;
+        if (reached < 2) {
+          await new Promise<void>((resolve) => waiters.push(resolve));
+        } else {
+          while (waiters.length > 0) {
+            waiters.shift()?.();
+          }
+        }
+      }
+      return result;
+    }) as typeof cp.db.query;
+
+    let settled: PromiseSettledResult<AuthTokensResponse>[];
+    try {
+      settled = await Promise.allSettled([
+        cp.authService.refresh(barrierTokens.refreshToken),
+        cp.authService.refresh(barrierTokens.refreshToken)
+      ]);
+    } finally {
+      cp.db.query = originalDbQuery;
+    }
+
+    const fulfilled = settled.filter(
+      (r): r is PromiseFulfilledResult<AuthTokensResponse> => r.status === "fulfilled"
+    );
+    const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0]?.reason as { statusCode?: number; code?: string })?.statusCode).toBe(401);
+    expect((rejected[0]?.reason as { statusCode?: number; code?: string })?.code).toBe("SESSION_REVOKED");
+
+    const dbSessRes = await cp.db.query<{ revoked_at: unknown }>(
+      "SELECT revoked_at FROM cc_auth_sessions WHERE id = $1",
+      [barrierMe.currentSessionId]
+    );
+    expect(dbSessRes.rows[0]?.revoked_at).not.toBeNull();
+
+    const winnerFollowup = await fetch(`${baseUrl}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: fulfilled[0]!.value.refreshToken })
+    });
+    expect(winnerFollowup.status).toBe(401);
+
+    const auditLogsRes = await fetch(
+      `${baseUrl}/api/admin/audit-logs?action=auth.refresh.reuse_detected&limit=10&offset=0`,
+      { headers: { Authorization: `Bearer ${adminAuth.accessToken}` } }
+    );
+    const auditLogs = (await auditLogsRes.json()) as {
+      items: Array<{ targetId: string | null; detailJson: Record<string, unknown> }>;
+    };
+    const barrierAudit = auditLogs.items.find(
+      (i) => i.targetId === barrierMe.currentSessionId
+    );
+    expect(barrierAudit).toBeDefined();
+    expect(barrierAudit?.detailJson.trigger).toBe("concurrent_rotation_conflict");
   }, 20_000);
 });
