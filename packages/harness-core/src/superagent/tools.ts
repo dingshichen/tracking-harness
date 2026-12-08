@@ -34,21 +34,44 @@ function formatToolResult(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+export interface SuperagentToolCallTrace {
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+  summary?: string;
+  error?: string;
+}
+
 export function createRouterTools(deps: {
   callback: SuperagentCallbackConfig;
   client: SuperagentCallbackClient;
   signal?: AbortSignal;
+  onToolCall?: (trace: SuperagentToolCallTrace) => void;
 }) {
   const invoke = async (toolName: string, args: Record<string, unknown>) => {
+    const startedAt = Date.now();
     try {
       const res = await deps.client.callTool(
         deps.callback,
         { role: "router", tool: toolName, args },
         deps.signal
       );
-      return formatToolResult(res);
+      const formatted = formatToolResult(res);
+      deps.onToolCall?.({
+        tool: toolName,
+        ok: true,
+        durationMs: Date.now() - startedAt
+      });
+      return formatted;
     } catch (err) {
-      return JSON.stringify({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      deps.onToolCall?.({
+        tool: toolName,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        error: msg
+      });
+      return JSON.stringify({ error: msg });
     }
   };
 
@@ -116,8 +139,10 @@ export function createWorkerTools(deps: {
   onJobComplete: (completion: BackgroundJobCompletion) => void;
   onReportSubmitted: () => void;
   signal?: AbortSignal;
+  onToolCall?: (trace: SuperagentToolCallTrace) => void;
 }) {
   const invoke = async (toolName: string, args: Record<string, unknown>) => {
+    const startedAt = Date.now();
     try {
       const res = await deps.client.callTool(
         deps.callback,
@@ -130,9 +155,22 @@ export function createWorkerTools(deps: {
         },
         deps.signal
       );
-      return formatToolResult(res);
+      const formatted = formatToolResult(res);
+      deps.onToolCall?.({
+        tool: toolName,
+        ok: true,
+        durationMs: Date.now() - startedAt
+      });
+      return formatted;
     } catch (err) {
-      return JSON.stringify({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      deps.onToolCall?.({
+        tool: toolName,
+        ok: false,
+        durationMs: Date.now() - startedAt,
+        error: msg
+      });
+      return JSON.stringify({ error: msg });
     }
   };
 
@@ -186,6 +224,12 @@ export function createWorkerTools(deps: {
             driver: deps.driver,
             onComplete: deps.onJobComplete
           });
+          deps.onToolCall?.({
+            tool: "bg_start",
+            ok: true,
+            durationMs: 0,
+            summary: `启动后台命令 ${job.jobId}: ${job.label}`
+          });
           return JSON.stringify({ job_id: job.jobId, status: "started", kind: "shell" });
         }
         const job = deps.bgJobs.startSubagentJob({
@@ -196,6 +240,12 @@ export function createWorkerTools(deps: {
           driver: deps.driver,
           runSubagent: deps.runSubagent,
           onComplete: deps.onJobComplete
+        });
+        deps.onToolCall?.({
+          tool: "bg_start",
+          ok: true,
+          durationMs: 0,
+          summary: `启动后台子任务 ${job.jobId}: ${job.label}`
         });
         return JSON.stringify({ job_id: job.jobId, status: "started", kind: "subagent" });
       },

@@ -1,32 +1,35 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  Bot,
-  Compass,
-  Feather,
-  Orbit,
   Power,
   PowerOff,
   RefreshCw,
-  Sparkles,
-  Terminal,
+  RotateCcw,
+  StopCircle,
   Trash2,
   X
 } from "lucide-react";
 import type {
+  AdminBotEffectItem,
   AdminBotProfile,
+  AdminBotsOverview,
   AdminBotStatus,
   AdminBotSummary,
-  BotAvatar,
+  AdminBotTicketDetail,
+  AdminBotTicketItem,
   OrgMemberSummary
 } from "@tracking-harness/protocol";
-import { Button, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatAdminBotHealthIssueLabel,
-  formatAdminBotStatusLabel
+  formatAdminBotStatusLabel,
+  formatBotTicketStateLabel,
+  formatSandboxStatusLabel,
+  getBotTicketStateTone
 } from "../utils/labels.js";
 import {
   PanelCard,
+  StatCard,
   StatusBadge,
   TablePagination,
   formatDateTime,
@@ -35,128 +38,102 @@ import {
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+import {
+  BotBadgeIcon,
+  BotDetailView,
+  BotTicketDetailPanel,
+  InlineBotConfirmBar
+} from "./BotDetailView.js";
 
 const BOT_PAGE_SIZE = 20;
+const TICKET_PAGE_SIZE = 20;
+const AUTO_REFRESH_INTERVAL_MS = 10_000;
 
-const PRESET_ICON_MAP = {
-  spark: Sparkles,
-  bot: Bot,
-  compass: Compass,
-  feather: Feather,
-  terminal: Terminal,
-  planet: Orbit
-} as const;
-
-const AVATAR_TONE_CLASS_MAP: Record<string, string> = {
-  terracotta: "bot-avatar-tone-terracotta",
-  ocean: "bot-avatar-tone-ocean",
-  sage: "bot-avatar-tone-sage",
-  amber: "bot-avatar-tone-amber",
-  plum: "bot-avatar-tone-plum",
-  slate: "bot-avatar-tone-slate"
-};
-
-const BotBadgeIcon: React.FC<{ avatar?: BotAvatar | null }> = ({ avatar }) => {
-  const presetId = avatar?.kind === "preset" ? avatar.presetId : "bot";
-  const colorId = avatar?.kind === "preset" ? avatar.color : "slate";
-  const Icon = PRESET_ICON_MAP[presetId] ?? Bot;
-  const toneClass = AVATAR_TONE_CLASS_MAP[colorId] ?? "bg-accent-soft text-accent";
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${toneClass}`}
-    >
-      <Icon className="h-3.5 w-3.5" />
-    </span>
-  );
-};
+type BotsViewMode = "bots" | "tickets";
+type BotRuntimeFilter = "all" | "working" | "error";
+type TicketStateGroup = "all" | "active" | "attention" | "error" | "ended";
 
 interface PendingConfirmState {
   botId: string;
   action: "disable" | "delete";
-  source: "row" | "profile";
 }
 
-interface InlineBotConfirmBarProps {
-  bot: Pick<AdminBotSummary, "id" | "name" | "ownerDisplayName">;
-  action: "disable" | "delete";
-  busy: boolean;
-  testId: string;
-  onConfirm: () => void;
-  onCancel: () => void;
+interface SelectedDetailTarget {
+  botId: string;
+  botName?: string;
+  initialTab?: "overview" | "tickets" | "queues" | "diagnostics";
+  initialTicketId?: string | null;
 }
-
-const InlineBotConfirmBar: React.FC<InlineBotConfirmBarProps> = ({
-  bot,
-  action,
-  busy,
-  testId,
-  onConfirm,
-  onCancel
-}) => {
-  const isDelete = action === "delete";
-  const message = isDelete
-    ? `删除 Bot「${bot.name}」（所属人：${bot.ownerDisplayName}）：将永久删除该 Bot 定义，不可恢复；与它的一对一对话会一并删除，并从所在群聊移出。`
-    : `停用「${bot.name}」（所属人：${bot.ownerDisplayName}）后，成员不能再与它聊天，群聊也不再处理它的新消息，创建者不能自行解除停用。`;
-
-  return (
-    <div
-      data-testid={testId}
-      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-xs"
-    >
-      <span className="text-fg-secondary">{message}</span>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          variant="dangerSolid"
-          size="xs"
-          disabled={busy}
-          aria-label={isDelete ? `确认删除 Bot ${bot.name}` : `确认停用 Bot ${bot.name}`}
-          onClick={onConfirm}
-          className="whitespace-nowrap"
-        >
-          {isDelete ? "删除 Bot" : "确认停用"}
-        </Button>
-        <Button
-          variant="secondary"
-          size="xs"
-          disabled={busy}
-          onClick={onCancel}
-          className="whitespace-nowrap font-normal"
-        >
-          取消
-        </Button>
-      </div>
-    </div>
-  );
-};
 
 /**
- * 中控「Bot」治理视图：查看组织内全部 Bot 名单与基础资料，并支持管理员停用、启用与删除。
+ * 中控「Bot」运行态监控、任务管理与故障排查视图：
+ * - 顶部提供运行概览指标与 10s 自动轮询；
+ * - 主区支持「按 Bot 查看」与「全部任务 / 异常」双视角；
+ * - 点击具体 Bot 进入宽屏二级详情页（概览与资料 / 任务工单 / 队列与决策 / 沙箱与模型诊断）。
  * @author ding.shichen
  */
 export const BotsView: React.FC<{
   client: AdminControlCenterClient;
   canWrite: boolean;
   initialOwner?: { userId: string; displayName: string; email: string } | null;
-}> = ({ client, canWrite, initialOwner = null }) => {
+  initialViewMode?: BotsViewMode;
+  initialRuntimeFilter?: BotRuntimeFilter;
+  initialTicketStateGroup?: TicketStateGroup;
+}> = ({
+  client,
+  canWrite,
+  initialOwner = null,
+  initialViewMode = "bots",
+  initialRuntimeFilter = "all",
+  initialTicketStateGroup = "all"
+}) => {
+  const [viewMode, setViewMode] = useState<BotsViewMode>(initialViewMode);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+
+  const [overview, setOverview] = useState<AdminBotsOverview | null>(null);
   const [bots, setBots] = useState<AdminBotSummary[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [ownerFilter, setOwnerFilter] = useState(() => initialOwner?.userId ?? "");
   const [statusFilter, setStatusFilter] = useState<"" | AdminBotStatus>("");
+  const [runtimeFilter, setRuntimeFilter] = useState<BotRuntimeFilter>(initialRuntimeFilter);
   const [owners, setOwners] = useState<OrgMemberSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedProfile, setSelectedProfile] = useState<AdminBotProfile | null>(null);
-  const [profileLoading, setProfileLoading] = useState(false);
+  // 跨 Bot 任务视角状态
+  const [tickets, setTickets] = useState<AdminBotTicketItem[]>([]);
+  const [ticketsTotal, setTicketsTotal] = useState<number | null>(null);
+  const [ticketsPage, setTicketsPage] = useState(1);
+  const [ticketQuery, setTicketQuery] = useState("");
+  const [ticketBotFilter, setTicketBotFilter] = useState("");
+  const [ticketStateGroup, setTicketStateGroup] = useState<TicketStateGroup>(initialTicketStateGroup);
+  const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [ticketsError, setTicketsError] = useState<string | null>(null);
+  const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
+  const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
+
+  // 二级详情页选中目标（若仅 mock getBotProfile 的降级场景则展示 fallbackProfile）
+  const [selectedDetail, setSelectedDetail] = useState<SelectedDetailTarget | null>(null);
+  const [fallbackProfile, setFallbackProfile] = useState<AdminBotProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
 
   const reqSeqRef = useRef(0);
-  const profileSeqRef = useRef(0);
+  const ticketReqSeqRef = useRef(0);
+  const ticketDetailSeqRef = useRef(0);
   const botBusy = useBusyGuard();
   const toast = useAdminToast();
+
+  const loadOverview = async () => {
+    if (typeof client.getBotsOverview !== "function") return;
+    try {
+      const res = await client.getBotsOverview();
+      setOverview(res);
+    } catch {
+      // 忽略概览非致命失败
+    }
+  };
 
   const loadOwners = async () => {
     try {
@@ -172,19 +149,27 @@ export const BotsView: React.FC<{
     nextPage = page,
     nextQuery = query,
     nextOwner = ownerFilter,
-    nextStatus = statusFilter
+    nextStatus = statusFilter,
+    nextRuntimeFilter = runtimeFilter,
+    silent = false
   ) => {
     const seq = ++reqSeqRef.current;
-    setLoading(true);
-    setError(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
-      const res = await client.listBots({
+      const params: Parameters<AdminControlCenterClient["listBots"]>[0] = {
         query: nextQuery.trim() || undefined,
         ownerUserId: nextOwner || undefined,
         status: nextStatus || undefined,
         limit: BOT_PAGE_SIZE,
         offset: (nextPage - 1) * BOT_PAGE_SIZE
-      });
+      };
+      if (nextRuntimeFilter !== "all") {
+        params.runtimeFilter = nextRuntimeFilter;
+      }
+      const res = await client.listBots(params);
       if (seq !== reqSeqRef.current) return;
       const normalized = normalizePaginatedResult(res);
       if (
@@ -195,23 +180,106 @@ export const BotsView: React.FC<{
       ) {
         const fallbackPage = Math.max(1, Math.ceil(normalized.total / BOT_PAGE_SIZE));
         setPage(fallbackPage);
-        void loadBots(fallbackPage, nextQuery, nextOwner, nextStatus);
+        void loadBots(fallbackPage, nextQuery, nextOwner, nextStatus, nextRuntimeFilter, silent);
         return;
       }
       setBots(normalized.items);
       setTotal(normalized.total);
+      setError(null);
     } catch (err) {
       if (seq !== reqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      if (!silent) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      if (seq === reqSeqRef.current) {
+      if (seq === reqSeqRef.current && !silent) {
         setLoading(false);
       }
     }
   };
 
+  const loadTickets = async (
+    nextPage = ticketsPage,
+    nextQuery = ticketQuery,
+    nextBotId = ticketBotFilter,
+    nextGroup = ticketStateGroup,
+    silent = false
+  ) => {
+    if (typeof client.listBotTickets !== "function") return;
+    const seq = ++ticketReqSeqRef.current;
+    if (!silent) {
+      setTicketsLoading(true);
+      setTicketsError(null);
+    }
+    try {
+      const res = await client.listBotTickets({
+        botId: nextBotId || undefined,
+        stateGroup: nextGroup !== "all" ? nextGroup : undefined,
+        query: nextQuery.trim() || undefined,
+        limit: TICKET_PAGE_SIZE,
+        offset: (nextPage - 1) * TICKET_PAGE_SIZE
+      });
+      if (seq !== ticketReqSeqRef.current) return;
+      const normalized = normalizePaginatedResult(res);
+      setTickets(normalized.items);
+      setTicketsTotal(normalized.total);
+      setTicketsError(null);
+    } catch (err) {
+      if (seq !== ticketReqSeqRef.current) return;
+      if (!silent) {
+        setTicketsError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (seq === ticketReqSeqRef.current && !silent) {
+        setTicketsLoading(false);
+      }
+    }
+  };
+
+  const openTicketDetail = async (botId: string, ticketId: string) => {
+    if (typeof client.getBotTicketDetail !== "function") return;
+    const seq = ++ticketDetailSeqRef.current;
+    setTicketDetailLoading(true);
+    try {
+      const detail = await client.getBotTicketDetail(botId, ticketId);
+      if (seq !== ticketDetailSeqRef.current) return;
+      setSelectedTicketDetail(detail);
+    } catch (err) {
+      if (seq !== ticketDetailSeqRef.current) return;
+      toast.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === ticketDetailSeqRef.current) {
+        setTicketDetailLoading(false);
+      }
+    }
+  };
+
+  const openBotDetail = async (
+    bot: Pick<AdminBotSummary, "id" | "name">,
+    opts?: { tab?: "overview" | "tickets" | "queues" | "diagnostics"; ticketId?: string | null }
+  ) => {
+    setPendingConfirm(null);
+    if (typeof client.getBotRuntimeDetail === "function") {
+      setFallbackProfile(null);
+      setSelectedDetail({
+        botId: bot.id,
+        botName: bot.name,
+        initialTab: opts?.tab ?? "overview",
+        initialTicketId: opts?.ticketId ?? null
+      });
+      return;
+    }
+    try {
+      const profile = await client.getBotProfile(bot.id);
+      setFallbackProfile(profile);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   useEffect(() => {
     void loadOwners();
+    void loadOverview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -220,9 +288,46 @@ export const BotsView: React.FC<{
     setOwnerFilter(nextOwnerId);
     setPage(1);
     setPendingConfirm(null);
-    void loadBots(1, query, nextOwnerId, statusFilter);
+    setSelectedDetail(null);
+    void loadBots(1, query, nextOwnerId, statusFilter, runtimeFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOwner?.userId]);
+
+  useEffect(() => {
+    if (viewMode === "tickets") {
+      void loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode]);
+
+  useEffect(() => {
+    if (!autoRefresh || selectedDetail) return;
+    const timer = window.setInterval(() => {
+      if (pendingConfirm) return;
+      void loadOverview();
+      if (viewMode === "bots") {
+        void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter, true);
+      } else {
+        void loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup, true);
+      }
+    }, AUTO_REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    autoRefresh,
+    selectedDetail,
+    pendingConfirm,
+    viewMode,
+    page,
+    query,
+    ownerFilter,
+    statusFilter,
+    runtimeFilter,
+    ticketsPage,
+    ticketQuery,
+    ticketBotFilter,
+    ticketStateGroup
+  ]);
 
   useEffect(() => {
     if (!pendingConfirm) return;
@@ -237,21 +342,12 @@ export const BotsView: React.FC<{
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [pendingConfirm, botBusy]);
 
-  const openProfile = async (botId: string) => {
-    const seq = ++profileSeqRef.current;
-    setProfileLoading(true);
-    setPendingConfirm(null);
-    try {
-      const profile = await client.getBotProfile(botId);
-      if (seq !== profileSeqRef.current) return;
-      setSelectedProfile(profile);
-    } catch (err) {
-      if (seq !== profileSeqRef.current) return;
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (seq === profileSeqRef.current) {
-        setProfileLoading(false);
-      }
+  const handleRefreshAll = () => {
+    void loadOverview();
+    if (viewMode === "bots") {
+      void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter);
+    } else {
+      void loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup);
     }
   };
 
@@ -259,12 +355,12 @@ export const BotsView: React.FC<{
     if (!canWrite) return;
     await botBusy.run(bot.id, async () => {
       try {
-        const updated = await client.disableBot(bot.id);
+        await client.disableBot(bot.id);
         setPendingConfirm((prev) => (prev?.botId === bot.id ? null : prev));
-        if (selectedProfile?.id === bot.id) {
-          setSelectedProfile(updated);
-        }
-        await loadBots(page, query, ownerFilter, statusFilter);
+        await Promise.all([
+          loadOverview(),
+          loadBots(page, query, ownerFilter, statusFilter, runtimeFilter)
+        ]);
         toast.success(`已停用 Bot「${bot.name}」`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -276,12 +372,12 @@ export const BotsView: React.FC<{
     if (!canWrite) return;
     await botBusy.run(bot.id, async () => {
       try {
-        const updated = await client.enableBot(bot.id);
+        await client.enableBot(bot.id);
         setPendingConfirm((prev) => (prev?.botId === bot.id ? null : prev));
-        if (selectedProfile?.id === bot.id) {
-          setSelectedProfile(updated);
-        }
-        await loadBots(page, query, ownerFilter, statusFilter);
+        await Promise.all([
+          loadOverview(),
+          loadBots(page, query, ownerFilter, statusFilter, runtimeFilter)
+        ]);
         toast.success(`已重新启用 Bot「${bot.name}」`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -295,16 +391,118 @@ export const BotsView: React.FC<{
       try {
         await client.deleteBot(bot.id);
         setPendingConfirm((prev) => (prev?.botId === bot.id ? null : prev));
-        if (selectedProfile?.id === bot.id) {
-          setSelectedProfile(null);
-        }
-        await loadBots(page, query, ownerFilter, statusFilter);
+        await Promise.all([
+          loadOverview(),
+          loadBots(page, query, ownerFilter, statusFilter, runtimeFilter)
+        ]);
         toast.success(`已删除 Bot「${bot.name}」`);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       }
     });
   };
+
+  const handleStopTicket = async (
+    ticket: Pick<AdminBotTicketItem, "botId" | "ticketId" | "title">
+  ) => {
+    if (!canWrite) return;
+    await botBusy.run(`ticket:${ticket.ticketId}`, async () => {
+      try {
+        await client.stopBotTicket(ticket.botId, ticket.ticketId);
+        toast.success(`已停止任务「${ticket.title}」`);
+        await Promise.all([
+          loadOverview(),
+          loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup, true)
+        ]);
+        if (selectedTicketDetail?.ticketId === ticket.ticketId) {
+          await openTicketDetail(ticket.botId, ticket.ticketId);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleRetryTicket = async (
+    ticket: Pick<AdminBotTicketItem, "botId" | "ticketId" | "title">
+  ) => {
+    if (!canWrite) return;
+    await botBusy.run(`ticket:${ticket.ticketId}`, async () => {
+      try {
+        await client.retryBotTicket(ticket.botId, ticket.ticketId);
+        toast.success(`已重新调度任务「${ticket.title}」`);
+        await Promise.all([
+          loadOverview(),
+          loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup, true)
+        ]);
+        if (selectedTicketDetail?.ticketId === ticket.ticketId) {
+          await openTicketDetail(ticket.botId, ticket.ticketId);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleRetryEffectFromTicket = async (eff: AdminBotEffectItem) => {
+    if (!canWrite) return;
+    await botBusy.run(`effect:${eff.kind}:${eff.key}`, async () => {
+      try {
+        await client.retryBotEffect(eff.botId, eff.kind, eff.key);
+        toast.success("已重置并重试队列项");
+        if (selectedTicketDetail) {
+          await openTicketDetail(selectedTicketDetail.botId, selectedTicketDetail.ticketId);
+        }
+        void loadOverview();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  const handleDiscardEffectFromTicket = async (eff: AdminBotEffectItem) => {
+    if (!canWrite) return;
+    await botBusy.run(`effect:${eff.kind}:${eff.key}`, async () => {
+      try {
+        await client.discardBotEffect(eff.botId, eff.kind, eff.key);
+        toast.success("已丢弃队列项");
+        if (selectedTicketDetail) {
+          await openTicketDetail(selectedTicketDetail.botId, selectedTicketDetail.ticketId);
+        }
+        void loadOverview();
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    });
+  };
+
+  // 若已点进某只 Bot，渲染宽屏二级运行态与排障页
+  if (selectedDetail) {
+    return (
+      <BotDetailView
+        client={client}
+        botId={selectedDetail.botId}
+        initialBotName={selectedDetail.botName}
+        initialTab={selectedDetail.initialTab}
+        initialTicketId={selectedDetail.initialTicketId}
+        canWrite={canWrite}
+        onBack={() => {
+          setSelectedDetail(null);
+          void loadOverview();
+          void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter, true);
+        }}
+        onBotMutated={() => {
+          void loadOverview();
+          void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter, true);
+        }}
+        onBotDeleted={() => {
+          setSelectedDetail(null);
+          void loadOverview();
+          void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter);
+        }}
+      />
+    );
+  }
 
   const ownerOptions: Array<{ value: string; label: string }> = [{ value: "", label: "全部所属人" }];
   const seenOwnerIds = new Set<string>();
@@ -334,433 +532,774 @@ export const BotsView: React.FC<{
     });
   }
 
+  const botFilterOptions: Array<{ value: string; label: string }> = [
+    { value: "", label: "全部 Bot" },
+    ...bots.map((b) => ({ value: b.id, label: b.name }))
+  ];
+
+  const showOverviewCards =
+    overview !== null &&
+    (overview.totalBots > 0 ||
+      overview.runningTickets > 0 ||
+      overview.errorTickets > 0 ||
+      overview.failedEffects > 0);
+  const totalAlertCount = overview
+    ? overview.errorBots + overview.offlineBots + overview.errorTickets + overview.failedEffects
+    : 0;
+
   return (
     <div className="space-y-4" data-testid="admin-bots-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">Bot</h1>
-        <Button
-          variant="secondary"
-          size="md"
-          onClick={() => void loadBots(page, query, ownerFilter, statusFilter)}
-          className="px-3 py-1.5 font-normal"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>刷新</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-xs text-fg-secondary">
+            <Switch
+              checked={autoRefresh}
+              onCheckedChange={setAutoRefresh}
+              aria-label="开启 Bot 列表自动刷新"
+            />
+            <span>自动刷新</span>
+          </label>
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={handleRefreshAll}
+            className="px-3 py-1.5 font-normal"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading || ticketsLoading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </Button>
+        </div>
       </div>
 
-      {error && (
-        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
-          {error}
+      {/* 顶部运行态概览指标卡片 */}
+      {showOverviewCards && overview && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="admin-bots-overview-cards">
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("bots");
+              setRuntimeFilter("working");
+              setPage(1);
+              void loadBots(1, query, ownerFilter, statusFilter, "working");
+            }}
+            className="text-left transition-opacity hover:opacity-90"
+          >
+            <StatCard
+              label="工作中 / 启用 Bot"
+              value={`${overview.workingBots} / ${overview.activeBots}`}
+              hint={
+                overview.disabledBots > 0
+                  ? `共 ${overview.totalBots} 只 · 已停用 ${overview.disabledBots} 只`
+                  : `共 ${overview.totalBots} 只`
+              }
+              tone={overview.workingBots > 0 ? "accent" : "default"}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("tickets");
+              setTicketStateGroup("active");
+              setTicketsPage(1);
+              void loadTickets(1, ticketQuery, ticketBotFilter, "active");
+            }}
+            className="text-left transition-opacity hover:opacity-90"
+          >
+            <StatCard
+              label="进行中任务"
+              value={overview.runningTickets + overview.queuedTickets}
+              hint={`执行中 ${overview.runningTickets} · 排队中 ${overview.queuedTickets}`}
+              tone={overview.runningTickets > 0 ? "accent" : "default"}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode("tickets");
+              setTicketStateGroup("attention");
+              setTicketsPage(1);
+              void loadTickets(1, ticketQuery, ticketBotFilter, "attention");
+            }}
+            className="text-left transition-opacity hover:opacity-90"
+          >
+            <StatCard
+              label="待你回答 / 待验收"
+              value={overview.attentionTickets}
+              hint={overview.attentionTickets > 0 ? "点击查看待处理任务" : undefined}
+              tone={overview.attentionTickets > 0 ? "warn" : "default"}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (overview.errorTickets > 0) {
+                setViewMode("tickets");
+                setTicketStateGroup("error");
+                setTicketsPage(1);
+                void loadTickets(1, ticketQuery, ticketBotFilter, "error");
+              } else {
+                setViewMode("bots");
+                setRuntimeFilter("error");
+                setPage(1);
+                void loadBots(1, query, ownerFilter, statusFilter, "error");
+              }
+            }}
+            className="text-left transition-opacity hover:opacity-90"
+          >
+            <StatCard
+              label="异常 Bot / 故障告警"
+              value={`${overview.errorBots + overview.offlineBots} / ${overview.errorTickets + overview.failedEffects}`}
+              hint={
+                totalAlertCount > 0
+                  ? `异常任务 ${overview.errorTickets} · 失败队列 ${overview.failedEffects}`
+                  : "运行正常"
+              }
+              tone={totalAlertCount > 0 ? "danger" : "success"}
+            />
+          </button>
         </div>
       )}
 
-      <PanelCard title={formatPaginatedTitle("Bot 名单", total)}>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setPage(1);
-            void loadBots(1, query, ownerFilter, statusFilter);
-          }}
-          className="mb-3 flex flex-wrap items-center gap-2"
+      {/* 双视角切换 */}
+      <div
+        role="tablist"
+        aria-label="Bot 监控视角切换"
+        className="flex items-center gap-1.5 border-b border-subtle pb-2"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === "bots"}
+          data-testid="bots-view-tab-bots"
+          onClick={() => setViewMode("bots")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            viewMode === "bots"
+              ? "bg-accent-soft text-accent"
+              : "text-fg-secondary hover:bg-hover hover:text-fg"
+          }`}
         >
-          <div className="relative w-64 max-w-full sm:w-72">
-            <Input
-              type="text"
-              aria-label="按名称搜索 Bot"
-              placeholder="搜索 Bot 名称"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              surface="composer"
-              controlSize="md"
-              fullWidth
-              className={`pl-3 ${query ? "pr-7" : "pr-3"}`}
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="清空 Bot 名称搜索"
-                onClick={() => {
-                  setQuery("");
-                  setPage(1);
-                  void loadBots(1, "", ownerFilter, statusFilter);
-                }}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-          <Select
-            aria-label="按所属人筛选 Bot"
-            surface="composer"
-            controlSize="md"
-            alignWidth="content"
-            value={ownerFilter}
-            onValueChange={(val) => {
-              setOwnerFilter(val);
-              setPage(1);
-              void loadBots(1, query, val, statusFilter);
-            }}
-            options={ownerOptions}
-          />
-          <Select
-            aria-label="按状态筛选 Bot"
-            surface="composer"
-            controlSize="md"
-            alignWidth="content"
-            value={statusFilter}
-            onValueChange={(val) => {
-              const next = val as "" | AdminBotStatus;
-              setStatusFilter(next);
-              setPage(1);
-              void loadBots(1, query, ownerFilter, next);
-            }}
-            options={[
-              { value: "", label: "全部状态" },
-              { value: "active", label: "正常" },
-              { value: "disabled", label: "已停用" }
-            ]}
-          />
-          <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
-            查询
-          </Button>
-        </form>
+          按 Bot 查看
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === "tickets"}
+          data-testid="bots-view-tab-tickets"
+          onClick={() => setViewMode("tickets")}
+          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            viewMode === "tickets"
+              ? "bg-accent-soft text-accent"
+              : "text-fg-secondary hover:bg-hover hover:text-fg"
+          }`}
+        >
+          <span>全部任务 / 异常</span>
+          {overview && overview.runningTickets + overview.errorTickets > 0 && (
+            <span className="font-code ml-1.5 text-[11px] opacity-80">
+              {overview.runningTickets + overview.queuedTickets + overview.errorTickets}
+            </span>
+          )}
+        </button>
+      </div>
 
-        {bots.length === 0 ? (
-          <div data-testid="bots-empty-state" className="py-3" />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="text-fg-muted border-b border-subtle">
-                  <th className="py-2 pr-3 font-medium">Bot</th>
-                  <th className="py-2 pr-3 font-medium">所属人</th>
-                  <th className="py-2 pr-3 font-medium">所属人 Bot 数</th>
-                  <th className="py-2 pr-3 font-medium">创建时间</th>
-                  <th className="py-2 font-medium">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bots.map((b) => {
-                  const rowBusy = botBusy.isBusy(b.id);
-                  const rowConfirm =
-                    pendingConfirm?.botId === b.id && pendingConfirm.source === "row"
-                      ? pendingConfirm
-                      : null;
-                  return (
-                    <React.Fragment key={b.id}>
-                      <tr data-testid={`admin-bot-row-${b.id}`} className="border-b border-subtle">
-                        <td className="py-2.5 pr-3">
-                          <div className="flex items-center gap-2">
-                            <BotBadgeIcon avatar={b.avatar} />
-                            <button
-                              type="button"
-                              onClick={() => void openProfile(b.id)}
-                              className="font-medium text-fg hover:text-accent hover:underline text-left"
-                            >
-                              {b.name}
-                            </button>
-                            {b.status === "disabled" && (
-                              <StatusBadge
-                                tone="neutral"
-                                label={formatAdminBotStatusLabel("disabled")}
-                              />
-                            )}
-                            {b.status === "active" && b.healthIssue && (
-                              <StatusBadge
-                                tone="danger"
-                                label={formatAdminBotHealthIssueLabel(b.healthIssue)}
-                              />
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <div className="font-medium">{b.ownerDisplayName}</div>
-                          <div className="font-code text-[11px] text-fg-muted">{b.ownerEmail}</div>
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <button
-                            type="button"
-                            aria-label={`筛选 ${b.ownerDisplayName} 的 Bot（${b.ownerBotCount}）`}
-                            onClick={() => {
-                              setOwnerFilter(b.ownerUserId);
-                              setPage(1);
-                              void loadBots(1, query, b.ownerUserId, statusFilter);
-                            }}
-                            className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
-                          >
-                            {b.ownerBotCount}
-                          </button>
-                        </td>
-                        <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
-                          {formatDateTime(b.createdAt)}
-                        </td>
-                        <td className="py-2.5">
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => void openProfile(b.id)}
-                              className="bg-sidebar px-2.5 font-normal text-fg"
-                            >
-                              查看资料
-                            </Button>
-                            {canWrite && (
-                              <>
-                                {b.status === "active" ? (
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    disabled={rowBusy}
-                                    aria-label={`停用 Bot ${b.name}`}
-                                    onClick={() =>
-                                      setPendingConfirm({
-                                        botId: b.id,
-                                        action: "disable",
-                                        source: "row"
-                                      })
-                                    }
-                                    className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
-                                  >
-                                    <PowerOff className="h-3 w-3" />
-                                    <span>停用</span>
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    variant="ghost"
-                                    size="xs"
-                                    disabled={rowBusy}
-                                    aria-label={`启用 Bot ${b.name}`}
-                                    onClick={() => void handleEnable(b)}
-                                    className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
-                                  >
-                                    <Power className="h-3 w-3" />
-                                    <span>启用</span>
-                                  </Button>
-                                )}
-                                <Button
-                                  variant="danger"
-                                  size="xs"
-                                  disabled={rowBusy}
-                                  aria-label={`删除 Bot ${b.name}`}
-                                  onClick={() =>
-                                    setPendingConfirm({
-                                      botId: b.id,
-                                      action: "delete",
-                                      source: "row"
-                                    })
-                                  }
-                                  className="gap-1 whitespace-nowrap font-normal"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  <span>删除</span>
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                      {canWrite && rowConfirm && (
-                        <tr className="border-b border-subtle">
-                          <td colSpan={5} className="py-2">
-                            <InlineBotConfirmBar
-                              bot={b}
-                              action={rowConfirm.action}
-                              busy={rowBusy}
-                              testId={`bot-${rowConfirm.action}-confirm-${b.id}`}
-                              onConfirm={() => {
-                                if (rowConfirm.action === "delete") {
-                                  void handleDelete(b);
-                                } else {
-                                  void handleDisable(b);
-                                }
-                              }}
-                              onCancel={() => setPendingConfirm(null)}
-                            />
-                          </td>
-                        </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        <TablePagination
-          testId="bots-pagination"
-          page={page}
-          pageSize={BOT_PAGE_SIZE}
-          total={total}
-          itemCount={bots.length}
-          loading={loading}
-          onPageChange={(nextPage) => {
-            setPage(nextPage);
-            void loadBots(nextPage, query, ownerFilter, statusFilter);
-          }}
-        />
-      </PanelCard>
-
-      {(profileLoading || selectedProfile) && (
-        <PanelCard
-          data-testid="admin-bot-profile-panel"
-          title={selectedProfile ? `Bot 资料 · ${selectedProfile.name}` : "Bot 资料"}
-          actions={
-            <div className="flex items-center gap-1.5">
-              {canWrite && selectedProfile && (
-                <>
-                  {selectedProfile.status === "active" ? (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      disabled={botBusy.isBusy(selectedProfile.id)}
-                      aria-label={`在资料页停用 Bot ${selectedProfile.name}`}
-                      onClick={() =>
-                        setPendingConfirm({
-                          botId: selectedProfile.id,
-                          action: "disable",
-                          source: "profile"
-                        })
-                      }
-                      className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
-                    >
-                      <PowerOff className="h-3 w-3" />
-                      <span>停用</span>
-                    </Button>
-                  ) : (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      disabled={botBusy.isBusy(selectedProfile.id)}
-                      aria-label={`在资料页启用 Bot ${selectedProfile.name}`}
-                      onClick={() => void handleEnable(selectedProfile)}
-                      className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
-                    >
-                      <Power className="h-3 w-3" />
-                      <span>启用</span>
-                    </Button>
-                  )}
-                  <Button
-                    variant="danger"
-                    size="xs"
-                    disabled={botBusy.isBusy(selectedProfile.id)}
-                    aria-label={`在资料页删除 Bot ${selectedProfile.name}`}
-                    onClick={() =>
-                      setPendingConfirm({
-                        botId: selectedProfile.id,
-                        action: "delete",
-                        source: "profile"
-                      })
-                    }
-                    className="gap-1 whitespace-nowrap font-normal"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>删除</span>
-                  </Button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedProfile(null);
-                  setPendingConfirm(null);
-                }}
-                className="rounded-lg px-2.5 py-1 text-xs hover:bg-hover"
-              >
-                关闭
-              </button>
+      {/* 视角一：按 Bot 查看 */}
+      {viewMode === "bots" && (
+        <>
+          {error && (
+            <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
+              {error}
             </div>
-          }
-        >
-          {profileLoading && !selectedProfile ? (
-            <div className="py-4 text-xs text-fg-muted">加载资料中...</div>
-          ) : (
-            selectedProfile && (
-              <div className="space-y-3 text-xs">
-                {canWrite &&
-                  pendingConfirm?.botId === selectedProfile.id &&
-                  pendingConfirm.source === "profile" && (
-                    <InlineBotConfirmBar
-                      bot={selectedProfile}
-                      action={pendingConfirm.action}
-                      busy={botBusy.isBusy(selectedProfile.id)}
-                      testId={`bot-profile-${pendingConfirm.action}-confirm-${selectedProfile.id}`}
-                      onConfirm={() => {
-                        if (pendingConfirm.action === "delete") {
-                          void handleDelete(selectedProfile);
-                        } else {
-                          void handleDisable(selectedProfile);
-                        }
-                      }}
-                      onCancel={() => setPendingConfirm(null)}
-                    />
-                  )}
+          )}
 
+          <PanelCard title={formatPaginatedTitle("Bot 名单", total)}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setPage(1);
+                void loadBots(1, query, ownerFilter, statusFilter, runtimeFilter);
+              }}
+              className="mb-3 flex flex-wrap items-center gap-2"
+            >
+              <div className="relative w-64 max-w-full sm:w-72">
+                <Input
+                  type="text"
+                  aria-label="按名称搜索 Bot"
+                  placeholder="搜索 Bot 名称"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  className={`pl-3 ${query ? "pr-7" : "pr-3"}`}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="清空 Bot 名称搜索"
+                    onClick={() => {
+                      setQuery("");
+                      setPage(1);
+                      void loadBots(1, "", ownerFilter, statusFilter, runtimeFilter);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <Select
+                aria-label="按所属人筛选 Bot"
+                surface="composer"
+                controlSize="md"
+                alignWidth="content"
+                value={ownerFilter}
+                onValueChange={(val) => {
+                  setOwnerFilter(val);
+                  setPage(1);
+                  void loadBots(1, query, val, statusFilter, runtimeFilter);
+                }}
+                options={ownerOptions}
+              />
+              <Select
+                aria-label="按状态筛选 Bot"
+                surface="composer"
+                controlSize="md"
+                alignWidth="content"
+                value={statusFilter}
+                onValueChange={(val) => {
+                  const next = val as "" | AdminBotStatus;
+                  setStatusFilter(next);
+                  setPage(1);
+                  void loadBots(1, query, ownerFilter, next, runtimeFilter);
+                }}
+                options={[
+                  { value: "", label: "全部状态" },
+                  { value: "active", label: "正常" },
+                  { value: "disabled", label: "已停用" }
+                ]}
+              />
+              <Select
+                aria-label="按运行状态筛选 Bot"
+                surface="composer"
+                controlSize="md"
+                alignWidth="content"
+                value={runtimeFilter}
+                onValueChange={(val) => {
+                  const next = val as BotRuntimeFilter;
+                  setRuntimeFilter(next);
+                  setPage(1);
+                  void loadBots(1, query, ownerFilter, statusFilter, next);
+                }}
+                options={[
+                  { value: "all", label: "全部运行态" },
+                  { value: "working", label: "工作中" },
+                  { value: "error", label: "存在异常" }
+                ]}
+              />
+              <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+                查询
+              </Button>
+            </form>
+
+            {bots.length === 0 ? (
+              <div data-testid="bots-empty-state" className="py-3" />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-subtle text-fg-muted">
+                      <th className="py-2 pr-3 font-medium">Bot</th>
+                      <th className="py-2 pr-3 font-medium">所属人</th>
+                      <th className="py-2 pr-3 font-medium">运行与任务</th>
+                      <th className="py-2 pr-3 font-medium">所属人 Bot 数</th>
+                      <th className="py-2 pr-3 font-medium">创建时间</th>
+                      <th className="py-2 font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {bots.map((b) => {
+                      const rowBusy = botBusy.isBusy(b.id);
+                      const rowConfirm = pendingConfirm?.botId === b.id ? pendingConfirm : null;
+                      const rt = b.runtime;
+                      const hasRuntimeActivity =
+                        rt &&
+                        (rt.isWorking ||
+                          rt.activeTicketCount > 0 ||
+                          rt.errorTicketCount > 0 ||
+                          rt.failedEffectCount > 0 ||
+                          Boolean(rt.lastError) ||
+                          rt.sandboxStatus === "running" ||
+                          rt.sandboxStatus === "error");
+
+                      return (
+                        <React.Fragment key={b.id}>
+                          <tr data-testid={`admin-bot-row-${b.id}`} className="border-b border-subtle">
+                            <td className="py-2.5 pr-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <BotBadgeIcon avatar={b.avatar} />
+                                <button
+                                  type="button"
+                                  onClick={() => void openBotDetail(b)}
+                                  className="text-left font-medium text-fg hover:text-accent hover:underline"
+                                >
+                                  {b.name}
+                                </button>
+                                {b.status === "disabled" && (
+                                  <StatusBadge
+                                    tone="neutral"
+                                    label={formatAdminBotStatusLabel("disabled")}
+                                  />
+                                )}
+                                {b.status === "active" && rt?.isWorking && (
+                                  <StatusBadge tone="accent" label="工作中" />
+                                )}
+                                {b.status === "active" && b.healthIssue && (
+                                  <StatusBadge
+                                    tone="danger"
+                                    label={formatAdminBotHealthIssueLabel(b.healthIssue)}
+                                  />
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <div className="font-medium">{b.ownerDisplayName}</div>
+                              <div className="font-code text-[11px] text-fg-muted">{b.ownerEmail}</div>
+                            </td>
+                            <td className="max-w-xs py-2.5 pr-3">
+                              {hasRuntimeActivity && rt ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-fg-secondary">
+                                    <span>沙箱：{formatSandboxStatusLabel(rt.sandboxStatus)}</span>
+                                    {rt.routerRunning && <span className="text-accent">· Router 思考中</span>}
+                                    {rt.workingTicketCount + rt.queuedTicketCount > 0 && (
+                                      <span className="font-code text-accent">
+                                        · 进行中 {rt.workingTicketCount + rt.queuedTicketCount}
+                                      </span>
+                                    )}
+                                    {rt.attentionTicketCount > 0 && (
+                                      <span className="font-code text-warn">
+                                        · 待处理 {rt.attentionTicketCount}
+                                      </span>
+                                    )}
+                                    {(rt.errorTicketCount > 0 || rt.failedEffectCount > 0) && (
+                                      <span className="font-code text-danger">
+                                        · 异常 {rt.errorTicketCount + rt.failedEffectCount}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {rt.lastError && (
+                                    <div
+                                      className="truncate font-code text-[11px] text-danger"
+                                      title={rt.lastError}
+                                    >
+                                      {rt.lastError}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-fg-muted">—</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <button
+                                type="button"
+                                aria-label={`筛选 ${b.ownerDisplayName} 的 Bot（${b.ownerBotCount}）`}
+                                onClick={() => {
+                                  setOwnerFilter(b.ownerUserId);
+                                  setPage(1);
+                                  void loadBots(1, query, b.ownerUserId, statusFilter, runtimeFilter);
+                                }}
+                                className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
+                              >
+                                {b.ownerBotCount}
+                              </button>
+                            </td>
+                            <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                              {formatDateTime(b.createdAt)}
+                            </td>
+                            <td className="py-2.5">
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  onClick={() => void openBotDetail(b)}
+                                  className="bg-sidebar px-2.5 font-normal text-fg"
+                                >
+                                  详情排障
+                                </Button>
+                                {canWrite && (
+                                  <>
+                                    {b.status === "active" ? (
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        disabled={rowBusy}
+                                        aria-label={`停用 Bot ${b.name}`}
+                                        onClick={() =>
+                                          setPendingConfirm({
+                                            botId: b.id,
+                                            action: "disable"
+                                          })
+                                        }
+                                        className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
+                                      >
+                                        <PowerOff className="h-3 w-3" />
+                                        <span>停用</span>
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        disabled={rowBusy}
+                                        aria-label={`启用 Bot ${b.name}`}
+                                        onClick={() => void handleEnable(b)}
+                                        className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
+                                      >
+                                        <Power className="h-3 w-3" />
+                                        <span>启用</span>
+                                      </Button>
+                                    )}
+                                    <Button
+                                      variant="danger"
+                                      size="xs"
+                                      disabled={rowBusy}
+                                      aria-label={`删除 Bot ${b.name}`}
+                                      onClick={() =>
+                                        setPendingConfirm({
+                                          botId: b.id,
+                                          action: "delete"
+                                        })
+                                      }
+                                      className="gap-1 whitespace-nowrap font-normal"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      <span>删除</span>
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                          {canWrite && rowConfirm && (
+                            <tr className="border-b border-subtle">
+                              <td colSpan={6} className="py-2">
+                                <InlineBotConfirmBar
+                                  bot={b}
+                                  action={rowConfirm.action}
+                                  busy={rowBusy}
+                                  testId={`bot-${rowConfirm.action}-confirm-${b.id}`}
+                                  onConfirm={() => {
+                                    if (rowConfirm.action === "delete") {
+                                      void handleDelete(b);
+                                    } else {
+                                      void handleDisable(b);
+                                    }
+                                  }}
+                                  onCancel={() => setPendingConfirm(null)}
+                                />
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <TablePagination
+              testId="bots-pagination"
+              page={page}
+              pageSize={BOT_PAGE_SIZE}
+              total={total}
+              itemCount={bots.length}
+              loading={loading}
+              onPageChange={(nextPage) => {
+                setPage(nextPage);
+                void loadBots(nextPage, query, ownerFilter, statusFilter, runtimeFilter);
+              }}
+            />
+          </PanelCard>
+
+          {fallbackProfile && (
+            <PanelCard
+              data-testid="admin-bot-profile-panel"
+              title={`Bot 资料 · ${fallbackProfile.name}`}
+              actions={
+                <button
+                  type="button"
+                  onClick={() => setFallbackProfile(null)}
+                  className="rounded-lg px-2.5 py-1 text-xs hover:bg-hover"
+                >
+                  关闭
+                </button>
+              }
+            >
+              <div className="space-y-3 text-xs">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   <div>
-                    <div className="text-[11px] text-fg-muted">名称</div>
-                    <div className="mt-1 flex items-center gap-2 font-medium text-fg">
-                      <BotBadgeIcon avatar={selectedProfile.avatar} />
-                      <span>{selectedProfile.name}</span>
-                      {selectedProfile.status === "disabled" && (
-                        <StatusBadge
-                          tone="neutral"
-                          label={formatAdminBotStatusLabel("disabled")}
-                        />
-                      )}
-                      {selectedProfile.status === "active" && selectedProfile.healthIssue && (
-                        <StatusBadge
-                          tone="danger"
-                          label={formatAdminBotHealthIssueLabel(selectedProfile.healthIssue)}
-                        />
-                      )}
-                    </div>
-                  </div>
-                  <div>
                     <div className="text-[11px] text-fg-muted">所属人</div>
-                    <div className="mt-1 font-medium text-fg">
-                      {selectedProfile.ownerDisplayName}
-                    </div>
-                    <div className="font-code text-[11px] text-fg-muted">
-                      {selectedProfile.ownerEmail} · 共 {selectedProfile.ownerBotCount} 只 Bot
-                    </div>
+                    <div className="mt-1 font-medium text-fg">{fallbackProfile.ownerDisplayName}</div>
                   </div>
                   <div>
                     <div className="text-[11px] text-fg-muted">创建时间</div>
-                    <div className="mt-1 text-fg-secondary">
-                      {formatDateTime(selectedProfile.createdAt)}
-                    </div>
+                    <div className="mt-1 text-fg-secondary">{formatDateTime(fallbackProfile.createdAt)}</div>
                   </div>
-                  <div>
-                    <div className="text-[11px] text-fg-muted">更新时间</div>
-                    <div className="mt-1 text-fg-secondary">
-                      {formatDateTime(selectedProfile.updatedAt)}
-                    </div>
-                  </div>
-                  {selectedProfile.status === "disabled" && selectedProfile.disabledAt && (
-                    <div>
-                      <div className="text-[11px] text-fg-muted">停用时间</div>
-                      <div className="mt-1 text-fg-secondary">
-                        {formatDateTime(selectedProfile.disabledAt)}
-                      </div>
-                    </div>
-                  )}
                 </div>
-
-                {selectedProfile.instructions?.trim() && (
+                {fallbackProfile.instructions?.trim() && (
                   <div data-testid="admin-bot-profile-instructions">
                     <div className="text-[11px] text-fg-muted">职责</div>
                     <div className="mt-1 whitespace-pre-wrap rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs leading-relaxed text-fg">
-                      {selectedProfile.instructions.trim()}
+                      {fallbackProfile.instructions.trim()}
                     </div>
                   </div>
                 )}
               </div>
-            )
+            </PanelCard>
           )}
-        </PanelCard>
+        </>
+      )}
+
+      {/* 视角二：跨 Bot 全部任务与异常 */}
+      {viewMode === "tickets" && (
+        <div className="space-y-4" data-testid="admin-bot-tickets-view">
+          {ticketsError && (
+            <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
+              {ticketsError}
+            </div>
+          )}
+
+          <PanelCard title={formatPaginatedTitle("全部任务工单", ticketsTotal)}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setTicketsPage(1);
+                void loadTickets(1, ticketQuery, ticketBotFilter, ticketStateGroup);
+              }}
+              className="mb-3 flex flex-wrap items-center gap-2"
+            >
+              <div className="relative w-64 max-w-full sm:w-72">
+                <Input
+                  type="text"
+                  aria-label="搜索任务标题、Bot 或报错"
+                  placeholder="搜索任务标题、Bot 或报错"
+                  value={ticketQuery}
+                  onChange={(e) => setTicketQuery(e.target.value)}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  className={`pl-3 ${ticketQuery ? "pr-7" : "pr-3"}`}
+                />
+                {ticketQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空任务搜索"
+                    onClick={() => {
+                      setTicketQuery("");
+                      setTicketsPage(1);
+                      void loadTickets(1, "", ticketBotFilter, ticketStateGroup);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <Select
+                aria-label="按 Bot 筛选任务"
+                surface="composer"
+                controlSize="md"
+                alignWidth="content"
+                value={ticketBotFilter}
+                onValueChange={(val) => {
+                  setTicketBotFilter(val);
+                  setTicketsPage(1);
+                  void loadTickets(1, ticketQuery, val, ticketStateGroup);
+                }}
+                options={botFilterOptions}
+              />
+              <Select
+                aria-label="按任务状态分组筛选"
+                surface="composer"
+                controlSize="md"
+                alignWidth="content"
+                value={ticketStateGroup}
+                onValueChange={(val) => {
+                  const next = val as TicketStateGroup;
+                  setTicketStateGroup(next);
+                  setTicketsPage(1);
+                  void loadTickets(1, ticketQuery, ticketBotFilter, next);
+                }}
+                options={[
+                  { value: "all", label: "全部状态" },
+                  { value: "active", label: "进行中" },
+                  { value: "attention", label: "待你回答 / 待验收" },
+                  { value: "error", label: "异常 / 失败" },
+                  { value: "ended", label: "已结束" }
+                ]}
+              />
+              <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+                查询
+              </Button>
+            </form>
+
+            {tickets.length === 0 ? (
+              <div data-testid="bot-tickets-empty-state" className="py-3" />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-subtle text-fg-muted">
+                      <th className="py-2 pr-3 font-medium">任务</th>
+                      <th className="py-2 pr-3 font-medium">所属 Bot</th>
+                      <th className="py-2 pr-3 font-medium">状态</th>
+                      <th className="py-2 pr-3 font-medium">进展 / 报错</th>
+                      <th className="py-2 pr-3 font-medium">更新时间</th>
+                      <th className="py-2 font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tickets.map((t) => {
+                      const rowBusy = botBusy.isBusy(`ticket:${t.ticketId}`);
+                      return (
+                        <tr
+                          key={`${t.botId}:${t.ticketId}`}
+                          data-testid={`admin-ticket-row-${t.ticketId}`}
+                          className="border-b border-subtle"
+                        >
+                          <td className="py-2.5 pr-3">
+                            <button
+                              type="button"
+                              onClick={() => void openTicketDetail(t.botId, t.ticketId)}
+                              className="text-left font-medium text-fg hover:text-accent hover:underline"
+                            >
+                              {t.title}
+                            </button>
+                            <div className="font-code text-[11px] text-fg-muted">
+                              {t.shortName} · 第 {t.assignmentCount} 轮
+                            </div>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void openBotDetail(
+                                  { id: t.botId, name: t.botName },
+                                  { tab: "tickets", ticketId: t.ticketId }
+                                )
+                              }
+                              className="text-left font-medium text-fg hover:text-accent hover:underline"
+                            >
+                              {t.botName}
+                            </button>
+                            <div className="text-[11px] text-fg-muted">{t.botOwnerDisplayName}</div>
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <StatusBadge
+                              tone={getBotTicketStateTone(t.state)}
+                              label={formatBotTicketStateLabel(t.state)}
+                            />
+                          </td>
+                          <td className="max-w-xs py-2.5 pr-3">
+                            {t.deliveryError ? (
+                              <div
+                                className="truncate font-code text-[11px] text-danger"
+                                title={t.deliveryError.error}
+                              >
+                                {t.deliveryError.error}
+                              </div>
+                            ) : t.attention ? (
+                              <div className="truncate text-warn" title={t.attention.question}>
+                                {t.attention.question}
+                              </div>
+                            ) : t.preview ? (
+                              <div className="truncate text-fg-secondary" title={t.preview}>
+                                {t.preview}
+                              </div>
+                            ) : (
+                              <span className="text-fg-muted">—</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                            {formatDateTime(t.updatedAt)}
+                          </td>
+                          <td className="py-2.5">
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                onClick={() => void openTicketDetail(t.botId, t.ticketId)}
+                                className="bg-sidebar px-2 font-normal text-fg"
+                              >
+                                排查
+                              </Button>
+                              {canWrite && !t.ended && (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={rowBusy}
+                                  aria-label={`停止任务 ${t.title}`}
+                                  onClick={() => void handleStopTicket(t)}
+                                  className="gap-1 bg-sidebar px-2 font-normal text-warn hover:bg-warn/10"
+                                >
+                                  <StopCircle className="h-3 w-3" />
+                                  <span>停止</span>
+                                </Button>
+                              )}
+                              {canWrite && t.canRetry && t.botStatus === "active" && (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={rowBusy}
+                                  aria-label={`重试任务 ${t.title}`}
+                                  onClick={() => void handleRetryTicket(t)}
+                                  className="gap-1 bg-sidebar px-2 font-normal text-accent"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>重试</span>
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <TablePagination
+              testId="bot-tickets-pagination"
+              page={ticketsPage}
+              pageSize={TICKET_PAGE_SIZE}
+              total={ticketsTotal}
+              itemCount={tickets.length}
+              loading={ticketsLoading}
+              onPageChange={(nextPage) => {
+                setTicketsPage(nextPage);
+                void loadTickets(nextPage, ticketQuery, ticketBotFilter, ticketStateGroup);
+              }}
+            />
+          </PanelCard>
+
+          <BotTicketDetailPanel
+            detail={selectedTicketDetail}
+            loading={ticketDetailLoading}
+            canWrite={canWrite}
+            busy={
+              selectedTicketDetail
+                ? botBusy.isBusy(`ticket:${selectedTicketDetail.ticketId}`)
+                : false
+            }
+            onClose={() => setSelectedTicketDetail(null)}
+            onStop={(t) => void handleStopTicket(t)}
+            onRetry={(t) => void handleRetryTicket(t)}
+            onRetryEffect={(e) => void handleRetryEffectFromTicket(e)}
+            onDiscardEffect={(e) => void handleDiscardEffectFromTicket(e)}
+          />
+        </div>
       )}
     </div>
   );

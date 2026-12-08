@@ -1696,6 +1696,68 @@ export class SuperagentOrchestrator {
     }
   }
 
+  /**
+   * 供中控管理员运行态治理服务调用：停止任意组织内 Bot 的指定任务工单。
+   * @author ding.shichen
+   */
+  async stopTicketAsAdmin(
+    bot: BotRow,
+    ticketId: string,
+    reason?: string
+  ): Promise<BotTicketCard> {
+    try {
+      const updated = await this.getEngine(bot.id).stopTicket(
+        ticketId,
+        reason?.trim() || "由组织管理员手动停止"
+      );
+      await this.broadcastTicketUpdate(bot.id, updated);
+      this.effects.kick(true);
+      return this.toProtocolTicketCard(bot.id, bot.name, updated);
+    } catch (err) {
+      if (err instanceof UserError) {
+        throw new HttpError(err.missing ? 404 : 400, err.code.toUpperCase(), err.message);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * 供中控管理员运行态治理服务调用：重试任意组织内 Bot 的失败或异常工单。
+   * @author ding.shichen
+   */
+  async retryTicketAsAdmin(bot: BotRow, ticketId: string): Promise<BotTicketCard> {
+    if (isBotDisabled(bot)) {
+      throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，请先启用后再重试任务。");
+    }
+    try {
+      const updated = await this.getEngine(bot.id).retryTicket(ticketId);
+      await this.broadcastTicketUpdate(bot.id, updated);
+      this.effects.kick(true);
+      return this.toProtocolTicketCard(bot.id, bot.name, updated);
+    } catch (err) {
+      if (err instanceof UserError) {
+        throw new HttpError(err.missing ? 404 : 400, err.code.toUpperCase(), err.message);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * 供中控管理员运行态治理服务读取指定 Bot 的领域仓库与工单卡片转换。
+   * @author ding.shichen
+   */
+  getBotRepositoryForAdmin(botId: string): Repositories {
+    return this.getRepo(botId);
+  }
+
+  toAdminTicketCard(botId: string, botName: string, ticket: Ticket): BotTicketCard {
+    return this.toProtocolTicketCard(botId, botName, ticket);
+  }
+
+  async resolveBotRoleModelsForAdmin(orgId: string) {
+    return this.options.resolveBotRoleModels(orgId);
+  }
+
   async unsubscribeThread(
     orgId: string,
     userId: string,

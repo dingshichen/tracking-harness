@@ -1,4 +1,4 @@
-import type { ReasoningEffort } from "@tracking-harness/protocol";
+import type { BotSandboxDiagnostics, ReasoningEffort } from "@tracking-harness/protocol";
 import type {
   SandboxRouterDeliverRequest,
   SandboxRouterStopRequest,
@@ -84,6 +84,80 @@ export class SuperagentSandboxClient {
     if (!set || set.has(ticketId)) return true;
     const effectiveLimit = humanPriority ? maxWorkers + 1 : maxWorkers;
     return set.size < effectiveLimit;
+  }
+
+  getHeldWorkerTicketIds(botId: string): string[] {
+    const set = this.activeWorkerTickets.get(botId);
+    return set ? Array.from(set) : [];
+  }
+
+  /**
+   * 仅在沙箱已运行时拉取 Super-agent 实时诊断快照，绝不因查看排障而唤醒已休眠容器。
+   * @author ding.shichen
+   */
+  async fetchSandboxDiagnostics(
+    bot: BotRow,
+    sandboxStatus: BotSandboxDiagnostics["sandboxStatus"]
+  ): Promise<BotSandboxDiagnostics> {
+    const checkedAt = new Date().toISOString();
+    const endpoint = await this.deps.sandboxManager.getSandbox?.(bot.runtime_space_id).catch(() => null);
+    if (!endpoint) {
+      return {
+        reachable: false,
+        sandboxStatus,
+        checkedAt,
+        routers: [],
+        workers: [],
+        backgroundJobs: [],
+        recentEvents: []
+      };
+    }
+    const headers: Record<string, string> = {};
+    if (endpoint.internalToken) {
+      headers["x-harness-internal-token"] = endpoint.internalToken;
+    }
+    try {
+      const url = `${endpoint.serverUrl}/internal/superagent/diagnostics?botId=${encodeURIComponent(bot.id)}`;
+      const res = await fetch(url, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(5_000)
+      });
+      if (!res.ok) {
+        return {
+          reachable: false,
+          sandboxStatus,
+          checkedAt,
+          error: `沙箱诊断接口返回 HTTP ${res.status}`,
+          routers: [],
+          workers: [],
+          backgroundJobs: [],
+          recentEvents: []
+        };
+      }
+      const data = (await res.json()) as Partial<BotSandboxDiagnostics>;
+      return {
+        reachable: true,
+        sandboxStatus: sandboxStatus === "stopped" ? "running" : sandboxStatus,
+        ...(data.mode ? { mode: data.mode } : {}),
+        checkedAt: data.checkedAt ?? checkedAt,
+        routers: Array.isArray(data.routers) ? data.routers : [],
+        workers: Array.isArray(data.workers) ? data.workers : [],
+        backgroundJobs: Array.isArray(data.backgroundJobs) ? data.backgroundJobs : [],
+        recentEvents: Array.isArray(data.recentEvents) ? data.recentEvents : []
+      };
+    } catch (err) {
+      return {
+        reachable: false,
+        sandboxStatus,
+        checkedAt,
+        error: err instanceof Error ? err.message : String(err),
+        routers: [],
+        workers: [],
+        backgroundJobs: [],
+        recentEvents: []
+      };
+    }
   }
 
   clearBotTimers(runtimeSpaceId: string, botId: string): void {

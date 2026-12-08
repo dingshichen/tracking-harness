@@ -17,6 +17,11 @@ import {
 } from "./models.js";
 import { SessionSummarySchema } from "./state-machine.js";
 import {
+  BotTicketAssignmentSummarySchema,
+  BotTicketCardSchema,
+  BotTicketDetailSchema
+} from "./superagent.js";
+import {
   ManagedWebToolsRuntimeConfigSchema,
   OrgWebToolsSettingsSchema
 } from "./web-tools.js";
@@ -1077,6 +1082,26 @@ export const QuotaWarningItemSchema = z.object({
 export type QuotaWarningItem = z.infer<typeof QuotaWarningItemSchema>;
 
 /**
+ * 组织级 Bot 运行态总览统计数据结构 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotsOverviewSchema = z.object({
+  totalBots: z.number().int().nonnegative(),
+  activeBots: z.number().int().nonnegative(),
+  disabledBots: z.number().int().nonnegative(),
+  workingBots: z.number().int().nonnegative(),
+  errorBots: z.number().int().nonnegative(),
+  offlineBots: z.number().int().nonnegative(),
+  runningTickets: z.number().int().nonnegative(),
+  queuedTickets: z.number().int().nonnegative(),
+  attentionTickets: z.number().int().nonnegative(),
+  errorTickets: z.number().int().nonnegative(),
+  failedEffects: z.number().int().nonnegative(),
+  pendingEffects: z.number().int().nonnegative()
+});
+export type AdminBotsOverview = z.infer<typeof AdminBotsOverviewSchema>;
+
+/**
  * 管理控制台总览统计数据结构 Schema。
  * @author ding.shichen
  */
@@ -1093,7 +1118,8 @@ export const AdminOverviewStatsSchema = z.object({
   todayUsage: UsageTotalsSchema,
   monthUsage: UsageTotalsSchema,
   modelHealth: z.array(ModelHealthItemSchema),
-  quotaWarnings: z.array(QuotaWarningItemSchema)
+  quotaWarnings: z.array(QuotaWarningItemSchema),
+  botsSummary: AdminBotsOverviewSchema.optional()
 });
 /**
  * 管理控制台总览统计类型。
@@ -1652,7 +1678,30 @@ export const AdminBotHealthIssueSchema = z.enum(["error", "offline"]);
 export type AdminBotHealthIssue = z.infer<typeof AdminBotHealthIssueSchema>;
 
 /**
- * 中控台组织内 Bot 名单摘要数据结构 Schema（不含长期记忆与引擎字段）。
+ * 中控台 Bot 运行态摘要数据结构 Schema（用于名单页快速洞察哪些 Bot 在工作及故障概要）。
+ * @author ding.shichen
+ */
+export const AdminBotRuntimeSummarySchema = z.object({
+  sandboxStatus: SandboxStatusSchema,
+  isWorking: z.boolean(),
+  routerRunning: z.boolean(),
+  activeTicketCount: z.number().int().nonnegative(),
+  workingTicketCount: z.number().int().nonnegative(),
+  queuedTicketCount: z.number().int().nonnegative(),
+  attentionTicketCount: z.number().int().nonnegative(),
+  errorTicketCount: z.number().int().nonnegative(),
+  failedEffectCount: z.number().int().nonnegative(),
+  pendingEffectCount: z.number().int().nonnegative(),
+  droppedOutboxCount: z.number().int().nonnegative(),
+  activeRoutineCount: z.number().int().nonnegative(),
+  lastError: z.string().nullable().optional(),
+  lastErrorAt: z.string().nullable().optional(),
+  lastActivityAt: z.string().nullable().optional()
+});
+export type AdminBotRuntimeSummary = z.infer<typeof AdminBotRuntimeSummarySchema>;
+
+/**
+ * 中控台组织内 Bot 名单摘要数据结构 Schema。
  * @author ding.shichen
  */
 export const AdminBotSummarySchema = z.object({
@@ -1666,13 +1715,14 @@ export const AdminBotSummarySchema = z.object({
   ownerBotCount: z.number().int().nonnegative(),
   status: AdminBotStatusSchema,
   healthIssue: AdminBotHealthIssueSchema.nullable().optional(),
+  runtime: AdminBotRuntimeSummarySchema.optional(),
   createdAt: z.string(),
   updatedAt: z.string()
 });
 export type AdminBotSummary = z.infer<typeof AdminBotSummarySchema>;
 
 /**
- * 中控台 Bot 只读资料详情数据结构 Schema（仅包含资料字段，不包含长期记忆与引擎字段）。
+ * 中控台 Bot 只读资料详情数据结构 Schema（基础资料接口保持向后兼容，不包含长期记忆与引擎字段）。
  * @author ding.shichen
  */
 export const AdminBotProfileSchema = AdminBotSummarySchema.extend({
@@ -1680,6 +1730,237 @@ export const AdminBotProfileSchema = AdminBotSummarySchema.extend({
   disabledAt: z.string().nullable().optional()
 });
 export type AdminBotProfile = z.infer<typeof AdminBotProfileSchema>;
+
+/**
+ * 沙箱侧 Super-agent 最近运行轨迹事件 Schema（内存环形缓冲，严格脱敏）。
+ * @author ding.shichen
+ */
+export const BotSandboxTraceEventSchema = z.object({
+  id: z.string().min(1),
+  at: z.string(),
+  role: z.enum(["router", "worker", "background_job"]),
+  level: z.enum(["info", "warn", "error"]),
+  botId: z.string().min(1),
+  sessionId: z.string().min(1),
+  ticketId: z.string().optional(),
+  assignmentId: z.string().optional(),
+  event: z.string().min(1),
+  summary: z.string(),
+  detail: z.string().optional()
+});
+export type BotSandboxTraceEvent = z.infer<typeof BotSandboxTraceEventSchema>;
+
+/**
+ * 沙箱侧 Worker 后台命令/子代理作业明细 Schema。
+ * @author ding.shichen
+ */
+export const BotSandboxBackgroundJobSchema = z.object({
+  jobId: z.string().min(1),
+  sessionId: z.string().min(1),
+  ticketId: z.string().optional(),
+  kind: z.enum(["shell", "subagent"]),
+  label: z.string(),
+  status: z.enum(["running", "completed", "failed", "stopped"]),
+  startedAt: z.string(),
+  endedAt: z.string().optional(),
+  exitCode: z.number().int().optional(),
+  logPath: z.string().optional(),
+  outputPreview: z.string().optional(),
+  error: z.string().optional()
+});
+export type BotSandboxBackgroundJob = z.infer<typeof BotSandboxBackgroundJobSchema>;
+
+/**
+ * 沙箱侧 Super-agent 实时运行与诊断快照 Schema（对应 `/internal/superagent/diagnostics`）。
+ * @author ding.shichen
+ */
+export const BotSandboxDiagnosticsSchema = z.object({
+  reachable: z.boolean(),
+  sandboxStatus: SandboxStatusSchema,
+  mode: z.string().optional(),
+  checkedAt: z.string(),
+  error: z.string().optional(),
+  routers: z.array(
+    z.object({
+      botId: z.string().min(1),
+      sessionId: z.string().min(1),
+      running: z.boolean(),
+      modelId: z.string().optional(),
+      queuedCount: z.number().int().nonnegative().default(0),
+      lastError: z.string().optional(),
+      lastErrorAt: z.string().optional()
+    })
+  ),
+  workers: z.array(
+    z.object({
+      botId: z.string().min(1),
+      ticketId: z.string().min(1),
+      assignmentId: z.string().min(1),
+      sessionId: z.string().min(1),
+      shortName: z.string().optional(),
+      title: z.string().optional(),
+      running: z.boolean(),
+      settling: z.boolean(),
+      modelId: z.string().optional(),
+      runningJobs: z.number().int().nonnegative().default(0),
+      lastError: z.string().optional(),
+      lastErrorAt: z.string().optional()
+    })
+  ),
+  backgroundJobs: z.array(BotSandboxBackgroundJobSchema),
+  recentEvents: z.array(BotSandboxTraceEventSchema)
+});
+export type BotSandboxDiagnostics = z.infer<typeof BotSandboxDiagnosticsSchema>;
+
+/**
+ * 中控台 Bot 任务工单列表项 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotTicketItemSchema = BotTicketCardSchema.extend({
+  botOwnerDisplayName: z.string(),
+  botOwnerEmail: z.string(),
+  botStatus: AdminBotStatusSchema,
+  assignmentCount: z.number().int().nonnegative(),
+  undeliveredCount: z.number().int().nonnegative(),
+  deliveryError: z
+    .object({
+      error: z.string(),
+      at: z.string()
+    })
+    .nullable()
+    .optional(),
+  lastAssignmentReport: BotTicketAssignmentSummarySchema.shape.report.nullable().optional()
+});
+export type AdminBotTicketItem = z.infer<typeof AdminBotTicketItemSchema>;
+
+/**
+ * 中控台 Bot 副作用队列（sa_effects）项 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotEffectKindSchema = z.enum([
+  "assessment",
+  "launch",
+  "delivery",
+  "relay",
+  "notice",
+  "reply",
+  "stop"
+]);
+export type AdminBotEffectKind = z.infer<typeof AdminBotEffectKindSchema>;
+
+export const AdminBotEffectItemSchema = z.object({
+  botId: z.string().min(1),
+  kind: AdminBotEffectKindSchema,
+  key: z.string().min(1),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  seq: z.number().int().nonnegative(),
+  generation: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().positive(),
+  exhausted: z.boolean(),
+  lastError: z.string().nullable().optional(),
+  dueAt: z.string(),
+  leaseOwner: z.string().nullable().optional(),
+  leaseExpiresAt: z.string().nullable().optional()
+});
+export type AdminBotEffectItem = z.infer<typeof AdminBotEffectItemSchema>;
+
+/**
+ * 中控台 Bot 发件箱（sa_outbox）项 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotOutboxItemSchema = z.object({
+  id: z.string().min(1),
+  botId: z.string().min(1),
+  ticketId: z.string().nullable().optional(),
+  kind: z.enum(["acknowledgement", "reply", "attention", "notice"]),
+  text: z.string(),
+  question: z.string().nullable().optional(),
+  status: z.enum(["pending", "sent", "dropped"]),
+  attempts: z.number().int().nonnegative(),
+  sentAt: z.string().nullable().optional(),
+  droppedReason: z.string().nullable().optional(),
+  createdAt: z.string()
+});
+export type AdminBotOutboxItem = z.infer<typeof AdminBotOutboxItemSchema>;
+
+/**
+ * 中控台 Bot Router 决策（sa_decisions）项 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotDecisionItemSchema = z.object({
+  id: z.string().min(1),
+  botId: z.string().min(1),
+  threadKey: z.string(),
+  kind: z.enum(["ignore", "accept", "answer", "stop", "unavailable"]),
+  reason: z.string().nullable().optional(),
+  summary: z.string().nullable().optional(),
+  ticketId: z.string().nullable().optional(),
+  at: z.string()
+});
+export type AdminBotDecisionItem = z.infer<typeof AdminBotDecisionItemSchema>;
+
+/**
+ * 中控台 Bot 绑定的例行任务项 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotRoutineItemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  prompt: z.string(),
+  scheduleCron: z.string().nullable().optional(),
+  scheduleTimezone: z.string().nullable().optional(),
+  webhookEnabled: z.boolean(),
+  enabled: z.boolean(),
+  lastRunAt: z.string().nullable().optional(),
+  nextRunAt: z.string().nullable().optional(),
+  lastStatus: z.string()
+});
+export type AdminBotRoutineItem = z.infer<typeof AdminBotRoutineItemSchema>;
+
+/**
+ * 中控台单个 Bot 完整运行态与故障排查详情 Schema（含透明审计数据：长期记忆、工单、队列、发件箱、决策、LLM 日志与沙箱诊断）。
+ * @author ding.shichen
+ */
+export const AdminBotRuntimeDetailSchema = z.object({
+  profile: AdminBotProfileSchema,
+  memoryContent: z.string().default(""),
+  runtimeSpaceId: z.string().min(1),
+  dmSessionId: z.string().min(1),
+  allowOwnerConnections: z.boolean(),
+  runtimeConfig: z.object({
+    routerSessionId: z.string(),
+    policyVersion: z.string(),
+    paused: z.boolean(),
+    maxWorkers: z.number().int().positive(),
+    routerModelId: z.string().nullable().optional(),
+    workerModelId: z.string().nullable().optional(),
+    updatedAt: z.string().nullable().optional()
+  }),
+  runtime: AdminBotRuntimeSummarySchema,
+  tickets: z.array(AdminBotTicketItemSchema),
+  effects: z.array(AdminBotEffectItemSchema),
+  outbox: z.array(AdminBotOutboxItemSchema),
+  decisions: z.array(AdminBotDecisionItemSchema),
+  routines: z.array(AdminBotRoutineItemSchema),
+  llmLogs: z.array(UsageLogRecordSchema),
+  sandboxDiagnostics: BotSandboxDiagnosticsSchema
+});
+export type AdminBotRuntimeDetail = z.infer<typeof AdminBotRuntimeDetailSchema>;
+
+/**
+ * 中控台管理员透明视角单工单排障详情 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotTicketDetailSchema = BotTicketDetailSchema.extend({
+  botOwnerDisplayName: z.string(),
+  botOwnerEmail: z.string(),
+  botStatus: AdminBotStatusSchema,
+  undeliveredCount: z.number().int().nonnegative(),
+  relatedEffects: z.array(AdminBotEffectItemSchema),
+  relatedOutbox: z.array(AdminBotOutboxItemSchema)
+});
+export type AdminBotTicketDetail = z.infer<typeof AdminBotTicketDetailSchema>;
 
 /**
  * 实时聊天系统通知触发类型枚举 Schema（不与工作台任务通知混淆）。
