@@ -303,15 +303,18 @@ export function createResilientGatewayFetch(
       }
 
       let effectiveInit = init;
+      let sentToken: string | undefined;
       if (resolveAuthToken) {
         const token =
           overrideToken ?? (await resolveAuthToken({ forceRefresh: false, signal }));
         overrideToken = undefined;
-        if (token?.trim()) {
+        const trimmedToken = token?.trim();
+        if (trimmedToken) {
+          sentToken = trimmedToken;
           effectiveInit = buildRequestInitWithAuthToken(
             input,
             init,
-            token.trim(),
+            trimmedToken,
             authHeaderMode
           );
         }
@@ -333,12 +336,12 @@ export function createResilientGatewayFetch(
           const errPreview = await res.clone().text().catch(() => "");
           if (isExpiredLlmGatewayTokenErrorText(errPreview)) {
             didForceRefreshAuth = true;
-            const refreshed = await resolveAuthToken({ forceRefresh: true, signal }).catch(
-              () => undefined
-            );
-            if (refreshed?.trim()) {
+            const refreshed = (
+              await resolveAuthToken({ forceRefresh: true, signal }).catch(() => undefined)
+            )?.trim();
+            if (refreshed && refreshed !== sentToken) {
               await res.body?.cancel?.().catch(() => {});
-              overrideToken = refreshed.trim();
+              overrideToken = refreshed;
               continue;
             }
           }

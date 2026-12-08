@@ -65,6 +65,8 @@ export interface LlmExecutionTokenPayload {
   userId: string;
   workspaceId: string;
   sessionId?: string;
+  /** Desktop 本地守护进程绑定的登录会话 ID（cc_auth_sessions.id），用于本地长回合续期与吊销联动。 */
+  authSessionId?: string;
   allowCloudConnections?: boolean;
 }
 
@@ -1559,6 +1561,7 @@ export class AuthService {
       orgId: payload.orgId,
       workspaceId: payload.workspaceId,
       sessionId: payload.sessionId ?? null,
+      ...(payload.authSessionId ? { authSessionId: payload.authSessionId } : {}),
       allowCloudConnections: payload.allowCloudConnections !== false,
       purpose: "llm_gateway"
     })
@@ -1569,6 +1572,21 @@ export class AuthService {
       .setIssuedAt()
       .setExpirationTime(`${ttlSec}s`)
       .sign(this.jwtKey);
+  }
+
+  /**
+   * 校验登录会话（cc_auth_sessions）仍未吊销且未过期。
+   * @author ding.shichen
+   */
+  private async assertAuthSessionActive(userId: string, authSessionId: string): Promise<void> {
+    const sessRes = await this.db.query<Pick<AuthSessionRow, "id" | "revoked_at" | "expires_at">>(
+      "SELECT id, revoked_at, expires_at FROM cc_auth_sessions WHERE id = $1 AND user_id = $2",
+      [authSessionId, userId]
+    );
+    const sess = sessRes.rows[0];
+    if (!sess || sess.revoked_at != null || Date.parse(toIso(sess.expires_at)) <= Date.now()) {
+      throw new HttpError(401, "SESSION_REVOKED", "Login session is revoked or expired.");
+    }
   }
 
   /**
@@ -1630,6 +1648,10 @@ export class AuthService {
     const orgId = typeof claims.orgId === "string" ? claims.orgId : "";
     const workspaceId = typeof claims.workspaceId === "string" ? claims.workspaceId : "";
     const sessionId = typeof claims.sessionId === "string" ? claims.sessionId : undefined;
+    const authSessionId =
+      typeof claims.authSessionId === "string" && claims.authSessionId.trim()
+        ? claims.authSessionId.trim()
+        : undefined;
     const allowCloudConnections = claims.allowCloudConnections !== false;
 
     if (!userId || !orgId || !workspaceId) {
@@ -1638,7 +1660,43 @@ export class AuthService {
 
     await this.assertUserAndOrgActive(orgId, userId);
 
-    return { orgId, userId, workspaceId, sessionId, allowCloudConnections };
+    return {
+      orgId,
+      userId,
+      workspaceId,
+      sessionId,
+      ...(authSessionId ? { authSessionId } : {}),
+      allowCloudConnections
+    };
+  }
+
+  /**
+   * 校验 Desktop 本地守护进程长回合自续期凭证：
+   * 仅接受 workspaceId === "local-desktop" 且绑定有效登录会话（authSessionId）的短期执行令牌，
+   * 严格复核签名、24 小时内签发寿命、组织/用户/成员可用态以及登录会话未吊销/未过期。
+   * @author ding.shichen
+   */
+  async verifyLocalDesktopLlmTokenForRefresh(
+    token: string,
+    maxAgeSec = 86_400
+  ): Promise<LlmExecutionTokenPayload> {
+    const claims = await this.verifyLlmExecutionTokenForRefresh(token, maxAgeSec);
+    if (claims.workspaceId !== "local-desktop") {
+      throw new HttpError(
+        403,
+        "LOCAL_DESKTOP_TOKEN_REQUIRED",
+        "Only local desktop execution tokens may refresh via /api/auth/llm-token/refresh."
+      );
+    }
+    if (!claims.authSessionId) {
+      throw new HttpError(
+        401,
+        "INVALID_LLM_TOKEN",
+        "Local desktop LLM gateway token is missing login session binding."
+      );
+    }
+    await this.assertAuthSessionActive(claims.userId, claims.authSessionId);
+    return claims;
   }
 
   async verifyLlmExecutionToken(token: string): Promise<LlmExecutionTokenPayload> {
@@ -1656,6 +1714,10 @@ export class AuthService {
     const orgId = typeof claims.orgId === "string" ? claims.orgId : "";
     const workspaceId = typeof claims.workspaceId === "string" ? claims.workspaceId : "";
     const sessionId = typeof claims.sessionId === "string" ? claims.sessionId : undefined;
+    const authSessionId =
+      typeof claims.authSessionId === "string" && claims.authSessionId.trim()
+        ? claims.authSessionId.trim()
+        : undefined;
     const allowCloudConnections = claims.allowCloudConnections !== false;
 
     if (!userId || !orgId || !workspaceId) {
@@ -1668,8 +1730,18 @@ export class AuthService {
     if (userRes.rows[0]?.status !== "active") {
       throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
     }
+    if (authSessionId) {
+      await this.assertAuthSessionActive(userId, authSessionId);
+    }
 
-    return { orgId, userId, workspaceId, sessionId, allowCloudConnections };
+    return {
+      orgId,
+      userId,
+      workspaceId,
+      sessionId,
+      ...(authSessionId ? { authSessionId } : {}),
+      allowCloudConnections
+    };
   }
 
   private async signAccessToken(claims: {

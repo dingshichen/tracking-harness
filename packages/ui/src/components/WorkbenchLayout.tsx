@@ -380,29 +380,29 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         return;
       }
       const models = state.settings?.models ?? [];
-      const hasManagedModelInUse =
-        models.some((m) => m.managed && m.enabled && m.provider !== "mock") &&
-        (state.sessions.some((s) => {
-          if (!isSessionActiveOrAwaiting(s.status)) return false;
-          const mid = s.modelId || state.settings?.activeModelId;
-          return Boolean(mid && models.some((m) => m.id === mid && m.managed && m.provider !== "mock"));
-        }) ||
-          Boolean(
-            state.settings?.activeModelId &&
-              models.some(
-                (m) => m.id === state.settings?.activeModelId && m.managed && m.provider !== "mock"
-              )
-          ));
-      if (!hasManagedModelInUse) return;
+      const hasManagedCapability =
+        models.some((m) => m.managed && m.enabled && m.provider !== "mock") ||
+        (state.cloudConnections?.length ?? 0) > 0;
+      if (!hasManagedCapability) return;
       const expiresMs = state.managedTokenExpiresAt ? Date.parse(state.managedTokenExpiresAt) : NaN;
       if (!Number.isFinite(expiresMs) || expiresMs - Date.now() < 180_000) {
         void state.syncLocalDaemonRuntimeContext();
       }
     };
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      checkAndRefreshManagedToken();
+    };
     checkAndRefreshManagedToken();
-    const timer = window.setInterval(checkAndRefreshManagedToken, 60_000);
+    const timer = window.setInterval(checkAndRefreshManagedToken, 30_000);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
   }, [authStatus, connected, executionMode, hasAnyActiveLocalSession]);
 

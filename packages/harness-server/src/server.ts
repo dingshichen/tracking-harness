@@ -103,8 +103,9 @@ export async function createHarnessServer(
 ): Promise<HarnessServerInstance> {
   const { driver } = options;
   const expectedInternalToken = options.internalToken?.trim() || "";
-  const sandboxTokenRefreshFetch = expectedInternalToken
-    ? createResilientGatewayFetch(fetch)
+  const canSelfRefreshManagedToken = Boolean(expectedInternalToken || driver.mode === "local");
+  const managedTokenRefreshFetch = canSelfRefreshManagedToken
+    ? createResilientGatewayFetch((...args) => globalThis.fetch(...args))
     : undefined;
   const engine =
     options.engine ??
@@ -114,29 +115,32 @@ export async function createHarnessServer(
       modelFactoryOptions: {
         envLookup: options.envLookup ?? ((k) => process.env[k])
       },
-      ...(expectedInternalToken && sandboxTokenRefreshFetch
+      ...(canSelfRefreshManagedToken && managedTokenRefreshFetch
         ? {
             refreshManagedRuntimeToken: async (currentCtx, signal) => {
               const llmBase = currentCtx.llmGatewayBaseUrl?.trim().replace(/\/+$/, "");
               const currentLlmToken = currentCtx.llmToken?.trim();
               if (!llmBase || !currentLlmToken) return null;
               const controlPlaneBase = llmBase.replace(/\/llm$/, "");
+              const refreshPath = expectedInternalToken
+                ? "/internal/sandbox/token/refresh"
+                : "/api/auth/llm-token/refresh";
               const timeoutSignal = AbortSignal.timeout(15_000);
               const mergedSignal = signal
                 ? AbortSignal.any([signal, timeoutSignal])
                 : timeoutSignal;
-              const res = await sandboxTokenRefreshFetch(
-                `${controlPlaneBase}/internal/sandbox/token/refresh`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "x-harness-internal-token": expectedInternalToken
-                  },
-                  body: JSON.stringify({ currentLlmToken }),
-                  signal: mergedSignal
-                }
-              );
+              const headers: Record<string, string> = {
+                "Content-Type": "application/json",
+                ...(expectedInternalToken
+                  ? { "x-harness-internal-token": expectedInternalToken }
+                  : {})
+              };
+              const res = await managedTokenRefreshFetch(`${controlPlaneBase}${refreshPath}`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ currentLlmToken }),
+                signal: mergedSignal
+              });
               if (!res.ok) return null;
               const parsed = (await res.json().catch(() => null)) as {
                 llmToken?: unknown;

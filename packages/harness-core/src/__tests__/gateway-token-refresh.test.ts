@@ -660,4 +660,72 @@ describe("gateway token auto-refresh & 401 self-healing", () => {
       ])
     );
   });
+
+  it("does not issue a redundant 401 retry when forceRefresh returns the exact same expired token, but recovers if an external updater rotated it", async () => {
+    let externalToken = "same-expired-token";
+    let calls = 0;
+    const baseFetch = (async (_url: unknown, init?: RequestInit) => {
+      calls += 1;
+      const auth = new Headers(init?.headers).get("authorization");
+      if (auth === "Bearer same-expired-token") {
+        return new Response(
+          JSON.stringify({
+            error: "Invalid or expired LLM gateway token.",
+            code: "INVALID_LLM_TOKEN"
+          }),
+          { status: 401, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const resolverWithoutRefresh = createAutoRefreshingTokenResolver({
+      getCurrent: () => ({ token: externalToken })
+    });
+    const gwFetch = createResilientGatewayFetch(baseFetch, {
+      maxRetries: 0,
+      resolveAuthToken: resolverWithoutRefresh
+    });
+
+    // 令牌未变化时不发送第二次无意义的 401 重试
+    const res1 = await gwFetch("http://control-plane:17721/llm/openai-responses/m_1/responses", {
+      method: "POST",
+      body: JSON.stringify({ input: "hi" })
+    });
+    expect(res1.status).toBe(401);
+    expect(calls).toBe(1);
+
+    // 若请求在途期间外部推入了新令牌，401 后拿到不同令牌仍可自动恢复
+    calls = 0;
+    const rotatingBaseFetch = (async (_url: unknown, init?: RequestInit) => {
+      calls += 1;
+      const auth = new Headers(init?.headers).get("authorization");
+      if (auth === "Bearer same-expired-token") {
+        externalToken = "externally-pushed-fresh-token";
+        return new Response(
+          JSON.stringify({
+            error: "Invalid or expired LLM gateway token.",
+            code: "INVALID_LLM_TOKEN"
+          }),
+          { status: 401, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const gwFetchRotating = createResilientGatewayFetch(rotatingBaseFetch, {
+      maxRetries: 0,
+      resolveAuthToken: resolverWithoutRefresh
+    });
+    externalToken = "same-expired-token";
+    const res2 = await gwFetchRotating(
+      "http://control-plane:17721/llm/openai-responses/m_1/responses",
+      {
+        method: "POST",
+        body: JSON.stringify({ input: "hi" })
+      }
+    );
+    expect(res2.status).toBe(200);
+    expect(calls).toBe(2);
+  });
 });

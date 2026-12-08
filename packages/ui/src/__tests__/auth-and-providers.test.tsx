@@ -43,6 +43,8 @@ import { formatProviderTypeLabel } from "../utils/labels.js";
 import { selectCustomSelectOption, REAL_INIT, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
+const REAL_SYNC_LOCAL_DAEMON_RUNTIME_CONTEXT =
+  useHarnessStore.getState().syncLocalDaemonRuntimeContext;
 
 describe("Control Center auth, BYOK providers & workspace sidebar", () => {
   it("LoginView renders browser SSO guide without embedded password inputs and triggers startBrowserSsoLogin", async () => {
@@ -890,6 +892,80 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
     // 2. 切换为即将过期的组织模型 -> 自动触发中控续期
     await useHarnessStore.getState().ensureFreshLocalDaemonRuntimeContextIfNeeded("org-m-1");
     expect(syncSpy).toHaveBeenCalledTimes(1);
+    useHarnessStore.setState({
+      syncLocalDaemonRuntimeContext: REAL_SYNC_LOCAL_DAEMON_RUNTIME_CONTEXT
+    });
+  });
+
+  it("syncLocalDaemonRuntimeContext does not advance managedTokenExpiresAt when daemon POST fails and deduplicates concurrent sync calls", async () => {
+    const prevBridge = useHarnessStore.getState().platformBridge;
+    const prevCc = useHarnessStore.getState().controlCenterClient;
+    const prevFetch = globalThis.fetch;
+
+    const staleExpiry = new Date(Date.now() - 60_000).toISOString();
+    const freshExpiry = new Date(Date.now() + 900_000).toISOString();
+    let runtimeCtxCalls = 0;
+    let daemonShouldSucceed = false;
+
+    const fakeCc = {
+      getAccessToken: () => "cc-access-token",
+      getRefreshToken: () => "cc-refresh-token",
+      tryRefresh: vi.fn(async () => true),
+      getRuntimeContext: vi.fn(async () => {
+        runtimeCtxCalls += 1;
+        await new Promise((r) => setTimeout(r, 10));
+        return {
+          managed: true,
+          allowLocalCustomProviders: true,
+          llmGatewayBaseUrl: "http://cc.local:17721/llm",
+          llmToken: `llm-tok-${runtimeCtxCalls}`,
+          tokenExpiresAt: freshExpiry,
+          models: []
+        };
+      })
+    };
+
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ ok: daemonShouldSucceed }), {
+        status: daemonShouldSucceed ? 200 : 503
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "authenticated",
+        managedTokenExpiresAt: staleExpiry,
+        platformBridge: {
+          ...prevBridge,
+          localDaemonUrl: "http://127.0.0.1:14310"
+        } as typeof prevBridge,
+        controlCenterClient: fakeCc as unknown as typeof prevCc,
+        syncLocalDaemonRuntimeContext: REAL_SYNC_LOCAL_DAEMON_RUNTIME_CONTEXT
+      });
+
+      // 1. 守护进程返回 503 时不得推进 managedTokenExpiresAt，确保后续周期继续重试
+      await useHarnessStore.getState().syncLocalDaemonRuntimeContext();
+      expect(useHarnessStore.getState().managedTokenExpiresAt).toBe(staleExpiry);
+      expect(runtimeCtxCalls).toBe(1);
+
+      // 2. 并发触发多次 syncLocalDaemonRuntimeContext 时单飞去重，成功后更新过期时间
+      daemonShouldSucceed = true;
+      await Promise.all([
+        useHarnessStore.getState().syncLocalDaemonRuntimeContext(),
+        useHarnessStore.getState().syncLocalDaemonRuntimeContext()
+      ]);
+      expect(runtimeCtxCalls).toBe(2);
+      expect(useHarnessStore.getState().managedTokenExpiresAt).toBe(freshExpiry);
+    } finally {
+      globalThis.fetch = prevFetch;
+      useHarnessStore.setState({
+        platformBridge: prevBridge,
+        controlCenterClient: prevCc,
+        syncLocalDaemonRuntimeContext: REAL_SYNC_LOCAL_DAEMON_RUNTIME_CONTEXT
+      });
+    }
   });
 });
 

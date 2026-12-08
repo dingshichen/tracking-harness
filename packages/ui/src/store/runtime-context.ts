@@ -40,6 +40,7 @@ export const storeRuntime = {
   inFlightInit: null as { serverUrl: string; seq: number; promise: Promise<void> } | null,
   initSeq: 0,
   inFlightBootstrap: null as { bridge: IPlatformBridge; seq: number; promise: Promise<void> } | null,
+  inFlightLocalRuntimeSync: null as Promise<void> | null,
   bootstrapSeq: 0,
   activeSsoFlowSeq: 0,
   activeBrowserPopupCleanup: null as (() => void) | null,

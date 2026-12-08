@@ -305,4 +305,112 @@ describe("control-plane gateway token refresh endpoints", () => {
     });
     expect(stoppedRes.status).toBe(403);
   }, 25_000);
+
+  it("refreshes expired local desktop llmToken via /api/auth/llm-token/refresh and revokes immediately on logout or disabled user", async () => {
+    const cluster = await setupSuperagentCluster();
+    const { baseUrl, cp, adminAuth } = cluster;
+
+    // 1. Desktop 拉取 runtime-context，拿到的 llmToken 绑定当前登录会话 authSessionId
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: {
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      }
+    });
+    expect(meRes.status).toBe(200);
+    const meBody = (await meRes.json()) as { currentSessionId: string };
+    expect(meBody.currentSessionId).toBeTruthy();
+
+    const rtRes = await fetch(`${baseUrl}/api/me/runtime-context?workspaceId=local-desktop`, {
+      headers: {
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      }
+    });
+    expect(rtRes.status).toBe(200);
+    const rtBody = (await rtRes.json()) as { llmToken: string; tokenExpiresAt: string };
+    expect(rtBody.llmToken).toBeTruthy();
+    const initialClaims = await cp.authService.verifyLlmExecutionToken(rtBody.llmToken);
+    expect(initialClaims.workspaceId).toBe("local-desktop");
+    expect(initialClaims.authSessionId).toBe(meBody.currentSessionId);
+
+    // 2. 模拟 15 分钟后本地守护进程持有的短期令牌已过期，直接通过 /api/auth/llm-token/refresh 续期
+    const expiredDesktopToken = await cp.authService.issueLlmExecutionToken(
+      {
+        orgId: adminAuth.activeOrg.id,
+        userId: adminAuth.user.id,
+        workspaceId: "local-desktop",
+        authSessionId: meBody.currentSessionId,
+        allowCloudConnections: true
+      },
+      -60
+    );
+    await expect(cp.authService.verifyLlmExecutionToken(expiredDesktopToken)).rejects.toThrow(
+      /Invalid or expired LLM gateway token/
+    );
+
+    const refreshRes = await fetch(`${baseUrl}/api/auth/llm-token/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentLlmToken: expiredDesktopToken })
+    });
+    expect(refreshRes.status).toBe(200);
+    const refreshedBody = (await refreshRes.json()) as { llmToken: string; tokenExpiresAt: string };
+    expect(refreshedBody.llmToken).toBeTruthy();
+    expect(Date.parse(refreshedBody.tokenExpiresAt)).toBeGreaterThan(Date.now());
+    const refreshedClaims = await cp.authService.verifyLlmExecutionToken(refreshedBody.llmToken);
+    expect(refreshedClaims).toMatchObject({
+      orgId: adminAuth.activeOrg.id,
+      userId: adminAuth.user.id,
+      workspaceId: "local-desktop",
+      authSessionId: meBody.currentSessionId,
+      allowCloudConnections: true
+    });
+
+    // 3. 云端沙箱或 Bot 令牌不得借用 Desktop 续期接口 -> 403
+    const cloudToken = await cp.authService.issueLlmExecutionToken({
+      orgId: adminAuth.activeOrg.id,
+      userId: adminAuth.user.id,
+      workspaceId: "csp_cloud_space_1",
+      authSessionId: meBody.currentSessionId,
+      allowCloudConnections: true
+    });
+    const cloudRejectRes = await fetch(`${baseUrl}/api/auth/llm-token/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentLlmToken: cloudToken })
+    });
+    expect(cloudRejectRes.status).toBe(403);
+
+    // 4. 缺失 authSessionId 绑定的旧格式令牌拒绝续期 -> 401
+    const unboundToken = await cp.authService.issueLlmExecutionToken({
+      orgId: adminAuth.activeOrg.id,
+      userId: adminAuth.user.id,
+      workspaceId: "local-desktop",
+      allowCloudConnections: true
+    });
+    const unboundRejectRes = await fetch(`${baseUrl}/api/auth/llm-token/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentLlmToken: unboundToken })
+    });
+    expect(unboundRejectRes.status).toBe(401);
+
+    // 5. 登出/吊销登录会话后，不仅拒绝续期，连未过期的已签发 Desktop 令牌也立即失效 -> 401
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      }
+    });
+    expect(logoutRes.status).toBe(200);
+
+    const revokedRefreshRes = await fetch(`${baseUrl}/api/auth/llm-token/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ currentLlmToken: refreshedBody.llmToken })
+    });
+    expect(revokedRefreshRes.status).toBe(401);
+    await expect(cp.authService.verifyLlmExecutionToken(refreshedBody.llmToken)).rejects.toThrow(
+      /revoked or expired/i
+    );
+  }, 25_000);
 });

@@ -162,7 +162,7 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
           orgRole: tokens.orgRole,
           ...(tokens.organizations ? { organizations: tokens.organizations } : {})
         });
-        if (get().executionMode === "local-daemon") {
+        if (get().executionMode === "local-daemon" && !storeRuntime.inFlightLocalRuntimeSync) {
           await get().syncLocalDaemonRuntimeContext();
         }
       },

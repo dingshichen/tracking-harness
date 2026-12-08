@@ -94,6 +94,26 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     });
   });
 
+  /**
+   * 供 Desktop 本地守护进程在长回合任务或窗口后台节流期间，凭已绑定活跃登录会话的短期 LLM 执行令牌原作用域续期。
+   * @author ding.shichen
+   */
+  app.post("/api/auth/llm-token/refresh", async (req) => {
+    const body = (req.body ?? {}) as { currentLlmToken?: unknown };
+    const currentLlmToken =
+      typeof body.currentLlmToken === "string" ? body.currentLlmToken.trim() : "";
+    if (!currentLlmToken) {
+      throw new HttpError(400, "MISSING_LLM_TOKEN", "currentLlmToken is required.");
+    }
+    const claims = await deps.authService.verifyLocalDesktopLlmTokenForRefresh(currentLlmToken);
+    const ttlSec = 900;
+    const llmToken = await deps.authService.issueLlmExecutionToken(claims, ttlSec);
+    return {
+      llmToken,
+      tokenExpiresAt: new Date(Date.now() + ttlSec * 1000).toISOString()
+    };
+  });
+
   app.post("/api/auth/logout", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     await deps.authService.revokeSession(ctx.sessionId, {

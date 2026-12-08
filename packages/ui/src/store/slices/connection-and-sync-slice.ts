@@ -314,22 +314,49 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
   },
 
   syncLocalDaemonRuntimeContext: async () => {
-    const { platformBridge, controlCenterClient, executionMode } = get();
-    if (executionMode !== "local-daemon") return;
-    const daemonUrl = (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl)?.replace(/\/+$/, "");
-    if (!daemonUrl || !controlCenterClient.getAccessToken()) return;
+    if (storeRuntime.inFlightLocalRuntimeSync) {
+      return storeRuntime.inFlightLocalRuntimeSync;
+    }
+    const run = (async () => {
+      const { platformBridge, controlCenterClient, executionMode } = get();
+      if (executionMode !== "local-daemon") return;
+      const daemonUrl = (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl)?.replace(/\/+$/, "");
+      if (!daemonUrl) return;
+      if (!controlCenterClient.getAccessToken()) {
+        if (
+          !controlCenterClient.getRefreshToken() ||
+          typeof controlCenterClient.tryRefresh !== "function"
+        ) {
+          return;
+        }
+        const refreshed = await controlCenterClient.tryRefresh().catch(() => false);
+        if (!refreshed || !controlCenterClient.getAccessToken()) return;
+      }
+      try {
+        const runtimeCtx = await controlCenterClient.getRuntimeContext("local-desktop");
+        const syncRes = await fetch(`${daemonUrl}/internal/runtime-context`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(runtimeCtx)
+        });
+        if (!syncRes.ok) {
+          return;
+        }
+        set({
+          managedTokenExpiresAt:
+            runtimeCtx.tokenExpiresAt ?? new Date(Date.now() + 900_000).toISOString()
+        });
+      } catch {
+        // 本地守护进程未启动时静默降级，待连接时重试
+      }
+    })();
+    storeRuntime.inFlightLocalRuntimeSync = run;
     try {
-      const runtimeCtx = await controlCenterClient.getRuntimeContext("local-desktop");
-      await fetch(`${daemonUrl}/internal/runtime-context`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(runtimeCtx)
-      });
-      set({
-        managedTokenExpiresAt: runtimeCtx.tokenExpiresAt ?? new Date(Date.now() + 900_000).toISOString()
-      });
-    } catch {
-      // 本地守护进程未启动时静默降级，待连接时重试
+      await run;
+    } finally {
+      if (storeRuntime.inFlightLocalRuntimeSync === run) {
+        storeRuntime.inFlightLocalRuntimeSync = null;
+      }
     }
   },
 

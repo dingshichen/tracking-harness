@@ -935,9 +935,13 @@ async function syncGoogleGenAiGatewayToken(
   forceRefresh: boolean,
   signal?: AbortSignal | null
 ): Promise<boolean> {
+  const mutable = model as unknown as { apiKey?: string; client?: { apiKey?: string } };
+  const previousToken = (mutable.client?.apiKey ?? mutable.apiKey)?.trim();
   const token = (await resolveGatewayToken({ forceRefresh, signal }))?.trim();
   if (!token) return false;
-  const mutable = model as unknown as { apiKey?: string; client?: { apiKey?: string } };
+  if (forceRefresh && previousToken && token === previousToken) {
+    return false;
+  }
   mutable.apiKey = token;
   if (mutable.client && typeof mutable.client === "object") {
     mutable.client.apiKey = token;

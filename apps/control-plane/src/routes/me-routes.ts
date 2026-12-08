@@ -227,6 +227,7 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
         orgId: ctx.activeOrg.id,
         userId: ctx.user.id,
         workspaceId,
+        authSessionId: ctx.sessionId,
         allowCloudConnections: true
       },
       ttlSec
