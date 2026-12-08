@@ -4,6 +4,7 @@ import { createMiddleware } from "langchain";
 import { z } from "zod";
 import type { BrowserActionResult, IBrowserDriver } from "@tracking-harness/protocol";
 
+/** 浏览器或桌面遇到验证码、登录或人工操作时，交给用户接管的信息。 */
 export interface TakeoverInterruptPayload {
   kind: "takeover";
   reason: "captcha" | "login" | "mfa" | "manual";

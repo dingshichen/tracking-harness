@@ -14,6 +14,7 @@ import type { SuperagentCallbackClient } from "../superagent/callback-client.js"
 import type { HarnessTraceLogger } from "../trace/trace-logger.js";
 import type { RefreshedGatewayToken } from "../utils/gateway-token.js";
 
+/** 创建引擎时由宿主注入的驱动、策略和可选钩子。 */
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
   modelFactoryOptions?: ModelFactoryOptions;
@@ -45,6 +46,7 @@ export interface HarnessEngineOptions {
   ) => Promise<RefreshedGatewayToken | null>;
 }
 
+/** 一次尚未恢复的中断：审批、澄清或浏览器接管，以及续跑时要接回的消息。 */
 export interface PendingInterruptInfo {
   interruptId: string;
   interruptIds?: string[];
@@ -60,11 +62,13 @@ export interface PendingInterruptInfo {
   emittedAiMessageIds?: string[];
 }
 
+/** 本轮真正要调用的模型，以及请求是否必须经过中控网关。 */
 export interface ResolvedModelExecutionTarget {
   config: ModelConfig;
   viaControlPlaneGateway: boolean;
 }
 
+/** 引擎此刻有没有在跑：进行中的回合、正在启动的任务、Bot 调用和待处理中断。 */
 export interface EngineActivitySnapshot {
   activeRuns: number;
   startingRuns: number;
@@ -74,6 +78,7 @@ export interface EngineActivitySnapshot {
   busyReasons: string[];
 }
 
+/** 从事件日志拼回的未完成回合，让审批或接管后续写进同一条助手消息。 */
 export interface RestoredInterruptedTurnState {
   assistantMessageId: string;
   accumulatedText: string;
@@ -92,6 +97,7 @@ export interface RestoredInterruptedTurnState {
   activeTaskToolCallIds: string[];
 }
 
+/** 会话分组带进系统提示的项目说明、引用材料，以及它们占用的上下文条目。 */
 export interface SessionGroupPromptContext {
   group: SessionGroup | null;
   instructions: string;
@@ -99,10 +105,12 @@ export interface SessionGroupPromptContext {
   referenceAssets: ContextAssetItem[];
 }
 
+/** 工具调用次数上限。不设置时不限制，避免把正常的长任务提前打断。 */
 export interface ToolCallLimitConfig {
   threadLimit?: number;
   runLimit?: number;
   exemptRunLimit?: number;
 }
 
+/** 已经编译好、可以直接按会话线程运行的 LangGraph。 */
 export type CompiledEngineGraph = CompiledStateGraph<unknown, unknown>;

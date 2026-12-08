@@ -8,10 +8,16 @@ type Completion = OpenAIClient.Chat.Completions.ChatCompletion;
 
 const VALID_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
-// 只改写模型接口上的名称，工作流、工具权限和审批仍使用原名。
+/**
+ * 智谱接口只接受有限字符的工具名。
+ * 这里只在发请求和收回结果时做双向改名，权限、审批和工作流继续使用原名。
+ */
 export class GlmChatCompletions extends ChatOpenAICompletions {
+  /** 流式请求发出前改写工具名，收回工具调用时再还原。 */
   override completionWithRetry(request: StreamingRequest, options?: OpenAIClient.RequestOptions): Promise<AsyncIterable<Chunk>>;
+  /** 非流式请求使用同一套工具名改写和还原。 */
   override completionWithRetry(request: NonStreamingRequest, options?: OpenAIClient.RequestOptions): Promise<Completion>;
+  /** 统一实现两种重载：请求里的名字换成供应商可接受的别名，响应再换回原名。 */
   override async completionWithRetry(
     request: StreamingRequest | NonStreamingRequest,
     options?: OpenAIClient.RequestOptions

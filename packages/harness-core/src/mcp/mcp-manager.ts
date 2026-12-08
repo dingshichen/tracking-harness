@@ -19,6 +19,7 @@ import { z } from "zod";
 import { nowIso } from "../utils/id.js";
 import { estimateTextTokens } from "../utils/tokens.js";
 
+/** 某个 MCP 没能连上或能力发现失败时带回的服务器和错误。 */
 export interface McpRuntimeServerFailure {
   serverId: string;
   serverName: string;
@@ -27,6 +28,7 @@ export interface McpRuntimeServerFailure {
   testedAt: string;
 }
 
+/** 一次装载得到的 MCP 工具、资源、提示词，以及失败服务器和关闭连接的方法。 */
 export interface LoadedMcpToolset {
   tools: StructuredToolInterface[];
   assets: ContextAssetItem[];
@@ -52,6 +54,7 @@ function cleanRecordEntries(record?: Record<string, string>): Record<string, str
   return Object.keys(cleaned).length > 0 ? cleaned : undefined;
 }
 
+/** 运行时连接 MCP 的可选令牌解析、超时和环境变量来源。 */
 export interface McpRuntimeResolutionOptions {
   /** 动态解析远程 MCP 的 OAuth Authorization 头（如 `Bearer xxx`），仅在内存中注入连接，不落盘不回传前端。 */
   resolveOAuthHeader?: (server: McpServerConfig) => Promise<string | null>;
@@ -837,6 +840,7 @@ async function prepareMcpAdapter(
  * @author ding.shichen
  */
 export class HarnessMcpManager {
+  /** 连接已启用的 MCP，汇总工具和能力；单个服务器失败不会拖垮其余连接。 */
   async loadEnabledTools(
     servers: readonly McpServerConfig[],
     options?: McpRuntimeResolutionOptions
@@ -1264,6 +1268,7 @@ export class HarnessMcpManager {
     }
   }
 
+  /** 只探测一个 MCP 能不能连上，不把工具装进当前会话。 */
   async testConnection(server: McpServerConfig, timeoutMs = 15_000): Promise<McpTestResult> {
     const { result } = await this.testConnectionWithAssets(server, timeoutMs);
     return result;

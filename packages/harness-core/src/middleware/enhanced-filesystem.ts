@@ -196,6 +196,7 @@ function formatGrepMatchesOutput(
   return matches.map((m) => `${m.path}:${m.line}: ${m.text}`).join("\n");
 }
 
+/** 文件写完后通知上层的路径、大小和它是过程文件还是最终交付物。 */
 export interface FileWrittenNotification {
   path: string;
   sizeBytes: number;
@@ -204,6 +205,7 @@ export interface FileWrittenNotification {
   toolCallId?: string;
 }
 
+/** 文件系统工具使用的后端、权限、可读工具范围和写入通知。 */
 export interface EnhancedFilesystemMiddlewareOptions {
   backend: BackendProtocolV2 | ((runtime: unknown) => BackendProtocolV2);
   permissions?: FilesystemPermission[];

@@ -37,6 +37,7 @@ export class SkillsAndMemoryService {
     this.onRefreshContextSnapshots = hooks.onRefreshContextSnapshots;
   }
 
+  /** 取出当前工作区真正会注入代理的技能和记忆，已停用的不包含在内。 */
   async loadActiveSkillsAndMemories(
     workspaceRoot: string,
     settings: HarnessSettings

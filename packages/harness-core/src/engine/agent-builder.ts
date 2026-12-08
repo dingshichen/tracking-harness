@@ -139,6 +139,7 @@ export class SessionAgentBuilder {
     this.githubGitProxy = deps.githubGitProxy;
   }
 
+  /** 只有显式配置了次数上限时才挂上工具限额中间件，否则长任务不受限。 */
   private buildOptionalToolCallLimitMiddleware() {
     if (
       this.toolCallLimit.threadLimit === undefined &&
@@ -156,6 +157,7 @@ export class SessionAgentBuilder {
     ];
   }
 
+  /** 启用了 GitHub 一键连接时，把 shell 里的 git 请求转到本地凭据代理。 */
   private async prepareShellDriverWithGitHubProxy(
     allowedMcpServers: readonly McpServerConfig[],
     effectiveCtx: ManagedRuntimeContext | null | undefined,
@@ -192,6 +194,7 @@ export class SessionAgentBuilder {
     };
   }
 
+  /** 按当前会话的模型、权限、技能和 MCP 装出可运行的主代理，并返回用完后的清理函数。 */
   async buildAgentForSession(
     session: SessionSummary,
     settings: HarnessSettings,
@@ -739,6 +742,7 @@ export class SessionAgentBuilder {
     };
   }
 
+  /** 选出这个 Worker 真正可以连接的 MCP，云端沙箱只保留策略允许的云连接。 */
   private resolveAllowedWorkerMcpServers(
     connections: McpServerConfig[] | undefined,
     effectiveCtx: ManagedRuntimeContext | null | undefined,

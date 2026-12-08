@@ -9,29 +9,39 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 
+/** 原始图片超过这个大小就不再尝试送进模型。 */
 export const MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB 硬上限
+/** 压缩后真正允许放进模型请求的图片大小。 */
 export const MAX_IMAGE_PAYLOAD_BYTES = 2 * 1024 * 1024; // 送入模型图片预算 2 MB
+/** 送进模型前，图片长边会被压到不超过这个像素。 */
 export const MAX_IMAGE_DIMENSION = 1568; // 送入模型长边像素上限
 
+/** 页数和体积都很小的 PDF 才允许整份直接读取。 */
 export const MAX_INLINE_PDF_PAGES = 10; // 短 PDF 整读页数上限
+/** 短 PDF 整份读取的体积上限，超过后必须改按页读取。 */
 export const MAX_INLINE_PDF_BYTES = 4 * 1024 * 1024; // 短 PDF 整读体积上限 4 MB
+/** 一次按页区间读取 PDF 时最多渲染的页数。 */
 export const MAX_PDF_PAGES_PER_REQUEST = 20; // 按页区间单次最多渲染页数
 
+/** 准备好交给模型的一张图片或一份文件内容。 */
 export type MediaBlock =
   | { type: "image"; mimeType: string; data: string }
   | { type: "file"; mimeType: string; data: string; metadata?: { filename?: string } };
 
+/** 媒体读取成功时返回的模型内容块，以及压缩或分页提示。 */
 export interface MediaReadOutcome {
   ok: true;
   blocks: MediaBlock[];
   notices: string[];
 }
 
+/** 媒体无法按当前限制读取时返回的可读错误。 */
 export interface MediaReadError {
   ok: false;
   error: string;
 }
 
+/** 媒体读取的统一结果，调用方先看 `ok` 再决定展示内容或错误。 */
 export type MediaReadResult = MediaReadOutcome | MediaReadError;
 
 interface ImageDimensions {

@@ -27,12 +27,18 @@ import {
 } from "../middleware/enhanced-filesystem.js";
 import { extractTextContent } from "../utils/tokens.js";
 
+/** 规划模式专用调研子代理的固定名称。 */
 export const PLAN_SUBAGENT_NAME = "plan" as const;
+/** plan 子代理允许的只读工具；计划文件也必须由主代理来写。 */
 export const PLAN_ALLOWED_TOOL_NAMES = PLAN_READ_ONLY_TOOL_NAMES;
+/** 供守卫快速判断工具是否属于 plan 白名单。 */
 export const PLAN_ALLOWED_TOOL_SET = new Set<string>(PLAN_ALLOWED_TOOL_NAMES);
+/** 一次规划调研最多调用工具的次数。 */
 export const PLAN_MAX_TOOL_CALLS = 30;
+/** 交回主代理的规划调研结论最长字符数。 */
 export const MAX_PLAN_REPORT_CHARS = 12_000;
 
+/** 给主代理看的 plan 使用说明：只在规划模式做调研，不负责落笔写计划。 */
 export const PLAN_SUBAGENT_DESCRIPTION = [
   "Read-only planning research subagent available ONLY in `plan` mode with access strictly limited to `ls`, `read_file`, `glob`, and `grep` (cannot write, edit, delete, execute commands, or access browser/web/MCP tools — even `/plans/**` cannot be written by `plan`).",
   "Use `plan` whenever you are in planning mode and need to inspect the codebase and gather evidence before writing a plan (reserve `explore` for general codebase exploration; use `plan` for plan-oriented research).",
@@ -40,6 +46,7 @@ export const PLAN_SUBAGENT_DESCRIPTION = [
   "Do NOT use `plan` to write plan files, edit business code, or execute shell commands."
 ].join(" ");
 
+/** 规划模式下追加给主代理的工作流提醒，区分调研、写计划和退出规划。 */
 export const PLAN_MODE_SUBAGENT_GUIDANCE = [
   "[Plan Mode Research Workflow]",
   "- You are currently in planning (`plan`) mode: business code modifications, browser interactions, and external mutating MCP tools are blocked; file writes are strictly restricted to `/plans/**` and `execute` requires explicit user approval.",
@@ -48,6 +55,7 @@ export const PLAN_MODE_SUBAGENT_GUIDANCE = [
   "- Once your implementation plan is ready (optionally saved under `/plans/<name>.md`), call `exit_plan_mode` with a clear `title`, `summary`, and optional `plan_file_path` to present the plan for explicit user approval. Wait for approval to automatically transition into an execution mode before modifying workspace files."
 ].join("\n");
 
+/** plan 子代理自己的系统提示：收集写计划所需证据，不改任何文件。 */
 export const PLAN_SUBAGENT_SYSTEM_PROMPT = `You are a strictly read-only planning research subagent operating in an isolated context.
 
 Rules:
@@ -62,11 +70,13 @@ Rules:
 - Never dump large raw grep outputs or entire file contents verbatim back to the main conversation.
 - If research fails or no relevant target can be found, return a brief Chinese reason starting with \`调研失败：\`.`;
 
+/** 规划调研守卫额外遵守的权限规则和组织禁用工具。 */
 export interface PlanReadOnlyGuardOptions {
   rules?: Partial<ToolPermissionRules> | null;
   orgDeniedTools?: readonly string[] | null;
 }
 
+/** 组装 plan 子代理所需的文件系统后端、中断配置和附加中间件。 */
 export interface CreatePlanSubagentOptions extends PlanReadOnlyGuardOptions {
   backend: BackendProtocolV2;
   interruptOn?: Record<string, boolean | InterruptOnConfig>;
@@ -328,6 +338,7 @@ function sanitizeToolMessageForPlanTask(msg: ToolMessage): ToolMessage {
   });
 }
 
+/** 主代理派发 plan 时用来读取当前权限模式的配置。 */
 export interface PlanTaskGuardOptions {
   permissionMode?: PermissionMode;
   getPermissionMode?: () => PermissionMode;

@@ -32,6 +32,7 @@ export interface SuperagentCallbackClient {
   ): Promise<SuperagentTokenRefreshResponse>;
 }
 
+/** 创建走 HTTP 的中控回调客户端，网络抖动时自动重试，单次请求有超时保护。 */
 export function createHttpSuperagentCallbackClient(
   fetchImpl: typeof fetch = fetch
 ): SuperagentCallbackClient {

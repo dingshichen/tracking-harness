@@ -19,6 +19,7 @@ import {
   type PermissionMode
 } from "@tracking-harness/protocol";
 
+/** 规划完成后请求用户审批并切到执行模式的工具名。 */
 export const EXIT_PLAN_MODE_TOOL_NAME = "exit_plan_mode" as const;
 
 const PREFERRED_EXECUTION_MODES: readonly PermissionMode[] = [
@@ -28,6 +29,7 @@ const PREFERRED_EXECUTION_MODES: readonly PermissionMode[] = [
   "bypass_permissions"
 ];
 
+/** 计划审批卡需要展示的标题、正文、计划文件和可选执行模式。 */
 export interface PlanApprovalInterruptPayload {
   kind: "plan_approval";
   toolName: typeof EXIT_PLAN_MODE_TOOL_NAME;
@@ -40,12 +42,14 @@ export interface PlanApprovalInterruptPayload {
   availableTargetModes: PermissionMode[];
 }
 
+/** 用户批准或退回计划时带回的决定、目标模式和修改意见。 */
 export interface PlanApprovalResumePayload {
   decision: "approve" | "edit" | "reject";
   switchPermissionMode?: PermissionMode;
   note?: string;
 }
 
+/** 规划中间件读取当前模式、读取计划文件，以及批准后切换模式的回调。 */
 export interface PlanModeMiddlewareOptions {
   getPermissionMode: () => PermissionMode;
   getAllowedPermissionModes?: () => readonly PermissionMode[] | undefined;

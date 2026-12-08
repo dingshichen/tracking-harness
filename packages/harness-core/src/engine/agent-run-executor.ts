@@ -92,6 +92,7 @@ export class AgentRunExecutor {
     this.sessionService = deps.sessionService;
   }
 
+  /** 接受用户的一轮输入，领取控制权后异步启动代理图，立刻返回运行编号。 */
   async sendMessage(input: {
     sessionId: string;
     content: string;
@@ -202,6 +203,7 @@ export class AgentRunExecutor {
     }
   }
 
+  /** 把插话放进当前回合的收件箱，不新开一条用户消息。 */
   async steerTurn(
     sessionId: string,
     content: string,
@@ -224,6 +226,7 @@ export class AgentRunExecutor {
     return { steerId, queued: true };
   }
 
+  /** 中止正在跑的回合，收尾追踪并把会话标成已暂停。 */
   async abortRun(
     sessionId: string,
     options?: { clientId?: string; deviceLabel?: string }
@@ -254,6 +257,7 @@ export class AgentRunExecutor {
     return { aborted: true };
   }
 
+  /** 用用户的批准、修改或拒绝恢复被拦住的工具调用，并沿用原来的助手消息。 */
   async resumeApproval(input: {
     sessionId: string;
     interruptId: string;
@@ -340,6 +344,7 @@ export class AgentRunExecutor {
     return { resumed: true };
   }
 
+  /** 把澄清卡片的答案交回代理，让被暂停的回合从同一位置继续。 */
   async resumeClarification(input: {
     sessionId: string;
     interruptId: string;
@@ -385,6 +390,7 @@ export class AgentRunExecutor {
     return { resumed: true };
   }
 
+  /** 用户结束浏览器接管后恢复或放弃当前回合。 */
   async resumeTakeover(input: {
     sessionId: string;
     interruptId: string;
@@ -517,6 +523,7 @@ export class AgentRunExecutor {
     return { sideChatId: input.sideChatId, answer: fullAnswer };
   }
 
+  /** 把行内 Diff 批注整理成一条修订请求，等主回合空闲后再发送。 */
   async submitDiffComments(
     sessionId: string,
     comments: InlineDiffComment[]
@@ -538,6 +545,7 @@ export class AgentRunExecutor {
     });
   }
 
+  /** 为定时、Webhook 或手动例行任务新建会话并立刻跑它的提示词。 */
   async triggerRoutine(
     routine: RoutineDefinition,
     trigger: "cron" | "webhook" | "manual" = "manual"
@@ -588,6 +596,7 @@ export class AgentRunExecutor {
     return { sessionId: session.id, runId: sendRes.runId };
   }
 
+  /** 驱动一轮代理图直到完成、中断或失败，并把文本、工具和用量写成事件。 */
   async executeAgentGraph(
     sessionId: string,
     runId: string,

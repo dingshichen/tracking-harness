@@ -9,6 +9,7 @@ import type {
   TokenUsageSummary
 } from "@tracking-harness/protocol";
 
+/** 一次模型响应里拆开的输入、输出、缓存和推理 Token 数。 */
 export interface RawTokenCounts {
   inputTokens: number;
   outputTokens: number;
@@ -23,6 +24,7 @@ function asNonNegInt(value: unknown): number {
     : 0;
 }
 
+/** 创建一个全为 0 的来源用量，供按网关、本地或 Mock 分桶累计。 */
 export function createEmptySourceTotals(): SessionUsageSourceTotals {
   return {
     inputTokens: 0,
@@ -34,6 +36,7 @@ export function createEmptySourceTotals(): SessionUsageSourceTotals {
   };
 }
 
+/** 创建一个空的会话用量摘要，总量、来源和模型分桶都从 0 开始。 */
 export function createEmptySessionUsageSummary(): SessionUsageSummary {
   return {
     inputTokens: 0,
@@ -160,6 +163,7 @@ export function extractTokenUsageFromMessage(message: unknown): RawTokenCounts |
   return null;
 }
 
+/** 合并多次模型调用的 Token 数；总量缺失时用输入加输出补上。 */
 export function sumRawTokenCounts(items: Iterable<RawTokenCounts>): RawTokenCounts {
   let inputTokens = 0;
   let outputTokens = 0;
@@ -192,6 +196,7 @@ export class TurnUsageTracker {
   private readonly fallbackUpdateCounts = new Map<string, RawTokenCounts>();
   private fallbackAnonSeq = 0;
 
+  /** 给一次模型响应找稳定身份，避免流式片段和最终结果被重复累计。 */
   private resolveStepKey(rec: Record<string, unknown>, meta: Record<string, unknown>): string {
     if (meta.langgraph_step !== undefined) {
       const ns = typeof meta.langgraph_checkpoint_ns === "string" ? meta.langgraph_checkpoint_ns : "";
@@ -395,12 +400,14 @@ export function aggregateTokenUsageFromEvents(
   return summary;
 }
 
+/** 用字符数粗估文本 Token，只用于上下文展示，不作为计费依据。 */
 export function estimateTextTokens(text: string): number {
   if (!text) return 0;
   // 中日韩文字与拉丁字符的混合估算（平均约 3.2 个字符/token）
   return Math.max(1, Math.ceil(text.length / 3.4));
 }
 
+/** 粗估一条消息及其附加信息占用的 Token。 */
 export function estimateMessageTokens(message: BaseMessage): number {
   const content =
     typeof message.content === "string"
@@ -410,6 +417,7 @@ export function estimateMessageTokens(message: BaseMessage): number {
   return estimateTextTokens(content) + (extra.length > 2 ? estimateTextTokens(extra) : 0) + 6;
 }
 
+/** 粗估一组消息的总 Token，供压缩阈值和上下文快照使用。 */
 export function estimateMessagesTokens(messages: readonly BaseMessage[]): number {
   let total = 0;
   for (const msg of messages) {
@@ -418,6 +426,7 @@ export function estimateMessagesTokens(messages: readonly BaseMessage[]): number
   return total;
 }
 
+/** 从字符串或分段内容里抽出可展示文本，忽略图片等非文本块。 */
 export function extractTextContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {

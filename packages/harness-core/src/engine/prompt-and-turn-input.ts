@@ -20,6 +20,7 @@ import { estimateTextTokens } from "../utils/tokens.js";
 import type { SessionGroupPromptContext } from "./engine-types.js";
 import { PLAN_MODE_SUBAGENT_GUIDANCE } from "./plan-subagent.js";
 
+/** 没有组织或用户自定义说明时使用的默认工作台行为约定。 */
 export const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant operating inside the Tracking Harness workbench.
 - Keep responses concise, structured, and verified against actual tool outputs.
 - Filesystem tools (\`ls\`, \`read_file\`, \`write_file\`, \`edit_file\`, \`delete\`, \`glob\`, \`grep\`) operate on virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src/index.ts\`) — never prepend \`/workspace\` or use host OS drive paths.
@@ -31,6 +32,7 @@ export const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant
 - When \`web_search\` or \`web_fetch\` are available and the user asks about recent facts, external references, or specific URLs, use them proactively and cite the retrieved source URLs in your answer.
 - If browser automation encounters a CAPTCHA, MFA, or login wall, invoke \`browser_request_takeover\` so the user can take over via remote desktop.`;
 
+/** 写入上下文统计的内置工具清单，只描述能力，不代替真正的工具定义。 */
 export const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
   "ls",
   "read_file(guardrails,offset,limit,allow_large,pages)",
@@ -52,13 +54,16 @@ export const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
   "deliver_file"
 ].join(" ");
 
+/** 持久化里存放各工作区项目级 MCP 覆盖配置的命名空间。 */
 export const PROJECT_MCP_OVERRIDES_NS = ["system", "project_mcp_overrides"];
 
+/** 把工作区路径收成稳定键；Windows 上忽略大小写，避免同一目录存成两份配置。 */
 export function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
   const resolved = path.resolve(workspaceRoot).replaceAll("\\", "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+/** 选择当前回合应读写的文件系统；独立工作区会切到对应根目录。 */
 export function resolveFsForRoot(
   driver: IHarnessDriver,
   workspaceRoot?: string
@@ -70,6 +75,7 @@ export function resolveFsForRoot(
   return driver.fs;
 }
 
+/** 判断两个路径是不是同一个工作区根目录，Windows 下不区分大小写。 */
 export function isSameWorkspaceRoot(left: string, right: string): boolean {
   const normLeft = path.resolve(left);
   const normRight = path.resolve(right);
@@ -78,6 +84,7 @@ export function isSameWorkspaceRoot(left: string, right: string): boolean {
     : normLeft === normRight;
 }
 
+/** 按托管上下文决定工具清单里要不要加上已开通的网页搜索和抓取。 */
 export function getActiveSystemToolDefsText(
   managedContext: ManagedRuntimeContext | null
 ): string {
@@ -93,6 +100,7 @@ export function getActiveSystemToolDefsText(
     : DEFAULT_SYSTEM_TOOL_DEFS_TEXT;
 }
 
+/** 清洗分组引用：去掉空路径和重复项，缺编号时补一个稳定编号。 */
 export function normalizeSessionGroupReferences(
   raw?: readonly SessionGroupReference[]
 ): SessionGroupReference[] {
@@ -113,6 +121,7 @@ export function normalizeSessionGroupReferences(
   return out;
 }
 
+/** 读取分组说明和引用文件，按单文件与总量上限裁剪后放进提示词。 */
 export async function resolveSessionGroupContext(
   driver: IHarnessDriver,
   groupId: string | undefined,
@@ -204,6 +213,7 @@ export async function resolveSessionGroupContext(
   };
 }
 
+/** 按组织策略、规划模式、分组材料和用户说明拼出本轮系统提示。 */
 export function buildSystemPrompt(
   managedContext: ManagedRuntimeContext | null,
   settings: HarnessSettings,
@@ -327,6 +337,7 @@ export async function readImageAttachmentForVision(
   };
 }
 
+/** 把本轮文字、附件说明和可读图片组装成一条模型消息；不支持读图时直接拒绝。 */
 export async function prepareHumanMessageForTurn(
   driver: IHarnessDriver,
   modelConfig: ModelConfig,

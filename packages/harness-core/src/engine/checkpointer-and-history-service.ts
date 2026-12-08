@@ -101,6 +101,7 @@ export class CheckpointerAndHistoryService {
     this.onRunAgentGraph = handler;
   }
 
+  /** 生成比当前检查点更新的编号，避免回退或压缩后被当成更旧的状态。 */
   private async nextMonotonicCheckpointId(
     latestId: string | undefined,
     step: number
@@ -118,6 +119,7 @@ export class CheckpointerAndHistoryService {
     return candidate;
   }
 
+  /** 丢掉截止序号之后的事件，并清掉这份历史已经失效的会话缓存。 */
   private async truncateSessionEventsAfter(
     sessionId: string,
     cutoffSeq: number
@@ -128,6 +130,7 @@ export class CheckpointerAndHistoryService {
     }
   }
 
+  /** 优先通过代理图更新消息；模型或图暂时不可用时返回 false，交给检查点兜底。 */
   private async tryApplyMessagesWithGraph(
     sessionId: string,
     settings: HarnessSettings,
@@ -154,6 +157,7 @@ export class CheckpointerAndHistoryService {
     }
   }
 
+  /** 图更新失败时，直接写一条只替换消息通道的新检查点。 */
   private async putMessagesCheckpointFallback(
     checkpointer: BaseCheckpointSaver,
     sessionId: string,
@@ -187,6 +191,7 @@ export class CheckpointerAndHistoryService {
     );
   }
 
+  /** 把会话恢复到指定检查点；找不到时用事件重建的消息兜底。 */
   private async restoreCheckpointerState(
     sessionId: string,
     targetCheckpointId: string | undefined,
@@ -256,6 +261,7 @@ export class CheckpointerAndHistoryService {
     }
   }
 
+  /** 复制检查点元数据并补齐分叉所需的来源、步数和父节点。 */
   private cloneCheckpointMetadata(
     metadata?: CheckpointTuple["metadata"],
     fallbackSource: "input" | "loop" | "update" | "fork" = "fork"
@@ -268,6 +274,7 @@ export class CheckpointerAndHistoryService {
     };
   }
 
+  /** 把源会话的目标检查点复制到新会话，必要时再补上分叉处的新用户消息。 */
   private async cloneCheckpointerForFork(input: {
     sourceSessionId: string;
     targetSessionId: string;
@@ -355,6 +362,7 @@ export class CheckpointerAndHistoryService {
     }
   }
 
+  /** 手动压缩较早对话并写回检查点；有未完成的审批或澄清时拒绝压缩。 */
   async compactSession(input: {
     sessionId: string;
     focus?: string;

@@ -11,6 +11,7 @@ import type { HarnessEvent } from "@tracking-harness/protocol";
 import { createId } from "../utils/id.js";
 import { estimateMessagesTokens, extractTextContent } from "../utils/tokens.js";
 
+/** 自动压缩用的窗口、触发线和压缩后保留的消息预算。 */
 export interface CompactionThresholds {
   totalWindowTokens: number;
   thresholdTokens: number;
@@ -43,6 +44,7 @@ export function computeCompactionThresholds(input: {
   };
 }
 
+/** 自动压缩中间件需要的模型、窗口大小、静态开销和事件出口。 */
 export interface AutoCompactionMiddlewareOptions {
   model: BaseChatModel;
   totalTokens: number;

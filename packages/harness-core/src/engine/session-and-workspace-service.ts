@@ -62,6 +62,7 @@ export class SessionAndWorkspaceService {
     this.controlManager = deps.controlManager;
   }
 
+  /** 创建会话，可同时指定工作区、权限模式、模型和独立 worktree。 */
   async createSession(input: {
     id?: string;
     title?: string;
@@ -223,6 +224,7 @@ export class SessionAndWorkspaceService {
     return Math.max(ephemeralIds.length, repoPurged);
   }
 
+  /** 列出可见会话，先应用自动归档，再补上实时控制和中断状态。 */
   async listSessions(): Promise<SessionSummary[]> {
     await this.applyAutoArchivePolicy().catch(() => []);
     const list = await this.driver.persistence.sessions.list();
@@ -468,10 +470,12 @@ export class SessionAndWorkspaceService {
     };
   }
 
+  /** 返回全部会话分组，顺序沿用持久化里的排序。 */
   async listSessionGroups(): Promise<SessionGroup[]> {
     return this.driver.persistence.sessionGroups.list();
   }
 
+  /** 新建分组，可带项目说明和参考资料；只给名字时也能创建。 */
   async createSessionGroup(
     input:
       | string
@@ -508,6 +512,7 @@ export class SessionAndWorkspaceService {
     return this.driver.persistence.sessionGroups.create(group);
   }
 
+  /** 重命名分组，并让已装配的代理下次按新名称重建。 */
   async renameSessionGroup(groupId: string, name: string): Promise<SessionGroup> {
     const trimmed = name.trim();
     if (!trimmed) {
@@ -557,6 +562,7 @@ export class SessionAndWorkspaceService {
     return updated;
   }
 
+  /** 删除分组，并刷新仍引用它的会话上下文。 */
   async deleteSessionGroup(groupId: string): Promise<{ deleted: boolean }> {
     const deleted = await this.driver.persistence.sessionGroups.delete(groupId);
     if (deleted) {
@@ -568,6 +574,7 @@ export class SessionAndWorkspaceService {
     return { deleted };
   }
 
+  /** 组装会话详情；`afterSeq` 大于 0 时只返回增量事件，不重算整段上下文。 */
   async getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {
     const rawSession = await this.driver.persistence.sessions.get(sessionId);
     if (!rawSession) {
@@ -594,6 +601,7 @@ export class SessionAndWorkspaceService {
     return detail;
   }
 
+  /** 切换会话的权限模式、模型或推理强度，并立刻丢掉旧的代理实例。 */
   async updateSessionMode(input: {
     sessionId: string;
     permissionMode?: PermissionMode;
@@ -630,6 +638,7 @@ export class SessionAndWorkspaceService {
     return updated;
   }
 
+  /** 把工作区根目录切到新路径；指定会话时同步更新它的环境和 worktree 关联。 */
   async mountWorkspace(sessionId: string | undefined, rootPath: string): Promise<EnvironmentInfo> {
     const prevRoot = this.driver.fs.getRootPath();
     await this.driver.fs.setRootPath(rootPath);

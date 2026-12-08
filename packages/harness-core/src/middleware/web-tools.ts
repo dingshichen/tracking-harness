@@ -5,6 +5,7 @@ import type { ManagedWebToolsRuntimeConfig } from "@tracking-harness/protocol";
 import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 
+/** 网页工具走中控代理所需的开关、会话信息和短期令牌。 */
 export interface WebToolsMiddlewareOptions {
   webTools?: ManagedWebToolsRuntimeConfig;
   llmToken?: string;

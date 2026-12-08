@@ -79,6 +79,7 @@ function sanitizeDiagnosticText(raw: string | undefined, maxLen = 600): string |
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned;
 }
 
+/** Worker 写完文件后回报的位置、大小，以及它是过程稿还是最终交付物。 */
 export interface WorkerFileWrittenInfo {
   path: string;
   sizeBytes: number;
@@ -87,6 +88,7 @@ export interface WorkerFileWrittenInfo {
   title?: string;
 }
 
+/** 为单个工单装配隔离 Worker 时需要的目录、模型、工具和回调。 */
 export interface BuildWorkerAgentInput {
   sessionId: string;
   workDirPath: string;
@@ -104,11 +106,13 @@ export interface BuildWorkerAgentInput {
   runId: string;
 }
 
+/** 已装好的 Worker 代理，调用结束后用 `cleanup` 释放 MCP 和临时代理。 */
 export interface BuiltWorkerAgent {
   invoke(input: { messages: BaseMessage[] }, config?: Record<string, unknown>): Promise<unknown>;
   cleanup?: () => Promise<void>;
 }
 
+/** 宿主运行 Bot 所需的驱动、模型装配、回调和忙碌状态通知。 */
 export interface SuperagentAgentHostDeps {
   driver: IHarnessDriver;
   mailbox: SteeringMailbox;
@@ -264,6 +268,7 @@ function mapSandboxConnectionsToMcpServers(
   });
 }
 
+/** 在沙箱里托管一个 Bot 的常驻 Router、按工单隔离的 Worker，以及它们的后台作业。 */
 export class SuperagentAgentHost {
   private readonly routers = new Map<string, RouterSessionState>();
   private readonly workers = new Map<string, WorkerSessionState>();
@@ -276,6 +281,7 @@ export class SuperagentAgentHost {
     this.callbackClient = deps.callbackClient ?? createHttpSuperagentCallbackClient();
   }
 
+  /** 记录一条已脱敏的 Bot 诊断，供沙箱状态页查看最近发生了什么。 */
   private recordTrace(input: {
     role: BotSandboxTraceEvent["role"];
     level: BotSandboxTraceEvent["level"];
@@ -431,6 +437,7 @@ export class SuperagentAgentHost {
     return { routers, workers, backgroundJobs, recentEvents };
   }
 
+  /** 把一条输入交给 Bot 的常驻 Router；重复投递会被直接去重。 */
   async deliverToRouter(
     req: SandboxRouterDeliverRequest,
     managedContext?: ManagedRuntimeContext
@@ -488,6 +495,7 @@ export class SuperagentAgentHost {
     return { accepted: true };
   }
 
+  /** 为工单启动隔离 Worker，并把它的任务目录和初始输入准备好。 */
   async launchWorker(
     req: SandboxWorkerLaunchRequest,
     managedContext?: ManagedRuntimeContext
@@ -582,6 +590,7 @@ export class SuperagentAgentHost {
     return { accepted: true, ...(deduplicated ? { deduplicated: true } : {}) };
   }
 
+  /** 向正在执行的 Worker 追加输入；派工编号不匹配时拒绝，避免串到别的任务。 */
   async deliverToWorker(
     req: SandboxWorkerDeliverRequest,
     managedContext?: ManagedRuntimeContext
@@ -710,6 +719,7 @@ export class SuperagentAgentHost {
     return { stopped: false };
   }
 
+  /** 停止指定 Worker 和它的后台作业；旧派工的迟到停止指令不会误伤新任务。 */
   async stopWorker(req: SandboxWorkerStopRequest): Promise<{ stopped: boolean }> {
     const state = this.workers.get(req.sessionId);
     if (!state) return { stopped: false };
@@ -744,6 +754,7 @@ export class SuperagentAgentHost {
     return { stopped: true };
   }
 
+  /** 停止全部 Router、Worker 和后台作业，最多等待给定时间。 */
   async shutdownAll(timeoutMs = 10_000): Promise<void> {
     for (const r of this.routers.values()) {
       r.controller?.abort();
@@ -766,6 +777,7 @@ export class SuperagentAgentHost {
     }
   }
 
+  /** 把工单附件写进该任务自己的目录，路径不合法的附件会被跳过。 */
   private async stageWorkerAttachments(
     workDirRelative: string,
     attachments?: SandboxWorkerLaunchRequest["attachments"]
@@ -790,6 +802,7 @@ export class SuperagentAgentHost {
     }
   }
 
+  /** 给 Router 准备会自动续期的短期令牌，新令牌只留在这次会话状态里。 */
   private createRouterTokenResolver(state: RouterSessionState): GatewayTokenResolver {
     const refreshCallback = this.callbackClient.refreshToken?.bind(this.callbackClient);
     return createAutoRefreshingTokenResolver({
@@ -816,6 +829,7 @@ export class SuperagentAgentHost {
     });
   }
 
+  /** 给 Worker 准备按工单续期的短期令牌，避免长任务做到一半鉴权失效。 */
   private createWorkerTokenResolver(state: WorkerSessionState): GatewayTokenResolver {
     const refreshCallback = this.callbackClient.refreshToken?.bind(this.callbackClient);
     return createAutoRefreshingTokenResolver({
@@ -850,12 +864,14 @@ export class SuperagentAgentHost {
     });
   }
 
+  /** 这个会话还有待处理的插话或下一回合消息。 */
   private hasQueuedWork(sessionId: string): boolean {
     return (
       this.deps.mailbox.hasPendingStep(sessionId) || this.deps.mailbox.hasPendingTurn(sessionId)
     );
   }
 
+  /** 使用驱动提供的检查点存储，没有时退回进程内存储。 */
   private getCheckpointer(): BaseCheckpointSaver {
     return (
       (this.deps.driver.persistence.checkpointer as BaseCheckpointSaver | undefined) ??
@@ -863,6 +879,7 @@ export class SuperagentAgentHost {
     );
   }
 
+  /** 开始消费 Router 收件箱，空闲后自动停，再来新消息时重新拉起。 */
   private startRouterLoop(state: RouterSessionState): void {
     state.running = true;
     this.deps.onActivityChange?.();
@@ -1034,6 +1051,7 @@ export class SuperagentAgentHost {
     state.loopPromise = loop;
   }
 
+  /** 开始消费 Worker 收件箱，并把完成、失败或等待后台作业的事实回报中控。 */
   private startWorkerLoop(state: WorkerSessionState): void {
     state.running = true;
     state.settling = false;
@@ -1330,6 +1348,7 @@ export class SuperagentAgentHost {
     state.loopPromise = loop;
   }
 
+  /** 后台作业结束后把摘要送回原 Worker；作业所属派工已经换掉时直接丢弃。 */
   private handleBackgroundJobCompletion(
     state: WorkerSessionState,
     completion: BackgroundJobCompletion
@@ -1364,6 +1383,7 @@ export class SuperagentAgentHost {
     }
   }
 
+  /** 主回合先结束，留一段时间等后台作业；超时仍未结束就统一停掉。 */
   private enterSettling(state: WorkerSessionState): void {
     state.settling = true;
     this.clearSettleTimer(state);
@@ -1390,6 +1410,7 @@ export class SuperagentAgentHost {
     state.settleTimer.unref?.();
   }
 
+  /** 取消等待后台作业的计时器，避免停止后仍触发收尾。 */
   private clearSettleTimer(state: WorkerSessionState): void {
     if (state.settleTimer) {
       clearTimeout(state.settleTimer);

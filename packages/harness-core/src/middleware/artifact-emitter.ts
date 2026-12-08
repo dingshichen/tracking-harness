@@ -33,6 +33,7 @@ export function buildArtifactVersionMap(events: readonly HarnessEventEnvelope[])
   return versions;
 }
 
+/** 产物中间件把已有文件登记为最终交付物时调用的校验回调。 */
 export interface ArtifactEmitterMiddlewareOptions {
   /**
    * 显式将工作区/任务目录中已存在的文件声明为本回合交付终稿（`deliveryRole: "final"`）。

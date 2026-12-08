@@ -29,6 +29,7 @@ function tryParseJsonRecord(raw: string): Record<string, unknown> | null {
   }
 }
 
+/** 测试用假模型的脚本回复；不给脚本时按输入稳定生成可重复结果。 */
 export interface DeterministicMockChatModelOptions extends BaseChatModelParams {
   modelName?: string;
   disableReasoning?: boolean;
@@ -164,6 +165,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
     return "deterministic-mock";
   }
 
+  /** 记住当前可用工具名，后续脚本或默认回复可以按这些名字发起调用。 */
   override bindTools(
     tools: BindToolsInput[],
     _kwargs?: Record<string, unknown>
@@ -186,6 +188,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
     return clone;
   }
 
+  /** 生成一条确定性回复；调用被取消时立刻以中止错误结束。 */
   async _generate(
     messages: BaseMessage[],
     options: this["ParsedCallOptions"],
@@ -341,6 +344,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
     }
   }
 
+  /** 取出下一条脚本回复，并按配置决定要不要带上推理文本。 */
   private resolveNextResponse(messages: BaseMessage[]): {
     content: string;
     reasoning?: string;
@@ -355,6 +359,7 @@ export class DeterministicMockChatModel extends BaseChatModel {
     return raw;
   }
 
+  /** 有脚本时按顺序循环使用；没有脚本时根据用户输入生成稳定的占位回复。 */
   private resolveRawResponse(messages: BaseMessage[]): {
     content: string;
     reasoning?: string;
@@ -1644,5 +1649,6 @@ export class DeterministicMockChatModel extends BaseChatModel {
   }
 }
 
+/** 继续导出工具类型，避免测试和调用方再从 LangChain 深层路径引入。 */
 export type { StructuredToolInterface };
 export { createId };

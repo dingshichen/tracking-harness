@@ -50,6 +50,7 @@ export class ModelAndCatalogService {
     return this.modelFactoryOptions;
   }
 
+  /** 向供应商拉取可选模型，并用本地目录补上展示名称和能力信息。 */
   async fetchProviderModels(input: {
     providerId?: string;
     type?: LlmProviderId;
@@ -92,6 +93,7 @@ export class ModelAndCatalogService {
     return { models: enrichDiscoveredModels(models, catalog.entries, type) };
   }
 
+  /** 优先读已同步的模型目录，缓存为空时退回内置目录。 */
   private async loadLocalModelCatalog(): Promise<{
     entries: ModelCatalogEntry[];
     syncStatus: ModelCatalogSyncStatus;
@@ -122,11 +124,13 @@ export class ModelAndCatalogService {
     };
   }
 
+  /** 按关键字和筛选条件返回本地模型目录。 */
   async listModelCatalog(query?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {
     const { entries, syncStatus } = await this.loadLocalModelCatalog();
     return queryModelCatalog(entries, query, syncStatus);
   }
 
+  /** 从外部模型源重新同步目录并覆盖本地缓存。 */
   async syncModelCatalog(): Promise<{ syncStatus: ModelCatalogSyncStatus; total: number }> {
     const { entries, syncStatus } = await fetchExternalModelCatalog({
       fetchImpl: this.modelFactoryOptions.fetchImpl
@@ -138,6 +142,7 @@ export class ModelAndCatalogService {
     return { syncStatus, total: entries.length };
   }
 
+  /** 用模型编号或别名在目录里找最接近的候选项。 */
   async matchModelCatalog(input: {
     modelKey: string;
     providerType?: LlmProviderId;

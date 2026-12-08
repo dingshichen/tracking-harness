@@ -29,6 +29,7 @@ const ClarifyingInputSchema = z.object({
     .min(1)
 });
 
+/** 暂停执行后展示给用户的澄清卡片，答案会原样恢复给模型。 */
 export interface ClarificationInterruptPayload {
   kind: "clarification";
   title: string;

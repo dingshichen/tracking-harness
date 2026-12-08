@@ -13,19 +13,23 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import { FILE_EDIT_TOOLS, isReadOnlyMcpResourceTool } from "@tracking-harness/protocol";
 import { extractTextContent } from "../utils/tokens.js";
 
+/** 自动模式对一次工具调用的结论：直接放行，或升级成人工确认。 */
 export type AutoPermissionDecision = "allow" | "ask";
 
+/** 自动结论来自固定规则、模型判断，还是模型不可用时的保守兜底。 */
 export type AutoPermissionRiskSource =
   | "static_rule"
   | "llm_classifier"
   | "classifier_fallback";
 
+/** 一次自动权限判断的结论、依据和可展示给用户的原因。 */
 export interface AutoPermissionClassification {
   decision: AutoPermissionDecision;
   source: AutoPermissionRiskSource;
   reason?: string;
 }
 
+/** 评估自动权限时能看到的工具、参数、最近用户目标和可选分类模型。 */
 export interface EvaluateAutoToolPermissionOptions {
   toolName: string;
   args: Record<string, unknown>;

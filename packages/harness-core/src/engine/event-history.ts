@@ -19,6 +19,7 @@ import { EXIT_PLAN_MODE_TOOL_NAME } from "../middleware/plan-mode.js";
 import { aggregateTokenUsageFromEvents, extractTextContent } from "../utils/tokens.js";
 import type { RestoredInterruptedTurnState } from "./engine-types.js";
 
+/** 按回退事件裁掉被撤销的历史，得到用户现在仍能看到的事件序列。 */
 export function resolveEffectiveEvents(
   events: readonly HarnessEventEnvelope[]
 ): HarnessEventEnvelope[] {
@@ -34,6 +35,7 @@ export function resolveEffectiveEvents(
   return effective;
 }
 
+/** 找到当前有效历史里最后一条用户消息，用来定位正在进行的回合。 */
 export function findLastUserMessageId(
   events: readonly HarnessEventEnvelope[]
 ): string | undefined {
@@ -46,6 +48,7 @@ export function findLastUserMessageId(
   return undefined;
 }
 
+/** 取最近一次已记录的检查点，作为续跑或回放的起点。 */
 export function findLatestCheckpointId(
   events: readonly HarnessEventEnvelope[]
 ): string | undefined {
@@ -58,6 +61,7 @@ export function findLatestCheckpointId(
   return undefined;
 }
 
+/** 从一条用户消息往后找本回合结束序号，停在下一条用户消息之前。 */
 export function findTurnEndSeq(
   events: readonly HarnessEventEnvelope[],
   anchorIdx: number
@@ -78,6 +82,7 @@ export function findTurnEndSeq(
   return events[endIdx]!.seq;
 }
 
+/** 返回本回合最后一个事件的下标，供切片重放时包含完整边界。 */
 export function findTurnBoundaryEndIndex(
   events: readonly HarnessEventEnvelope[],
   userIdx: number
@@ -90,6 +95,7 @@ export function findTurnBoundaryEndIndex(
   return endIdx;
 }
 
+/** 由消息编号反查它所属用户回合的起点；助手消息会回溯到前面的用户消息。 */
 export function findTurnUserEventIndex(
   events: readonly HarnessEventEnvelope[],
   messageId: string,
@@ -129,6 +135,7 @@ export function findTurnUserEventIndex(
   return -1;
 }
 
+/** 事件日志里没有原始模型消息时，用用户事件拼出可继续对话的人类消息。 */
 export function buildFallbackHumanMessage(
   ev: Extract<HarnessEvent, { type: "message.user" }>
 ): HumanMessage {
@@ -139,6 +146,7 @@ export function buildFallbackHumanMessage(
   return new HumanMessage({ id: ev.messageId, content });
 }
 
+/** 把有效事件还原成模型可消费的人类与助手消息，不含工具过程细节。 */
 export function reconstructChatHistoryMessages(
   events: readonly HarnessEventEnvelope[]
 ): BaseMessage[] {
@@ -154,6 +162,7 @@ export function reconstructChatHistoryMessages(
   return out;
 }
 
+/** 把工具结果整理成事件里可读的文本；图片等二进制只保留类型和大小。 */
 export function formatToolMessageResultForEvent(content: unknown): string {
   const text = extractTextContent(content);
   if (text) return text;
@@ -190,6 +199,7 @@ export function formatToolMessageResultForEvent(content: unknown): string {
   return "";
 }
 
+/** 按工具名归到文件、命令、浏览器、MCP 等类别，供时间线和权限展示使用。 */
 export function classifyToolCategory(toolName: string): ToolCategory {
   if (["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"].includes(toolName)) {
     return "filesystem";
@@ -203,6 +213,7 @@ export function classifyToolCategory(toolName: string): ToolCategory {
   return "system";
 }
 
+/** 从会话摘要和事件日志组装详情：待办、差异、产物、检查点和用量都在这里还原。 */
 export function reconstructSessionDetail(
   session: SessionSummary,
   events: HarnessEventEnvelope[],

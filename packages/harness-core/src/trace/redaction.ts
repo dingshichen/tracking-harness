@@ -10,6 +10,7 @@ const GITHUB_TOKEN_RE = /\b(?:(gh[pousr])_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9
 const JSON_SECRET_FIELD_RE =
   /("(?:api[-_]?key|secret|password|passwd|access[-_]?token|refresh[-_]?token|auth[-_]?token|webhook[-_]?secret|x-api-key|x-goog-api-key|x-harness-internal-token|authorization)"\s*:\s*")([^"]{6,})(")/gi;
 
+/** 脱敏并裁剪后的追踪文本，同时保留原文是否被截断。 */
 export interface TruncatedTraceText {
   text: string;
   truncated: boolean;

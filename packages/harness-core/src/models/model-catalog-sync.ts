@@ -12,7 +12,9 @@ import type {
 } from "@tracking-harness/protocol";
 import { BUILTIN_MODEL_CATALOG } from "./builtin-model-catalog.js";
 
+/** 同步公开模型目录时默认使用的 models.dev 地址。 */
 export const DEFAULT_MODELS_DEV_URL = "https://models.dev/api.json";
+/** 同步公开模型目录时默认使用的 OpenRouter 地址。 */
 export const DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/models";
 
 const EFFORT_ORDER: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];

@@ -548,6 +548,7 @@ export class SettingsAndPolicyService {
     };
   }
 
+  /** 读取工作区里的项目 MCP 配置；文件损坏时返回问题而不是让整个设置加载失败。 */
   async loadWorkspaceMcp(
     workspaceRoot = this.driver.fs.getRootPath()
   ): Promise<WorkspaceMcpLoadResult> {
@@ -583,6 +584,7 @@ export class SettingsAndPolicyService {
     }
   }
 
+  /** 读取这个工作区对项目 MCP 的本地启停和参数覆盖。 */
   async getProjectMcpOverrides(
     workspaceRoot = this.driver.fs.getRootPath()
   ): Promise<Record<string, ProjectMcpLocalOverride>> {
@@ -600,6 +602,7 @@ export class SettingsAndPolicyService {
     return raw as Record<string, ProjectMcpLocalOverride>;
   }
 
+  /** 保存项目 MCP 覆盖；覆盖被清空时直接删掉这条记录。 */
   async saveProjectMcpOverrides(
     workspaceRoot: string,
     overrides: Record<string, ProjectMcpLocalOverride>
@@ -614,6 +617,7 @@ export class SettingsAndPolicyService {
     });
   }
 
+  /** 把项目 MCP 和用户连接器合并；云端沙箱不读取工作区自定义连接。 */
   async mergeWorkspaceMcpIntoSettings(
     settings: HarnessSettings,
     workspaceRoot = this.driver.fs.getRootPath(),
@@ -645,6 +649,7 @@ export class SettingsAndPolicyService {
     };
   }
 
+  /** 返回引擎内部使用的完整设置，包含尚未对客户端脱敏的字段。 */
   async getRawSettings(
     workspaceRoot = this.driver.fs.getRootPath(),
     overrideCtx?: ManagedRuntimeContext | null
@@ -657,6 +662,7 @@ export class SettingsAndPolicyService {
     return this.mergeWorkspaceMcpIntoSettings(withCatalog, workspaceRoot, overrideCtx);
   }
 
+  /** 新会话默认是否允许其他窗口远程接手，没配过时使用产品默认值。 */
   async resolveDefaultAllowRemoteControl(): Promise<boolean> {
     const saved = await this.driver.persistence.settings.get();
     const settings = saved
@@ -665,6 +671,7 @@ export class SettingsAndPolicyService {
     return settings.worktreePreferences?.defaultAllowRemoteControl ?? DEFAULT_ALLOW_REMOTE_CONTROL;
   }
 
+  /** 返回给客户端的设置：密钥已脱敏，过期的详细追踪也会显示为关闭。 */
   async getSettings(): Promise<HarnessSettings> {
     const raw = await this.getRawSettings();
     if (raw.tracePolicy?.enabled) {
@@ -683,6 +690,7 @@ export class SettingsAndPolicyService {
     return this.redactSettingsForClient(raw);
   }
 
+  /** 合并并校验设置补丁，组织托管项和云端沙箱限制不会被本地补丁绕过。 */
   async updateSettings(patch: HarnessSettingsPatch): Promise<HarnessSettings> {
     const savedRaw = await this.driver.persistence.settings.get();
     const current = savedRaw

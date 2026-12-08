@@ -23,20 +23,35 @@ import type { EngineActivitySnapshot } from "./engine-types.js";
  */
 export class SessionRuntimeState {
   readonly driver: IHarnessDriver;
+  /** 运行中插话的收件箱，下一轮模型调用前会取出并注入。 */
   readonly steeringMailbox = new SteeringMailbox();
+  /** 每个正在执行的会话对应一个中止控制器，用户停止时用它打断模型流。 */
   readonly activeAbortControllers = new Map<string, AbortController>();
+  /** 已为会话编译好的代理图，同一会话复用，设置变化时会重建。 */
   readonly activeAgents = new Map<string, DeepAgent>();
+  /** 记录本会话已经读过的文件版本，避免模型按过期行号去改文件。 */
   readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
+  /** 用户在本会话里记住的允许工具，后续同类调用不再重复询问。 */
   readonly sessionAllowedTools = new Map<string, Set<string>>();
+  /** 尚未结束的工具审批请求，按会话暂存，恢复时按中断编号取回。 */
   readonly sessionApprovalCaches = new Map<string, Map<string, ToolApprovalInterruptPayload>>();
+  /** 会话当前实时权限模式，优先于持久化设置，规划模式切换后立刻生效。 */
   readonly sessionLivePermissionModes = new Map<string, PermissionMode>();
+  /** 正在尝试领取控制权的会话，避免两个客户端同时抢到写权限。 */
   readonly controlClaimingRuns = new Set<string>();
+  /** 已经接受请求、图还没真正跑起来的会话，空闲判断时也算忙碌。 */
   readonly startingRuns = new Set<string>();
+  /** 等待全部执行结束的回调，关停或测试收尾时用。 */
   readonly idleWaiters = new Set<() => void>();
+  /** 每个会话串行写事件的队列，保证序号和最后序号不会被并发打乱。 */
   readonly emitQueues = new Map<string, Promise<void>>();
+  /** 已删除的会话，后续迟到的事件不再落库。 */
   readonly deletedSessionIds = new Set<string>();
+  /** 由例行任务创建的会话，用来区分普通对话和自动触发。 */
   readonly routineRunIds = new Set<string>();
+  /** 正在记录的执行追踪器，回合中断后续跑时继续写同一条追踪。 */
   readonly activeRunTracers = new Map<string, RunExecutionTracer>();
+  /** 驱动没有提供检查点存储器时使用的内存实现。 */
   readonly fallbackCheckpointer = new MemorySaver();
 
   private getPendingInterruptCount?: () => number;
@@ -141,6 +156,7 @@ export class SessionRuntimeState {
     );
   }
 
+  /** 删除会话对应的检查点线程；存储器不支持删除时静默跳过。 */
   async deleteCheckpointerThread(sessionId: string): Promise<void> {
     const checkpointer = this.getActiveCheckpointer() as BaseCheckpointSaver & {
       deleteThread?: (threadId: string) => Promise<void>;
@@ -187,10 +203,12 @@ export class SessionRuntimeState {
     return task;
   }
 
+  /** 等这个会话已经排队的事件全部写完，再改状态，避免后写的事件覆盖先写的序号。 */
   async flushEmits(sessionId: string): Promise<void> {
     await (this.emitQueues.get(sessionId) ?? Promise.resolve());
   }
 
+  /** 按会话状态机推进状态，并补一条状态事件；状态没变时不重复写。 */
   async transitionStatus(
     sessionId: string,
     runId: string,
@@ -252,6 +270,7 @@ export class SessionRuntimeState {
     }
   }
 
+  /** 等到没有回合、启动中的任务和 Bot 调用，超时返回 false。 */
   async waitForIdle(timeoutMs = 300_000): Promise<boolean> {
     if (!this.hasInFlightExecution()) {
       await Promise.allSettled(Array.from(this.emitQueues.values()));

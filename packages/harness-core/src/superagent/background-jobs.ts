@@ -1,16 +1,12 @@
 import type { IHarnessDriver, IShellDriver } from "@tracking-harness/protocol";
 import { createId } from "../utils/id.js";
 
-/**
- * Worker 异步 ReAct 后台任务管理器（start / stop / list）：
- * - 调用 start 立即返回 { jobId, status: "started" }，不阻塞当前推理回合；
- * - 后台执行完毕后将截断后的摘要 + 完整日志路径作为新事件消息回投给所属 Worker 会话；
- * - 支持单任务终止与 Assignment 结束时全量清理，防止孤儿进程。
- * @author ding.shichen
- */
+/** 后台作业是一条 shell 命令，还是一次不阻塞主回合的子代理调用。 */
 export type BackgroundJobKind = "shell" | "subagent";
+/** 后台作业当前是还在跑、已经完成、失败，还是被主动停掉。 */
 export type BackgroundJobStatus = "running" | "completed" | "failed" | "stopped";
 
+/** 一条后台命令或子代理作业的状态、日志位置和可供界面展示的摘要。 */
 export interface BackgroundJobRecord {
   jobId: string;
   sessionId: string;
@@ -25,6 +21,7 @@ export interface BackgroundJobRecord {
   error?: string;
 }
 
+/** 作业结束时交回 Worker 的记录，以及可以直接注入对话的结果文本。 */
 export interface BackgroundJobCompletion {
   job: BackgroundJobRecord;
   messageText: string;
@@ -50,6 +47,7 @@ interface InternalJobEntry {
   controller: AbortController;
 }
 
+/** 管理 Worker 的后台作业：立即启动、单独停止，并在任务结束时清理全部作业。 */
 export class SuperagentBackgroundJobManager {
   private readonly jobsBySession = new Map<string, Map<string, InternalJobEntry>>();
 
@@ -271,6 +269,7 @@ export class SuperagentBackgroundJobManager {
     return count;
   }
 
+  /** 取出或创建某个会话自己的作业表，不同工单的作业不会混在一起。 */
   private ensureBucket(sessionId: string): Map<string, InternalJobEntry> {
     let bucket = this.jobsBySession.get(sessionId);
     if (!bucket) {

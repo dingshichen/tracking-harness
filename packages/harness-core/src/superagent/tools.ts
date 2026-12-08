@@ -154,6 +154,7 @@ function formatToolResult(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** 一次领域工具调用的耗时和成败，用于诊断，不包含参数里的敏感内容。 */
 export interface SuperagentToolCallTrace {
   tool: string;
   ok: boolean;
@@ -162,6 +163,7 @@ export interface SuperagentToolCallTrace {
   error?: string;
 }
 
+/** 创建 Router 可调用的领域工具，所有写入最终都回到中控。 */
 export function createRouterTools(deps: {
   callback: SuperagentCallbackConfig;
   client: SuperagentCallbackClient;
@@ -246,6 +248,7 @@ export function createRouterTools(deps: {
   ];
 }
 
+/** 创建 Worker 的汇报、后台作业和交付工具，并限制它只能操作自己的工单。 */
 export function createWorkerTools(deps: {
   callback: SuperagentCallbackConfig;
   ticketId: string;

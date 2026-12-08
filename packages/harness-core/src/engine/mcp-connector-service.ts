@@ -68,6 +68,7 @@ export class McpConnectorService {
     );
   }
 
+  /** 把云端 MCP 的授权失效上报给中控，本地没有网关时什么也不做。 */
   async reportCloudConnectionExpired(
     mcpServerId: string,
     reason: string,
@@ -595,6 +596,7 @@ export class McpConnectorService {
     return result;
   }
 
+  /** 按调用方给出的编号找到 MCP，并拦住云端沙箱里不允许的自定义连接。 */
   private resolveMcpServerForRpc(
     raw: HarnessSettings,
     serverId: string,

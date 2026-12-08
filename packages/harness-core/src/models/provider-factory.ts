@@ -30,6 +30,7 @@ import {
   sleepWithAbort
 } from "../utils/resilient-gateway-fetch.js";
 
+/** 模型首包前遇到瞬时过载或网关抖动时的退避参数，测试可以替换等待和随机数。 */
 export interface TransientModelRetryOptions {
   /** 最大重试次数（不含首次尝试），默认 4 次（中控网关模式默认 6 次）。 */
   maxRetries?: number;
@@ -47,6 +48,7 @@ export interface TransientModelRetryOptions {
   randomImpl?: () => number;
 }
 
+/** 创建模型时可替换的环境读取、网络实现、网关重试和动态令牌。 */
 export interface ModelFactoryOptions {
   envLookup?: (key: string) => string | undefined;
   mockModelFactory?: (config: ModelConfig) => BaseChatModel;
@@ -61,6 +63,7 @@ export interface ModelFactoryOptions {
   resolveGatewayToken?: GatewayTokenResolver;
 }
 
+/** 向供应商列举模型时需要的协议类型和连接信息。 */
 export interface FetchProviderModelsInput {
   type: LlmProviderId;
   baseUrl?: string;
@@ -1120,6 +1123,7 @@ function syncExplicitVisionProfile(model: BaseChatModel, config: ModelConfig): v
   });
 }
 
+/** 按供应商和模型配置创建可对话模型，网关调用会自动带上重试和令牌续期。 */
 export function createChatModel(
   config: ModelConfig,
   options: ModelFactoryOptions = {}

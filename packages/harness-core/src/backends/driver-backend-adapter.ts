@@ -38,6 +38,7 @@ import {
 } from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
 
+/** 用内容哈希标记文本版本，文件变了就能发现按旧行号修改已经失效。 */
 export function textContentRevision(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
@@ -183,6 +184,7 @@ export async function normalizeWorkspaceVirtualPath(
   return normalized;
 }
 
+/** 工作区后端的可选路径修正，主要用来去掉模型重复拼上的虚拟前缀。 */
 export interface DriverSandboxBackendOptions {
   /** 当 fsDriver 根已隔离在子目录（如 Worker `/work/<shortName>`）时，自动剥离模型重复拼接的前缀。 */
   stripVirtualPrefix?: string;
@@ -221,6 +223,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     });
   }
 
+  /** 列出工作区目录，路径会先收成虚拟根下的安全路径。 */
   async ls(dirPath: string): Promise<LsResult> {
     try {
       const normalized = await this.normalizePath(dirPath, { allowWorkspaceAlias: true });
@@ -237,6 +240,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     }
   }
 
+  /** 按行窗口读取文本；图片和 PDF 等二进制文件改走原始字节。 */
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
       const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
@@ -300,6 +304,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     return null;
   }
 
+  /** 读取完整文件数据和修改时间，二进制文件不会被当成文本拆行。 */
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
       const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
@@ -391,6 +396,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     );
   }
 
+  /** 覆盖写入文本；这里不再接受 `/workspace` 别名，避免写到错误根目录。 */
   async write(filePath: string, content: string): Promise<WriteResult> {
     const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: false });
     const res = await this.fsDriver.write(normalized, content);
@@ -401,6 +407,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     };
   }
 
+  /** 在驱动支持时做一次读改写；不支持的驱动会明确返回错误。 */
   async mutateText(filePath: string, prepare: PrepareTextFileMutation): Promise<WriteResult> {
     const mutate = this.fsDriver.mutateText;
     if (!mutate) return { error: "Text mutation is not supported by this driver." };
@@ -408,6 +415,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     return { ...res, filesUpdate: null };
   }
 
+  /** 按唯一文本片段替换工作区文件，重复片段默认要求显式全部替换。 */
   async edit(
     filePath: string,
     oldString: string,
@@ -424,6 +432,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     };
   }
 
+  /** 在工作区里按正则搜索，优先使用带截断信息的驱动实现。 */
   async grep(
     pattern: string,
     path?: string | null,
@@ -488,6 +497,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     };
   }
 
+  /** 按 glob 查找工作区文件，结果保持虚拟路径。 */
   async glob(pattern: string, path = "/"): Promise<GlobResult> {
     try {
       const normalized = await this.normalizePath(path, { allowWorkspaceAlias: true });
@@ -525,6 +535,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     };
   }
 
+  /** 在当前工作区根目录执行命令，并带回退出码和截断标记。 */
   async execute(command: string): Promise<ExecuteResponse> {
     const result = await this.shellDriver.execute(command, {
       cwd: this.fsDriver.getRootPath()
@@ -537,6 +548,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   }
 }
 
+/** 技能虚拟目录需要的列举和读取能力，写入不经过这里。 */
 export interface SkillsBackendSource {
   listSkills: () => Promise<SkillSummary[]>;
   listSkillEntries?: (relativePath: string) => Promise<FileEntryInfo[] | null>;
@@ -600,6 +612,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   constructor(private readonly source: SkillsBackendSource) {}
 
+  /** 展开技能目录里的文件，限制深度和数量，避免一次枚举失控。 */
   private async collectSkillFiles(
     skills: readonly SkillSummary[],
     filterSkillId?: string
@@ -662,6 +675,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     return collected;
   }
 
+  /** 列出技能根目录或某个技能下的文件，越界路径直接拒绝。 */
   async ls(dirPath: string): Promise<LsResult> {
     try {
       if (hasUnsafeVirtualPath(dirPath)) {
@@ -717,6 +731,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 分页读取技能文件，并先把换行和 BOM 收成稳定文本。 */
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
       if (hasUnsafeVirtualPath(filePath)) {
@@ -741,6 +756,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 读取一份完整技能文件；找不到时返回错误而不是空内容。 */
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
       if (hasUnsafeVirtualPath(filePath)) {
@@ -765,6 +781,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 批量导出技能文件字节，单个失败不会影响其余文件。 */
   async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
     return Promise.all(
       paths.map(async (rawPath): Promise<FileDownloadResponse> => {
@@ -790,6 +807,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     );
   }
 
+  /** 技能目录只读，写入请求一律拒绝。 */
   async write(filePath: string): Promise<WriteResult> {
     return {
       error: "Skills directory is read-only",
@@ -798,6 +816,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     };
   }
 
+  /** 技能目录只读，局部编辑请求一律拒绝。 */
   async edit(filePath: string): Promise<EditResult> {
     return {
       error: "Skills directory is read-only",
@@ -807,6 +826,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     };
   }
 
+  /** 只在技能文件正文里搜索，不把搜索扩大到工作区。 */
   async grep(
     pattern: string,
     targetPath?: string | null,
@@ -868,6 +888,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 在虚拟技能树里按 glob 找文件。 */
   async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {
     try {
       if (hasUnsafeVirtualPath(targetPath)) {
@@ -906,6 +927,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
   }
 }
 
+/** 托管记忆文件的列举、读取，以及可选的写回能力。 */
 export interface MemoriesBackendSource {
   listMemoryFiles: () => Promise<MemoryFileSummary[]>;
   readMemoryFile: (memoryPath: string) => Promise<string | null>;
@@ -950,11 +972,13 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     private readonly fallback: BackendProtocolV2
   ) {}
 
+  /** 这份托管记忆当前是否启用；停用后读写都应当看不到它。 */
   private async isEnabledManagedPath(canonicalPath: string): Promise<boolean> {
     const active = await this.source.listMemoryFiles();
     return active.some((item) => item.path === canonicalPath);
   }
 
+  /** 判断路径属于托管记忆，而不是可以交给普通存储的自由记忆。 */
   private async isManagedMemoryRoute(canonicalPath: string): Promise<boolean> {
     if (MANAGED_MEMORY_VIRTUAL_PATHS.has(canonicalPath)) {
       return true;
@@ -963,6 +987,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     return active.some((item) => item.path === canonicalPath);
   }
 
+  /** 列出记忆目录，托管文件和普通存储里的记忆会合并去重。 */
   async ls(dirPath: string): Promise<LsResult> {
     try {
       const normalized = normalizePosixPath(dirPath);
@@ -987,6 +1012,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 读取记忆正文；托管文件停用时明确报错，其余交给后备存储。 */
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
       const canonical = toCanonicalMemoryPath(filePath);
@@ -1013,6 +1039,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 读取完整记忆文件，托管路径和普通记忆走各自的数据源。 */
   async readRaw(filePath: string): Promise<ReadRawResult> {
     try {
       const canonical = toCanonicalMemoryPath(filePath);
@@ -1040,6 +1067,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 批量导出记忆文件，停用或缺失的条目单独返回失败。 */
   async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
     return Promise.all(
       paths.map(async (rawPath): Promise<FileDownloadResponse> => {
@@ -1078,6 +1106,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     );
   }
 
+  /** 写回记忆；托管文件没有写能力时拒绝，不悄悄落到后备存储。 */
   async write(filePath: string, content: string): Promise<WriteResult> {
     const canonical = toCanonicalMemoryPath(filePath);
     if (await this.isManagedMemoryRoute(canonical)) {
@@ -1094,6 +1123,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     return this.fallback.write(filePath, content);
   }
 
+  /** 局部修改记忆，托管文件仍要求片段唯一，避免误改多处。 */
   async edit(
     filePath: string,
     oldString: string,
@@ -1152,6 +1182,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     return this.fallback.edit(filePath, oldString, newString, replaceAll);
   }
 
+  /** 同时搜索托管记忆和后备存储，并在达到数量上限时截断。 */
   async grep(
     pattern: string,
     targetPath?: string | null,
@@ -1197,6 +1228,7 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  /** 在两类记忆里按 glob 查找，同路径只保留一份。 */
   async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {
     const active = await this.source.listMemoryFiles();
     const regex = globToRegExp(pattern);

@@ -9,6 +9,7 @@ import {
 } from "@tracking-harness/protocol";
 import { redactSensitiveText } from "../trace/redaction.js";
 
+/** 为一条 GitHub Git 代理登记动态认证、失效上报和上游地址。 */
 export interface GitHubGitProxyRouteOptions {
   /** 动态解析当前用户 GitHub 认证头（如 `Bearer xxx`），仅在代理进程内存中使用。 */
   resolveAuthHeader: () => Promise<string | null>;
@@ -20,6 +21,7 @@ export interface GitHubGitProxyRouteOptions {
   fetchImpl?: typeof fetch;
 }
 
+/** 已登记的本地 Git 代理地址，用完后调用 `dispose` 释放这条路由。 */
 export interface GitHubGitProxyRouteHandle {
   routeKey: string;
   /** 形如 `http://127.0.0.1:<port>/gh-git/<routeKey>`（不含尾斜杠）。 */
@@ -112,6 +114,7 @@ export class GitHubGitProxy {
   private boundPort: number | null = null;
   private readonly routes = new Map<string, ActiveGitProxyRoute>();
 
+  /** 确保本机回环代理已经监听，多个路由共用同一个临时端口。 */
   private async ensureListening(): Promise<number> {
     if (this.boundPort !== null && this.server?.listening) {
       return this.boundPort;
@@ -149,6 +152,7 @@ export class GitHubGitProxy {
     return this.listenPromise;
   }
 
+  /** 所有路由都释放后关闭监听，避免空代理一直占着端口。 */
   private async maybeStopServerIfIdle(): Promise<void> {
     if (this.routes.size > 0 || !this.server) return;
     const srv = this.server;
@@ -160,6 +164,7 @@ export class GitHubGitProxy {
     });
   }
 
+  /** 为一次运行登记随机路由，调用方拿到的地址里不包含 GitHub 凭据。 */
   async registerRoute(options: GitHubGitProxyRouteOptions): Promise<GitHubGitProxyRouteHandle> {
     const { baseUrl, origin } = normalizeUpstreamGitBaseUrl(options.upstreamBaseUrl);
     const routeKey = crypto.randomBytes(24).toString("hex");
@@ -192,11 +197,13 @@ export class GitHubGitProxy {
     };
   }
 
+  /** 清掉全部路由并关闭代理，进程退出或引擎停止时使用。 */
   async close(): Promise<void> {
     this.routes.clear();
     await this.maybeStopServerIfIdle();
   }
 
+  /** 只转发合法的 Git 读写路径，并在上游拒绝认证时上报失效。 */
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const rawUrl = req.url ?? "";
     if (hasUnsafeRawPath(rawUrl)) {

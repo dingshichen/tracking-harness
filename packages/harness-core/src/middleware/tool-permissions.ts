@@ -11,6 +11,7 @@ import {
 import { extractTextContent } from "../utils/tokens.js";
 import { evaluateAutoToolPermission } from "./auto-permission-classifier.js";
 
+/** 这次审批是被固定规则、自动分类、权限模式还是用户自定义规则拦住的。 */
 export type ToolApprovalRiskSource =
   | "static_rule"
   | "llm_classifier"
@@ -18,6 +19,7 @@ export type ToolApprovalRiskSource =
   | "mode_policy"
   | "user_rule";
 
+/** 暂停工具前交给界面的审批内容：做什么、为什么要确认、能不能记住选择。 */
 export interface ToolApprovalInterruptPayload {
   kind: "tool_approval";
   toolName: string;
@@ -29,6 +31,7 @@ export interface ToolApprovalInterruptPayload {
   suggestSwitchMode?: PermissionMode;
 }
 
+/** 用户处理审批后交回图的决定，可以顺便改参数、记住选择或切换模式。 */
 export interface ToolApprovalResumePayload {
   decision: "approve" | "edit" | "reject";
   editedArgs?: Record<string, unknown>;
@@ -37,6 +40,7 @@ export interface ToolApprovalResumePayload {
   switchPermissionMode?: PermissionMode;
 }
 
+/** 权限中间件读取当前模式、规则、技能白名单和审批回调的入口。 */
 export interface ToolPermissionMiddlewareOptions {
   permissionMode?: PermissionMode;
   getPermissionMode?: () => PermissionMode;

@@ -292,6 +292,7 @@ function stableJsonStringify(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJsonStringify(obj[key])}`).join(",")}}`;
 }
 
+/** 流式工具调用拼装后的动作：第一次出现记为开始，参数增长记为更新。 */
 export type ToolStreamAction =
   | {
       kind: "started";

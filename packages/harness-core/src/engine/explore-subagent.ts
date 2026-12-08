@@ -28,17 +28,24 @@ import {
 } from "../middleware/enhanced-filesystem.js";
 import { extractTextContent } from "../utils/tokens.js";
 
+/** 只读代码探索子代理的固定名称，主代理通过 `task` 按这个名字派发。 */
 export const EXPLORE_SUBAGENT_NAME = "explore" as const;
+/** explore 唯一允许使用的工具名，写文件、命令和浏览器都不在其中。 */
 export const EXPLORE_ALLOWED_TOOL_NAMES = EXPLORE_READ_ONLY_TOOL_NAMES;
+/** 供守卫快速判断工具是否属于 explore 白名单。 */
 export const EXPLORE_ALLOWED_TOOL_SET = new Set<string>(EXPLORE_ALLOWED_TOOL_NAMES);
+/** 任务没有写明深浅时采用的探索深度。 */
 export const DEFAULT_EXPLORE_THOROUGHNESS: ExploreThoroughness = "medium";
+/** 三种探索深度各自允许的工具调用次数，防止搜索无限制扩散。 */
 export const EXPLORE_MAX_TOOL_CALLS: Record<ExploreThoroughness, number> = {
   quick: 10,
   medium: 24,
   "very thorough": 40
 };
+/** 交回主对话的探索结论最长字符数，超出部分会被收敛。 */
 export const MAX_EXPLORE_REPORT_CHARS = 12_000;
 
+/** 给主代理看的 explore 使用说明：适合找代码，不适合改代码。 */
 export const EXPLORE_SUBAGENT_DESCRIPTION = [
   "Read-only codebase exploration subagent with access ONLY to `ls`, `read_file`, `glob`, and `grep` (cannot write, edit, delete, execute commands, or access browser/web/MCP tools).",
   "Use proactively before modifying files whenever you need to understand repository structure, locate implementations/symbols, trace call chains, or search when you are not confident the first query will hit.",
@@ -46,6 +53,7 @@ export const EXPLORE_SUBAGENT_DESCRIPTION = [
   "Do NOT use `explore` when you need to create/edit files, run shell commands, or execute multi-step implementation — handle those in the main agent or delegate to `general-purpose` (or `code-reviewer` for diff/code review)."
 ].join(" ");
 
+/** explore 自己的系统提示：只读搜索，并把原始结果留在隔离上下文里。 */
 export const EXPLORE_SUBAGENT_SYSTEM_PROMPT = `You are a strictly read-only codebase exploration subagent operating in an isolated context.
 
 Rules:
@@ -59,11 +67,13 @@ Rules:
 - Never dump large raw grep outputs or entire file bodies verbatim back to the main conversation.
 - If exploration fails or no relevant target can be found, return a brief Chinese reason starting with \`探索失败：\`.`;
 
+/** 只读守卫额外遵守的权限规则和组织禁用工具。 */
 export interface ExploreReadOnlyGuardOptions {
   rules?: Partial<ToolPermissionRules> | null;
   orgDeniedTools?: readonly string[] | null;
 }
 
+/** 组装 explore 子代理所需的文件系统后端、中断配置和附加中间件。 */
 export interface CreateExploreSubagentOptions extends ExploreReadOnlyGuardOptions {
   backend: BackendProtocolV2;
   interruptOn?: Record<string, boolean | InterruptOnConfig>;
@@ -474,6 +484,7 @@ export function createExploreSubagent(options: CreateExploreSubagentOptions): Su
   };
 }
 
+/** 判断一条消息是不是带工具调用的模型回复，用来区分纯文本和行动步骤。 */
 export function isAiMessageWithToolCalls(msg: BaseMessage): boolean {
   return AIMessage.isInstance(msg) && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
 }

@@ -12,6 +12,7 @@ import { sanitizeTracePreview } from "./redaction.js";
 const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024;
 const DEFAULT_MAX_FILES = 5;
 
+/** 追踪日志的滚动文件、控制台格式和测试时可替换的输出函数。 */
 export interface HarnessTraceLoggerOptions {
   /** 滚动 JSONL 详细日志文件路径（通常为 `<dbDir>/logs/agent-trace.jsonl`） */
   logFilePath?: string;
@@ -173,10 +174,12 @@ export class HarnessTraceLogger {
     }
   }
 
+  /** 等已经排队的日志写完，关闭进程前调用可减少丢行。 */
   async flush(): Promise<void> {
     await this.fileWriteQueue;
   }
 
+  /** 按文本或 JSON 格式打一行控制台日志，静默模式下不输出。 */
   private emitStdout(event: string, fields: Record<string, unknown>): void {
     if (this.silentStdout) return;
     if (this.logFormat === "json") {
@@ -199,6 +202,7 @@ export class HarnessTraceLogger {
     this.stdoutWriter(`${ts} [trace] ${event.padEnd(10)} ${pairs.join(" ")}`);
   }
 
+  /** 追加一行 JSONL；写文件失败只降级，不打断正在运行的代理。 */
   private appendJsonl(record: Record<string, unknown>): Promise<void> {
     if (!this.logFilePath) return Promise.resolve();
     const targetPath = this.logFilePath;
@@ -219,6 +223,7 @@ export class HarnessTraceLogger {
     return task;
   }
 
+  /** 当前日志即将超限时滚动旧文件，并丢掉超出保留数量的最老文件。 */
   private async rotateIfNeeded(targetPath: string, incomingBytes: number): Promise<void> {
     const stat = await fsPromises.stat(targetPath).catch(() => null);
     if (!stat || stat.size + incomingBytes <= this.maxFileBytes) {

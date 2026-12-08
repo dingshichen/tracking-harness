@@ -68,6 +68,7 @@ import { SettingsAndPolicyService } from "./settings-and-policy-service.js";
 import { SkillsAndMemoryService } from "./skills-and-memory-service.js";
 import { UsageAndTraceService } from "./usage-and-trace-service.js";
 
+/** 对外重新导出引擎装配和运行状态用到的核心类型。 */
 export type { CompiledEngineGraph, EngineActivitySnapshot, HarnessEngineOptions };
 
 const DEFAULT_TOOL_CALL_EXEMPT_RUN_LIMIT = 40;
@@ -816,6 +817,7 @@ export class HarnessEngine {
     return this.usageAndTraceService.getTraceSpanPayload(sessionId, spanId);
   }
 
+  /** 汇总追踪明细占用的存储，并带上当前滚动日志路径。 */
   async getTraceStorageStats(): Promise<TraceStorageStats> {
     const rawSettings = await this.settingsService.getRawSettings();
     return this.usageAndTraceService.getTraceStorageStats(rawSettings);

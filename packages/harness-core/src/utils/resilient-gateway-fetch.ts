@@ -13,6 +13,7 @@ import {
 
 export type GatewayAuthHeaderMode = "auto" | "bearer" | "x-api-key" | "x-goog-api-key";
 
+/** 网关请求的重试次数、退避上限，以及动态令牌和认证头的注入方式。 */
 export interface ResilientGatewayFetchOptions {
   /** 最大重试次数（不含首次尝试），默认 6 次。 */
   maxRetries?: number;
@@ -149,6 +150,7 @@ function createAbortError(): Error {
   return err;
 }
 
+/** 可被取消的等待；调用方已经中止时不会继续空等重试间隔。 */
 export async function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
   if (signal?.aborted) {
     throw createAbortError();

@@ -290,6 +290,7 @@ function formatTodoSnapshotLines(todos: readonly TodoItem[]): string {
     .join("\n");
 }
 
+/** 执行计划落后于实际工具调用多久后，提醒模型先同步待办。 */
 export interface TodoProgressMiddlewareOptions {
   /** 连续多少轮业务工具步骤未更新执行计划后注入瞬态同步提醒，默认 2。 */
   reminderAfterModelSteps?: number;
@@ -407,6 +408,7 @@ export function createTodoProgressMiddleware(options: TodoProgressMiddlewareOpti
   });
 }
 
+/** 工具次数限制：整段会话、单次回合，以及对更新待办这类元工具的单独保护。 */
 export interface HarnessToolCallLimitOptions {
   /** 整个会话线程累计允许的业务工具调用上限。 */
   threadLimit?: number;

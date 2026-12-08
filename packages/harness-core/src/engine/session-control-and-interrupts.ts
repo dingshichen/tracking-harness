@@ -25,7 +25,9 @@ export class SessionControlAndInterruptManager {
   private readonly driver: IHarnessDriver;
   private readonly runtimeState: SessionRuntimeState;
   private readonly settingsService: SettingsAndPolicyService;
+  /** 每个会话最多记住一个待恢复中断，新的中断会替换旧记录。 */
   private readonly pendingInterrupts = new Map<string, PendingInterruptInfo>();
+  /** 当前持有会话写权限的客户端，跨窗口操作前先查这里。 */
   private readonly sessionControllers = new Map<string, SessionControlState>();
   private readonly resolvedControlLookups = new Set<string>();
 
@@ -57,6 +59,7 @@ export class SessionControlAndInterruptManager {
     this.resolvedControlLookups.delete(sessionId);
   }
 
+  /** 取会话控制权；内存没有时从历史转移事件恢复，确认无人控制后不再重复扫日志。 */
   async resolveSessionControl(
     sessionId: string,
     prefetchedEvents?: readonly HarnessEventEnvelope[]
@@ -86,6 +89,7 @@ export class SessionControlAndInterruptManager {
     return undefined;
   }
 
+  /** 用正在运行的回合和待处理中断修正列表里看到的会话状态。 */
   async enrichSessionSummary(
     session: SessionSummary,
     prefetchedEvents?: readonly HarnessEventEnvelope[]
@@ -121,6 +125,7 @@ export class SessionControlAndInterruptManager {
     };
   }
 
+  /** 确认当前客户端可以操作；空闲且允许远程时，另一个窗口可以接手。 */
   async assertAndMaybeClaimControl(
     session: SessionSummary,
     clientId?: string,
@@ -214,6 +219,7 @@ export class SessionControlAndInterruptManager {
     throw new Error("当前会话正由其他设备控制，请先接管此会话后再操作。");
   }
 
+  /** 找到要恢复的中断；进程重启后会从事件日志把审批或澄清重新拼回来。 */
   async ensurePendingInterrupt(
     sessionId: string,
     expectedKind: PendingInterruptInfo["kind"],
@@ -411,6 +417,7 @@ export class SessionControlAndInterruptManager {
     return { released: true };
   }
 
+  /** 发送新消息前确认会话空闲，默认也不允许还有未处理的审批或澄清。 */
   async assertSessionAvailableForMutation(
     sessionId: string,
     options: { allowAwaitingInterrupt?: boolean } = {}
@@ -445,6 +452,7 @@ export class SessionControlAndInterruptManager {
     return session;
   }
 
+  /** 把图抛出的中断落成审批、澄清或接管，并让会话停在对应的等待状态。 */
   async handleLangGraphInterrupt(
     sessionId: string,
     runId: string,

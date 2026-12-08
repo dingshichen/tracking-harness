@@ -13,15 +13,18 @@ export interface GatewayTokenResolveOptions {
   signal?: AbortSignal | null;
 }
 
+/** 按当前请求取一个可用的短期令牌，必要时内部会先续期。 */
 export type GatewayTokenResolver = (
   options?: GatewayTokenResolveOptions
 ) => Promise<string | undefined>;
 
+/** 中控新签发的短期令牌，以及它已知的过期时间。 */
 export interface RefreshedGatewayToken {
   llmToken: string;
   tokenExpiresAt?: string;
 }
 
+/** 自动续期器读取旧令牌、申请新令牌，以及成功后写回状态的回调。 */
 export interface AutoRefreshingTokenResolverOptions {
   /** 读取当前持有的令牌及其已知过期时间（ISO 字符串）。 */
   getCurrent: () => { token?: string; tokenExpiresAt?: string };
@@ -39,6 +42,7 @@ const DEFAULT_REFRESH_LEAD_MS = 180_000;
 const MIN_ADAPTIVE_LEAD_MS = 1_000;
 const FALLBACK_VALID_MARGIN_MS = 5_000;
 
+/** 从令牌里读到的签发和过期时间，只用于提前续期，不拿来校验签名。 */
 export interface JwtTimeBoundsMs {
   iatMs: number | null;
   expMs: number | null;
@@ -72,6 +76,7 @@ export function decodeJwtTimeBoundsMs(token?: string): JwtTimeBoundsMs {
   }
 }
 
+/** 优先使用显式过期时间，没有时再从 JWT 的时间字段推断。 */
 export function resolveTokenExpiresAtMs(
   token?: string,
   tokenExpiresAt?: string

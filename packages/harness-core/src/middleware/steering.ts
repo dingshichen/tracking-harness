@@ -2,12 +2,10 @@ import { HumanMessage } from "@langchain/core/messages";
 import { createMiddleware } from "langchain";
 import type { HarnessEvent } from "@tracking-harness/protocol";
 
-/**
- * 会话级消息投递邮箱：支持普通对话 steer，以及 Super-agent 的 steer（下一模型步合并批处理）/ queue（下一回合）/ inject（仅写历史）。
- * @author ding.shichen
- */
+/** 一条插话的投递时机：下一步合并、留到下一回合，或只写入历史。 */
 export type DeliveryMode = "steer" | "queue" | "inject";
 
+/** 一条待注入的插话，可来自用户，也可来自 Super-agent 的后续输入。 */
 export interface SteerQueueItem {
   steerId: string;
   content: string;
@@ -19,6 +17,7 @@ export interface SteerQueueItem {
   rawMessage?: boolean;
 }
 
+/** 按会话暂存插话：当前模型步骤和下一个完整回合分成两条队列。 */
 export class SteeringMailbox {
   private readonly stepQueues = new Map<string, SteerQueueItem[]>();
   private readonly turnQueues = new Map<string, SteerQueueItem[]>();

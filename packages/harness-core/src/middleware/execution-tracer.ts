@@ -30,6 +30,7 @@ import { createId, nowIso } from "../utils/id.js";
 import { extractReasoningAndTextFromMessage } from "../utils/stream-extractors.js";
 import { extractTextContent, extractTokenUsageFromMessage } from "../utils/tokens.js";
 
+/** 创建一轮追踪器所需的会话、模型、存储上限和事件出口。 */
 export interface RunExecutionTracerOptions {
   runId: string;
   sessionId: string;
@@ -429,6 +430,7 @@ export class RunExecutionTracer {
     this.emit({ type: "trace.run.updated", run: runSummary });
   }
 
+  /** 结束本轮追踪，补上总耗时和最终状态，并把尚未落库的记录刷完。 */
   async finish(
     finalStatus: Exclude<TraceRunStatus, "running">,
     options?: { errorMessage?: string; fallbackUsage?: TokenUsageSummary }
@@ -458,6 +460,7 @@ export class RunExecutionTracer {
     return summary;
   }
 
+  /** 等待追踪记录和日志都写完，查询详情前先调用它。 */
   async flush(): Promise<void> {
     await Promise.all([this.persistQueue, this.logger?.flush() ?? Promise.resolve()]);
   }
@@ -466,6 +469,7 @@ export class RunExecutionTracer {
     return this.llmStepCounter + 1;
   }
 
+  /** 包住一次模型调用，记录耗时、首字时间和最终看到的提示词。 */
   async traceModelCall(
     request: {
       systemPrompt?: string;
@@ -868,6 +872,7 @@ export class RunExecutionTracer {
     }
   }
 
+  /** 收到模型回调开始事件，区分主代理、子代理和已经被中间件接管的调用。 */
   private onCallbackLlmStart(
     llm: Serialized,
     messages: BaseMessage[],
@@ -934,6 +939,7 @@ export class RunExecutionTracer {
     });
   }
 
+  /** 记下这条模型流第一次吐出内容的时间，用来算首字延迟。 */
   private onCallbackLlmToken(
     lcRunId: string,
     token: string,
@@ -952,6 +958,7 @@ export class RunExecutionTracer {
     }
   }
 
+  /** 收尾一次未被中间件直接追踪的模型调用，避免子代理调用漏记。 */
   private onCallbackLlmEnd(output: LLMResult, lcRunId: string): void {
     const entry = this.callbackLlmMap.get(lcRunId);
     if (!entry) return;
@@ -1088,6 +1095,7 @@ export class RunExecutionTracer {
     this.emit({ type: "trace.run.updated", run: runSummary });
   }
 
+  /** 把回调层看到的模型失败记成错误步骤，已由中间件处理的不重复记。 */
   private onCallbackLlmError(err: Error, lcRunId: string): void {
     const entry = this.callbackLlmMap.get(lcRunId);
     if (!entry) return;
@@ -1142,6 +1150,7 @@ export class RunExecutionTracer {
     this.emit({ type: "trace.run.updated", run: runSummary });
   }
 
+  /** 把单次模型返回的用量累加到本轮汇总。 */
   private accumulateUsage(stepUsage: TokenUsageSummary): void {
     this.totalUsage = {
       ...this.totalUsage,
@@ -1157,6 +1166,7 @@ export class RunExecutionTracer {
     };
   }
 
+  /** 用当前计数生成一份可随时推送的运行摘要，结束前也会反复更新它。 */
   private buildRunSummary(): TraceRunSummary {
     const totalDurationMs = Math.max(0, Date.now() - this.startedAtMs);
     const activeDurationMs = Math.max(0, totalDurationMs - this.waitDurationMs);
@@ -1180,6 +1190,7 @@ export class RunExecutionTracer {
     };
   }
 
+  /** 把运行摘要按顺序写入存储，失败不影响正在进行的代理回合。 */
   private enqueuePersistRun(run: TraceRunSummary): void {
     if (!this.tracesRepo) return;
     const repo = this.tracesRepo;
@@ -1188,6 +1199,7 @@ export class RunExecutionTracer {
       .catch(() => {});
   }
 
+  /** 把单个步骤和可选的完整载荷排队写入，并受存储上限约束。 */
   private enqueuePersistSpan(
     span: TraceSpanSummary,
     payload: TraceSpanPayload | null | undefined

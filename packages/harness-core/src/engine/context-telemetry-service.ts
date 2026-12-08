@@ -150,6 +150,7 @@ export class ContextTelemetryService {
     });
   }
 
+  /** 重新估算上下文；分类和素材都没变时返回原快照，避免刷出无意义事件。 */
   async recomputeContextSnapshotIfNeeded(
     session: SessionSummary,
     settings: HarnessSettings,
@@ -177,6 +178,7 @@ export class ContextTelemetryService {
     return changed ? next : previous;
   }
 
+  /** 刷新一个空闲会话的上下文快照，正在跑或还没开始的会话先不动。 */
   async refreshSingleSessionContextSnapshot(
     session: SessionSummary,
     settings: HarnessSettings
@@ -202,6 +204,7 @@ export class ContextTelemetryService {
     }
   }
 
+  /** 设置变化后，逐个刷新仍可展示上下文的会话。 */
   async refreshSessionContextSnapshots(settings: HarnessSettings): Promise<void> {
     const sessions = await this.driver.persistence.sessions.list();
     for (const session of sessions) {

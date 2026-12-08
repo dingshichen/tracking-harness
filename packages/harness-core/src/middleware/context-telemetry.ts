@@ -9,6 +9,7 @@ import type {
 } from "@tracking-harness/protocol";
 import { estimateMessagesTokens, estimateTextTokens } from "../utils/tokens.js";
 
+/** 计算上下文占用时需要的窗口、提示词、素材清单和快照事件出口。 */
 export interface ContextTelemetryOptions {
   totalTokens: number;
   autocompactThresholdRatio?: number;
@@ -48,6 +49,7 @@ export function computeStaticContextTokens(
   return systemPromptTokens + systemToolsTokens + mcpTokens + skillsTokens + memoryTokens + groupRefsTokens;
 }
 
+/** 把消息和静态素材折算成界面上的上下文分类快照。 */
 export function buildContextSnapshot(
   messagesTokens: number,
   options: Omit<ContextTelemetryOptions, "emit">
