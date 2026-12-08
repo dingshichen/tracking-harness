@@ -211,19 +211,37 @@ export class RoutineScheduler {
       }
     }
 
+    let dbHashes = new Map<string, string | null>();
+    if (this.deps.db && list.length > 0) {
+      const dbHashRes = await this.deps.db.query<{
+        id: string;
+        webhook_secret_hash: string | null;
+      }>("SELECT id, webhook_secret_hash FROM cc_routines WHERE id = ANY($1::text[])", [
+        list.map((r) => r.id)
+      ]);
+      dbHashes = new Map(dbHashRes.rows.map((row) => [row.id, row.webhook_secret_hash]));
+    }
+
     for (const r of list) {
-      const normalized = { ...r, workspaceId };
+      const { webhookSecret: suppliedSecret, ...rest } = r;
+      const normalized: RoutineDefinition = { ...rest, workspaceId };
+      const existingMeta = this.metaById.get(r.id);
+      const dbHash = dbHashes.has(r.id) ? (dbHashes.get(r.id) ?? null) : undefined;
+      const resolvedSecretHash = normalized.webhookEnabled
+        ? (dbHash !== undefined
+            ? dbHash
+            : suppliedSecret?.trim()
+              ? sha256Hex(suppliedSecret.trim())
+              : (existingMeta?.webhookSecretHash ?? null))
+        : null;
       if (resolvedOrgId) {
-        const existingMeta = this.metaById.get(r.id);
         this.metaById.set(r.id, {
           orgId: resolvedOrgId,
           ownerUserId: resolvedUserId,
-          webhookSecretHash: r.webhookSecret
-            ? sha256Hex(r.webhookSecret)
-            : (existingMeta?.webhookSecretHash ?? null)
+          webhookSecretHash: resolvedSecretHash
         });
       }
-      this.registerRoutine(resolvedUserId, normalized);
+      this.registerRoutine(resolvedUserId, normalized, resolvedOrgId || undefined, resolvedSecretHash);
     }
   }
 
@@ -295,9 +313,7 @@ export class RoutineScheduler {
       ownerUserId: meta?.ownerUserId ?? "default",
       enabled: mem.enabled,
       webhookEnabled: mem.webhookEnabled,
-      webhookSecretHash: mem.webhookSecret
-        ? sha256Hex(mem.webhookSecret)
-        : (meta?.webhookSecretHash ?? null)
+      webhookSecretHash: mem.webhookEnabled ? (meta?.webhookSecretHash ?? null) : null
     };
   }
 
@@ -305,7 +321,12 @@ export class RoutineScheduler {
    * 注册单条 Routine 的 Cron 或单次定时调度；非法 Cron 记录错误并跳过，不影响其余任务注册或进程存活。
    * @author ding.shichen
    */
-  registerRoutine(userId: string, routine: RoutineDefinition, orgIdOverride?: string): boolean {
+  registerRoutine(
+    userId: string,
+    routine: RoutineDefinition,
+    orgIdOverride?: string,
+    webhookSecretHashOverride?: string | null
+  ): boolean {
     this.jobs.get(routine.id)?.stop();
     this.jobs.delete(routine.id);
     const oldTimer = this.oneShotTimers.get(routine.id);
@@ -314,13 +335,21 @@ export class RoutineScheduler {
       this.oneShotTimers.delete(routine.id);
     }
     this.registrationErrors.delete(routine.id);
-    this.routinesById.set(routine.id, routine);
-    if (orgIdOverride) {
-      const prev = this.metaById.get(routine.id);
+    const { webhookSecret: suppliedSecret, ...sanitizedRoutine } = routine;
+    this.routinesById.set(routine.id, sanitizedRoutine);
+    const prev = this.metaById.get(routine.id);
+    const nextSecretHash = !sanitizedRoutine.webhookEnabled
+      ? null
+      : webhookSecretHashOverride !== undefined
+        ? webhookSecretHashOverride
+        : suppliedSecret?.trim()
+          ? sha256Hex(suppliedSecret.trim())
+          : (prev?.webhookSecretHash ?? null);
+    if (orgIdOverride || prev || webhookSecretHashOverride !== undefined || !sanitizedRoutine.webhookEnabled) {
       this.metaById.set(routine.id, {
-        orgId: orgIdOverride,
-        ownerUserId: userId,
-        webhookSecretHash: prev?.webhookSecretHash ?? null
+        orgId: orgIdOverride ?? prev?.orgId ?? "",
+        ownerUserId: orgIdOverride ? userId : (prev?.ownerUserId ?? userId),
+        webhookSecretHash: nextSecretHash
       });
     }
 

@@ -76,13 +76,19 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           throw new Error(`Routine 列表行未显示提示词摘要: ${morningPrompt}`);
         }
 
-        // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记、Webhook URL 与提示词摘要，且表单重置为未勾选
+        // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记、一次性密钥卡片、Webhook URL 与提示词摘要，且表单重置为未勾选
         await webhookCheckbox.check();
         await dialog.locator('input[aria-label="例行任务名称"]').fill("E2E Webhook Triggered");
         await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Trigger CI check on external POST");
         await dialog.locator('button:has-text("添加例行任务")').click();
         const webhookRow = dialog.locator('[data-testid^="routine-item-"]', { hasText: "E2E Webhook Triggered" });
         await webhookRow.waitFor({ state: "visible", timeout: 8_000 });
+        const secretBanner = dialog.locator('[data-testid="routine-webhook-secret-banner"]');
+        await secretBanner.waitFor({ state: "visible", timeout: 5_000 });
+        const issuedWebhookSecret = ((await secretBanner.locator('[data-testid="routine-webhook-secret-value"]').textContent()) || "").trim();
+        if (!/^whs_[0-9a-f]{48}$/.test(issuedWebhookSecret)) {
+          throw new Error(`启用 Webhook 后展示的一次性密钥格式异常: ${issuedWebhookSecret}`);
+        }
         const badgeText = (await webhookRow.locator('[data-testid="routine-webhook-badge"]').textContent()) || "";
         if (!badgeText.includes("Webhook 已启用")) {
           throw new Error(`开启 Webhook 的 Routine 列表行应显示 webhook on 标记，实际为: ${badgeText}`);
@@ -116,6 +122,9 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         if (!savedWebhook || savedWebhook.webhookEnabled !== true) {
           throw new Error(`勾选 Webhook 提交后后端 webhookEnabled 应为 true，实际: ${JSON.stringify(savedWebhook)}`);
         }
+        if (savedWebhook.webhookSecret) {
+          throw new Error("routine.list 返回结果不得暴露明文 webhookSecret");
+        }
         if (savedWebhook.scheduleTimezone !== "Asia/Shanghai") {
           throw new Error(`Webhook Routine 后端 scheduleTimezone 应为 Asia/Shanghai，实际: ${JSON.stringify(savedWebhook)}`);
         }
@@ -140,11 +149,14 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           throw new Error("编辑保存 Routine 后 ID 不应发生变更");
         }
 
-        // 5) 暂停 E2E Webhook Triggered -> 展示 paused 徽章且 Webhook 返回 403；关闭 Webhook 的 E2E Morning Check 也返回 403；恢复后返回 200 (#77)
+        // 5) 暂停 E2E Webhook Triggered -> 展示 paused 徽章且 Webhook 返回 403；关闭 Webhook 的 E2E Morning Check 也返回 403；恢复后缺/错密钥返回 401、带密钥返回 200 (#77 / #431)
         await webhookRow.getByRole("button", { name: "暂停例行任务 E2E Webhook Triggered" }).click();
         await webhookRow.locator('[data-testid="routine-paused-badge"]').waitFor({ state: "visible", timeout: 5_000 });
 
-        const pausedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, { method: "POST" });
+        const pausedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, {
+          method: "POST",
+          headers: { "x-webhook-secret": issuedWebhookSecret }
+        });
         if (pausedHookRes.status !== 403) {
           throw new Error(`暂停态 Routine 的 Webhook 必须返回 403，实际: ${pausedHookRes.status}`);
         }
@@ -159,7 +171,22 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         const screenshot = await snap(page, "10-web-control-plane-routines.png");
         await closeAnyModal(page);
 
-        const resumedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, { method: "POST" });
+        const missingHookSecretRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, { method: "POST" });
+        if (missingHookSecretRes.status !== 401) {
+          throw new Error(`无密钥触发 Webhook 必须返回 401，实际: ${missingHookSecretRes.status}`);
+        }
+        const wrongHookSecretRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, {
+          method: "POST",
+          headers: { "x-webhook-secret": "wrong-e2e-webhook-secret" }
+        });
+        if (wrongHookSecretRes.status !== 401) {
+          throw new Error(`错误密钥触发 Webhook 必须返回 401，实际: ${wrongHookSecretRes.status}`);
+        }
+
+        const resumedHookRes = await fetch(`${controlPlaneUrl}/webhooks/${savedWebhook.id}`, {
+          method: "POST",
+          headers: { "x-webhook-secret": issuedWebhookSecret }
+        });
         if (!resumedHookRes.ok) {
           throw new Error(`恢复启用且开启 Webhook 后 POST 触发应成功，实际 HTTP ${resumedHookRes.status}`);
         }

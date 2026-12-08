@@ -115,8 +115,8 @@ export async function scheduleSuperagentRoutine(deps: {
   await deps.db.query(
     `INSERT INTO cc_routines (
        id, org_id, owner_user_id, session_id, bot_id, target_session_id,
-       name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, enabled, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12, FALSE, TRUE, $13::timestamptz, $13::timestamptz)`,
+       name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, webhook_secret_hash, enabled, created_at, updated_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, $12, FALSE, NULL, TRUE, $13::timestamptz, $13::timestamptz)`,
     [
       id,
       deps.orgId,

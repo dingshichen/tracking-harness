@@ -1010,7 +1010,7 @@ export interface HarnessUiState {
   applyPreset: (presetId: string) => Promise<void>;
   deletePreset: (presetId: string) => Promise<void>;
   saveArtifactToWorkspace: (artifact: ArtifactRecord, targetPath?: string) => Promise<string>;
-  upsertRoutine: (routine: RoutineDefinition) => Promise<void>;
+  upsertRoutine: (routine: RoutineDefinition) => Promise<RoutineDefinition | void>;
   deleteRoutine: (id: string) => Promise<void>;
   triggerRoutine: (id: string) => Promise<void>;
   updateSettings: (patch: HarnessSettingsPatch) => Promise<void>;

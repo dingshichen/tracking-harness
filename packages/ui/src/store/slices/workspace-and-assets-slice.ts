@@ -785,9 +785,10 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
 
   upsertRoutine: async (routine: RoutineDefinition) => {
     const { client } = get();
-    await client.call("routine.upsert", routine);
+    const saved = await client.call("routine.upsert", routine);
     const routines = await client.call("routine.list");
     set({ routines });
+    return saved;
   },
 
   deleteRoutine: async (id: string) => {
