@@ -20,6 +20,10 @@ import type {
 import { DeterministicMockChatModel } from "./mock-model.js";
 import { GlmChatCompletions } from "./glm-tool-names.js";
 import {
+  isExpiredLlmGatewayTokenError,
+  type GatewayTokenResolver
+} from "../utils/gateway-token.js";
+import {
   createResilientGatewayFetch,
   isRetryableGatewayError,
   sleepWithAbort
@@ -52,6 +56,8 @@ export interface ModelFactoryOptions {
   extraHeaders?: Record<string, string>;
   /** 模型流式/非流式首包前瞬时过载与限流重试配置（主要用于测试注入或覆盖默认退避参数）。 */
   transientRetry?: TransientModelRetryOptions;
+  /** 中控网关模式下的动态短期执行令牌解析器（长回合自动续期 + 401 无感刷新重放）。 */
+  resolveGatewayToken?: GatewayTokenResolver;
 }
 
 export interface FetchProviderModelsInput {
@@ -923,15 +929,33 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
   return model;
 }
 
+async function syncGoogleGenAiGatewayToken(
+  model: ChatGoogleGenerativeAI,
+  resolveGatewayToken: GatewayTokenResolver,
+  forceRefresh: boolean,
+  signal?: AbortSignal | null
+): Promise<boolean> {
+  const token = (await resolveGatewayToken({ forceRefresh, signal }))?.trim();
+  if (!token) return false;
+  const mutable = model as unknown as { apiKey?: string; client?: { apiKey?: string } };
+  mutable.apiKey = token;
+  if (mutable.client && typeof mutable.client === "object") {
+    mutable.client.apiKey = token;
+  }
+  return true;
+}
+
 /**
  * 修补 `@langchain/google-genai` `_streamResponseChunks` 未向 `handleLLMNewToken` 传递第 6 参数 `{ chunk }` 的问题，
- * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用，并统一接入首包前瞬时过载/限流重试。
+ * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用，
+ * 并统一接入中控短期令牌动态续期及首包前瞬时过载/限流重试。
  *
  * @author ding.shichen
  */
 function patchGoogleGenAiStreamChunks(
   model: ChatGoogleGenerativeAI,
-  retryOptions: TransientModelRetryOptions
+  retryOptions: TransientModelRetryOptions,
+  resolveGatewayToken?: GatewayTokenResolver
 ): ChatGoogleGenerativeAI {
   const origStream = model._streamResponseChunks.bind(model);
   model._streamResponseChunks = async function* (
@@ -939,18 +963,134 @@ function patchGoogleGenAiStreamChunks(
     options: ChatGoogleGenerativeAI["ParsedCallOptions"],
     runManager?: CallbackManagerForLLMRun
   ): AsyncGenerator<ChatGenerationChunk> {
-    for await (const chunk of origStream(messages, options, undefined)) {
-      await runManager?.handleLLMNewToken(
-        chunk.text ?? "",
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        { chunk }
-      );
-      yield chunk;
+    const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+    for (let authAttempt = 0; ; authAttempt += 1) {
+      if (resolveGatewayToken && authAttempt === 0) {
+        await syncGoogleGenAiGatewayToken(model, resolveGatewayToken, false, signal);
+      }
+      let yielded = false;
+      try {
+        for await (const chunk of origStream(messages, options, undefined)) {
+          yielded = true;
+          await runManager?.handleLLMNewToken(
+            chunk.text ?? "",
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { chunk }
+          );
+          yield chunk;
+        }
+        return;
+      } catch (err) {
+        if (
+          !yielded &&
+          resolveGatewayToken &&
+          authAttempt === 0 &&
+          !signal?.aborted &&
+          isExpiredLlmGatewayTokenError(err)
+        ) {
+          const refreshed = await syncGoogleGenAiGatewayToken(
+            model,
+            resolveGatewayToken,
+            true,
+            signal
+          ).catch(() => false);
+          if (refreshed) {
+            continue;
+          }
+        }
+        throw err;
+      }
     }
   };
+
+  if (resolveGatewayToken) {
+    const mutableEvents = model as unknown as {
+      _streamChatModelEvents?: (
+        messages: BaseMessage[],
+        options: ChatGoogleGenerativeAI["ParsedCallOptions"],
+        runManager?: CallbackManagerForLLMRun
+      ) => AsyncGenerator<unknown>;
+    };
+    if (typeof mutableEvents._streamChatModelEvents === "function") {
+      const origStreamEvents = mutableEvents._streamChatModelEvents.bind(model);
+      mutableEvents._streamChatModelEvents = async function* (
+        messages: BaseMessage[],
+        options: ChatGoogleGenerativeAI["ParsedCallOptions"],
+        runManager?: CallbackManagerForLLMRun
+      ): AsyncGenerator<unknown> {
+        const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+        for (let authAttempt = 0; ; authAttempt += 1) {
+          if (authAttempt === 0) {
+            await syncGoogleGenAiGatewayToken(model, resolveGatewayToken, false, signal);
+          }
+          let yielded = false;
+          try {
+            for await (const ev of origStreamEvents(messages, options, runManager)) {
+              yielded = true;
+              yield ev;
+            }
+            return;
+          } catch (err) {
+            if (
+              !yielded &&
+              authAttempt === 0 &&
+              !signal?.aborted &&
+              isExpiredLlmGatewayTokenError(err)
+            ) {
+              const refreshed = await syncGoogleGenAiGatewayToken(
+                model,
+                resolveGatewayToken,
+                true,
+                signal
+              ).catch(() => false);
+              if (refreshed) {
+                continue;
+              }
+            }
+            throw err;
+          }
+        }
+      };
+    }
+
+    const origGenerate = model._generate.bind(model);
+    model._generate = async function (
+      messages: BaseMessage[],
+      options: ChatGoogleGenerativeAI["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ): Promise<ChatResult> {
+      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
+      for (let authAttempt = 0; ; authAttempt += 1) {
+        if (authAttempt === 0) {
+          await syncGoogleGenAiGatewayToken(model, resolveGatewayToken, false, signal);
+        }
+        try {
+          return await origGenerate(messages, options, runManager);
+        } catch (err) {
+          if (
+            authAttempt === 0 &&
+            !signal?.aborted &&
+            isExpiredLlmGatewayTokenError(err)
+          ) {
+            const refreshed = await syncGoogleGenAiGatewayToken(
+              model,
+              resolveGatewayToken,
+              true,
+              signal
+            ).catch(() => false);
+            if (refreshed) {
+              continue;
+            }
+          }
+          throw err;
+        }
+      }
+    };
+  }
+
   return patchChatModelTransientRetry(model, retryOptions);
 }
 
@@ -964,9 +1104,18 @@ export function createChatModel(
   const extraHeaders = options.extraHeaders;
   const effectiveEffort = resolveEffectiveReasoningEffort(config);
   const explicitThinkingOff = Boolean(config.supportsReasoning && config.reasoningEffort === "off");
-  const effectiveFetch = options.gatewayRetry
-    ? createResilientGatewayFetch(options.fetchImpl ?? globalThis.fetch)
-    : options.fetchImpl;
+  const effectiveFetch =
+    options.gatewayRetry || options.resolveGatewayToken
+      ? createResilientGatewayFetch(options.fetchImpl ?? globalThis.fetch, {
+          ...(options.gatewayRetry ? {} : { maxRetries: 0 }),
+          ...(options.resolveGatewayToken
+            ? {
+                resolveAuthToken: options.resolveGatewayToken,
+                authHeaderMode: config.provider === "anthropic" ? "auto" : "bearer"
+              }
+            : {})
+        })
+      : options.fetchImpl;
   const transientRetryOptions: TransientModelRetryOptions = {
     maxRetries: options.gatewayRetry ? 6 : 4,
     maxTotalWaitMs: options.gatewayRetry ? 30_000 : 20_000,
@@ -1095,6 +1244,8 @@ export function createChatModel(
         temperature: config.temperature,
         baseUrl,
         streaming: true,
+        // 统一交由 patchChatModelTransientRetry 与 401 令牌续期包装掌控重试，避免 AsyncCaller 用过期令牌盲目退避重试
+        maxRetries: 0,
         ...(effectiveEffort !== null
           ? {
               thinkingConfig: {
@@ -1113,7 +1264,8 @@ export function createChatModel(
       });
       return patchGoogleGenAiStreamChunks(
         geminiModel,
-        transientRetryOptions
+        transientRetryOptions,
+        options.resolveGatewayToken
       ) as unknown as BaseChatModel;
     }
 

@@ -18,6 +18,7 @@ import {
 } from "@tracking-harness/protocol";
 import { HarnessMcpManager, type LoadedMcpToolset } from "../mcp/mcp-manager.js";
 import { nowIso } from "../utils/id.js";
+import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 import type { SessionRuntimeState } from "./session-runtime-state.js";
 import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
@@ -66,15 +67,27 @@ export class McpConnectorService {
   async reportCloudConnectionExpired(
     mcpServerId: string,
     reason: string,
-    overrideCtx?: ManagedRuntimeContext | null
+    overrideCtx?: ManagedRuntimeContext | null,
+    resolveLlmToken?: GatewayTokenResolver
   ): Promise<void> {
     const ctx =
       overrideCtx !== undefined ? overrideCtx : this.settingsService.getManagedContext();
     const baseUrl = ctx?.managed ? ctx.mcpOAuthGatewayBaseUrl?.replace(/\/+$/, "") : undefined;
-    const llmToken = ctx?.managed ? ctx.llmToken?.trim() : undefined;
+    const tokenResolver =
+      resolveLlmToken ??
+      (overrideCtx === undefined ? this.settingsService.getManagedTokenResolver() : undefined);
+    const llmToken = tokenResolver
+      ? (await tokenResolver({ forceRefresh: false }).catch(() => undefined))?.trim() ||
+        (ctx?.managed ? ctx.llmToken?.trim() : undefined)
+      : ctx?.managed
+        ? ctx.llmToken?.trim()
+        : undefined;
     if (!baseUrl || !llmToken) return;
     const fetchImpl = createResilientGatewayFetch(
-      this.webToolsFetchImpl ?? this.modelFactoryFetchImpl ?? fetch
+      this.webToolsFetchImpl ?? this.modelFactoryFetchImpl ?? fetch,
+      tokenResolver
+        ? { resolveAuthToken: tokenResolver, authHeaderMode: "bearer" }
+        : {}
     );
     await fetchImpl(`${baseUrl}/report-expired`, {
       method: "POST",
@@ -89,13 +102,14 @@ export class McpConnectorService {
   /**
    * 当远程 HTTP/SSE MCP 开启了 OAuth 2.0 认证且运行在受控中控上下文中时，
    * 通过中控 `/mcp-oauth/resolve` 安全解析加密托管的访问令牌，仅在内存中返回供连接器使用。
-   * 支持传入当前会话专属 ManagedRuntimeContext，确保共享沙箱内凭证彻底隔离。
+   * 支持传入当前会话专属 ManagedRuntimeContext 与动态令牌解析器，确保共享沙箱内凭证彻底隔离且长回合自动续期。
    *
    * @author ding.shichen
    */
   async resolveMcpOAuthHeader(
     server: McpServerConfig,
-    overrideCtx?: ManagedRuntimeContext | null
+    overrideCtx?: ManagedRuntimeContext | null,
+    resolveLlmToken?: GatewayTokenResolver
   ): Promise<string | null> {
     if (server.transport === "stdio" || !server.oauth?.enabled) {
       return null;
@@ -111,12 +125,23 @@ export class McpConnectorService {
     const baseUrl = ctx?.managed
       ? ctx.mcpOAuthGatewayBaseUrl?.replace(/\/+$/, "")
       : undefined;
-    const llmToken = ctx?.managed ? ctx.llmToken?.trim() : undefined;
+    const tokenResolver =
+      resolveLlmToken ??
+      (overrideCtx === undefined ? this.settingsService.getManagedTokenResolver() : undefined);
+    const llmToken = tokenResolver
+      ? (await tokenResolver({ forceRefresh: false }).catch(() => undefined))?.trim() ||
+        (ctx?.managed ? ctx.llmToken?.trim() : undefined)
+      : ctx?.managed
+        ? ctx.llmToken?.trim()
+        : undefined;
     if (!baseUrl || !llmToken) {
       return null;
     }
     const fetchImpl = createResilientGatewayFetch(
-      this.webToolsFetchImpl ?? this.modelFactoryFetchImpl ?? fetch
+      this.webToolsFetchImpl ?? this.modelFactoryFetchImpl ?? fetch,
+      tokenResolver
+        ? { resolveAuthToken: tokenResolver, authHeaderMode: "bearer" }
+        : {}
     );
     const res = await fetchImpl(`${baseUrl}/resolve`, {
       method: "POST",
@@ -162,10 +187,11 @@ export class McpConnectorService {
 
   loadEnabledTools(
     servers: McpServerConfig[],
-    overrideCtx?: ManagedRuntimeContext | null
+    overrideCtx?: ManagedRuntimeContext | null,
+    resolveLlmToken?: GatewayTokenResolver
   ): Promise<LoadedMcpToolset> {
     return this.mcpManager.loadEnabledTools(servers, {
-      resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv, overrideCtx)
+      resolveOAuthHeader: (srv) => this.resolveMcpOAuthHeader(srv, overrideCtx, resolveLlmToken)
     });
   }
 

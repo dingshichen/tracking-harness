@@ -94,7 +94,8 @@ export function signSuperagentCallbackToken(
 export function verifySuperagentCallbackToken(
   secret: string,
   expectedBotId: string,
-  provided: string | undefined
+  provided: string | undefined,
+  expectedRuntimeSpaceId?: string
 ): boolean {
   if (!provided) return false;
   const parts = provided.split(".");
@@ -107,8 +108,12 @@ export function verifySuperagentCallbackToken(
   } catch {
     return false;
   }
-  const [botId] = payload.split(":");
+  const sepIdx = payload.indexOf(":");
+  if (sepIdx <= 0) return false;
+  const botId = payload.slice(0, sepIdx);
+  const runtimeSpaceId = payload.slice(sepIdx + 1);
   if (botId !== expectedBotId) return false;
+  if (expectedRuntimeSpaceId && runtimeSpaceId !== expectedRuntimeSpaceId) return false;
   const expectedMac = crypto.createHmac("sha256", secret).update(payload).digest();
   let providedMac: Buffer;
   try {

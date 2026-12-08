@@ -147,7 +147,8 @@ export class HarnessEngine {
       runtimeState: this.runtimeState,
       defaultSettings: options.defaultSettings,
       allowLocalCustomProviders: options.allowLocalCustomProviders,
-      mcpSecurityPolicy: options.mcpSecurityPolicy
+      mcpSecurityPolicy: options.mcpSecurityPolicy,
+      refreshManagedRuntimeToken: options.refreshManagedRuntimeToken
     });
 
     this.modelService = new ModelAndCatalogService({
@@ -277,7 +278,8 @@ export class HarnessEngine {
             input.sessionId,
             input.callSource,
             false,
-            input.runId
+            input.runId,
+            input.resolveGatewayToken
           )
         );
         return { model, contextWindowTokens: cfg.contextWindowTokens };

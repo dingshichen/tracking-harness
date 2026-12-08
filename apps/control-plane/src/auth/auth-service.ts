@@ -1571,6 +1571,76 @@ export class AuthService {
       .sign(this.jwtKey);
   }
 
+  /**
+   * 校验目标组织、用户及组织成员关系当前均处于可用状态（用于短期执行令牌续期前的权威状态复核）。
+   * @author ding.shichen
+   */
+  async assertUserAndOrgActive(orgId: string, userId: string): Promise<void> {
+    const [orgRes, userRes, memberRes] = await Promise.all([
+      this.db.query<{ status: "active" | "suspended" }>(
+        "SELECT status FROM cc_organizations WHERE id = $1",
+        [orgId]
+      ),
+      this.db.query<{ status: UserStatus }>("SELECT status FROM cc_users WHERE id = $1", [userId]),
+      this.db.query<{ status: "active" | "disabled" }>(
+        "SELECT status FROM cc_org_memberships WHERE org_id = $1 AND user_id = $2",
+        [orgId, userId]
+      )
+    ]);
+    if (orgRes.rows[0]?.status !== "active") {
+      throw new HttpError(403, "ORG_SUSPENDED", "Organization is suspended or not found.");
+    }
+    if (userRes.rows[0]?.status !== "active") {
+      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
+    }
+    if (memberRes.rows[0]?.status !== "active") {
+      throw new HttpError(403, "MEMBERSHIP_INACTIVE", "Organization membership is not active.");
+    }
+  }
+
+  /**
+   * 为云端沙箱长任务续期校验原短期 LLM 令牌：
+   * 严格验证 HS256 签名、签发者、受众与最大签发寿命（默认 24 小时内），并复核组织与用户活跃状态，
+   * 仅在调用方同时持有对应运行中沙箱的内部令牌时才允许换发新短期令牌。
+   * @author ding.shichen
+   */
+  async verifyLlmExecutionTokenForRefresh(
+    token: string,
+    maxAgeSec = 86_400
+  ): Promise<LlmExecutionTokenPayload> {
+    let claims: Record<string, unknown>;
+    try {
+      const verified = await jwtVerify(token, this.jwtKey, {
+        issuer: "tracking-harness-cc",
+        audience: "tracking-harness-llm-gateway",
+        clockTolerance: maxAgeSec
+      });
+      claims = verified.payload as Record<string, unknown>;
+    } catch {
+      throw new HttpError(401, "INVALID_LLM_TOKEN", "Invalid or expired LLM gateway token.");
+    }
+
+    const iatSec = typeof claims.iat === "number" && Number.isFinite(claims.iat) ? claims.iat : 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (claims.purpose !== "llm_gateway" || !iatSec || nowSec - iatSec > maxAgeSec) {
+      throw new HttpError(401, "INVALID_LLM_TOKEN", "LLM gateway token can no longer be refreshed.");
+    }
+
+    const userId = typeof claims.sub === "string" ? claims.sub : "";
+    const orgId = typeof claims.orgId === "string" ? claims.orgId : "";
+    const workspaceId = typeof claims.workspaceId === "string" ? claims.workspaceId : "";
+    const sessionId = typeof claims.sessionId === "string" ? claims.sessionId : undefined;
+    const allowCloudConnections = claims.allowCloudConnections !== false;
+
+    if (!userId || !orgId || !workspaceId) {
+      throw new HttpError(401, "INVALID_LLM_TOKEN", "Malformed LLM gateway token.");
+    }
+
+    await this.assertUserAndOrgActive(orgId, userId);
+
+    return { orgId, userId, workspaceId, sessionId, allowCloudConnections };
+  }
+
   async verifyLlmExecutionToken(token: string): Promise<LlmExecutionTokenPayload> {
     let claims: Record<string, unknown>;
     try {

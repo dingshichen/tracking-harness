@@ -71,6 +71,7 @@ import { createWebToolsMiddleware } from "../middleware/web-tools.js";
 import { createChatModel } from "../models/provider-factory.js";
 import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
 import { createId, nowIso } from "../utils/id.js";
+import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 import type { ResolvedModelExecutionTarget, ToolCallLimitConfig } from "./engine-types.js";
 import { resolveDeliverableFileForFs } from "./event-history.js";
@@ -154,7 +155,8 @@ export class SessionAgentBuilder {
 
   private async prepareShellDriverWithGitHubProxy(
     allowedMcpServers: readonly McpServerConfig[],
-    effectiveCtx: ManagedRuntimeContext | null | undefined
+    effectiveCtx: ManagedRuntimeContext | null | undefined,
+    resolveLlmToken?: GatewayTokenResolver
   ): Promise<{ shellDriver: IHarnessDriver["shell"]; disposeProxy?: () => Promise<void> }> {
     if (!this.githubGitProxy) {
       return { shellDriver: this.driver.shell };
@@ -167,9 +169,15 @@ export class SessionAgentBuilder {
       return { shellDriver: this.driver.shell };
     }
     const routeHandle: GitHubGitProxyRouteHandle = await this.githubGitProxy.registerRoute({
-      resolveAuthHeader: () => this.mcpService.resolveMcpOAuthHeader(ghServer, effectiveCtx),
+      resolveAuthHeader: () =>
+        this.mcpService.resolveMcpOAuthHeader(ghServer, effectiveCtx, resolveLlmToken),
       reportExpired: (reason) =>
-        this.mcpService.reportCloudConnectionExpired(ghServer.id, reason, effectiveCtx),
+        this.mcpService.reportCloudConnectionExpired(
+          ghServer.id,
+          reason,
+          effectiveCtx,
+          resolveLlmToken
+        ),
       upstreamBaseUrl: this.settingsService.getGitHubGitBaseUrl(effectiveCtx),
       fetchImpl: createResilientGatewayFetch(
         this.webToolsFetchImpl ?? this.modelService.getBaseFactoryOptions().fetchImpl ?? fetch
@@ -491,7 +499,11 @@ export class SessionAgentBuilder {
     });
 
     const { shellDriver: effectiveShellDriver, disposeProxy: disposeSessionGitProxy } =
-      await this.prepareShellDriverWithGitHubProxy(allowedMcpServers, managedCtx);
+      await this.prepareShellDriverWithGitHubProxy(
+        allowedMcpServers,
+        managedCtx,
+        managedCtx?.managed ? this.settingsService.getManagedTokenResolver() : undefined
+      );
 
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
@@ -592,6 +604,9 @@ export class SessionAgentBuilder {
       createWebToolsMiddleware({
         webTools: managedCtx?.managed ? managedCtx.webTools : undefined,
         llmToken: managedCtx?.managed ? managedCtx.llmToken : undefined,
+        resolveLlmToken: managedCtx?.managed
+          ? this.settingsService.getManagedTokenResolver()
+          : undefined,
         sessionId: session.id,
         callSource,
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
@@ -716,6 +731,11 @@ export class SessionAgentBuilder {
    */
   async buildSuperagentWorkerAgent(input: BuildWorkerAgentInput): Promise<BuiltWorkerAgent> {
     const effectiveCtx = input.managedContext ?? this.settingsService.getManagedContext();
+    const effectiveTokenResolver =
+      input.resolveGatewayToken ??
+      (input.managedContext === undefined && effectiveCtx?.managed
+        ? this.settingsService.getManagedTokenResolver()
+        : undefined);
     const baseSettings = await this.settingsService.getRawSettings(
       this.driver.fs.getRootPath(),
       effectiveCtx
@@ -740,7 +760,8 @@ export class SessionAgentBuilder {
         input.sessionId,
         input.callSource,
         false,
-        input.runId
+        input.runId,
+        effectiveTokenResolver
       )
     );
 
@@ -755,7 +776,7 @@ export class SessionAgentBuilder {
             )
           : this.settingsService.getAllowedMcpServers(settings, effectiveCtx);
     const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
-      this.mcpService.loadEnabledTools(allowedMcpServers, effectiveCtx),
+      this.mcpService.loadEnabledTools(allowedMcpServers, effectiveCtx, effectiveTokenResolver),
       this.skillsAndMemoryService.loadActiveSkillsAndMemories(
         this.driver.fs.getRootPath(),
         settings
@@ -773,7 +794,12 @@ export class SessionAgentBuilder {
         this.mcpService.isAuthFailureError(failure.error)
       ) {
         await this.mcpService
-          .reportCloudConnectionExpired(srv.id, failure.error, effectiveCtx)
+          .reportCloudConnectionExpired(
+            srv.id,
+            failure.error,
+            effectiveCtx,
+            effectiveTokenResolver
+          )
           .catch(() => {});
       }
     }
@@ -811,7 +837,11 @@ export class SessionAgentBuilder {
       : undefined;
 
     const { shellDriver: workerShellDriver, disposeProxy: disposeWorkerGitProxy } =
-      await this.prepareShellDriverWithGitHubProxy(allowedMcpServers, effectiveCtx);
+      await this.prepareShellDriverWithGitHubProxy(
+        allowedMcpServers,
+        effectiveCtx,
+        effectiveTokenResolver
+      );
 
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
@@ -853,6 +883,7 @@ export class SessionAgentBuilder {
       createWebToolsMiddleware({
         webTools: effectiveCtx?.managed ? effectiveCtx.webTools : undefined,
         llmToken: effectiveCtx?.managed ? effectiveCtx.llmToken : undefined,
+        resolveLlmToken: effectiveCtx?.managed ? effectiveTokenResolver : undefined,
         sessionId: input.sessionId,
         callSource: input.callSource,
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)

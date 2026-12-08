@@ -279,6 +279,22 @@ export async function createControlPlaneServer(
   const resolvePublicMcpOAuthGatewayUrl = (reqHost?: string, proto = "http"): string =>
     resolvePublicLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/mcp-oauth");
 
+  const llmTokenTtlSec = 900;
+
+  const issueManagedLlmTokenWithExpiry = async (payload: {
+    orgId: string;
+    userId: string;
+    workspaceId: string;
+    sessionId?: string;
+    allowCloudConnections?: boolean;
+  }): Promise<{ llmToken: string; tokenExpiresAt: string }> => {
+    const llmToken = await authService.issueLlmExecutionToken(payload, llmTokenTtlSec);
+    return {
+      llmToken,
+      tokenExpiresAt: new Date(Date.now() + llmTokenTtlSec * 1000).toISOString()
+    };
+  };
+
   const buildRuntimeContextHeader = async (
     orgId: string,
     userId: string,
@@ -286,10 +302,10 @@ export async function createControlPlaneServer(
     ctxOptions?: { requiredModelId?: string; allowCloudConnections?: boolean }
   ): Promise<string> => {
     const allowCloudConnections = ctxOptions?.allowCloudConnections !== false;
-    const [catalog, webTools, llmToken, effectiveCloudConnections] = await Promise.all([
+    const [catalog, webTools, issuedToken, effectiveCloudConnections] = await Promise.all([
       providerModelService.getEffectiveCatalog(orgId, userId),
       webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
-      authService.issueLlmExecutionToken({
+      issueManagedLlmTokenWithExpiry({
         orgId,
         userId,
         workspaceId,
@@ -320,7 +336,8 @@ export async function createControlPlaneServer(
       allowLocalCustomProviders: false,
       llmGatewayBaseUrl: resolveInternalLlmGatewayUrl(),
       mcpOAuthGatewayBaseUrl: resolveInternalMcpOAuthGatewayUrl(),
-      llmToken,
+      llmToken: issuedToken.llmToken,
+      tokenExpiresAt: issuedToken.tokenExpiresAt,
       models,
       defaultModelId,
       policy: catalog.policy,
@@ -381,6 +398,10 @@ export async function createControlPlaneServer(
         (process.env.CONTROL_PLANE_INTERNAL_URL?.trim() || listeningAddress).replace(/\/+$/, ""),
       waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
       buildRuntimeContextHeader,
+      issueBotExecutionToken: async (input) => {
+        await authService.assertUserAndOrgActive(input.orgId, input.userId);
+        return issueManagedLlmTokenWithExpiry(input);
+      },
       resolveUserCloudConnections: (orgId, userId) =>
         cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId),
       resolveBotRoleModels: (orgId) => providerModelService.resolveOrgBotRoleModels(orgId),
@@ -726,6 +747,42 @@ export async function createControlPlaneServer(
     lifecycle
   });
   registerSuperagentCallbackRoutes(app, superagentOrchestrator);
+
+  // 云端沙箱长回合安全续期接口：仅允许持有对应运行中沙箱 internalToken 的容器原作用域换发新短期令牌
+  app.post("/internal/sandbox/token/refresh", async (req) => {
+    const providedToken =
+      typeof req.headers["x-harness-internal-token"] === "string"
+        ? req.headers["x-harness-internal-token"].trim()
+        : "";
+    if (!providedToken) {
+      throw new HttpError(401, "MISSING_INTERNAL_TOKEN", "Missing sandbox internal token.");
+    }
+    const body = (req.body ?? {}) as { currentLlmToken?: unknown };
+    const currentLlmToken =
+      typeof body.currentLlmToken === "string" ? body.currentLlmToken.trim() : "";
+    if (!currentLlmToken) {
+      throw new HttpError(400, "MISSING_LLM_TOKEN", "currentLlmToken is required.");
+    }
+    const claims = await authService.verifyLlmExecutionTokenForRefresh(currentLlmToken);
+    if (claims.workspaceId.startsWith("bot_rt_")) {
+      throw new HttpError(
+        403,
+        "BOT_TOKEN_REFRESH_USE_SUPERAGENT_ENDPOINT",
+        "Bot sandboxes must refresh execution tokens via /internal/superagent/:botId/token/refresh."
+      );
+    }
+    const sandbox = await sandboxManager.getSandbox(claims.workspaceId);
+    if (!sandbox || sandbox.status !== "running" || !sandbox.internalToken) {
+      throw new HttpError(403, "SANDBOX_NOT_RUNNING", "Target sandbox is not running.");
+    }
+    const expectedDigest = crypto.createHash("sha256").update(sandbox.internalToken).digest();
+    const providedDigest = crypto.createHash("sha256").update(providedToken).digest();
+    if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
+      throw new HttpError(401, "INVALID_INTERNAL_TOKEN", "Invalid sandbox internal token.");
+    }
+    return issueManagedLlmTokenWithExpiry(claims);
+  });
+
   registerGatewayProxyRoutes(app, {
     authService,
     workspaceService,

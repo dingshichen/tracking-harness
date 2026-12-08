@@ -1,0 +1,308 @@
+import { describe, expect, it } from "vitest";
+import type { BotDetail, SessionSummary } from "@tracking-harness/protocol";
+import { createHttpSuperagentCallbackClient } from "@tracking-harness/harness-core";
+import { signSuperagentCallbackToken } from "../superagent/types.js";
+import {
+  registerCloudBotCleanup,
+  rpcCall,
+  setupSuperagentCluster
+} from "./helpers/cloud-bots-helpers.js";
+
+/**
+ * 中控短期 LLM 网关令牌续期端点安全与功能回归测试：
+ * - 覆盖 Bot 内部续期接口 `/internal/superagent/:botId/token/refresh` 的 Router/Worker 续期、
+ *   最小权限（Router 禁用云端连接、Worker 严格按工单 mandate.actor 计费）、HMAC 空间绑定及停用/结束拦截；
+ * - 覆盖云端沙箱长任务续期接口 `/internal/sandbox/token/refresh` 的过期令牌换发、内部令牌校验、
+ *   禁用用户拒绝与防 Bot 绕过护栏。
+ *
+ * @author ding.shichen
+ */
+
+registerCloudBotCleanup();
+
+describe("control-plane gateway token refresh endpoints", () => {
+  it("refreshes router and active worker tokens with strict RBAC, lifecycle, and HMAC space binding", async () => {
+    const cluster = await setupSuperagentCluster();
+    const { baseUrl, cp, adminAuth, alice: memberAuth } = cluster;
+
+    // 1. 管理员创建自有 Bot
+    const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+      baseUrl,
+      adminAuth.accessToken,
+      "bot.create",
+      {
+        name: "长任务巡检 Bot",
+        instructions: "负责代码审查"
+      }
+    );
+    const botRow = await cp.superagentOrchestrator.botDirectory.getBotRow(bot.id);
+    expect(botRow).toBeTruthy();
+
+    const validCbToken = signSuperagentCallbackToken(
+      cp.superagentOrchestrator.callbackSecret,
+      bot.id,
+      botRow!.runtime_space_id
+    );
+    const wrongSpaceCbToken = signSuperagentCallbackToken(
+      cp.superagentOrchestrator.callbackSecret,
+      bot.id,
+      "bot_rt_wrong_space"
+    );
+
+    // 2. 错误 HMAC 或错误空间签名一律 401 拒绝
+    const badHmacRes = await fetch(`${baseUrl}/internal/superagent/${bot.id}/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-superagent-callback-token": "invalid.token"
+      },
+      body: JSON.stringify({ role: "router" })
+    });
+    expect(badHmacRes.status).toBe(401);
+
+    const wrongSpaceRes = await fetch(`${baseUrl}/internal/superagent/${bot.id}/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-superagent-callback-token": wrongSpaceCbToken
+      },
+      body: JSON.stringify({ role: "router" })
+    });
+    expect(wrongSpaceRes.status).toBe(401);
+
+    // 3. Router 续期成功，计费人固定为 Bot Owner 且禁用云端连接
+    const routerRes = await fetch(`${baseUrl}/internal/superagent/${bot.id}/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-superagent-callback-token": validCbToken
+      },
+      body: JSON.stringify({ role: "router" })
+    });
+    expect(routerRes.status).toBe(200);
+    const routerBody = (await routerRes.json()) as { llmToken: string; tokenExpiresAt: string };
+    expect(routerBody.llmToken).toBeTruthy();
+    expect(Date.parse(routerBody.tokenExpiresAt)).toBeGreaterThan(Date.now() + 600_000);
+    const routerClaims = await cp.authService.verifyLlmExecutionToken(routerBody.llmToken);
+    expect(routerClaims.userId).toBe(adminAuth.user.id);
+    expect(routerClaims.workspaceId).toBe(botRow!.runtime_space_id);
+    expect(routerClaims.allowCloudConnections).toBe(false);
+
+    // 4. 在 Bot 领域引擎中创建由成员甲发起的活跃工单与运行中分配
+    const internalOrch = cp.superagentOrchestrator as unknown as {
+      getEngine: (botId: string) => {
+        receive: (trigger: Record<string, unknown>) => Promise<unknown>;
+        evaluateDue: () => Promise<void>;
+        decide: (triggerId: string, outcome: Record<string, unknown>) => Promise<{ ticketId?: string }>;
+        assignmentStarted: (ticketId: string, assignmentId: string) => Promise<void>;
+        stopTicket: (ticketId: string, reason?: string) => Promise<unknown>;
+      };
+      getRepo: (botId: string) => {
+        tickets: {
+          get: (id: string) => Promise<{ assignments: Array<{ id: string }> } | undefined>;
+        };
+      };
+    };
+    const engine = internalOrch.getEngine(bot.id);
+    const triggerId = "trg_refresh_1";
+    await engine.receive({
+      id: triggerId,
+      source: "chat",
+      threads: [{ source: "chat", id: "sess_refresh_1:root_1" }],
+      actor: { source: "chat", id: memberAuth.user.id, name: "成员甲" },
+      human: true,
+      addressed: "direct",
+      text: "审查仓库并提交 3 个 issue",
+      at: new Date().toISOString(),
+      channel: {
+        source: "chat",
+        thread: "chat:sess_refresh_1:root_1",
+        address: { sessionId: "sess_refresh_1" }
+      },
+      conversation: {
+        id: "sess_refresh_1",
+        kind: "group",
+        label: "测试群聊"
+      },
+      meta: {}
+    });
+    await engine.evaluateDue();
+    const decision = await engine.decide(triggerId, {
+      kind: "accept",
+      title: "代码审查长任务",
+      scope: "审查仓库并提 3 个高质量 issue",
+      reason: "用户显式委托任务"
+    });
+    const openedTicketId = decision.ticketId!;
+    expect(openedTicketId).toBeTruthy();
+    const ticket = await internalOrch.getRepo(bot.id).tickets.get(openedTicketId);
+    expect(ticket?.assignments[0]?.id).toBeTruthy();
+    const assignmentId = ticket!.assignments[0]!.id;
+    await engine.assignmentStarted(openedTicketId, assignmentId);
+
+    // 5. Worker 续期成功（通过真实 createHttpSuperagentCallbackClient 调用），计费人严格取自工单 mandate.actor（成员甲），非他人会话禁止访问 Owner 云端连接
+    const cbClient = createHttpSuperagentCallbackClient();
+    const workerBody = await cbClient.refreshToken!(
+      {
+        baseUrl,
+        token: validCbToken,
+        botId: bot.id,
+        botName: "长任务巡检 Bot",
+        botInstructions: "",
+        botMemory: ""
+      },
+      { role: "worker", ticketId: openedTicketId, assignmentId }
+    );
+    expect(workerBody.llmToken).toBeTruthy();
+    expect(Date.parse(workerBody.tokenExpiresAt)).toBeGreaterThan(Date.now() + 600_000);
+    const workerClaims = await cp.authService.verifyLlmExecutionToken(workerBody.llmToken);
+    expect(workerClaims.userId).toBe(memberAuth.user.id);
+    expect(workerClaims.workspaceId).toBe(botRow!.runtime_space_id);
+    expect(workerClaims.allowCloudConnections).toBe(false);
+
+    // 6. 禁用成员甲后，该工单 Worker 续期被 403 拦截
+    await cp.db.query("UPDATE cc_users SET status = 'disabled' WHERE id = $1", [memberAuth.user.id]);
+    const disabledUserRes = await fetch(`${baseUrl}/internal/superagent/${bot.id}/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-superagent-callback-token": validCbToken
+      },
+      body: JSON.stringify({ role: "worker", ticketId: openedTicketId, assignmentId })
+    });
+    expect(disabledUserRes.status).toBe(403);
+    await cp.db.query("UPDATE cc_users SET status = 'active' WHERE id = $1", [memberAuth.user.id]);
+
+    // 7. 结束工单后，Worker 续期被 409 拒绝
+    await engine.stopTicket(openedTicketId, "任务已完成");
+    const closedTicketRes = await fetch(`${baseUrl}/internal/superagent/${bot.id}/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-superagent-callback-token": validCbToken
+      },
+      body: JSON.stringify({ role: "worker", ticketId: openedTicketId, assignmentId })
+    });
+    expect(closedTicketRes.status).toBe(409);
+
+    // 8. 停用 Bot 后，Router 续期被 403 拒绝
+    const disableRes = await fetch(`${baseUrl}/api/admin/bots/${bot.id}/disable`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminAuth.accessToken}`
+      },
+      body: JSON.stringify({ reason: "测试停用" })
+    });
+    expect(disableRes.status).toBe(200);
+    const disabledBotRes = await fetch(`${baseUrl}/internal/superagent/${bot.id}/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-superagent-callback-token": validCbToken
+      },
+      body: JSON.stringify({ role: "router" })
+    });
+    expect(disabledBotRes.status).toBe(403);
+  }, 25_000);
+
+  it("refreshes expired cloud sandbox llmToken via /internal/sandbox/token/refresh and blocks forged, mismatched, disabled, or bot tokens", async () => {
+    const cluster = await setupSuperagentCluster();
+    const { baseUrl, cp, adminAuth } = cluster;
+    const spaceId = "csp_long_turn_space";
+
+    // 启动一个云端沙箱实例并获取其 internalToken
+    const sandbox = await cp.sandboxManager.ensureSandbox(adminAuth.user.id, spaceId, {
+      enableDesktop: false
+    });
+    expect(sandbox.internalToken).toBeTruthy();
+
+    // 签发一个已经过期的合法 HS256 短期令牌（-60s）
+    const expiredToken = await cp.authService.issueLlmExecutionToken(
+      {
+        orgId: adminAuth.activeOrg.id,
+        userId: adminAuth.user.id,
+        workspaceId: spaceId,
+        allowCloudConnections: true
+      },
+      -60
+    );
+    await expect(cp.authService.verifyLlmExecutionToken(expiredToken)).rejects.toThrow(
+      /Invalid or expired LLM gateway token/
+    );
+
+    // 1. 携带正确 internalToken 续期成功，换发的新令牌可通过 verifyLlmExecutionToken
+    const okRes = await fetch(`${baseUrl}/internal/sandbox/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": sandbox.internalToken!
+      },
+      body: JSON.stringify({ currentLlmToken: expiredToken })
+    });
+    expect(okRes.status).toBe(200);
+    const okBody = (await okRes.json()) as { llmToken: string; tokenExpiresAt: string };
+    const refreshedClaims = await cp.authService.verifyLlmExecutionToken(okBody.llmToken);
+    expect(refreshedClaims).toMatchObject({
+      orgId: adminAuth.activeOrg.id,
+      userId: adminAuth.user.id,
+      workspaceId: spaceId,
+      allowCloudConnections: true
+    });
+
+    // 2. 错误或缺失 internalToken -> 401
+    const wrongTokRes = await fetch(`${baseUrl}/internal/sandbox/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": "wrong-internal-token"
+      },
+      body: JSON.stringify({ currentLlmToken: expiredToken })
+    });
+    expect(wrongTokRes.status).toBe(401);
+
+    // 3. 伪造签名的 currentLlmToken -> 401
+    const forgedRes = await fetch(`${baseUrl}/internal/sandbox/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": sandbox.internalToken!
+      },
+      body: JSON.stringify({ currentLlmToken: `${expiredToken}tampered` })
+    });
+    expect(forgedRes.status).toBe(401);
+
+    // 4. Bot 运行空间不得绕过 superagent 专属续期接口 -> 403
+    const botSpaceId = "bot_rt_bot_fake";
+    const botSandbox = await cp.sandboxManager.ensureSandbox(adminAuth.user.id, botSpaceId, {
+      enableDesktop: false
+    });
+    const botToken = await cp.authService.issueLlmExecutionToken({
+      orgId: adminAuth.activeOrg.id,
+      userId: adminAuth.user.id,
+      workspaceId: botSpaceId,
+      allowCloudConnections: false
+    });
+    const botBypassRes = await fetch(`${baseUrl}/internal/sandbox/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": botSandbox.internalToken!
+      },
+      body: JSON.stringify({ currentLlmToken: botToken })
+    });
+    expect(botBypassRes.status).toBe(403);
+
+    // 5. 停止沙箱后拒绝续期 -> 403
+    await cp.sandboxManager.stopSandbox(spaceId);
+    const stoppedRes = await fetch(`${baseUrl}/internal/sandbox/token/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-harness-internal-token": sandbox.internalToken!
+      },
+      body: JSON.stringify({ currentLlmToken: expiredToken })
+    });
+    expect(stoppedRes.status).toBe(403);
+  }, 25_000);
+});

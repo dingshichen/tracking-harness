@@ -33,6 +33,10 @@ import {
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { isRetryableTransientModelError } from "../models/provider-factory.js";
+import {
+  createAutoRefreshingTokenResolver,
+  type GatewayTokenResolver
+} from "../utils/gateway-token.js";
 import { extractTextContent } from "../utils/tokens.js";
 import {
   SuperagentBackgroundJobManager,
@@ -72,6 +76,7 @@ export interface BuildWorkerAgentInput {
   extraTools: StructuredToolInterface[];
   steeringMiddleware: unknown;
   managedContext?: ManagedRuntimeContext;
+  resolveGatewayToken?: GatewayTokenResolver;
   connections?: McpServerConfig[];
   onArtifactEmitted: (artifact: ArtifactRecord) => void;
   onFileWritten?: (info: WorkerFileWrittenInfo) => void;
@@ -93,6 +98,7 @@ export interface SuperagentAgentHostDeps {
     modelId?: string;
     reasoningEffort?: ReasoningEffort;
     managedContext?: ManagedRuntimeContext;
+    resolveGatewayToken?: GatewayTokenResolver;
     callSource: "interactive" | "routine";
     runId: string;
   }) => Promise<{ model: BaseChatModel; contextWindowTokens: number }>;
@@ -107,6 +113,7 @@ interface RouterSessionState {
   modelId?: string;
   reasoningEffort?: ReasoningEffort;
   managedContext?: ManagedRuntimeContext;
+  tokenResolver: GatewayTokenResolver;
   connections?: McpServerConfig[];
   deliveredIds: Set<string>;
   steerChatSessionMap: Map<string, string | undefined>;
@@ -151,6 +158,7 @@ interface WorkerSessionState {
   modelId?: string;
   reasoningEffort?: ReasoningEffort;
   managedContext?: ManagedRuntimeContext;
+  tokenResolver: GatewayTokenResolver;
   connections?: McpServerConfig[];
   deliveredIds: Set<string>;
   pendingInjects: string[];
@@ -288,6 +296,7 @@ export class SuperagentAgentHost {
         modelId: req.modelId,
         reasoningEffort: req.reasoningEffort,
         managedContext,
+        tokenResolver: async () => undefined,
         deliveredIds: new Set(),
         steerChatSessionMap: new Map(),
         activeTurnSteerIds: new Set(),
@@ -295,6 +304,7 @@ export class SuperagentAgentHost {
         pendingInjects: [],
         running: false
       };
+      state.tokenResolver = this.createRouterTokenResolver(state);
       this.routers.set(req.sessionId, state);
     } else {
       state.callback = req.callback;
@@ -369,6 +379,7 @@ export class SuperagentAgentHost {
       modelId: req.modelId,
       reasoningEffort: req.reasoningEffort,
       managedContext: managedContext ?? existing?.managedContext,
+      tokenResolver: async () => undefined,
       connections:
         req.connections !== undefined
           ? mapSandboxConnectionsToMcpServers(req.connections)
@@ -380,6 +391,7 @@ export class SuperagentAgentHost {
       hadReportInTurn: false,
       lastAssistantText: ""
     };
+    state.tokenResolver = this.createWorkerTokenResolver(state);
     this.workers.set(req.sessionId, state);
 
     const deduplicated = state.deliveredIds.has(req.messageId);
@@ -599,6 +611,66 @@ export class SuperagentAgentHost {
     }
   }
 
+  private createRouterTokenResolver(state: RouterSessionState): GatewayTokenResolver {
+    const refreshCallback = this.callbackClient.refreshToken?.bind(this.callbackClient);
+    return createAutoRefreshingTokenResolver({
+      getCurrent: () => ({
+        token: state.managedContext?.managed ? state.managedContext.llmToken : undefined,
+        tokenExpiresAt: state.managedContext?.managed
+          ? state.managedContext.tokenExpiresAt
+          : undefined
+      }),
+      refresh: refreshCallback
+        ? async (signal) => {
+            if (!state.managedContext?.managed) return null;
+            return refreshCallback(state.callback, { role: "router" }, signal ?? undefined);
+          }
+        : undefined,
+      onRefreshed: (next) => {
+        if (!state.managedContext?.managed) return;
+        state.managedContext = {
+          ...state.managedContext,
+          llmToken: next.llmToken,
+          ...(next.tokenExpiresAt ? { tokenExpiresAt: next.tokenExpiresAt } : {})
+        };
+      }
+    });
+  }
+
+  private createWorkerTokenResolver(state: WorkerSessionState): GatewayTokenResolver {
+    const refreshCallback = this.callbackClient.refreshToken?.bind(this.callbackClient);
+    return createAutoRefreshingTokenResolver({
+      getCurrent: () => ({
+        token: state.managedContext?.managed ? state.managedContext.llmToken : undefined,
+        tokenExpiresAt: state.managedContext?.managed
+          ? state.managedContext.tokenExpiresAt
+          : undefined
+      }),
+      refresh: refreshCallback
+        ? async (signal) => {
+            if (!state.managedContext?.managed) return null;
+            return refreshCallback(
+              state.callback,
+              {
+                role: "worker",
+                ticketId: state.ticketId,
+                assignmentId: state.assignmentId
+              },
+              signal ?? undefined
+            );
+          }
+        : undefined,
+      onRefreshed: (next) => {
+        if (!state.managedContext?.managed) return;
+        state.managedContext = {
+          ...state.managedContext,
+          llmToken: next.llmToken,
+          ...(next.tokenExpiresAt ? { tokenExpiresAt: next.tokenExpiresAt } : {})
+        };
+      }
+    });
+  }
+
   private hasQueuedWork(sessionId: string): boolean {
     return (
       this.deps.mailbox.hasPendingStep(sessionId) || this.deps.mailbox.hasPendingTurn(sessionId)
@@ -645,11 +717,15 @@ export class SuperagentAgentHost {
           const runId = `sa_rtr_${crypto.randomBytes(6).toString("hex")}`;
 
           try {
+            if (state.managedContext?.managed) {
+              await state.tokenResolver({ signal: controller.signal }).catch(() => {});
+            }
             const { model, contextWindowTokens } = await this.deps.resolveModelForSession({
               sessionId: state.sessionId,
               modelId: state.modelId,
               reasoningEffort: state.reasoningEffort,
               managedContext: state.managedContext,
+              resolveGatewayToken: state.managedContext?.managed ? state.tokenResolver : undefined,
               callSource: "interactive",
               runId
             });
@@ -774,6 +850,9 @@ export class SuperagentAgentHost {
 
           let built: BuiltWorkerAgent | undefined;
           try {
+            if (state.managedContext?.managed) {
+              await state.tokenResolver({ signal: controller.signal }).catch(() => {});
+            }
             const systemPrompt = buildWorkerSystemPrompt({
               botId: state.botId,
               botName: state.callback.botName,
@@ -821,11 +900,17 @@ export class SuperagentAgentHost {
               driver: this.deps.driver,
               bgJobs: this.bgJobs,
               runSubagent: async (prompt, subSignal) => {
+                if (state.managedContext?.managed) {
+                  await state.tokenResolver({ signal: subSignal }).catch(() => {});
+                }
                 const { model } = await this.deps.resolveModelForSession({
                   sessionId: `${state.sessionId}:sub`,
                   modelId: state.modelId,
                   reasoningEffort: state.reasoningEffort,
                   managedContext: state.managedContext,
+                  resolveGatewayToken: state.managedContext?.managed
+                    ? state.tokenResolver
+                    : undefined,
                   callSource: "interactive",
                   runId: `sa_sub_${crypto.randomBytes(4).toString("hex")}`
                 });
@@ -851,6 +936,7 @@ export class SuperagentAgentHost {
               extraTools: workerTools,
               steeringMiddleware,
               managedContext: state.managedContext,
+              resolveGatewayToken: state.managedContext?.managed ? state.tokenResolver : undefined,
               connections: state.connections,
               callSource: "interactive",
               runId,

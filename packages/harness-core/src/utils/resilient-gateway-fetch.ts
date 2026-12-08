@@ -1,9 +1,17 @@
+import {
+  isExpiredLlmGatewayTokenErrorText,
+  type GatewayTokenResolver
+} from "./gateway-token.js";
+
 /**
  * 面向中控代理网关（/llm、/web-tools、/mcp-oauth）的瞬时故障自愈 fetch 封装。
- * 仅在拿到响应头前遇到瞬时网络错误或 502/503/504 时按指数退避重试，
- * 绝不重试 4xx 业务错误（含 401/402 配额超限/429）或流式输出开始后的中断，避免重复扣费或重复生成。
+ * - 仅在拿到响应头前遇到瞬时网络错误或 502/503/504 时按指数退避重试；
+ * - 当提供 `resolveAuthToken` 时，每次请求动态注入最新短期执行令牌，并在命中中控 401 INVALID_LLM_TOKEN 时强制续期透明重放一次（发生在调用上游前，绝不重复扣费）；
+ * - 绝不重试其他 4xx 业务错误（含 402 配额超限/429/上游鉴权失败）或流式输出开始后的中断。
  * @author ding.shichen
  */
+
+export type GatewayAuthHeaderMode = "auto" | "bearer" | "x-api-key" | "x-goog-api-key";
 
 export interface ResilientGatewayFetchOptions {
   /** 最大重试次数（不含首次尝试），默认 6 次。 */
@@ -20,6 +28,10 @@ export interface ResilientGatewayFetchOptions {
   sleepImpl?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
   /** 自定义随机数函数（测试注入）。 */
   randomImpl?: () => number;
+  /** 每次发起请求前动态获取最新中控短期执行令牌，并在 401 INVALID_LLM_TOKEN 时强制续期重试一次。 */
+  resolveAuthToken?: GatewayTokenResolver;
+  /** 认证头注入模式，默认 auto（自动匹配既有 Authorization / x-api-key / x-goog-api-key）。 */
+  authHeaderMode?: GatewayAuthHeaderMode;
 }
 
 const RETRYABLE_GATEWAY_STATUSES = new Set([502, 503, 504]);
@@ -173,8 +185,89 @@ function computeDelayMs(
   return Math.max(50, Math.round(exp + offset));
 }
 
+function buildRequestInitWithAuthToken(
+  input: Parameters<typeof fetch>[0],
+  init: Parameters<typeof fetch>[1],
+  token: string,
+  mode: GatewayAuthHeaderMode
+): Parameters<typeof fetch>[1] {
+  const rawHeaders = init?.headers;
+  const isPlainRecord =
+    !(input instanceof Request) &&
+    rawHeaders !== undefined &&
+    rawHeaders !== null &&
+    typeof rawHeaders === "object" &&
+    !(rawHeaders instanceof Headers) &&
+    !Array.isArray(rawHeaders);
+
+  if (isPlainRecord) {
+    const out: Record<string, string> = { ...(rawHeaders as Record<string, string>) };
+    const findKey = (lowerName: string): string | undefined =>
+      Object.keys(out).find((k) => k.toLowerCase() === lowerName);
+    const setPreservingCase = (lowerName: string, defaultName: string, value: string): void => {
+      const existing = findKey(lowerName);
+      out[existing ?? defaultName] = value;
+    };
+    if (mode === "x-api-key") {
+      setPreservingCase("x-api-key", "x-api-key", token);
+    } else if (mode === "x-goog-api-key") {
+      setPreservingCase("x-goog-api-key", "x-goog-api-key", token);
+    } else if (mode === "bearer") {
+      setPreservingCase("authorization", "Authorization", `Bearer ${token}`);
+    } else {
+      let matched = false;
+      if (findKey("x-api-key")) {
+        setPreservingCase("x-api-key", "x-api-key", token);
+        matched = true;
+      }
+      if (findKey("x-goog-api-key")) {
+        setPreservingCase("x-goog-api-key", "x-goog-api-key", token);
+        matched = true;
+      }
+      if (findKey("authorization") || !matched) {
+        setPreservingCase("authorization", "Authorization", `Bearer ${token}`);
+      }
+    }
+    return {
+      ...(init ?? {}),
+      headers: out
+    };
+  }
+
+  const headers = new Headers(input instanceof Request ? input.headers : undefined);
+  if (rawHeaders) {
+    new Headers(rawHeaders).forEach((value, key) => {
+      headers.set(key, value);
+    });
+  }
+  if (mode === "x-api-key") {
+    headers.set("x-api-key", token);
+  } else if (mode === "x-goog-api-key") {
+    headers.set("x-goog-api-key", token);
+  } else if (mode === "bearer") {
+    headers.set("authorization", `Bearer ${token}`);
+  } else {
+    let matched = false;
+    if (headers.has("x-api-key")) {
+      headers.set("x-api-key", token);
+      matched = true;
+    }
+    if (headers.has("x-goog-api-key")) {
+      headers.set("x-goog-api-key", token);
+      matched = true;
+    }
+    if (headers.has("authorization") || !matched) {
+      headers.set("authorization", `Bearer ${token}`);
+    }
+  }
+  return {
+    ...(init ?? {}),
+    headers
+  };
+}
+
 /**
- * 构建具备瞬时故障自动退避重试能力的中控网关 fetch 实现。
+ * 构建具备瞬时故障自动退避重试与短期执行令牌无感续期能力的中控网关 fetch 实现。
  * @author ding.shichen
  */
 export function createResilientGatewayFetch(
@@ -188,6 +281,8 @@ export function createResilientGatewayFetch(
   const jitterRatio = options.jitterRatio ?? 0.2;
   const sleepImpl = options.sleepImpl ?? sleepWithAbort;
   const randomImpl = options.randomImpl ?? Math.random;
+  const resolveAuthToken = options.resolveAuthToken;
+  const authHeaderMode: GatewayAuthHeaderMode = options.authHeaderMode ?? "auto";
 
   const wrapped = async (
     input: Parameters<typeof fetch>[0],
@@ -199,13 +294,55 @@ export function createResilientGatewayFetch(
       typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream;
 
     let totalWaitedMs = 0;
-    for (let attempt = 0; ; attempt += 1) {
+    let didForceRefreshAuth = false;
+    let overrideToken: string | undefined;
+
+    for (let attempt = 0; ; ) {
       if (signal?.aborted) {
         throw createAbortError();
       }
 
+      let effectiveInit = init;
+      if (resolveAuthToken) {
+        const token =
+          overrideToken ?? (await resolveAuthToken({ forceRefresh: false, signal }));
+        overrideToken = undefined;
+        if (token?.trim()) {
+          effectiveInit = buildRequestInitWithAuthToken(
+            input,
+            init,
+            token.trim(),
+            authHeaderMode
+          );
+        }
+      }
+
+      const attemptInput =
+        input instanceof Request && !input.bodyUsed && !hasUnreplayableBody
+          ? input.clone()
+          : input;
+
       try {
-        const res = await baseFetch(input, init);
+        const res = await baseFetch(attemptInput, effectiveInit);
+        if (
+          res.status === 401 &&
+          resolveAuthToken &&
+          !didForceRefreshAuth &&
+          !hasUnreplayableBody
+        ) {
+          const errPreview = await res.clone().text().catch(() => "");
+          if (isExpiredLlmGatewayTokenErrorText(errPreview)) {
+            didForceRefreshAuth = true;
+            const refreshed = await resolveAuthToken({ forceRefresh: true, signal }).catch(
+              () => undefined
+            );
+            if (refreshed?.trim()) {
+              await res.body?.cancel?.().catch(() => {});
+              overrideToken = refreshed.trim();
+              continue;
+            }
+          }
+        }
         if (
           !isRetryableGatewayStatus(res.status) ||
           hasUnreplayableBody ||
@@ -227,6 +364,7 @@ export function createResilientGatewayFetch(
         }
         await res.body?.cancel?.().catch(() => {});
         totalWaitedMs += delayMs;
+        attempt += 1;
         await sleepImpl(delayMs, signal);
       } catch (err) {
         if (
@@ -249,6 +387,7 @@ export function createResilientGatewayFetch(
           throw err;
         }
         totalWaitedMs += delayMs;
+        attempt += 1;
         await sleepImpl(delayMs, signal);
       }
     }

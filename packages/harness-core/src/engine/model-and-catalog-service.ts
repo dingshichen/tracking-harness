@@ -22,6 +22,7 @@ import {
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
 import { fetchProviderModels, type ModelFactoryOptions } from "../models/provider-factory.js";
+import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import type { ResolvedModelExecutionTarget } from "./engine-types.js";
 import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
 
@@ -153,7 +154,8 @@ export class ModelAndCatalogService {
     sessionId: string,
     callSource: "interactive" | "routine",
     isEphemeral = false,
-    traceRunId?: string
+    traceRunId?: string,
+    resolveGatewayToken?: GatewayTokenResolver
   ): ModelFactoryOptions {
     if (!target.viaControlPlaneGateway) {
       return this.modelFactoryOptions;
@@ -161,6 +163,10 @@ export class ModelAndCatalogService {
     return {
       ...this.modelFactoryOptions,
       gatewayRetry: true,
+      resolveGatewayToken:
+        resolveGatewayToken ??
+        this.modelFactoryOptions.resolveGatewayToken ??
+        this.settingsService.getManagedTokenResolver(),
       extraHeaders: {
         ...this.modelFactoryOptions.extraHeaders,
         "x-harness-session-id": sessionId,

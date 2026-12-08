@@ -54,6 +54,8 @@ import {
   type SandboxCloudConnection,
   type SandboxStagedAttachment,
   type SuperagentFactEvent,
+  type SuperagentTokenRefreshRequest,
+  type SuperagentTokenRefreshResponse,
   type SuperagentToolCallRequest,
   type Ticket,
   type Trigger,
@@ -74,6 +76,7 @@ import { SuperagentOutboxService } from "./outbox.js";
 import { createPgSuperagentRepositories, extractQueryable } from "./pg-repositories.js";
 import { readSuperagentResource } from "./resources.js";
 import { SuperagentSandboxClient } from "./sandbox-client.js";
+import { verifySuperagentCallbackToken } from "./types.js";
 import {
   buildChatTriggersForMessage,
   createChatChannelDeliverer
@@ -103,6 +106,13 @@ export interface SuperagentOrchestratorOptions {
     workspaceId: string,
     opts?: { requiredModelId?: string; allowCloudConnections?: boolean }
   ) => Promise<string>;
+  /** 供沙箱内运行中的 Bot Router/Worker 按需安全续期短期 LLM 执行令牌。 */
+  issueBotExecutionToken?: (input: {
+    orgId: string;
+    userId: string;
+    workspaceId: string;
+    allowCloudConnections: boolean;
+  }) => Promise<SuperagentTokenRefreshResponse>;
   resolveUserCloudConnections?: (orgId: string, userId: string) => Promise<McpServerConfig[]>;
   resolveBotRoleModels: (orgId: string) => Promise<{
     router: { modelId: string; reasoningEffort?: ReasoningEffort };
@@ -1300,6 +1310,61 @@ export class SuperagentOrchestrator {
       default:
         throw new HttpError(400, "UNKNOWN_TOOL", `未知 Worker 工具：${toolName}`);
     }
+  }
+
+  /**
+   * 为运行中的 Bot Router / Worker 按最小权限与权威状态安全续期短期 LLM 执行令牌：
+   * - 校验 Bot 启用状态及回调令牌绑定的 runtime_space_id；
+   * - Router 固定按 owner 计费且禁止访问云端一键连接；
+   * - Worker 校验工单存活与分配活跃，按服务端工单 mandate.actor 计费并重算云端连接权限。
+   * @author ding.shichen
+   */
+  async handleTokenRefresh(
+    botId: string,
+    req: SuperagentTokenRefreshRequest,
+    callbackToken?: string
+  ): Promise<SuperagentTokenRefreshResponse> {
+    if (!this.options.issueBotExecutionToken) {
+      throw new HttpError(501, "TOKEN_REFRESH_UNAVAILABLE", "当前实例未启用 Bot 执行令牌续期。");
+    }
+    const bot = await this.botDirectory.getBotRow(botId);
+    if (!bot || isBotDisabled(bot)) {
+      throw new HttpError(403, "BOT_DISABLED", "Bot 不存在或已停用，无法续期执行令牌。");
+    }
+    if (
+      callbackToken &&
+      !verifySuperagentCallbackToken(this.callbackSecret, botId, callbackToken, bot.runtime_space_id)
+    ) {
+      throw new HttpError(401, "INVALID_CALLBACK_TOKEN", "Super-agent 内部回调令牌与运行空间不匹配。");
+    }
+
+    if (req.role === "router") {
+      return this.options.issueBotExecutionToken({
+        orgId: bot.org_id,
+        userId: bot.owner_user_id,
+        workspaceId: bot.runtime_space_id,
+        allowCloudConnections: false
+      });
+    }
+
+    const repo = this.getRepo(botId);
+    const ticket = await repo.tickets.get(req.ticketId);
+    if (!ticket || !liveTicket(ticket)) {
+      throw new HttpError(409, "TICKET_NOT_ACTIVE", "任务工单已结束或不存在，无法续期执行令牌。");
+    }
+    const assignment = ticket.assignments.find((item) => item.id === req.assignmentId);
+    if (!assignment || assignment.state === "ended") {
+      throw new HttpError(409, "ASSIGNMENT_NOT_ACTIVE", "任务执行分配已结束，无法续期执行令牌。");
+    }
+
+    const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
+    const workerConns = await this.resolveBotWorkerConnections(bot, repo, ticket);
+    return this.options.issueBotExecutionToken({
+      orgId: bot.org_id,
+      userId: billingUserId,
+      workspaceId: bot.runtime_space_id,
+      allowCloudConnections: workerConns.allowCloudConnections
+    });
   }
 
   async handleFactEvent(botId: string, fact: SuperagentFactEvent): Promise<void> {

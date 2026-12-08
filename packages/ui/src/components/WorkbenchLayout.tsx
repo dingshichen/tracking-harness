@@ -356,6 +356,56 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     [activeSessionId, executionMode, sessions]
   );
 
+  const hasAnyActiveLocalSession = useMemo(
+    () =>
+      executionMode === "local-daemon" &&
+      (isSessionActiveOrAwaiting(activeSessionStatus) ||
+        sessions.some((item) => isSessionActiveOrAwaiting(item.status))),
+    [activeSessionStatus, executionMode, sessions]
+  );
+
+  // 本地守护进程存在运行中/待处理会话时，定期在短时 llmToken 临期前自动续期并同步给本地守护进程，防止长回合 15 分钟后 401 中断
+  useEffect(() => {
+    if (
+      !connected ||
+      executionMode !== "local-daemon" ||
+      authStatus !== "authenticated" ||
+      !hasAnyActiveLocalSession
+    ) {
+      return;
+    }
+    const checkAndRefreshManagedToken = () => {
+      const state = useHarnessStore.getState();
+      if (state.executionMode !== "local-daemon" || state.authStatus !== "authenticated") {
+        return;
+      }
+      const models = state.settings?.models ?? [];
+      const hasManagedModelInUse =
+        models.some((m) => m.managed && m.enabled && m.provider !== "mock") &&
+        (state.sessions.some((s) => {
+          if (!isSessionActiveOrAwaiting(s.status)) return false;
+          const mid = s.modelId || state.settings?.activeModelId;
+          return Boolean(mid && models.some((m) => m.id === mid && m.managed && m.provider !== "mock"));
+        }) ||
+          Boolean(
+            state.settings?.activeModelId &&
+              models.some(
+                (m) => m.id === state.settings?.activeModelId && m.managed && m.provider !== "mock"
+              )
+          ));
+      if (!hasManagedModelInUse) return;
+      const expiresMs = state.managedTokenExpiresAt ? Date.parse(state.managedTokenExpiresAt) : NaN;
+      if (!Number.isFinite(expiresMs) || expiresMs - Date.now() < 180_000) {
+        void state.syncLocalDaemonRuntimeContext();
+      }
+    };
+    checkAndRefreshManagedToken();
+    const timer = window.setInterval(checkAndRefreshManagedToken, 60_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [authStatus, connected, executionMode, hasAnyActiveLocalSession]);
+
   // 本地守护进程存在后台运行或待处理会话时定期同步会话状态，确保并行执行期间侧栏与防休眠状态实时更新
   useEffect(() => {
     if (!connected || executionMode !== "local-daemon" || !hasBackgroundActiveLocalSession) {

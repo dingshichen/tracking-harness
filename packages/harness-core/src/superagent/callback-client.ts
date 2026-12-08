@@ -1,13 +1,17 @@
 import type {
   SuperagentCallbackConfig,
   SuperagentFactEvent,
+  SuperagentTokenRefreshRequest,
+  SuperagentTokenRefreshResponse,
   SuperagentToolCallRequest
 } from "@tracking-harness/superagent-core";
+import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 
 /**
  * 沙箱 → 中控 Super-agent 内部回调客户端：
  * - callTool：将 Router/Worker 领域工具调用转发回中控 Engine（唯一写者）；
- * - emitFact：向中控上报执行事实（assignment.started / inputs.read / turn.ended / turn.failed / router.state / 产物）。
+ * - emitFact：向中控上报执行事实（assignment.started / inputs.read / turn.ended / turn.failed / router.state / 产物）；
+ * - refreshToken：向中控按角色/工单安全续期短时 LLM 执行令牌，消除长任务 15 分钟过期中断。
  * @author ding.shichen
  */
 export interface SuperagentCallbackClient {
@@ -21,11 +25,17 @@ export interface SuperagentCallbackClient {
     fact: SuperagentFactEvent,
     signal?: AbortSignal
   ): Promise<void>;
+  refreshToken?(
+    config: SuperagentCallbackConfig,
+    req: SuperagentTokenRefreshRequest,
+    signal?: AbortSignal
+  ): Promise<SuperagentTokenRefreshResponse>;
 }
 
 export function createHttpSuperagentCallbackClient(
   fetchImpl: typeof fetch = fetch
 ): SuperagentCallbackClient {
+  const resilientFetch = createResilientGatewayFetch(fetchImpl);
   const postJson = async (
     baseUrl: string,
     token: string,
@@ -36,7 +46,7 @@ export function createHttpSuperagentCallbackClient(
     const cleanBase = baseUrl.replace(/\/+$/, "");
     const timeoutSignal = AbortSignal.timeout(30_000);
     const mergedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    const res = await fetchImpl(`${cleanBase}${path}`, {
+    const res = await resilientFetch(`${cleanBase}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -80,6 +90,23 @@ export function createHttpSuperagentCallbackClient(
         fact,
         signal
       );
+    },
+    refreshToken: async (config, req, signal) => {
+      const res = (await postJson(
+        config.baseUrl,
+        config.token,
+        `/internal/superagent/${encodeURIComponent(config.botId)}/token/refresh`,
+        req,
+        signal
+      )) as SuperagentTokenRefreshResponse;
+      if (!res || typeof res.llmToken !== "string" || !res.llmToken.trim()) {
+        throw new Error("Control plane returned an empty llmToken during superagent token refresh.");
+      }
+      return {
+        llmToken: res.llmToken.trim(),
+        tokenExpiresAt:
+          typeof res.tokenExpiresAt === "string" ? res.tokenExpiresAt : ""
+      };
     }
   };
 }

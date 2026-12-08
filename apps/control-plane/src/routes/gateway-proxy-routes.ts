@@ -398,18 +398,22 @@ async function buildEncodedRuntimeContext(
   reqHost?: string,
   proto?: string
 ): Promise<string> {
+  const llmTokenTtlSec = 900;
   const [catalog, webTools, llmToken, effectiveCloudMcp] = await Promise.all([
     deps.providerModelService.getEffectiveCatalog(orgId, userId),
     deps.webToolsService.getManagedRuntimeConfig(
       orgId,
       deps.resolveWebToolsGatewayUrl(reqHost, proto)
     ),
-    deps.authService.issueLlmExecutionToken({
-      orgId,
-      userId,
-      workspaceId: spaceKey,
-      allowCloudConnections: true
-    }),
+    deps.authService.issueLlmExecutionToken(
+      {
+        orgId,
+        userId,
+        workspaceId: spaceKey,
+        allowCloudConnections: true
+      },
+      llmTokenTtlSec
+    ),
     deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId)
   ]);
   const enabledCloudConnections = effectiveCloudMcp.filter((srv) => srv.enabled);
@@ -422,6 +426,7 @@ async function buildEncodedRuntimeContext(
       deps.resolveMcpOAuthGatewayUrl?.(reqHost, proto) ??
       deps.resolveLlmGatewayUrl(reqHost, proto).replace(/\/llm$/, "/mcp-oauth"),
     llmToken,
+    tokenExpiresAt: new Date(Date.now() + llmTokenTtlSec * 1000).toISOString(),
     models: catalog.models,
     defaultModelId: catalog.defaultModelId,
     policy: catalog.policy,

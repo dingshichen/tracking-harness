@@ -39,6 +39,11 @@ import {
   type WorkspaceMcpIssue,
   type WorkspaceMcpLoadResult
 } from "@tracking-harness/protocol";
+import {
+  createAutoRefreshingTokenResolver,
+  type GatewayTokenResolver,
+  type RefreshedGatewayToken
+} from "../utils/gateway-token.js";
 import { nowIso } from "../utils/id.js";
 import { syncSettingsForPluginTransition } from "./plugin-utils.js";
 import { normalizeWorkspaceOverrideKey, resolveFsForRoot } from "./prompt-and-turn-input.js";
@@ -56,6 +61,11 @@ export class SettingsAndPolicyService {
   private readonly allowLocalCustomProvidersFlag: boolean;
   private readonly mcpSecurityPolicy?: McpSecurityPolicy;
   private managedContext: ManagedRuntimeContext | null = null;
+  private readonly refreshManagedRuntimeToken?: (
+    currentCtx: ManagedRuntimeContext,
+    signal?: AbortSignal | null
+  ) => Promise<RefreshedGatewayToken | null>;
+  private readonly managedTokenResolver: GatewayTokenResolver;
 
   private onInvalidateMcpCache?: (serverIds: string[]) => void;
   private onApplyAutoArchive?: (settings: HarnessSettings) => Promise<void>;
@@ -67,12 +77,40 @@ export class SettingsAndPolicyService {
     defaultSettings?: Partial<HarnessSettings>;
     allowLocalCustomProviders?: boolean;
     mcpSecurityPolicy?: McpSecurityPolicy;
+    refreshManagedRuntimeToken?: (
+      currentCtx: ManagedRuntimeContext,
+      signal?: AbortSignal | null
+    ) => Promise<RefreshedGatewayToken | null>;
   }) {
     this.driver = deps.driver;
     this.runtimeState = deps.runtimeState;
     this.allowLocalCustomProvidersFlag =
       deps.allowLocalCustomProviders ?? (this.driver.mode === "local");
     this.mcpSecurityPolicy = deps.mcpSecurityPolicy;
+    this.refreshManagedRuntimeToken = deps.refreshManagedRuntimeToken;
+    this.managedTokenResolver = createAutoRefreshingTokenResolver({
+      getCurrent: () => ({
+        token: this.managedContext?.managed ? this.managedContext.llmToken : undefined,
+        tokenExpiresAt: this.managedContext?.managed
+          ? this.managedContext.tokenExpiresAt
+          : undefined
+      }),
+      refresh: this.refreshManagedRuntimeToken
+        ? async (signal) => {
+            const ctx = this.managedContext;
+            if (!ctx?.managed || !this.refreshManagedRuntimeToken) return null;
+            return this.refreshManagedRuntimeToken(ctx, signal);
+          }
+        : undefined,
+      onRefreshed: (next) => {
+        if (!this.managedContext?.managed) return;
+        this.managedContext = {
+          ...this.managedContext,
+          llmToken: next.llmToken,
+          ...(next.tokenExpiresAt ? { tokenExpiresAt: next.tokenExpiresAt } : {})
+        };
+      }
+    });
 
     const normalizedDefaults = normalizeHarnessSettings({
       activeModelId: deps.defaultSettings?.activeModelId ?? "",
@@ -131,16 +169,30 @@ export class SettingsAndPolicyService {
   }
 
   setManagedContext(ctx: ManagedRuntimeContext | null): void {
-    const prevJson = this.managedContext ? JSON.stringify(this.managedContext) : "";
-    const nextJson = ctx ? JSON.stringify(ctx) : "";
+    const stripTokenFields = (val: ManagedRuntimeContext | null): string => {
+      if (!val) return "";
+      const { llmToken: _t, tokenExpiresAt: _e, ...rest } = val;
+      return JSON.stringify(rest);
+    };
+    const prevKey = stripTokenFields(this.managedContext);
+    const nextKey = stripTokenFields(ctx);
     this.managedContext = ctx;
-    if (prevJson !== nextJson) {
+    if (prevKey !== nextKey) {
       this.runtimeState.activeAgents.clear();
     }
   }
 
   getManagedContext(): ManagedRuntimeContext | null {
     return this.managedContext;
+  }
+
+  /**
+   * 返回面向全局受控上下文的动态短期执行令牌解析器；
+   * 支持运行中读取最新同步的令牌，并在云端沙箱配置续期回调时自动无感续期。
+   * @author ding.shichen
+   */
+  getManagedTokenResolver(): GatewayTokenResolver {
+    return this.managedTokenResolver;
   }
 
   getAllowedPermissionModes(): PermissionMode[] | undefined {

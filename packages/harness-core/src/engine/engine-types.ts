@@ -12,6 +12,7 @@ import type {
 import type { ModelFactoryOptions } from "../models/provider-factory.js";
 import type { SuperagentCallbackClient } from "../superagent/callback-client.js";
 import type { HarnessTraceLogger } from "../trace/trace-logger.js";
+import type { RefreshedGatewayToken } from "../utils/gateway-token.js";
 
 export interface HarnessEngineOptions {
   driver: IHarnessDriver;
@@ -37,6 +38,11 @@ export interface HarnessEngineOptions {
   autoClassifierModel?: BaseChatModel | null;
   /** 可选 Auto 模式分类器超时毫秒数（默认 12000ms）。 */
   autoClassifierTimeoutMs?: number;
+  /** 可选受控上下文短期执行令牌主动续期回调（云端沙箱模式由 harness-server 注入，防止长回合 15 分钟令牌过期）。 */
+  refreshManagedRuntimeToken?: (
+    currentCtx: ManagedRuntimeContext,
+    signal?: AbortSignal | null
+  ) => Promise<RefreshedGatewayToken | null>;
 }
 
 export interface PendingInterruptInfo {

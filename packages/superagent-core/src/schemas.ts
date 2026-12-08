@@ -305,6 +305,22 @@ export const SuperagentFactEventSchema = z.discriminatedUnion("fact", [
   })
 ]);
 
+export const SuperagentTokenRefreshRequestSchema = z.discriminatedUnion("role", [
+  z.object({
+    role: z.literal("router")
+  }),
+  z.object({
+    role: z.literal("worker"),
+    ticketId: z.string().min(1),
+    assignmentId: z.string().min(1)
+  })
+]);
+
+export const SuperagentTokenRefreshResponseSchema = z.object({
+  llmToken: z.string().min(1),
+  tokenExpiresAt: z.string().min(1)
+});
+
 export type SuperagentCallbackConfig = z.infer<typeof SuperagentCallbackConfigSchema>;
 export type SandboxDeliveryMode = z.infer<typeof SandboxDeliveryModeSchema>;
 export type SandboxRouterDeliverRequest = z.infer<typeof SandboxRouterDeliverRequestSchema>;
@@ -316,3 +332,5 @@ export type SandboxWorkerDeliverRequest = z.infer<typeof SandboxWorkerDeliverReq
 export type SandboxWorkerStopRequest = z.infer<typeof SandboxWorkerStopRequestSchema>;
 export type SuperagentToolCallRequest = z.infer<typeof SuperagentToolCallRequestSchema>;
 export type SuperagentFactEvent = z.infer<typeof SuperagentFactEventSchema>;
+export type SuperagentTokenRefreshRequest = z.infer<typeof SuperagentTokenRefreshRequestSchema>;
+export type SuperagentTokenRefreshResponse = z.infer<typeof SuperagentTokenRefreshResponseSchema>;

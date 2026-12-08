@@ -2,10 +2,14 @@ import { tool } from "@langchain/core/tools";
 import { createMiddleware } from "langchain";
 import { z } from "zod";
 import type { ManagedWebToolsRuntimeConfig } from "@tracking-harness/protocol";
+import type { GatewayTokenResolver } from "../utils/gateway-token.js";
+import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
 
 export interface WebToolsMiddlewareOptions {
   webTools?: ManagedWebToolsRuntimeConfig;
   llmToken?: string;
+  /** 动态获取最新短期执行令牌（长回合自动续期 + 401 无感刷新重试）。 */
+  resolveLlmToken?: GatewayTokenResolver;
   sessionId: string;
   callSource: "interactive" | "routine";
   fetchImpl?: typeof fetch;
@@ -42,17 +46,35 @@ async function readGatewayErrorText(res: Response): Promise<{ code?: string; mes
  * @author ding.shichen
  */
 export function createWebToolsMiddleware(options: WebToolsMiddlewareOptions) {
-  const { webTools, llmToken, sessionId, callSource } = options;
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const { webTools, llmToken, resolveLlmToken, sessionId, callSource } = options;
+  const baseFetch = options.fetchImpl ?? globalThis.fetch;
   const gatewayBase = webTools?.gatewayBaseUrl?.trim().replace(/\/+$/, "");
-  const token = llmToken?.trim();
+  const fallbackToken = llmToken?.trim();
 
-  if (!webTools?.enabled || !gatewayBase || !token) {
+  if (!webTools?.enabled || !gatewayBase || (!fallbackToken && !resolveLlmToken)) {
     return createMiddleware({
       name: "WebToolsMiddleware",
       tools: []
     });
   }
+
+  const effectiveTokenResolver: GatewayTokenResolver | undefined = resolveLlmToken
+    ? async (opts) => (await resolveLlmToken(opts))?.trim() || fallbackToken
+    : undefined;
+  const fetchImpl = effectiveTokenResolver
+    ? createResilientGatewayFetch(baseFetch, {
+        maxRetries: 0,
+        resolveAuthToken: effectiveTokenResolver,
+        authHeaderMode: "bearer"
+      })
+    : baseFetch;
+
+  const resolveBearerHeader = async (): Promise<string | undefined> => {
+    const t = effectiveTokenResolver
+      ? (await effectiveTokenResolver({ forceRefresh: false }))?.trim()
+      : fallbackToken;
+    return t ? `Bearer ${t}` : undefined;
+  };
 
   const tools = [];
 
@@ -60,11 +82,19 @@ export function createWebToolsMiddleware(options: WebToolsMiddlewareOptions) {
     const webSearchTool = tool(
       async (input) => {
         try {
+          const authHeader = await resolveBearerHeader();
+          if (!authHeader) {
+            return JSON.stringify({
+              ok: false,
+              error: "Missing LLM gateway execution token.",
+              code: "MISSING_LLM_TOKEN"
+            });
+          }
           const res = await fetchImpl(`${gatewayBase}/search`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              Authorization: `Bearer ${token}`,
+              Authorization: authHeader,
               "x-harness-session-id": sessionId,
               "x-harness-call-source": callSource
             },
@@ -131,11 +161,20 @@ export function createWebToolsMiddleware(options: WebToolsMiddlewareOptions) {
     const webFetchTool = tool(
       async (input) => {
         try {
+          const authHeader = await resolveBearerHeader();
+          if (!authHeader) {
+            return JSON.stringify({
+              ok: false,
+              url: input.url,
+              error: "Missing LLM gateway execution token.",
+              code: "MISSING_LLM_TOKEN"
+            });
+          }
           const res = await fetchImpl(`${gatewayBase}/fetch`, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              Authorization: `Bearer ${token}`,
+              Authorization: authHeader,
               "x-harness-session-id": sessionId,
               "x-harness-call-source": callSource
             },

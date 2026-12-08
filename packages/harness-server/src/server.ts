@@ -21,7 +21,11 @@ import {
   SandboxWorkerLaunchRequestSchema,
   SandboxWorkerStopRequestSchema
 } from "@tracking-harness/superagent-core";
-import { createId, HarnessEngine } from "@tracking-harness/harness-core";
+import {
+  createId,
+  createResilientGatewayFetch,
+  HarnessEngine
+} from "@tracking-harness/harness-core";
 import { parseSafeTerminalId, PtyManager, type TerminalSocketLike } from "./pty-manager.js";
 import { dispatchJsonRpc } from "./rpc-dispatcher.js";
 
@@ -98,6 +102,10 @@ export async function createHarnessServer(
   options: HarnessServerOptions
 ): Promise<HarnessServerInstance> {
   const { driver } = options;
+  const expectedInternalToken = options.internalToken?.trim() || "";
+  const sandboxTokenRefreshFetch = expectedInternalToken
+    ? createResilientGatewayFetch(fetch)
+    : undefined;
   const engine =
     options.engine ??
     new HarnessEngine({
@@ -105,7 +113,47 @@ export async function createHarnessServer(
       allowLocalCustomProviders: options.allowLocalCustomProviders,
       modelFactoryOptions: {
         envLookup: options.envLookup ?? ((k) => process.env[k])
-      }
+      },
+      ...(expectedInternalToken && sandboxTokenRefreshFetch
+        ? {
+            refreshManagedRuntimeToken: async (currentCtx, signal) => {
+              const llmBase = currentCtx.llmGatewayBaseUrl?.trim().replace(/\/+$/, "");
+              const currentLlmToken = currentCtx.llmToken?.trim();
+              if (!llmBase || !currentLlmToken) return null;
+              const controlPlaneBase = llmBase.replace(/\/llm$/, "");
+              const timeoutSignal = AbortSignal.timeout(15_000);
+              const mergedSignal = signal
+                ? AbortSignal.any([signal, timeoutSignal])
+                : timeoutSignal;
+              const res = await sandboxTokenRefreshFetch(
+                `${controlPlaneBase}/internal/sandbox/token/refresh`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "x-harness-internal-token": expectedInternalToken
+                  },
+                  body: JSON.stringify({ currentLlmToken }),
+                  signal: mergedSignal
+                }
+              );
+              if (!res.ok) return null;
+              const parsed = (await res.json().catch(() => null)) as {
+                llmToken?: unknown;
+                tokenExpiresAt?: unknown;
+              } | null;
+              if (!parsed || typeof parsed.llmToken !== "string" || !parsed.llmToken.trim()) {
+                return null;
+              }
+              return {
+                llmToken: parsed.llmToken.trim(),
+                ...(typeof parsed.tokenExpiresAt === "string" && parsed.tokenExpiresAt.trim()
+                  ? { tokenExpiresAt: parsed.tokenExpiresAt.trim() }
+                  : {})
+              };
+            }
+          }
+        : {})
     });
 
   const ptyManager = new PtyManager({ driver });
@@ -202,7 +250,6 @@ export async function createHarnessServer(
     });
   });
 
-  const expectedInternalToken = options.internalToken?.trim() || "";
   if (expectedInternalToken) {
     app.addHook("onRequest", async (request, reply) => {
       const urlPath = request.url.split("?")[0];
