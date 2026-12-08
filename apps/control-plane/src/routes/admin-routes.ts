@@ -59,6 +59,7 @@ const UpdateOrgSchema = z.object({
   maxRunningSessionSpaces: z.number().int().positive().optional(),
   maxRetainedSessionSpaces: z.number().int().positive().optional(),
   sessionSpaceRetentionDays: z.number().int().positive().optional(),
+  sessionSpaceIdleTimeoutMinutes: z.number().int().min(5).max(10080).optional(),
   sandboxImage: z.string().trim().min(1).optional(),
   systemInstructionsPrefix: z.string().max(8000).optional(),
   botModelId: z.string().trim().min(1).nullable().optional(),

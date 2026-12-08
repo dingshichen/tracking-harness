@@ -187,6 +187,13 @@ function parseJsonObject(raw: unknown): Record<string, unknown> {
  */
 export class CloudSessionSpaceService {
   private spaceUpgradeWaiter?: (spaceId: string) => Promise<void>;
+  private spaceTransitionWaiter?: (spaceId: string) => Promise<void>;
+  private idleReclaimer?: (
+    orgId: string,
+    options?: { excludeSessionId?: string; maxToFree?: number }
+  ) => Promise<number>;
+  private onSpaceStopped?: (sessionId: string) => void | Promise<void>;
+  private readonly lastTouchWriteAtMs = new Map<string, number>();
   private cloudOneClickValidationGetter?: () => CloudOneClickMcpValidationOptions | undefined;
   private activeCloudConnectionsResolver?: (
     orgId: string,
@@ -202,6 +209,81 @@ export class CloudSessionSpaceService {
 
   setSpaceUpgradeWaiter(waiter: (spaceId: string) => Promise<void>): void {
     this.spaceUpgradeWaiter = waiter;
+  }
+
+  setSpaceTransitionWaiter(waiter: (spaceId: string) => Promise<void>): void {
+    this.spaceTransitionWaiter = waiter;
+  }
+
+  setIdleReclaimer(
+    reclaimer: (
+      orgId: string,
+      options?: { excludeSessionId?: string; maxToFree?: number }
+    ) => Promise<number>
+  ): void {
+    this.idleReclaimer = reclaimer;
+  }
+
+  setOnSpaceStopped(handler: (sessionId: string) => void | Promise<void>): void {
+    this.onSpaceStopped = handler;
+  }
+
+  private async waitForSpaceTransition(spaceId: string): Promise<void> {
+    await this.spaceUpgradeWaiter?.(spaceId);
+    await this.spaceTransitionWaiter?.(spaceId);
+  }
+
+  /**
+   * 节流刷新会话空间最近业务活跃时间（默认 30 秒内最多落库一次，避免高频交互放大 DB 写入）。
+   * @author ding.shichen
+   */
+  async touchSessionActivity(
+    sessionId: string,
+    options: { immediate?: boolean; activityAt?: Date } = {}
+  ): Promise<void> {
+    const cleanId = sessionId.trim();
+    if (!cleanId) return;
+    const nowMs = Date.now();
+    if (!options.immediate) {
+      const prevMs = this.lastTouchWriteAtMs.get(cleanId) ?? 0;
+      if (nowMs - prevMs < 30_000) {
+        return;
+      }
+    }
+    this.lastTouchWriteAtMs.set(cleanId, nowMs);
+    const iso = (options.activityAt ?? new Date(nowMs)).toISOString();
+    await this.db
+      .query(
+        `UPDATE cc_cloud_sessions
+         SET last_active_at = GREATEST(last_active_at, $1::timestamptz)
+         WHERE id = $2`,
+        [iso, cleanId]
+      )
+      .catch(() => {});
+  }
+
+  /**
+   * 按 spaceId 刷新活跃时间（供沙箱长回合令牌续期等仅携带 workspaceId/spaceId 的内部端点调用）。
+   * @author ding.shichen
+   */
+  async touchSessionActivityBySpaceId(spaceId: string): Promise<void> {
+    const cleanSpaceId = spaceId.trim();
+    if (!cleanSpaceId) return;
+    const nowMs = Date.now();
+    const cacheKey = `space:${cleanSpaceId}`;
+    const prevMs = this.lastTouchWriteAtMs.get(cacheKey) ?? 0;
+    if (nowMs - prevMs < 30_000) {
+      return;
+    }
+    this.lastTouchWriteAtMs.set(cacheKey, nowMs);
+    await this.db
+      .query(
+        `UPDATE cc_cloud_sessions
+         SET last_active_at = NOW()
+         WHERE space_id = $1 AND space_status = 'running'`,
+        [cleanSpaceId]
+      )
+      .catch(() => {});
   }
 
   setCloudConnectionProviders(providers: {
@@ -546,84 +628,103 @@ export class CloudSessionSpaceService {
     const title = input.title?.trim() || (isEphemeral ? "临时对话" : "新对话");
     const permissionMode = normalizePermissionMode(input.permissionMode ?? "auto");
 
-    await this.db.transaction(async (tx) => {
-      const orgRes = await tx.query<{
-        max_retained_session_spaces: number;
-        max_running_session_spaces: number;
-        sandbox_image: string;
-        default_permission_mode: PermissionMode;
-        allowed_permission_modes: unknown;
-      }>(
-        `SELECT max_retained_session_spaces, max_running_session_spaces, sandbox_image, default_permission_mode, allowed_permission_modes
-         FROM cc_organizations WHERE id = $1`,
-        [orgId]
-      );
-      const org = orgRes.rows[0];
-      if (!org) throw new HttpError(404, "ORG_NOT_FOUND", "组织不存在。");
+    const reserveSessionRow = async (allowReclaimRetry: boolean): Promise<void> => {
+      try {
+        await this.db.transaction(async (tx) => {
+          const orgRes = await tx.query<{
+            max_retained_session_spaces: number;
+            max_running_session_spaces: number;
+            sandbox_image: string;
+            default_permission_mode: PermissionMode;
+            allowed_permission_modes: unknown;
+          }>(
+            `SELECT max_retained_session_spaces, max_running_session_spaces, sandbox_image, default_permission_mode, allowed_permission_modes
+             FROM cc_organizations WHERE id = $1`,
+            [orgId]
+          );
+          const org = orgRes.rows[0];
+          if (!org) throw new HttpError(404, "ORG_NOT_FOUND", "组织不存在。");
 
-      const orgAllowedModes = Array.isArray(org.allowed_permission_modes)
-        ? normalizeAllowedPermissionModes(org.allowed_permission_modes)
-        : [];
-      const requestedMode =
-        input.permissionMode !== undefined ? normalizePermissionMode(input.permissionMode) : undefined;
-      if (requestedMode && orgAllowedModes.length > 0 && !orgAllowedModes.includes(requestedMode)) {
-        throw new HttpError(
-          403,
-          "PERMISSION_MODE_FORBIDDEN",
-          `组织安全策略禁止使用「${getPermissionModeLabel(requestedMode)}」权限模式。`
-        );
+          const orgAllowedModes = Array.isArray(org.allowed_permission_modes)
+            ? normalizeAllowedPermissionModes(org.allowed_permission_modes)
+            : [];
+          const requestedMode =
+            input.permissionMode !== undefined ? normalizePermissionMode(input.permissionMode) : undefined;
+          if (requestedMode && orgAllowedModes.length > 0 && !orgAllowedModes.includes(requestedMode)) {
+            throw new HttpError(
+              403,
+              "PERMISSION_MODE_FORBIDDEN",
+              `组织安全策略禁止使用「${getPermissionModeLabel(requestedMode)}」权限模式。`
+            );
+          }
+
+          const retainedRes = await tx.query<{ cnt: string | number }>(
+            `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
+             WHERE org_id = $1 AND space_id IS NOT NULL AND space_status <> 'purged'`,
+            [orgId]
+          );
+          const retainedLimit = Number(org.max_retained_session_spaces);
+          if (Number(retainedRes.rows[0]?.cnt ?? 0) >= retainedLimit) {
+            throw new HttpError(
+              403,
+              "SESSION_SPACE_RETENTION_LIMIT",
+              `已达到组织可保留的会话空间数量上限（${retainedLimit}），请删除旧会话或联系管理员调整。`
+            );
+          }
+
+          const runningRes = await tx.query<{ cnt: string | number }>(
+            `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
+             WHERE org_id = $1 AND space_id IS NOT NULL AND space_status = 'running'`,
+            [orgId]
+          );
+          const runningLimit = Number(org.max_running_session_spaces);
+          if (Number(runningRes.rows[0]?.cnt ?? 0) >= runningLimit) {
+            throw new HttpError(
+              429,
+              "RUNNING_SESSION_SPACE_LIMIT",
+              `已达到组织同时运行的会话空间上限（${runningLimit}），请稍后再试或停止其他活跃会话。`
+            );
+          }
+
+          await tx.query(
+            `INSERT INTO cc_cloud_sessions (
+               id, org_id, owner_user_id, title, session_status, permission_mode,
+               model_id, reasoning_effort, group_id, is_ephemeral,
+               space_id, space_status, sandbox_image, internal_token_encrypted
+             ) VALUES ($1,$2,$3,$4,'idle',$5,$6,$7,$8,$9,$10,'stopped',$11,$12)`,
+            [
+              sessionId,
+              orgId,
+              owner.userId,
+              title,
+              normalizePermissionMode(input.permissionMode ?? org.default_permission_mode ?? permissionMode),
+              input.modelId ?? null,
+              input.reasoningEffort ?? null,
+              !isEphemeral && input.groupId ? input.groupId : null,
+              isEphemeral,
+              spaceId,
+              org.sandbox_image,
+              encryptedToken
+            ]
+          );
+        });
+      } catch (err) {
+        if (
+          allowReclaimRetry &&
+          err instanceof HttpError &&
+          err.code === "RUNNING_SESSION_SPACE_LIMIT" &&
+          this.idleReclaimer
+        ) {
+          const freed = await this.idleReclaimer(orgId, { maxToFree: 1 }).catch(() => 0);
+          if (freed > 0) {
+            await reserveSessionRow(false);
+            return;
+          }
+        }
+        throw err;
       }
-
-      const retainedRes = await tx.query<{ cnt: string | number }>(
-        `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
-         WHERE org_id = $1 AND space_id IS NOT NULL AND space_status <> 'purged'`,
-        [orgId]
-      );
-      const retainedLimit = Number(org.max_retained_session_spaces);
-      if (Number(retainedRes.rows[0]?.cnt ?? 0) >= retainedLimit) {
-        throw new HttpError(
-          403,
-          "SESSION_SPACE_RETENTION_LIMIT",
-          `已达到组织可保留的会话空间数量上限（${retainedLimit}），请删除旧会话或联系管理员调整。`
-        );
-      }
-
-      const runningRes = await tx.query<{ cnt: string | number }>(
-        `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
-         WHERE org_id = $1 AND space_id IS NOT NULL AND space_status = 'running'`,
-        [orgId]
-      );
-      const runningLimit = Number(org.max_running_session_spaces);
-      if (Number(runningRes.rows[0]?.cnt ?? 0) >= runningLimit) {
-        throw new HttpError(
-          429,
-          "RUNNING_SESSION_SPACE_LIMIT",
-          `已达到组织同时运行的会话空间上限（${runningLimit}），请稍后再试或停止其他活跃会话。`
-        );
-      }
-
-      await tx.query(
-        `INSERT INTO cc_cloud_sessions (
-           id, org_id, owner_user_id, title, session_status, permission_mode,
-           model_id, reasoning_effort, group_id, is_ephemeral,
-           space_id, space_status, sandbox_image, internal_token_encrypted
-         ) VALUES ($1,$2,$3,$4,'idle',$5,$6,$7,$8,$9,$10,'stopped',$11,$12)`,
-        [
-          sessionId,
-          orgId,
-          owner.userId,
-          title,
-          normalizePermissionMode(input.permissionMode ?? org.default_permission_mode ?? permissionMode),
-          input.modelId ?? null,
-          input.reasoningEffort ?? null,
-          !isEphemeral && input.groupId ? input.groupId : null,
-          isEphemeral,
-          spaceId,
-          org.sandbox_image,
-          encryptedToken
-        ]
-      );
-    });
+    };
+    await reserveSessionRow(true);
 
     try {
       const endpoint = await this.ensureSessionSpaceRunning(sessionId);
@@ -712,7 +813,7 @@ export class CloudSessionSpaceService {
     if (!row.space_id || !row.internal_token_encrypted) {
       throw new HttpError(400, "CHAT_SESSION_NO_DEDICATED_SPACE", "该会话不绑定独立沙箱空间。");
     }
-    await this.spaceUpgradeWaiter?.(row.space_id);
+    await this.waitForSpaceTransition(row.space_id);
     const existing = await this.sandboxManager.getSandbox(row.space_id);
     const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
 
@@ -725,13 +826,26 @@ export class CloudSessionSpaceService {
         [row.org_id]
       );
       const org = orgRes.rows[0];
-      const runningRes = await this.db.query<{ cnt: string | number }>(
-        `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
-         WHERE org_id = $1 AND space_id IS NOT NULL AND space_status = 'running' AND id <> $2`,
-        [row.org_id, sessionId]
-      );
+      const countRunningSpaces = async (): Promise<number> => {
+        const runningRes = await this.db.query<{ cnt: string | number }>(
+          `SELECT COUNT(*)::int AS cnt FROM cc_cloud_sessions
+           WHERE org_id = $1 AND space_id IS NOT NULL AND space_status = 'running' AND id <> $2`,
+          [row.org_id, sessionId]
+        );
+        return Number(runningRes.rows[0]?.cnt ?? 0);
+      };
       const limit = Number(org?.max_running_session_spaces ?? 20);
-      if (org && Number(runningRes.rows[0]?.cnt ?? 0) >= limit) {
+      let runningCount = await countRunningSpaces();
+      if (org && runningCount >= limit && this.idleReclaimer) {
+        const freed = await this.idleReclaimer(row.org_id, {
+          excludeSessionId: sessionId,
+          maxToFree: runningCount - limit + 1
+        }).catch(() => 0);
+        if (freed > 0) {
+          runningCount = await countRunningSpaces();
+        }
+      }
+      if (org && runningCount >= limit) {
         throw new HttpError(
           429,
           "RUNNING_SESSION_SPACE_LIMIT",
@@ -790,6 +904,7 @@ export class CloudSessionSpaceService {
     actor?: { userId: string; email: string; orgId: string; sourceIp?: string }
   ): Promise<boolean> {
     const row = await this.getSessionRowOrThrow(sessionId);
+    await this.onSpaceStopped?.(sessionId);
     const stopped = row.space_id ? await this.sandboxManager.stopSandbox(row.space_id) : false;
     await this.db.query(
       "UPDATE cc_cloud_sessions SET space_status = 'stopped', updated_at = NOW() WHERE id = $1 AND space_status <> 'purged'",
@@ -818,7 +933,7 @@ export class CloudSessionSpaceService {
     const row = await this.getSessionRowOrThrow(sessionId);
     let endpoint: SandboxEndpointInfo;
     if (row.space_id && row.internal_token_encrypted && this.sandboxManager.recreateSandbox) {
-      await this.spaceUpgradeWaiter?.(row.space_id);
+      await this.waitForSpaceTransition(row.space_id);
       const internalToken = decryptSecret(row.internal_token_encrypted, this.encryptionKey);
       endpoint = await this.sandboxManager.recreateSandbox(row.owner_user_id, row.space_id, {
         image: row.sandbox_image || undefined,

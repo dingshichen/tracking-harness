@@ -486,6 +486,7 @@ export class AdminControlCenterClient {
     maxRunningSessionSpaces?: number;
     maxRetainedSessionSpaces?: number;
     sessionSpaceRetentionDays?: number;
+    sessionSpaceIdleTimeoutMinutes?: number;
     sandboxImage?: string;
     systemInstructionsPrefix?: string;
     botModelId?: string | null;

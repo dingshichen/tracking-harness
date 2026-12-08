@@ -21,7 +21,8 @@ import { registerAuthRoutes } from "./routes/auth-routes.js";
 import { registerDesktopUpdatesRoutes } from "./routes/desktop-updates-routes.js";
 import {
   createConnectionRegistry,
-  registerGatewayProxyRoutes
+  registerGatewayProxyRoutes,
+  WS_CLOSE_CODE_SPACE_IDLE_STOPPED
 } from "./routes/gateway-proxy-routes.js";
 import { registerMeRoutes } from "./routes/me-routes.js";
 import { registerOrgShareMcpOAuthRoutes } from "./routes/org-share-mcp-oauth-routes.js";
@@ -52,6 +53,7 @@ import { ProviderModelService } from "./services/provider-model-service.js";
 import { QuotaUsageService } from "./services/quota-usage-service.js";
 import { RuntimeDataService } from "./services/runtime-data-service.js";
 import { SandboxUpgradeService } from "./services/sandbox-upgrade-service.js";
+import { SessionSpaceIdleReaper } from "./services/session-space-idle-reaper.js";
 import { WebToolsService } from "./services/web-tools-service.js";
 import { WorkspaceService } from "./services/workspace-service.js";
 
@@ -84,6 +86,14 @@ export interface ControlPlaneOptions {
   sandboxUpgradeIdleGraceMs?: number;
   /** 沙箱滚动升级最大并发数。 */
   sandboxUpgradeConcurrency?: number;
+  /** 是否开启后台云端会话空间闲置自动停机巡检循环（默认非测试环境开启）。 */
+  autoSandboxIdleReapLoop?: boolean;
+  /** 覆盖全部组织的云端会话空间闲置超时毫秒数（测试或运维强制覆写用）。 */
+  sandboxIdleTimeoutMs?: number;
+  /** 闲置容器巡检周期毫秒数（默认 60000）。 */
+  sandboxIdleScanIntervalMs?: number;
+  /** 闲置容器并发停机上限（默认 4）。 */
+  sandboxIdleReapConcurrency?: number;
   /** Super-agent 回调签名密钥。 */
   superagentCallbackSecret?: string;
   /** Super-agent Passes 推进循环周期毫秒数。 */
@@ -106,6 +116,7 @@ export interface ControlPlaneInstance {
   lifecycle: ControlPlaneLifecycleController;
   sandboxManager: ISandboxLifecycleManager;
   sandboxUpgradeService: SandboxUpgradeService;
+  sessionSpaceIdleReaper: SessionSpaceIdleReaper;
   scheduler: RoutineScheduler;
   authService: AuthService;
   orgUserService: OrgUserService;
@@ -202,6 +213,42 @@ export async function createControlPlaneServer(
   cloudSessionSpaceService.setSpaceUpgradeWaiter((spaceId) =>
     sandboxUpgradeService.waitForSpaceUpgrade(spaceId)
   );
+
+  const notifySessionSpaceIdleStopped = async (sessionId: string): Promise<void> => {
+    connections.disconnectSession?.(sessionId, {
+      code: WS_CLOSE_CODE_SPACE_IDLE_STOPPED,
+      reason: "Space idle stopped"
+    });
+    await db
+      .publishChannel?.(
+        "th_cp_events",
+        JSON.stringify({ type: "session_space_idle_stopped", sessionId })
+      )
+      .catch(() => {});
+  };
+
+  const sessionSpaceIdleReaper = new SessionSpaceIdleReaper(db, sandboxManager, auditService, {
+    instanceId: lifecycle.instanceId,
+    encryptionKey: options.encryptionKey,
+    lifecycle,
+    connections,
+    overrideIdleTimeoutMs: options.sandboxIdleTimeoutMs,
+    botIdleTimeoutMs: options.botIdleSleepMs,
+    scanIntervalMs: options.sandboxIdleScanIntervalMs,
+    concurrency: options.sandboxIdleReapConcurrency,
+    leaseTtlMs: options.leaseTtlMs,
+    leaseHeartbeatMs: options.leaseHeartbeatMs,
+    isSpaceUpgrading: (spaceId) => sandboxUpgradeService.isSpaceUpgrading(spaceId),
+    purgeExpiredSpaces: (orgId) => cloudSessionSpaceService.purgeExpiredSpaces(orgId),
+    onSessionSpaceIdleStopped: notifySessionSpaceIdleStopped
+  });
+  cloudSessionSpaceService.setSpaceTransitionWaiter((spaceId) =>
+    sessionSpaceIdleReaper.waitForSpaceStop(spaceId)
+  );
+  cloudSessionSpaceService.setIdleReclaimer((orgId, reclaimOpts) =>
+    sessionSpaceIdleReaper.reclaimIdleSpacesForOrg(orgId, reclaimOpts)
+  );
+  cloudSessionSpaceService.setOnSpaceStopped(notifySessionSpaceIdleStopped);
 
   const modelCatalogService = new ModelCatalogService(db, auditService, {
     fetchImpl: options.fetchImpl
@@ -465,13 +512,22 @@ export async function createControlPlaneServer(
     await workspaceService.stopAllUserSandboxes(userId);
   });
 
-  // 订阅跨实例吊销广播，确保蓝绿双槽并存期间吊销会话立即在所有槽位生效
+  // 订阅跨实例吊销与闲置停机广播，确保蓝绿双槽并存期间长连接立即在所有槽位生效
   const unsubGlobalEvents =
     db.subscribeChannel?.("th_cp_events", (raw) => {
       try {
-        const parsed = JSON.parse(raw) as { type?: string; userId?: string };
+        const parsed = JSON.parse(raw) as { type?: string; userId?: string; sessionId?: string };
         if (parsed.type === "session_revoked" && typeof parsed.userId === "string" && parsed.userId) {
           connections.disconnectUser(parsed.userId);
+        } else if (
+          parsed.type === "session_space_idle_stopped" &&
+          typeof parsed.sessionId === "string" &&
+          parsed.sessionId
+        ) {
+          connections.disconnectSession?.(parsed.sessionId, {
+            code: WS_CLOSE_CODE_SPACE_IDLE_STOPPED,
+            reason: "Space idle stopped"
+          });
         }
       } catch {
         // 忽略无关消息
@@ -499,6 +555,13 @@ export async function createControlPlaneServer(
       process.env.SANDBOX_RUNTIME === "docker");
   if (shouldAutoUpgradeLoop) {
     await sandboxUpgradeService.startAutoUpgradeLoop();
+  }
+
+  const shouldAutoIdleReapLoop =
+    options.autoSandboxIdleReapLoop === true ||
+    (options.autoSandboxIdleReapLoop !== false && !process.env.VITEST);
+  if (shouldAutoIdleReapLoop) {
+    await sessionSpaceIdleReaper.start();
   }
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
@@ -655,7 +718,8 @@ export async function createControlPlaneServer(
       const [botDrained] = await Promise.all([
         superagentOrchestrator.drain(timeoutMs),
         scheduler.beginDrain(),
-        sandboxUpgradeService.stopAutoUpgradeLoop()
+        sandboxUpgradeService.stopAutoUpgradeLoop(),
+        sessionSpaceIdleReaper.stop()
       ]);
       const criticalDrained = await lifecycle.waitForCriticalWorkToDrain(timeoutMs);
       return {
@@ -672,7 +736,8 @@ export async function createControlPlaneServer(
     const rollout = await sandboxUpgradeService.getRolloutSummary().catch(() => null);
     return {
       ...lifecycle.getStatus(),
-      sandboxRollout: rollout
+      sandboxRollout: rollout,
+      idleReaper: sessionSpaceIdleReaper.getStatus()
     };
   });
 
@@ -799,6 +864,7 @@ export async function createControlPlaneServer(
     if (!crypto.timingSafeEqual(expectedDigest, providedDigest)) {
       throw new HttpError(401, "INVALID_INTERNAL_TOKEN", "Invalid sandbox internal token.");
     }
+    void cloudSessionSpaceService.touchSessionActivityBySpaceId(claims.workspaceId);
     return issueManagedLlmTokenWithExpiry(claims);
   });
 
@@ -818,6 +884,7 @@ export async function createControlPlaneServer(
     scheduler,
     connections,
     waitForSpaceUpgrade: (spaceId) => sandboxUpgradeService.waitForSpaceUpgrade(spaceId),
+    waitForSpaceTransition: (spaceId) => sessionSpaceIdleReaper.waitForSpaceStop(spaceId),
     resolveLlmGatewayUrl: resolveInternalLlmGatewayUrl,
     resolveWebToolsGatewayUrl: resolveInternalWebToolsGatewayUrl,
     resolveMcpOAuthGatewayUrl: resolveInternalMcpOAuthGatewayUrl
@@ -853,6 +920,7 @@ export async function createControlPlaneServer(
     lifecycle,
     sandboxManager,
     sandboxUpgradeService,
+    sessionSpaceIdleReaper,
     scheduler,
     authService,
     orgUserService,
@@ -885,6 +953,7 @@ export async function createControlPlaneServer(
         unsubGlobalEvents();
         modelCatalogService.stopPeriodicSync();
         await sandboxUpgradeService.stopAutoUpgradeLoop().catch(() => {});
+        await sessionSpaceIdleReaper.stop().catch(() => {});
         superagentOrchestrator.stop();
         await scheduler.beginDrain().catch(() => {
           scheduler.stopAll();

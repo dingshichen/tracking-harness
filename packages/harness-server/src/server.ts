@@ -78,19 +78,38 @@ const DRAIN_BLOCKED_RPC_METHODS = new Set([
   "session.send",
   "session.editAndResend",
   "session.regenerate",
+  "session.steer",
   "session.resumeApproval",
   "session.resumeClarification",
   "session.resumeTakeover",
   "routine.trigger",
-  "terminal.create"
+  "terminal.create",
+  "workspace.writeFile",
+  "workspace.deleteFile"
 ]);
+
+/** 仅由中控后台列表或探测发出的轻量只读 RPC，不刷新沙箱业务活跃时间戳。 */
+const NON_ACTIVITY_RPC_METHODS = new Set([
+  "session.list",
+  "session.search",
+  "routine.list"
+]);
+
+export interface SandboxDrainOptions {
+  waitMs?: number;
+  revertIfBusy?: boolean;
+  /** 允许对仅有空闲 PTY 的容器执行原子排空（用于闲置停机回收，不影响平滑升级的 PTY 保护）。 */
+  allowIdlePty?: boolean;
+  /** 允许对存在超期挂起中断的容器执行原子排空（用于闲置停机回收）。 */
+  allowPendingInterrupts?: boolean;
+}
 
 export interface HarnessServerInstance {
   app: FastifyInstance;
   engine: HarnessEngine;
   driver: IHarnessDriver;
   getRuntimeStatus: () => SandboxRuntimeStatus;
-  drain: (options?: { waitMs?: number; revertIfBusy?: boolean }) => Promise<{
+  drain: (options?: SandboxDrainOptions) => Promise<{
     drained: boolean;
     status: SandboxRuntimeStatus;
   }>;
@@ -168,10 +187,17 @@ export async function createHarnessServer(
   let activeSseStreams = 0;
   let activeWsConnections = 0;
   let activeBotHttpRequests = 0;
+  let lastHttpActivityAtMs = startedAtMs;
+
+  const touchServerActivity = () => {
+    lastHttpActivityAtMs = Date.now();
+  };
 
   const getRuntimeStatus = (): SandboxRuntimeStatus => {
+    const nowMs = Date.now();
     const activity = engine.getActivitySnapshot();
     const activePtys = ptyManager.getActiveCount();
+    const attachedPtySockets = ptyManager.getAttachedSocketCount();
     const effectiveBotInvocations = Math.max(activity.activeBotInvocations, activeBotHttpRequests);
     const busyReasons = [...activity.busyReasons];
     if (effectiveBotInvocations > 0 && !busyReasons.includes("bot_invoke")) {
@@ -180,6 +206,13 @@ export async function createHarnessServer(
     if (activePtys > 0 && !busyReasons.includes("pty")) {
       busyReasons.push("pty");
     }
+    const engineLastMs = engine.getLastActivityAtMs();
+    const ptyLastMs = ptyManager.getLastActivityAtMs();
+    const hasHardExecution =
+      activity.activeRuns > 0 || activity.startingRuns > 0 || effectiveBotInvocations > 0;
+    const effectiveLastActivityMs = hasHardExecution
+      ? nowMs
+      : Math.max(lastHttpActivityAtMs, engineLastMs, ptyLastMs ?? 0);
     return {
       ok: true,
       mode: driver.mode,
@@ -191,27 +224,50 @@ export async function createHarnessServer(
       activeBotInvocations: effectiveBotInvocations,
       pendingInterrupts: activity.pendingInterrupts,
       activePtys,
+      attachedPtySockets,
       activeSseStreams,
       activeWsConnections,
+      lastActivityAt: new Date(effectiveLastActivityMs).toISOString(),
+      lastPtyActivityAt: ptyLastMs !== null ? new Date(ptyLastMs).toISOString() : null,
+      idleSec: Math.max(0, Math.round((nowMs - effectiveLastActivityMs) / 1000)),
       ...(buildVersion ? { buildVersion } : {}),
       startedAt: startedAtIso,
-      uptimeSec: Math.max(0, Math.round((Date.now() - startedAtMs) / 1000))
+      uptimeSec: Math.max(0, Math.round((nowMs - startedAtMs) / 1000))
     };
   };
 
+  const isStatusBlockingDrain = (
+    status: SandboxRuntimeStatus,
+    drainOpts: SandboxDrainOptions
+  ): boolean => {
+    if (status.activeRuns > 0 || status.startingRuns > 0 || status.activeBotInvocations > 0) {
+      return true;
+    }
+    if (!drainOpts.allowPendingInterrupts && status.pendingInterrupts > 0) {
+      return true;
+    }
+    if (!drainOpts.allowIdlePty && status.activePtys > 0) {
+      return true;
+    }
+    return false;
+  };
+
   const drainServer = async (
-    drainOpts: { waitMs?: number; revertIfBusy?: boolean } = {}
+    drainOpts: SandboxDrainOptions = {}
   ): Promise<{ drained: boolean; status: SandboxRuntimeStatus }> => {
     draining = true;
     let status = getRuntimeStatus();
-    if (!status.busy) {
+    if (!isStatusBlockingDrain(status, drainOpts)) {
       return { drained: true, status };
     }
     const waitMs = Math.max(0, Math.min(drainOpts.waitMs ?? 0, 600_000));
-    if (waitMs > 0 && status.pendingInterrupts === 0 && status.activePtys === 0) {
+    const canWaitForRunsOnly =
+      (drainOpts.allowPendingInterrupts || status.pendingInterrupts === 0) &&
+      (drainOpts.allowIdlePty || status.activePtys === 0);
+    if (waitMs > 0 && canWaitForRunsOnly) {
       await engine.waitForIdle(waitMs);
       status = getRuntimeStatus();
-      if (!status.busy) {
+      if (!isStatusBlockingDrain(status, drainOpts)) {
         return { drained: true, status };
       }
     }
@@ -299,10 +355,12 @@ export async function createHarnessServer(
   app.get("/internal/status", async () => getRuntimeStatus());
 
   app.post("/internal/drain", async (request) => {
-    const body = (request.body ?? {}) as { waitMs?: number; revertIfBusy?: boolean };
+    const body = (request.body ?? {}) as SandboxDrainOptions;
     return drainServer({
       waitMs: typeof body.waitMs === "number" ? body.waitMs : 0,
-      revertIfBusy: Boolean(body.revertIfBusy)
+      revertIfBusy: Boolean(body.revertIfBusy),
+      allowIdlePty: Boolean(body.allowIdlePty),
+      allowPendingInterrupts: Boolean(body.allowPendingInterrupts)
     });
   });
 
@@ -465,10 +523,13 @@ export async function createHarnessServer(
         id: rawBody.id ?? null,
         error: {
           code: -32053,
-          message: "沙箱正在平滑升级，请稍候。",
+          message: "沙箱正在维护或休眠，请稍候。",
           data: { code: "SANDBOX_DRAINING" }
         }
       });
+    }
+    if (typeof rawBody?.method === "string" && !NON_ACTIVITY_RPC_METHODS.has(rawBody.method)) {
+      touchServerActivity();
     }
     applyRuntimeContextHeader(request);
     const clientContext = parseClientContext(request.headers as Record<string, unknown>);
@@ -476,6 +537,7 @@ export async function createHarnessServer(
   });
 
   app.post("/upload", async (request, reply) => {
+    touchServerActivity();
     const body = request.body as
       | { name?: string; contentBase64?: string; mimeType?: string; sessionId?: string }
       | undefined;
@@ -713,6 +775,9 @@ export async function createHarnessServer(
             })
           );
           return;
+        }
+        if (typeof msg.method === "string" && !NON_ACTIVITY_RPC_METHODS.has(msg.method)) {
+          touchServerActivity();
         }
         const rpcRes = await dispatchJsonRpc(msg, {
           engine,

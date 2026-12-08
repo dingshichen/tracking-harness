@@ -26,6 +26,7 @@ interface PolicyDraftSnapshot {
   maxSandboxes: number;
   maxRunning: number;
   retentionDays: number;
+  idleTimeoutMinutes: number;
   sandboxImage: string;
   prefix: string;
 }
@@ -45,6 +46,7 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
     maxSandboxes: org.maxRetainedSessionSpaces ?? org.maxSandboxes ?? 50,
     maxRunning: org.maxRunningSessionSpaces ?? org.maxRunningSandboxes ?? 20,
     retentionDays: org.sessionSpaceRetentionDays ?? 30,
+    idleTimeoutMinutes: org.sessionSpaceIdleTimeoutMinutes ?? 30,
     sandboxImage: org.sandboxImage.trim(),
     prefix: org.systemInstructionsPrefix
   };
@@ -64,6 +66,7 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
     maxSandboxes: draft.maxSandboxes,
     maxRunning: draft.maxRunning,
     retentionDays: draft.retentionDays,
+    idleTimeoutMinutes: draft.idleTimeoutMinutes,
     sandboxImage: draft.sandboxImage.trim(),
     prefix: draft.prefix
   });
@@ -86,6 +89,7 @@ export const PolicyView: React.FC<{
   const [maxSandboxes, setMaxSandboxes] = useState(50);
   const [maxRunning, setMaxRunning] = useState(20);
   const [retentionDays, setRetentionDays] = useState(30);
+  const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(30);
   const [sandboxImage, setSandboxImage] = useState("");
   const [prefix, setPrefix] = useState("");
 
@@ -103,6 +107,7 @@ export const PolicyView: React.FC<{
     setMaxSandboxes(snap.maxSandboxes);
     setMaxRunning(snap.maxRunning);
     setRetentionDays(snap.retentionDays);
+    setIdleTimeoutMinutes(snap.idleTimeoutMinutes);
     setSandboxImage(snap.sandboxImage);
     setPrefix(snap.prefix);
   };
@@ -136,6 +141,7 @@ export const PolicyView: React.FC<{
     maxSandboxes,
     maxRunning,
     retentionDays,
+    idleTimeoutMinutes,
     sandboxImage,
     prefix
   });
@@ -194,6 +200,7 @@ export const PolicyView: React.FC<{
         maxRunningSessionSpaces: maxRunning,
         maxRetainedSessionSpaces: maxSandboxes,
         sessionSpaceRetentionDays: retentionDays,
+        sessionSpaceIdleTimeoutMinutes: idleTimeoutMinutes,
         sandboxImage: sandboxImage.trim(),
         systemInstructionsPrefix: prefix
       });
@@ -506,22 +513,43 @@ export const PolicyView: React.FC<{
                 </div>
                 <div>
                   <label
-                    htmlFor="org-policy-sandbox-image"
+                    htmlFor="org-policy-idle-timeout-minutes"
                     className="mb-1 block font-medium text-fg-secondary"
                   >
-                    默认沙箱容器镜像
+                    闲置自动停止（分钟）
                   </label>
                   <input
-                    id="org-policy-sandbox-image"
-                    type="text"
+                    id="org-policy-idle-timeout-minutes"
+                    type="number"
+                    min={5}
+                    max={10080}
                     disabled={!canWrite}
-                    value={sandboxImage}
+                    value={idleTimeoutMinutes}
                     onChange={(e) => {
-                                        setSandboxImage(e.target.value);
+                      setIdleTimeoutMinutes(Number(e.target.value));
                     }}
                     className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="org-policy-sandbox-image"
+                  className="mb-1 block font-medium text-fg-secondary"
+                >
+                  默认沙箱容器镜像
+                </label>
+                <input
+                  id="org-policy-sandbox-image"
+                  type="text"
+                  disabled={!canWrite}
+                  value={sandboxImage}
+                  onChange={(e) => {
+                    setSandboxImage(e.target.value);
+                  }}
+                  className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
+                />
               </div>
 
               <div>

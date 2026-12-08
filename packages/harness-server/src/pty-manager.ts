@@ -146,9 +146,38 @@ export class PtyManager {
   private readonly sessions = new Map<string, Map<string, ManagedPtyEntry>>();
   private readonly pendingSpawns = new Map<string, Promise<ManagedPtyEntry>>();
   private readonly ephemeralPtys = new Set<PtyHandle>();
+  private lastActivityAtMs: number | null = null;
 
   constructor(options: { driver: IHarnessDriver }) {
     this.driver = options.driver;
+  }
+
+  private touchActivity(): void {
+    this.lastActivityAtMs = Date.now();
+  }
+
+  /**
+   * 返回最近一次终端 I/O（创建、输入、输出、尺寸变更）时间戳毫秒值，供闲置回收判断。
+   * @author ding.shichen
+   */
+  getLastActivityAtMs(): number | null {
+    return this.lastActivityAtMs;
+  }
+
+  /**
+   * 返回当前实际挂载了前端 WebSocket 的活跃终端数量。
+   * @author ding.shichen
+   */
+  getAttachedSocketCount(): number {
+    let count = this.ephemeralPtys.size;
+    for (const map of this.sessions.values()) {
+      for (const entry of map.values()) {
+        if (entry.alive && entry.activeSocket && entry.activeSocket.readyState === 1) {
+          count += 1;
+        }
+      }
+    }
+    return count;
   }
 
   private async resolveCwd(sessionId: string, overrideCwd?: string): Promise<string> {
@@ -236,6 +265,7 @@ export class PtyManager {
         cols: options.cols,
         rows: options.rows
       });
+      this.touchActivity();
       const sessionMap = this.getSessionMap(options.sessionId, true)!;
       const title = options.title?.trim() || nextDefaultTitle(sessionMap);
 
@@ -257,6 +287,9 @@ export class PtyManager {
 
       entry.unsubData = pty.onData((chunk) => {
         if (!entry.alive) return;
+        if (chunk.length > 0) {
+          this.touchActivity();
+        }
         const combined = entry.buffer + chunk;
         entry.buffer =
           combined.length > MAX_PTY_BUFFER_CHARS
@@ -360,15 +393,21 @@ export class PtyManager {
       if (!entry.alive) return;
       dispatchTerminalMessage(raw, {
         onResize: (cols, rows) => {
+          this.touchActivity();
           entry.cols = cols;
           entry.rows = rows;
           entry.pty.resize(cols, rows);
         },
-        onInput: (data) => entry.pty.write(data),
+        onInput: (data) => {
+          this.touchActivity();
+          entry.pty.write(data);
+        },
         onClear: () => {
+          this.touchActivity();
           entry.buffer = "";
         },
         onClose: () => {
+          this.touchActivity();
           this.close(sessionId, terminalId);
         }
       });
@@ -400,9 +439,13 @@ export class PtyManager {
       return;
     }
     this.ephemeralPtys.add(pty);
+    this.touchActivity();
 
     let closed = false;
     const unsubData = pty.onData((chunk) => {
+      if (chunk.length > 0) {
+        this.touchActivity();
+      }
       if (socket.readyState === 1) {
         socket.send(chunk);
       }
@@ -414,8 +457,14 @@ export class PtyManager {
 
     socket.on("message", (raw) => {
       dispatchTerminalMessage(raw, {
-        onResize: (cols, rows) => pty.resize(cols, rows),
-        onInput: (data) => pty.write(data)
+        onResize: (cols, rows) => {
+          this.touchActivity();
+          pty.resize(cols, rows);
+        },
+        onInput: (data) => {
+          this.touchActivity();
+          pty.write(data);
+        }
       });
     });
 

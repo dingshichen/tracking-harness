@@ -122,6 +122,7 @@ interface OrgRow extends Record<string, unknown> {
   max_running_session_spaces?: number;
   max_retained_session_spaces?: number;
   session_space_retention_days?: number;
+  session_space_idle_timeout_minutes?: number;
   sandbox_image: string;
   system_instructions_prefix: string;
   bot_model_id?: string | null;
@@ -200,6 +201,14 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     row.max_running_session_spaces ?? Math.max(Number(row.max_running_sandboxes ?? 3), 1)
   );
   const sessionSpaceRetentionDays = Number(row.session_space_retention_days ?? 30);
+  const envDefaultIdleMin = Math.round(
+    (Number(process.env.SANDBOX_IDLE_TIMEOUT_MS ?? 1_800_000) || 1_800_000) / 60_000
+  );
+  const fallbackIdleMin = Math.min(10080, Math.max(5, envDefaultIdleMin || 30));
+  const rawIdleMin = Number(row.session_space_idle_timeout_minutes ?? fallbackIdleMin);
+  const sessionSpaceIdleTimeoutMinutes = Number.isFinite(rawIdleMin)
+    ? Math.min(10080, Math.max(5, Math.trunc(rawIdleMin)))
+    : fallbackIdleMin;
   return {
     id: row.id,
     slug: row.slug,
@@ -213,6 +222,7 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     maxRunningSessionSpaces,
     maxRetainedSessionSpaces,
     sessionSpaceRetentionDays,
+    sessionSpaceIdleTimeoutMinutes,
     sandboxImage: row.sandbox_image,
     systemInstructionsPrefix: row.system_instructions_prefix ?? "",
     botModelId: row.bot_model_id ?? null,

@@ -42,9 +42,23 @@ export class SessionRuntimeState {
   private getPendingInterruptCount?: () => number;
   private getActiveBotCount?: () => number;
   private onClearControlState?: (sessionId: string) => void;
+  private lastActivityAtMs = Date.now();
 
   constructor(driver: IHarnessDriver) {
     this.driver = driver;
+  }
+
+  touchActivity(nowMs = Date.now()): void {
+    if (nowMs > this.lastActivityAtMs) {
+      this.lastActivityAtMs = nowMs;
+    }
+  }
+
+  getLastActivityAtMs(): number {
+    if (this.hasInFlightExecution()) {
+      this.touchActivity();
+    }
+    return this.lastActivityAtMs;
   }
 
   bindRuntimeObservers(observers: {
@@ -154,6 +168,7 @@ export class SessionRuntimeState {
         return { seq: 0, sessionId, runId, timestamp: nowIso(), event };
       }
       const envelope = await this.driver.persistence.events.append(sessionId, runId, event);
+      this.touchActivity();
       if (!this.deletedSessionIds.has(sessionId)) {
         await this.driver.persistence.sessions.update(sessionId, {
           lastSeq: envelope.seq,
@@ -226,6 +241,7 @@ export class SessionRuntimeState {
   }
 
   notifyIdleWaitersIfIdle(): void {
+    this.touchActivity();
     if (this.hasInFlightExecution() || this.idleWaiters.size === 0) {
       return;
     }

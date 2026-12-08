@@ -88,6 +88,7 @@ export interface UpdateOrganizationInput {
   maxRunningSessionSpaces?: number;
   maxRetainedSessionSpaces?: number;
   sessionSpaceRetentionDays?: number;
+  sessionSpaceIdleTimeoutMinutes?: number;
   sandboxImage?: string;
   systemInstructionsPrefix?: string;
   botModelId?: string | null;
@@ -173,6 +174,15 @@ export class OrgUserService {
     );
     const nextRetentionDays =
       patch.sessionSpaceRetentionDays ?? current.sessionSpaceRetentionDays;
+    const nextIdleTimeoutMinutes = Math.min(
+      10080,
+      Math.max(
+        5,
+        Math.trunc(
+          patch.sessionSpaceIdleTimeoutMinutes ?? current.sessionSpaceIdleTimeoutMinutes ?? 30
+        )
+      )
+    );
     const nextMaxSandboxes = nextMaxRetainedSpaces;
     const nextMaxRunning = nextMaxRunningSpaces;
     const nextImage = patch.sandboxImage?.trim() || current.sandboxImage;
@@ -262,16 +272,17 @@ export class OrgUserService {
            max_running_session_spaces = $7,
            max_retained_session_spaces = $8,
            session_space_retention_days = $9,
-           sandbox_image = $10,
-           system_instructions_prefix = $11,
-           mcp_policy_json = $12::jsonb,
-           bot_model_id = $13,
-           bot_reasoning_effort = $14,
-           bot_router_model_id = $15,
-           bot_router_reasoning_effort = $16,
-           bot_max_workers = $17,
+           session_space_idle_timeout_minutes = $10,
+           sandbox_image = $11,
+           system_instructions_prefix = $12,
+           mcp_policy_json = $13::jsonb,
+           bot_model_id = $14,
+           bot_reasoning_effort = $15,
+           bot_router_model_id = $16,
+           bot_router_reasoning_effort = $17,
+           bot_max_workers = $18,
            updated_at = NOW()
-       WHERE id = $18
+       WHERE id = $19
        RETURNING *`,
       [
         nextName,
@@ -283,6 +294,7 @@ export class OrgUserService {
         nextMaxRunningSpaces,
         nextMaxRetainedSpaces,
         nextRetentionDays,
+        nextIdleTimeoutMinutes,
         nextImage,
         nextPrefix,
         JSON.stringify(nextMcpPolicy),

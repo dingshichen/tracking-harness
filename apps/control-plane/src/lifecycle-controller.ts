@@ -33,6 +33,7 @@ export class ControlPlaneLifecycleController {
   private drainingSince: string | null = null;
   private schedulerLeader = false;
   private sandboxUpgraderLeader = false;
+  private sandboxIdleReaperLeader = false;
 
   private inFlightHttp = 0;
   private inFlightLlmStreams = 0;
@@ -62,6 +63,10 @@ export class ControlPlaneLifecycleController {
 
   setSandboxUpgraderLeader(leader: boolean): void {
     this.sandboxUpgraderLeader = leader;
+  }
+
+  setSandboxIdleReaperLeader(leader: boolean): void {
+    this.sandboxIdleReaperLeader = leader;
   }
 
   getState(): ControlPlaneLifecycleState {
@@ -178,6 +183,7 @@ export class ControlPlaneLifecycleController {
       state: this.state,
       schedulerLeader: this.schedulerLeader,
       sandboxUpgraderLeader: this.sandboxUpgraderLeader,
+      sandboxIdleReaperLeader: this.sandboxIdleReaperLeader,
       inFlightHttp: this.inFlightHttp,
       inFlightLlmStreams: this.inFlightLlmStreams,
       inFlightWebTools: this.inFlightWebTools,

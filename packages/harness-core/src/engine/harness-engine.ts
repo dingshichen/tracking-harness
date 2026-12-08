@@ -316,6 +316,10 @@ export class HarnessEngine {
     return this.runtimeState.getActivitySnapshot();
   }
 
+  getLastActivityAtMs(): number {
+    return this.runtimeState.getLastActivityAtMs();
+  }
+
   hasInFlightExecution(): boolean {
     return this.runtimeState.hasInFlightExecution();
   }
