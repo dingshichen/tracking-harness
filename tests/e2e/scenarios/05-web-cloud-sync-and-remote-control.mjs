@@ -1546,6 +1546,46 @@ export async function runWebCloudSyncAndRemoteControlScenarios(ctx) {
               }
               assertNoLeak(leakedChunk, "own-ticket-cross-session-sse");
             }
+
+            // workspaceId-only（缺少 sessionId）的 SSE 票据同样严禁打开其它目标会话事件流 (#457)
+            const wsOnlySseTicketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${unauthToken}`
+              },
+              body: JSON.stringify({ purpose: "sse", workspaceId: unauthSessionId })
+            });
+            const wsOnlySseTicketJson = await wsOnlySseTicketRes.json();
+            if (wsOnlySseTicketJson?.ticket) {
+              const ac = new AbortController();
+              const wsOnlySseRes = await fetch(
+                `${controlPlaneUrl}/events/${encodeURIComponent(sSteerId)}?ticket=${encodeURIComponent(wsOnlySseTicketJson.ticket)}&afterSeq=0`,
+                { signal: ac.signal }
+              );
+              const reader = wsOnlySseRes.body?.getReader();
+              let leakedChunk = "";
+              if (reader) {
+                const dec = new TextDecoder();
+                const timer = setTimeout(() => ac.abort(), 300);
+                try {
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    leakedChunk += dec.decode(value, { stream: true });
+                  }
+                } catch {
+                  // abort expected
+                } finally {
+                  clearTimeout(timer);
+                  await reader.cancel().catch(() => {});
+                }
+              }
+              if (wsOnlySseRes.status !== 403) {
+                throw new Error(`18d workspaceId-only SSE 票据访问他人会话应返回 403，实际: ${wsOnlySseRes.status}`);
+              }
+              assertNoLeak(leakedChunk, "ws-only-ticket-cross-session-sse");
+            }
           }
         } finally {
           if (unauthSessionId) {

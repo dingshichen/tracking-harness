@@ -353,6 +353,24 @@ function extractTargetSessionId(
   return "";
 }
 
+/**
+ * 校验已消费的一次性连接票据是否与路由目标会话严格绑定，防止 workspaceId-only 票据越权跨会话复用。
+ * @author ding.shichen
+ */
+function assertTicketMatchesTargetSession(
+  consumed: { sessionId?: string; workspaceId?: string },
+  targetSessionId: string,
+  message = "Ticket is not valid for this session."
+): void {
+  const cleanTarget = targetSessionId.trim();
+  const matchesSession = Boolean(cleanTarget) && consumed.sessionId === cleanTarget;
+  const matchesWorkspace =
+    Boolean(cleanTarget) && !consumed.sessionId && consumed.workspaceId === cleanTarget;
+  if (!matchesSession && !matchesWorkspace) {
+    throw new HttpError(403, "TICKET_SESSION_MISMATCH", message);
+  }
+}
+
 const READONLY_EMPTY_LIST_METHODS = new Set([
   "workspace.tree",
   "skills.list",
@@ -2414,24 +2432,39 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
   // 代理 SSE 流，支持 Bearer Token 或一次性 ?ticket=...
   app.get("/events/:sessionId", async (req, reply) => {
-    const { sessionId } = req.params as { sessionId: string };
+    const { sessionId: rawSessionId } = req.params as { sessionId: string };
+    const sessionId = rawSessionId?.trim();
+    if (!sessionId) {
+      throw new HttpError(400, "INVALID_SESSION_ID", "Invalid sessionId.");
+    }
     const query = (req.query ?? {}) as { ticket?: string; afterSeq?: string };
 
-    const isManagedChat = Boolean(
-      deps.superagentOrchestrator &&
-        (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
-    );
-
     let userId: string;
+    let isManagedChat = false;
     if (query.ticket) {
       const consumed = await deps.authService.consumeWsTicket(query.ticket, "sse", undefined, {
         sessionId
       });
+      assertTicketMatchesTargetSession(consumed, sessionId);
       userId = consumed.userId;
+      isManagedChat = Boolean(
+        deps.superagentOrchestrator &&
+          (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
+      );
+      if (isManagedChat && deps.superagentOrchestrator) {
+        await deps.superagentOrchestrator.chatSessions.assertChatOrSpaceAccess(sessionId, {
+          userId: consumed.userId,
+          orgId: consumed.orgId
+        });
+      }
     } else {
       const ctx = await requireAuth(req, deps.authService);
       const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
       userId = ctx.user.id;
+      isManagedChat = Boolean(
+        deps.superagentOrchestrator &&
+          (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
+      );
       if (isManagedChat && deps.superagentOrchestrator) {
         await deps.superagentOrchestrator.chatSessions.assertChatOrSpaceAccess(sessionId, {
           userId: ctx.user.id,
@@ -2957,6 +2990,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             sessionId,
             terminalId
           });
+          assertTicketMatchesTargetSession(consumed, sessionId);
           (req as FastifyRequest & {
             consumedTerminal?: {
               consumed: typeof consumed;
@@ -3108,12 +3142,14 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         if (!query.ticket) {
           throw new HttpError(401, "MISSING_WS_TICKET", "Missing one-time VNC ticket.");
         }
-        const consumed = await deps.authService.consumeWsTicket(query.ticket, "vnc");
-        const matchesSession = consumed.sessionId === targetId;
-        const matchesWorkspace = !consumed.sessionId && consumed.workspaceId === targetId;
-        if (!matchesSession && !matchesWorkspace) {
-          throw new HttpError(403, "TICKET_SESSION_MISMATCH", "Ticket is not valid for this session space.");
-        }
+        const consumed = await deps.authService.consumeWsTicket(query.ticket, "vnc", undefined, {
+          sessionId: targetId
+        });
+        assertTicketMatchesTargetSession(
+          consumed,
+          targetId,
+          "Ticket is not valid for this session space."
+        );
         (req as FastifyRequest & { consumedTicket?: typeof consumed }).consumedTicket = consumed;
       }
     },
