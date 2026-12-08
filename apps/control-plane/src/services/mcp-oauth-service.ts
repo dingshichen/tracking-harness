@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import type {
-  CompleteMcpOAuthCallbackInput,
-  McpOAuthConnectionSummary,
-  McpOAuthStatus,
-  StartMcpOAuthInput,
-  StartMcpOAuthResponse
+import {
+  CLOUD_ONE_CLICK_GITHUB_ID,
+  type CompleteMcpOAuthCallbackInput,
+  type McpOAuthConnectionSummary,
+  type McpOAuthStatus,
+  type StartMcpOAuthInput,
+  type StartMcpOAuthResponse
 } from "@tracking-harness/protocol";
 import type { AuthenticatedContext } from "../auth/auth-service.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
@@ -43,6 +44,8 @@ interface McpOAuthStateRow extends Record<string, unknown> {
   mcp_server_id: string;
   code_verifier_encrypted: string;
   redirect_uri: string;
+  loopback_uri: string | null;
+  opener_origin: string | null;
   client_type: "web" | "desktop";
   expires_at: unknown;
   consumed_at: unknown;
@@ -81,6 +84,26 @@ function assertHttpUrl(raw: string, fieldName: string): string {
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new HttpError(400, "INVALID_OAUTH_URL", `${fieldName} 仅支持 http:// 或 https:// 协议。`);
+  }
+  return parsed.toString();
+}
+
+function assertLoopbackRedirectUri(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    throw new HttpError(400, "INVALID_LOOPBACK_URI", "回调地址格式无效。");
+  }
+  if (parsed.username || parsed.password) {
+    throw new HttpError(400, "INVALID_LOOPBACK_URI", "回调地址格式无效。");
+  }
+  if (parsed.protocol !== "http:") {
+    throw new HttpError(400, "INVALID_LOOPBACK_URI", "本地回调地址协议不受支持。");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "[::1]") {
+    throw new HttpError(400, "INVALID_LOOPBACK_URI", "本地回调地址仅允许回环主机。");
   }
   return parsed.toString();
 }
@@ -145,12 +168,21 @@ export class McpOAuthService {
 
   async startAuthorization(
     ctx: AuthenticatedContext,
-    input: StartMcpOAuthInput
+    input: StartMcpOAuthInput,
+    options?: { openerOrigin?: string | null }
   ): Promise<StartMcpOAuthResponse> {
     const serverUrl = assertHttpUrl(input.serverUrl, "MCP 服务器地址");
     const authorizationUrl = assertHttpUrl(input.authorizationUrl, "OAuth 授权端点");
     const tokenUrl = assertHttpUrl(input.tokenUrl, "OAuth 令牌端点");
     const redirectUri = assertHttpUrl(input.redirectUri, "回调地址");
+    let loopbackUri: string | null = null;
+    if (input.loopbackUri) {
+      if (input.clientType !== "desktop") {
+        throw new HttpError(400, "INVALID_LOOPBACK_URI", "仅桌面客户端允许使用本地回环回调。");
+      }
+      loopbackUri = assertLoopbackRedirectUri(input.loopbackUri);
+    }
+    const openerOrigin = options?.openerOrigin?.trim() || null;
 
     const clientSecretEncrypted = input.clientSecret?.trim()
       ? encryptSecret(input.clientSecret.trim(), this.encryptionKey)
@@ -213,8 +245,8 @@ export class McpOAuthService {
     await this.db.query(
       `INSERT INTO cc_mcp_oauth_states (
         state, connection_id, org_id, user_id, mcp_server_id,
-        code_verifier_encrypted, redirect_uri, client_type, expires_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        code_verifier_encrypted, redirect_uri, loopback_uri, opener_origin, client_type, expires_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [
         state,
         connectionRow.id,
@@ -223,6 +255,8 @@ export class McpOAuthService {
         input.mcpServerId,
         encryptSecret(codeVerifier, this.encryptionKey),
         redirectUri,
+        loopbackUri,
+        openerOrigin,
         input.clientType ?? "web",
         expiresAt
       ]
@@ -260,6 +294,36 @@ export class McpOAuthService {
       authorizeUrl: targetUrl.toString(),
       state,
       expiresAt
+    };
+  }
+
+  /**
+   * 查询未过期且未消费的 MCP OAuth 回调目标（本地回环地址或精确工作台 Origin）。
+   * @author ding.shichen
+   */
+  async lookupStateCallbackTarget(
+    state: string
+  ): Promise<{ loopbackUri: string | null; openerOrigin: string | null } | null> {
+    const clean = state.trim();
+    if (!clean) return null;
+    const res = await this.db.query<{
+      loopback_uri: string | null;
+      opener_origin: string | null;
+      consumed_at: unknown;
+      expires_at: unknown;
+    }>(
+      `SELECT loopback_uri, opener_origin, consumed_at, expires_at
+       FROM cc_mcp_oauth_states
+       WHERE state = $1 AND mcp_server_id <> $2
+       LIMIT 1`,
+      [clean, CLOUD_ONE_CLICK_GITHUB_ID]
+    );
+    const row = res.rows[0];
+    if (!row || row.consumed_at) return null;
+    if (Date.parse(toIso(row.expires_at)) <= Date.now()) return null;
+    return {
+      loopbackUri: row.loopback_uri ?? null,
+      openerOrigin: row.opener_origin ?? null
     };
   }
 

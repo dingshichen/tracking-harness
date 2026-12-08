@@ -1441,7 +1441,9 @@ export const StartMcpOAuthInputSchema = z.object({
   clientSecret: z.string().trim().max(500).optional(),
   scopes: z.array(z.string().trim().min(1)).default([]),
   redirectUri: z.string().trim().url(),
-  clientType: SsoClientTypeSchema.default("web")
+  clientType: SsoClientTypeSchema.default("web"),
+  openerOrigin: z.string().trim().url().optional(),
+  loopbackUri: z.string().trim().url().optional()
 });
 export type StartMcpOAuthInput = z.infer<typeof StartMcpOAuthInputSchema>;
 
@@ -1521,7 +1523,8 @@ export type CloudConnectionSummary = z.infer<typeof CloudConnectionSummarySchema
  */
 export const StartCloudConnectionOAuthInputSchema = z.object({
   clientType: SsoClientTypeSchema.default("web"),
-  loopbackUri: z.string().trim().url().optional()
+  loopbackUri: z.string().trim().url().optional(),
+  openerOrigin: z.string().trim().url().optional()
 });
 export type StartCloudConnectionOAuthInput = z.infer<typeof StartCloudConnectionOAuthInputSchema>;
 

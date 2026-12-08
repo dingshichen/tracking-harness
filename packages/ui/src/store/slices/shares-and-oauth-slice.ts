@@ -323,8 +323,13 @@ export const createSharesAndOAuthSlice: HarnessStoreSlice<SharesAndOAuthSliceKey
       return res;
     }
 
+    const openerOrigin =
+      typeof window !== "undefined" && /^https?:\/\//i.test(window.location.origin)
+        ? window.location.origin
+        : undefined;
     const res = await controlCenterClient.startCloudConnectionOAuth(providerId, {
-      clientType: "web"
+      clientType: "web",
+      ...(openerOrigin ? { openerOrigin } : {})
     });
     set((s) => ({
       cloudConnections: [

@@ -567,7 +567,8 @@ describe("apps/control-plane MCP catalog/guards, org shares & GitHub OAuth", () 
         clientSecret: clientSecretPlain,
         scopes: ["read", "write"],
         redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
-        clientType: "web"
+        clientType: "web",
+        openerOrigin: "http://127.0.0.1:17723"
       })
     });
     expect(startRes.status).toBe(200);
@@ -581,13 +582,23 @@ describe("apps/control-plane MCP catalog/guards, org shares & GitHub OAuth", () 
     expect(startPayload.authorizeUrl).toContain("code_challenge_method=S256");
     expect(JSON.stringify(startPayload)).not.toContain(clientSecretPlain);
 
-    // 浏览器回调页仅回传 HTML/postMessage，不泄密
+    // 浏览器回调页仅向已登记 origin 发送 postMessage，不在 HTML 正文展示授权码
     const htmlCbRes = await fetch(
       `${baseUrl}/api/mcp-oauth/callback?code=auth_code_999&state=${encodeURIComponent(startPayload.state)}`
     );
     expect(htmlCbRes.status).toBe(200);
+    expect(htmlCbRes.headers.get("cache-control")).toBe("no-store");
+    expect(htmlCbRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(htmlCbRes.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(htmlCbRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
     const htmlCbBody = await htmlCbRes.text();
     expect(htmlCbBody).toContain("tracking-harness-mcp-oauth-callback");
+    expect(htmlCbBody).toContain('"http://127.0.0.1:17723"');
+    expect(htmlCbBody).not.toContain('postMessage(payload, "*")');
+    expect(htmlCbBody).not.toContain("'*'");
+    expect(htmlCbBody).not.toContain('\"*\"');
+    expect(htmlCbBody).not.toContain("授权码（备用）");
+    expect(htmlCbBody).not.toContain("<code>auth_code_999</code>");
 
     // 换取 Access/Refresh Token
     const callbackRes = await fetch(`${baseUrl}/api/me/mcp-oauth/callback`, {
@@ -1601,7 +1612,7 @@ describe("apps/control-plane MCP catalog/guards, org shares & GitHub OAuth", () 
           "Content-Type": "application/json",
           Authorization: `Bearer ${boot.accessToken}`
         },
-        body: JSON.stringify({ clientType: "web" })
+        body: JSON.stringify({ clientType: "web", openerOrigin: "http://127.0.0.1:17723" })
       });
       expect(startWebRes.status).toBe(200);
       const startedWeb = (await startWebRes.json()) as {
@@ -1615,8 +1626,13 @@ describe("apps/control-plane MCP catalog/guards, org shares & GitHub OAuth", () 
         `${baseUrl}/api/cloud-connections/github/callback?code=web_code_1&state=${encodeURIComponent(startedWeb.state)}`
       );
       expect(browserCbRes.status).toBe(200);
+      expect(browserCbRes.headers.get("cache-control")).toBe("no-store");
+      expect(browserCbRes.headers.get("x-frame-options")).toBe("DENY");
       const browserCbHtml = await browserCbRes.text();
       expect(browserCbHtml).toContain("tracking-harness-cloud-connection-callback");
+      expect(browserCbHtml).toContain('"http://127.0.0.1:17723"');
+      expect(browserCbHtml).not.toContain('\"*\"');
+      expect(browserCbHtml).not.toContain("授权码（备用）");
       expect(browserCbHtml).not.toContain(oauthTokenSecret);
 
       const completeWebRes = await fetch(
@@ -1799,5 +1815,393 @@ describe("apps/control-plane MCP catalog/guards, org shares & GitHub OAuth", () 
       await new Promise<void>((resolve) => mockSandbox.close(() => resolve()));
       await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
+  }, 30_000);
+
+  it("#432 严格约束 GitHub/MCP OAuth 回调 postMessage targetOrigin 白名单、隔离错误 origin 并移除页面明文授权码", async () => {
+    const { fileURLToPath } = await import("node:url");
+    const vm = await import("node:vm");
+    const migrationsDir = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../migrations"
+    );
+    const sql29 = await fs.readFile(
+      path.join(migrationsDir, "0030_oauth_state_opener_origin.sql"),
+      "utf8"
+    );
+    expect(sql29).toContain("ding.shichen");
+    expect(sql29).toContain("opener_origin");
+    expect(sql29).not.toMatch(/\bPREPARE\b/i);
+    expect(sql29).not.toMatch(/\bEXECUTE\b/i);
+    expect(sql29).not.toMatch(/\bDO\s+\$\$/i);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-432-"));
+    const db = await createPgliteDatabase();
+    await runControlPlaneMigrations(db);
+    const sandboxManager = new LocalProcessSandboxLifecycleManager(path.join(tmpDir, "sandboxes"));
+
+    const cp = await createControlPlaneServer({
+      db,
+      jwtSecret: "test-jwt-secret-432-32-chars!!",
+      encryptionKey: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      autoSyncModelCatalog: false,
+      sandboxManager,
+      portalUrl: "http://127.0.0.1:17722",
+      allowedRedirectOrigins: ["http://127.0.0.1:17723"],
+      githubConnection: {
+        clientId: "gh-client-432",
+        clientSecret: "gh-secret-432",
+        authorizeUrl: "https://github.example.test/login/oauth/authorize",
+        tokenUrl: "https://github.example.test/login/oauth/access_token",
+        apiBaseUrl: "https://api.github.example.test",
+        mcpUrl: "https://api.githubcopilot.example.test/mcp/"
+      }
+    });
+    cleanups.push(async () => {
+      await cp.close();
+      await db.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    const bootRes = await fetch(`${baseUrl}/api/auth/bootstrap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        orgName: "Sec Org 432",
+        email: "alice432@test.local",
+        displayName: "Alice 432",
+        password: "AdminPassword123!"
+      })
+    });
+    expect(bootRes.status).toBe(201);
+    const boot = (await bootRes.json()) as AuthTokensResponse;
+
+    const executeCallbackScript = (
+      html: string,
+      openerOrigin: string,
+      openerClosed = false
+    ): {
+      delivered: Array<{ payload: unknown; targetOrigin: string }>;
+      closed: boolean;
+      statusText: string;
+    } => {
+      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+      expect(scriptMatch?.[1]).toBeTruthy();
+      const delivered: Array<{ payload: unknown; targetOrigin: string }> = [];
+      let windowClosed = false;
+      const statusNode = { textContent: "" };
+      const openerWindow = {
+        closed: openerClosed,
+        postMessage(payload: unknown, targetOrigin: string) {
+          if (targetOrigin === openerOrigin) {
+            delivered.push({ payload, targetOrigin });
+          }
+        }
+      };
+      const fakeWindow: Record<string, unknown> = {
+        opener: openerWindow,
+        location: { pathname: "/api/callback" },
+        history: { replaceState: () => {} },
+        close() {
+          windowClosed = true;
+        }
+      };
+      vm.runInNewContext(scriptMatch![1]!, {
+        window: fakeWindow,
+        document: {
+          getElementById: (id: string) => (id === "status" ? statusNode : null)
+        }
+      });
+      return { delivered, closed: windowClosed, statusText: statusNode.textContent };
+    };
+
+    // 1. 非白名单 openerOrigin / Origin 请求头 / 不一致来源均在 start 阶段被拒
+    const badStartCases: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [
+      {
+        url: `${baseUrl}/api/me/cloud-connections/github/oauth/start`,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: { clientType: "web", openerOrigin: "https://evil.example.com" }
+      },
+      {
+        url: `${baseUrl}/api/me/cloud-connections/github/oauth/start`,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`,
+          Origin: "https://evil.example.com"
+        },
+        body: { clientType: "web" }
+      },
+      {
+        url: `${baseUrl}/api/me/cloud-connections/github/oauth/start`,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`,
+          Origin: "http://127.0.0.1:17723"
+        },
+        body: { clientType: "web", openerOrigin: "http://127.0.0.1:9999" }
+      },
+      {
+        url: `${baseUrl}/api/me/mcp-oauth/start`,
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${boot.accessToken}` },
+        body: {
+          mcpServerId: "mcp-sec-1",
+          serverName: "Sec MCP",
+          serverUrl: "https://mcp.sec.test/mcp",
+          authorizationUrl: "https://oauth.sec.test/authorize",
+          tokenUrl: "https://oauth.sec.test/token",
+          clientId: "cid-432",
+          scopes: ["read"],
+          redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
+          clientType: "web",
+          openerOrigin: "https://evil.example.com"
+        }
+      },
+      {
+        url: `${baseUrl}/api/me/mcp-oauth/start`,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`,
+          Origin: "null"
+        },
+        body: {
+          mcpServerId: "mcp-sec-1",
+          serverName: "Sec MCP",
+          serverUrl: "https://mcp.sec.test/mcp",
+          authorizationUrl: "https://oauth.sec.test/authorize",
+          tokenUrl: "https://oauth.sec.test/token",
+          clientId: "cid-432",
+          scopes: ["read"],
+          redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
+          clientType: "web",
+          openerOrigin: "http://127.0.0.1:17723"
+        }
+      }
+    ];
+    for (const c of badStartCases) {
+      const res = await fetch(c.url, {
+        method: "POST",
+        headers: c.headers,
+        body: JSON.stringify(c.body)
+      });
+      expect(res.status).toBe(400);
+      const json = (await res.json()) as { code?: string };
+      expect(json.code).toBe("INVALID_OPENER_ORIGIN");
+    }
+
+    // 2. 合法 openerOrigin 发起授权：回调仅能被登记 origin 收到，错误 origin 收不到 code
+    const ghStartRes = await fetch(`${baseUrl}/api/me/cloud-connections/github/oauth/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`,
+        Origin: "http://127.0.0.1:17723"
+      },
+      body: JSON.stringify({ clientType: "web", openerOrigin: "http://127.0.0.1:17723" })
+    });
+    expect(ghStartRes.status).toBe(200);
+    const ghStarted = (await ghStartRes.json()) as { state: string };
+
+    const mcpStartRes = await fetch(`${baseUrl}/api/me/mcp-oauth/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`,
+        Origin: "http://127.0.0.1:17723"
+      },
+      body: JSON.stringify({
+        mcpServerId: "mcp-sec-432",
+        serverName: "Sec MCP 432",
+        serverUrl: "https://mcp.sec.test/mcp",
+        authorizationUrl: "https://oauth.sec.test/authorize",
+        tokenUrl: "https://oauth.sec.test/token",
+        clientId: "cid-432",
+        scopes: ["read"],
+        redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
+        clientType: "web",
+        openerOrigin: "http://127.0.0.1:17723"
+      })
+    });
+    expect(mcpStartRes.status).toBe(200);
+    const mcpStarted = (await mcpStartRes.json()) as { state: string };
+
+    const ghCbRes = await fetch(
+      `${baseUrl}/api/cloud-connections/github/callback?code=gh_secret_code_432&state=${encodeURIComponent(ghStarted.state)}`
+    );
+    expect(ghCbRes.status).toBe(200);
+    const ghCbHtml = await ghCbRes.text();
+    expect(ghCbHtml).not.toContain('\"*\"');
+    expect(executeCallbackScript(ghCbHtml, "https://evil.example.com").delivered).toHaveLength(0);
+    expect(executeCallbackScript(ghCbHtml, "http://127.0.0.1:9999").delivered).toHaveLength(0);
+    const ghLegit = executeCallbackScript(ghCbHtml, "http://127.0.0.1:17723");
+    expect(ghLegit.delivered).toHaveLength(1);
+    expect(ghLegit.delivered[0]?.targetOrigin).toBe("http://127.0.0.1:17723");
+    expect(ghLegit.delivered[0]?.payload).toMatchObject({
+      type: "tracking-harness-cloud-connection-callback",
+      providerId: "github",
+      code: "gh_secret_code_432",
+      state: ghStarted.state
+    });
+
+    const mcpCbRes = await fetch(
+      `${baseUrl}/api/mcp-oauth/callback?code=mcp_secret_code_432&state=${encodeURIComponent(mcpStarted.state)}`
+    );
+    expect(mcpCbRes.status).toBe(200);
+    const mcpCbHtml = await mcpCbRes.text();
+    expect(mcpCbHtml).not.toContain("授权码（备用）");
+    expect(mcpCbHtml).not.toContain("<code>");
+    expect(executeCallbackScript(mcpCbHtml, "https://evil.example.com").delivered).toHaveLength(0);
+    const mcpLegit = executeCallbackScript(mcpCbHtml, "http://127.0.0.1:17723");
+    expect(mcpLegit.delivered).toHaveLength(1);
+    expect(mcpLegit.delivered[0]?.payload).toMatchObject({
+      type: "tracking-harness-mcp-oauth-callback",
+      code: "mcp_secret_code_432",
+      state: mcpStarted.state
+    });
+
+    // 3. 无合法 opener（已关闭）不投递且不展示 code，仅提示返回工作台
+    const noOpener = executeCallbackScript(mcpCbHtml, "http://127.0.0.1:17723", true);
+    expect(noOpener.delivered).toHaveLength(0);
+    expect(noOpener.statusText).toContain("返回工作台");
+    expect(noOpener.statusText).not.toContain("mcp_secret_code_432");
+
+    // 4. 缺失/伪造/跨端点/无 openerOrigin/已消费/已过期 state 均拒绝投递，且响应无 postMessage 和 code
+    const invalidCbTargets = [
+      `${baseUrl}/api/cloud-connections/github/callback?code=secret_leak_1`,
+      `${baseUrl}/api/cloud-connections/github/callback?code=secret_leak_2&state=forged_state_432`,
+      `${baseUrl}/api/cloud-connections/github/callback?code=secret_leak_3&state=${encodeURIComponent(mcpStarted.state)}`,
+      `${baseUrl}/api/mcp-oauth/callback?code=secret_leak_4`,
+      `${baseUrl}/api/mcp-oauth/callback?code=secret_leak_5&state=forged_state_432`,
+      `${baseUrl}/api/mcp-oauth/callback?code=secret_leak_6&state=${encodeURIComponent(ghStarted.state)}`
+    ];
+    for (const url of invalidCbTargets) {
+      const r = await fetch(url);
+      expect(r.status).toBe(400);
+      const body = await r.text();
+      expect(body).not.toContain("postMessage");
+      expect(body).not.toContain("secret_leak_");
+    }
+
+    // 未登记 openerOrigin 的遗留 state 禁止降级为 "*"
+    const legacyStartRes = await fetch(`${baseUrl}/api/me/mcp-oauth/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        mcpServerId: "mcp-legacy-432",
+        serverName: "Legacy MCP",
+        serverUrl: "https://mcp.sec.test/mcp",
+        authorizationUrl: "https://oauth.sec.test/authorize",
+        tokenUrl: "https://oauth.sec.test/token",
+        clientId: "cid-432",
+        scopes: [],
+        redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
+        clientType: "web"
+      })
+    });
+    expect(legacyStartRes.status).toBe(200);
+    const legacyStarted = (await legacyStartRes.json()) as { state: string };
+    const legacyCb = await fetch(
+      `${baseUrl}/api/mcp-oauth/callback?code=legacy_code_432&state=${encodeURIComponent(legacyStarted.state)}`
+    );
+    expect(legacyCb.status).toBe(400);
+    const legacyHtml = await legacyCb.text();
+    expect(legacyHtml).not.toContain("postMessage");
+    expect(legacyHtml).not.toContain("legacy_code_432");
+
+    // 5. 失败参数脱敏与 </script> 注入转义
+    const sensitiveErrCb = await fetch(
+      `${baseUrl}/api/cloud-connections/github/callback?error=access_denied&error_description=${encodeURIComponent("token=gho_sensitive_432 <script>alert(1)</script>")}&state=${encodeURIComponent(ghStarted.state)}`
+    );
+    expect(sensitiveErrCb.status).toBe(200);
+    const sensitiveErrHtml = await sensitiveErrCb.text();
+    expect(sensitiveErrHtml).not.toContain("gho_sensitive_432");
+    expect(sensitiveErrHtml).not.toContain("<script>alert(1)</script>");
+    expect(sensitiveErrHtml).toContain("已取消授权");
+
+    const xssCode = "</script><script>alert(432)</script>";
+    const xssCb = await fetch(
+      `${baseUrl}/api/mcp-oauth/callback?code=${encodeURIComponent(xssCode)}&state=${encodeURIComponent(mcpStarted.state)}`
+    );
+    expect(xssCb.status).toBe(200);
+    const xssHtml = await xssCb.text();
+    expect(xssHtml).not.toContain("</script><script>alert(432)</script>");
+    expect(xssHtml).toContain("\\u003c/script\\u003e");
+
+    // 6. 已消费与已过期 state 被拒绝
+    await db.query(`UPDATE cc_mcp_oauth_states SET consumed_at = NOW() WHERE state = $1`, [
+      ghStarted.state
+    ]);
+    const consumedCb = await fetch(
+      `${baseUrl}/api/cloud-connections/github/callback?code=after_consume_432&state=${encodeURIComponent(ghStarted.state)}`
+    );
+    expect(consumedCb.status).toBe(400);
+    expect(await consumedCb.text()).not.toContain("postMessage");
+
+    await db.query(
+      `UPDATE cc_mcp_oauth_states SET expires_at = NOW() - INTERVAL '5 minutes' WHERE state = $1`,
+      [mcpStarted.state]
+    );
+    const expiredCb = await fetch(
+      `${baseUrl}/api/mcp-oauth/callback?code=after_expire_432&state=${encodeURIComponent(mcpStarted.state)}`
+    );
+    expect(expiredCb.status).toBe(400);
+    expect(await expiredCb.text()).not.toContain("postMessage");
+
+    // 7. Desktop 端即使携带 Tauri WebView Origin 头（http://tauri.localhost），loopback 回调仍正常 302 跳转
+    const desktopGhStart = await fetch(`${baseUrl}/api/me/cloud-connections/github/oauth/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`,
+        Origin: "http://tauri.localhost"
+      },
+      body: JSON.stringify({
+        clientType: "desktop",
+        loopbackUri: "http://127.0.0.1:43210/cb"
+      })
+    });
+    expect(desktopGhStart.status).toBe(200);
+    const desktopGh = (await desktopGhStart.json()) as { state: string };
+    const desktopGhCb = await fetch(
+      `${baseUrl}/api/cloud-connections/github/callback?code=dt_gh_432&state=${encodeURIComponent(desktopGh.state)}`,
+      { redirect: "manual" }
+    );
+    expect(desktopGhCb.status).toBe(302);
+    expect(desktopGhCb.headers.get("location")).toContain("http://127.0.0.1:43210/cb");
+
+    const desktopMcpStart = await fetch(`${baseUrl}/api/me/mcp-oauth/start`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`,
+        Origin: "http://tauri.localhost"
+      },
+      body: JSON.stringify({
+        mcpServerId: "mcp-dt-432",
+        serverName: "Desktop MCP",
+        serverUrl: "https://mcp.sec.test/mcp",
+        authorizationUrl: "https://oauth.sec.test/authorize",
+        tokenUrl: "https://oauth.sec.test/token",
+        clientId: "cid-432",
+        scopes: [],
+        redirectUri: `${baseUrl}/api/mcp-oauth/callback`,
+        clientType: "desktop",
+        loopbackUri: "http://127.0.0.1:43211/mcp-cb"
+      })
+    });
+    expect(desktopMcpStart.status).toBe(200);
+    const desktopMcp = (await desktopMcpStart.json()) as { state: string };
+    const desktopMcpCb = await fetch(
+      `${baseUrl}/api/mcp-oauth/callback?code=dt_mcp_432&state=${encodeURIComponent(desktopMcp.state)}`,
+      { redirect: "manual" }
+    );
+    expect(desktopMcpCb.status).toBe(302);
+    expect(desktopMcpCb.headers.get("location")).toContain("http://127.0.0.1:43211/mcp-cb");
   }, 30_000);
 });
