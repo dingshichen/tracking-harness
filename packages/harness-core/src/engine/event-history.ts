@@ -168,6 +168,21 @@ export function formatToolMessageResultForEvent(content: unknown): string {
         const data = typeof rec.data === "string" ? rec.data.replace(/\s+/g, "") : "";
         const byteCount = data ? Buffer.from(data, "base64").byteLength : 0;
         summaries.push(`已读取二进制文件（${mimeType}，${byteCount} 字节）`);
+      } else if (type === "image_url") {
+        const rawUrl =
+          typeof rec.image_url === "string"
+            ? rec.image_url
+            : rec.image_url && typeof rec.image_url === "object" && typeof (rec.image_url as { url?: unknown }).url === "string"
+              ? ((rec.image_url as { url: string }).url)
+              : "";
+        const dataMatch = /^data:([^;,]+);base64,(.+)$/i.exec(rawUrl);
+        if (dataMatch) {
+          const mimeType = dataMatch[1] ?? "image/png";
+          const byteCount = Buffer.from((dataMatch[2] ?? "").replace(/\s+/g, ""), "base64").byteLength;
+          summaries.push(`已读取二进制文件（${mimeType}，${byteCount} 字节）`);
+        } else {
+          summaries.push("已读取图片内容");
+        }
       }
     }
     if (summaries.length > 0) return summaries.join("\n");

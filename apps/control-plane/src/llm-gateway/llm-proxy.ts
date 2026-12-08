@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { LlmProviderIdSchema, type LlmProviderId } from "@tracking-harness/protocol";
+import { normalizeOpenAICompletionsMessages } from "@tracking-harness/harness-core";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError, newId } from "../errors.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
@@ -110,12 +111,20 @@ function prepareOutboundBody(
     const obj = { ...(rawBody as Record<string, unknown>) };
     const isStream = obj.stream === true;
     if (
-      isStream &&
       (protocol === "openai" || protocol === "deepseek") &&
-      wildcardPath.includes("chat/completions") &&
-      !obj.stream_options
+      wildcardPath.includes("chat/completions")
     ) {
-      obj.stream_options = { include_usage: true };
+      if (Array.isArray(obj.messages)) {
+        const normalizedMessages = normalizeOpenAICompletionsMessages(
+          obj.messages as Array<{ content?: unknown }>
+        );
+        if (normalizedMessages !== obj.messages) {
+          obj.messages = normalizedMessages;
+        }
+      }
+      if (isStream && !obj.stream_options) {
+        obj.stream_options = { include_usage: true };
+      }
     }
     return { body: JSON.stringify(obj), isStreamingRequest: isStream };
   }

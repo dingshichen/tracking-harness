@@ -19,6 +19,7 @@ import type {
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
 import { GlmChatCompletions } from "./glm-tool-names.js";
+import { patchOpenAICompletionsMultimodalContent } from "./openai-completions-multimodal.js";
 import {
   isExpiredLlmGatewayTokenError,
   type GatewayTokenResolver
@@ -1098,6 +1099,27 @@ function patchGoogleGenAiStreamChunks(
   return patchChatModelTransientRetry(model, retryOptions);
 }
 
+/**
+ * 当模型配置显式启用了读图（`supportsVision: true`）而 LangChain 内置静态 profile 误标为
+ * `imageInputs: false` 时，放行 `imageInputs: true`，避免 `UnsupportedContentMiddleware`
+ * 在模型实际支持视觉时误将图片块抹除为纯文本占位符。
+ *
+ * @author ding.shichen
+ */
+function syncExplicitVisionProfile(model: BaseChatModel, config: ModelConfig): void {
+  if (!config.supportsVision) return;
+  const current = (model as unknown as { profile?: Record<string, unknown> }).profile;
+  if (!current || current.imageInputs !== false) return;
+  Object.defineProperty(model, "profile", {
+    configurable: true,
+    enumerable: true,
+    get: () => ({
+      ...current,
+      imageInputs: true
+    })
+  });
+}
+
 export function createChatModel(
   config: ModelConfig,
   options: ModelFactoryOptions = {}
@@ -1228,9 +1250,12 @@ export function createChatModel(
           transientRetryOptions
         ) as unknown as BaseChatModel;
       }
-      const completions = /(?:^|\/)glm-/i.test(config.model)
-        ? new GlmChatCompletions(fields)
-        : new ChatOpenAICompletions(fields);
+      const completions = patchOpenAICompletionsMultimodalContent(
+        /(?:^|\/)glm-/i.test(config.model)
+          ? new GlmChatCompletions(fields)
+          : new ChatOpenAICompletions(fields)
+      );
+      syncExplicitVisionProfile(completions, config);
       return patchChatModelTransientRetry(
         completions,
         transientRetryOptions
@@ -1285,13 +1310,16 @@ export function createChatModel(
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
-      const deepSeekModel = new ChatDeepSeek({
-        model: config.model,
-        apiKey,
-        temperature: effectiveEffort !== null ? undefined : config.temperature,
-        maxTokens: config.maxOutputTokens,
-        configuration
-      });
+      const deepSeekModel = patchOpenAICompletionsMultimodalContent(
+        new ChatDeepSeek({
+          model: config.model,
+          apiKey,
+          temperature: effectiveEffort !== null ? undefined : config.temperature,
+          maxTokens: config.maxOutputTokens,
+          configuration
+        })
+      );
+      syncExplicitVisionProfile(deepSeekModel, config);
       return patchChatModelTransientRetry(
         deepSeekModel,
         transientRetryOptions
