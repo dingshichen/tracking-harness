@@ -77,7 +77,7 @@ export class SessionAndWorkspaceService {
     const settings = await this.settingsService.getRawSettings();
     const now = nowIso();
     const isEphemeral = Boolean(input.isEphemeral);
-    const baseWorkspaceRoot = input.workspaceRoot ?? this.driver.fs.getRootPath();
+    const baseWorkspaceRoot = input.workspaceRoot?.trim() || this.driver.fs.getRootPath();
 
     if (!isEphemeral && input.groupId) {
       const group = await this.driver.persistence.sessionGroups.get(input.groupId);

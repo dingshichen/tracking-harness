@@ -639,6 +639,9 @@ export async function materializeDraftSession(
       client,
       settings,
       environment,
+      executionMode,
+      authStatus,
+      currentUser,
       pendingSessionReasoningEffort,
       pendingSessionGroupId,
       pendingSessionPermissionMode,
@@ -658,13 +661,19 @@ export async function materializeDraftSession(
         : enabled[0]?.id;
     const normalizedTitle = options?.title?.trim().slice(0, 48) || undefined;
     const isEphemeral = Boolean(pendingSessionIsEphemeral);
+    const isCloudSandbox =
+      environment?.mode === "sandbox" ||
+      (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+    const resolvedWorkspaceRoot =
+      pendingSessionWorkspaceRoot?.trim() ||
+      (!isCloudSandbox ? environment?.activeRoot?.trim() || undefined : undefined);
 
     const created = await client.call("session.create", {
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
       modelId: preferred || undefined,
       reasoningEffort: pendingSessionReasoningEffort ?? undefined,
       ...(!isEphemeral && pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
-      ...(pendingSessionWorkspaceRoot ? { workspaceRoot: pendingSessionWorkspaceRoot } : {}),
+      ...(resolvedWorkspaceRoot ? { workspaceRoot: resolvedWorkspaceRoot } : {}),
       ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {}),
       ...(!isEphemeral && pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
         ? { useWorktree: true }

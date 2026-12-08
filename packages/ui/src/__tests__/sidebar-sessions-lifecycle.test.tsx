@@ -2179,4 +2179,527 @@ describe("桌面端多会话并行执行：新建对话不中止原运行中会�
     );
     expect(rpcCall).not.toHaveBeenCalledWith("session.abort", expect.anything());
   });
+
+  it("桌面端在非默认工作目录新建并直接发起对话时保留当前工作目录而不跳变为守护进程默认目录", async () => {
+    const now = "2026-12-08T10:00:00.000Z";
+    const daemonDefaultRoot = "D:/daemon-default";
+    const projectAlphaRoot = "D:/work/project-alpha";
+    const existingAlphaSession: SessionSummary = {
+      id: "sess-alpha-existing",
+      title: "Alpha 旧对话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: projectAlphaRoot,
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    const sessionsById = new Map<string, SessionSummary>([[existingAlphaSession.id, existingAlphaSession]]);
+
+    const makeEnv = (root: string) => ({
+      hostLabel: "本机",
+      mode: "local" as const,
+      platform: "win32 (x64)",
+      workspaceRoots: [root],
+      activeRoot: root,
+      isGitRepo: true,
+      gitRepoRoot: root,
+      gitBranch: "main",
+      vncAvailable: false
+    });
+
+    const rpcCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.create") {
+        const p = (params ?? {}) as { title?: string; workspaceRoot?: string };
+        // 模拟守护进程全局变量仍停留在 daemonDefaultRoot 的场景：若未传 workspaceRoot 则会退回默认目录
+        const actualRoot = p.workspaceRoot || daemonDefaultRoot;
+        const created: SessionSummary = {
+          id: "sess-alpha-new",
+          title: p.title || "新对话",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: actualRoot,
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+        sessionsById.set(created.id, created);
+        return created;
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        const sess = sessionsById.get(sid) ?? existingAlphaSession;
+        return {
+          session: sess,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: makeEnv(sess.workspaceRoot)
+        };
+      }
+      if (method === "session.send") return { runId: "run-alpha-1", accepted: true };
+      if (method === "session.list") return Array.from(sessionsById.values());
+      if (method === "workspace.env") {
+        const sid = typeof params?.sessionId === "string" ? params.sessionId : undefined;
+        const sess = sid ? sessionsById.get(sid) : undefined;
+        return makeEnv(sess?.workspaceRoot ?? daemonDefaultRoot);
+      }
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 200, totalTokens: 128000, usedPercent: 0, categories: [] };
+      }
+      if (method === "workspace.tree" || method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: rpcCall,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      executionMode: "local-daemon",
+      sessions: [existingAlphaSession],
+      activeSessionId: existingAlphaSession.id,
+      environment: makeEnv(projectAlphaRoot),
+      settings: {
+        activeModelId: "m-1",
+        permissionMode: "auto",
+        providers: [{ id: "p-1", name: "OpenAI", type: "openai", enabled: true }],
+        models: [
+          {
+            id: "m-1",
+            providerId: "p-1",
+            provider: "openai",
+            model: "gpt-4o-mini",
+            label: "GPT-4o Mini",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    const bridge = createBrowserPlatformBridge({
+      isDesktop: true,
+      runtimeMode: "local-daemon",
+      platform: "windows"
+    });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("project-alpha");
+
+    await act(async () => {
+      await useHarnessStore.getState().createNewSession();
+    });
+    expect(useHarnessStore.getState().activeSessionId).toBeNull();
+    expect(useHarnessStore.getState().pendingSessionWorkspaceRoot).toBe(projectAlphaRoot);
+    expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("project-alpha");
+
+    await act(async () => {
+      await useHarnessStore.getState().sendMessage("在 project-alpha 直接发起对话");
+    });
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({
+        workspaceRoot: projectAlphaRoot
+      })
+    );
+    expect(useHarnessStore.getState().environment?.activeRoot).toBe(projectAlphaRoot);
+    expect(screen.getByTestId("composer-workspace-btn").textContent).toContain("project-alpha");
+  });
+
+  it("本地草稿态即使 pendingSessionWorkspaceRoot 为空也会携带 environment.activeRoot，而云端沙箱不透传本地路径", async () => {
+    const now = "2026-12-08T10:05:00.000Z";
+    const localRoot = "D:/work/local-only";
+    const rpcCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.create") {
+        const p = (params ?? {}) as { workspaceRoot?: string };
+        return {
+          id: p.workspaceRoot ? "sess-local-1" : "sess-cloud-1",
+          title: "测试",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: p.workspaceRoot ?? "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+      }
+      if (method === "session.get") {
+        const sid = String(params?.sessionId ?? "");
+        const root = sid === "sess-local-1" ? localRoot : "/workspace";
+        return {
+          session: {
+            id: sid,
+            title: "测试",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: root,
+            lastSeq: 0,
+            createdAt: now,
+            updatedAt: now
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: sid === "sess-local-1" ? "本机" : "云端沙箱",
+            mode: sid === "sess-local-1" ? "local" : "sandbox",
+            platform: "win32",
+            workspaceRoots: [root],
+            activeRoot: root,
+            vncAvailable: false
+          }
+        };
+      }
+      if (method === "session.send") return { runId: "run-1", accepted: true };
+      if (method === "session.list") return [];
+      return {};
+    });
+
+    const baseSettings: HarnessSettings = {
+      activeModelId: "m-1",
+      permissionMode: "auto",
+      providers: [{ id: "p-1", name: "OpenAI", type: "openai", enabled: true }],
+      models: [
+        {
+          id: "m-1",
+          providerId: "p-1",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          label: "GPT-4o Mini",
+          enabled: true,
+          reasoningEffort: "medium",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4096,
+          temperature: 0.2,
+          fallbackModels: []
+        }
+      ],
+      systemInstructions: "",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    // 1. 本地草稿态 pendingSessionWorkspaceRoot 为 null 时，应兜底传递 environment.activeRoot
+    useHarnessStore.setState({
+      client: {
+        call: rpcCall,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      connected: true,
+      executionMode: "local-daemon",
+      activeSessionId: null,
+      pendingSessionWorkspaceRoot: null,
+      environment: {
+        hostLabel: "本机",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: [localRoot],
+        activeRoot: localRoot,
+        vncAvailable: false
+      },
+      settings: baseSettings
+    });
+
+    await useHarnessStore.getState().sendMessage("本地直接发送");
+    expect(rpcCall).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({ workspaceRoot: localRoot })
+    );
+
+    // 2. 已登录云端沙箱模式下，不向 session.create 透传 workspaceRoot
+    rpcCall.mockClear();
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      activeSessionId: null,
+      pendingSessionWorkspaceRoot: null,
+      environment: {
+        hostLabel: "Cloud Sandbox",
+        mode: "sandbox",
+        platform: "linux",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        vncAvailable: false
+      }
+    });
+
+    await useHarnessStore.getState().sendMessage("云端直接发送");
+    const cloudCreateCall = rpcCall.mock.calls.find(([m]) => m === "session.create");
+    expect(cloudCreateCall).toBeTruthy();
+    expect(cloudCreateCall?.[1]).not.toHaveProperty("workspaceRoot");
+  });
+
+  it("从 Worktree 会话点击新建对话时还原并继承所属主仓库而非守护进程默认目录", async () => {
+    const now = "2026-12-08T10:10:00.000Z";
+    const daemonDefaultRoot = "D:/daemon-default";
+    const repoRoot = "D:/work/repo-main";
+    const wtPath = "D:/work/worktrees/wt-99";
+    const wtSession: SessionSummary = {
+      id: "sess-wt-99",
+      title: "Worktree 会话",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: wtPath,
+      worktree: {
+        path: wtPath,
+        branch: "th/feat-99",
+        repoRoot,
+        baseBranch: "main"
+      },
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const rpcCall = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "workspace.mount") {
+        const rootPath = String(params?.rootPath ?? daemonDefaultRoot);
+        return {
+          hostLabel: "本机",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: [rootPath],
+          activeRoot: rootPath,
+          isGitRepo: true,
+          gitRepoRoot: rootPath,
+          gitBranch: "main",
+          vncAvailable: false
+        };
+      }
+      if (method === "workspace.env") {
+        return {
+          hostLabel: "本机",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: [daemonDefaultRoot],
+          activeRoot: daemonDefaultRoot,
+          isGitRepo: false,
+          vncAvailable: false
+        };
+      }
+      if (method === "session.create") {
+        const p = (params ?? {}) as { workspaceRoot?: string };
+        return {
+          id: "sess-after-wt",
+          title: "新对话",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: p.workspaceRoot ?? daemonDefaultRoot,
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        };
+      }
+      if (method === "session.get") {
+        return {
+          session: {
+            id: "sess-after-wt",
+            title: "新对话",
+            status: "idle",
+            permissionMode: "auto",
+            workspaceRoot: repoRoot,
+            lastSeq: 0,
+            createdAt: now,
+            updatedAt: now
+          },
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          environment: {
+            hostLabel: "本机",
+            mode: "local",
+            platform: "win32",
+            workspaceRoots: [repoRoot],
+            activeRoot: repoRoot,
+            isGitRepo: true,
+            gitRepoRoot: repoRoot,
+            gitBranch: "main",
+            vncAvailable: false
+          }
+        };
+      }
+      if (method === "session.send") return { runId: "run-wt-next", accepted: true };
+      if (method === "session.list") return [wtSession];
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 200, totalTokens: 128000, usedPercent: 0, categories: [] };
+      }
+      if (method === "workspace.tree" || method === "skills.list" || method === "memories.list") {
+        return [];
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: rpcCall,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      connected: true,
+      executionMode: "local-daemon",
+      sessions: [wtSession],
+      activeSessionId: wtSession.id,
+      environment: {
+        hostLabel: "本机",
+        mode: "local",
+        platform: "win32",
+        workspaceRoots: [wtPath],
+        activeRoot: wtPath,
+        isGitRepo: true,
+        gitRepoRoot: repoRoot,
+        gitBranch: "th/feat-99",
+        vncAvailable: false
+      },
+      settings: {
+        activeModelId: "m-1",
+        permissionMode: "auto",
+        providers: [{ id: "p-1", name: "OpenAI", type: "openai", enabled: true }],
+        models: [
+          {
+            id: "m-1",
+            providerId: "p-1",
+            provider: "openai",
+            model: "gpt-4o-mini",
+            label: "GPT-4o Mini",
+            enabled: true,
+            reasoningEffort: "medium",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 4096,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    await useHarnessStore.getState().createNewSession();
+
+    expect(rpcCall).toHaveBeenCalledWith("workspace.mount", { rootPath: repoRoot });
+    expect(useHarnessStore.getState().environment?.activeRoot).toBe(repoRoot);
+    expect(useHarnessStore.getState().pendingSessionWorkspaceRoot).toBe(repoRoot);
+
+    await useHarnessStore.getState().sendMessage("基于主仓库继续");
+    expect(rpcCall).toHaveBeenCalledWith(
+      "session.create",
+      expect.objectContaining({ workspaceRoot: repoRoot })
+    );
+  });
+
+  it("init() 在途期间并发调用 mountFolder 时，init() 完成后不覆写已切换的工作目录", async () => {
+    const oldDefaultRoot = "D:/daemon-default";
+    const mountedRoot = "D:/work/user-picked";
+
+    let resolveWorkspaceEnv!: (val: unknown) => void;
+    const workspaceEnvPromise = new Promise((resolve) => {
+      resolveWorkspaceEnv = resolve;
+    });
+
+    const baseSettings: HarnessSettings = {
+      activeModelId: "m-1",
+      permissionMode: "auto",
+      providers: [],
+      models: [],
+      systemInstructions: "",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    vi.spyOn(HarnessRpcClient.prototype, "call").mockImplementation((async (
+      method: string,
+      params?: Record<string, unknown>
+    ) => {
+      if (method === "workspace.env") return workspaceEnvPromise;
+      if (method === "workspace.mount") {
+        const rootPath = String(params?.rootPath ?? mountedRoot);
+        return {
+          hostLabel: "本机",
+          mode: "local",
+          platform: "win32",
+          workspaceRoots: [rootPath],
+          activeRoot: rootPath,
+          vncAvailable: false
+        };
+      }
+      if (method === "settings.get") return baseSettings;
+      if (method === "workspace.contextPreview") {
+        return { usedTokens: 100, totalTokens: 128000, usedPercent: 0, categories: [] };
+      }
+      return [];
+    }) as never);
+    vi.spyOn(HarnessRpcClient.prototype, "subscribe").mockReturnValue(() => {});
+
+    useHarnessStore.setState({
+      init: REAL_INIT,
+      executionMode: "local-daemon",
+      sessions: [],
+      activeSessionId: null
+    });
+
+    const initPromise = useHarnessStore.getState().init("http://127.0.0.1:19992");
+    await Promise.resolve();
+
+    await useHarnessStore.getState().mountFolder(mountedRoot);
+    expect(useHarnessStore.getState().environment?.activeRoot).toBe(mountedRoot);
+
+    resolveWorkspaceEnv({
+      hostLabel: "本机",
+      mode: "local",
+      platform: "win32",
+      workspaceRoots: [oldDefaultRoot],
+      activeRoot: oldDefaultRoot,
+      vncAvailable: false
+    });
+    await initPromise;
+
+    expect(useHarnessStore.getState().environment?.activeRoot).toBe(mountedRoot);
+    expect(useHarnessStore.getState().pendingSessionWorkspaceRoot).toBe(mountedRoot);
+  });
 });

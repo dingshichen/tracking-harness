@@ -49,6 +49,7 @@ export const storeRuntime = {
   serverEpoch: 0,
   switchExecutionModeSeq: 0,
   workspacePrefSeq: 0,
+  workspaceMountSeq: 0,
   cloudBotRefreshSeq: 0,
   deletingBotIds: new Set<string>(),
   deletedBotIds: new Set<string>(),

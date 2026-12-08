@@ -2,23 +2,27 @@ import {
   collapseLatestFinalFiles,
   filterFinalArtifacts,
   formatSessionExport,
+  type EnvironmentInfo,
   type SessionDetail,
   type SessionExportFormat,
   type SessionExportResult,
   type SessionSearchParams,
-  type SessionSearchResponse
+  type SessionSearchResponse,
+  type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import type {
   SessionSyncStatus
 } from "../../utils/cloud-session-sync.js";
 import {
-  mergeRecentWorkspaceRoots
+  mergeRecentWorkspaceRoots,
+  normalizeWorkspacePathKey
 } from "../../utils/preferences.js";
 import type {
   AuxPanelKind,
   SessionDraftState,
   SessionLocateTarget,
   PendingSearchLocateState,
+  HarnessUiState,
   HarnessStoreSlice
 } from "../types.js";
 import {
@@ -100,6 +104,38 @@ type SessionLifecycleSliceKeys =
   | "exportSession"
   | "getSessionWorktreeStatus"
   | "cleanupSessionWorktree";
+
+/**
+ * 从 Worktree 会话切回或回退到无会话草稿态时，优先将后端工作区重新挂载回所属主仓库目录，
+ * 避免无参 `workspace.env` 返回守护进程启动时的默认目录；若挂载未返回有效环境，则回退 `workspace.env`。
+ *
+ * @author ding.shichen
+ */
+async function restoreDraftEnvironmentAfterWorktree(
+  client: HarnessUiState["client"],
+  repoRoot: string,
+  isCloudSandbox: boolean
+): Promise<{ env: EnvironmentInfo | null; tree: WorkspaceTreeNode[] | null }> {
+  const trimmedRepoRoot = repoRoot.trim();
+  let nextEnv: EnvironmentInfo | null = null;
+  if (!isCloudSandbox && trimmedRepoRoot) {
+    storeRuntime.workspaceMountSeq += 1;
+    const mounted = await client
+      .call("workspace.mount", { rootPath: trimmedRepoRoot })
+      .catch(() => null);
+    if (mounted && typeof mounted.activeRoot === "string" && mounted.activeRoot.trim()) {
+      nextEnv = mounted;
+    }
+  }
+  if (!nextEnv) {
+    nextEnv = await client.call("workspace.env").catch(() => null);
+  }
+  const tree = await client.call("workspace.tree", { maxDepth: 3 }).catch(() => null);
+  return {
+    env: nextEnv,
+    tree: Array.isArray(tree) ? tree : null
+  };
+}
 
 export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSliceKeys> = (set, get) => ({
   currentSessionId: null,
@@ -221,8 +257,18 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       storeRuntime.highlightMessageTimer = null;
     }
 
-    const { client, presets, sessions, activeSessionId, environment, settings } =
-      get();
+    const {
+      client,
+      presets,
+      sessions,
+      activeSessionId,
+      environment,
+      settings,
+      executionMode,
+      authStatus,
+      currentUser,
+      pendingSessionWorkspaceRoot: prevPendingWorkspaceRoot
+    } = get();
     const isEphemeral = Boolean(options?.isEphemeral);
     const prevActiveSession = activeSessionId
       ? sessions.find((item) => item.id === activeSessionId)
@@ -235,7 +281,19 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     if (!isEphemeral && options?.presetId && !preset) {
       throw new Error("未找到指定的环境预设。");
     }
+    const isCloudSandbox =
+      environment?.mode === "sandbox" ||
+      (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+    const prevWorktreeRepoRoot = prevActiveSession?.worktree?.repoRoot?.trim() || null;
+    const inheritedRoot = !isCloudSandbox
+      ? prevWorktreeRepoRoot ||
+        prevPendingWorkspaceRoot?.trim() ||
+        environment?.activeRoot?.trim() ||
+        prevActiveSession?.workspaceRoot?.trim() ||
+        null
+      : null;
     const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
+    const draftWorkspaceRoot = targetRoot ?? inheritedRoot;
     const prevRoot = environment?.activeRoot ?? "";
     const defaultUseWorktree =
       !isEphemeral && isEnvironmentGitRepo(environment)
@@ -260,7 +318,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       browserAutoOpenedForTakeover: false,
       pendingSessionGroupId: isEphemeral ? null : (options?.groupId ?? null),
       pendingSessionPermissionMode: preset?.permissionMode ?? null,
-      pendingSessionWorkspaceRoot: targetRoot,
+      pendingSessionWorkspaceRoot: draftWorkspaceRoot,
       pendingSessionUseWorktree: defaultUseWorktree,
       pendingSessionIsEphemeral: isEphemeral,
       activePresetId: preset?.id ?? null
@@ -271,6 +329,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         Boolean(targetRoot) &&
         prevRoot.replaceAll("\\", "/") !== targetRoot!.replaceAll("\\", "/");
       if (rootChanged) {
+        storeRuntime.workspaceMountSeq += 1;
         const mountedEnv = await client.call("workspace.mount", {
           rootPath: targetRoot!
         });
@@ -304,20 +363,26 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       set({
         activePresetId: preset.id,
         pendingSessionPermissionMode: preset.permissionMode,
-        pendingSessionWorkspaceRoot: targetRoot
+        pendingSessionWorkspaceRoot: draftWorkspaceRoot
       });
       get().showToast(`已按环境预设「${preset.name}」新建对话`);
     } else if (prevHadWorktree) {
       try {
-        const [baseEnv, baseTree] = await Promise.all([
-          client.call("workspace.env"),
-          client.call("workspace.tree", { maxDepth: 3 })
-        ]);
+        const { env: baseEnv, tree: baseTree } = await restoreDraftEnvironmentAfterWorktree(
+          client,
+          prevWorktreeRepoRoot ?? "",
+          isCloudSandbox
+        );
         if (startEpoch === storeRuntime.serverEpoch && get().activeSessionId === null) {
+          const restoredRoot =
+            (!isCloudSandbox
+              ? baseEnv?.activeRoot?.trim() || prevWorktreeRepoRoot
+              : null) || null;
           set((s) => ({
-            environment: baseEnv,
+            ...(baseEnv ? { environment: baseEnv } : {}),
             workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree,
-            pendingSessionUseWorktree: isEnvironmentGitRepo(baseEnv)
+            ...(restoredRoot ? { pendingSessionWorkspaceRoot: restoredRoot } : {}),
+            pendingSessionUseWorktree: isEnvironmentGitRepo(baseEnv ?? s.environment)
               ? (options?.useWorktree ??
                 Boolean(s.settings?.worktreePreferences?.defaultUseWorktree))
               : false
@@ -356,6 +421,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const prevActiveSession = resolveActiveSession(get());
     const prevWorktreePath = prevActiveSession?.worktree?.path;
     const preSelectState = get();
+    const prevWorkspaceRoot =
+      prevActiveSession?.workspaceRoot ?? preSelectState.environment?.activeRoot ?? "";
     if (preSelectState.activeSessionId !== sessionId && preSelectState.expandedWorkbenchPane !== null) {
       set({ expandedWorkbenchPane: null });
     }
@@ -862,7 +929,14 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       };
     });
 
-    if (prevWorktreePath !== nextWorktreePath) {
+    const nextWorkspaceRoot =
+      detail.environment?.activeRoot ?? detail.session.workspaceRoot ?? "";
+    const prevRootKey = normalizeWorkspacePathKey(prevWorkspaceRoot);
+    const nextRootKey = normalizeWorkspacePathKey(nextWorkspaceRoot);
+    if (
+      prevWorktreePath !== nextWorktreePath ||
+      (prevRootKey && nextRootKey && prevRootKey !== nextRootKey)
+    ) {
       void get().refreshWorkspaceTree();
     }
     void get().loadTraceRuns(sessionId);
@@ -1031,12 +1105,24 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       if (fallback) {
         await get().selectSession(fallback.id, true);
       } else {
+        const { executionMode, authStatus, currentUser, environment } = get();
+        const isCloudSandbox =
+          environment?.mode === "sandbox" ||
+          (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+        const preservedRepoRoot = target.worktree?.repoRoot?.trim() || "";
+        const preservedRoot = !isCloudSandbox
+          ? preservedRepoRoot ||
+            target.workspaceRoot?.trim() ||
+            environment?.activeRoot?.trim() ||
+            null
+          : null;
         storeRuntime.selectSessionSeq += 1;
         storeRuntime.sessionActionSeq += 1;
         storeRuntime.sideChatReqSeq += 1;
         storeRuntime.clearActiveSubscription();
         set((s) => ({
           ...EMPTY_ACTIVE_SESSION_STATE,
+          pendingSessionWorkspaceRoot: preservedRoot,
           composerDraftEpoch: s.composerDraftEpoch + 1,
           sessionDrafts: writeSessionDraft(s.sessionDrafts, sessionId, {
             inlineComments: s.inlineComments,
@@ -1047,16 +1133,22 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         }));
         syncCurrentBucketMetaToCache(get());
         if (target.worktree) {
-          void Promise.all([
-            client.call("workspace.env"),
-            client.call("workspace.tree", { maxDepth: 3 })
-          ])
-            .then(([baseEnv, baseTree]) => {
+          void restoreDraftEnvironmentAfterWorktree(client, preservedRepoRoot, isCloudSandbox)
+            .then(({ env: baseEnv, tree: baseTree }) => {
               if (get().activeSessionId === null) {
+                const restoredRoot =
+                  (!isCloudSandbox
+                    ? baseEnv?.activeRoot?.trim() || preservedRepoRoot
+                    : null) || null;
                 set((s) => ({
-                  environment: baseEnv,
-                  workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree
+                  ...(baseEnv ? { environment: baseEnv } : {}),
+                  workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree,
+                  ...(restoredRoot ? { pendingSessionWorkspaceRoot: restoredRoot } : {}),
+                  pendingSessionUseWorktree: isEnvironmentGitRepo(baseEnv ?? s.environment)
+                    ? Boolean(s.settings?.worktreePreferences?.defaultUseWorktree)
+                    : false
                 }));
+                void refreshBaselineContext(get, set);
               }
             })
             .catch(() => {});
@@ -1141,6 +1233,17 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         : Math.max(0, Math.min(navCursor - removedBeforeOrAtCursor, filteredHistory.length - 1));
 
     const deletingActive = activeSessionId === sessionId;
+    const { executionMode, authStatus, currentUser, environment } = get();
+    const isCloudSandbox =
+      environment?.mode === "sandbox" ||
+      (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+    const preservedRepoRoot = targetSession?.worktree?.repoRoot?.trim() || "";
+    const preservedRoot = !isCloudSandbox
+      ? preservedRepoRoot ||
+        targetSession?.workspaceRoot?.trim() ||
+        environment?.activeRoot?.trim() ||
+        null
+      : null;
     if (deletingActive) {
       storeRuntime.selectSessionSeq += 1;
       storeRuntime.sideChatReqSeq += 1;
@@ -1157,6 +1260,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       ...(deletingActive
         ? {
             ...EMPTY_ACTIVE_SESSION_STATE,
+            pendingSessionWorkspaceRoot: preservedRoot,
             composerDraftEpoch: s.composerDraftEpoch + 1
           }
         : {})
@@ -1181,16 +1285,22 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         }
       } else {
         if (targetSession?.worktree) {
-          void Promise.all([
-            client.call("workspace.env"),
-            client.call("workspace.tree", { maxDepth: 3 })
-          ])
-            .then(([baseEnv, baseTree]) => {
+          void restoreDraftEnvironmentAfterWorktree(client, preservedRepoRoot, isCloudSandbox)
+            .then(({ env: baseEnv, tree: baseTree }) => {
               if (get().activeSessionId === null) {
+                const restoredRoot =
+                  (!isCloudSandbox
+                    ? baseEnv?.activeRoot?.trim() || preservedRepoRoot
+                    : null) || null;
                 set((s) => ({
-                  environment: baseEnv,
-                  workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree
+                  ...(baseEnv ? { environment: baseEnv } : {}),
+                  workspaceTree: Array.isArray(baseTree) ? baseTree : s.workspaceTree,
+                  ...(restoredRoot ? { pendingSessionWorkspaceRoot: restoredRoot } : {}),
+                  pendingSessionUseWorktree: isEnvironmentGitRepo(baseEnv ?? s.environment)
+                    ? Boolean(s.settings?.worktreePreferences?.defaultUseWorktree)
+                    : false
                 }));
+                void refreshBaselineContext(get, set);
               }
             })
             .catch(() => {});

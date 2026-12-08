@@ -23,6 +23,9 @@ import {
   isAwaitingInterruptStatus
 } from "../selectors.js";
 import {
+  storeRuntime
+} from "../runtime-context.js";
+import {
   needsLocalDaemonRuntimeContextRefresh,
   refreshBaselineContext,
   buildPresetFromCurrentState,
@@ -111,6 +114,7 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     if (isCloudMode) {
       throw new Error("云端会话不支持切换工作目录。");
     }
+    storeRuntime.workspaceMountSeq += 1;
     const env = await client.call(
       "workspace.mount",
       activeSessionId ? { sessionId: activeSessionId, rootPath } : { rootPath }

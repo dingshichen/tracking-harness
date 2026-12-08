@@ -874,6 +874,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
     const currentEpoch = storeRuntime.serverEpoch;
     const startActionSeq = storeRuntime.sessionActionSeq;
     const startSelectSeq = storeRuntime.selectSessionSeq;
+    const startMountSeq = storeRuntime.workspaceMountSeq;
     const stateBeforeFetch = get();
     const accountScopeKey = resolveAccountPrefKey(getAuthScope(stateBeforeFetch));
     const scopedStoredSessionId = readScopedActiveSessionId(
@@ -1068,6 +1069,20 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
               ? resolvedTargetSessionId
               : null;
 
+          const mountChangedDuringInit = storeRuntime.workspaceMountSeq !== startMountSeq;
+          const sameEnvMode = Boolean(
+            s.environment && (!env?.mode || !s.environment.mode || s.environment.mode === env.mode)
+          );
+          const preserveCurrentEnvironment = Boolean(
+            sameEnvMode &&
+              (mountChangedDuringInit ||
+                hasConcurrentSessionActivity ||
+                (Boolean(options?.preserveCachedState) &&
+                  effectiveActiveAfterSet !== null &&
+                  effectiveActiveAfterSet === resolvedTargetSessionId))
+          );
+          const effectiveEnv = preserveCurrentEnvironment ? s.environment! : env;
+
           return {
             connected: true,
             connectionError: null,
@@ -1081,8 +1096,8 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             memories,
             presets,
             routines,
-            workspaceTree: tree,
-            environment: env,
+            workspaceTree: preserveCurrentEnvironment ? s.workspaceTree : tree,
+            environment: effectiveEnv,
             recentWorkspaceRoots: recentRootsChanged ? nextRecentRoots : s.recentWorkspaceRoots,
             sessionDrafts: prunedDrafts,
             cloudSyncStatus: isCloud && isOffline ? "offline" : "synced",
@@ -1095,7 +1110,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
               : {}),
             ...(effectiveActiveAfterSet === null
               ? {
-                  pendingSessionUseWorktree: isEnvironmentGitRepo(env)
+                  pendingSessionUseWorktree: isEnvironmentGitRepo(effectiveEnv)
                     ? Boolean(settings?.worktreePreferences?.defaultUseWorktree)
                     : false
                 }
@@ -1117,7 +1132,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             userId: afterScope.userId,
             sessions: mergedSessions,
             sessionGroups,
-            environment: env
+            environment: afterListState.environment ?? env
           });
         }
 

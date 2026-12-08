@@ -445,13 +445,12 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   refreshWorkspaceTree: async () => {
-    const { client, activeSessionId, sessions } = get();
+    const { client, activeSessionId } = get();
     if (!client || typeof client.call !== "function") return;
     try {
-      const activeSession = sessions.find((s) => s.id === activeSessionId);
       const tree = await client.call(
         "workspace.tree",
-        activeSession?.worktree ? { sessionId: activeSession.id, maxDepth: 3 } : { maxDepth: 3 }
+        activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
       );
       if (Array.isArray(tree)) {
         set({ workspaceTree: tree });
