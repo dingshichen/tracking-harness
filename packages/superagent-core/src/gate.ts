@@ -6,10 +6,17 @@ import type { GateResult, Policy, ScopeResult, SourceScope } from "./ports.js";
  * 架构保留 explicit / inferred / ignore 三档结构，后续接入 GitHub/飞书与主动策略时可直接扩展。
  * @author ding.shichen
  */
+
+/** 内部信源准入的可选上下文，例如校验发送者是否仍可使用该 Bot。 */
 export interface InternalGateContext {
+  /** 返回 false 时拒绝该用户在该会话中的消息。 */
   canUseBot?: (userId: string, conversationId: string) => boolean;
 }
 
+/**
+ * 聊天消息准入。
+ * 非人类或无使用权时拒绝；被点名，或话题上已有工单时，按 explicit 放行。
+ */
 export function chatGate(
   trigger: Trigger,
   ctx?: InternalGateContext,
@@ -50,6 +57,7 @@ export function chatGate(
   return { admissible: false, reason: "noMention" };
 }
 
+/** 例行任务一律按 explicit 放行，授权依据记为 routine。 */
 export function routineGate(trigger: Trigger): GateResult {
   const routineId = typeof trigger.meta.routineId === "string" ? trigger.meta.routineId : trigger.id;
   return {
@@ -65,6 +73,7 @@ export function routineGate(trigger: Trigger): GateResult {
   };
 }
 
+/** 默认内部信源范围：监听 chat 与 routine，私聊标记为 observed。 */
 export function createInternalScope(): SourceScope {
   return {
     scope(input): ScopeResult {
@@ -83,10 +92,15 @@ export function createInternalScope(): SourceScope {
   };
 }
 
+/** 构造本期默认策略。不接受 inferred，评估超时默认 120 秒。 */
 export function createInternalPolicy(options?: {
+  /** 策略版本，默认 v1。 */
   version?: string;
+  /** 是否暂停评估与唤醒。 */
   paused?: boolean;
+  /** 评估超时毫秒数，默认 120_000。 */
   evalTimeoutMs?: number;
+  /** 成员资格校验，同时用于授权再校验。 */
   canUseBot?: (userId: string, conversationId: string) => boolean;
 }): Policy {
   const version = options?.version ?? "v1";

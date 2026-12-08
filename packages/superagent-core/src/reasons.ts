@@ -24,16 +24,23 @@ export const REASONS = {
   noMention: "Group message did not address this bot"
 } as const;
 
+/** REASONS 的键。Reason.code 也允许尚未登记的扩展码。 */
 export type ReasonCode = keyof typeof REASONS;
 
+/** 结构化原因。code 对应模板，values 填入 `{name}` 占位符。 */
 export interface Reason {
+  /** 原因码。未知码渲染时原样输出。 */
   code: ReasonCode | (string & {});
+  /** 模板插值。 */
   values?: Record<string, string>;
+  /** 该原因所针对的 Trigger，渲染时作为前缀。 */
   triggerId?: string;
 }
 
+/** 用自由文本构造 `said` 原因。 */
 export const said = (text: string): Reason => ({ code: "said", values: { text } });
 
+/** 把原因渲染成可读文本。多条以分号连接，并带上 triggerId 前缀。 */
 export function reasonText(reasons: readonly Reason[] | Reason | undefined): string {
   const list = Array.isArray(reasons) ? reasons : reasons ? [reasons] : [];
   return list

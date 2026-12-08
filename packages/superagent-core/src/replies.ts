@@ -9,29 +9,40 @@ import { checkedImText } from "./text.js";
  * 回复门禁与 Outbox 幂等写入：严格按 acknowledgement / answer / result / attention 规则校验对外发言。
  * @author ding.shichen
  */
+
+/**
+ * 一次对外发言请求。
+ * 确认必须绑定工单与来源消息；回答、结果和待人工决定可按工单或 Trigger 定位。
+ */
 export type ReplyRequest =
   | { purpose: "acknowledgement"; ticketId: string; triggerId: string; text: string }
   | {
       purpose: "answer" | "result" | "attention";
       ticketId?: string;
       triggerId?: string;
+      /** attention 时必须与工单当前问题完全一致。 */
       question?: string;
       text: string;
     };
 
+/** 幂等回复句柄。reused 表示该 ID 此前已经入过 Outbox。 */
 export interface Reply {
   id: string;
   status: ReplyStatus;
+  /** 本次没有新写入，而是复用了已有出站记录。 */
   reused: boolean;
 }
 
+/** 对外发言门禁。所有正文先经过即时消息词数校验。 */
 export class Replies extends EnginePart {
+  /** 按用途分发到确认或正式回复。 */
   async reply(tx: TxRepositories, request: ReplyRequest): Promise<Reply> {
     return request.purpose === "acknowledgement"
       ? this.acknowledge(tx, request)
       : this.deliverReply(tx, request);
   }
 
+  /** 接单时向人类来源发送一次确认。无渠道或非人类则跳过。 */
   async acknowledgeAccepted(tx: TxRepositories, ticketId: string, trigger: Trigger, text: string): Promise<void> {
     if (!trigger.channel || !trigger.human) return;
     const cleanText = checkedImText(text);
@@ -64,10 +75,12 @@ export class Replies extends EnginePart {
     return { id, status, reused: existing !== undefined };
   }
 
+  /** 撤回尚未发出的待人工决定通知。问题被替换或清除时调用。 */
   async withdrawAttention(tx: TxRepositories, attentionId: string): Promise<void> {
     await this.options.outbox.withdraw(tx, key("attention-reply", attentionId));
   }
 
+  /** 校验确认对象是已触达本工单的人类消息，并以 Trigger 为幂等键发送。 */
   private async acknowledge(
     tx: TxRepositories,
     request: Extract<ReplyRequest, { purpose: "acknowledgement" }>
@@ -96,6 +109,10 @@ export class Replies extends EnginePart {
     return { id, status, reused: existing !== undefined };
   }
 
+  /**
+   * 发送回答、结果或待人工决定。
+   * result 要求工单已就绪或已结束；answer 要求 Worker 先提交过该回答。
+   */
   private async deliverReply(
     tx: TxRepositories,
     request: Exclude<ReplyRequest, { purpose: "acknowledgement" }>
@@ -164,6 +181,7 @@ export class Replies extends EnginePart {
     return { id, status, reused: existing !== undefined };
   }
 
+  /** 回复渠道优先取起源 Trigger，否则取工单上的第一个渠道。 */
   private async sourceChannel(tx: TxRepositories, ticket: Ticket): Promise<ChannelRef | undefined> {
     const src = await this.source(tx, ticket);
     return src?.channel ?? ticket.channels[0];

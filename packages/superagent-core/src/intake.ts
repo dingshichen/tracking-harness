@@ -8,8 +8,11 @@ import type { Tickets } from "./tickets.js";
  * 事件摄入、话题关联、订阅直通扇出（Fast Path）与待评估入队（Slow Path）。
  * @author ding.shichen
  */
+
+/** receive 的结果：新入库、重复事件，或因不在监听范围被过滤。 */
 export type ReceiveResult = "stored" | "duplicate" | "filtered";
 
+/** 在单个事务内完成一次 Trigger 摄入。 */
 export class Intake extends EnginePart {
   constructor(
     options: EngineOptions,
@@ -18,6 +21,10 @@ export class Intake extends EnginePart {
     super(options);
   }
 
+  /**
+   * 保存 Trigger，更新其所属话题，并向仍有效的订阅工单扇出。
+   * 没有跟进归属时进入主话题的评估队列；重复 ID 不改已有状态。
+   */
   async receive(tx: TxRepositories, received: Trigger): Promise<ReceiveResult> {
     const trigger: Trigger = { ...received, at: isoTime(received.at) };
     if (!trigger.threads.length) {

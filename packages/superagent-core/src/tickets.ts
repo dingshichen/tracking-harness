@@ -31,19 +31,25 @@ import { canRetry } from "./stage.js";
  * Ticket 生命周期、订阅关系、输入队列与唤醒/重试/停止管理。
  * @author ding.shichen
  */
+
+/** 渠道按 JSON 全等比较，避免信源私有地址字段漏比。 */
 const sameChannel = (a: ChannelRef, b: ChannelRef): boolean => JSON.stringify(a) === JSON.stringify(b);
 
+/** 备注和非人类 Trigger 属于自动输入。等人期间这类输入先扣住，不打断等待。 */
 export const automatic = (input: TicketInput | undefined): boolean =>
   input?.kind === "note" || (input?.kind === "trigger" && !input.human);
 
+/** 该 Trigger 输入是否在水位时间之前已被模型读过。 */
 const readBefore = (input: Extract<TicketInput, { kind: "trigger" }>, until: string): boolean =>
   input.readAt === undefined
     ? (input.deliveredAt && input.deliveredAt > input.at ? input.deliveredAt : input.at) <= until
     : Boolean(input.readAt) && input.readAt! < until;
 
+/** 注入 waiting 工单的纯状态询问，明确禁止恢复执行或产生副作用。 */
 const STATUS_REQUEST =
   "请使用 sa_report 汇报当前任务状态。这是一次纯状态询问：不要擅自恢复执行或触发外部副作用。";
 
+/** 工单聚合的写者：创建、订阅、输入队列、唤醒、重试与结束。 */
 export class Tickets extends EnginePart {
   constructor(
     options: EngineOptions,
@@ -52,6 +58,7 @@ export class Tickets extends EnginePart {
     super(options);
   }
 
+  /** 按 accept 裁决创建工单、订阅来源话题、发送确认并启动首个派工。 */
   async create(
     tx: TxRepositories,
     id: string,
@@ -108,6 +115,7 @@ export class Tickets extends EnginePart {
     this.emit("ticket.created", { ticketId: id, decisionId, strength: mandate.strength });
   }
 
+  /** 订阅外部话题并记入 follows。own 为 true 时该话题计入工单自己的完成条件。 */
   async bind(tx: TxRepositories, ticketId: string, thread: ThreadRef, own: boolean): Promise<Ticket> {
     if (!liveTicket(await this.require(tx, ticketId))) throw new UserError("ticketEnded");
     await this.subscribe(tx, ticketId, thread);
@@ -125,6 +133,7 @@ export class Tickets extends EnginePart {
     return ticket;
   }
 
+  /** 外部话题合并或关闭后，检查绑定它的工单是否可以随之收尾。 */
   async threadClosed(
     tx: TxRepositories,
     thread: ThreadRef,
@@ -145,6 +154,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 自有话题（没有自有话题时取全部）均已关闭时，返回最晚的关闭记录。 */
   followsDone(ticket: Ticket): Follow["closed"] {
     const follows = ticket.follows ?? [];
     const own = follows.filter((item) => item.own);
@@ -156,6 +166,7 @@ export class Tickets extends EnginePart {
       .at(-1);
   }
 
+  /** 校验 Trigger 可以挂到该工单：未被 Worker 认领，且目标未被人工停止或撤销授权。 */
   async attachable(tx: TxRepositories, ticketId: string, triggerId: string): Promise<Trigger> {
     const trigger = await tx.triggers.get(triggerId);
     if (!trigger) throw new UserError("unknownTrigger");
@@ -168,6 +179,7 @@ export class Tickets extends EnginePart {
     return trigger;
   }
 
+  /** 订阅 Trigger 的话题、更新扇出，并按是否已投递决定追加输入或只补备注。 */
   async attach(tx: TxRepositories, ticketId: string, trigger: Trigger, note?: string): Promise<void> {
     for (const ref of trigger.threads) {
       await this.subscribe(tx, ticketId, ref);
@@ -215,6 +227,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 仅当工单进行中且最近汇报为 waiting 时注入状态询问。 */
   async requestStatus(tx: TxRepositories, ticketId: string): Promise<boolean> {
     const ticket = await this.require(tx, ticketId);
     if (!liveTicket(ticket) || runningAssignment(ticket)?.report?.state !== "waiting") return false;
@@ -227,11 +240,13 @@ export class Tickets extends EnginePart {
     return true;
   }
 
+  /** 以人工身份停止工单。停止后不再被后续消息唤醒。 */
   async stop(tx: TxRepositories, ticketId: string, reason?: string): Promise<Ticket> {
     await this.end(tx, ticketId, "human", "stopped", this.now(), reason);
     return this.require(tx, ticketId);
   }
 
+  /** 结束当前派工、把未读输入重新入队，并启动新派工。 */
   async retry(tx: TxRepositories, ticketId: string): Promise<Ticket> {
     const ticket = await this.require(tx, ticketId);
     const latest = latestAssignment(ticket);
@@ -246,6 +261,7 @@ export class Tickets extends EnginePart {
     return ticket;
   }
 
+  /** 退订与任务无关的话题。起源话题和工单自有话题不可退订。 */
   async markUnrelated(tx: TxRepositories, ticketId: string, thread: string, reason: string): Promise<void> {
     const ticket = await this.require(tx, ticketId);
     const src = await this.source(tx, ticket);
@@ -265,6 +281,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 按 effects 给仍开启的工单追加一条 policy-changed 输入。 */
   async policyChanged(
     tx: TxRepositories,
     from: string,
@@ -288,6 +305,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 从话题移除订阅与只读上下文，并同步删掉工单上对应的 follow。 */
   async dropSubscriptions(
     tx: TxRepositories,
     thread: string,
@@ -326,6 +344,7 @@ export class Tickets extends EnginePart {
     return true;
   }
 
+  /** 幂等追加输入。等人期间的自动输入先扣住；否则投递给运行中或待启动的派工。 */
   async addInput(tx: TxRepositories, ticket: Ticket, input: TicketInput): Promise<void> {
     if (ticket.inputs.some((existing) => existing.id === input.id)) return;
     ticket.inputs.push(input);
@@ -343,6 +362,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 用尚未投递的人类消息唤醒已结束工单。人工停止、暂停或授权失效时不唤醒。 */
   async wake(tx: TxRepositories, ticketId: string): Promise<void> {
     const ticket = await tx.tickets.get(ticketId);
     if (!ticket || liveTicket(ticket) || ticket.ended?.by === "human" || !ticket.undelivered.length) {
@@ -375,6 +395,7 @@ export class Tickets extends EnginePart {
     this.emit("ticket.resumed", { ticketId, triggerId: first.triggerId });
   }
 
+  /** 结束被打断的派工，写入恢复说明并启动新派工。 */
   async restart(
     tx: TxRepositories,
     ticket: Ticket,
@@ -399,6 +420,7 @@ export class Tickets extends EnginePart {
     await this.options.executor.start(tx, ticket, assignment);
   }
 
+  /** 结束工单、清空未投递队列，并把未被认领的 Trigger 交回评估。 */
   async end(
     tx: TxRepositories,
     ticketId: string,
@@ -436,6 +458,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 向进行中的工单追加一条不扩大授权的备注。 */
   async note(tx: TxRepositories, ticketId: string, text: string): Promise<Ticket> {
     const ticket = await this.require(tx, ticketId);
     if (!liveTicket(ticket)) throw new UserError("ticketEnded");
@@ -449,6 +472,7 @@ export class Tickets extends EnginePart {
     return this.require(tx, ticketId);
   }
 
+  /** 以只读上下文订阅话题。已有正式订阅时返回 false，不降级为上下文。 */
   async followForContext(tx: TxRepositories, ticketId: string, ref: ThreadRef): Promise<boolean> {
     if (!liveTicket(await this.require(tx, ticketId))) throw new UserError("ticketEnded");
     const current = await this.thread(tx, ref);
@@ -460,6 +484,7 @@ export class Tickets extends EnginePart {
     return true;
   }
 
+  /** 展开工单输入所指向的 Trigger。ids 缺省时展开全部。 */
   private async triggersOf(tx: TxRepositories, ticket: Ticket, ids?: readonly string[]): Promise<Trigger[]> {
     const out: Trigger[] = [];
     for (const input of ticket.inputs) {
@@ -471,12 +496,14 @@ export class Tickets extends EnginePart {
     return out;
   }
 
+  /** 工单是否已通过确认或回答认领该 Trigger。 */
   private async takenUp(tx: TxRepositories, ticket: Ticket, trigger: Trigger): Promise<boolean> {
     const disposition = await tx.triggers.disposition(trigger.id);
     if (disposition?.acked) return disposition.acked.includes(ticket.id);
     return (await this.options.outbox.status(tx, key("ack", trigger.id))) !== undefined;
   }
 
+  /** 仍归本工单、但尚未被认领的 Trigger。 */
   private async untaken(tx: TxRepositories, ticket: Ticket, ids: readonly string[]): Promise<Trigger[]> {
     const list = await this.triggersOf(tx, ticket, ids);
     const out: Trigger[] = [];
@@ -489,6 +516,7 @@ export class Tickets extends EnginePart {
     return out;
   }
 
+  /** 从扇出中移除本工单；无人认领且没有终局裁决时，把 Trigger 重新入队。 */
   private async letGo(
     tx: TxRepositories,
     ticketId: string,
@@ -522,6 +550,7 @@ export class Tickets extends EnginePart {
     }
   }
 
+  /** 授权失效时放弃未投递输入，并把未认领的 Trigger 交回。 */
   private async refuse(tx: TxRepositories, ticket: Ticket): Promise<void> {
     const waiting = await this.triggersOf(tx, ticket, ticket.undelivered);
     const left = await this.untaken(tx, ticket, ticket.undelivered);
@@ -530,6 +559,7 @@ export class Tickets extends EnginePart {
     await this.letGo(tx, ticket.id, waiting, left);
   }
 
+  /** 把已投递给被替换派工、但模型尚未读取的输入放回队列头部。 */
   private requeueUntaken(ticket: Ticket, replaced: Assignment): void {
     const untaken = ticket.inputs.filter(
       (input) =>
@@ -541,6 +571,7 @@ export class Tickets extends EnginePart {
     ticket.undelivered.unshift(...untaken.map((input) => input.id));
   }
 
+  /** 话题关闭后，工单是否仍有已认领或晚于关闭时间的未完成工作。 */
   private async unfinished(tx: TxRepositories, ticket: Ticket, at: string): Promise<boolean> {
     const until = readUntil(ticket, false);
     const unreadIds = ticket.inputs.flatMap((input) =>
@@ -563,6 +594,7 @@ export class Tickets extends EnginePart {
     return report?.state !== "ready" || ticket.undelivered.length > 0 || later;
   }
 
+  /** 追加一个 pending 派工并清除旧的投递失败。 */
   private newAssignment(ticket: Ticket): Assignment {
     const assignment: Assignment = {
       id: key("assignment", ticket.id, String(ticket.assignments.length)),
@@ -574,6 +606,7 @@ export class Tickets extends EnginePart {
     return assignment;
   }
 
+  /** 就地结束派工并发出 assignment.ended。 */
   private endAssignment(ticket: Ticket, assignment: Assignment, reason: string): void {
     assignment.state = "ended";
     assignment.endedAt = this.now();
@@ -581,6 +614,7 @@ export class Tickets extends EnginePart {
     this.emit("assignment.ended", { ticketId: ticket.id, assignmentId: assignment.id, reason });
   }
 
+  /** 建立正式订阅，并把同一工单从只读上下文提升出来。 */
   private async subscribe(tx: TxRepositories, ticketId: string, ref: ThreadRef): Promise<void> {
     const thread = await this.thread(tx, ref);
     if (!thread.subscriptions.includes(ticketId)) {

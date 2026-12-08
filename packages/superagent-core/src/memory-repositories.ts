@@ -5,10 +5,13 @@ import type { Repositories, TxRepositories } from "./ports.js";
  * 内存版事务仓库（带异常快照回滚），用于纯领域单测，行为与 PostgreSQL 仓库保持一致。
  * @author ding.shichen
  */
+
+/** 深拷贝，避免调用方持有并改写仓库内部对象。 */
 function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+/** 进程内仓库。每次读写都克隆；atomic 抛错时恢复全部快照。 */
 export class MemoryRepositories implements Repositories {
   private triggerMap = new Map<string, Trigger>();
   private dispositionMap = new Map<string, TriggerDisposition>();
@@ -42,6 +45,7 @@ export class MemoryRepositories implements Repositories {
       this.threadMap.set(thread.key, clone(thread));
     },
     list: async () => Array.from(this.threadMap.values()).map(clone),
+    /** 仍有待评估队列或正在评估的话题。 */
     active: async () =>
       Array.from(this.threadMap.values())
         .filter((t) => t.pending.length > 0 || Boolean(t.evaluating))
@@ -56,15 +60,18 @@ export class MemoryRepositories implements Repositories {
     save: async (ticket) => {
       this.ticketMap.set(ticket.id, clone(ticket));
     },
+    /** 按创建时间从新到旧。 */
     list: async () =>
       Array.from(this.ticketMap.values())
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .map(clone),
+    /** 尚未结束的工单。 */
     open: async () =>
       Array.from(this.ticketMap.values())
         .filter((t) => liveTicket(t))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .map(clone),
+    /** 有未投递输入，或最近派工仍为 pending/running。 */
     active: async () =>
       Array.from(this.ticketMap.values())
         .filter((t) => {
@@ -83,6 +90,7 @@ export class MemoryRepositories implements Repositories {
     save: async (decision) => {
       this.decisionMap.set(decision.id, clone(decision));
     },
+    /** 某话题上的裁决，按时间从新到旧。 */
     byThread: async (threadKey) =>
       Array.from(this.decisionMap.values())
         .filter((d) => d.threadKey === threadKey)
@@ -90,6 +98,7 @@ export class MemoryRepositories implements Repositories {
         .map(clone)
   };
 
+  /** 在快照保护下执行 work。任意异常都会回滚五个集合后重新抛出。 */
   async atomic<T>(work: (tx: TxRepositories) => Promise<T>): Promise<T> {
     const snapTriggers = clone(this.triggerMap);
     const snapDispositions = clone(this.dispositionMap);

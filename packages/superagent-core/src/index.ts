@@ -1,3 +1,4 @@
+/** Super-agent 纯领域引擎的公共出口。 */
 export * from "./ids.js";
 export * from "./reasons.js";
 export * from "./errors.js";

@@ -10,18 +10,24 @@ import { automatic, type Tickets } from "./tickets.js";
  * Assignment 生命周期事实与 Worker 状态汇报处理。
  * @author ding.shichen
  */
+
+/** Worker 提交的一次状态汇报。 */
 export interface WorkerReport {
   state: ReportState;
   summary: string;
   /** 向人类提出的问题：字符串为提问，null 为清除，undefined 为保留现状。 */
   question?: string | null;
+  /** 提问所针对的人类 Trigger。提问时必填问题正文。 */
   askedBy?: string;
+  /** Worker 已准备好回答的人类 Trigger。 */
   answers?: string;
 }
 
+/** 宿主重启后写入新派工的恢复说明，要求先核对现场再继续。 */
 export const RECOVERY_NOTE =
   "服务重启中断了本次执行。继续前请先检查当前工作目录与既有产物，避免重复执行已经完成的外部操作，然后继续完成原任务并汇报状态。";
 
+/** 派工事实写入器。只接受与当前运行派工匹配的执行器回报。 */
 export class Assignments extends EnginePart {
   constructor(
     options: EngineOptions,
@@ -31,6 +37,7 @@ export class Assignments extends EnginePart {
     super(options);
   }
 
+  /** 派工进入 running。工单仍有未投递输入时立刻投递。 */
   async started(tx: TxRepositories, ticketId: string, assignmentId: string): Promise<void> {
     const ticket = await this.require(tx, ticketId);
     const assignment = ticket.assignments.find((item) => item.id === assignmentId);
@@ -45,6 +52,7 @@ export class Assignments extends EnginePart {
     this.emit("assignment.started", { ticketId, assignmentId });
   }
 
+  /** 确认输入已送达该派工，清除投递失败，并把 readAt 标为尚未被模型消费。 */
   async delivered(
     tx: TxRepositories,
     ticketId: string,
@@ -66,6 +74,7 @@ export class Assignments extends EnginePart {
     await tx.tickets.save(ticket);
   }
 
+  /** 把指定 Trigger 输入标为已被模型读入上下文。 */
   async read(tx: TxRepositories, ticketId: string, inputIds: string[]): Promise<void> {
     const ticket = await this.require(tx, ticketId);
     if (!liveTicket(ticket)) return;
@@ -77,6 +86,7 @@ export class Assignments extends EnginePart {
     await tx.tickets.save(ticket);
   }
 
+  /** 记录本轮推理结束时间，作为已读水位。 */
   async turnEnded(tx: TxRepositories, ticketId: string, assignmentId: string): Promise<void> {
     const ticket = await this.running(tx, ticketId, assignmentId);
     if (!ticket) return;
@@ -84,6 +94,7 @@ export class Assignments extends EnginePart {
     await tx.tickets.save(ticket);
   }
 
+  /** 记录投递失败摘要（截断到 300 字），工单进入待人工处理。 */
   async deliveryFailed(
     tx: TxRepositories,
     ticketId: string,
@@ -96,6 +107,10 @@ export class Assignments extends EnginePart {
     await tx.tickets.save(ticket);
   }
 
+  /**
+   * 宿主重启后的收敛。
+   * 汇报之后又有新投递则视为忙碌并重开；已收尾且仍有未投递输入时只补投递。
+   */
   async interrupted(tx: TxRepositories, ticketId: string, assignmentId: string): Promise<void> {
     const ticket = await this.running(tx, ticketId, assignmentId);
     const running = ticket && runningAssignment(ticket);
@@ -111,6 +126,10 @@ export class Assignments extends EnginePart {
     }
   }
 
+  /**
+   * 校验并写入汇报。
+   * 提问不能与 ready 或回答同时出现；ready 且无未关闭 follow 时结束工单。
+   */
   async report(tx: TxRepositories, ticketId: string, report: WorkerReport): Promise<Ticket> {
     const ticket = await this.require(tx, ticketId);
     if (!liveTicket(ticket)) throw new UserError("ticketEnded");
@@ -189,6 +208,7 @@ export class Assignments extends EnginePart {
     return this.require(tx, ticketId);
   }
 
+  /** 仅当工单仍在进行、且指定派工正是当前 running 时返回工单。 */
   private async running(
     tx: TxRepositories,
     ticketId: string,

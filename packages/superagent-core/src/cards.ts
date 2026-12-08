@@ -19,24 +19,36 @@ import { ticketCardState, type TicketCardState } from "./stage.js";
  * 所有截断均按 dsh-superagent 预算执行，并在截断时附带 chars 与 read 续读资源指针。
  * @author ding.shichen
  */
+/** 候选卡里单条 Trigger 正文的字符上限。 */
 export const TRIGGER_TEXT_LIMIT = 600;
+/** Worker 启动消息中任务说明的字符上限。 */
 export const WORKER_ASSIGNMENT_LIMIT = 1500;
+/** 投递给 Worker 的单条输入字符上限。 */
 export const WORKER_INPUT_LIMIT = 1500;
+/** 转给 Router 的 Worker 汇报摘要字符上限。 */
 export const WORKER_REPORT_RELAY_LIMIT = 600;
+/** 通用预览截断长度。 */
 export const PREVIEW_LIMIT = 160;
+/** 输入行内直接展示正文的长度，超出则改为预览加续读指针。 */
 export const INPUT_INLINE_LIMIT = 80;
+/** 候选卡内联展示的相关工单数量。 */
 export const RELATED_TICKETS_LIMIT = 8;
+/** 工单详情首页展示的最新输入条数。 */
 export const INPUTS_PAGE_SIZE = 10;
+/** 工单详情首页展示的最新派工条数。 */
 export const ASSIGNMENTS_PAGE_SIZE = 3;
 
+/** 折叠空白并截断为单行预览。 */
 export function preview(text: string, maxLen = PREVIEW_LIMIT): string {
   return text.replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
+/** 单条工单输入的续读资源路径。 */
 export function inputResource(ticketId: string, inputId: string): string {
   return `ticket/${ticketId}/input/${key(inputId)}`;
 }
 
+/** 给模型看的 Trigger 投影。超长正文附带 chars 与 read。 */
 export interface TriggerMessageView {
   trigger_id: string;
   source: string;
@@ -54,6 +66,7 @@ export interface TriggerMessageView {
   routing_note?: string;
 }
 
+/** 把 Trigger 投影成消息视图，可选附上被回复消息、上下文标记和路由备注。 */
 export function triggerMessage(
   trigger: Trigger,
   options?: {
@@ -98,6 +111,7 @@ export function triggerMessage(
   };
 }
 
+/** 同一评估批次里其余 Trigger 的一行摘要。 */
 export function batchLine(trigger: Trigger) {
   return {
     trigger_id: trigger.id,
@@ -112,6 +126,7 @@ export function batchLine(trigger: Trigger) {
   };
 }
 
+/** Trigger 卡片。有处置记录时附上过滤原因、裁决和扇出工单。 */
 export function triggerCard(trigger: Trigger, disposition?: TriggerDisposition) {
   return {
     trigger_id: trigger.id,
@@ -137,6 +152,7 @@ export function triggerCard(trigger: Trigger, disposition?: TriggerDisposition) 
   };
 }
 
+/** 工单卡片：阶段、授权强度、待处理问题和续读指针。 */
 export interface TicketCardView {
   ticket_id: string;
   title: string;
@@ -150,6 +166,7 @@ export interface TicketCardView {
   updated_at: string;
 }
 
+/** 把工单投影成卡片。预览取最近一次汇报摘要。 */
 export function ticketCard(ticket: Ticket): TicketCardView {
   const ended = ticket.ended
     ? {
@@ -181,8 +198,10 @@ export function ticketCard(ticket: Ticket): TicketCardView {
   };
 }
 
+/** 对外详情去掉内部策略版本，避免把实现字段暴露给模型。 */
 const stripPolicyVersion = ({ policyVersion: _v, ...mandate }: Mandate) => mandate;
 
+/** 输入队列中的一行。短文本内联，长文本改为预览和续读指针。 */
 export function inputLine(ticket: Ticket, input: TicketInput) {
   const read = { read: inputResource(ticket.id, input.id) };
   const body =
@@ -201,6 +220,7 @@ export function inputLine(ticket: Ticket, input: TicketInput) {
   };
 }
 
+/** 派工历史中的一行，汇报只给预览。 */
 export function assignmentLine(ticket: Ticket, item: Ticket["assignments"][number]) {
   return {
     id: item.id,
@@ -221,6 +241,7 @@ export function assignmentLine(ticket: Ticket, item: Ticket["assignments"][numbe
   };
 }
 
+/** 按从新到旧分页。还有更多时返回 next_resource 与 next_offset。 */
 export function newestPage<T, L>(
   items: readonly T[],
   offset: number,
@@ -236,12 +257,14 @@ export function newestPage<T, L>(
   };
 }
 
+/** 工单详情里的一条话题引用，区分只读上下文和工单自有绑定。 */
 export interface TicketThreadRef {
   thread: string;
   context?: true;
   bound?: true;
 }
 
+/** 工单详情首页：卡片、授权、话题、最新派工和最新输入。 */
 export function ticketDetails(
   ticket: Ticket,
   threads: TicketThreadRef[],
@@ -278,6 +301,7 @@ export function ticketDetails(
   };
 }
 
+/** 话题卡片：订阅工单、是否正在评估，以及待评估条数。 */
 export function threadCard(thread: Thread, label: string) {
   return {
     thread: thread.key,
@@ -292,6 +316,7 @@ export function threadCard(thread: Thread, label: string) {
   };
 }
 
+/** 裁决卡片。原因渲染为可读文本。 */
 export function decisionCard(decision: Decision) {
   return {
     decision_id: decision.id,
@@ -306,6 +331,7 @@ export function decisionCard(decision: Decision) {
   };
 }
 
+/** 裁决详情。附带去掉策略版本后的授权和审计信息。 */
 export function decisionDetails(decision: Decision) {
   return {
     ...decisionCard(decision),
@@ -314,6 +340,7 @@ export function decisionDetails(decision: Decision) {
   };
 }
 
+/** 按字符偏移读取一段正文，并给出下一次偏移。 */
 export function textPage(resource: string, text: string, offset: number, limit: number) {
   const safeOffset = Math.max(0, offset);
   const end = Math.min(text.length, safeOffset + limit);
@@ -326,6 +353,7 @@ export function textPage(resource: string, text: string, offset: number, limit: 
   };
 }
 
+/** 相关工单列表。进行中的排在前面，同类按创建时间从新到旧。 */
 export function relatedTickets(tickets: readonly Ticket[]) {
   const ordered = [...tickets].sort((a, b) =>
     Number(!a.ended) === Number(!b.ended)
@@ -340,6 +368,7 @@ export function relatedTickets(tickets: readonly Ticket[]) {
   };
 }
 
+/** 组装送给 Router 的候选卡，含批次、交回记录和相关工单。 */
 export function buildCandidateCard(params: {
   candidate: Candidate;
   dispositions: ReadonlyMap<string, TriggerDisposition>;
@@ -370,6 +399,7 @@ export function buildCandidateCard(params: {
   };
 }
 
+/** 把 Worker 汇报转成 Router 侧的紧凑通知。 */
 export function buildWorkerReportRelay(params: {
   ticket: Ticket;
   state: string;
@@ -389,6 +419,7 @@ export function buildWorkerReportRelay(params: {
   };
 }
 
+/** 通知 Router：Worker 正在等待人工回答。 */
 export function buildWorkerAttentionRelay(ticket: Ticket) {
   const { preview: _p, ...card } = ticketCard(ticket);
   return {
@@ -399,6 +430,7 @@ export function buildWorkerAttentionRelay(ticket: Ticket) {
   };
 }
 
+/** 通知 Router：这条人类跟进已直通既有工单，默认保持静默。 */
 export function buildFollowupRelay(params: {
   trigger: Trigger;
   deliveredTickets: { ticket: Ticket; context?: boolean }[];
@@ -417,6 +449,7 @@ export function buildFollowupRelay(params: {
   };
 }
 
+/** 生成 Worker 启动消息。已有历史时只给工单号和派工序号。 */
 export function buildWorkerLaunchMessage(params: {
   ticket: Ticket;
   primaryTrigger: Trigger;
@@ -454,6 +487,7 @@ export function buildWorkerLaunchMessage(params: {
   });
 }
 
+/** 把一条工单输入格式化成 Worker 可读文本，超长时改为预览。 */
 export function formatWorkerInputText(params: {
   ticket: Ticket;
   input: TicketInput;

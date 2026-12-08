@@ -5,12 +5,14 @@ import { z } from "zod";
  * @author ding.shichen
  */
 
+/** sa_read：按资源路径分页读取被截断的正文。 */
 export const SaReadSchema = z.object({
   resource: z.string().min(1).max(300),
   offset: z.number().int().min(0).default(0),
   limit: z.number().int().min(1).max(8000).optional()
 });
 
+/** sa_route 的单条裁决。字段是否必填由 kind 在执行期再校验。 */
 export const SaRouteItemSchema = z
   .object({
     kind: z.enum(["accept", "answer", "attach", "ignore", "stop"]),
@@ -25,10 +27,12 @@ export const SaRouteItemSchema = z
   })
   .strict();
 
+/** sa_route：一次提交 1 到 20 条裁决。 */
 export const SaRouteSchema = z.object({
   decisions: z.array(SaRouteItemSchema).min(1).max(20)
 });
 
+/** sa_reply：回答、交付结果，或原样转达待人工决定的问题。 */
 export const SaReplySchema = z.object({
   trigger_id: z.string().min(1).optional(),
   ticket_id: z.string().min(1).optional(),
@@ -37,19 +41,23 @@ export const SaReplySchema = z.object({
   text: z.string().min(1).max(2000)
 });
 
+/** sa_ticket_note：给进行中的工单追加备注。 */
 export const SaTicketNoteSchema = z.object({
   ticket_id: z.string().min(1),
   text: z.string().min(1).max(600)
 });
 
+/** 只携带工单 ID 的请求，用于查状态或重试。 */
 export const SaTicketIdSchema = z.object({
   ticket_id: z.string().min(1)
 });
 
+/** 人工取消对某个话题的订阅。 */
 export const SaThreadUnsubscribeSchema = z.object({
   thread: z.string().min(1)
 });
 
+/** 登记例行任务。cron、延迟分钟数和绝对时间三选一。 */
 export const SaRoutineScheduleSchema = z.object({
   trigger_id: z.string().min(1),
   name: z.string().min(1).max(80),
@@ -60,21 +68,25 @@ export const SaRoutineScheduleSchema = z.object({
   run_at: z.string().min(1).max(80).optional()
 });
 
+/** 取消一个例行任务。 */
 export const SaRoutineCancelSchema = z.object({
   routine_id: z.string().min(1)
 });
 
+/** 覆盖 Bot 的长期记忆正文。 */
 export const SaMemoryUpdateSchema = z.object({
   content: z.string().max(4000)
 });
 
 // --- Worker 工具 ---
 
+/** sa_ack：Worker 对一条人类消息发送接单确认。 */
 export const SaAckSchema = z.object({
   trigger_id: z.string().min(1),
   text: z.string().min(1).max(500)
 });
 
+/** sa_report：Worker 汇报进度、就绪、受阻、失败或放弃。 */
 export const SaReportSchema = z.object({
   state: z.enum(["progress", "ready", "blocked", "failed", "dropped"]),
   summary: z.string().min(1).max(8000),
@@ -93,21 +105,25 @@ export const SaReportSchema = z.object({
     .optional()
 });
 
+/** sa_handback：Worker 把超出范围的消息交回 Router。 */
 export const SaHandbackSchema = z.object({
   trigger_id: z.string().min(1),
   reason: z.string().min(1).max(300)
 });
 
+/** Worker 声明某订阅话题与当前任务无关。 */
 export const SaThreadUnrelatedSchema = z.object({
   thread: z.string().min(1),
   reason: z.string().min(1).max(300)
 });
 
+/** Worker 申请把某个话题作为只读上下文继续关注。 */
 export const SaThreadFollowSchema = z.object({
   thread: z.string().min(1),
   reason: z.string().min(1).max(300)
 });
 
+/** 启动后台 shell 或子代理。 */
 export const BgStartSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("shell"),
@@ -121,12 +137,14 @@ export const BgStartSchema = z.discriminatedUnion("kind", [
   })
 ]);
 
+/** 停止一个后台任务。 */
 export const BgStopSchema = z.object({
   job_id: z.string().min(1)
 });
 
 // --- 沙箱 ↔ 中控 内部 HTTP 负载 ---
 
+/** 沙箱回调中控所需的地址、令牌和 Bot 身份。令牌只在内部传输。 */
 export const SuperagentCallbackConfigSchema = z.object({
   baseUrl: z.string().min(1),
   token: z.string().min(1),
@@ -136,6 +154,7 @@ export const SuperagentCallbackConfigSchema = z.object({
   botMemory: z.string().default("")
 });
 
+/** 向会话投递文本的方式：插话、排队或注入。 */
 export const SandboxDeliveryModeSchema = z.enum(["steer", "queue", "inject"]);
 
 /**
@@ -148,6 +167,7 @@ export const SandboxRouterConnectionHintSchema = z.object({
   accountLabel: z.string().min(1).optional()
 });
 
+/** 中控请求沙箱把一条消息投递给常驻 Router。 */
 export const SandboxRouterDeliverRequestSchema = z.object({
   botId: z.string().min(1),
   sessionId: z.string().min(1),
@@ -160,6 +180,7 @@ export const SandboxRouterDeliverRequestSchema = z.object({
   callback: SuperagentCallbackConfigSchema
 });
 
+/** 中控请求沙箱停止 Router 上的一轮评估或整个会话。 */
 export const SandboxRouterStopRequestSchema = z.object({
   botId: z.string().min(1),
   sessionId: z.string().min(1).default("sa-router"),
@@ -168,6 +189,7 @@ export const SandboxRouterStopRequestSchema = z.object({
   reason: z.string().optional()
 });
 
+/** 已暂存、待注入沙箱的附件。内容以 Base64 传递。 */
 export const SandboxStagedAttachmentSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -193,6 +215,7 @@ export const SandboxCloudConnectionSchema = z.object({
   })
 });
 
+/** 中控请求沙箱为一条派工启动独立 Worker。 */
 export const SandboxWorkerLaunchRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
@@ -210,6 +233,7 @@ export const SandboxWorkerLaunchRequestSchema = z.object({
   callback: SuperagentCallbackConfigSchema
 });
 
+/** 中控请求沙箱把后续输入投递给已运行的 Worker。 */
 export const SandboxWorkerDeliverRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
@@ -232,6 +256,7 @@ export const SandboxWorkerDeliverRequestSchema = z.object({
   callback: SuperagentCallbackConfigSchema
 });
 
+/** 中控请求沙箱停止 Worker。keepInbox 为 true 时保留收件箱。 */
 export const SandboxWorkerStopRequestSchema = z.object({
   botId: z.string().min(1),
   ticketId: z.string().min(1),
@@ -241,6 +266,7 @@ export const SandboxWorkerStopRequestSchema = z.object({
   keepInbox: z.boolean().optional()
 });
 
+/** 沙箱把 Router 或 Worker 的工具调用回传中控执行。 */
 export const SuperagentToolCallRequestSchema = z.object({
   role: z.enum(["router", "worker"]),
   ticketId: z.string().min(1).optional(),
@@ -249,6 +275,7 @@ export const SuperagentToolCallRequestSchema = z.object({
   args: z.record(z.string(), z.unknown()).default({})
 });
 
+/** 沙箱上报的执行事实：派工、投递、轮次、文件和产物。 */
 export const SuperagentFactEventSchema = z.discriminatedUnion("fact", [
   z.object({
     fact: z.literal("assignment.started"),
@@ -317,6 +344,7 @@ export const SuperagentFactEventSchema = z.discriminatedUnion("fact", [
   })
 ]);
 
+/** 沙箱按 Router 或 Worker 身份申请刷新模型令牌。 */
 export const SuperagentTokenRefreshRequestSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("router")
@@ -328,11 +356,13 @@ export const SuperagentTokenRefreshRequestSchema = z.discriminatedUnion("role", 
   })
 ]);
 
+/** 刷新后的模型令牌及其过期时间。 */
 export const SuperagentTokenRefreshResponseSchema = z.object({
   llmToken: z.string().min(1),
   tokenExpiresAt: z.string().min(1)
 });
 
+/** 由对应 Schema 推导的协议类型。 */
 export type SuperagentCallbackConfig = z.infer<typeof SuperagentCallbackConfigSchema>;
 export type SandboxDeliveryMode = z.infer<typeof SandboxDeliveryModeSchema>;
 export type SandboxRouterConnectionHint = z.infer<typeof SandboxRouterConnectionHintSchema>;

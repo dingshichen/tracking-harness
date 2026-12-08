@@ -41,12 +41,17 @@ export const USER_ERRORS = {
   imTooLong: ["refused", "即时消息正文共 {count} 词，超过上限 {limit} 词，请精简为一句直接结论，勿拆成多条发送。"]
 } as const satisfies Record<string, readonly ["missing" | "refused", string]>;
 
+/** USER_ERRORS 的键，作为 UserError 的稳定错误码。 */
 export type UserErrorCode = keyof typeof USER_ERRORS;
 
+/** 面向调用方的领域错误。missing 为 true 表示资源不存在，否则为业务拒绝。 */
 export class UserError extends Error {
+  /** 是否为资源不存在，而非业务规则拒绝。 */
   readonly missing: boolean;
   constructor(
+    /** 稳定错误码，消息模板来自 USER_ERRORS。 */
     readonly code: UserErrorCode,
+    /** 填入模板 `{name}` 占位符的值。 */
     readonly values: Record<string, string> = {}
   ) {
     const [kind, template] = USER_ERRORS[code];

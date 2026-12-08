@@ -22,8 +22,11 @@ import type { Tickets } from "./tickets.js";
  * Thread 级评估与路由决策状态机：同 Thread 串行防抖批处理、过期重排、accept/answer/stop/ignore/unavailable 决策。
  * @author ding.shichen
  */
+
+/** 带可选 evalId 的评估结论，用于拒绝已经过期或被替换的评估。 */
 export type Outcome = AssessmentOutcome & { evalId?: string };
 
+/** 落库前的裁决草稿。 */
 interface Finished {
   kind: DecisionKind;
   reason: Reason[];
@@ -32,14 +35,18 @@ interface Finished {
   mandate?: Mandate;
 }
 
+/** 把字符串或 Reason 归一成原因列表；缺省时使用 fallback。 */
 const reasonOf = (reason: string | Reason | undefined, fallback: Reason): Reason[] =>
   reason === undefined ? [fallback] : [typeof reason === "string" ? said(reason) : reason];
 
+/** 两档强度取更强的一档。只要有一边是 explicit 就为 explicit。 */
 const stronger = (a: Strength, b: Strength): Strength =>
   a === "explicit" || b === "explicit" ? "explicit" : "inferred";
 
+/** 超时后最多重排次数。超过后记为 unavailable。 */
 const REQUEUES = 2;
 
+/** 话题评估写者。同一话题同时只有一轮评估。 */
 export class Evals extends EnginePart {
   constructor(
     options: EngineOptions,
@@ -49,6 +56,10 @@ export class Evals extends EnginePart {
     super(options);
   }
 
+  /**
+   * 推进评估计时。
+   * 暂停时冻结，恢复时按暂停时长顺延 deadline；送达后超时则重排或记 unavailable。
+   */
   async due(tx: TxRepositories, threadKeyValue: string, policy: Policy): Promise<void> {
     const thread = await tx.threads.get(threadKeyValue);
     const evaluation = thread?.evaluating;
@@ -70,6 +81,7 @@ export class Evals extends EnginePart {
     await tx.threads.save(thread);
   }
 
+  /** 候选卡送达后才开始计时。重复送达忽略。 */
   async delivered(tx: TxRepositories, evalId: string, policy: Policy): Promise<void> {
     const active = await tx.threads.active();
     const thread = active.find((item) => item.evaluating?.id === evalId);
@@ -80,6 +92,10 @@ export class Evals extends EnginePart {
     await tx.threads.save(thread);
   }
 
+  /**
+   * 把 pending 收成一批评估。
+   * 已直通 Worker 的跟进和已经接过单的 Trigger 会先被剔除。
+   */
   async start(tx: TxRepositories, threadKeyValue: string, policy: Policy): Promise<void> {
     const thread = await tx.threads.get(threadKeyValue);
     if (!thread || thread.evaluating || !thread.pending.length) return;
@@ -185,11 +201,16 @@ export class Evals extends EnginePart {
     await this.options.assessor.request(tx, await this.candidateOf(tx, thread));
   }
 
+  /** 读取 Trigger 当前所在评估的候选卡。不在评估中时返回 undefined。 */
   async candidate(tx: TxRepositories, triggerId: string): Promise<Candidate | undefined> {
     const thread = await this.holding(tx, triggerId);
     return thread ? this.candidateOf(tx, thread) : undefined;
   }
 
+  /**
+   * 提交裁决。
+   * evalId 必须对应当前评估；除 stop 外，不得越过已经直通 Worker 的跟进。
+   */
   async decide(tx: TxRepositories, triggerId: string, outcome: Outcome): Promise<Decision> {
     const trigger = await tx.triggers.get(triggerId);
     if (!trigger) throw new UserError("unknownTrigger");
@@ -245,6 +266,7 @@ export class Evals extends EnginePart {
     return this.decideEval(tx, thread, evaluation, outcome, trigger);
   }
 
+  /** 人工要求重评。Trigger 仍在评估中时返回 false。 */
   async reevaluate(tx: TxRepositories, triggerId: string): Promise<boolean> {
     const trigger = await tx.triggers.get(triggerId);
     if (!trigger) throw new UserError("unknownTrigger");
@@ -259,6 +281,7 @@ export class Evals extends EnginePart {
     return true;
   }
 
+  /** Worker 交回超出范围的 Trigger。重复交回拒绝。 */
   async handback(
     tx: TxRepositories,
     ticketId: string,
@@ -278,6 +301,7 @@ export class Evals extends EnginePart {
     return this.handBack(tx, ticketId, trigger, reason);
   }
 
+  /** 把一条 unavailable 裁决标为已忽略。 */
   async dismiss(tx: TxRepositories, decisionId: string): Promise<Decision> {
     const decision = await tx.decisions.get(decisionId);
     if (decision?.kind !== "unavailable") throw new UserError("unknownProblem");
@@ -336,6 +360,7 @@ export class Evals extends EnginePart {
     return { evalIds, clearedThreads };
   }
 
+  /** 挂接成功后，把 Trigger 从待评估队列撤回。 */
   async withdraw(tx: TxRepositories, trigger: Trigger): Promise<void> {
     const thread = await tx.threads.get(threadKey(trigger.threads[0]!));
     if (!thread?.pending.includes(trigger.id)) return;
@@ -343,6 +368,7 @@ export class Evals extends EnginePart {
     await tx.threads.save(thread);
   }
 
+  /** 记录 Trigger 已路由到工单。它是当前批次的唯一目标时直接结束评估。 */
   async routed(tx: TxRepositories, triggerId: string, ticketId: string): Promise<void> {
     const held = await this.holding(tx, triggerId);
     const reason: Reason = { code: "routed", values: { ticket: ticketId } };
@@ -353,6 +379,7 @@ export class Evals extends EnginePart {
     }
   }
 
+  /** 策略版本变化时，把所有进行中的评估打回重排。 */
   async policyChanged(tx: TxRepositories, from: string, to: string): Promise<void> {
     const active = await tx.threads.active();
     for (const thread of active) {
@@ -363,6 +390,7 @@ export class Evals extends EnginePart {
     this.emit("policy.changed", { from, to });
   }
 
+  /** 评估超时。未超过重排上限时放回 pending，否则记 unavailable。 */
   private async expire(tx: TxRepositories, thread: Thread): Promise<void> {
     const expired = (thread.expired ?? 0) + 1;
     if (expired > REQUEUES) {
@@ -380,6 +408,7 @@ export class Evals extends EnginePart {
     await this.options.assessor.release?.(tx, id);
   }
 
+  /** 以 unavailable 结束当前评估，并把未被排除的 Trigger 放回队列。 */
   private async reassess(
     tx: TxRepositories,
     thread: Thread,
@@ -397,12 +426,14 @@ export class Evals extends EnginePart {
     return decision;
   }
 
+  /** 返回正持有该 Trigger 的评估话题；不在当前批次中则为 undefined。 */
   private async holding(tx: TxRepositories, triggerId: string): Promise<Thread | undefined> {
     const trigger = await tx.triggers.get(triggerId);
     const thread = trigger && trigger.threads[0] ? await tx.threads.get(threadKey(trigger.threads[0])) : undefined;
     return thread?.evaluating?.triggerIds.includes(triggerId) ? thread : undefined;
   }
 
+  /** 把评估运行态展开成送给 Router 的候选卡。 */
   private async candidateOf(tx: TxRepositories, thread: Thread): Promise<Candidate> {
     const evaluation = thread.evaluating!;
     const triggers: Trigger[] = [];
@@ -421,6 +452,7 @@ export class Evals extends EnginePart {
     };
   }
 
+  /** 不经 Router 直接记下 ignore，并从 pending 移除这些 Trigger。 */
   private async ignore(
     tx: TxRepositories,
     thread: Thread,
@@ -445,6 +477,7 @@ export class Evals extends EnginePart {
     delete thread.expired;
   }
 
+  /** 该话题上已经 accept 过的 Trigger 到其裁决的映射。 */
   private async accepted(tx: TxRepositories, threadKeyValue: string): Promise<Map<string, Decision>> {
     const map = new Map<string, Decision>();
     const decisions = await tx.decisions.byThread(threadKeyValue);
@@ -457,6 +490,7 @@ export class Evals extends EnginePart {
     return map;
   }
 
+  /** 没有进行中的评估时，为一次直接裁决现场构造评估。未准入则拒绝。 */
   private async directEval(
     tx: TxRepositories,
     thread: Thread,
@@ -495,6 +529,7 @@ export class Evals extends EnginePart {
     };
   }
 
+  /** 按结论种类落裁决。策略版本已变时改为重排，不执行原结论。 */
   private async decideEval(
     tx: TxRepositories,
     thread: Thread,
@@ -582,6 +617,7 @@ export class Evals extends EnginePart {
     });
   }
 
+  /** 落 accept 裁决，并按授权创建工单。 */
   private async accept(
     tx: TxRepositories,
     thread: Thread,
@@ -605,6 +641,7 @@ export class Evals extends EnginePart {
     return decision;
   }
 
+  /** 记录裁决。若结束的是话题上的当前评估，则清空评估并释放 Assessor。 */
   private async finish(
     tx: TxRepositories,
     thread: Thread,
@@ -620,6 +657,7 @@ export class Evals extends EnginePart {
     return decision;
   }
 
+  /** 写入 Decision，并把 evalId 与 decisionId 回填到本批 Trigger 的处置记录。 */
   private async record(
     tx: TxRepositories,
     thread: Thread,
