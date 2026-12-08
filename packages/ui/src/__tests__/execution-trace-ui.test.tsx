@@ -11,6 +11,16 @@ import type {
 import { TraceInspectorPane } from "../components/TraceInspectorPane.js";
 import { TraceSettingsSection } from "../components/TraceSettingsSection.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { formatDurationCompact } from "../utils/labels.js";
+
+it.each([
+  [59_949, "59.9s"],
+  [59_950, "1m 0s"],
+  [119_499, "1m 59s"],
+  [119_500, "2m 0s"]
+])("正确进位追踪耗时 %i 毫秒", (ms, label) => {
+  expect(formatDurationCompact(ms)).toBe(label);
+});
 
 function makeTestSettings(traceEnabled = false): HarnessSettings {
   return {

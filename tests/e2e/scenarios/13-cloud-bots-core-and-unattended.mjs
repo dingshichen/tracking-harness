@@ -2444,7 +2444,7 @@ export async function runCloudBotsCoreAndUnattendedScenarios(ctx) {
               hasAvatar: Boolean(senderEl?.querySelector("[data-bot-avatar-kind]")),
               fullText: (el.textContent || "").trim(),
               hasActivityBar: el.querySelectorAll('[data-testid="agent-activity-bar"]').length > 0,
-              hasTracePill: el.querySelectorAll('[data-testid="msg-trace-summary-pill"]').length > 0,
+              hasTraceSummary: Boolean(el.querySelector('[data-testid="msg-trace-summary"]')),
               badgeCount: el.querySelectorAll('[data-status-tone]').length
             };
           });
@@ -2460,7 +2460,7 @@ export async function runCloudBotsCoreAndUnattendedScenarios(ctx) {
         const hasDecorations = attributionAudit.some(
           (r) =>
             r.hasActivityBar ||
-            r.hasTracePill ||
+            r.hasTraceSummary ||
             r.badgeCount > 0 ||
             /已同步|运行中|在线/.test(r.senderName)
         );
