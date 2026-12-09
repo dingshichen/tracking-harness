@@ -2822,9 +2822,15 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
           }]
         });
       });
+      const liveBar = screen.getByTestId("agent-activity-bar");
       const liveSummary = screen.getByTestId("msg-trace-summary");
+      expect(liveSummary.getAttribute("data-trace-placement")).toBe("inline");
+      expect(liveBar.contains(liveSummary)).toBe(true);
       expect(liveSummary.textContent).toBe("0ms");
-      expect(liveSummary.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
+      // 进行中只由过程行左侧转一圈，行尾用时本身不再带第二个转圈
+      expect(liveSummary.querySelector("svg")).toBeNull();
+      expect(liveBar.querySelectorAll('[class*="animate-spin"]')).toHaveLength(1);
+      expect(container.querySelectorAll('[data-trace-placement="standalone"]')).toHaveLength(0);
       act(() => vi.advanceTimersByTime(1000));
       expect(liveSummary.textContent).toBe("1.00s");
       act(() => useHarnessStore.setState({
@@ -2832,7 +2838,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       }));
       act(() => vi.advanceTimersByTime(2000));
       expect(liveSummary.textContent).toBe("1.20s");
-      expect(liveSummary.querySelector("svg")?.getAttribute("class")).not.toContain("animate-spin");
+      expect(liveSummary.querySelector("svg")).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -2854,7 +2860,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(completedLiveTools.filter((t) => t.toolCallId === "tc-dup-exec")).toHaveLength(1);
     expect(completedLiveTools[0]?.status).toBe("complete");
 
-    // 2. 回放路径：历史日志中跨消息的重复 tool.started 自动去重，且同 runId 仅显示 1 个追踪入口
+    // 2. 回放路径：历史日志中跨消息的重复 tool.started 自动去重，且同 runId 的用时并入过程行，仅显示 1 个追踪入口
     await act(async () => {
       await useHarnessStore.getState().selectSession(sessReplay.id, false);
     });
@@ -2878,8 +2884,11 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(executeCapsules).toHaveLength(1);
     expect(executeCapsules[0]?.getAttribute("data-tool-status")).toBe("complete");
     const summary = screen.getByTestId("msg-trace-summary");
+    expect(summary.getAttribute("data-trace-placement")).toBe("inline");
     expect(summary.textContent).toBe("1.20s");
-    expect(summary.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe("ast-415-2");
+    expect(summary.closest('[data-testid="agent-activity-bar"]')).toBeTruthy();
+    expect(summary.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe("ast-415-1");
+    expect(container.querySelectorAll('[data-trace-placement="standalone"]')).toHaveLength(0);
     fireEvent.click(summary);
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("trace.getRun", { sessionId: sessReplay.id, runId: traceRun.runId });

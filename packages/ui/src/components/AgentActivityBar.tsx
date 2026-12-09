@@ -6,13 +6,13 @@ import {
   Clock,
   Loader2
 } from "lucide-react";
-import type { SessionStatus } from "@tracking-harness/protocol";
+import type { SessionStatus, TraceRunSummary, ViewDensity } from "@tracking-harness/protocol";
 import {
   useHarnessStore,
   type PendingInterruptState,
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
-import { formatTakeoverReasonLabel } from "../utils/labels.js";
+import { formatDurationCompact, formatTakeoverReasonLabel } from "../utils/labels.js";
 
 export interface AgentActivityBarProps {
   segmentId: string;
@@ -25,7 +25,69 @@ export interface AgentActivityBarProps {
   pendingInterrupt: PendingInterruptState | null;
   sessionStatus: SessionStatus;
   allowSummaryHide?: boolean;
+  /** 当该过程行承接整轮执行追踪用时时传入；进行中实时计时并随行尾展示，结束后定格，点击打开深度追踪 */
+  traceRun?: TraceRunSummary | null;
+  onOpenTrace?: () => void;
   renderToolCapsule: (tc: UiToolCallRecord) => React.ReactNode;
+}
+
+/**
+ * 判断过程行在给定视图密度下是否会实际渲染（`summary` 密度仅在存在失败或待人工确认工具时保留）。
+ *
+ * @author ding.shichen
+ */
+export function isAgentActivityBarVisible(params: {
+  toolCalls: readonly UiToolCallRecord[];
+  isAwaitingMessage: boolean;
+  viewDensity: ViewDensity;
+  allowSummaryHide?: boolean;
+}): boolean {
+  const effectiveDensity = params.allowSummaryHide === false ? "normal" : params.viewDensity;
+  if (effectiveDensity !== "summary") {
+    return true;
+  }
+  return params.toolCalls.some((tc) => {
+    const isAwaiting = params.isAwaitingMessage && tc.status === "running";
+    return isAwaiting || isUiToolCallFailed(tc, isAwaiting);
+  });
+}
+
+function InlineTraceDurationButton({
+  run,
+  onOpen
+}: {
+  run: TraceRunSummary;
+  onOpen: () => void;
+}) {
+  const live = run.status === "running" || (run.status === "interrupted" && !run.completedAt);
+  const [now, setNow] = useState(Date.now);
+  const startedAt = Date.parse(run.startedAt);
+
+  useEffect(() => {
+    if (!live) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [live, run.runId]);
+
+  const duration = formatDurationCompact(
+    live && Number.isFinite(startedAt)
+      ? Math.max(run.totalDurationMs, now - startedAt)
+      : run.totalDurationMs
+  );
+
+  return (
+    <button
+      type="button"
+      data-testid="msg-trace-summary"
+      data-trace-placement="inline"
+      aria-label={`执行分析：${duration}`}
+      onClick={onOpen}
+      className="inline-flex shrink-0 cursor-pointer items-center bg-transparent p-0 text-xs tabular-nums text-fg-muted transition-colors hover:text-fg-secondary focus-visible:outline-none focus-visible:underline"
+    >
+      {duration}
+    </button>
+  );
 }
 
 /**
@@ -562,6 +624,8 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   isAwaitingMessage,
   pendingInterrupt,
   allowSummaryHide = true,
+  traceRun,
+  onOpenTrace,
   renderToolCapsule
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
@@ -621,6 +685,8 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   const pendingInterruptReason =
     pendingInterrupt?.kind === "takeover" ? pendingInterrupt.reason : undefined;
 
+  const hasInlineTrace = Boolean(traceRun && onOpenTrace);
+
   const statusText = useMemo(() => {
     if (activeRunningTool) {
       if (isAwaitingMessage) {
@@ -664,6 +730,9 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     }
 
     if (reasoning.trim().length > 0) {
+      if (hasInlineTrace) {
+        return "已思考";
+      }
       const durationLabel = formatSegmentDuration(startedAt, completedAt);
       return `已思考${durationLabel ? ` ${durationLabel}` : ""}`;
     }
@@ -674,6 +743,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     completedAt,
     failedToolCalls,
     hasAnyError,
+    hasInlineTrace,
     isAwaitingMessage,
     isSegmentActive,
     pendingInterruptKind,
@@ -683,7 +753,14 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     toolCalls
   ]);
 
-  if (effectiveDensity === "summary" && surfacedToolCalls.length === 0) {
+  if (
+    !isAgentActivityBarVisible({
+      toolCalls,
+      isAwaitingMessage,
+      viewDensity: density,
+      allowSummaryHide
+    })
+  ) {
     return null;
   }
 
@@ -701,55 +778,61 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
       data-activity-state={isAwaitingBar ? "awaiting" : isLive ? "running" : "complete"}
       data-activity-error={hasAnyError ? "true" : undefined}
     >
-      <button
-        type="button"
-        data-testid="agent-activity-toggle"
-        disabled={!displayedDetails}
-        aria-expanded={displayedDetails ? isExpanded : undefined}
-        aria-label={
-          displayedDetails
-            ? isExpanded
-              ? `收起执行过程：${statusText}`
-              : `展开执行过程：${statusText}`
-            : statusText
-        }
-        onClick={() => {
-          if (displayedDetails) {
-            setExpanded((prev) => !prev);
+      <div className="flex max-w-full items-center gap-2 py-0.5 text-xs">
+        <button
+          type="button"
+          data-testid="agent-activity-toggle"
+          disabled={!displayedDetails}
+          aria-expanded={displayedDetails ? isExpanded : undefined}
+          aria-label={
+            displayedDetails
+              ? isExpanded
+                ? `收起执行过程：${statusText}`
+                : `展开执行过程：${statusText}`
+              : statusText
           }
-        }}
-        className={`inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-xs transition-colors ${
-          hasAnyError
-            ? "text-diff-del-fg hover:opacity-85"
-            : isAwaitingBar
-              ? "text-accent hover:opacity-85"
-              : isLive
-                ? "text-fg-secondary"
-                : "text-fg-muted hover:text-fg-secondary"
-        } ${displayedDetails ? "cursor-pointer" : "cursor-default"}`}
-      >
-        {isAwaitingBar ? (
-          <Clock className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-        ) : isLive ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-fg-muted" aria-hidden="true" />
-        ) : hasAnyError ? (
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-diff-del-fg" aria-hidden="true" />
-        ) : null}
+          onClick={() => {
+            if (displayedDetails) {
+              setExpanded((prev) => !prev);
+            }
+          }}
+          className={`inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-xs transition-colors ${
+            hasAnyError
+              ? "text-diff-del-fg hover:opacity-85"
+              : isAwaitingBar
+                ? "text-accent hover:opacity-85"
+                : isLive
+                  ? "text-fg-secondary"
+                  : "text-fg-muted hover:text-fg-secondary"
+          } ${displayedDetails ? "cursor-pointer" : "cursor-default"}`}
+        >
+          {isAwaitingBar ? (
+            <Clock className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          ) : isLive ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin text-fg-muted" aria-hidden="true" />
+          ) : hasAnyError ? (
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-diff-del-fg" aria-hidden="true" />
+          ) : null}
 
-        <span data-testid="agent-activity-label" className="min-w-0 truncate">
-          {statusText}
-        </span>
-
-        {displayedDetails && (
-          <span className="shrink-0 opacity-65" aria-hidden="true">
-            {isExpanded ? (
-              <ChevronDown className="h-3 w-3" />
-            ) : (
-              <ChevronRight className="h-3 w-3" />
-            )}
+          <span data-testid="agent-activity-label" className="min-w-0 truncate">
+            {statusText}
           </span>
+
+          {displayedDetails && (
+            <span className="shrink-0 opacity-65" aria-hidden="true">
+              {isExpanded ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronRight className="h-3 w-3" />
+              )}
+            </span>
+          )}
+        </button>
+
+        {traceRun && onOpenTrace && (
+          <InlineTraceDurationButton key={traceRun.runId} run={traceRun} onOpen={onOpenTrace} />
         )}
-      </button>
+      </div>
 
       {isExpanded && displayedDetails && (
         <div
