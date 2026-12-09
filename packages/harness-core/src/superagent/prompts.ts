@@ -95,15 +95,14 @@ export function buildRouterCloudConnectionsSection(
     const label = github.accountLabel ? `GitHub（${github.accountLabel}）` : "GitHub";
     return [
       "[云端连接能力]",
-      `- 当前 Bot 在创建者一对一私聊（bot_dm）中已开启并连通创建者的云端连接：${label}。`,
+      `- 当前 Bot 在私聊（bot_dm）与群聊（group）中均已开启并连通创建者的云端连接：${label}。`,
       "- 重要：该连接的 MCP 工具（github__*）与零明文 Git HTTPS 认证代理仅在 Worker 执行环境中注入，Router 自身不持有这些工具。",
-      "- 凡创建者在私聊（bot_dm）中询问能否访问 GitHub、查看仓库/PR/Issue、或克隆/拉取/推送 GitHub 仓库（含私有仓库），必须通过 sa_route(accept) 派发给 Worker 执行或核验；严禁在 Router 层直接 answer 声称“没有 GitHub 权限/看不到私有仓库”，也严禁向用户索要 PAT、Token 或带凭证的链接。",
-      "- 群聊（group）出于安全隔离策略不会注入个人 GitHub 连接；若群聊中需要访问创建者私有 GitHub 仓库，请礼貌说明群聊未共享个人 GitHub 连接并引导至本 Bot 的一对一私聊发起，切勿在群聊中索要 PAT 或明文凭据。"
+      "- 无论在私聊（bot_dm）还是群聊（group）中，凡询问能否访问 GitHub、查看仓库/PR/Issue、或克隆/拉取/推送 GitHub 仓库（含私有仓库），必须通过 sa_route(accept) 派发给 Worker 执行或核验；严禁在 Router 层直接 answer 声称“没有 GitHub 权限/看不到私有仓库/群聊不支持”，也严禁向用户索要 PAT、Token 或带凭证的链接。"
     ].join("\n");
   }
   return [
     "[云端连接能力]",
-    "- 严禁向用户索要明文 PAT、Token 或带凭证的 clone 链接；若当前未连通或未开启共享 GitHub 连接，可提示用户在设置中连接 GitHub 并在 Bot 详情页开启「共享 GitHub 连接」（仅创建者一对一私聊生效）。"
+    "- 严禁向用户索要明文 PAT、Token 或带凭证的 clone 链接；若当前未连通或未开启共享 GitHub 连接，可提示用户在设置中连接 GitHub 并在 Bot 详情页开启「共享 GitHub 连接」。"
   ].join("\n");
 }
 

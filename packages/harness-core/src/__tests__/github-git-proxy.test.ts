@@ -276,7 +276,7 @@ describe("GitHubGitProxy & local-managed GitHub one-click sharing", () => {
   });
 
   it("guides Router/Worker on zero-plaintext GitHub connections, preserves connection on MCP 403, and wraps bg_start shell with GitHubGitProxy", async () => {
-    // 1) Router 提示词：已共享连接时强制要求私聊派发 Worker 且禁止索要 PAT；未共享时同样禁止索要 PAT
+    // 1) Router 提示词：已共享连接时私聊与群聊均要求派发 Worker 且禁止索要 PAT；未共享时同样禁止索要 PAT 且不再标注仅私聊生效
     const routerPromptWithGh = buildRouterSystemPrompt({
       botId: "bot_gh_1",
       botName: "研发助手",
@@ -285,8 +285,10 @@ describe("GitHubGitProxy & local-managed GitHub one-click sharing", () => {
       ownerConnections: [{ id: "github", name: "GitHub", accountLabel: "@dingshichen" }]
     });
     expect(routerPromptWithGh).toContain("GitHub（@dingshichen）");
+    expect(routerPromptWithGh).toContain("私聊（bot_dm）与群聊（group）中均已开启");
     expect(routerPromptWithGh).toContain("sa_route(accept)");
     expect(routerPromptWithGh).toContain("严禁向用户索要 PAT");
+    expect(routerPromptWithGh).not.toContain("群聊（group）出于安全隔离策略不会注入");
 
     const routerPromptNoGh = buildRouterSystemPrompt({
       botId: "bot_gh_2",
@@ -297,6 +299,7 @@ describe("GitHubGitProxy & local-managed GitHub one-click sharing", () => {
     });
     expect(routerPromptNoGh).not.toContain("GitHub（@");
     expect(routerPromptNoGh).toContain("严禁向用户索要明文 PAT");
+    expect(routerPromptNoGh).not.toContain("仅创建者一对一私聊生效");
 
     // 2) Worker 提示词：即便远端 MCP 加载失败，也明确告知零明文安全机制与内置 Git HTTPS 代理可用
     const workerSection = buildWorkerGitHubConnectionSection({

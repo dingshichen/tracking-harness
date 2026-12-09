@@ -367,9 +367,10 @@ export function registerOrgShareMcpOAuthRoutes(
     if (!mcpServerId) {
       throw new HttpError(400, "VALIDATION_ERROR", "mcpServerId is required.");
     }
+    const connectionUserId = claims.cloudConnectionUserId || claims.userId;
     return deps.mcpOAuthService.resolveRuntimeAccessToken(
       claims.orgId,
-      claims.userId,
+      connectionUserId,
       mcpServerId
     );
   });
@@ -389,9 +390,10 @@ export function registerOrgShareMcpOAuthRoutes(
     if (!mcpServerId) {
       throw new HttpError(400, "VALIDATION_ERROR", "mcpServerId is required.");
     }
+    const connectionUserId = claims.cloudConnectionUserId || claims.userId;
     await deps.cloudConnectionService?.markConnectionExpired(
       claims.orgId,
-      claims.userId,
+      connectionUserId,
       mcpServerId,
       body.reason
     );

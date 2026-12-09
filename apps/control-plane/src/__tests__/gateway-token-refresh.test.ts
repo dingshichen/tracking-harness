@@ -1,3 +1,4 @@
+import http from "node:http";
 import { describe, expect, it } from "vitest";
 import type { BotDetail, SessionSummary } from "@tracking-harness/protocol";
 import { createHttpSuperagentCallbackClient } from "@tracking-harness/harness-core";
@@ -140,7 +141,7 @@ describe("control-plane gateway token refresh endpoints", () => {
     const assignmentId = ticket!.assignments[0]!.id;
     await engine.assignmentStarted(openedTicketId, assignmentId);
 
-    // 5. Worker 续期成功（通过真实 createHttpSuperagentCallbackClient 调用），计费人严格取自工单 mandate.actor（成员甲），非他人会话禁止访问 Owner 云端连接
+    // 5. Worker 续期成功（通过真实 createHttpSuperagentCallbackClient 调用），计费人严格取自工单 mandate.actor（成员甲）；Owner 未连接云端服务时 allowCloudConnections 为 false
     const cbClient = createHttpSuperagentCallbackClient();
     const workerBody = await cbClient.refreshToken!(
       {
@@ -412,5 +413,176 @@ describe("control-plane gateway token refresh endpoints", () => {
     await expect(cp.authService.verifyLlmExecutionToken(refreshedBody.llmToken)).rejects.toThrow(
       /revoked or expired/i
     );
+  }, 25_000);
+
+  it("preserves owner cloud connection scope on group Worker token refresh while billing the triggering member", async () => {
+    const ownerPat = "ghp_owner_group_refresh_secret_1";
+    const ghMockServer = http.createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/user" && req.method === "GET") {
+        if (String(req.headers.authorization ?? "") === `Bearer ${ownerPat}`) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ login: "owner-gh", name: "Owner GH" }));
+          return;
+        }
+        res.writeHead(401);
+        res.end("Unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => ghMockServer.listen(0, "127.0.0.1", () => resolve()));
+    const ghAddr = ghMockServer.address();
+    if (!ghAddr || typeof ghAddr === "string") throw new Error("Failed to bind ghMockServer");
+    const mockGhOrigin = `http://127.0.0.1:${ghAddr.port}`;
+
+    try {
+      const cluster = await setupSuperagentCluster({
+        githubConnection: {
+          apiBaseUrl: mockGhOrigin,
+          mcpUrl: `${mockGhOrigin}/mcp/`,
+          gitBaseUrl: `${mockGhOrigin}/git`
+        }
+      });
+      const { baseUrl, cp, adminAuth, alice: memberAuth } = cluster;
+
+      const connRes = await fetch(`${baseUrl}/api/me/cloud-connections/github/pat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${adminAuth.accessToken}`
+        },
+        body: JSON.stringify({ token: ownerPat })
+      });
+      expect(connRes.status).toBe(200);
+
+      const { bot } = await rpcCall<{ bot: BotDetail; session: SessionSummary }>(
+        baseUrl,
+        adminAuth.accessToken,
+        "bot.create",
+        {
+          name: "群聊续期 Bot",
+          instructions: "处理群聊 GitHub 任务"
+        }
+      );
+      const botRow = await cp.superagentOrchestrator.botDirectory.getBotRow(bot.id);
+      const validCbToken = signSuperagentCallbackToken(
+        cp.superagentOrchestrator.callbackSecret,
+        bot.id,
+        botRow!.runtime_space_id
+      );
+
+      const internalOrch = cp.superagentOrchestrator as unknown as {
+        getEngine: (botId: string) => {
+          receive: (trigger: Record<string, unknown>) => Promise<unknown>;
+          evaluateDue: () => Promise<void>;
+          decide: (
+            triggerId: string,
+            outcome: Record<string, unknown>
+          ) => Promise<{ ticketId?: string }>;
+          assignmentStarted: (ticketId: string, assignmentId: string) => Promise<void>;
+        };
+        getRepo: (botId: string) => {
+          tickets: {
+            get: (id: string) => Promise<{ assignments: Array<{ id: string }> } | undefined>;
+          };
+        };
+      };
+      const engine = internalOrch.getEngine(bot.id);
+      const triggerId = "trg_group_refresh_gh";
+      await engine.receive({
+        id: triggerId,
+        source: "chat",
+        threads: [{ source: "chat", id: "sess_group_refresh_gh:root_1" }],
+        actor: { source: "chat", id: memberAuth.user.id, name: "成员甲" },
+        human: true,
+        addressed: "mention",
+        text: "审查私有仓库 PR",
+        at: new Date().toISOString(),
+        channel: {
+          source: "chat",
+          thread: "chat:sess_group_refresh_gh:root_1",
+          address: { sessionId: "sess_group_refresh_gh" }
+        },
+        conversation: {
+          id: "sess_group_refresh_gh",
+          kind: "group",
+          label: "研发协同群"
+        },
+        meta: {}
+      });
+      await engine.evaluateDue();
+      const decision = await engine.decide(triggerId, {
+        kind: "accept",
+        title: "群聊仓库审查",
+        scope: "审查私有仓库 PR",
+        reason: "用户显式委托任务"
+      });
+      const ticketId = decision.ticketId!;
+      const ticket = await internalOrch.getRepo(bot.id).tickets.get(ticketId);
+      const assignmentId = ticket!.assignments[0]!.id;
+      await engine.assignmentStarted(ticketId, assignmentId);
+
+      // 1. 续期返回的新令牌：userId 为触发成员、allowCloudConnections=true、cloudConnectionUserId 为 Bot 所有者，并可解析所有者凭证
+      const cbClient = createHttpSuperagentCallbackClient();
+      const refreshed = await cbClient.refreshToken!(
+        {
+          baseUrl,
+          token: validCbToken,
+          botId: bot.id,
+          botName: bot.name,
+          botInstructions: "",
+          botMemory: ""
+        },
+        { role: "worker", ticketId, assignmentId }
+      );
+      const claims = await cp.authService.verifyLlmExecutionToken(refreshed.llmToken);
+      expect(claims.userId).toBe(memberAuth.user.id);
+      expect(claims.allowCloudConnections).toBe(true);
+      expect(claims.cloudConnectionUserId).toBe(adminAuth.user.id);
+
+      const resolveRes = await fetch(`${baseUrl}/mcp-oauth/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${refreshed.llmToken}`
+        },
+        body: JSON.stringify({ mcpServerId: "github" })
+      });
+      expect(await resolveRes.json()).toMatchObject({
+        connected: true,
+        authorizationHeader: `Bearer ${ownerPat}`
+      });
+
+      // 2. 禁用 Bot 所有者后，已签发的跨主体令牌校验直接 403 拒绝
+      await cp.db.query("UPDATE cc_users SET status = 'disabled' WHERE id = $1", [adminAuth.user.id]);
+      await expect(cp.authService.verifyLlmExecutionToken(refreshed.llmToken)).rejects.toThrow(
+        /Account is disabled/i
+      );
+      await cp.db.query("UPDATE cc_users SET status = 'active' WHERE id = $1", [adminAuth.user.id]);
+
+      // 3. 关闭 allowOwnerConnections 后，续期不再携带云端连接权限
+      await rpcCall<BotDetail>(baseUrl, adminAuth.accessToken, "bot.update", {
+        botId: bot.id,
+        allowOwnerConnections: false
+      });
+      const disabledRefresh = await cbClient.refreshToken!(
+        {
+          baseUrl,
+          token: validCbToken,
+          botId: bot.id,
+          botName: bot.name,
+          botInstructions: "",
+          botMemory: ""
+        },
+        { role: "worker", ticketId, assignmentId }
+      );
+      const disabledClaims = await cp.authService.verifyLlmExecutionToken(disabledRefresh.llmToken);
+      expect(disabledClaims.allowCloudConnections).toBe(false);
+      expect(disabledClaims.cloudConnectionUserId).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => ghMockServer.close(() => resolve()));
+    }
   }, 25_000);
 });
