@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import { runScenario } from "../helpers/audit-context.mjs";
 import { collectDomTelemetry } from "../helpers/dom-telemetry.mjs";
@@ -1461,7 +1462,7 @@ export async function runWebCloudSyncAndRemoteControlScenarios(ctx) {
             assertNoLeak(forbiddenRpc.text, `rpc:${method}`);
           }
 
-          for (const purpose of ["ws", "sse"]) {
+          for (const purpose of ["ws", "sse", "terminal"]) {
             const ticketRes = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
               method: "POST",
               headers: {
@@ -1586,6 +1587,224 @@ export async function runWebCloudSyncAndRemoteControlScenarios(ctx) {
               }
               assertNoLeak(leakedChunk, "ws-only-ticket-cross-session-sse");
             }
+
+            // 18d-Terminal: 跨会话 / workspaceId-only / 错 purpose Terminal 握手门禁 (#461)
+            const probeWsUpgrade = (pathWithQuery) =>
+              new Promise((resolve, reject) => {
+                const targetUrl = new URL(`${controlPlaneUrl}${pathWithQuery}`);
+                const req = http.request(
+                  {
+                    hostname: targetUrl.hostname,
+                    port: targetUrl.port,
+                    path: `${targetUrl.pathname}${targetUrl.search}`,
+                    method: "GET",
+                    headers: {
+                      Connection: "Upgrade",
+                      Upgrade: "websocket",
+                      "Sec-WebSocket-Key": Buffer.from("gate-461-ws-key!!").toString("base64"),
+                      "Sec-WebSocket-Version": "13"
+                    }
+                  },
+                  () => {}
+                );
+                const timer = setTimeout(() => {
+                  req.destroy();
+                  reject(new Error(`18d Terminal 握手探测超时: ${pathWithQuery}`));
+                }, 5_000);
+                req.on("upgrade", (_res, socket) => {
+                  clearTimeout(timer);
+                  socket.destroy();
+                  reject(new Error(`18d Terminal 握手本应被拒绝却意外升级成功: ${pathWithQuery}`));
+                });
+                req.on("response", (res) => {
+                  const chunks = [];
+                  res.on("data", (chunk) => chunks.push(chunk));
+                  res.on("end", () => {
+                    clearTimeout(timer);
+                    const bodyText = Buffer.concat(chunks).toString("utf8");
+                    let json = null;
+                    try {
+                      json = JSON.parse(bodyText);
+                    } catch {
+                      json = null;
+                    }
+                    resolve({ statusCode: res.statusCode ?? 0, bodyText, json });
+                  });
+                });
+                req.on("error", (err) => {
+                  clearTimeout(timer);
+                  reject(err);
+                });
+                req.end();
+              });
+
+            const issue18dTicket = async (payload) => {
+              const res = await fetch(`${controlPlaneUrl}/api/auth/ws-ticket`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: `Bearer ${unauthToken}`
+                },
+                body: JSON.stringify(payload)
+              });
+              const json = await res.json();
+              return { status: res.status, ticket: json?.ticket };
+            };
+
+            const noTicketTerm = await probeWsUpgrade(`/ws/terminal/${encodeURIComponent(sSteerId)}`);
+            if (noTicketTerm.statusCode !== 401 || noTicketTerm.json?.code !== "MISSING_WS_TICKET") {
+              throw new Error(`18d 无票据访问 Terminal 应返回 401 MISSING_WS_TICKET，实际: ${JSON.stringify(noTicketTerm)}`);
+            }
+
+            const ownTermTicket = await issue18dTicket({ purpose: "terminal", sessionId: unauthSessionId });
+            if (ownTermTicket.status !== 200 || !ownTermTicket.ticket) {
+              throw new Error(`18d 申请自有会话 Terminal 票据失败: ${ownTermTicket.status}`);
+            }
+            const ownCrossTerm = await probeWsUpgrade(
+              `/ws/terminal/${encodeURIComponent(sSteerId)}?ticket=${encodeURIComponent(ownTermTicket.ticket)}`
+            );
+            if (ownCrossTerm.statusCode !== 403 || ownCrossTerm.json?.code !== "TICKET_SESSION_MISMATCH") {
+              throw new Error(`18d 他人会话 Terminal 票据跨会话应返回 403 TICKET_SESSION_MISMATCH，实际: ${JSON.stringify(ownCrossTerm)}`);
+            }
+
+            for (const termPath of [
+              `/ws/terminal/${encodeURIComponent(sSteerId)}`,
+              `/ws/terminal/${encodeURIComponent(sSteerId)}/term_1`
+            ]) {
+              const wsOnlyTermTicket = await issue18dTicket({
+                purpose: "terminal",
+                workspaceId: unauthSessionId
+              });
+              if (wsOnlyTermTicket.status !== 200 || !wsOnlyTermTicket.ticket) {
+                throw new Error(`18d 申请 workspaceId-only Terminal 票据失败: ${wsOnlyTermTicket.status}`);
+              }
+              const wsOnlyTermRej = await probeWsUpgrade(
+                `${termPath}?ticket=${encodeURIComponent(wsOnlyTermTicket.ticket)}`
+              );
+              if (wsOnlyTermRej.statusCode !== 403 || wsOnlyTermRej.json?.code !== "TICKET_SESSION_MISMATCH") {
+                throw new Error(`18d workspaceId-only Terminal 票据跨会话应返回 403 TICKET_SESSION_MISMATCH，实际: ${JSON.stringify(wsOnlyTermRej)}`);
+              }
+            }
+
+            const wrongPurposeWsTicket = await issue18dTicket({ purpose: "ws", sessionId: unauthSessionId });
+            if (wrongPurposeWsTicket.status === 200 && wrongPurposeWsTicket.ticket) {
+              const wrongPurposeSseRes = await fetch(
+                `${controlPlaneUrl}/events/${encodeURIComponent(unauthSessionId)}?ticket=${encodeURIComponent(wrongPurposeWsTicket.ticket)}&afterSeq=0`
+              );
+              const wrongPurposeSseText = await wrongPurposeSseRes.text();
+              let wrongPurposeSseJson = null;
+              try {
+                wrongPurposeSseJson = JSON.parse(wrongPurposeSseText);
+              } catch {
+                wrongPurposeSseJson = null;
+              }
+              if (wrongPurposeSseRes.status !== 403 || wrongPurposeSseJson?.code !== "TICKET_PURPOSE_MISMATCH") {
+                throw new Error(`18d 错 purpose(ws) 票据访问 SSE 应返回 403 TICKET_PURPOSE_MISMATCH，实际: ${wrongPurposeSseRes.status} ${wrongPurposeSseText}`);
+              }
+              assertNoLeak(wrongPurposeSseText, "wrong-purpose-sse");
+            }
+
+            const wrongPurposeSseTicket = await issue18dTicket({ purpose: "sse", sessionId: unauthSessionId });
+            if (wrongPurposeSseTicket.status === 200 && wrongPurposeSseTicket.ticket) {
+              const wrongPurposeTermRej = await probeWsUpgrade(
+                `/ws/terminal/${encodeURIComponent(unauthSessionId)}?ticket=${encodeURIComponent(wrongPurposeSseTicket.ticket)}`
+              );
+              if (wrongPurposeTermRej.statusCode !== 403 || wrongPurposeTermRej.json?.code !== "TICKET_PURPOSE_MISMATCH") {
+                throw new Error(`18d 错 purpose(sse) 票据访问 Terminal 应返回 403 TICKET_PURPOSE_MISMATCH，实际: ${JSON.stringify(wrongPurposeTermRej)}`);
+              }
+            }
+          }
+
+          // 18d-Refresh: 使用独立登录会话验证并发 refresh CAS 竞态与重放吊销（不干扰 unauthToken 与 e2eAuth）(#461)
+          const loginIsoSession = async (deviceLabel) => {
+            const res = await fetch(`${controlPlaneUrl}/api/auth/login`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ email: unauthEmail, password: unauthPass, deviceLabel })
+            });
+            if (!res.ok) {
+              throw new Error(`18d-Refresh 独立登录失败 (${deviceLabel}): HTTP ${res.status}`);
+            }
+            return res.json();
+          };
+
+          const raceTokens = await loginIsoSession("E2E 461 Refresh Race");
+          const [raceRes1, raceRes2] = await Promise.all([
+            fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refreshToken: raceTokens.refreshToken })
+            }),
+            fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ refreshToken: raceTokens.refreshToken })
+            })
+          ]);
+          const raceStatuses = [raceRes1.status, raceRes2.status].sort((a, b) => a - b);
+          if (raceStatuses[0] !== 200 || raceStatuses[1] !== 401) {
+            throw new Error(`18d 并发双刷 refresh 状态码应为 [200, 401]，实际: ${JSON.stringify(raceStatuses)}`);
+          }
+          const raceWinner = await (raceRes1.status === 200 ? raceRes1 : raceRes2).json();
+          const raceLoser = await (raceRes1.status === 200 ? raceRes2 : raceRes1).json();
+          if (raceLoser?.code !== "SESSION_REVOKED") {
+            throw new Error(`18d 并发双刷败方错误码应为 SESSION_REVOKED，实际: ${JSON.stringify(raceLoser)}`);
+          }
+          const raceWinnerRefreshAfter = await fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: raceWinner.refreshToken })
+          });
+          if (raceWinnerRefreshAfter.status !== 401) {
+            throw new Error(`18d 并发冲突吊销后胜出者 refreshToken 应返回 401，实际: ${raceWinnerRefreshAfter.status}`);
+          }
+          const raceWinnerMeAfter = await fetch(`${controlPlaneUrl}/api/auth/me`, {
+            headers: { Authorization: `Bearer ${raceWinner.accessToken}` }
+          });
+          if (raceWinnerMeAfter.status !== 401) {
+            throw new Error(`18d 并发冲突吊销后胜出者 accessToken 应返回 401，实际: ${raceWinnerMeAfter.status}`);
+          }
+          const raceOrigReplay = await fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: raceTokens.refreshToken })
+          });
+          if (raceOrigReplay.status !== 401) {
+            throw new Error(`18d 并发冲突后重放原 refreshToken 应返回 401，实际: ${raceOrigReplay.status}`);
+          }
+
+          const replayR0 = await loginIsoSession("E2E 461 Refresh Replay");
+          const replayR1Res = await fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: replayR0.refreshToken })
+          });
+          if (replayR1Res.status !== 200) {
+            throw new Error(`18d 正常单跳 refresh 应返回 200，实际: ${replayR1Res.status}`);
+          }
+          const replayR1 = await replayR1Res.json();
+          const replayAttack = await fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: replayR0.refreshToken })
+          });
+          const replayAttackJson = await replayAttack.json();
+          if (replayAttack.status !== 401 || replayAttackJson?.code !== "SESSION_REVOKED") {
+            throw new Error(`18d 重放已轮换 refreshToken 应返回 401 SESSION_REVOKED，实际: ${replayAttack.status} ${JSON.stringify(replayAttackJson)}`);
+          }
+          const replayR1After = await fetch(`${controlPlaneUrl}/api/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: replayR1.refreshToken })
+          });
+          if (replayR1After.status !== 401) {
+            throw new Error(`18d 重放吊销后子代 refreshToken 应返回 401，实际: ${replayR1After.status}`);
+          }
+          const unauthSiblingMe = await fetch(`${controlPlaneUrl}/api/auth/me`, {
+            headers: { Authorization: `Bearer ${unauthToken}` }
+          });
+          if (unauthSiblingMe.status !== 200) {
+            throw new Error(`18d 重放吊销不应波及同账号兄弟设备会话，实际: ${unauthSiblingMe.status}`);
           }
         } finally {
           if (unauthSessionId) {

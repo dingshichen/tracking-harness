@@ -109,6 +109,10 @@ export interface ControlPlaneOptions {
   desktopReleaseDir?: string;
   /** 云端 GitHub 一键连接服务端授权配置（可选，默认读取进程环境变量）。 */
   githubConnection?: GitHubCloudConnectionConfig;
+  /** 可选例行任务调度器时钟函数（默认 Date.now），用于超长 one-shot 回归门禁注入。 */
+  schedulerNow?: () => number;
+  /** 可选例行任务一次性定时器单段上限毫秒数（默认 MAX_ONE_SHOT_TIMER_DELAY_MS），用于测试分段续订。 */
+  schedulerMaxTimerDelayMs?: number;
 }
 
 export interface ControlPlaneInstance {
@@ -421,7 +425,9 @@ export async function createControlPlaneServer(
         oneShot: Boolean(info.oneShot)
       });
     },
-    buildRuntimeContextHeader
+    buildRuntimeContextHeader,
+    now: options.schedulerNow,
+    maxTimerDelayMs: options.schedulerMaxTimerDelayMs
   });
 
   const superagentCallbackSecret =
