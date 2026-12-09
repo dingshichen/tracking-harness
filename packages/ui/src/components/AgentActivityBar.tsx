@@ -13,6 +13,12 @@ import {
   type UiToolCallRecord
 } from "../store/useHarnessStore.js";
 import { formatDurationCompact, formatTakeoverReasonLabel } from "../utils/labels.js";
+import {
+  AgentReasoningContent,
+  normalizeReasoningMarkdown
+} from "./chat-thread/AgentReasoningContent.js";
+
+export { normalizeReasoningMarkdown };
 
 export interface AgentActivityBarProps {
   segmentId: string;
@@ -864,12 +870,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
           className="slim-scroll mt-1 max-h-72 space-y-1 overflow-y-auto border-l border-subtle pl-3 text-xs"
         >
           {effectiveDensity !== "summary" && reasoning.trim().length > 0 && (
-            <div
-              data-testid="agent-reasoning-content"
-              className="whitespace-pre-wrap py-0.5 leading-relaxed text-fg-muted"
-            >
-              {reasoning}
-            </div>
+            <AgentReasoningContent reasoning={reasoning} />
           )}
           {displayedTools.length > 0 && (
             <div className="space-y-0.5">
