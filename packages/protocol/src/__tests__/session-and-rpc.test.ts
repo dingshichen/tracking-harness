@@ -30,6 +30,8 @@ import {
   normalizeAutoArchiveDays,
   prepareFtsIndexText,
   shouldAutoArchiveSession,
+  sortClarifyingOptions,
+  normalizeClarifyingQuestions,
   WsTicketRequestSchema
 } from "../index.js";
 
@@ -943,5 +945,52 @@ describe("protocol session state machine, events & RPC schemas", () => {
       clientId: "cli-device-b"
     });
     expect(releaseParams.clientId).toBe("cli-device-b");
+  });
+
+  it("places recommended clarifying options at the top while preserving relative order (#481)", () => {
+    const rawOptions = [
+      { id: "opt-a", label: "Option A" },
+      { id: "opt-b", label: "Option B", recommended: false },
+      { id: "opt-c", label: "Option C", recommended: true },
+      { id: "opt-d", label: "Option D" },
+      { id: "opt-e", label: "Option E", recommended: true }
+    ];
+    const sorted = sortClarifyingOptions(rawOptions);
+    expect(sorted.map((o) => o.id)).toEqual(["opt-c", "opt-e", "opt-a", "opt-b", "opt-d"]);
+    // 不可变：不得原地改动输入数组顺序
+    expect(rawOptions.map((o) => o.id)).toEqual(["opt-a", "opt-b", "opt-c", "opt-d", "opt-e"]);
+
+    // 无推荐选项时严格保留原顺序
+    const plainOptions = [
+      { id: "x", label: "X" },
+      { id: "y", label: "Y" }
+    ];
+    expect(sortClarifyingOptions(plainOptions).map((o) => o.id)).toEqual(["x", "y"]);
+
+    const normalizedQuestions = normalizeClarifyingQuestions([
+      {
+        id: "q1",
+        question: "Pick storage",
+        multiSelect: false,
+        allowFreeText: true,
+        options: [
+          { id: "sqlite", label: "SQLite" },
+          { id: "postgres", label: "PostgreSQL", recommended: true }
+        ]
+      },
+      {
+        id: "q2",
+        question: "Pick regions",
+        multiSelect: true,
+        allowFreeText: false,
+        options: [
+          { id: "us", label: "US" },
+          { id: "cn", label: "CN", recommended: true },
+          { id: "eu", label: "EU", recommended: true }
+        ]
+      }
+    ]);
+    expect(normalizedQuestions[0]!.options.map((o) => o.id)).toEqual(["postgres", "sqlite"]);
+    expect(normalizedQuestions[1]!.options.map((o) => o.id)).toEqual(["cn", "eu", "us"]);
   });
 });

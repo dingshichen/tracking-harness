@@ -766,8 +766,8 @@ export class DeterministicMockChatModel extends BaseChatModel {
                   multiSelect: false,
                   allowFreeText: true,
                   options: [
-                    { id: "md", label: "Markdown Report", recommended: true },
-                    { id: "json", label: "Structured JSON" }
+                    { id: "json", label: "Structured JSON" },
+                    { id: "md", label: "Markdown Report", recommended: true }
                   ]
                 }
               ]

@@ -5,6 +5,7 @@ import {
   isExcludedLibraryFilePath,
   isFinalArtifact,
   isFinalProducedFile,
+  normalizeClarifyingQuestions,
   normalizeLibraryFilePath,
   resolveArtifactDeliverableKey,
   resolveFileDeliverableKey,
@@ -613,7 +614,7 @@ export function buildMessagesFromEvents(
           interruptId: ev.interruptId,
           title: ev.title,
           description: ev.description,
-          questions: ev.questions
+          questions: normalizeClarifyingQuestions(ev.questions)
         };
         break;
       case "approval.requested":

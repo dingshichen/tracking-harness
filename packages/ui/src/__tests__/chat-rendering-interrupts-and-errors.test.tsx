@@ -693,6 +693,159 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
       expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
     });
   });
+
+  it("无论服务端/历史事件顺序如何，澄清卡片始终将推荐选项排在最上方并保留其余相对顺序 (#481)", async () => {
+    const submitClarification = vi.fn(async () => {});
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-order-481",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-order-481",
+        title: "选择技术方案",
+        questions: [
+          {
+            id: "db",
+            question: "数据库选型",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [
+              { id: "sqlite", label: "SQLite" },
+              { id: "mysql", label: "MySQL" },
+              { id: "pg", label: "PostgreSQL", recommended: true }
+            ]
+          },
+          {
+            id: "checks",
+            question: "验证范围",
+            multiSelect: true,
+            allowFreeText: false,
+            options: [
+              { id: "lint", label: "静态检查" },
+              { id: "unit", label: "单元测试", recommended: true },
+              { id: "manual", label: "人工回归" },
+              { id: "e2e", label: "端到端测试", recommended: true }
+            ]
+          }
+        ]
+      },
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+
+    // 1. 单选题推荐项排首位，其余选项保持原始顺序
+    const radios = screen.getAllByRole("radio");
+    expect(radios.map((el) => el.textContent)).toEqual([
+      "PostgreSQL推荐",
+      "SQLite",
+      "MySQL"
+    ]);
+    fireEvent.click(radios[0]!);
+    fireEvent.click(screen.getByTestId("clarification-next-btn"));
+
+    // 2. 多选题多个推荐项均置顶并保持各自相对顺序
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes.map((el) => el.textContent)).toEqual([
+      "单元测试推荐",
+      "端到端测试推荐",
+      "静态检查",
+      "人工回归"
+    ]);
+    fireEvent.click(checkboxes[0]!);
+    fireEvent.click(checkboxes[2]!);
+    fireEvent.click(screen.getByTestId("clarification-submit-btn"));
+
+    await waitFor(() => {
+      expect(submitClarification).toHaveBeenCalledWith({
+        db: "pg",
+        checks: ["unit", "lint"]
+      });
+    });
+
+    // 3. 实时流与历史回放收到乱序 clarification.requested 事件时均规范化排序
+    const ts = "2026-12-09T03:00:00.000Z";
+    const sessReplay: SessionSummary = {
+      id: "sess-clarify-replay-481",
+      title: "Replay Order 481",
+      status: "awaiting_clarification",
+      permissionMode: "auto",
+      modelId: "prov-mock::mock-echo-agent",
+      workspaceRoot: "/workspace",
+      lastSeq: 2,
+      createdAt: ts,
+      updatedAt: ts
+    };
+    const unsortedEvents: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: sessReplay.id,
+        runId: "run-481",
+        timestamp: ts,
+        event: { type: "session.status", status: "awaiting_clarification" }
+      },
+      {
+        seq: 2,
+        sessionId: sessReplay.id,
+        runId: "run-481",
+        timestamp: ts,
+        event: {
+          type: "clarification.requested",
+          interruptId: "int-replay-481",
+          title: "历史澄清回放",
+          questions: [
+            {
+              id: "fmt",
+              question: "输出格式",
+              multiSelect: false,
+              allowFreeText: true,
+              options: [
+                { id: "json", label: "Structured JSON" },
+                { id: "md", label: "Markdown Report", recommended: true }
+              ]
+            }
+          ]
+        }
+      }
+    ];
+
+    useHarnessStore.setState({
+      sessions: [sessReplay],
+      activeSessionId: sessReplay.id,
+      pendingInterrupt: null,
+      client: {
+        call: vi.fn(async (method: string) => {
+          if (method === "session.get") {
+            return { session: sessReplay, events: unsortedEvents, todos: [], diffs: [], artifacts: [] };
+          }
+          return {};
+        }),
+        subscribe: vi.fn(() => () => {})
+      } as never
+    });
+
+    // 实时流归约
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope(unsortedEvents[1]!);
+    });
+    const livePending = useHarnessStore.getState().pendingInterrupt;
+    expect(livePending?.kind).toBe("clarification");
+    if (livePending?.kind === "clarification") {
+      expect(livePending.questions[0]?.options.map((o) => o.id)).toEqual(["md", "json"]);
+    }
+
+    // 历史回放归约
+    act(() => {
+      useHarnessStore.setState({ pendingInterrupt: null });
+    });
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(sessReplay.id, false);
+    });
+    const replayedPending = useHarnessStore.getState().pendingInterrupt;
+    expect(replayedPending?.kind).toBe("clarification");
+    if (replayedPending?.kind === "clarification") {
+      expect(replayedPending.questions[0]?.options.map((o) => o.id)).toEqual(["md", "json"]);
+    }
+  });
 });
 
 describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑（Issue #21）", () => {
