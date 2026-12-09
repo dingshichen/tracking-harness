@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useContext, useMemo } from "react";
 import {
   useShallow
 } from "zustand/react/shallow";
@@ -11,7 +11,6 @@ import {
   CornerUpLeft,
   FileDiff,
   GitBranch,
-  Loader2,
   MessageSquare
 } from "lucide-react";
 import {
@@ -26,7 +25,8 @@ import {
   resolveArtifactDeliverableKey,
   resolveFileDeliverableKey,
   type SessionLibraryFileRecord,
-  type TraceRunSummary
+  type TraceRunSummary,
+  type ViewDensity
 } from "@tracking-harness/protocol";
 import {
   formatDurationCompact
@@ -36,11 +36,13 @@ import {
   isBotOrGroupSession,
   resolveMessageTimelineSegments,
   useHarnessStore,
+  type UiChatMessage,
   type UiTimelineSegment,
   type UiToolCallRecord
 } from "../../store/useHarnessStore.js";
 import {
-  AgentActivityBar
+  AgentActivityBar,
+  isAgentActivityBarVisible
 } from "../AgentActivityBar.js";
 import {
   BotAvatarView
@@ -83,35 +85,88 @@ import {
   ToolCallCapsule
 } from "./ToolCallCapsule.js";
 
-function MessageTraceSummary({ run, onOpen }: { run: TraceRunSummary; onOpen: () => void }) {
-  const live = run.status === "running" || (run.status === "interrupted" && !run.completedAt);
-  const [now, setNow] = useState(Date.now);
-  const startedAt = Date.parse(run.startedAt);
-  useEffect(() => {
-    if (!live) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [live]);
+export type RunTraceDisplayTarget =
+  | { placement: "inline"; messageId: string; segmentId: string }
+  | { placement: "standalone"; messageId: string }
+  | null;
 
-  const duration = formatDurationCompact(
-    live && Number.isFinite(startedAt)
-      ? Math.max(run.totalDurationMs, now - startedAt)
-      : run.totalDurationMs
-  );
+/**
+ * 计算同一执行回合（runId）的追踪用时挂载位置：
+ * - IM 会话不展示追踪入口；
+ * - 若该回合存在可见过程行，无论进行中还是结束后均并入最后一条可见过程行末尾；
+ * - 若该回合无可见过程行：进行中不展示独立追踪行，结束后在最后一条助手消息底部留一行安静用时。
+ *
+ * @author ding.shichen
+ */
+export function resolveRunTraceDisplayTarget(params: {
+  messages: readonly UiChatMessage[];
+  runId: string;
+  traceRun: TraceRunSummary;
+  viewDensity: ViewDensity;
+  awaitingMessageId: string | null;
+  isImSession: boolean;
+}): RunTraceDisplayTarget {
+  const { messages, runId, traceRun, viewDensity, awaitingMessageId, isImSession } = params;
+  if (isImSession) return null;
+
+  const runMessages = messages.filter((m) => m.role === "assistant" && m.runId === runId);
+  if (runMessages.length === 0) return null;
+
+  for (let i = runMessages.length - 1; i >= 0; i -= 1) {
+    const m = runMessages[i]!;
+    const segments = resolveMessageTimelineSegments(m);
+    const tcMap = new Map(m.toolCalls.map((tc) => [tc.toolCallId, tc]));
+    for (let j = segments.length - 1; j >= 0; j -= 1) {
+      const seg = segments[j]!;
+      if (seg.kind !== "activity") continue;
+      const segTools = seg.toolCallIds
+        .map((id) => tcMap.get(id))
+        .filter((item): item is UiToolCallRecord => Boolean(item));
+      if (
+        isAgentActivityBarVisible({
+          toolCalls: segTools,
+          isAwaitingMessage: awaitingMessageId === m.id,
+          viewDensity,
+          allowSummaryHide: true
+        })
+      ) {
+        return {
+          placement: "inline",
+          messageId: m.id,
+          segmentId: seg.id
+        };
+      }
+    }
+  }
+
+  const isRunInProgress =
+    traceRun.status === "running" ||
+    (traceRun.status === "interrupted" && !traceRun.completedAt) ||
+    runMessages.some((m) => m.isStreaming);
+  if (isRunInProgress) {
+    return null;
+  }
+
+  const lastMsg = runMessages[runMessages.length - 1]!;
+  return {
+    placement: "standalone",
+    messageId: lastMsg.id
+  };
+}
+
+function MessageTraceSummary({ run, onOpen }: { run: TraceRunSummary; onOpen: () => void }) {
+  const duration = formatDurationCompact(run.totalDurationMs);
 
   return (
     <button
       type="button"
       data-testid="msg-trace-summary"
+      data-trace-placement="standalone"
       aria-label={`执行分析：${duration}`}
       onClick={onOpen}
-      className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 py-0.5 text-xs text-fg-muted transition-colors hover:text-fg-secondary"
+      className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 bg-transparent py-0.5 text-xs text-fg-muted transition-colors hover:text-fg-secondary"
     >
-      {run.status === "running" ? (
-        <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
-      ) : (
-        <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      )}
+      <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span className="tabular-nums">{duration}</span>
     </button>
   );
@@ -199,19 +254,21 @@ export const AssistantMessageRow: React.FC = () => {
   const isAwaitingSession =
     Boolean(pendingInterrupt) || isAwaitingInterruptStatus(activeSessionStatus);
 
-  const isAwaitingMessage = useMemo(() => {
-    if (!isAwaitingSession) return false;
+  const awaitingMessageId = useMemo(() => {
+    if (!isAwaitingSession) return null;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i]!;
       if (
         m.role === "assistant" &&
         (m.toolCalls.some((tc) => tc.status === "running") || m.isStreaming)
       ) {
-        return m.id === message.id;
+        return m.id;
       }
     }
-    return false;
-  }, [isAwaitingSession, message.id, messages]);
+    return null;
+  }, [isAwaitingSession, messages]);
+
+  const isAwaitingMessage = awaitingMessageId === message.id;
 
   const timelineSegments = useMemo(
     () => (storeMsg ? resolveMessageTimelineSegments(storeMsg) : []),
@@ -223,18 +280,27 @@ export const AssistantMessageRow: React.FC = () => {
     [storeMsg?.toolCalls]
   );
 
-  const matchedTraceRun = useMemo(() => {
+  const runTraceSummary = useMemo(() => {
     if (!storeMsg?.runId || traceRuns.length === 0) return null;
-    const targetRunId = storeMsg.runId;
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i]!;
-      if (m.role === "assistant" && m.runId === targetRunId) {
-        if (m.id !== storeMsg.id) return null;
-        break;
-      }
-    }
-    return traceRuns.find((r) => r.runId === targetRunId) ?? null;
-  }, [messages, storeMsg?.id, storeMsg?.runId, traceRuns]);
+    return traceRuns.find((r) => r.runId === storeMsg.runId) ?? null;
+  }, [storeMsg?.runId, traceRuns]);
+
+  const traceDisplayTarget = useMemo(() => {
+    if (!storeMsg?.runId || !runTraceSummary) return null;
+    return resolveRunTraceDisplayTarget({
+      messages,
+      runId: storeMsg.runId,
+      traceRun: runTraceSummary,
+      viewDensity,
+      awaitingMessageId,
+      isImSession
+    });
+  }, [awaitingMessageId, isImSession, messages, runTraceSummary, storeMsg?.runId, viewDensity]);
+
+  const handleOpenTrace = useCallback(() => {
+    if (!runTraceSummary) return;
+    void openTracePanel(runTraceSummary.runId);
+  }, [openTracePanel, runTraceSummary]);
 
   const renderCapsuleForTool = useCallback(
     (tc: UiToolCallRecord) => {
@@ -702,6 +768,12 @@ export const AssistantMessageRow: React.FC = () => {
               const isSegmentActive = Boolean(
                 storeMsg.isStreaming && isLastSegment && !seg.completedAt
               );
+              const attachInlineTrace = Boolean(
+                runTraceSummary &&
+                  traceDisplayTarget?.placement === "inline" &&
+                  traceDisplayTarget.messageId === storeMsg.id &&
+                  traceDisplayTarget.segmentId === seg.id
+              );
               return (
                 <AgentActivityBar
                   key={`${activeSessionId ?? "draft"}:${message.id}:${seg.id}`}
@@ -714,6 +786,8 @@ export const AssistantMessageRow: React.FC = () => {
                   isAwaitingMessage={isAwaitingMessage}
                   pendingInterrupt={pendingInterrupt}
                   sessionStatus={activeSessionStatus}
+                  traceRun={attachInlineTrace ? runTraceSummary : null}
+                  onOpenTrace={attachInlineTrace ? handleOpenTrace : undefined}
                   renderToolCapsule={renderCapsuleForTool}
                 />
               );
@@ -1059,13 +1133,16 @@ export const AssistantMessageRow: React.FC = () => {
         </div>
       )}
 
-      {!isImSession && matchedTraceRun && (
-        <MessageTraceSummary
-          key={matchedTraceRun.runId}
-          run={matchedTraceRun}
-          onOpen={() => void openTracePanel(matchedTraceRun.runId)}
-        />
-      )}
+      {!isImSession &&
+        runTraceSummary &&
+        traceDisplayTarget?.placement === "standalone" &&
+        traceDisplayTarget.messageId === storeMsg?.id && (
+          <MessageTraceSummary
+            key={runTraceSummary.runId}
+            run={runTraceSummary}
+            onOpen={handleOpenTrace}
+          />
+        )}
     </div>
     </>
   );

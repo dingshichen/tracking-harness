@@ -97,6 +97,10 @@ export async function runWebChatAndComposerScenarios(ctx) {
           const style = getComputedStyle(el);
           return {
             text: el.textContent.trim(),
+            placement: el.getAttribute("data-trace-placement"),
+            inActivityBar: Boolean(el.closest('[data-testid="agent-activity-bar"]')),
+            hasSpinner: Boolean(el.querySelector('[class*="animate-spin"]')),
+            standaloneCount: document.querySelectorAll('[data-trace-placement="standalone"]').length,
             background: style.backgroundColor,
             border: style.borderWidth,
             shadow: style.boxShadow,
@@ -104,9 +108,13 @@ export async function runWebChatAndComposerScenarios(ctx) {
           };
         });
         if (!/^\d+(?:\.\d+)?(?:ms|s|m \d+s)$/.test(state.text) ||
+            state.placement !== "inline" ||
+            !state.inActivityBar ||
+            state.hasSpinner ||
+            state.standaloneCount !== 0 ||
             state.background !== "rgba(0, 0, 0, 0)" || state.border !== "0px" ||
             state.shadow !== "none" || state.hint !== null) {
-          throw new Error(`追踪入口只应展示无描边、无底色的耗时: ${JSON.stringify(state)}`);
+          throw new Error(`追踪入口应并入过程行末尾且仅展示无描边、无底色的纯耗时: ${JSON.stringify(state)}`);
         }
       };
       await assertQuiet();
@@ -134,8 +142,9 @@ export async function runWebChatAndComposerScenarios(ctx) {
       await tracePane.getByTestId("trace-waterfall-list").waitFor({ state: "visible", timeout: 10_000 });
       const metrics = await tracePane.getByTestId("trace-run-metrics").innerText();
       if (!metrics.includes("模型推理") || !metrics.includes("工具调用") ||
-          (await page.getByTestId("workbench-toast").count()) !== 0) {
-        throw new Error("追踪统计应保留在执行分析中，且打开面板不应弹出通知");
+          (await page.getByTestId("workbench-toast").count()) !== 0 ||
+          (await page.getByTestId("agent-activity-drawer").count()) !== 0) {
+        throw new Error("追踪统计应保留在执行分析中，点击行尾时间不应弹通知或误展开过程抽屉");
       }
       await tracePane.getByRole("button", { name: "关闭执行分析面板" }).click();
       return { screenshot, darkScreenshot };
