@@ -115,13 +115,15 @@ export class RuntimeDataService {
       prompt: string;
       schedule_cron: string | null;
       schedule_timezone: string | null;
+      run_at: unknown;
+      one_shot: boolean;
       webhook_enabled: boolean;
       enabled: boolean;
       last_run_at: unknown;
       next_run_at: unknown;
       last_status: string | null;
     }>(
-      `SELECT id, session_id, name, prompt, schedule_cron, schedule_timezone, webhook_enabled, enabled, last_run_at, next_run_at, last_status
+      `SELECT id, session_id, name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, enabled, last_run_at, next_run_at, last_status
        FROM cc_routines
        WHERE org_id = $1 AND owner_user_id = $2 AND workspace_id IS NULL
        ORDER BY created_at ASC`,
@@ -169,6 +171,8 @@ export class RuntimeDataService {
             scheduleTimezone: resolveRoutineTimezone(r.schedule_timezone)
           }
         : {}),
+      ...(toIso(r.run_at) ? { runAt: toIso(r.run_at) } : {}),
+      ...(r.one_shot ? { oneShot: true } : {}),
       webhookEnabled: Boolean(r.webhook_enabled),
       enabled: Boolean(r.enabled),
       ...(toIso(r.last_run_at) ? { lastRunAt: toIso(r.last_run_at) } : {}),
@@ -393,14 +397,16 @@ export class RuntimeDataService {
         const scheduleTimezone = r.scheduleCron ? resolveRoutineTimezone(r.scheduleTimezone) : null;
         await tx.query(
           `INSERT INTO cc_routines
-           (id, org_id, workspace_id, session_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
-           VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14)
+           (id, org_id, workspace_id, session_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
+           VALUES ($1,$2,NULL,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz,$16)
            ON CONFLICT (id) DO UPDATE SET
              session_id = EXCLUDED.session_id,
              name = EXCLUDED.name,
              prompt = EXCLUDED.prompt,
              schedule_cron = EXCLUDED.schedule_cron,
              schedule_timezone = EXCLUDED.schedule_timezone,
+             run_at = EXCLUDED.run_at,
+             one_shot = EXCLUDED.one_shot,
              webhook_enabled = EXCLUDED.webhook_enabled,
              webhook_secret_hash = EXCLUDED.webhook_secret_hash,
              enabled = EXCLUDED.enabled,
@@ -421,6 +427,8 @@ export class RuntimeDataService {
             r.prompt,
             r.scheduleCron ?? null,
             scheduleTimezone,
+            r.runAt ?? null,
+            Boolean(r.oneShot),
             r.webhookEnabled,
             secretHash,
             r.enabled,
@@ -802,13 +810,15 @@ export class RuntimeDataService {
         const scheduleTimezone = r.scheduleCron ? resolveRoutineTimezone(r.scheduleTimezone) : null;
         await tx.query(
           `INSERT INTO cc_routines
-           (id, org_id, workspace_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::timestamptz,$13::timestamptz,$14)
+           (id, org_id, workspace_id, owner_user_id, name, prompt, schedule_cron, schedule_timezone, run_at, one_shot, webhook_enabled, webhook_secret_hash, enabled, last_run_at, next_run_at, last_status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::timestamptz,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz,$16)
            ON CONFLICT (id) DO UPDATE SET
              name = EXCLUDED.name,
              prompt = EXCLUDED.prompt,
              schedule_cron = EXCLUDED.schedule_cron,
              schedule_timezone = EXCLUDED.schedule_timezone,
+             run_at = EXCLUDED.run_at,
+             one_shot = EXCLUDED.one_shot,
              webhook_enabled = EXCLUDED.webhook_enabled,
              webhook_secret_hash = EXCLUDED.webhook_secret_hash,
              enabled = EXCLUDED.enabled,
@@ -827,6 +837,8 @@ export class RuntimeDataService {
             r.prompt,
             r.scheduleCron ?? null,
             scheduleTimezone,
+            r.runAt ?? null,
+            Boolean(r.oneShot),
             r.webhookEnabled,
             secretHash,
             r.enabled,

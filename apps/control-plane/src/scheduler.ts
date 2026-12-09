@@ -13,6 +13,9 @@ import type { ControlPlaneLifecycleController } from "./lifecycle-controller.js"
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "./sandbox-manager.js";
 import { DistributedLeaseController } from "./services/lease-service.js";
 
+/** Node.js / JS setTimeout 最大安全延迟（32 位有符号整数上限，约 24.85 天）。 */
+export const MAX_ONE_SHOT_TIMER_DELAY_MS = 2_147_483_647;
+
 export interface StoredRoutineRecord {
   id: string;
   orgId: string;
@@ -61,16 +64,23 @@ export interface RoutineSchedulerDeps {
     prompt: string;
     oneShot?: boolean;
   }) => Promise<{ sessionId: string; runId: string }>;
+  /** 可选时钟函数（默认 Date.now），用于超长 one-shot 定时器的确定性测试。 */
+  now?: () => number;
+  /** 可选单段 setTimeout 上限毫秒数（默认 MAX_ONE_SHOT_TIMER_DELAY_MS），用于测试分段续订。 */
+  maxTimerDelayMs?: number;
 }
 
 export class RoutineScheduler {
   private readonly jobs = new Map<string, Cron>();
   private readonly oneShotTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly oneShotTargets = new Map<string, number>();
   private readonly routinesById = new Map<string, RoutineDefinition>();
   private readonly metaById = new Map<string, { orgId: string; ownerUserId: string; webhookSecretHash: string | null }>();
   private readonly registrationErrors = new Map<string, string>();
   private readonly deps: RoutineSchedulerDeps;
   private readonly lease: DistributedLeaseController | null;
+  private readonly now: () => number;
+  private readonly maxTimerDelayMs: number;
   private draining = false;
   private readonly inFlightTriggers = new Set<Promise<unknown>>();
 
@@ -79,6 +89,12 @@ export class RoutineScheduler {
     deps: RoutineSchedulerDeps = {}
   ) {
     this.deps = deps;
+    this.now = deps.now ?? (() => Date.now());
+    const configuredMax = deps.maxTimerDelayMs;
+    this.maxTimerDelayMs =
+      typeof configuredMax === "number" && Number.isFinite(configuredMax) && configuredMax >= 1
+        ? Math.min(MAX_ONE_SHOT_TIMER_DELAY_MS, Math.floor(configuredMax))
+        : MAX_ONE_SHOT_TIMER_DELAY_MS;
     this.lease =
       deps.db && deps.instanceId
         ? new DistributedLeaseController(deps.db, {
@@ -206,6 +222,7 @@ export class RoutineScheduler {
       if (routine.workspaceId === workspaceId) {
         this.jobs.get(id)?.stop();
         this.jobs.delete(id);
+        this.clearOneShotTimer(id);
         this.routinesById.delete(id);
         this.registrationErrors.delete(id);
       }
@@ -329,11 +346,7 @@ export class RoutineScheduler {
   ): boolean {
     this.jobs.get(routine.id)?.stop();
     this.jobs.delete(routine.id);
-    const oldTimer = this.oneShotTimers.get(routine.id);
-    if (oldTimer) {
-      clearTimeout(oldTimer);
-      this.oneShotTimers.delete(routine.id);
-    }
+    this.clearOneShotTimer(routine.id);
     this.registrationErrors.delete(routine.id);
     const { webhookSecret: suppliedSecret, ...sanitizedRoutine } = routine;
     this.routinesById.set(routine.id, sanitizedRoutine);
@@ -412,35 +425,79 @@ export class RoutineScheduler {
     if (routine.runAt) {
       const targetMs = Date.parse(routine.runAt);
       if (Number.isFinite(targetMs)) {
-        const delayMs = Math.max(10, Math.min(2_147_483_647, targetMs - Date.now()));
-        const timer = setTimeout(() => {
-          this.oneShotTimers.delete(routine.id);
-          if (!this.isLeader()) {
-            return;
-          }
-          void this.triggerRoutine(routine.id, "cron", userId).catch((err) => {
-            console.error(
-              `[RoutineScheduler] Failed to trigger one-shot routine "${routine.id}":`,
-              err
-            );
-          });
-        }, delayMs);
-        timer.unref?.();
-        this.oneShotTimers.set(routine.id, timer);
+        this.scheduleOneShot(routine.id, targetMs, userId, true);
       }
     }
 
     return true;
   }
 
-  removeRoutine(routineId: string): void {
-    this.jobs.get(routineId)?.stop();
-    this.jobs.delete(routineId);
+  private clearOneShotTimer(routineId: string): void {
     const timer = this.oneShotTimers.get(routineId);
     if (timer) {
       clearTimeout(timer);
       this.oneShotTimers.delete(routineId);
     }
+    this.oneShotTargets.delete(routineId);
+  }
+
+  /**
+   * 为一次性例行任务挂接分段 setTimeout 调度：受限于 32 位定时器上限，超出单段上限时先按上限等待，
+   * 回调唤醒后先核对真实到期时间再决定续订或触发，避免约 24.8 天提前触发，同时保证主备切换不丢任务。
+   * @author ding.shichen
+   */
+  private scheduleOneShot(routineId: string, targetMs: number, userId: string, isInitial: boolean): void {
+    this.clearOneShotTimer(routineId);
+    if (this.draining) {
+      return;
+    }
+
+    const remainingMs = targetMs - this.now();
+    const delayMs =
+      remainingMs <= 0
+        ? isInitial
+          ? 10
+          : 1
+        : Math.min(this.maxTimerDelayMs, Math.max(1, remainingMs));
+
+    const timer = setTimeout(() => {
+      if (this.oneShotTimers.get(routineId) !== timer) {
+        return;
+      }
+      this.oneShotTimers.delete(routineId);
+      this.oneShotTargets.delete(routineId);
+      if (this.draining) {
+        return;
+      }
+      const current = this.routinesById.get(routineId);
+      if (!current || !current.enabled) {
+        return;
+      }
+      // 必须在 isLeader() 之前校验剩余延迟并续订，防止 follower 实例在中间分段丢弃定时器
+      const latestRemainingMs = targetMs - this.now();
+      if (latestRemainingMs > 0) {
+        this.scheduleOneShot(routineId, targetMs, userId, false);
+        return;
+      }
+      if (!this.isLeader()) {
+        return;
+      }
+      void this.triggerRoutine(routineId, "cron", userId).catch((err) => {
+        console.error(
+          `[RoutineScheduler] Failed to trigger one-shot routine "${routineId}":`,
+          err
+        );
+      });
+    }, delayMs);
+    timer.unref?.();
+    this.oneShotTimers.set(routineId, timer);
+    this.oneShotTargets.set(routineId, targetMs);
+  }
+
+  removeRoutine(routineId: string): void {
+    this.jobs.get(routineId)?.stop();
+    this.jobs.delete(routineId);
+    this.clearOneShotTimer(routineId);
     this.routinesById.delete(routineId);
     this.metaById.delete(routineId);
     this.registrationErrors.delete(routineId);
@@ -471,7 +528,16 @@ export class RoutineScheduler {
    * @author ding.shichen
    */
   getNextRunAt(routineId: string, from?: Date): Date | null {
-    return this.jobs.get(routineId)?.nextRun(from) ?? null;
+    const cronNext = this.jobs.get(routineId)?.nextRun(from);
+    if (cronNext) {
+      return cronNext;
+    }
+    const oneShotTargetMs = this.oneShotTargets.get(routineId);
+    if (oneShotTargetMs !== undefined) {
+      const baselineMs = from ? from.getTime() : this.now();
+      return oneShotTargetMs >= baselineMs ? new Date(oneShotTargetMs) : null;
+    }
+    return null;
   }
 
   private recordRegistrationError(routine: RoutineDefinition, reason: string): void {
@@ -543,11 +609,7 @@ export class RoutineScheduler {
           if (current) {
             this.routinesById.set(routineId, { ...current, enabled: false, lastStatus: "success" });
           }
-          const oldTimer = this.oneShotTimers.get(routineId);
-          if (oldTimer) {
-            clearTimeout(oldTimer);
-            this.oneShotTimers.delete(routineId);
-          }
+          this.clearOneShotTimer(routineId);
         }
         return result;
       } catch (err) {
@@ -598,6 +660,14 @@ export class RoutineScheduler {
     }
 
     const result = json.result as { sessionId: string; runId: string };
+    const isOneShot = Boolean(dbRec?.oneShot ?? known?.oneShot);
+    if (isOneShot) {
+      const current = this.routinesById.get(routineId);
+      if (current) {
+        this.routinesById.set(routineId, { ...current, enabled: false, lastStatus: "running" });
+      }
+      this.clearOneShotTimer(routineId);
+    }
     if (orgId && result?.sessionId && this.deps.onRoutineTriggered) {
       await this.deps
         .onRoutineTriggered({
@@ -615,7 +685,12 @@ export class RoutineScheduler {
     if (this.deps.db) {
       await this.deps.db
         .query(
-          "UPDATE cc_routines SET last_run_at = NOW(), last_status = 'running', updated_at = NOW() WHERE id = $1",
+          `UPDATE cc_routines
+           SET last_run_at = NOW(),
+               last_status = 'running',
+               enabled = CASE WHEN one_shot THEN FALSE ELSE enabled END,
+               updated_at = NOW()
+           WHERE id = $1`,
           [routineId]
         )
         .catch(() => {});
@@ -660,5 +735,6 @@ export class RoutineScheduler {
       clearTimeout(timer);
     }
     this.oneShotTimers.clear();
+    this.oneShotTargets.clear();
   }
 }
