@@ -158,7 +158,7 @@ export const SuperagentCallbackConfigSchema = z.object({
 export const SandboxDeliveryModeSchema = z.enum(["steer", "queue", "inject"]);
 
 /**
- * 向 Router 声明当前 Bot 在创建者私聊中已共享的云端连接只读摘要（严禁含令牌、密钥或内部端点）。
+ * 向 Router 声明当前 Bot 已共享的云端连接只读摘要（私聊与群聊一致生效；严禁含令牌、密钥或内部端点）。
  * @author ding.shichen
  */
 export const SandboxRouterConnectionHintSchema = z.object({

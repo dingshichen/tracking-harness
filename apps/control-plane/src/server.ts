@@ -339,6 +339,7 @@ export async function createControlPlaneServer(
     workspaceId: string;
     sessionId?: string;
     allowCloudConnections?: boolean;
+    cloudConnectionUserId?: string;
   }): Promise<{ llmToken: string; tokenExpiresAt: string }> => {
     const llmToken = await authService.issueLlmExecutionToken(payload, llmTokenTtlSec);
     return {
@@ -351,9 +352,16 @@ export async function createControlPlaneServer(
     orgId: string,
     userId: string,
     workspaceId: string,
-    ctxOptions?: { requiredModelId?: string; allowCloudConnections?: boolean }
+    ctxOptions?: {
+      requiredModelId?: string;
+      allowCloudConnections?: boolean;
+      cloudConnectionUserId?: string;
+    }
   ): Promise<string> => {
     const allowCloudConnections = ctxOptions?.allowCloudConnections !== false;
+    const effectiveCloudConnectionUserId = allowCloudConnections
+      ? ctxOptions?.cloudConnectionUserId?.trim() || userId
+      : undefined;
     const [catalog, webTools, issuedToken, effectiveCloudConnections] = await Promise.all([
       providerModelService.getEffectiveCatalog(orgId, userId),
       webToolsService.getManagedRuntimeConfig(orgId, resolveInternalWebToolsGatewayUrl()),
@@ -361,10 +369,16 @@ export async function createControlPlaneServer(
         orgId,
         userId,
         workspaceId,
-        allowCloudConnections
+        allowCloudConnections,
+        ...(effectiveCloudConnectionUserId && effectiveCloudConnectionUserId !== userId
+          ? { cloudConnectionUserId: effectiveCloudConnectionUserId }
+          : {})
       }),
-      allowCloudConnections
-        ? cloudSessionSpaceService.resolveEffectiveCloudMcpServers(orgId, userId)
+      allowCloudConnections && effectiveCloudConnectionUserId
+        ? cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+            orgId,
+            effectiveCloudConnectionUserId
+          )
         : Promise.resolve([])
     ]);
     let models = catalog.models;
@@ -454,6 +468,9 @@ export async function createControlPlaneServer(
       buildRuntimeContextHeader,
       issueBotExecutionToken: async (input) => {
         await authService.assertUserAndOrgActive(input.orgId, input.userId);
+        if (input.cloudConnectionUserId && input.cloudConnectionUserId !== input.userId) {
+          await authService.assertUserAndOrgActive(input.orgId, input.cloudConnectionUserId);
+        }
         return issueManagedLlmTokenWithExpiry(input);
       },
       resolveUserCloudConnections: (orgId, userId) =>

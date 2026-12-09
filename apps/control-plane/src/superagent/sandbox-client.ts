@@ -27,7 +27,11 @@ export interface SandboxClientDeps {
     orgId: string,
     userId: string,
     workspaceId: string,
-    opts?: { requiredModelId?: string; allowCloudConnections?: boolean }
+    opts?: {
+      requiredModelId?: string;
+      allowCloudConnections?: boolean;
+      cloudConnectionUserId?: string;
+    }
   ) => Promise<string>;
   resolveBotRoleModels: (orgId: string) => Promise<{
     router: { modelId: string; reasoningEffort?: ReasoningEffort };
@@ -218,7 +222,7 @@ export class SuperagentSandboxClient {
     billingUserId: string,
     input: Omit<SandboxWorkerLaunchRequest, "botId" | "callback" | "modelId" | "reasoningEffort">,
     humanPriority = false,
-    options?: { allowCloudConnections?: boolean }
+    options?: { allowCloudConnections?: boolean; cloudConnectionUserId?: string }
   ): Promise<{ accepted: boolean; deduplicated?: boolean }> {
     const models = await this.deps.resolveBotRoleModels(bot.org_id);
     if (!this.hasFreeWorkerSlot(bot.id, input.ticketId, models.maxWorkers, humanPriority)) {
@@ -240,7 +244,12 @@ export class SuperagentSandboxClient {
         models.worker.modelId,
         "/internal/superagent/worker/launch",
         body,
-        { allowCloudConnections: options?.allowCloudConnections === true }
+        {
+          allowCloudConnections: options?.allowCloudConnections === true,
+          ...(options?.cloudConnectionUserId
+            ? { cloudConnectionUserId: options.cloudConnectionUserId }
+            : {})
+        }
       );
     } catch (err) {
       this.releaseWorkerSlot(bot.id, input.ticketId);
@@ -253,7 +262,7 @@ export class SuperagentSandboxClient {
     billingUserId: string,
     input: Omit<SandboxWorkerDeliverRequest, "botId" | "callback" | "modelId" | "reasoningEffort">,
     humanPriority = false,
-    options?: { allowCloudConnections?: boolean }
+    options?: { allowCloudConnections?: boolean; cloudConnectionUserId?: string }
   ): Promise<{ accepted: boolean; deliveredInputIds: string[] }> {
     const models = await this.deps.resolveBotRoleModels(bot.org_id);
     if (!this.hasFreeWorkerSlot(bot.id, input.ticketId, models.maxWorkers, humanPriority)) {
@@ -274,7 +283,12 @@ export class SuperagentSandboxClient {
       models.worker.modelId,
       "/internal/superagent/worker/deliver",
       body,
-      { allowCloudConnections: options?.allowCloudConnections === true }
+      {
+        allowCloudConnections: options?.allowCloudConnections === true,
+        ...(options?.cloudConnectionUserId
+          ? { cloudConnectionUserId: options.cloudConnectionUserId }
+          : {})
+      }
     );
   }
 
@@ -344,7 +358,7 @@ export class SuperagentSandboxClient {
     requiredModelId: string,
     endpointPath: string,
     body: unknown,
-    options?: { allowCloudConnections?: boolean }
+    options?: { allowCloudConnections?: boolean; cloudConnectionUserId?: string }
   ): Promise<T> {
     const callOnce = async (): Promise<Response> => {
       await this.deps.waitForSpaceUpgrade?.(bot.runtime_space_id);
@@ -353,13 +367,17 @@ export class SuperagentSandboxClient {
         bot.runtime_space_id,
         { enableDesktop: false }
       );
+      const allowCloudConnections = options?.allowCloudConnections === true;
       const ctxHeader = await this.deps.buildRuntimeContextHeader(
         bot.org_id,
         billingUserId,
         bot.runtime_space_id,
         {
           requiredModelId,
-          allowCloudConnections: options?.allowCloudConnections === true
+          allowCloudConnections,
+          ...(allowCloudConnections && options?.cloudConnectionUserId
+            ? { cloudConnectionUserId: options.cloudConnectionUserId }
+            : {})
         }
       );
       const headers: Record<string, string> = {

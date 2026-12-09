@@ -68,6 +68,8 @@ export interface LlmExecutionTokenPayload {
   /** Desktop 本地守护进程绑定的登录会话 ID（cc_auth_sessions.id），用于本地长回合续期与吊销联动。 */
   authSessionId?: string;
   allowCloudConnections?: boolean;
+  /** 云端一键连接归属用户 ID（默认等于 userId；群聊 Bot Worker 代执行时指向 Bot 所有者）。 */
+  cloudConnectionUserId?: string;
 }
 
 export interface AuthServiceOptions {
@@ -1817,12 +1819,16 @@ export class AuthService {
     payload: LlmExecutionTokenPayload,
     ttlSec = 900
   ): Promise<string> {
+    const cloudConnectionUserId = payload.cloudConnectionUserId?.trim();
     return new SignJWT({
       orgId: payload.orgId,
       workspaceId: payload.workspaceId,
       sessionId: payload.sessionId ?? null,
       ...(payload.authSessionId ? { authSessionId: payload.authSessionId } : {}),
       allowCloudConnections: payload.allowCloudConnections !== false,
+      ...(cloudConnectionUserId && cloudConnectionUserId !== payload.userId
+        ? { cloudConnectionUserId }
+        : {}),
       purpose: "llm_gateway"
     })
       .setProtectedHeader({ alg: "HS256" })
@@ -1913,12 +1919,19 @@ export class AuthService {
         ? claims.authSessionId.trim()
         : undefined;
     const allowCloudConnections = claims.allowCloudConnections !== false;
+    const cloudConnectionUserId =
+      typeof claims.cloudConnectionUserId === "string" && claims.cloudConnectionUserId.trim()
+        ? claims.cloudConnectionUserId.trim()
+        : undefined;
 
     if (!userId || !orgId || !workspaceId) {
       throw new HttpError(401, "INVALID_LLM_TOKEN", "Malformed LLM gateway token.");
     }
 
     await this.assertUserAndOrgActive(orgId, userId);
+    if (cloudConnectionUserId && cloudConnectionUserId !== userId) {
+      await this.assertUserAndOrgActive(orgId, cloudConnectionUserId);
+    }
 
     return {
       orgId,
@@ -1926,7 +1939,8 @@ export class AuthService {
       workspaceId,
       sessionId,
       ...(authSessionId ? { authSessionId } : {}),
-      allowCloudConnections
+      allowCloudConnections,
+      ...(cloudConnectionUserId ? { cloudConnectionUserId } : {})
     };
   }
 
@@ -1979,6 +1993,10 @@ export class AuthService {
         ? claims.authSessionId.trim()
         : undefined;
     const allowCloudConnections = claims.allowCloudConnections !== false;
+    const cloudConnectionUserId =
+      typeof claims.cloudConnectionUserId === "string" && claims.cloudConnectionUserId.trim()
+        ? claims.cloudConnectionUserId.trim()
+        : undefined;
 
     if (!userId || !orgId || !workspaceId) {
       throw new HttpError(401, "INVALID_LLM_TOKEN", "Malformed LLM gateway token.");
@@ -1990,6 +2008,9 @@ export class AuthService {
     if (userRes.rows[0]?.status !== "active") {
       throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
     }
+    if (cloudConnectionUserId && cloudConnectionUserId !== userId) {
+      await this.assertUserAndOrgActive(orgId, cloudConnectionUserId);
+    }
     if (authSessionId) {
       await this.assertAuthSessionActive(userId, authSessionId);
     }
@@ -2000,7 +2021,8 @@ export class AuthService {
       workspaceId,
       sessionId,
       ...(authSessionId ? { authSessionId } : {}),
-      allowCloudConnections
+      allowCloudConnections,
+      ...(cloudConnectionUserId ? { cloudConnectionUserId } : {})
     };
   }
 

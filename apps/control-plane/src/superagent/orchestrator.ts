@@ -105,7 +105,11 @@ export interface SuperagentOrchestratorOptions {
     orgId: string,
     userId: string,
     workspaceId: string,
-    opts?: { requiredModelId?: string; allowCloudConnections?: boolean }
+    opts?: {
+      requiredModelId?: string;
+      allowCloudConnections?: boolean;
+      cloudConnectionUserId?: string;
+    }
   ) => Promise<string>;
   /** 供沙箱内运行中的 Bot Router/Worker 按需安全续期短期 LLM 执行令牌。 */
   issueBotExecutionToken?: (input: {
@@ -113,6 +117,7 @@ export interface SuperagentOrchestratorOptions {
     userId: string;
     workspaceId: string;
     allowCloudConnections: boolean;
+    cloudConnectionUserId?: string;
   }) => Promise<SuperagentTokenRefreshResponse>;
   resolveUserCloudConnections?: (orgId: string, userId: string) => Promise<McpServerConfig[]>;
   resolveOwnerCloudConnectionHints?: (
@@ -511,10 +516,7 @@ export class SuperagentOrchestrator {
           .map((i) => `input:${i.id}`);
 
         const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
-        const workerConns = await this.resolveBotWorkerConnections(bot, repo, ticket, [
-          originTrigger,
-          ...batchTriggers
-        ]);
+        const workerConns = await this.resolveBotWorkerConnections(bot);
         await this.sandboxClient.launchWorker(
           bot,
           billingUserId,
@@ -533,7 +535,12 @@ export class SuperagentOrchestrator {
             ...(untakenIds.length ? { removeInboxIds: untakenIds } : {})
           },
           hasHumanWaiting,
-          { allowCloudConnections: workerConns.allowCloudConnections }
+          {
+            allowCloudConnections: workerConns.allowCloudConnections,
+            ...(workerConns.cloudConnectionUserId
+              ? { cloudConnectionUserId: workerConns.cloudConnectionUserId }
+              : {})
+          }
         );
       },
       onExhausted: async (botId, _key, payload, error) => {
@@ -626,12 +633,7 @@ export class SuperagentOrchestrator {
 
         try {
           const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
-          const workerConns = await this.resolveBotWorkerConnections(
-            bot,
-            repo,
-            ticket,
-            rawTriggers
-          );
+          const workerConns = await this.resolveBotWorkerConnections(bot);
           await this.sandboxClient.deliverToWorker(
             bot,
             billingUserId,
@@ -646,7 +648,12 @@ export class SuperagentOrchestrator {
                 : {})
             },
             humanPriority,
-            { allowCloudConnections: workerConns.allowCloudConnections }
+            {
+              allowCloudConnections: workerConns.allowCloudConnections,
+              ...(workerConns.cloudConnectionUserId
+                ? { cloudConnectionUserId: workerConns.cloudConnectionUserId }
+                : {})
+            }
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -723,69 +730,21 @@ export class SuperagentOrchestrator {
   }
 
   /**
-   * 仅当任务归属于 Bot 所有者本人、该 Bot 已开启「共享我的连接」、来源为本人私聊且工单内无其他人类成员参与时，
-   * 注入所有者云端连接；群聊（即便由本人发起）、关闭开关的 Bot 或非所有者触发/跟进的任务一律不注入，防止越权使用或通过群聊外泄凭证。
+   * 当该 Bot 开启「共享我的连接」（allow_owner_connections !== false）时，向 Worker 注入创建者的已启用云端连接；
+   * 群聊与私聊享有完全一致的云端连接与工具权限，仅在关闭开关或创建者未配置连接时不注入。
    * @author ding.shichen
    */
   private async resolveBotWorkerConnections(
-    bot: BotRow,
-    repo: Repositories,
-    ticket: Ticket,
-    knownTriggers: readonly Trigger[] = []
-  ): Promise<{ allowCloudConnections: boolean; connections: SandboxCloudConnection[] }> {
+    bot: BotRow
+  ): Promise<{
+    allowCloudConnections: boolean;
+    connections: SandboxCloudConnection[];
+    cloudConnectionUserId?: string;
+  }> {
     const ownerId = bot.owner_user_id?.trim();
-    if (bot.allow_owner_connections === false) {
+    if (bot.allow_owner_connections === false || !ownerId) {
       return { allowCloudConnections: false, connections: [] };
     }
-    if (!ownerId || ticket.mandate.actor.id !== ownerId) {
-      return { allowCloudConnections: false, connections: [] };
-    }
-
-    const triggersToInspect: Trigger[] = [...knownTriggers];
-    const checkedIds = new Set(knownTriggers.map((t) => t.id));
-    if (ticket.origin.triggerId && !checkedIds.has(ticket.origin.triggerId)) {
-      checkedIds.add(ticket.origin.triggerId);
-      const originTrig = await repo.triggers.get(ticket.origin.triggerId);
-      if (originTrig) triggersToInspect.push(originTrig);
-    }
-    for (const input of ticket.inputs) {
-      if (input.kind !== "trigger" || checkedIds.has(input.triggerId)) continue;
-      checkedIds.add(input.triggerId);
-      const trig = await repo.triggers.get(input.triggerId);
-      if (trig) triggersToInspect.push(trig);
-    }
-
-    const chatSessionIds = new Set<string>();
-    for (const trig of triggersToInspect) {
-      if (trig.human && trig.actor.id !== ownerId) {
-        return { allowCloudConnections: false, connections: [] };
-      }
-      if (trig.channel?.source === "chat") {
-        const sid = trig.channel.address?.sessionId?.trim();
-        if (!sid || sid !== bot.dm_session_id) {
-          return { allowCloudConnections: false, connections: [] };
-        }
-        chatSessionIds.add(sid);
-      }
-    }
-
-    if (chatSessionIds.size > 0) {
-      const sessRes = await this.db.query<{ id: string; kind: string; owner_user_id: string }>(
-        `SELECT id, kind, owner_user_id
-         FROM cc_cloud_sessions
-         WHERE org_id = $1 AND id = ANY($2::text[])`,
-        [bot.org_id, Array.from(chatSessionIds)]
-      );
-      if (sessRes.rows.length !== chatSessionIds.size) {
-        return { allowCloudConnections: false, connections: [] };
-      }
-      for (const row of sessRes.rows) {
-        if (row.kind !== "bot_dm" || row.owner_user_id !== ownerId) {
-          return { allowCloudConnections: false, connections: [] };
-        }
-      }
-    }
-
     if (!this.options.resolveUserCloudConnections) {
       return { allowCloudConnections: false, connections: [] };
     }
@@ -817,7 +776,8 @@ export class SuperagentOrchestrator {
     }
     return {
       allowCloudConnections: connections.length > 0,
-      connections
+      connections,
+      ...(connections.length > 0 ? { cloudConnectionUserId: ownerId } : {})
     };
   }
 
@@ -1367,12 +1327,15 @@ export class SuperagentOrchestrator {
     }
 
     const billingUserId = ticket.mandate.actor.id || bot.owner_user_id;
-    const workerConns = await this.resolveBotWorkerConnections(bot, repo, ticket);
+    const workerConns = await this.resolveBotWorkerConnections(bot);
     return this.options.issueBotExecutionToken({
       orgId: bot.org_id,
       userId: billingUserId,
       workspaceId: bot.runtime_space_id,
-      allowCloudConnections: workerConns.allowCloudConnections
+      allowCloudConnections: workerConns.allowCloudConnections,
+      ...(workerConns.cloudConnectionUserId
+        ? { cloudConnectionUserId: workerConns.cloudConnectionUserId }
+        : {})
     });
   }
 
