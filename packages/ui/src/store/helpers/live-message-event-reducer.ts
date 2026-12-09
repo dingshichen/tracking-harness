@@ -2,6 +2,7 @@ import {
   classifyLibraryCategoryFromPath,
   collapseLatestFinalFiles,
   isExcludedLibraryFilePath,
+  normalizeClarifyingQuestions,
   normalizeLibraryFilePath,
   type HarnessEventEnvelope,
   type PermissionMode,
@@ -563,7 +564,7 @@ export function reduceLiveMessageAndStatusEvent(
             interruptId: ev.interruptId,
             title: ev.title,
             description: ev.description,
-            questions: ev.questions
+            questions: normalizeClarifyingQuestions(ev.questions)
           };
           break;
         case "session.permission_mode_changed":

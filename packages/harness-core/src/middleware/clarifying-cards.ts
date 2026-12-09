@@ -2,7 +2,10 @@ import { tool } from "@langchain/core/tools";
 import { interrupt } from "@langchain/langgraph";
 import { createMiddleware } from "langchain";
 import { z } from "zod";
-import type { ClarifyingQuestion } from "@tracking-harness/protocol";
+import {
+  normalizeClarifyingQuestions,
+  type ClarifyingQuestion
+} from "@tracking-harness/protocol";
 
 const ClarifyingInputSchema = z.object({
   title: z.string().describe("Short heading for the clarifying card"),
@@ -48,7 +51,7 @@ export function createClarifyingCardMiddleware() {
         kind: "clarification",
         title: input.title,
         description: input.description,
-        questions: input.questions
+        questions: normalizeClarifyingQuestions(input.questions)
       };
       const answers = interrupt(payload);
       return JSON.stringify({
