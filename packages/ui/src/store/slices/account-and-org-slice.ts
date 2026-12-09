@@ -1,7 +1,8 @@
 import type {
   HarnessEventEnvelope,
   MessageSender,
-  UpdateMyProfileInput
+  UpdateMyProfileInput,
+  UsageDashboardStats
 } from "@tracking-harness/protocol";
 import {
   clearBotAvatarCache,
@@ -41,15 +42,41 @@ type AccountAndOrgSliceKeys =
   | "localUsageSummary"
   | "localUsageHeatmap"
   | "accountUsageLoading"
+  | "accountUsageDetailsLoading"
   | "accountUsageError"
   | "orgMembers"
   | "loadAccountUsageData"
+  | "loadAccountUsageDetails"
   | "selectHeatmapDate"
   | "switchOrganization"
   | "revokeAuthSession"
   | "updateMyDisplayName"
   | "updateMyProfile"
   | "uploadUserAvatar";
+
+function createEmptyUsageDashboard(range: "today" | "7d" | "30d"): UsageDashboardStats {
+  const now = new Date().toISOString();
+  return {
+    range,
+    from: now,
+    to: now,
+    totals: {
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      costUsd: 0,
+      orgCostUsd: 0,
+      personalByokCostUsd: 0,
+      orgTokens: 0,
+      personalByokTokens: 0
+    },
+    byDay: [],
+    byModel: [],
+    byUser: [],
+    byWorkspace: []
+  };
+}
 
 export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys> = (set, get) => ({
   myUsageRange: "30d",
@@ -78,6 +105,8 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
 
   accountUsageLoading: false,
 
+  accountUsageDetailsLoading: false,
+
   accountUsageError: null,
 
   orgMembers: [],
@@ -88,42 +117,28 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     const targetRange = range ?? get().myUsageRange ?? "30d";
     const tz = getBrowserTimeZone();
     const reqSeq = ++storeRuntime.accountUsageReqSeq;
+    const detailsReqSeq = ++storeRuntime.accountUsageDetailsReqSeq;
     set({
       myUsageRange: targetRange,
       accountUsageLoading: true,
       accountUsageError: null
     });
     try {
+      const fetchMyUsage =
+        typeof controlCenterClient.getMyUsage === "function"
+          ? controlCenterClient.getMyUsage(targetRange)
+          : Promise.resolve({ dashboard: createEmptyUsageDashboard(targetRange), logs: [] });
+      const fetchLocalSummary =
+        executionMode === "local-daemon" && connected
+          ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
+          : Promise.resolve(null);
+
       const [meRes, usageRes, heatmapRes, quotasRes, sessionsRes, localUsageRes, localHeatmapRes] =
         await Promise.all([
           typeof controlCenterClient.getMe === "function"
             ? controlCenterClient.getMe().catch(() => null)
             : Promise.resolve(null),
-          typeof controlCenterClient.getMyUsage === "function"
-            ? controlCenterClient.getMyUsage(targetRange)
-            : Promise.resolve({
-                dashboard: {
-                  range: targetRange,
-                  from: new Date().toISOString(),
-                  to: new Date().toISOString(),
-                  totals: {
-                    requests: 0,
-                    inputTokens: 0,
-                    outputTokens: 0,
-                    totalTokens: 0,
-                    costUsd: 0,
-                    orgCostUsd: 0,
-                    personalByokCostUsd: 0,
-                    orgTokens: 0,
-                    personalByokTokens: 0
-                  },
-                  byDay: [],
-                  byModel: [],
-                  byUser: [],
-                  byWorkspace: []
-                },
-                logs: []
-              }),
+          fetchMyUsage,
           typeof controlCenterClient.getMyUsageHeatmap === "function"
             ? controlCenterClient.getMyUsageHeatmap(tz).catch(() => null)
             : Promise.resolve(null),
@@ -133,14 +148,13 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
           typeof controlCenterClient.listMySessions === "function"
             ? controlCenterClient.listMySessions()
             : Promise.resolve([]),
-          executionMode === "local-daemon" && connected
-            ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
-            : Promise.resolve(null),
+          fetchLocalSummary,
           executionMode === "local-daemon" && connected
             ? client.call("usage.localHeatmap", { timezone: tz }).catch(() => null)
             : Promise.resolve(null)
         ]);
       if (reqSeq !== storeRuntime.accountUsageReqSeq) return;
+      const shouldApplyDetails = detailsReqSeq === storeRuntime.accountUsageDetailsReqSeq;
       set((s) => ({
         ...(meRes
           ? {
@@ -151,13 +165,18 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
               currentSessionId: meRes.currentSessionId ?? null
             }
           : {}),
-        myUsageDashboard: usageRes.dashboard,
+        ...(shouldApplyDetails
+          ? {
+              myUsageDashboard: usageRes.dashboard,
+              myUsageLogs: usageRes.logs,
+              localUsageSummary:
+                executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
+              accountUsageDetailsLoading: false
+            }
+          : {}),
         myUsageHeatmap: heatmapRes ?? s.myUsageHeatmap,
-        myUsageLogs: usageRes.logs,
         myQuotas: quotasRes,
         myAuthSessions: sessionsRes,
-        localUsageSummary:
-          executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
         localUsageHeatmap:
           executionMode === "local-daemon" ? (localHeatmapRes ?? s.localUsageHeatmap) : null,
         accountUsageLoading: false,
@@ -167,6 +186,46 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
       if (reqSeq !== storeRuntime.accountUsageReqSeq) return;
       set({
         accountUsageLoading: false,
+        ...(detailsReqSeq === storeRuntime.accountUsageDetailsReqSeq
+          ? { accountUsageDetailsLoading: false }
+          : {}),
+        accountUsageError: err instanceof Error ? err.message : String(err)
+      });
+    }
+  },
+
+  loadAccountUsageDetails: async (range) => {
+    const { controlCenterClient, client, executionMode, connected } = get();
+    if (!controlCenterClient.getAccessToken()) return;
+    const targetRange = range ?? get().myUsageRange ?? "30d";
+    const detailsReqSeq = ++storeRuntime.accountUsageDetailsReqSeq;
+    set({
+      myUsageRange: targetRange,
+      accountUsageDetailsLoading: true,
+      accountUsageError: null
+    });
+    try {
+      const [usageRes, localUsageRes] = await Promise.all([
+        typeof controlCenterClient.getMyUsage === "function"
+          ? controlCenterClient.getMyUsage(targetRange)
+          : Promise.resolve({ dashboard: createEmptyUsageDashboard(targetRange), logs: [] }),
+        executionMode === "local-daemon" && connected
+          ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
+          : Promise.resolve(null)
+      ]);
+      if (detailsReqSeq !== storeRuntime.accountUsageDetailsReqSeq) return;
+      set((s) => ({
+        myUsageDashboard: usageRes.dashboard,
+        myUsageLogs: usageRes.logs,
+        localUsageSummary:
+          executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
+        accountUsageDetailsLoading: false,
+        accountUsageError: null
+      }));
+    } catch (err) {
+      if (detailsReqSeq !== storeRuntime.accountUsageDetailsReqSeq) return;
+      set({
+        accountUsageDetailsLoading: false,
         accountUsageError: err instanceof Error ? err.message : String(err)
       });
     }
@@ -239,6 +298,8 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     });
 
     clearCloudSessionBuckets();
+    storeRuntime.accountUsageReqSeq += 1;
+    storeRuntime.accountUsageDetailsReqSeq += 1;
     storeRuntime.heatmapDateLogsSeq += 1;
 
     if (executionMode === "cloud") {
@@ -267,6 +328,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
       selectedDateLogs: [],
       selectedDateLogsLoading: false,
       selectedDateLogsError: null,
+      accountUsageDetailsLoading: false,
       myQuotas: [],
       shareModalOpen: false,
       shareTargetArtifactId: null,

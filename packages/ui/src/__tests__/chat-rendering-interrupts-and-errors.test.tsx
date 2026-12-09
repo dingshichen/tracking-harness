@@ -1486,6 +1486,442 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(container.querySelector('[data-tool-name="write_file"][data-tool-status="error"]')).toBeTruthy();
   });
 
+  it("过程合并摘要在中间步骤失败后继续运行或成功完成时不再粘滞显示失败，仅在展开列表中保留失败标记 (#483)", () => {
+    const sess = makeSessionSummary("sess-483-mid-fail", "Mid Failure Recovery");
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "running",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 中间 task 子任务失败后，当前正在执行后续 ls：摘要跟当前动作走，不被更早失败盖住
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 1,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:00.000Z",
+        event: { type: "message.user", messageId: "u-483-ok", content: "Inspect repo", attachments: [] }
+      });
+      apply({
+        seq: 2,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:01.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-sub-fail",
+          toolName: "task",
+          args: { description: "探索代码结构" },
+          category: "system"
+        }
+      });
+      apply({
+        seq: 3,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:02.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-sub-fail",
+          toolName: "task",
+          result: "Subagent timeout while scanning workspace",
+          durationMs: 120,
+          isError: true
+        }
+      });
+      apply({
+        seq: 4,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:03.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-ls",
+          toolName: "ls",
+          args: { path: "." },
+          category: "filesystem"
+        }
+      });
+    });
+
+    const liveBar = screen.getByTestId("agent-activity-bar");
+    const liveToggle = screen.getByTestId("agent-activity-toggle");
+    expect(liveBar.getAttribute("data-activity-state")).toBe("running");
+    expect(liveBar.getAttribute("data-activity-error")).toBeNull();
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("正在浏览目录 .");
+    expect(liveToggle.className).not.toContain("text-diff-del-fg");
+    expect(liveToggle.querySelector("svg.animate-spin")).toBeTruthy();
+    expect(liveToggle.querySelector("svg.text-diff-del-fg")).toBeNull();
+
+    // 2. 后续步骤陆续成功并结束本段：合并摘要按成功动作展示，不显示「步骤执行失败」、不标红、无警告图标
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 5,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:04.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-ls",
+          toolName: "ls",
+          result: "packages/\napps/",
+          durationMs: 15,
+          isError: false
+        }
+      });
+      apply({
+        seq: 6,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:05.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-todos",
+          toolName: "write_todos",
+          args: { todos: [{ id: "1", content: "检查文件", status: "in_progress" }] },
+          category: "system"
+        }
+      });
+      apply({
+        seq: 7,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:06.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-todos",
+          toolName: "write_todos",
+          result: "ok",
+          durationMs: 10,
+          isError: false
+        }
+      });
+      apply({
+        seq: 8,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:07.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-glob",
+          toolName: "glob",
+          args: { pattern: "packages/**/*.tsx" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 9,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:08.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-glob",
+          toolName: "glob",
+          result: "packages/ui/src/components/AgentActivityBar.tsx",
+          durationMs: 18,
+          isError: false
+        }
+      });
+      apply({
+        seq: 10,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:09.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast_run-483-ok",
+          content: "已完成目录检查与文件定位。"
+        }
+      });
+      apply({
+        seq: 11,
+        sessionId: sess.id,
+        runId: "run-483-ok",
+        timestamp: "2026-12-09T09:00:10.000Z",
+        event: { type: "session.status", status: "idle" }
+      });
+    });
+
+    const doneBar = screen.getByTestId("agent-activity-bar");
+    const doneToggle = screen.getByTestId("agent-activity-toggle");
+    expect(doneBar.getAttribute("data-activity-state")).toBe("complete");
+    expect(doneBar.getAttribute("data-activity-error")).toBeNull();
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe(
+      "浏览了目录 · 更新了执行计划 · 匹配了文件"
+    );
+    expect(doneToggle.className).not.toContain("text-diff-del-fg");
+    expect(doneToggle.querySelector("svg.text-diff-del-fg")).toBeNull();
+
+    // 3. 展开步骤列表：失败的子任务仍保留失败标记，且可点开查看错误输出；后续步骤保持成功态
+    fireEvent.click(doneToggle);
+    const failedStep = container.querySelector('[data-tool-call-id="tc-483-sub-fail"]') as HTMLElement;
+    expect(failedStep).toBeTruthy();
+    expect(failedStep.getAttribute("data-tool-status")).toBe("error");
+    expect(within(failedStep).getByTestId("tool-call-failed-badge").textContent).toBe("失败");
+
+    fireEvent.click(within(failedStep).getByRole("button"));
+    expect(within(failedStep).getByTestId("tool-call-error-output").textContent).toContain(
+      "Subagent timeout while scanning workspace"
+    );
+
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-ls"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-todos"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-glob"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+  });
+
+  it("过程合并摘要仅在整段最终停在失败上时显示失败态并反映末尾失败步骤 (#483)", () => {
+    const sess = makeSessionSummary("sess-483-term-fail", "Terminal Failure");
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      viewDensity: "normal",
+      settings: makeMockSettings(),
+      lastSeenSeq: 0
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 1. 中间 task 失败 -> ls 成功 -> 最终 write_file 失败收尾：摘要报最终停在的失败而非更早失败
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 1,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:00.000Z",
+        event: { type: "message.user", messageId: "u-483-t1", content: "Write output", attachments: [] }
+      });
+      apply({
+        seq: 2,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:01.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-t1-sub",
+          toolName: "task",
+          args: { description: "前期分析" },
+          category: "system"
+        }
+      });
+      apply({
+        seq: 3,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:02.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-t1-sub",
+          toolName: "task",
+          result: "Subtask failed early",
+          durationMs: 40,
+          isError: true
+        }
+      });
+      apply({
+        seq: 4,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:03.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-t1-ls",
+          toolName: "ls",
+          args: { path: "/readonly" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 5,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:04.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-t1-ls",
+          toolName: "ls",
+          result: "out.txt",
+          durationMs: 12,
+          isError: false
+        }
+      });
+      apply({
+        seq: 6,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:05.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-t1-write",
+          toolName: "write_file",
+          args: { file_path: "/readonly/out.txt", content: "x" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 7,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:06.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-t1-write",
+          toolName: "write_file",
+          result: "Error: EACCES permission denied",
+          durationMs: 15,
+          isError: true
+        }
+      });
+      apply({
+        seq: 8,
+        sessionId: sess.id,
+        runId: "run-483-term-1",
+        timestamp: "2026-12-09T09:10:07.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast_run-483-term-1",
+          content: "写入失败，请检查权限。"
+        }
+      });
+    });
+
+    const termBar = screen.getByTestId("agent-activity-bar");
+    const termToggle = screen.getByTestId("agent-activity-toggle");
+    expect(termBar.getAttribute("data-activity-error")).toBe("true");
+    expect(screen.getByTestId("agent-activity-label").textContent).toBe("写入 readonly/out.txt 失败");
+    expect(termToggle.className).toContain("text-diff-del-fg");
+    expect(termToggle.querySelector("svg.text-diff-del-fg")).toBeTruthy();
+
+    fireEvent.click(termToggle);
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-t1-sub"]')?.getAttribute("data-tool-status")
+    ).toBe("error");
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-t1-ls"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-t1-write"]')?.getAttribute("data-tool-status")
+    ).toBe("error");
+
+    // 2. 末尾连续两步均失败收尾时，摘要聚合末尾连续失败数量
+    act(() => {
+      const apply = useHarnessStore.getState().applyEventEnvelope;
+      apply({
+        seq: 9,
+        sessionId: sess.id,
+        runId: "run-483-term-2",
+        timestamp: "2026-12-09T09:11:00.000Z",
+        event: { type: "message.user", messageId: "u-483-t2", content: "Retry both", attachments: [] }
+      });
+      apply({
+        seq: 10,
+        sessionId: sess.id,
+        runId: "run-483-term-2",
+        timestamp: "2026-12-09T09:11:01.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-t2-read",
+          toolName: "read_file",
+          args: { file_path: "/readonly/missing.txt" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 11,
+        sessionId: sess.id,
+        runId: "run-483-term-2",
+        timestamp: "2026-12-09T09:11:02.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-t2-read",
+          toolName: "read_file",
+          result: "ENOENT",
+          durationMs: 8,
+          isError: true
+        }
+      });
+      apply({
+        seq: 12,
+        sessionId: sess.id,
+        runId: "run-483-term-2",
+        timestamp: "2026-12-09T09:11:03.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc-483-t2-write",
+          toolName: "write_file",
+          args: { file_path: "/readonly/out.txt", content: "y" },
+          category: "filesystem"
+        }
+      });
+      apply({
+        seq: 13,
+        sessionId: sess.id,
+        runId: "run-483-term-2",
+        timestamp: "2026-12-09T09:11:04.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc-483-t2-write",
+          toolName: "write_file",
+          result: "EACCES",
+          durationMs: 9,
+          isError: true
+        }
+      });
+      apply({
+        seq: 14,
+        sessionId: sess.id,
+        runId: "run-483-term-2",
+        timestamp: "2026-12-09T09:11:05.000Z",
+        event: {
+          type: "message.completed",
+          messageId: "ast_run-483-term-2",
+          content: "两步均失败。"
+        }
+      });
+    });
+
+    const allBars = screen.getAllByTestId("agent-activity-bar");
+    const lastBar = allBars[allBars.length - 1]!;
+    expect(lastBar.getAttribute("data-activity-error")).toBe("true");
+    expect(within(lastBar).getByTestId("agent-activity-label").textContent).toBe(
+      "写入 readonly/out.txt 失败 等 2 项异常"
+    );
+  });
+
   it("session.send RPC 失败时保留 pendingAttachments 与输入文本，并展示明确 Toast 与错误卡片", async () => {
     const sess = makeSessionSummary("sess-64-send-fail", "Send Failure");
     const att = makeAttachment("att-64-1", "diagnostic-log.txt");

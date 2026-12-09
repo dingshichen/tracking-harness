@@ -355,6 +355,7 @@ export const UNAUTHENTICATED_AUTH_RESET = {
   localUsageSummary: null as LocalUsageSummary | null,
   localUsageHeatmap: null as LocalUsageHeatmap | null,
   accountUsageLoading: false,
+  accountUsageDetailsLoading: false,
   accountUsageError: null as string | null,
   shareModalOpen: false,
   shareTargetArtifactId: null as string | null,

@@ -296,6 +296,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       localUsageSummary: null,
       localUsageHeatmap: null,
       accountUsageLoading: false,
+      accountUsageDetailsLoading: false,
       accountUsageError: null,
       settingsModalOpen: false,
       settingsFocusSection: null,
@@ -431,7 +432,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         ]
       }));
     const todayKey = new Date().toISOString().slice(0, 10);
-    vi.spyOn(ControlCenterClient.prototype, "getMyUsageHeatmap").mockResolvedValue({
+    const getHeatmapSpy = vi.spyOn(ControlCenterClient.prototype, "getMyUsageHeatmap").mockResolvedValue({
       timezone: "UTC",
       earliestDate: todayKey,
       days: [
@@ -448,7 +449,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
         }
       ]
     });
-    vi.spyOn(ControlCenterClient.prototype, "getMyQuotas").mockResolvedValue([
+    const getQuotasSpy = vi.spyOn(ControlCenterClient.prototype, "getMyQuotas").mockResolvedValue([
       {
         quotaId: "q-monthly",
         targetType: "org",
@@ -760,27 +761,42 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();
     });
 
-    // 2b. 切换到「用量与配额」菜单，验证热力图 2×2 KPI、配额、桌面端本地供应商明细一致、无明文令牌泄漏
+    // 2b. 切换到「用量与配额」菜单，验证三层顺序、单行 KPI、配额、桌面端本地模型明细一致、无明文令牌泄漏
     fireEvent.click(within(dialog).getByTestId("settings-nav-usage"));
     await waitFor(() => {
       expect(within(dialog).getByTestId("usage-heatmap-section")).toBeTruthy();
       expect(within(dialog).getByTestId("heatmap-kpi-requests").textContent).toBe("6");
     });
+    const quotaLayer = within(dialog).getByTestId("usage-quotas-section");
+    const overviewLayer = within(dialog).getByTestId("usage-heatmap-section");
+    const detailsLayer = within(dialog).getByTestId("usage-details-section");
+    expect(quotaLayer.compareDocumentPosition(overviewLayer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(overviewLayer.compareDocumentPosition(detailsLayer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
     expect(within(dialog).getByTestId("heatmap-kpi-cost").textContent).toBe("$0.16");
     expect(within(dialog).getByTestId("heatmap-kpi-real-tokens").textContent).toBe("5.1k");
     expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("已用 15%");
-    expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("Local Llama");
+    const localCard = within(dialog).getByTestId("local-direct-usage-card");
+    expect(localCard.textContent).toContain("Local Llama");
     expect(within(dialog).getByTestId("local-direct-usage-summary").textContent).toContain("直连 900 · Mock 0");
-    expect(within(dialog).getByTestId("local-direct-usage-card").textContent).toContain("不计 USD 费用");
+    expect(localCard.textContent).not.toContain("不计 USD");
+    expect(localCard.textContent).not.toContain("不适用");
+    expect(
+      Array.from(localCard.querySelectorAll("thead th")).map((th) => th.textContent?.trim())
+    ).toEqual(["模型", "来源", "轮次", "Token"]);
     expect(dialog.textContent).not.toContain("jwt-initial-secret");
     expect(dialog.textContent).not.toContain("rt-initial-secret");
 
-    // 3. 切换时间范围到 Today
+    // 3. 切换明细时间范围到 Today，仅重拉明细且不重拉配额与热力图
+    const quotasCallsBeforeRange = getQuotasSpy.mock.calls.length;
+    const heatmapCallsBeforeRange = getHeatmapSpy.mock.calls.length;
     fireEvent.click(within(dialog).getByTestId("usage-range-today"));
     await waitFor(() => {
       expect(getUsageSpy).toHaveBeenCalledWith("today");
       expect(within(dialog).getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-org");
     });
+    expect(getQuotasSpy.mock.calls.length).toBe(quotasCallsBeforeRange);
+    expect(getHeatmapSpy.mock.calls.length).toBe(heatmapCallsBeforeRange);
 
     // 4. 切回「账户与安全」切换组织调用 refreshWithToken(..., "org-2")
     fireEvent.click(within(dialog).getByTestId("settings-nav-account"));
@@ -1045,5 +1061,224 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     expect(modalMeta.className).toContain("flex-wrap");
     expect(modalActions.className).toContain("ml-auto");
     expect(modalActions.className).toContain("shrink-0");
+  });
+
+  it("Issue #478: 无配额时安静隐藏配额层，点击热力日期仅切当日请求且不触发高亮横幅", async () => {
+    const now = new Date().toISOString();
+    const todayKey = now.slice(0, 10);
+    const getUsageSpy = vi
+      .spyOn(ControlCenterClient.prototype, "getMyUsage")
+      .mockImplementation(async (range) => ({
+        dashboard: {
+          range: range ?? "30d",
+          from: now,
+          to: now,
+          totals: {
+            requests: 2,
+            inputTokens: 400,
+            outputTokens: 200,
+            totalTokens: 600,
+            costUsd: 0.02,
+            orgCostUsd: 0.02,
+            personalByokCostUsd: 0,
+            orgTokens: 600,
+            personalByokTokens: 0
+          },
+          byUser: [],
+          byModel: [
+            {
+              key: "openai:gpt-5-range",
+              label: range === "7d" ? "GPT-5 7D" : "GPT-5 30D",
+              requests: 2,
+              totalTokens: 600,
+              costUsd: 0.02
+            }
+          ],
+          byWorkspace: [],
+          byDay: []
+        },
+        logs: [
+          {
+            id: "range-log-1",
+            requestId: "req-range-1",
+            orgId: "org-1",
+            userId: "u-478",
+            workspaceId: "ws-1",
+            providerId: "p-1",
+            modelId: "m-1",
+            providerType: "openai",
+            modelKey: "gpt-5-range-log",
+            billingSource: "org",
+            callSource: "interactive",
+            inputTokens: 400,
+            outputTokens: 200,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 600,
+            costUsd: 0.02,
+            latencyMs: 100,
+            httpStatus: 200,
+            status: "ok",
+            createdAt: now
+          }
+        ]
+      }));
+    const getLogsByDateSpy = vi
+      .spyOn(ControlCenterClient.prototype, "getMyUsageLogsByDate")
+      .mockResolvedValue({
+        items: [
+          {
+            id: "day-478-1",
+            requestId: "req-day-478",
+            orgId: "org-1",
+            userId: "u-478",
+            workspaceId: "ws-1",
+            providerId: "p-1",
+            modelId: "m-1",
+            providerType: "openai",
+            modelKey: "gpt-5-day-only",
+            billingSource: "org",
+            callSource: "interactive",
+            inputTokens: 150,
+            outputTokens: 50,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 200,
+            costUsd: 0.01,
+            latencyMs: 90,
+            httpStatus: 200,
+            status: "ok",
+            createdAt: now
+          }
+        ],
+        total: 1
+      });
+
+    const ccClient = useHarnessStore.getState().controlCenterClient;
+    ccClient.setTokens("jwt-478", "rt-478");
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      currentUser: {
+        id: "u-478",
+        email: "u478@acme.dev",
+        displayName: "U478",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      myQuotas: [
+        {
+          quotaId: "q-unlimited",
+          targetType: "org",
+          targetId: "org-1",
+          period: "daily",
+          usedCostUsd: 0.5,
+          maxCostUsd: null,
+          usedTokens: 1000,
+          maxTotalTokens: null,
+          utilizationRatio: 0
+        }
+      ],
+      myUsageHeatmap: {
+        timezone: "UTC",
+        earliestDate: todayKey,
+        days: [
+          {
+            date: todayKey,
+            requests: 1,
+            inputTokens: 150,
+            outputTokens: 50,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 200,
+            realTokens: 200,
+            costUsd: 0.01
+          }
+        ]
+      },
+      myUsageDashboard: {
+        range: "30d",
+        from: now,
+        to: now,
+        totals: {
+          requests: 2,
+          inputTokens: 400,
+          outputTokens: 200,
+          totalTokens: 600,
+          costUsd: 0.02,
+          orgCostUsd: 0.02,
+          personalByokCostUsd: 0,
+          orgTokens: 600,
+          personalByokTokens: 0
+        },
+        byUser: [],
+        byModel: [
+          {
+            key: "openai:gpt-5-range",
+            label: "GPT-5 30D",
+            requests: 2,
+            totalTokens: 600,
+            costUsd: 0.02
+          }
+        ],
+        byWorkspace: [],
+        byDay: []
+      },
+      myUsageLogs: [
+        {
+          id: "range-log-1",
+          requestId: "req-range-1",
+          orgId: "org-1",
+          userId: "u-478",
+          workspaceId: "ws-1",
+          providerId: "p-1",
+          modelId: "m-1",
+          providerType: "openai",
+          modelKey: "gpt-5-range-log",
+          billingSource: "org",
+          callSource: "interactive",
+          inputTokens: 400,
+          outputTokens: 200,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 600,
+          costUsd: 0.02,
+          latencyMs: 100,
+          httpStatus: 200,
+          status: "ok",
+          createdAt: now
+        }
+      ]
+    });
+
+    render(<AccountUsageSection mode="usage" />);
+
+    // 1. 无实质额度上限时安静隐藏配额区，不显示虚线空态提示
+    expect(screen.queryByTestId("usage-quotas-section")).toBeNull();
+    expect(screen.queryByText(/显式配额上限/)).toBeNull();
+    expect(screen.getByTestId("usage-heatmap-section")).toBeTruthy();
+    expect(screen.getByTestId("usage-details-section")).toBeTruthy();
+
+    // 2. 点击热力图日期后，仅请求区变为当日请求且无高亮横幅，模型表保持范围数据
+    fireEvent.click(screen.getByTestId(`heatmap-cell-${todayKey}`));
+    await waitFor(() => {
+      expect(getLogsByDateSpy).toHaveBeenCalledWith(todayKey, expect.any(String), 100);
+      expect(screen.getByTestId("gateway-usage-logs-title").textContent).toContain("当日请求");
+      expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-day-only");
+    });
+    expect(screen.queryByTestId("heatmap-selected-date-banner")).toBeNull();
+    expect(screen.getByTestId("gateway-models-section").textContent).toContain("GPT-5 30D");
+
+    // 3. 清除日期后恢复范围切换行为
+    fireEvent.click(screen.getByTestId("clear-heatmap-date-btn"));
+    expect(screen.getByTestId("gateway-usage-logs-title").textContent).toBe("请求列表");
+    expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-range-log");
+
+    fireEvent.click(screen.getByTestId("usage-range-7d"));
+    await waitFor(() => {
+      expect(getUsageSpy).toHaveBeenCalledWith("7d");
+      expect(screen.getByTestId("gateway-models-section").textContent).toContain("GPT-5 7D");
+    });
   });
 });
