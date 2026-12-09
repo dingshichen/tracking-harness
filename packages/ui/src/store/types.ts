@@ -162,6 +162,8 @@ export type UiTimelineSegment =
       toolCallIds: string[];
       startedAt: string;
       completedAt?: string;
+      /** 工具调用插入后，后续新思考增量需自动换段，避免跨轮次思考原文粘连 */
+      reasoningBreakPending?: boolean;
     }
   | {
       id: string;

@@ -165,6 +165,75 @@ export async function runUxBatchFirstScenarios(ctx) {
         }
         const expandedShot = await snap(page35, "35c-quiet-tool-process-expanded.png");
 
+        // 4) #489: 多轮工具思考已分段、展开思考内容按 Markdown 渲染（无 ** / **** 源码露白，保留技术词）
+        if ((await drawer35.locator('[data-testid="agent-reasoning-content"]').count()) > 0) {
+          const toolReasoningCount = await drawer35
+            .locator('[data-testid="agent-reasoning-content"] p')
+            .count();
+          if (toolReasoningCount < 2) {
+            throw new Error(`35 工具前后多轮思考未分段渲染 (#489): pCount=${toolReasoningCount}`);
+          }
+        }
+        await bar35.locator('[data-testid="agent-activity-toggle"]').click();
+        await rpcCloud35("session.updateMode", {
+          sessionId: direct35.id,
+          reasoningEffort: "medium"
+        });
+        await sendPrompt(page35, "[reasoning-markdown] Verify expanded reasoning markdown (#489)");
+        await page35
+          .locator('[data-message-role="assistant"]')
+          .filter({ hasText: "已完成思考内容 Markdown 渲染核对。" })
+          .waitFor({ state: "visible", timeout: 15_000 });
+        const reasoningBar35 = page35
+          .locator('[data-testid="agent-activity-bar"][data-activity-state="complete"]')
+          .last();
+        await reasoningBar35.waitFor({ state: "visible", timeout: 10_000 });
+        const collapsedReasoningLabel = (
+          (await reasoningBar35.locator('[data-testid="agent-activity-label"]').textContent()) || ""
+        ).trim();
+        if (collapsedReasoningLabel.includes("*")) {
+          throw new Error(`35 折叠过程行摘要不应露出星号 (#489): ${collapsedReasoningLabel}`);
+        }
+        await reasoningBar35.locator('[data-testid="agent-activity-toggle"]').click();
+        const reasoningDrawer35 = reasoningBar35.locator('[data-testid="agent-activity-drawer"]');
+        await reasoningDrawer35.waitFor({ state: "visible", timeout: 5_000 });
+        if ((await reasoningDrawer35.locator("pre").count()) !== 0) {
+          throw new Error("35 展开思考抽屉内不应出现 <pre> 标签 (#353/#489)");
+        }
+        const reasoningAudit35 = await reasoningDrawer35
+          .locator('[data-testid="agent-reasoning-content"]')
+          .evaluate((el) => {
+            const clone = el.cloneNode(true);
+            clone.querySelectorAll("code").forEach((node) => node.remove());
+            return {
+              text: el.textContent || "",
+              proseText: clone.textContent || "",
+              strongTexts: Array.from(el.querySelectorAll("strong")).map((s) =>
+                (s.textContent || "").trim()
+              ),
+              codeTexts: Array.from(el.querySelectorAll("code")).map((c) =>
+                (c.textContent || "").trim()
+              ),
+              paragraphCount: el.querySelectorAll("p").length
+            };
+          });
+        if (
+          reasoningAudit35.text.includes("****") ||
+          reasoningAudit35.proseText.includes("*") ||
+          !reasoningAudit35.strongTexts.includes("检查协议层定义") ||
+          !reasoningAudit35.strongTexts.includes("定位渲染入口") ||
+          !reasoningAudit35.strongTexts.includes("核对抽屉样式") ||
+          !reasoningAudit35.codeTexts.includes("reasoning.delta") ||
+          !reasoningAudit35.codeTexts.includes("browser_*") ||
+          !reasoningAudit35.codeTexts.includes("packages/**/*.ts") ||
+          reasoningAudit35.paragraphCount < 5
+        ) {
+          throw new Error(
+            `35 展开思考内容未按可读分段与加粗渲染 (#489): ${JSON.stringify(reasoningAudit35)}`
+          );
+        }
+        const reasoningMarkdownShot = await snap(page35, "35d-reasoning-markdown-expanded.png");
+
         const telemetry35 = await collectDomTelemetry(page35);
         if (
           telemetry35.horizontalOverflowPx > 0 ||
@@ -179,6 +248,7 @@ export async function runUxBatchFirstScenarios(ctx) {
           confirmShot,
           collapsedShot,
           expandedShot,
+          reasoningMarkdownShot,
           telemetry: telemetry35
         };
       } finally {

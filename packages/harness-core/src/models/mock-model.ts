@@ -1636,6 +1636,14 @@ export class DeterministicMockChatModel extends BaseChatModel {
       return { content: "已完成任务处理。" };
     }
 
+    if (lower.includes("[reasoning-markdown]")) {
+      return {
+        reasoning:
+          "**检查协议层定义**\n确认 `reasoning.delta` 与分段归约逻辑。**定位渲染入口****核对抽屉样式**\n展开抽屉后以可读分段与加粗展示，保留 `browser_*` 与 `packages/**/*.ts` 等技术词。",
+        content: "已完成思考内容 Markdown 渲染核对。"
+      };
+    }
+
     const steeringNote = messages.some((m) =>
       extractTextContent(m.content).includes("[User Steering Directive]")
     )

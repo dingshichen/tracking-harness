@@ -40,6 +40,7 @@ import {
   reduceSuperagentEvent,
   canAdoptAssistantPlaceholder,
   appendReasoningToSegments,
+  joinReasoningDelta,
   appendToolToSegments,
   appendTextToSegments,
   finalizeSegmentsOnComplete,
@@ -374,7 +375,7 @@ export function buildMessagesFromEvents(
         break;
       case "reasoning.delta": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
-        msg.reasoning = (msg.reasoning ?? "") + ev.delta;
+        msg.reasoning = joinReasoningDelta(msg.reasoning ?? "", ev.delta);
         msg.segments = appendReasoningToSegments(
           msg.segments,
           ev.delta,

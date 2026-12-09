@@ -35,6 +35,7 @@ import {
   reduceSuperagentEvent,
   canAdoptAssistantPlaceholder,
   appendReasoningToSegments,
+  joinReasoningDelta,
   appendToolToSegments,
   appendTextToSegments,
   finalizeSegmentsOnComplete,
@@ -334,7 +335,7 @@ export function reduceLiveMessageAndStatusEvent(
           const cur = nextMsgs[i]!;
           nextMsgs[i] = {
             ...cur,
-            reasoning: (cur.reasoning ?? "") + ev.delta,
+            reasoning: joinReasoningDelta(cur.reasoning ?? "", ev.delta),
             segments: appendReasoningToSegments(
               cur.segments,
               ev.delta,

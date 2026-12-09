@@ -144,6 +144,131 @@ export function canAdoptAssistantPlaceholder(msg: UiChatMessage | undefined): bo
   return false;
 }
 
+function ensureReasoningParagraphBreak(left: string, right: string): string {
+  if (
+    left.endsWith("\n\n") ||
+    right.startsWith("\n\n") ||
+    (left.endsWith("\n") && right.startsWith("\n"))
+  ) {
+    return left + right;
+  }
+  if (left.endsWith("\n") || right.startsWith("\n")) {
+    return `${left}\n${right}`;
+  }
+  return `${left}\n\n${right}`;
+}
+
+function isInsideUnclosedFence(text: string): boolean {
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const openOrClose = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (!openOrClose) continue;
+    const marker = openOrClose[1]!;
+    const rest = openOrClose[2] ?? "";
+    if (!inFence) {
+      inFence = true;
+      fenceChar = marker[0]!;
+      fenceLen = marker.length;
+    } else if (marker[0] === fenceChar && marker.length >= fenceLen && !rest.trim()) {
+      inFence = false;
+      fenceChar = "";
+      fenceLen = 0;
+    }
+  }
+  return inFence;
+}
+
+function countLineDoubleStars(line: string): number {
+  let count = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === "\\" && i + 1 < line.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let tickLen = 0;
+      while (line[i + tickLen] === "`") tickLen += 1;
+      let j = i + tickLen;
+      let closed = -1;
+      while (j < line.length) {
+        if (line[j] === "`") {
+          let run = 0;
+          while (line[j + run] === "`") run += 1;
+          if (run === tickLen) {
+            closed = j;
+            break;
+          }
+          j += run;
+          continue;
+        }
+        j += 1;
+      }
+      i = closed >= 0 ? closed + tickLen : i + tickLen;
+      continue;
+    }
+    if (line.startsWith("**", i)) {
+      const isGlob = line[i - 1] === "/" || line[i + 2] === "/";
+      if (!isGlob) {
+        count += 1;
+      }
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  return count;
+}
+
+/**
+ * 拼接思考文本增量：在跨工具轮次或相邻 Markdown 小节粘连边界（如 `**` 紧接 `**`、句末标点紧接独立加粗标题）
+ * 自动补足分段换行，防止多个小节粘成 `****`，同时保持常规流式分片与代码块原样拼接。
+ *
+ * @author ding.shichen
+ */
+export function joinReasoningDelta(
+  existing: string,
+  delta: string,
+  forceSectionBreak = false
+): string {
+  if (!delta) return existing;
+  if (!existing) return delta;
+
+  if (forceSectionBreak) {
+    if (/\S/.test(delta) || delta.includes("\n")) {
+      return ensureReasoningParagraphBreak(existing, delta);
+    }
+    return existing + delta;
+  }
+
+  if (isInsideUnclosedFence(existing)) {
+    return existing + delta;
+  }
+
+  // 边界 1：上一段以闭合 `**` 结尾（排除 `/**` glob 与空星号）且新分片直接以开启 `**` 开头
+  if (/[^\s*/]\*\*$/.test(existing)) {
+    if (/^\*\*[^\s*/]/.test(delta)) {
+      return ensureReasoningParagraphBreak(existing, delta);
+    }
+    if (delta === "**") {
+      const lastLine = existing.slice(existing.lastIndexOf("\n") + 1);
+      if (countLineDoubleStars(lastLine) % 2 === 0) {
+        return ensureReasoningParagraphBreak(existing, delta);
+      }
+    }
+  }
+
+  // 边界 2：句末标点直接紧接独立加粗小节标题（整段仅为 `**标题**` 且在行尾或后接换行）
+  if (/[。！？.!?]$/.test(existing) && /^\*\*[^*\n]+\*\*(?:\r?\n|$)/.test(delta)) {
+    return ensureReasoningParagraphBreak(existing, delta);
+  }
+
+  return existing + delta;
+}
+
 export function appendReasoningToSegments(
   segments: UiTimelineSegment[] | undefined,
   delta: string,
@@ -154,9 +279,13 @@ export function appendReasoningToSegments(
   const next = [...(segments ?? [])];
   const last = next[next.length - 1];
   if (last && last.kind === "activity") {
+    const shouldConsumeBreak = Boolean(
+      last.reasoningBreakPending && (/\S/.test(delta) || delta.includes("\n"))
+    );
     next[next.length - 1] = {
       ...last,
-      reasoning: last.reasoning + delta
+      reasoning: joinReasoningDelta(last.reasoning, delta, shouldConsumeBreak),
+      ...(shouldConsumeBreak ? { reasoningBreakPending: false } : {})
     };
     return next;
   }
@@ -184,7 +313,8 @@ export function appendToolToSegments(
   if (last && last.kind === "activity") {
     next[next.length - 1] = {
       ...last,
-      toolCallIds: [...last.toolCallIds, toolCallId]
+      toolCallIds: [...last.toolCallIds, toolCallId],
+      ...(last.reasoning.trim().length > 0 ? { reasoningBreakPending: true } : {})
     };
     return next;
   }
