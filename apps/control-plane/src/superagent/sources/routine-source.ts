@@ -104,7 +104,14 @@ export async function scheduleSuperagentRoutine(deps: {
     runAtIso = new Date(parsedMs).toISOString();
     oneShot = true;
   } else if (deps.delayMinutes !== undefined) {
-    runAtIso = new Date(Date.now() + Math.round(deps.delayMinutes * 60_000)).toISOString();
+    if (!Number.isFinite(deps.delayMinutes) || deps.delayMinutes <= 0) {
+      throw new Error("指定的延迟分钟数 delay_minutes 必须为正数。");
+    }
+    const targetMs = Date.now() + Math.round(deps.delayMinutes * 60_000);
+    if (!Number.isFinite(targetMs) || Number.isNaN(new Date(targetMs).getTime())) {
+      throw new Error("指定的延迟分钟数 delay_minutes 超出有效时间范围。");
+    }
+    runAtIso = new Date(targetMs).toISOString();
     oneShot = true;
   } else {
     throw new Error("请提供 schedule_cron、delay_minutes 或 run_at 之一。");
