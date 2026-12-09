@@ -418,12 +418,21 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         await dialog.locator('[data-testid="settings-nav-usage"]').click();
         await dialog.locator('[data-testid="usage-heatmap-section"]').waitFor({ state: "visible", timeout: 8_000 });
         await dialog.locator('[data-testid="local-direct-usage-card"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.getByText("同步中...").waitFor({ state: "hidden", timeout: 8_000 }).catch(() => {});
         const localRowCount = await dialog.locator('[data-testid="local-direct-usage-card"] tbody tr').count();
         const localCardText = await dialog.locator('[data-testid="local-direct-usage-card"]').innerText();
-        if (!localCardText.includes("不计 USD 费用") || localRowCount < 1) {
-          throw new Error(`Desktop 本地供应商用量分区内容异常 (rows=${localRowCount}): ${localCardText}`);
+        const localHeaders = (await dialog.locator('[data-testid="local-direct-usage-card"] thead th').allInnerTexts()).map((t) => t.trim());
+        if (
+          localRowCount < 1 ||
+          localCardText.includes("不计 USD") ||
+          localCardText.includes("不适用") ||
+          JSON.stringify(localHeaders) !== JSON.stringify(["模型", "来源", "轮次", "Token"])
+        ) {
+          throw new Error(
+            `Desktop 本机模型明细内容或列结构异常 (rows=${localRowCount}, headers=${JSON.stringify(localHeaders)}): ${localCardText}`
+          );
         }
-        // 校验热力图组件在桌面端本地模式下展示来源筛选器，且本地供应商明细汇总与明细表口径严格一致（绝不显示 0 / 0 轮）
+        // 校验热力图组件在桌面端本地模式下展示来源筛选器，且本机模型明细汇总与明细表口径严格一致（绝不显示 0 / 0 轮）
         await dialog.locator('[data-testid="heatmap-source-filter"]').waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="heatmap-source-local"]').waitFor({ state: "visible", timeout: 5_000 });
         const heatmapRealTokens = (await dialog.locator('[data-testid="heatmap-kpi-real-tokens"]').innerText()).trim();
@@ -445,6 +454,8 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         if (!localSummaryText.includes("直连") || !localSummaryText.includes("Mock")) {
           throw new Error(`15l 本地汇总缺少直连/Mock 拆分副文案: summary="${localSummaryText}"`);
         }
+
+        const usagePanelScreenshot = await snap(desktopPage, "15l-desktop-usage-panel.png");
 
         // 触发弹窗内复制 Toast（Issue #137）：验证 Toast 位于弹窗正上方独立安全区且零压盖弹窗顶边
         await dialog.locator('[data-testid="settings-nav-account"]').click();
@@ -499,6 +510,7 @@ export async function runDesktopWorktreeAndCacheScenarios(ctx) {
         const telemetry = await collectDomTelemetry(desktopPage);
         return {
           screenshot,
+          usagePanelScreenshot,
           telemetry,
           dialogTelemetry,
           localCardText,

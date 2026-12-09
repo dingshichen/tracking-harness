@@ -470,6 +470,7 @@ export interface HarnessUiState {
   localUsageSummary: LocalUsageSummary | null;
   localUsageHeatmap: LocalUsageHeatmap | null;
   accountUsageLoading: boolean;
+  accountUsageDetailsLoading: boolean;
   accountUsageError: string | null;
 
   themePreference: ThemePreference;
@@ -661,6 +662,7 @@ export interface HarnessUiState {
   takeoverSessionControl: (sessionId?: string) => Promise<boolean>;
   refreshControlCenterData: () => Promise<void>;
   loadAccountUsageData: (range?: "today" | "7d" | "30d") => Promise<void>;
+  loadAccountUsageDetails: (range?: "today" | "7d" | "30d") => Promise<void>;
   selectHeatmapDate: (date: string | null) => Promise<void>;
   switchOrganization: (orgId: string) => Promise<void>;
   revokeAuthSession: (sessionId: string) => Promise<void>;

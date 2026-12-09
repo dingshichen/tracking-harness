@@ -857,14 +857,56 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         await dialog.locator('[data-testid="heatmap-kpi-real-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="usage-range-7d"]').click();
         await dialog.locator('[data-testid="usage-range-30d"]').click();
+        await dialog.locator('[data-testid="usage-range-30d"][aria-pressed="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByText("同步中...").waitFor({ state: "hidden", timeout: 8_000 }).catch(() => {});
 
         const accountText = await dialog.innerText();
         if (
-          !accountText.includes("用量热力图") ||
+          !accountText.includes("用量概览") ||
+          !accountText.includes("明细") ||
           !accountText.includes("网关模型明细") ||
+          accountText.includes("个人配额与周期明细") ||
+          accountText.includes("最近 53 周的每日用量") ||
+          accountText.includes("当前组织暂未对你的成员身份设置显式配额上限") ||
+          accountText.includes("网关调用计入中控台配额") ||
           accountText.includes(e2eAuth.accessToken)
         ) {
-          throw new Error(`用量看板内容异常或疑似泄露令牌: ${accountText.slice(0, 300)}`);
+          throw new Error(`用量看板内容异常、保留旧教学旁白或疑似泄露令牌: ${accountText.slice(0, 400)}`);
+        }
+        if (
+          (await dialog.locator('[data-testid="heatmap-help-real-tokens"], [data-testid="heatmap-selected-date-banner"]').count()) > 0
+        ) {
+          throw new Error("用量看板不应保留公式问号 tip 或高亮日期筛选横幅 (#478)");
+        }
+
+        // 验证概览 KPI 在 1440px 视口下单行排开
+        const kpiRowCheck = await dialog.evaluate(() => {
+          const items = Array.from(document.querySelectorAll('[data-testid="usage-overview-kpis"] > div'));
+          const tops = items.map((el) => Math.round(el.getBoundingClientRect().top));
+          const maxDiff = tops.length ? Math.max(...tops) - Math.min(...tops) : 999;
+          return { count: items.length, tops, maxDiff };
+        });
+        if (kpiRowCheck.count !== 4 || kpiRowCheck.maxDiff > 2) {
+          throw new Error(`用量概览 KPI 应单行 4 项排开: ${JSON.stringify(kpiRowCheck)}`);
+        }
+
+        // 验证点击热力日期单元格仅切换请求列表为「当日请求」，无高亮横幅，清除后恢复「请求列表」
+        const lastHeatCell = dialog.locator('[data-testid^="heatmap-cell-"]').last();
+        await lastHeatCell.waitFor({ state: "visible", timeout: 5_000 });
+        await lastHeatCell.click();
+        await dialog.locator('[data-testid="clear-heatmap-date-btn"]').waitFor({ state: "visible", timeout: 5_000 });
+        const logsTitleOnDate = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
+        if (!logsTitleOnDate.includes("当日请求")) {
+          throw new Error(`点击热力日期后请求标题应为「当日请求」，实际: "${logsTitleOnDate}"`);
+        }
+        if ((await dialog.locator('[data-testid="heatmap-selected-date-banner"]').count()) > 0) {
+          throw new Error("点击热力日期后不应渲染高亮筛选横幅 (#478)");
+        }
+        await dialog.locator('[data-testid="clear-heatmap-date-btn"]').click();
+        await dialog.locator('[data-testid="clear-heatmap-date-btn"]').waitFor({ state: "hidden", timeout: 3_000 });
+        const logsTitleCleared = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
+        if (logsTitleCleared !== "请求列表") {
+          throw new Error(`清除日期后请求标题应恢复「请求列表」，实际: "${logsTitleCleared}"`);
         }
 
         const dialogTelemetry = await collectDomTelemetry(page);
@@ -882,6 +924,7 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         await dialog.waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="settings-nav-usage"]').click();
         await dialog.locator('[data-testid="account-usage-section"]').waitFor({ state: "visible", timeout: 8_000 });
+        await dialog.getByText("同步中...").waitFor({ state: "hidden", timeout: 8_000 }).catch(() => {});
         await page.waitForTimeout(200);
 
         const darkDialogTelemetry = await collectDomTelemetry(page);
