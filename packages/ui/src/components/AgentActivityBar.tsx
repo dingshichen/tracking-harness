@@ -593,17 +593,6 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     [isAwaitingMessage, toolCalls]
   );
 
-  const failedToolCalls = useMemo(
-    () =>
-      toolCalls.filter((tc) => {
-        const isAwaiting = isAwaitingMessage && tc.status === "running";
-        return isUiToolCallFailed(tc, isAwaiting);
-      }),
-    [isAwaitingMessage, toolCalls]
-  );
-
-  const hasAnyError = failedToolCalls.length > 0;
-
   const activeRunningTool = useMemo(() => {
     for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
       if (toolCalls[i]!.status === "running") {
@@ -612,6 +601,37 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     }
     return null;
   }, [toolCalls]);
+
+  const { succeededToolCalls, trailingFailedToolCalls } = useMemo(() => {
+    const succeeded: UiToolCallRecord[] = [];
+    for (const tc of toolCalls) {
+      const isAwaiting = isAwaitingMessage && tc.status === "running";
+      if (tc.status !== "running" && !isUiToolCallFailed(tc, isAwaiting)) {
+        succeeded.push(tc);
+      }
+    }
+
+    // 仅当当前没有运行中步骤且末尾停在失败态时，才将整段摘要标为失败 (#483)
+    const trailingFailed: UiToolCallRecord[] = [];
+    if (!activeRunningTool) {
+      for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
+        const tc = toolCalls[i]!;
+        const isAwaiting = isAwaitingMessage && tc.status === "running";
+        if (isUiToolCallFailed(tc, isAwaiting)) {
+          trailingFailed.unshift(tc);
+        } else {
+          break;
+        }
+      }
+    }
+
+    return {
+      succeededToolCalls: succeeded,
+      trailingFailedToolCalls: trailingFailed
+    };
+  }, [activeRunningTool, isAwaitingMessage, toolCalls]);
+
+  const isTerminalError = trailingFailedToolCalls.length > 0;
 
   const isAwaitingBar = Boolean(isAwaitingMessage && activeRunningTool);
   const isLive = Boolean((isSegmentActive || activeRunningTool) && !isAwaitingBar);
@@ -622,6 +642,13 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     pendingInterrupt?.kind === "takeover" ? pendingInterrupt.reason : undefined;
 
   const statusText = useMemo(() => {
+    const formatTerminalErrorSummary = () => {
+      const lastFailed = trailingFailedToolCalls[trailingFailedToolCalls.length - 1]!;
+      return trailingFailedToolCalls.length === 1
+        ? formatToolFailedSummary(lastFailed)
+        : `${formatToolFailedSummary(lastFailed)} 等 ${trailingFailedToolCalls.length} 项异常`;
+    };
+
     if (activeRunningTool) {
       if (isAwaitingMessage) {
         if (pendingInterruptKind === "approval") {
@@ -640,11 +667,9 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
 
     if (isSegmentActive) {
       if (toolCalls.length > 0) {
-        return hasAnyError
-          ? failedToolCalls.length === 1
-            ? formatToolFailedSummary(failedToolCalls[0]!)
-            : `${formatToolFailedSummary(failedToolCalls[0]!)} 等 ${failedToolCalls.length} 项异常`
-          : summarizeCompletedTools(toolCalls);
+        return isTerminalError
+          ? formatTerminalErrorSummary()
+          : summarizeCompletedTools(succeededToolCalls);
       }
       const thinkingLine = extractLatestThinkingPreview(reasoning);
       if (thinkingLine) {
@@ -653,14 +678,12 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
       return "正在思考…";
     }
 
-    if (hasAnyError) {
-      return failedToolCalls.length === 1
-        ? formatToolFailedSummary(failedToolCalls[0]!)
-        : `${formatToolFailedSummary(failedToolCalls[0]!)} 等 ${failedToolCalls.length} 项异常`;
+    if (isTerminalError) {
+      return formatTerminalErrorSummary();
     }
 
-    if (toolCalls.length > 0) {
-      return summarizeCompletedTools(toolCalls);
+    if (succeededToolCalls.length > 0) {
+      return summarizeCompletedTools(succeededToolCalls);
     }
 
     if (reasoning.trim().length > 0) {
@@ -672,15 +695,16 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   }, [
     activeRunningTool,
     completedAt,
-    failedToolCalls,
-    hasAnyError,
     isAwaitingMessage,
     isSegmentActive,
+    isTerminalError,
     pendingInterruptKind,
     pendingInterruptReason,
     reasoning,
     startedAt,
-    toolCalls
+    succeededToolCalls,
+    toolCalls.length,
+    trailingFailedToolCalls
   ]);
 
   if (effectiveDensity === "summary" && surfacedToolCalls.length === 0) {
@@ -699,7 +723,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
       data-testid="agent-activity-bar"
       data-activity-segment-id={segmentId}
       data-activity-state={isAwaitingBar ? "awaiting" : isLive ? "running" : "complete"}
-      data-activity-error={hasAnyError ? "true" : undefined}
+      data-activity-error={isTerminalError ? "true" : undefined}
     >
       <button
         type="button"
@@ -719,7 +743,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
           }
         }}
         className={`inline-flex max-w-full items-center gap-1.5 py-0.5 text-left text-xs transition-colors ${
-          hasAnyError
+          isTerminalError
             ? "text-diff-del-fg hover:opacity-85"
             : isAwaitingBar
               ? "text-accent hover:opacity-85"
@@ -732,7 +756,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
           <Clock className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
         ) : isLive ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-fg-muted" aria-hidden="true" />
-        ) : hasAnyError ? (
+        ) : isTerminalError ? (
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-diff-del-fg" aria-hidden="true" />
         ) : null}
 
