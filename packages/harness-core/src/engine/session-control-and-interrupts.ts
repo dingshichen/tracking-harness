@@ -1,8 +1,9 @@
-import type {
-  HarnessEventEnvelope,
-  IHarnessDriver,
-  SessionControlState,
-  SessionSummary
+import {
+  normalizeClarifyingQuestions,
+  type HarnessEventEnvelope,
+  type IHarnessDriver,
+  type SessionControlState,
+  type SessionSummary
 } from "@tracking-harness/protocol";
 import type { HITLRequest } from "langchain";
 import type { TakeoverInterruptPayload } from "../middleware/browser-takeover.js";
@@ -498,7 +499,7 @@ export class SessionControlAndInterruptManager {
         interruptId,
         title: payload.title,
         description: payload.description,
-        questions: payload.questions
+        questions: normalizeClarifyingQuestions(payload.questions)
       });
       return;
     }

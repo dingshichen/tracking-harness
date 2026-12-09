@@ -85,6 +85,49 @@ export const ClarifyingQuestionSchema = z.object({
 export type ClarifyingQuestion = z.infer<typeof ClarifyingQuestionSchema>;
 
 /**
+ * 将澄清问题选项中的推荐项（`recommended === true`）稳定置顶，其余选项保持原始相对顺序。
+ * @author ding.shichen
+ */
+export function sortClarifyingOptions<T extends ClarifyingOption>(
+  options: readonly T[]
+): T[] {
+  if (!Array.isArray(options) || options.length === 0) return [];
+  const recommended: T[] = [];
+  const others: T[] = [];
+  for (const opt of options) {
+    if (typeof opt === "object" && opt !== null && opt.recommended === true) {
+      recommended.push(opt);
+    } else {
+      others.push(opt);
+    }
+  }
+  return [...recommended, ...others];
+}
+
+/**
+ * 规范化澄清问题列表，确保每道题的推荐选项永远排在最上面。
+ * @author ding.shichen
+ */
+export function normalizeClarifyingQuestions<T extends ClarifyingQuestion>(
+  questions: readonly T[]
+): T[] {
+  if (!Array.isArray(questions) || questions.length === 0) return [];
+  return questions.map((question) => {
+    if (
+      typeof question !== "object" ||
+      question === null ||
+      !Array.isArray(question.options)
+    ) {
+      return question;
+    }
+    return {
+      ...question,
+      options: sortClarifyingOptions(question.options)
+    };
+  });
+}
+
+/**
  * 文件变更差异记录数据结构 Schema。
  * @author ding.shichen
  */

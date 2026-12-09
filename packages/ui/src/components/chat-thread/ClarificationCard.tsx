@@ -5,8 +5,9 @@ import {
   ChevronRight,
   Loader2
 } from "lucide-react";
-import type {
-  ClarifyingQuestion
+import {
+  sortClarifyingOptions,
+  type ClarifyingQuestion
 } from "@tracking-harness/protocol";
 import type {
   PendingInterruptState
@@ -241,6 +242,7 @@ export const ClarificationCard: React.FC<{
 
   const safeIndex = Math.min(currentStepIndex, totalQuestions - 1);
   const currentQuestion = interrupt.questions[safeIndex]!;
+  const sortedOptions = sortClarifyingOptions(currentQuestion.options);
   const isFirstStep = safeIndex === 0;
   const isLastStep = safeIndex === totalQuestions - 1;
   const currentQuestionAnswered = isQuestionAnswered(currentQuestion, answers, freeText);
@@ -393,7 +395,7 @@ export const ClarificationCard: React.FC<{
             aria-label={currentQuestion.question}
             className="grid gap-1.5"
           >
-            {currentQuestion.options.map((opt) => {
+            {sortedOptions.map((opt) => {
               const selected = currentQuestion.multiSelect
                 ? Array.isArray(answers[currentQuestion.id]) &&
                   (answers[currentQuestion.id] as string[]).includes(opt.id)

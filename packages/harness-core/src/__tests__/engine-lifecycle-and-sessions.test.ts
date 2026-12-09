@@ -49,6 +49,7 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
     const clarifyEvent = clarifyDetail.events.find((e) => e.event.type === "clarification.requested");
     expect(clarifyEvent).toBeDefined();
     if (clarifyEvent?.event.type === "clarification.requested") {
+      expect(clarifyEvent.event.questions[0]?.options.map((o) => o.id)).toEqual(["md", "json"]);
       await engine.resumeClarification({
         sessionId: session.id,
         interruptId: clarifyEvent.event.interruptId,
@@ -1005,5 +1006,170 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
         "Planning first command.Checking follow-up command."
       );
     }
+  });
+
+  it("sorts recommended clarifying options to the top when emitted out of order (#481)", async () => {
+    const driver = createInMemoryDriver();
+    let step = 0;
+
+    const sseResponse = (chunks: unknown[]) => {
+      const body = `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" }
+      });
+    };
+
+    const clarificationArgs = {
+      title: "确认生成策略",
+      questions: [
+        {
+          id: "storage",
+          question: "选择存储方案",
+          multiSelect: false,
+          allowFreeText: true,
+          options: [
+            { id: "sqlite", label: "SQLite" },
+            { id: "memory", label: "内存存储" },
+            { id: "postgres", label: "PostgreSQL", recommended: true }
+          ]
+        },
+        {
+          id: "targets",
+          question: "选择导出格式",
+          multiSelect: true,
+          allowFreeText: false,
+          options: [
+            { id: "csv", label: "CSV" },
+            { id: "md", label: "Markdown", recommended: true },
+            { id: "txt", label: "纯文本" },
+            { id: "json", label: "JSON", recommended: true }
+          ]
+        }
+      ]
+    };
+
+    const mockFetch = vi.fn(async () => {
+      step += 1;
+      if (step === 1) {
+        return sseResponse([
+          {
+            id: "chatcmpl-clarify-1",
+            object: "chat.completion.chunk",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_clarify_481",
+                      type: "function",
+                      function: {
+                        name: "request_clarification",
+                        arguments: JSON.stringify(clarificationArgs)
+                      }
+                    }
+                  ]
+                },
+                finish_reason: null
+              }
+            ]
+          },
+          {
+            id: "chatcmpl-clarify-1",
+            object: "chat.completion.chunk",
+            choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+            usage: { prompt_tokens: 80, completion_tokens: 20, total_tokens: 100 }
+          }
+        ]);
+      }
+
+      return sseResponse([
+        {
+          id: "chatcmpl-clarify-2",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "已按推荐方案继续处理。" },
+              finish_reason: null
+            }
+          ]
+        },
+        {
+          id: "chatcmpl-clarify-2",
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+          usage: { prompt_tokens: 120, completion_tokens: 15, total_tokens: 135 }
+        }
+      ]);
+    });
+
+    const engine = new HarnessEngine({
+      driver,
+      modelFactoryOptions: { fetchImpl: mockFetch as unknown as typeof fetch }
+    });
+    await engine.updateSettings({
+      activeModelId: "m-clarify-481",
+      providers: [
+        {
+          id: "p-clarify-481",
+          name: "OpenAI Test",
+          type: "openai",
+          baseUrl: "http://127.0.0.1:19999/v1",
+          apiKey: "sk-test-481",
+          enabled: true
+        }
+      ],
+      models: [
+        {
+          id: "m-clarify-481",
+          providerId: "p-clarify-481",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          label: "GPT-4o Mini",
+          enabled: true,
+          supportsVision: false,
+          reasoningEffort: "off",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 4_096,
+          temperature: 0,
+          fallbackModels: []
+        }
+      ]
+    });
+
+    const session = await engine.createSession({ title: "Issue 481" });
+    await engine.sendMessage({ sessionId: session.id, content: "帮我初始化持久化方案" });
+    await waitForStatus(engine, session.id, "awaiting_clarification");
+
+    const detail = await engine.getSessionDetail(session.id);
+    const clarifyEv = detail.events.find((e) => e.event.type === "clarification.requested");
+    expect(clarifyEv?.event.type).toBe("clarification.requested");
+    if (clarifyEv?.event.type === "clarification.requested") {
+      expect(clarifyEv.event.questions[0]?.options.map((o) => o.id)).toEqual([
+        "postgres",
+        "sqlite",
+        "memory"
+      ]);
+      expect(clarifyEv.event.questions[1]?.options.map((o) => o.id)).toEqual([
+        "md",
+        "json",
+        "csv",
+        "txt"
+      ]);
+      await engine.resumeClarification({
+        sessionId: session.id,
+        interruptId: clarifyEv.event.interruptId,
+        answers: {
+          storage: "postgres",
+          targets: ["md", "json"]
+        }
+      });
+    }
+
+    await waitForStatus(engine, session.id, "idle");
   });
 });

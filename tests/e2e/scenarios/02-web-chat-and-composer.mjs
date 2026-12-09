@@ -1353,6 +1353,19 @@ export async function runWebChatAndComposerScenarios(ctx) {
         }
         await page.locator('[data-testid="composer-interrupt-guard"]').waitFor({ state: "visible", timeout: 5_000 });
 
+        const optionButtons = page.locator('[data-testid="chat-clarification-card"] button[role="radio"]');
+        const optionCount = await optionButtons.count();
+        if (optionCount < 2) {
+          throw new Error(`澄清卡片选项数量不足: ${optionCount}`);
+        }
+        const firstOptionText = (await optionButtons.nth(0).textContent()) ?? "";
+        const secondOptionText = (await optionButtons.nth(1).textContent()) ?? "";
+        if (!firstOptionText.includes("Markdown Report") || !firstOptionText.includes("推荐") || !secondOptionText.includes("Structured JSON")) {
+          throw new Error(
+            `推荐选项未排在澄清列表最上方 (#481): first=${JSON.stringify(firstOptionText)}, second=${JSON.stringify(secondOptionText)}`
+          );
+        }
+
         const mdOption = page.locator('button[role="radio"]:has-text("Markdown Report")');
         const jsonOption = page.locator('button[role="radio"]:has-text("Structured JSON")');
         const continueBtn = page.getByRole("button", { name: "继续", exact: true });
