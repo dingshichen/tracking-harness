@@ -232,6 +232,7 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
       localUsageSummary: null,
       localUsageHeatmap: null,
       accountUsageLoading: false,
+      accountUsageDetailsLoading: false,
       accountUsageError: null,
       settingsModalOpen: false,
       settingsFocusSection: null,
@@ -243,7 +244,7 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
     });
   });
 
-  it("支持 Desktop 来源筛选、度量切换、多段展开、问号提示与点击日期筛选网关明细", async () => {
+  it("支持 Desktop 来源筛选、度量切换、多段展开与点击日期筛选当日请求", async () => {
     const getLogsByDateSpy = vi
       .spyOn(ControlCenterClient.prototype, "getMyUsageLogsByDate")
       .mockResolvedValue({
@@ -366,7 +367,7 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
       </div>
     );
 
-    // 验证合并后 KPI（最近 53 周：网关 12k/10次 + 本地直连 3k/4轮；mock 被剔除）
+    // 验证合并后 KPI（近 53 周：网关 12k/10次 + 本地直连 3k/4轮；mock 被剔除）
     const standalone = screen.getAllByTestId("usage-heatmap-section")[0]!;
     expect(within(standalone).getByTestId("heatmap-kpi-cost").textContent).toBe("$1.25");
     expect(within(standalone).getByTestId("heatmap-kpi-requests").textContent).toBe("14");
@@ -374,9 +375,11 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
     // cacheHitRate = 8000 / (10000 + 2000) = 66.7%
     expect(within(standalone).getByTestId("heatmap-kpi-cache-hit").textContent).toBe("66.7%");
 
-    // 悬停问号显示公式说明
-    fireEvent.click(within(standalone).getByTestId("heatmap-help-real-tokens"));
-    expect(within(standalone).getByRole("tooltip").textContent).toContain("扣除缓存命中");
+    // 确认已移除问号公式 tip、教学说明与「不计 USD」重复提示
+    expect(within(standalone).queryByTestId("heatmap-help-real-tokens")).toBeNull();
+    expect(within(standalone).queryByTestId("heatmap-help-cache-hit")).toBeNull();
+    expect(standalone.textContent).not.toContain("最近 53 周的每日用量");
+    expect(standalone.textContent).not.toContain("不计 USD");
 
     // 切换仅查看「本地直连」
     fireEvent.click(within(standalone).getByTestId("heatmap-source-local"));
@@ -398,26 +401,49 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
     const cell = within(standalone).getByTestId("heatmap-cell-2026-12-06");
     fireEvent.mouseEnter(cell);
     expect(within(standalone).getByTestId("heatmap-hover-detail").textContent).toContain("2026年12月6日");
-    expect(within(standalone).getByTestId("heatmap-hover-detail").textContent).toContain("网关 12k · 本地直连 3k");
+    expect(within(standalone).getByTestId("heatmap-hover-detail").textContent).toContain("网关 12k · 本机 3k");
 
     fireEvent.click(cell);
     await waitFor(() => {
       expect(getLogsByDateSpy).toHaveBeenCalledWith("2026-12-06", expect.any(String), 100);
-      expect(screen.getByTestId("heatmap-selected-date-banner").textContent).toContain("2026年12月6日");
+      expect(screen.queryByTestId("heatmap-selected-date-banner")).toBeNull();
+      expect(screen.getByTestId("gateway-usage-logs-title").textContent).toContain("当日请求");
+      expect(screen.getByTestId("gateway-usage-logs-title").textContent).toContain("2026年12月6日");
       expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-heatmap");
     });
 
-    // 清除筛选后恢复最近网关请求列表
+    // 清除日期后恢复范围驱动的请求列表
     fireEvent.click(screen.getByTestId("clear-heatmap-date-btn"));
     expect(screen.queryByTestId("heatmap-selected-date-banner")).toBeNull();
+    expect(screen.getByTestId("gateway-usage-logs-title").textContent).toBe("请求列表");
     expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("claude-recent-fallback");
 
-    // 切到云端模式时，来源切换条自动隐藏
+    // 切到云端模式时，来源切换条自动隐藏；无更早历史时不渲染展开入口
     act(() => {
-      useHarnessStore.setState({ executionMode: "cloud" });
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        myUsageHeatmap: {
+          timezone: "Asia/Shanghai",
+          earliestDate: "2026-12-06",
+          days: [
+            {
+              date: "2026-12-06",
+              requests: 1,
+              inputTokens: 100,
+              outputTokens: 50,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 150,
+              realTokens: 150,
+              costUsd: 0.01
+            }
+          ]
+        }
+      });
     });
     rerender(<UsageHeatmapSection todayKey="2026-12-06" />);
     expect(screen.queryByTestId("heatmap-source-filter")).toBeNull();
+    expect(screen.queryByTestId("heatmap-expand-toggle")).toBeNull();
   });
 
   it("Web 云端与 Desktop 左下角个人菜单均提供「Tokens 消耗热力图」快捷入口，点击直达设置热力图界面", async () => {
