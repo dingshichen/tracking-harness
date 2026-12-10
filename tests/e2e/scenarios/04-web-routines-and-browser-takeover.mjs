@@ -1207,7 +1207,7 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await page.waitForTimeout(250);
 
         // D. 纯键盘导航完整闭环（Web 云端无「添加文件夹」与无连接时「连接器」，2 次 ArrowDown 直达插件）
-        const composerInput = page.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        const composerInput = page.locator('textarea[placeholder="输入消息..."]');
         await page.locator('button[aria-label="添加上下文"]').click();
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.focus();
@@ -1892,7 +1892,7 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           { timeout: 10_000 }
         );
         const composerRetained = await page.evaluate(() => {
-          const textarea = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
+          const textarea = document.querySelector('textarea[placeholder="输入消息..."]');
           const attachText = document.querySelector('[data-testid="composer-attachments-bar"]')?.textContent ?? "";
           return {
             value: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
@@ -1920,7 +1920,7 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         if (routeRegistered) {
           await page.unroute("**/rpc").catch(() => {});
         }
-        await page.locator('textarea[placeholder="输入 / 查看快捷命令"]').fill("").catch(() => {});
+        await page.locator('textarea[placeholder="输入消息..."]').fill("").catch(() => {});
         const removeProbeAtt = page.locator('button[aria-label="移除附件 error-retry-spec.txt"]');
         if (await removeProbeAtt.isVisible().catch(() => false)) {
           await removeProbeAtt.click().catch(() => {});

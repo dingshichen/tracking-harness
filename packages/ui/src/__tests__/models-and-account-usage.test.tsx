@@ -1281,4 +1281,134 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
       expect(screen.getByTestId("gateway-models-section").textContent).toContain("GPT-5 7D");
     });
   });
+
+  it("Issue #516 & #517: 用量明细与活跃设备会话为空时不挂零计数，也不显示冗余空态文案", async () => {
+    const now = new Date().toISOString();
+    const todayKey = now.slice(0, 10);
+    const getLogsByDateSpy = vi
+      .spyOn(ControlCenterClient.prototype, "getMyUsageLogsByDate")
+      .mockResolvedValue({ items: [], total: 0 });
+
+    const ccClient = useHarnessStore.getState().controlCenterClient;
+    ccClient.setTokens("jwt-516", "rt-516");
+
+    useHarnessStore.setState({
+      executionMode: "local-daemon",
+      currentUser: {
+        id: "u-516",
+        email: "u516@acme.dev",
+        displayName: "U516",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      myAuthSessions: [],
+      myQuotas: [],
+      myUsageHeatmap: {
+        timezone: "UTC",
+        earliestDate: todayKey,
+        days: []
+      },
+      myUsageDashboard: {
+        range: "30d",
+        from: now,
+        to: now,
+        totals: {
+          requests: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          costUsd: 0,
+          orgCostUsd: 0,
+          personalByokCostUsd: 0,
+          orgTokens: 0,
+          personalByokTokens: 0
+        },
+        byUser: [],
+        byModel: [],
+        byWorkspace: [],
+        byDay: []
+      },
+      localUsageSummary: {
+        range: "30d",
+        from: now,
+        to: now,
+        totals: {
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          totalTokens: 0,
+          turns: 0
+        },
+        bySource: {
+          org_gateway: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          local_direct: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          mock: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 },
+          unknown: { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningTokens: 0, totalTokens: 0, turns: 0 }
+        },
+        byModel: []
+      },
+      myUsageLogs: []
+    });
+
+    const { rerender } = render(<AccountUsageSection mode="all" />);
+
+    // #516: 网关模型明细、本机模型明细与请求列表为空时，标题旁不显示 0 计数，空表不写「暂无记录」
+    const gatewaySection = screen.getByTestId("gateway-models-section");
+    expect(gatewaySection.textContent).toContain("网关模型明细");
+    expect(gatewaySection.textContent).not.toContain("0 个模型");
+    expect(gatewaySection.textContent).not.toContain("暂无记录");
+
+    const localCard = screen.getByTestId("local-direct-usage-card");
+    expect(localCard.textContent).toContain("本机模型明细");
+    expect(screen.queryByTestId("local-direct-usage-summary")).toBeNull();
+    expect(localCard.textContent).not.toContain("0 轮");
+    expect(localCard.textContent).not.toContain("直连 0");
+    expect(localCard.textContent).not.toContain("Mock 0");
+    expect(localCard.textContent).not.toContain("暂无记录");
+
+    const logsCard = screen.getByTestId("gateway-usage-logs-card");
+    expect(logsCard.textContent).toContain("请求列表");
+    expect(logsCard.textContent).not.toContain("最近 0 条");
+    expect(logsCard.textContent).not.toContain("暂无记录");
+
+    // 选中热力图某一天且当日没有请求时，不显示「0 条」与「当日暂无请求」
+    fireEvent.click(screen.getByTestId(`heatmap-cell-${todayKey}`));
+    await waitFor(() => {
+      expect(getLogsByDateSpy).toHaveBeenCalledWith(todayKey, expect.any(String), 100);
+    });
+    expect(logsCard.textContent).toContain("当日请求");
+    expect(logsCard.textContent).not.toContain("0 条");
+    expect(logsCard.textContent).not.toContain("当日暂无请求");
+
+    // #517: 活跃设备会话为空时不显示「0 个活跃」和「暂无活跃登录刷新会话。」
+    const sessionsSection = document.querySelector('[data-setting-anchor="account-sessions"]') as HTMLElement;
+    expect(sessionsSection).toBeTruthy();
+    expect(sessionsSection.textContent).toContain("活跃设备会话");
+    expect(sessionsSection.textContent).not.toContain("0 个活跃");
+    expect(sessionsSection.textContent).not.toContain("暂无活跃登录刷新会话");
+
+    // 有活跃会话时仍正常展示数量与设备列表
+    act(() => {
+      useHarnessStore.setState({
+        myAuthSessions: [
+          {
+            id: "sess-active-517",
+            userId: "u-516",
+            activeOrgId: "org-1",
+            deviceLabel: "Workstation Chrome",
+            userAgent: "Chrome/132",
+            ipAddress: "127.0.0.1",
+            createdAt: now,
+            lastSeenAt: now,
+            expiresAt: now
+          }
+        ]
+      });
+    });
+    rerender(<AccountUsageSection mode="all" />);
+    expect(sessionsSection.textContent).toContain("1 个活跃");
+    expect(screen.getByTestId("auth-session-sess-active-517").textContent).toContain("Workstation Chrome");
+  });
 });

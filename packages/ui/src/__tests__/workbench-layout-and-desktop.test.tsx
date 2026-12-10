@@ -365,7 +365,7 @@ describe("packages/ui Workbench", () => {
     expect(useHarnessStore.getState().sideChatOpen).toBe(false);
 
     // + 菜单：Esc 收起
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+    const textarea = screen.getByPlaceholderText("输入消息...");
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     expect(screen.getByText("添加文件夹")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Escape" });
@@ -640,7 +640,7 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
     const sendButton = screen.getByLabelText("发送消息");
 
     // 1. Send via clicking the Send button

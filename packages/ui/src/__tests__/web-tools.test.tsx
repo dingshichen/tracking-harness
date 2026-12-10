@@ -174,7 +174,9 @@ describe("UI web tools display and settings", () => {
     const searchCard = screen.getByTestId("web-search-results-card");
     expect(searchCard.textContent).toContain("DeepSeek Search 指南");
     expect(searchCard.textContent).toContain("api-docs.deepseek.com");
-    expect(searchCard.textContent).toContain("相关度 2.75");
+    expect(searchCard.textContent).toContain("支持 site: 与精准匹配");
+    expect(searchCard.textContent).not.toContain("相关度");
+    expect(searchCard.textContent).not.toContain("2.75");
 
     rerender(
       <ToolCallCapsule
