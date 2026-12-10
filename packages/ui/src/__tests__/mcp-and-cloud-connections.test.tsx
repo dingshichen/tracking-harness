@@ -135,12 +135,15 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 从右侧检查器 CONNECTORS 空态快捷按钮直达（MCP 连接器板块默认折叠，先展开）
+    // 1. 从右侧检查器 CONNECTORS 空态快捷按钮直达（MCP 连接器板块默认折叠，无 0 角标，展开后仅展示按钮）
     const inspector = screen.getByLabelText("右侧检查器");
+    expect(within(inspector).queryByTestId("inspector-mcp-count")).toBeNull();
     const mcpToggle = within(inspector).getByTestId("inspector-mcp-toggle");
     expect(mcpToggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(mcpToggle);
-    expect(within(inspector).getByText("暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。")).toBeTruthy();
+    const mcpPanel = within(inspector).getByTestId("inspector-mcp-panel");
+    expect(mcpPanel.querySelector(".border-dashed")).toBeNull();
+    expect(mcpPanel.textContent).not.toMatch(/暂未配置连接器|请在设置或 \+ 菜单中添加/);
     fireEvent.click(within(inspector).getByRole("button", { name: "在设置中添加 MCP 连接器" }));
 
     const dialog = await screen.findByRole("dialog", { name: "设置" });
@@ -172,7 +175,9 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
     fireEvent.click(within(inspector).getByTestId("inspector-context-toggle"));
     fireEvent.click(within(inspector).getByRole("button", { name: /MCP 工具/ }));
-    fireEvent.click(within(inspector).getByRole("button", { name: "前往设置配置 MCP" }));
+    const mcpAssetsPanel = document.getElementById("context-assets-mcp")!;
+    expect(mcpAssetsPanel.textContent).not.toMatch(/暂无已激活|可在设置或 \+ 菜单中启用/);
+    fireEvent.click(within(mcpAssetsPanel).getByRole("button", { name: "前往设置配置 MCP" }));
     expect(await screen.findByRole("dialog", { name: "设置" })).toBeTruthy();
   });
 
@@ -402,7 +407,9 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     fireEvent.click(within(reopened).getByRole("button", { name: "关闭弹窗" }));
     await waitFor(() => {
-      expect(within(inspector).getByText("暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。")).toBeTruthy();
+      expect(within(inspector).queryByTestId("inspector-mcp-count")).toBeNull();
+      expect(within(inspector).getByRole("button", { name: "在设置中添加 MCP 连接器" })).toBeTruthy();
+      expect(within(inspector).queryByText(/暂未配置连接器/)).toBeNull();
     });
   });
 
@@ -2046,6 +2053,169 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
           activeSessionId: prevState.activeSessionId,
           rightInspectorOpen: prevState.rightInspectorOpen,
           imRightPanelTab: prevState.imRightPanelTab
+        });
+      });
+    }
+  });
+
+  it("keeps local RightInspector empty asset lists and connectors quiet without 0 badge while preserving cloud quiet state (#491)", async () => {
+    const prevState = useHarnessStore.getState();
+    const openSettingsMock = vi.fn();
+    const setModalOpenMock = vi.fn();
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "local-daemon",
+        authStatus: "authenticated",
+        connected: true,
+        rightInspectorOpen: true,
+        activeSessionId: null,
+        activeEphemeralSession: null,
+        sessions: [],
+        openSettings: openSettingsMock,
+        setModalOpen: setModalOpenMock,
+        environment: {
+          mode: "local",
+          hostLabel: "本机",
+          platform: "win32",
+          workspaceRoots: ["/repo"],
+          activeRoot: "/repo",
+          isGitRepo: false,
+          vncAvailable: false
+        },
+        contextSnapshot: {
+          usedTokens: 0,
+          totalTokens: 200_000,
+          usedPercent: 0,
+          reservedTokens: 30_000,
+          reservedPercent: 15,
+          allocatedTokens: 30_000,
+          allocatedPercent: 15,
+          freeTokens: 170_000,
+          freePercent: 85,
+          categories: [],
+          mcpToolsList: [],
+          memoryFilesList: [],
+          skillsList: []
+        },
+        settings: {
+          activeModelId: "",
+          providers: [],
+          models: [],
+          systemInstructions: "",
+          permissionMode: "auto",
+          autocompactThresholdRatio: 0.82,
+          autocompactBufferRatio: 0.15,
+          mcpServers: [],
+          plugins: [],
+          disabledSkillIds: [],
+          disabledMemoryPaths: [],
+          activeGatewayId: "local-daemon",
+          gateways: []
+        }
+      });
+
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      const { rerender } = render(<RightInspector platformBridge={bridge} />);
+      const inspector = screen.getByLabelText("右侧检查器");
+
+      // 1. 本地连接器为空时标题旁不挂 0 角标，保留 MCP 连接器术语，齿轮按钮直达设置
+      expect(within(inspector).getByText("MCP 连接器")).toBeTruthy();
+      expect(within(inspector).queryByTestId("inspector-mcp-count")).toBeNull();
+      fireEvent.click(within(inspector).getByRole("button", { name: "在设置中管理 MCP 连接器" }));
+      expect(openSettingsMock).toHaveBeenCalledWith("mcp");
+
+      // 展开连接器板块：无虚线框和讲解文案，仅保留添加按钮
+      fireEvent.click(within(inspector).getByTestId("inspector-mcp-toggle"));
+      const mcpPanel = within(inspector).getByTestId("inspector-mcp-panel");
+      expect(mcpPanel.querySelector(".border-dashed")).toBeNull();
+      expect(mcpPanel.textContent).not.toMatch(/暂未配置连接器|请在设置或 \+ 菜单中添加/);
+      fireEvent.click(within(mcpPanel).getByRole("button", { name: "在设置中添加 MCP 连接器" }));
+      expect(openSettingsMock).toHaveBeenCalledTimes(2);
+
+      // 2. 展开上下文及空清单：仅保留直达按钮，去除「暂无已激活 / 暂未加载」说明，保留 MCP / Skills 原词
+      fireEvent.click(within(inspector).getByTestId("inspector-context-toggle"));
+      fireEvent.click(within(inspector).getByRole("button", { name: /MCP 工具/ }));
+      fireEvent.click(within(inspector).getByRole("button", { name: /记忆文件/ }));
+      fireEvent.click(within(inspector).getByRole("button", { name: /Skills/ }));
+
+      const mcpAssets = document.getElementById("context-assets-mcp")!;
+      const memoryAssets = document.getElementById("context-assets-memory")!;
+      const skillsAssets = document.getElementById("context-assets-skills")!;
+
+      expect(mcpAssets.textContent).not.toMatch(/暂无已激活|可在设置或 \+ 菜单中启用/);
+      expect(memoryAssets.textContent).not.toContain("暂未加载");
+      expect(skillsAssets.textContent).not.toContain("暂未加载");
+
+      fireEvent.click(within(mcpAssets).getByRole("button", { name: "前往设置配置 MCP" }));
+      expect(openSettingsMock).toHaveBeenCalledTimes(3);
+      fireEvent.click(within(memoryAssets).getByRole("button", { name: "打开自定义设置" }));
+      expect(setModalOpenMock).toHaveBeenCalledWith("customize", true);
+      fireEvent.click(within(skillsAssets).getByRole("button", { name: "打开自定义设置" }));
+      expect(setModalOpenMock).toHaveBeenCalledTimes(2);
+
+      // 3. 本地存在至少一个连接器时恢复显示 enabled/total 计数角标
+      act(() => {
+        useHarnessStore.setState({
+          settings: {
+            ...useHarnessStore.getState().settings!,
+            mcpServers: [
+              {
+                id: "ctx7",
+                name: "Context7",
+                transport: "stdio",
+                command: "npx",
+                args: [],
+                enabled: false,
+                toolCount: 0
+              }
+            ]
+          }
+        });
+      });
+      rerender(<RightInspector platformBridge={bridge} />);
+      expect(within(inspector).getByTestId("inspector-mcp-count").textContent).toBe("0/1");
+
+      // 4. 云端空态继续保持安静：不展示连接器板块或空 MCP 工具清单，记忆/Skills 无暂未加载文案
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: "cloud",
+          environment: {
+            mode: "sandbox",
+            hostLabel: "云端沙箱",
+            platform: "linux",
+            workspaceRoots: ["/workspace"],
+            activeRoot: "/workspace",
+            isGitRepo: false,
+            vncAvailable: false
+          },
+          settings: {
+            ...useHarnessStore.getState().settings!,
+            mcpServers: []
+          }
+        });
+      });
+      rerender(<RightInspector platformBridge={bridge} />);
+      expect(within(inspector).queryByTestId("inspector-mcp-toggle")).toBeNull();
+      expect(within(inspector).queryByTestId("inspector-mcp-count")).toBeNull();
+      expect(document.getElementById("context-assets-mcp")).toBeNull();
+      expect(document.getElementById("context-assets-memory")?.textContent).not.toContain("暂未加载");
+      expect(document.getElementById("context-assets-skills")?.textContent).not.toContain("暂未加载");
+    } finally {
+      act(() => {
+        useHarnessStore.setState({
+          executionMode: prevState.executionMode,
+          authStatus: prevState.authStatus,
+          connected: prevState.connected,
+          rightInspectorOpen: prevState.rightInspectorOpen,
+          activeSessionId: prevState.activeSessionId,
+          activeEphemeralSession: prevState.activeEphemeralSession,
+          sessions: prevState.sessions,
+          openSettings: prevState.openSettings,
+          setModalOpen: prevState.setModalOpen,
+          environment: prevState.environment,
+          contextSnapshot: prevState.contextSnapshot,
+          settings: prevState.settings
         });
       });
     }

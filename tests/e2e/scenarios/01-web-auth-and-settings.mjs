@@ -164,9 +164,9 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
       if (initialRowCount !== 8) {
         throw new Error(`空会话首屏 Context 明细表行数应为 8，实际为 ${initialRowCount}`);
       }
-      for (const [label, expectedText, panelId, forbiddenTexts] of [
-        ["记忆文件", "暂未加载记忆文件", "context-assets-memory", ["AGENTS.md", ".tracking-harness/MEMORY.md"]],
-        ["Skills", "暂未加载 Skills", "context-assets-skills", [".tracking-harness/skills/", ".agents/skills/", "~/.agents/skills/"]]
+      for (const [label, panelId, forbiddenTexts] of [
+        ["记忆文件", "context-assets-memory", ["暂未加载", "AGENTS.md", ".tracking-harness/MEMORY.md"]],
+        ["Skills", "context-assets-skills", ["暂未加载", ".tracking-harness/skills/", ".agents/skills/", "~/.agents/skills/"]]
       ]) {
         const btn = rightSidebar.locator(`button:has-text("${label}")`);
         if ((await btn.getAttribute("aria-expanded")) !== "false") {
@@ -179,12 +179,11 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         const badgeCount = (await btn.locator("span").last().textContent())?.trim();
         if (badgeCount === "0") {
           const panel = rightSidebar.locator(`#${panelId}`);
-          await panel.getByText(expectedText, { exact: true }).waitFor({ state: "visible", timeout: 3_000 });
           await panel.getByRole("button", { name: "打开自定义设置" }).waitFor({ state: "visible", timeout: 3_000 });
           const panelText = await panel.innerText();
           for (const forbidden of forbiddenTexts) {
             if (panelText.includes(forbidden)) {
-              throw new Error(`${label} 空态不应再展示路径教学 "${forbidden}"，实际文案: ${panelText}`);
+              throw new Error(`${label} 空态不应再展示冗余提示 "${forbidden}"，实际文案: ${panelText}`);
             }
           }
         }

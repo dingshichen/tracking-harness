@@ -100,6 +100,71 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       await accountBtn.click();
       await accountMenu.waitFor({ state: "hidden", timeout: 5_000 });
 
+      // #491: 本地右侧检查器空态回归校验（无零计数角标、无虚线框及说明书文案）与双主题截图采集
+      const rightInspector11 = ctx.desktopPage.locator('aside[aria-label="右侧检查器"]');
+      if ((await rightInspector11.getByTestId("inspector-mcp-count").count()) !== 0) {
+        throw new Error("11 本地空态「MCP 连接器」标题旁不应展示「0」角标 (#491)");
+      }
+      const mcpToggle11 = rightInspector11.getByTestId("inspector-mcp-toggle");
+      await mcpToggle11.click();
+      const mcpPanel11 = rightInspector11.getByTestId("inspector-mcp-panel");
+      await mcpPanel11.waitFor({ state: "visible", timeout: 5_000 });
+      await mcpPanel11.getByRole("button", { name: "在设置中添加 MCP 连接器" }).waitFor({ state: "visible", timeout: 3_000 });
+      if ((await mcpPanel11.locator(".border-dashed").count()) !== 0) {
+        throw new Error("11 本地空态「MCP 连接器」展开后不应使用虚线框 (#491)");
+      }
+      const mcpPanelText11 = await mcpPanel11.innerText();
+      if (mcpPanelText11.includes("暂未配置连接器") || mcpPanelText11.includes("请在设置或 + 菜单中添加")) {
+        throw new Error(`11 本地空态「MCP 连接器」仍含冗余引导文案 (#491): ${mcpPanelText11}`);
+      }
+
+      const ctxToggle11 = rightInspector11.getByTestId("inspector-context-toggle");
+      await ctxToggle11.click();
+      await ctx.desktopPage.locator('[data-testid="context-breakdown-table"]').waitFor({ state: "visible", timeout: 10_000 });
+      const mcpToolsBtn11 = rightInspector11.locator('button[aria-controls="context-assets-mcp"]');
+      await mcpToolsBtn11.click();
+      const mcpAssets11 = rightInspector11.locator("#context-assets-mcp");
+      await mcpAssets11.getByRole("button", { name: "前往设置配置 MCP" }).waitFor({ state: "visible", timeout: 3_000 });
+      const mcpAssetsText11 = await mcpAssets11.innerText();
+      if (mcpAssetsText11.includes("暂无已激活") || mcpAssetsText11.includes("可在设置或 + 菜单中启用")) {
+        throw new Error(`11 本地空态「MCP 工具」仍含冗余引导文案 (#491): ${mcpAssetsText11}`);
+      }
+      const memBtn11 = rightInspector11.locator('button[aria-controls="context-assets-memory"]');
+      await memBtn11.click();
+      const memBadge11 = (await memBtn11.locator("span").last().textContent())?.trim();
+      if (memBadge11 === "0") {
+        const memAssets11 = rightInspector11.locator("#context-assets-memory");
+        await memAssets11.getByRole("button", { name: "打开自定义设置" }).waitFor({ state: "visible", timeout: 3_000 });
+        const memAssetsText11 = await memAssets11.innerText();
+        if (memAssetsText11.includes("暂未加载")) {
+          throw new Error(`11 本地空态「记忆文件」仍含暂未加载文案 (#491): ${memAssetsText11}`);
+        }
+      }
+      const skillsBtn11 = rightInspector11.locator('button[aria-controls="context-assets-skills"]');
+      await skillsBtn11.click();
+      const skillsBadge11 = (await skillsBtn11.locator("span").last().textContent())?.trim();
+      if (skillsBadge11 === "0") {
+        const skillsAssets11 = rightInspector11.locator("#context-assets-skills");
+        await skillsAssets11.getByRole("button", { name: "打开自定义设置" }).waitFor({ state: "visible", timeout: 3_000 });
+        const skillsAssetsText11 = await skillsAssets11.innerText();
+        if (skillsAssetsText11.includes("暂未加载")) {
+          throw new Error(`11 本地空态「Skills」仍含暂未加载文案 (#491): ${skillsAssetsText11}`);
+        }
+      }
+
+      const quietEmptyLightShot = await snap(ctx.desktopPage, "11a-desktop-inspector-quiet-empty-light.png");
+      await setWorkbenchTheme(ctx.desktopPage, "dark");
+      await ctx.desktopPage.waitForTimeout(150);
+      const quietEmptyDarkShot = await snap(ctx.desktopPage, "11a2-desktop-inspector-quiet-empty-dark.png");
+      await setWorkbenchTheme(ctx.desktopPage, "light");
+      await ctx.desktopPage.waitForTimeout(150);
+
+      await skillsBtn11.click();
+      await memBtn11.click();
+      await mcpToolsBtn11.click();
+      await ctxToggle11.click();
+      await mcpToggle11.click();
+
       // Desktop 独立连接 Local Daemon（拥有独立的本地 SQLite），需在本地生成含 Todo / Diff / Artifact 的会话
       await sendPrompt(ctx.desktopPage, "Plan [todo] for desktop validation");
       await ctx.desktopPage
@@ -191,7 +256,7 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       }
 
       const screenshot = await snap(ctx.desktopPage, "11-desktop-renderer-1440.png");
-      return { screenshot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload, desktopIdentityCheck };
+      return { screenshot, quietEmptyLightShot, quietEmptyDarkShot, telemetry, scopedPills, liveTodo, bottomVisibleBeforeReload, replayScopedPills, replayLiveTodo, bottomVisibleAfterReload, desktopIdentityCheck };
     });
 
     // 11b. Desktop 云端会话入口：在本机与云端沙箱间切换并保持两套会话身份与列表严格隔离 (#169)

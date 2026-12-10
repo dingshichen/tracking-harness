@@ -934,7 +934,7 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(ringGauge.getAttribute("aria-label")).toContain("已分配 15%");
     expect(ringGauge.getAttribute("aria-label")).toContain("活跃已用 405（<0.1%）");
 
-    // 2. 空资产清单按钮带 aria-expanded，点击后展示清晰的空态指引
+    // 2. 空资产清单按钮带 aria-expanded，点击后只保留直达按钮而不输出引导说明 (#244/#491)
     const mcpBtn = screen.getByRole("button", { name: /MCP 工具/ });
     const memBtn = screen.getByRole("button", { name: /记忆文件/ });
     const skillsBtn = screen.getByRole("button", { name: /Skills/i });
@@ -951,15 +951,17 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(memBtn.getAttribute("aria-expanded")).toBe("true");
     expect(skillsBtn.getAttribute("aria-expanded")).toBe("true");
 
-    expect(screen.getByText(/暂无已激活的 MCP 工具/)).toBeTruthy();
+    const mcpPanel = document.getElementById("context-assets-mcp")!;
     const memoryPanel = document.getElementById("context-assets-memory")!;
     const skillsPanel = document.getElementById("context-assets-skills")!;
-    expect(within(memoryPanel).getByText("暂未加载记忆文件")).toBeTruthy();
+    expect(within(mcpPanel).getByRole("button", { name: "前往设置配置 MCP" })).toBeTruthy();
+    expect(mcpPanel.textContent).not.toMatch(/暂无已激活|可在设置或 \+ 菜单中启用/);
     expect(within(memoryPanel).getByRole("button", { name: "打开自定义设置" })).toBeTruthy();
+    expect(memoryPanel.textContent).not.toContain("暂未加载");
     expect(memoryPanel.textContent).not.toContain("AGENTS.md");
     expect(memoryPanel.textContent).not.toContain(".tracking-harness/MEMORY.md");
-    expect(within(skillsPanel).getByText("暂未加载 Skills")).toBeTruthy();
     expect(within(skillsPanel).getByRole("button", { name: "打开自定义设置" })).toBeTruthy();
+    expect(skillsPanel.textContent).not.toContain("暂未加载");
     expect(skillsPanel.textContent).not.toContain(".tracking-harness/skills/");
     expect(skillsPanel.textContent).not.toContain(".agents/skills/");
     expect(skillsPanel.textContent).not.toContain("~/.agents/skills/");

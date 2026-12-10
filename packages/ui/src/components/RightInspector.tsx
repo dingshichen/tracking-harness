@@ -1286,16 +1286,13 @@ export const RightInspector: React.FC<{
                 onToggle={() => setMcpExpanded((v) => !v)}
                 emptyHint={
                   isCloudExecution ? null : (
-                    <div className="space-y-1">
-                      <div>暂无已激活的 MCP 工具，可在设置或 + 菜单中启用连接器。</div>
-                      <button
-                        type="button"
-                        onClick={() => openSettings("mcp")}
-                        className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
-                      >
-                        <span>前往设置配置 MCP</span>
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openSettings("mcp")}
+                      className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
+                    >
+                      <span>前往设置配置 MCP</span>
+                    </button>
                   )
                 }
               />
@@ -1307,16 +1304,13 @@ export const RightInspector: React.FC<{
               expanded={memoryExpanded}
               onToggle={() => setMemoryExpanded((v) => !v)}
               emptyHint={
-                <div className="space-y-1">
-                  <div>暂未加载记忆文件</div>
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen("customize", true)}
-                    className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
-                  >
-                    <span>打开自定义设置</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen("customize", true)}
+                  className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
+                >
+                  <span>打开自定义设置</span>
+                </button>
               }
             />
             {(contextSnapshot?.groupReferencesList?.length ?? 0) > 0 && (
@@ -1336,16 +1330,13 @@ export const RightInspector: React.FC<{
               expanded={skillsExpanded}
               onToggle={() => setSkillsExpanded((v) => !v)}
               emptyHint={
-                <div className="space-y-1">
-                  <div>暂未加载 Skills</div>
-                  <button
-                    type="button"
-                    onClick={() => setModalOpen("customize", true)}
-                    className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
-                  >
-                    <span>打开自定义设置</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalOpen("customize", true)}
+                  className="inline-flex items-center gap-1 font-medium underline decoration-dotted underline-offset-2 hover:opacity-80 text-accent"
+                >
+                  <span>打开自定义设置</span>
+                </button>
               }
             />
           </div>
@@ -1382,12 +1373,14 @@ export const RightInspector: React.FC<{
                     />
                     <span>{isCloudExecution ? "连接" : "MCP 连接器"}</span>
                   </span>
-                  <span
-                    data-testid="inspector-mcp-count"
-                    className="font-code rounded px-1.5 py-0.5 text-[10px] font-normal bg-hover text-fg"
-                  >
-                    {mcpServers.length > 0 ? `${enabledConnectorIds.size}/${mcpServers.length}` : "0"}
-                  </span>
+                  {mcpServers.length > 0 && (
+                    <span
+                      data-testid="inspector-mcp-count"
+                      className="font-code rounded px-1.5 py-0.5 text-[10px] font-normal bg-hover text-fg"
+                    >
+                      {`${enabledConnectorIds.size}/${mcpServers.length}`}
+                    </span>
+                  )}
                 </button>
               </h3>
               <button
@@ -1403,20 +1396,15 @@ export const RightInspector: React.FC<{
             {connectorsSectionExpanded && (
               <div id="inspector-mcp-panel" data-testid="inspector-mcp-panel" className="mt-2">
                 {mcpServers.length === 0 ? (
-                  <div
-                    className="space-y-2 rounded-xl p-2.5 text-[11px] bg-elevated border border-dashed border-strong text-fg-muted"
+                  <button
+                    type="button"
+                    aria-label="在设置中添加 MCP 连接器"
+                    onClick={() => openSettings("mcp")}
+                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover text-accent border border-subtle bg-elevated"
                   >
-                    <div>暂未配置连接器，请在设置或 + 菜单中添加 MCP 服务。</div>
-                    <button
-                      type="button"
-                      aria-label="在设置中添加 MCP 连接器"
-                      onClick={() => openSettings("mcp")}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover text-accent border border-subtle bg-sidebar"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>添加 MCP 连接器</span>
-                    </button>
-                  </div>
+                    <Plus className="h-3 w-3" aria-hidden="true" />
+                    <span>添加 MCP 连接器</span>
+                  </button>
                 ) : (
                   <div className="space-y-1.5">
                     {mcpServers.map((srv) => {
