@@ -48,8 +48,6 @@ import {
 } from "./types.js";
 
 const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
-const BOT_DM_UPLOAD_RECORD_TTL_MS = 24 * 60 * 60 * 1000;
-const BOT_DM_UPLOAD_RECORD_MAX = 2000;
 export const CHAT_ATTACHMENT_PATH_RE = /^\/chat-attachments\/(att_[a-zA-Z0-9_-]+)\//;
 const TEXT_PREVIEW_EXT_RE =
   /\.(?:txt|md|markdown|mdx|json|jsonl|yaml|yml|toml|ini|env|csv|tsv|xml|html|htm|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|cc|cpp|h|hpp|sh|bash|zsh|ps1|sql|log|svg)$/i;
@@ -191,17 +189,6 @@ export interface ChatSessionHooks {
 }
 
 export class ChatSessionService {
-  private readonly recentBotDmUploads = new Map<
-    string,
-    {
-      orgId: string;
-      sessionId: string;
-      uploaderUserId: string;
-      attachment: AttachmentRef;
-      uploadedAt: number;
-    }
-  >();
-
   constructor(
     private readonly db: ControlPlaneDatabase,
     private readonly sandboxManager: ISandboxLifecycleManager,
@@ -1499,6 +1486,7 @@ export class ChatSessionService {
       targetBot = await this.botDirectory.getBotRow(row.bot_id);
     }
 
+    let sandboxUploaded: AttachmentRef | null = null;
     if (targetBot) {
       try {
         await this.hooks.waitForSpaceUpgrade?.(targetBot.runtime_space_id);
@@ -1523,18 +1511,38 @@ export class ChatSessionService {
         });
         if (uploadRes.ok) {
           const uploaded = (await uploadRes.json()) as AttachmentRef;
-          const normalized: AttachmentRef = {
-            ...uploaded,
-            id: typeof uploaded.id === "string" ? uploaded.id.trim() : "",
-            name: safeName,
-            path: normalizeLibraryFilePath(uploaded.path)
-          };
-          this.rememberBotDmSandboxUpload(orgId, row.id, actor.userId, normalized);
-          return normalized;
+          const attId = typeof uploaded.id === "string" ? uploaded.id.trim() : "";
+          const normPath = normalizeLibraryFilePath(uploaded.path);
+          if (attId && normPath) {
+            const safeSize =
+              typeof uploaded.sizeBytes === "number" &&
+              Number.isFinite(uploaded.sizeBytes) &&
+              uploaded.sizeBytes > 0 &&
+              uploaded.sizeBytes <= CHAT_ATTACHMENT_MAX_BYTES
+                ? Math.trunc(uploaded.sizeBytes)
+                : buffer.length;
+            sandboxUploaded = {
+              ...uploaded,
+              id: attId,
+              name: safeName,
+              path: normPath,
+              kind: uploaded.kind === "image" || uploaded.kind === "file" ? uploaded.kind : meta.kind,
+              mimeType:
+                typeof uploaded.mimeType === "string" && uploaded.mimeType.trim()
+                  ? uploaded.mimeType.trim()
+                  : meta.mimeType,
+              sizeBytes: safeSize
+            };
+          }
         }
       } catch {
         // 沙箱暂不可达时回退写入会话附件表
       }
+    }
+
+    if (sandboxUploaded) {
+      await this.recordBotDmSandboxUpload(orgId, row.id, actor.userId, sandboxUploaded);
+      return sandboxUploaded;
     }
 
     const attId = newId("att");
@@ -1567,74 +1575,87 @@ export class ChatSessionService {
   }
 
   /**
-   * 登记 bot_dm 通过沙箱 /upload 成功写入的附件，供发送校验而不额外落库。
+   * 持久化登记 bot_dm 通过沙箱 /upload 成功写入的附件元数据，
+   * 支持跨进程重启、蓝绿换槽与高频上传下的发送校验，避免重复落盘文件内容。
    * @author ding.shichen
    */
-  private rememberBotDmSandboxUpload(
+  private async recordBotDmSandboxUpload(
     orgId: string,
     sessionId: string,
     uploaderUserId: string,
     attachment: AttachmentRef
-  ): void {
+  ): Promise<void> {
     const attId = attachment.id.trim();
     const normPath = normalizeLibraryFilePath(attachment.path);
     if (!attId || !normPath) return;
-    const now = Date.now();
-    for (const [key, entry] of this.recentBotDmUploads) {
-      if (now - entry.uploadedAt > BOT_DM_UPLOAD_RECORD_TTL_MS) {
-        this.recentBotDmUploads.delete(key);
-      }
-    }
-    const key = `${sessionId}::${attId}`;
-    this.recentBotDmUploads.delete(key);
-    while (this.recentBotDmUploads.size >= BOT_DM_UPLOAD_RECORD_MAX) {
-      const oldestKey = this.recentBotDmUploads.keys().next().value;
-      if (!oldestKey) break;
-      this.recentBotDmUploads.delete(oldestKey);
-    }
-    this.recentBotDmUploads.set(key, {
-      orgId,
-      sessionId,
-      uploaderUserId,
-      attachment: {
-        ...attachment,
-        id: attId,
-        path: normPath
-      },
-      uploadedAt: now
-    });
+    const resolved = resolveAttachmentMimeAndKind(attachment.name, attachment.mimeType);
+    const kind =
+      attachment.kind === "image" || attachment.kind === "file" ? attachment.kind : resolved.kind;
+    const mimeType =
+      typeof attachment.mimeType === "string" && attachment.mimeType.trim()
+        ? attachment.mimeType.trim()
+        : resolved.mimeType;
+    const safeSize =
+      typeof attachment.sizeBytes === "number" &&
+      Number.isFinite(attachment.sizeBytes) &&
+      attachment.sizeBytes > 0 &&
+      attachment.sizeBytes <= CHAT_ATTACHMENT_MAX_BYTES
+        ? Math.trunc(attachment.sizeBytes)
+        : 1;
+
+    await this.db.query(
+      `INSERT INTO cc_bot_dm_sandbox_uploads (
+         id, org_id, session_id, uploader_user_id, name, path, mime_type, kind, byte_size
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (session_id, id) DO NOTHING`,
+      [attId, orgId, sessionId, uploaderUserId, attachment.name, normPath, mimeType, kind, safeSize]
+    );
   }
 
-  private findBotDmSandboxUpload(
+  private async findBotDmSandboxUploads(
     orgId: string,
     sessionId: string,
     uploaderUserId: string,
-    attId: string,
-    normPath: string
-  ): AttachmentRef | null {
-    const key = `${sessionId}::${attId}`;
-    const entry = this.recentBotDmUploads.get(key);
-    if (!entry) return null;
-    if (Date.now() - entry.uploadedAt > BOT_DM_UPLOAD_RECORD_TTL_MS) {
-      this.recentBotDmUploads.delete(key);
-      return null;
+    attIds: readonly string[]
+  ): Promise<Map<string, AttachmentRef>> {
+    const byKey = new Map<string, AttachmentRef>();
+    if (attIds.length === 0) return byKey;
+    const res = await this.db.query<{
+      id: string;
+      name: string;
+      path: string;
+      mime_type: string;
+      kind: "image" | "file";
+      byte_size: number;
+    }>(
+      `SELECT id, name, path, mime_type, kind, byte_size
+       FROM cc_bot_dm_sandbox_uploads
+       WHERE org_id = $1
+         AND session_id = $2
+         AND uploader_user_id = $3
+         AND id = ANY($4::text[])`,
+      [orgId, sessionId, uploaderUserId, Array.from(attIds)]
+    );
+    for (const item of res.rows) {
+      const attId = item.id.trim();
+      const normPath = normalizeLibraryFilePath(item.path);
+      if (!attId || !normPath || isExcludedLibraryFilePath(normPath)) continue;
+      byKey.set(`${attId}::${normPath}`, {
+        id: attId,
+        kind: item.kind,
+        name: item.name,
+        path: normPath,
+        mimeType: item.mime_type,
+        sizeBytes: item.byte_size
+      });
     }
-    if (
-      entry.orgId !== orgId ||
-      entry.sessionId !== sessionId ||
-      entry.uploaderUserId !== uploaderUserId ||
-      entry.attachment.id !== attId ||
-      entry.attachment.path !== normPath
-    ) {
-      return null;
-    }
-    return entry.attachment;
+    return byKey;
   }
 
   /**
    * 校验发送消息携带的附件引用是否真实属于当前会话：
    * - `/chat-attachments/att_...` 必须命中当前组织与会话的 `cc_chat_attachments` 且路径严格匹配（他人上传需已在可见历史中）；
-   * - 非 `/chat-attachments/` 路径仅允许引用当前会话可见事件中的 Bot 产物，或 `bot_dm` 通过 `/upload` 上传的沙箱附件。
+   * - 非 `/chat-attachments/` 路径仅允许引用当前会话可见事件中的 Bot 产物，或 `bot_dm` 通过 `/upload` 上传并持久化登记的沙箱附件。
    * @author ding.shichen
    */
   private async validateAndNormalizeChatAttachments(
@@ -1649,7 +1670,7 @@ export class ChatSessionService {
 
     const parsedItems: Array<{ attId: string; normPath: string; isChatAttachment: boolean }> = [];
     const chatAttIds = new Set<string>();
-    let hasNonChatAttachment = false;
+    const nonChatAttIds = new Set<string>();
 
     for (const att of attachments) {
       const attId = typeof att.id === "string" ? att.id.trim() : "";
@@ -1665,7 +1686,7 @@ export class ChatSessionService {
         chatAttIds.add(attId);
         parsedItems.push({ attId, normPath, isChatAttachment: true });
       } else {
-        hasNonChatAttachment = true;
+        nonChatAttIds.add(attId);
         parsedItems.push({ attId, normPath, isChatAttachment: false });
       }
     }
@@ -1704,11 +1725,22 @@ export class ChatSessionService {
       }
     }
 
+    const persistedBotDmUploadsByKey =
+      row.kind === "bot_dm" && nonChatAttIds.size > 0
+        ? await this.findBotDmSandboxUploads(orgId, row.id, senderUserId, Array.from(nonChatAttIds))
+        : new Map<string, AttachmentRef>();
+
+    const hasUnresolvedNonChatAttachment = parsedItems.some(
+      (item) =>
+        !item.isChatAttachment &&
+        !persistedBotDmUploadsByKey.has(`${item.attId}::${item.normPath}`)
+    );
+
     const visibleChatAttachmentKeys = new Set<string>();
     const visibleBotDeliverablesByKey = new Map<string, AttachmentRef>();
     const visibleBotDmUploadsByKey = new Map<string, AttachmentRef>();
 
-    if (hasForeignUploaderChatAtt || hasNonChatAttachment) {
+    if (hasForeignUploaderChatAtt || hasUnresolvedNonChatAttachment) {
       const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(row.id, senderUserId);
       const fileRefEvents = await this.eventStore.readFileReferenceEvents(
         row.id,
@@ -1806,8 +1838,7 @@ export class ChatSessionService {
       }
       if (row.kind === "bot_dm") {
         const uploaded =
-          this.findBotDmSandboxUpload(orgId, row.id, senderUserId, parsed.attId, parsed.normPath) ??
-          visibleBotDmUploadsByKey.get(key);
+          persistedBotDmUploadsByKey.get(key) ?? visibleBotDmUploadsByKey.get(key);
         if (uploaded) {
           normalized.push(uploaded);
           continue;
