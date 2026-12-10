@@ -1563,4 +1563,346 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
       }
     ]);
   }, 15_000);
+
+  it("counts parsed tokens & cost from interrupted SSE streams and inline SSE errors toward quotas, dashboard, overview & heatmap (#496)", async () => {
+    const encoder = new TextEncoder();
+    let callIndex = 0;
+
+    const mockFetch: typeof fetch = async () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        // 场景 1：上游发送含初始 usage 的 SSE 首帧后持续挂起，模拟客户端提前断开
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `event: message_start\ndata: ${JSON.stringify({
+                  type: "message_start",
+                  message: { id: "msg-1", usage: { input_tokens: 120, output_tokens: 30 } }
+                })}\n\n`
+              )
+            );
+          },
+          cancel() {
+            // 客户端断开后取消上游读取
+          }
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" }
+        });
+      }
+
+      if (callIndex === 2) {
+        // 场景 2：上游已下发部分 token 后，后续读流异常中断
+        let pulled = 0;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += 1;
+            if (pulled === 1) {
+              controller.enqueue(
+                encoder.encode(
+                  `event: message_start\ndata: ${JSON.stringify({
+                    type: "message_start",
+                    message: { id: "msg-2", usage: { input_tokens: 60, output_tokens: 20 } }
+                  })}\n\n`
+                )
+              );
+              return;
+            }
+            controller.error(new Error("upstream socket reset"));
+          }
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" }
+        });
+      }
+
+      if (callIndex === 3) {
+        // 场景 3：纯 HTTP 500 失败（0 token，经网关真实写库但不计入用量与有效请求数）
+        return new Response(JSON.stringify({ error: { message: "internal error" } }), {
+          status: 500,
+          headers: { "content-type": "application/json" }
+        });
+      }
+
+      // 场景 4：上游下发部分 token 后返回 SSE 流内错误帧
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `event: message_start\ndata: ${JSON.stringify({
+                type: "message_start",
+                message: { id: "msg-4", usage: { input_tokens: 40, output_tokens: 10 } }
+              })}\n\n` +
+                `event: error\ndata: ${JSON.stringify({
+                  type: "error",
+                  error: { type: "overloaded_error", message: "Upstream overloaded" }
+                })}\n\n`
+            )
+          );
+          controller.close();
+        }
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" }
+      });
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-stream-quota-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: mockFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Stream Quota Org",
+          email: "owner@stream-quota.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const prov = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Anthropic Relay",
+          type: "anthropic",
+          baseUrl: "https://anthropic.example.test",
+          apiKey: "sk-ant-stream-quota-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const model = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: prov.id,
+          modelKey: "claude-sonnet-4-5",
+          label: "Claude Sonnet 4.5",
+          inputPricePerMtok: 3,
+          outputPricePerMtok: 15,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    // 设置用户级每日配额 250 tokens，验证 3 次中断/报错流累计 280 tokens 后触发 402 硬拦截
+    const quotaRes = await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "user",
+        targetId: boot.user.id,
+        period: "daily",
+        maxTotalTokens: 250,
+        enabled: true
+      })
+    });
+    expect(quotaRes.status).toBe(200);
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const gatewayUrl = `${runtimeCtx.llmGatewayBaseUrl}/anthropic/${model.id}/v1/messages`;
+    const commonHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${runtimeCtx.llmToken}`
+    };
+    const commonBody = JSON.stringify({
+      model: "claude-sonnet-4-5",
+      stream: true,
+      max_tokens: 256,
+      messages: [{ role: "user", content: "hello" }]
+    });
+
+    // 1. 客户端收到首帧后立即主动断开连接
+    const ac = new AbortController();
+    const res1 = await fetch(gatewayUrl, {
+      method: "POST",
+      headers: commonHeaders,
+      body: commonBody,
+      signal: ac.signal
+    });
+    expect(res1.status).toBe(200);
+    const reader1 = res1.body!.getReader();
+    const firstChunk = await reader1.read();
+    expect(firstChunk.done).toBe(false);
+    ac.abort();
+    await reader1.cancel().catch(() => {});
+
+    // 等待服务端 finally 完成落库
+    for (let i = 0; i < 40; i += 1) {
+      const cntRes = await cp.db.query<{ cnt: number }>("SELECT COUNT(*)::int AS cnt FROM cc_llm_usage_logs");
+      if ((cntRes.rows[0]?.cnt ?? 0) >= 1) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+
+    // 2. 上游流中途抛出异常中断
+    const res2 = await fetch(gatewayUrl, {
+      method: "POST",
+      headers: commonHeaders,
+      body: commonBody
+    });
+    expect(res2.status).toBe(200);
+    await res2.text().catch(() => "");
+
+    // 3. 上游返回纯 HTTP 500 错误（0 token，此时累计 230 < 250，可进入上游并写入 0-token error 流水）
+    const res3 = await fetch(gatewayUrl, {
+      method: "POST",
+      headers: commonHeaders,
+      body: commonBody
+    });
+    expect(res3.status).toBe(500);
+
+    // 4. 上游返回部分 token 后下发 SSE 内嵌错误帧（累计达 280 >= 250）
+    const res4 = await fetch(gatewayUrl, {
+      method: "POST",
+      headers: commonHeaders,
+      body: commonBody
+    });
+    expect(res4.status).toBe(200);
+    const body4 = await res4.text();
+    expect(body4).toContain("overloaded_error");
+
+    // 确认 4 条记录均保留 status='error' 且记录了实际解析出的 token
+    const errLogs = await cp.db.query<{
+      status: string;
+      error_code: string | null;
+      input_tokens: number;
+      output_tokens: number;
+      total_tokens: number;
+    }>(
+      `SELECT status, error_code, input_tokens, output_tokens, total_tokens
+       FROM cc_llm_usage_logs
+       WHERE org_id = $1
+       ORDER BY created_at ASC, id ASC`,
+      [boot.activeOrg.id]
+    );
+    expect(errLogs.rows).toEqual([
+      {
+        status: "error",
+        error_code: "STREAM_INTERRUPTED",
+        input_tokens: 120,
+        output_tokens: 30,
+        total_tokens: 150
+      },
+      {
+        status: "error",
+        error_code: "STREAM_INTERRUPTED",
+        input_tokens: 60,
+        output_tokens: 20,
+        total_tokens: 80
+      },
+      {
+        status: "error",
+        error_code: "UPSTREAM_HTTP_500",
+        input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0
+      },
+      {
+        status: "error",
+        error_code: "UPSTREAM_SSE_OVERLOADED_ERROR",
+        input_tokens: 40,
+        output_tokens: 10,
+        total_tokens: 50
+      }
+    ]);
+
+    // 5. 累计 150 + 80 + 50 = 280 >= 250，再次请求必须被硬配额 402 拦截（提前断开不可绕过配额）
+    const blockedRes = await fetch(gatewayUrl, {
+      method: "POST",
+      headers: commonHeaders,
+      body: commonBody
+    });
+    expect(blockedRes.status).toBe(402);
+    expect(((await blockedRes.json()) as { code: string }).code).toBe("QUOTA_EXCEEDED");
+
+    // 6. 核对 /api/me/quotas、/api/me/usage?range=today、/api/me/usage/heatmap、/api/admin/usage/dashboard、/api/admin/overview
+    const myQuotas = (await (
+      await fetch(`${baseUrl}/api/me/quotas`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as Array<{ usedTokens: number; usedCostUsd: number; maxTotalTokens: number }>;
+    expect(myQuotas).toHaveLength(1);
+    expect(myQuotas[0]!.usedTokens).toBe(280);
+    // 220 * $3/M + 60 * $15/M = $0.00156
+    expect(myQuotas[0]!.usedCostUsd).toBeCloseTo(0.00156, 6);
+
+    const myTodayUsage = (await (
+      await fetch(`${baseUrl}/api/me/usage?range=today`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as { dashboard: UsageDashboardStats };
+    expect(myTodayUsage.dashboard.totals.requests).toBe(3);
+    expect(myTodayUsage.dashboard.totals.inputTokens).toBe(220);
+    expect(myTodayUsage.dashboard.totals.outputTokens).toBe(60);
+    expect(myTodayUsage.dashboard.totals.totalTokens).toBe(280);
+    expect(myTodayUsage.dashboard.totals.costUsd).toBeGreaterThan(0);
+    expect(myTodayUsage.dashboard.byModel[0]?.totalTokens).toBe(280);
+
+    const heatmap = (await (
+      await fetch(`${baseUrl}/api/me/usage/heatmap?tz=UTC`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as { days: Array<{ requests: number; totalTokens: number; costUsd: number }> };
+    expect(heatmap.days).toHaveLength(1);
+    expect(heatmap.days[0]!.requests).toBe(3);
+    expect(heatmap.days[0]!.totalTokens).toBe(280);
+    expect(heatmap.days[0]!.costUsd).toBeGreaterThan(0);
+
+    const adminDashboard = (await (
+      await fetch(`${baseUrl}/api/admin/usage/dashboard?range=today`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as UsageDashboardStats;
+    expect(adminDashboard.totals.requests).toBe(3);
+    expect(adminDashboard.totals.totalTokens).toBe(280);
+
+    const adminOverview = (await (
+      await fetch(`${baseUrl}/api/admin/overview`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as {
+      todayUsage: { requests: number; totalTokens: number };
+      monthUsage: { requests: number; totalTokens: number };
+      modelHealth: Array<{ requests: number; errorCount: number }>;
+      quotaWarnings: Array<{ usedTokens: number }>;
+    };
+    expect(adminOverview.todayUsage.requests).toBe(3);
+    expect(adminOverview.todayUsage.totalTokens).toBe(280);
+    expect(adminOverview.monthUsage.requests).toBe(3);
+    expect(adminOverview.monthUsage.totalTokens).toBe(280);
+    // modelHealth 仍准确反映全部 5 条异常（3 条流中断/报错 + 1 条 500 + 1 条配额超限）供排查
+    expect(adminOverview.modelHealth[0]?.errorCount).toBe(5);
+    expect(adminOverview.quotaWarnings[0]?.usedTokens).toBe(280);
+  }, 20_000);
 });

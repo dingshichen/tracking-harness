@@ -375,7 +375,25 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       const accumulator = new SseUsageAccumulator(protocol);
       const reader = upstream.body.getReader();
       let streamFailed = false;
+      let clientDisconnected = false;
+      let streamFinished = false;
       let ttftMs: number | null = null;
+
+      const onResponseClose = () => {
+        if (!streamFinished && !reply.raw.writableEnded) {
+          clientDisconnected = true;
+          streamFailed = true;
+          void reader.cancel().catch(() => {});
+        }
+      };
+      const onResponseError = () => {
+        if (!streamFinished) {
+          streamFailed = true;
+          void reader.cancel().catch(() => {});
+        }
+      };
+      reply.raw.on("close", onResponseClose);
+      reply.raw.on("error", onResponseError);
 
       try {
         while (true) {
@@ -386,13 +404,29 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               ttftMs = Math.max(1, Date.now() - startedAt);
             }
             accumulator.feed(value);
+            if (clientDisconnected || reply.raw.destroyed || reply.raw.writableEnded) {
+              streamFailed = true;
+              break;
+            }
             reply.raw.write(Buffer.from(value));
           }
         }
       } catch {
         streamFailed = true;
       } finally {
-        reply.raw.end();
+        streamFinished = true;
+        reply.raw.off("close", onResponseClose);
+        if (streamFailed) {
+          void reader.cancel().catch(() => {});
+        }
+        try {
+          if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+            reply.raw.end();
+          }
+        } catch {
+          // 忽略已断开连接的收尾错误，确保后续用量记账与审计不中断
+        }
+        reply.raw.off("error", onResponseError);
         const usage = accumulator.finish();
         const sseError = accumulator.getStreamError();
         const isError = streamFailed || sseError !== null;

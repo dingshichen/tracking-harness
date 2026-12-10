@@ -1182,12 +1182,13 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
        VALUES
          ('hm-1', 'req-hm-1', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 1000, 500, 600, 50, 1500, 0.05, 100, 200, 'ok', '2026-12-07T18:00:00Z'),
          ('hm-2', 'req-hm-2', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 400, 100, 100, 0, 500, 0.02, 90, 200, 'ok', '2026-12-07T10:00:00Z'),
-         ('hm-err', 'req-hm-err', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 999, 999, 0, 0, 1998, 9.99, 90, 500, 'error', '2026-12-07T12:00:00Z'),
+         ('hm-err', 'req-hm-err', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 0, 0, 0, 0, 0, 0, 90, 500, 'error', '2026-12-07T12:00:00Z'),
+         ('hm-quota', 'req-hm-quota', $1, $2, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 0, 0, 0, 0, 0, 0, 10, 402, 'quota_rejected', '2026-12-07T12:05:00Z'),
          ('hm-peer', 'req-hm-peer', $1, $3, 'ws-1', 'p1', 'm1', 'openai', 'gpt-5', 'org', 'interactive', 8000, 1000, 0, 0, 9000, 5.00, 90, 200, 'ok', '2026-12-07T18:00:00Z')`,
       [boot.activeOrg.id, boot.user.id, peerMember.userId]
     );
 
-    // 1. Asia/Shanghai 时区拆分为 2026-12-07 与 2026-12-08 两天，且剔除失败与他人的记录
+    // 1. Asia/Shanghai 时区拆分为 2026-12-07 与 2026-12-08 两天，且剔除未产生用量的失败、配额拦截与他人的记录
     const shRes = await fetch(`${baseUrl}/api/me/usage/heatmap?tz=Asia/Shanghai`, {
       headers: { Authorization: `Bearer ${boot.accessToken}` }
     });
