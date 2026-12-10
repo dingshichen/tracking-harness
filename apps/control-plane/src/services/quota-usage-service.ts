@@ -120,6 +120,18 @@ function periodStartIso(period: QuotaPeriod): string {
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
+ * 计入配额与用量汇总的流水筛选条件：
+ * 正常完成（status = 'ok'）始终计入；
+ * 流式中断或流内报错（status = 'error'）保留错误状态供排查，但已产生的 token 或费用仍计入配额与用量统计；
+ * 配额拦截（status = 'quota_rejected'）及未产生用量的失败请求不计入。
+ * @author ding.shichen
+ */
+function billableUsageClause(alias?: string): string {
+  const col = (name: string) => (alias ? `${alias}.${name}` : name);
+  return `(${col("status")} = 'ok' OR (${col("status")} = 'error' AND (${col("total_tokens")} > 0 OR ${col("cost_usd")} > 0)))`;
+}
+
+/**
  * 校验并规范化 IANA 时区标识；无效值统一回退为 UTC，防止数据库 AT TIME ZONE 报错。
  * @author ding.shichen
  */
@@ -382,7 +394,7 @@ export class QuotaUsageService {
        WHERE org_id = $1
          AND ${filterCol} = $2
          AND billing_source = 'org'
-         AND status = 'ok'
+         AND ${billableUsageClause()}
          AND created_at >= $3::timestamptz`,
       [rule.orgId, rule.targetId, startIso]
     );
@@ -564,7 +576,7 @@ export class QuotaUsageService {
       "l.org_id = $1",
       "l.created_at >= $2::timestamptz",
       "l.created_at <= $3::timestamptz",
-      "l.status = 'ok'"
+      billableUsageClause("l")
     ];
     const params: unknown[] = [orgId, fromIso, toIsoStr];
     if (opts.userId) {
@@ -677,7 +689,7 @@ export class QuotaUsageService {
        FROM cc_llm_usage_logs l
        WHERE l.org_id = $1
          AND l.user_id = $2
-         AND l.status = 'ok'
+         AND ${billableUsageClause("l")}
        GROUP BY (l.created_at AT TIME ZONE $3::text)::date
        ORDER BY day_key ASC`,
       [orgId, userId, timezone]
@@ -771,11 +783,11 @@ export class QuotaUsageService {
         [orgId]
       ),
       this.aggregateTotals(
-        "WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz AND l.status = 'ok'",
+        `WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz AND ${billableUsageClause("l")}`,
         [orgId, todayStart]
       ),
       this.aggregateTotals(
-        "WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz AND l.status = 'ok'",
+        `WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz AND ${billableUsageClause("l")}`,
         [orgId, monthStart]
       ),
       this.db.query<{
