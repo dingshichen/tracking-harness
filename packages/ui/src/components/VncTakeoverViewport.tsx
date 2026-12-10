@@ -105,9 +105,6 @@ export const VncTakeoverViewport: React.FC<VncTakeoverViewportProps> = ({
           className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-canvas/90 p-4 text-center"
         >
           <p className="text-xs font-medium text-fg">远程桌面连接已断开或票据已失效</p>
-          <p className="max-w-[260px] text-[11px] text-fg-secondary">
-            一次性连接票据已失效，请重新申请票据建立安全连接。
-          </p>
           <Button
             variant="primary"
             size="sm"

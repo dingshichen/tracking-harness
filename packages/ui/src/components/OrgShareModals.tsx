@@ -286,11 +286,9 @@ export const OrgShareModal: React.FC = () => {
             </label>
           </div>
 
-          {!canCreate && (
+          {!canCreate && shareModalKind === "artifact" && (
             <div className="text-xs text-fg-muted">
-              {shareModalKind === "artifact"
-                ? "当前没有可分享的产物内容。"
-                : "当前会话暂无消息内容，发起对话后可生成分享链接。"}
+              当前没有可分享的产物内容。
             </div>
           )}
 
@@ -380,13 +378,7 @@ export const OrgShareModal: React.FC = () => {
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
               <span>正在加载分享记录...</span>
             </div>
-          ) : orgShares.length === 0 ? (
-            <div
-              className="rounded-xl p-4 text-center text-xs bg-canvas border border-dashed border-subtle text-fg-muted"
-            >
-              暂无组织只读分享记录
-            </div>
-          ) : (
+          ) : orgShares.length > 0 ? (
             <div className="space-y-2">
               {orgShares.map((item) => {
                 const statusLabel = buildOrgShareStatusLabel(item);
@@ -468,7 +460,7 @@ export const OrgShareModal: React.FC = () => {
                 );
               })}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
     </ModalBackdrop>

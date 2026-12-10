@@ -31,6 +31,10 @@ import { AppearancePreferencesSection } from "../components/AppearancePreference
 import { ControlCenterProvidersSection } from "../components/ControlCenterSettingsSection.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { RightInspector } from "../components/RightInspector.js";
+import { OrgShareModal } from "../components/OrgShareModals.js";
+import { DiffReviewerPane } from "../components/DiffReviewerPane.js";
+import { VncTakeoverViewport } from "../components/VncTakeoverViewport.js";
+import { BuiltInBrowserPane } from "../components/BuiltInBrowserPane.js";
 import { CustomizeModal } from "../components/Modals.js";
 import { InstructionsAndMemoryPanel } from "../components/settings/SettingsPanels.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -1001,5 +1005,169 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
       expect(within(card).getByText("已添加模型 (2)")).toBeTruthy();
       expect(within(card).getByLabelText("启用自定义模型 custom-model-v1")).toBeTruthy();
     });
+  });
+});
+
+describe("Issues #519-#523: 工作台空态与重复提示文案精简", () => {
+  it("#519: 右侧检查器没有上下文分类时保持安静，不显示等待快照提示", () => {
+    useHarnessStore.setState({
+      activeSessionId: "sess-519",
+      contextSnapshot: {
+        totalTokens: 200_000,
+        usedTokens: 0,
+        usedPercent: 0,
+        categories: [],
+        mcpToolsList: [],
+        skillsList: [],
+        memoryFilesList: []
+      }
+    });
+
+    render(<RightInspector platformBridge={createBrowserPlatformBridge()} />);
+    expect(screen.queryByText(/正在等待会话上下文快照/)).toBeNull();
+    expect(screen.queryByTestId("context-breakdown-table")).toBeNull();
+  });
+
+  it("#520: 独立工作区偏好不展示示例分支和隔离开关机制说明，保留非法输入报错", () => {
+    useHarnessStore.setState({
+      settings: {
+        worktreeBranchPrefix: "th/",
+        defaultUseWorktree: true
+      } as unknown as HarnessSettings
+    });
+
+    render(<WorktreePreferencesSection />);
+    expect(screen.queryByText(/示例分支/)).toBeNull();
+    expect(screen.queryByText(/当挂载了 Git 仓库时/)).toBeNull();
+    expect(screen.getByText("新建会话默认启用独立工作区")).toBeTruthy();
+
+    const input = screen.getByTestId("worktree-prefix-input");
+    fireEvent.change(input, { target: { value: "bad prefix with space" } });
+    expect(screen.getByTestId("worktree-prefix-error")).toBeTruthy();
+  });
+
+  it("#521: 组织只读分享无消息与无分享记录时保持安静", () => {
+    useHarnessStore.setState({
+      shareModalOpen: true,
+      shareModalKind: "session",
+      activeSessionId: "sess-521",
+      messages: [],
+      artifacts: [],
+      orgShares: [],
+      orgSharesLoading: false,
+      loadOrgShares: vi.fn(async () => {})
+    });
+
+    render(<OrgShareModal />);
+    expect(screen.queryByText(/发起对话后可生成分享链接/)).toBeNull();
+    expect(screen.queryByText("暂无组织只读分享记录")).toBeNull();
+    expect((screen.getByTestId("create-org-share-btn") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("#522: Diff 审查无文件修改或无行变更时保持安静，保留具体解析提示", () => {
+    useHarnessStore.setState({
+      diffs: [],
+      activeDiffId: null
+    });
+
+    const { rerender } = render(<DiffReviewerPane />);
+    expect(screen.queryByText("当前会话暂未记录任何文件修改。")).toBeNull();
+
+    useHarnessStore.setState({
+      diffs: [
+        {
+          diffId: "diff-empty-hunk",
+          filePath: "empty.txt",
+          additions: 0,
+          deletions: 0,
+          patch: "",
+          timestamp: new Date().toISOString()
+        }
+      ],
+      activeDiffId: "diff-empty-hunk"
+    });
+    rerender(<DiffReviewerPane />);
+    expect(screen.queryByText("当前补丁暂未包含具体行变更。")).toBeNull();
+  });
+
+  it("#523: 远程桌面断开遮罩与浏览器接管断开卡片不重复讲一次性票据，保留服务端错误展示", async () => {
+    const onReconnect = vi.fn();
+    const OriginalWs = globalThis.WebSocket;
+    const sockets: Array<{ closeHandler?: (ev: CloseEvent) => void }> = [];
+    class MockWs {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "arraybuffer";
+      private listeners: Record<string, Array<(ev: unknown) => void>> = {};
+      constructor(_url: string) {
+        sockets.push({
+          closeHandler: (ev) => {
+            for (const fn of this.listeners.close ?? []) fn(ev);
+          }
+        });
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        (this.listeners[type] ??= []).push(fn);
+      }
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        this.listeners[type] = (this.listeners[type] ?? []).filter((f) => f !== fn);
+      }
+      send() {}
+      close() {}
+    }
+    globalThis.WebSocket = MockWs as unknown as typeof WebSocket;
+
+    try {
+      const { unmount } = render(
+        <VncTakeoverViewport
+          vncUrl="ws://127.0.0.1:17721/vnc/ws-1?ticket=t1"
+          onRequestReconnect={onReconnect}
+        />
+      );
+      await act(async () => {
+        sockets[0]?.closeHandler?.({ code: 4001, reason: "ticket expired", wasClean: false } as CloseEvent);
+      });
+      expect(await screen.findByTestId("vnc-disconnected-overlay")).toBeTruthy();
+      expect(screen.getByText("远程桌面连接已断开或票据已失效")).toBeTruthy();
+      expect(screen.queryByText(/请重新申请票据建立安全连接/)).toBeNull();
+      expect(screen.getByTestId("takeover-reconnect-vnc-btn")).toBeTruthy();
+      unmount();
+    } finally {
+      globalThis.WebSocket = OriginalWs;
+    }
+
+    // 默认无服务端错误时，disconnect 卡片不重复讲票据
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      pendingInterrupt: {
+        interruptId: "int-523",
+        kind: "takeover",
+        message: "请接管操作"
+      } as never,
+      takeoverVncDisconnected: true,
+      takeoverVncBaseUrl: "ws://127.0.0.1:17721/vnc/ws-523",
+      takeoverVncError: null
+    });
+    const bridge = {
+      ...createBrowserPlatformBridge(),
+      renderTakeoverViewport: () => <div data-testid="mock-vnc-viewport" />
+    };
+    const { rerender } = render(<BuiltInBrowserPane platformBridge={bridge} />);
+    const card = screen.getByTestId("takeover-vnc-disconnected");
+    expect(within(card).getByText("noVNC · 已断开")).toBeTruthy();
+    expect(within(card).queryByText(/一次性连接票据已失效/)).toBeNull();
+
+    // 调用 invalidateTakeoverVncTicket() 无参时也不设置重复票据文案
+    act(() => {
+      useHarnessStore.getState().invalidateTakeoverVncTicket();
+    });
+    expect(useHarnessStore.getState().takeoverVncError).toBeNull();
+
+    // 若服务端返回了具体错误，仍应显示该错误
+    act(() => {
+      useHarnessStore.getState().invalidateTakeoverVncTicket("网关连接超时 (504)");
+    });
+    rerender(<BuiltInBrowserPane platformBridge={bridge} />);
+    expect(within(screen.getByTestId("takeover-vnc-disconnected")).getByText("网关连接超时 (504)")).toBeTruthy();
   });
 });

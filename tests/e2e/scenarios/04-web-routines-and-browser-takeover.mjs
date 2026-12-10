@@ -1409,8 +1409,8 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           await diffToggle.click();
           await diffPane.waitFor({ state: "visible", timeout: 5_000 });
         }
-        await diffPane.getByText("当前会话暂未记录任何文件修改。", { exact: true }).waitFor({
-          state: "visible",
+        await diffPane.locator("[data-diff-view]").waitFor({
+          state: "detached",
           timeout: 5_000
         });
         const leakedInB = await page.evaluate((forbidden) => ({

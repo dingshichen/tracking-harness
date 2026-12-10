@@ -1255,7 +1255,7 @@ describe("packages/ui 会话切换 Diff 批注与待发附件草稿隔离 (#51)"
     expect(within(diffPane).queryByTestId("submit-inline-comments")).toBeNull();
     expect(within(diffPane).queryByText("Committed draft on A")).toBeNull();
     expect(within(diffPane).queryByLabelText("第 1 行批注")).toBeNull();
-    expect(within(diffPane).getByText("当前会话暂未记录任何文件修改。")).toBeTruthy();
+    expect(within(diffPane).queryByText("当前会话暂未记录任何文件修改。")).toBeNull();
     expect(screen.queryByTestId("composer-attachments-bar")).toBeNull();
 
     // 切回会话 A：已添加批注与待发附件恢复，半成品输入框保持干净关闭态

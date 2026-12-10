@@ -628,8 +628,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                 ? {
                     vncUrl: effectiveVncUrl!,
                     onConnected: markTakeoverVncConnected,
-                    onDisconnected: () =>
-                      invalidateTakeoverVncTicket("远程桌面连接已断开，一次性连接票据已失效。"),
+                    onDisconnected: () => invalidateTakeoverVncTicket(),
                     onRequestReconnect: () => {
                       if (takeoverSurface === "desktop" && desktopVncUrl) {
                         void connectSandboxDesktopVnc();
@@ -651,10 +650,11 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                   <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                   <span>noVNC · 已断开</span>
                 </div>
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-fg-secondary">
-                  {takeoverVncError ||
-                    "一次性连接票据已失效或连接中断，请重新申请票据以继续远程操作。"}
-                </p>
+                {takeoverVncError && (
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-fg-secondary">
+                    {takeoverVncError}
+                  </p>
+                )}
                 <div className="mt-2.5 flex items-center gap-2">
                   <Button
                     variant="primary"

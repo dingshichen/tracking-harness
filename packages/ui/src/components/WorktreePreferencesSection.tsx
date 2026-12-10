@@ -199,7 +199,7 @@ export const WorktreePreferencesSection: React.FC<{
             fullWidth
             className={`font-code ${validation.valid ? "border-subtle" : "border-diff-del-fg"}`}
           />
-          {!validation.valid && validation.error ? (
+          {!validation.valid && validation.error && (
             <p
               id="worktree-prefix-error"
               role="alert"
@@ -208,28 +208,18 @@ export const WorktreePreferencesSection: React.FC<{
             >
               {validation.error}
             </p>
-          ) : (
-            <p className="text-[10.5px] leading-snug text-fg-muted">
-              示例分支：
-              <code className="font-code ml-1 text-fg-secondary">
-                {validation.normalized}session-a1b2c3d4
-              </code>
-            </p>
           )}
         </Card>
 
         <Card
           variant="sidebar"
           padding="sm"
-          className="flex items-start justify-between gap-3"
+          className="flex items-center justify-between gap-3"
         >
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0">
             <div className="text-xs font-medium text-fg">
               新建会话默认启用独立工作区
             </div>
-            <p className="text-[10.5px] leading-snug text-fg-muted">
-              当挂载了 Git 仓库时，新建对话默认开启独立目录与隔离分支，避免多会话并发修改互相覆盖。
-            </p>
           </div>
           <Switch
             checked={defaultUseDraft}
