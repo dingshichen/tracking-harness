@@ -476,54 +476,45 @@ export const ClarificationCard: React.FC<{
         </div>
       )}
 
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <span className="text-[11px] text-fg-muted">
-          {!currentQuestionAnswered
-            ? currentQuestion.allowFreeText
-              ? "请选择一个选项或输入自定义回答。"
-              : "请选择一个选项。"
-            : ""}
-        </span>
-        <div className="flex shrink-0 items-center gap-2">
-          {totalQuestions > 1 && !isFirstStep && (
-            <InterruptActionButton
-              variant="secondary"
-              data-testid="clarification-prev-btn"
-              disabled={isSubmitting}
-              onClick={handlePrev}
-            >
-              <span className="inline-flex items-center gap-1">
-                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>上一题</span>
-              </span>
-            </InterruptActionButton>
-          )}
-          {!isLastStep ? (
-            <InterruptActionButton
-              variant="primary"
-              data-testid="clarification-next-btn"
-              disabled={!currentQuestionAnswered || isSubmitting}
-              muted={!currentQuestionAnswered && !isSubmitting}
-              onClick={handleNext}
-            >
-              <span className="inline-flex items-center gap-1">
-                <span>下一题</span>
-                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
-            </InterruptActionButton>
-          ) : (
-            <InterruptActionButton
-              variant="primary"
-              data-testid="clarification-submit-btn"
-              disabled={!canSubmit || isSubmitting || readOnly}
-              loading={submittingAction === "clarify"}
-              muted={!canSubmit && !isSubmitting}
-              onClick={() => void handleContinue()}
-            >
-              继续
-            </InterruptActionButton>
-          )}
-        </div>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        {totalQuestions > 1 && !isFirstStep && (
+          <InterruptActionButton
+            variant="secondary"
+            data-testid="clarification-prev-btn"
+            disabled={isSubmitting}
+            onClick={handlePrev}
+          >
+            <span className="inline-flex items-center gap-1">
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>上一题</span>
+            </span>
+          </InterruptActionButton>
+        )}
+        {!isLastStep ? (
+          <InterruptActionButton
+            variant="primary"
+            data-testid="clarification-next-btn"
+            disabled={!currentQuestionAnswered || isSubmitting}
+            muted={!currentQuestionAnswered && !isSubmitting}
+            onClick={handleNext}
+          >
+            <span className="inline-flex items-center gap-1">
+              <span>下一题</span>
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </InterruptActionButton>
+        ) : (
+          <InterruptActionButton
+            variant="primary"
+            data-testid="clarification-submit-btn"
+            disabled={!canSubmit || isSubmitting || readOnly}
+            loading={submittingAction === "clarify"}
+            muted={!canSubmit && !isSubmitting}
+            onClick={() => void handleContinue()}
+          >
+            继续
+          </InterruptActionButton>
+        )}
       </div>
     </div>
   );
