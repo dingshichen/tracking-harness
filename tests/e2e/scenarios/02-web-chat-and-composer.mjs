@@ -1393,6 +1393,15 @@ export async function runWebChatAndComposerScenarios(ctx) {
         if (resumeClarificationCalls > 0) {
           throw new Error(`未选中任何选项时不应发送 session.resumeClarification RPC (calls=${resumeClarificationCalls})`);
         }
+        const unansweredCardText =
+          (await page.locator('[data-testid="chat-clarification-card"]').textContent()) ?? "";
+        if (
+          unansweredCardText.includes("请选择一个选项") ||
+          unansweredCardText.includes("请选择一个选项或输入自定义回答")
+        ) {
+          throw new Error(`澄清卡片未作答时不应显示多余底部引导文案 (#490): ${JSON.stringify(unansweredCardText)}`);
+        }
+        const unansweredScreenshot = await snap(page, "05a-clarify-card-unanswered.png");
 
         // 选择有效选项后高亮选中态并可点击 Continue 恢复
         await mdOption.click();
@@ -1440,7 +1449,7 @@ export async function runWebChatAndComposerScenarios(ctx) {
           .locator('textarea[placeholder="输入 / 查看快捷命令"]')
           .waitFor({ state: "visible", timeout: 10_000 });
         await page.waitForTimeout(300);
-        return { screenshot, telemetry, capsuleCheck };
+        return { screenshot, unansweredScreenshot, telemetry, capsuleCheck };
       } finally {
         page.off("request", onRequest);
       }

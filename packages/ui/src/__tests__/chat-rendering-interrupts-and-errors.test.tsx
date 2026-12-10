@@ -846,6 +846,100 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
       expect(replayedPending.questions[0]?.options.map((o) => o.id)).toEqual(["md", "json"]);
     }
   });
+
+  it("未作答时澄清卡片底部不显示多余引导文案，同时保留选项、推荐标记、自定义输入与禁用提交行为 (#490)", async () => {
+    const submitClarification = vi.fn(async () => {});
+
+    // 分支 A：单题且允许自定义回答
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-490-a",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-490-a",
+        title: "Clarify task scope",
+        questions: [
+          {
+            id: "output_format",
+            question: "Which output format should be generated?",
+            multiSelect: false,
+            allowFreeText: true,
+            options: [
+              { id: "json", label: "Structured JSON" },
+              { id: "md", label: "Markdown Report", recommended: true }
+            ]
+          }
+        ]
+      },
+      interruptSubmitting: false,
+      interruptError: null,
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    const cardA = screen.getByTestId("chat-clarification-card");
+    expect(cardA.textContent).not.toContain("请选择一个选项");
+    expect(cardA.textContent).not.toContain("请选择一个选项或输入自定义回答");
+    const radiosA = within(cardA).getAllByRole("radio");
+    expect(radiosA[0]?.textContent).toContain("Markdown Report");
+    expect(radiosA[0]?.textContent).toContain("推荐");
+    const customInputA = within(cardA).getByPlaceholderText("或输入自定义偏好...");
+    const submitBtnA = within(cardA).getByTestId("clarification-submit-btn") as HTMLButtonElement;
+    expect(submitBtnA.disabled).toBe(true);
+
+    fireEvent.change(customInputA, { target: { value: "HTML" } });
+    expect(submitBtnA.disabled).toBe(false);
+
+    cleanup();
+
+    // 分支 B：多题且禁止自定义回答
+    useHarnessStore.setState({
+      activeSessionId: "sess-clarify-490-b",
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-490-b",
+        title: "Clarify constraints",
+        questions: [
+          {
+            id: "q1",
+            question: "Step 1",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [
+              { id: "a", label: "Option A", recommended: true },
+              { id: "b", label: "Option B" }
+            ]
+          },
+          {
+            id: "q2",
+            question: "Step 2",
+            multiSelect: false,
+            allowFreeText: false,
+            options: [
+              { id: "c", label: "Option C" },
+              { id: "d", label: "Option D" }
+            ]
+          }
+        ]
+      },
+      interruptSubmitting: false,
+      interruptError: null,
+      submitClarification
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    const cardB = screen.getByTestId("chat-clarification-card");
+    expect(cardB.textContent).not.toContain("请选择一个选项");
+    const nextBtnB = within(cardB).getByTestId("clarification-next-btn") as HTMLButtonElement;
+    expect(nextBtnB.disabled).toBe(true);
+
+    fireEvent.click(within(cardB).getByRole("radio", { name: /Option A/ }));
+    expect(nextBtnB.disabled).toBe(false);
+    fireEvent.click(nextBtnB);
+
+    expect(cardB.textContent).not.toContain("请选择一个选项");
+    const submitBtnB = within(cardB).getByTestId("clarification-submit-btn") as HTMLButtonElement;
+    expect(submitBtnB.disabled).toBe(true);
+  });
 });
 
 describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑（Issue #21）", () => {
