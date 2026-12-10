@@ -399,14 +399,12 @@ export const DiffReviewerPane: React.FC = () => {
       </header>
 
       <div className="slim-scroll min-h-0 flex-1 overflow-y-auto p-3">
-        {!active ? (
-          <div className="py-12 text-center text-xs text-fg-muted">
-            当前会话暂未记录任何文件修改。
-          </div>
-        ) : parsed.hunks.length === 0 ? (
-          <div className="py-10 text-center text-xs text-fg-muted">
-            {parsed.notice ?? "当前补丁暂未包含具体行变更。"}
-          </div>
+        {!active ? null : parsed.hunks.length === 0 ? (
+          parsed.notice ? (
+            <div className="py-10 text-center text-xs text-fg-muted">
+              {parsed.notice}
+            </div>
+          ) : null
         ) : viewMode === "inline" ? (
           <div
             data-diff-view="inline"

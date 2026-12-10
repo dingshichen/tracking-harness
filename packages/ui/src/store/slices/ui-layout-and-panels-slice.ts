@@ -834,8 +834,7 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         takeoverVncBaseUrl: nextBaseUrl,
         takeoverVncConnecting: false,
         takeoverVncDisconnected: true,
-        takeoverVncError:
-          reason?.trim() || "远程桌面连接已断开，一次性连接票据已失效。",
+        takeoverVncError: reason?.trim() || null,
         ...(s.pendingInterrupt?.kind === "takeover" &&
         isControlCenterVncUrl(s.pendingInterrupt.vncUrl)
           ? {

@@ -1237,11 +1237,7 @@ export const RightInspector: React.FC<{
           </div>
 
           {/* 4-column structured breakdown table */}
-          {categories.length === 0 ? (
-            <div className="py-1 text-[11px] text-fg-muted">
-              正在等待会话上下文快照...
-            </div>
-          ) : (
+          {categories.length > 0 && (
             <div className="space-y-1.5" data-testid="context-breakdown-table">
               {orderedCategories.map((cat) => (
                 <div
