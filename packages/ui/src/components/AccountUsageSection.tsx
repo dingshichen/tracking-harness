@@ -590,13 +590,13 @@ export const AccountUsageSection: React.FC<{
           <div data-testid="gateway-models-section" className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-medium text-fg">网关模型明细</h4>
-              <span className="font-code text-[10.5px] text-fg-muted">
-                {gatewayModels.length} 个模型
-              </span>
+              {gatewayModels.length > 0 && (
+                <span className="font-code text-[10.5px] text-fg-muted">
+                  {gatewayModels.length} 个模型
+                </span>
+              )}
             </div>
-            {gatewayModels.length === 0 ? (
-              <div className="text-[11px] text-fg-muted">暂无记录</div>
-            ) : (
+            {gatewayModels.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
@@ -648,18 +648,18 @@ export const AccountUsageSection: React.FC<{
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="text-xs font-medium text-fg">本机模型明细</h4>
-                <span
-                  data-testid="local-direct-usage-summary"
-                  className="font-code text-[10.5px] text-fg-muted"
-                >
-                  {formatTokenCount(localOverview.totalTokens)}（{localOverview.turns.toLocaleString("zh-CN")} 轮 · 直连{" "}
-                  {formatTokenCount(localOverview.directTokens)} · Mock{" "}
-                  {formatTokenCount(localOverview.mockTokens)}）
-                </span>
+                {localModels.length > 0 && (
+                  <span
+                    data-testid="local-direct-usage-summary"
+                    className="font-code text-[10.5px] text-fg-muted"
+                  >
+                    {formatTokenCount(localOverview.totalTokens)}（{localOverview.turns.toLocaleString("zh-CN")} 轮 · 直连{" "}
+                    {formatTokenCount(localOverview.directTokens)} · Mock{" "}
+                    {formatTokenCount(localOverview.mockTokens)}）
+                  </span>
+                )}
               </div>
-              {localModels.length === 0 ? (
-                <div className="text-[11px] text-fg-muted">暂无记录</div>
-              ) : (
+              {localModels.length > 0 && (
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-[11px]">
                     <thead>
@@ -716,13 +716,17 @@ export const AccountUsageSection: React.FC<{
                   : "请求列表"}
               </h4>
               <div className="flex items-center gap-2">
-                <span className="font-code text-[10.5px] text-fg-muted">
-                  {selectedHeatmapDate
-                    ? selectedDateLogsLoading
-                      ? "加载中..."
-                      : `${displayedLogs.length} 条`
-                    : `最近 ${myUsageLogs.length} 条`}
-                </span>
+                {(selectedHeatmapDate
+                  ? selectedDateLogsLoading || displayedLogs.length > 0
+                  : myUsageLogs.length > 0) && (
+                  <span className="font-code text-[10.5px] text-fg-muted">
+                    {selectedHeatmapDate
+                      ? selectedDateLogsLoading
+                        ? "加载中..."
+                        : `${displayedLogs.length} 条`
+                      : `最近 ${myUsageLogs.length} 条`}
+                  </span>
+                )}
                 {selectedHeatmapDate && (
                   <Button
                     variant="ghost"
@@ -746,11 +750,7 @@ export const AccountUsageSection: React.FC<{
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span>加载中...</span>
               </div>
-            ) : displayedLogs.length === 0 ? (
-              <div className="text-[11px] text-fg-muted">
-                {selectedHeatmapDate ? "当日暂无请求" : "暂无记录"}
-              </div>
-            ) : (
+            ) : displayedLogs.length > 0 ? (
               <div className="slim-scroll max-h-56 overflow-x-auto overflow-y-auto">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
@@ -801,7 +801,7 @@ export const AccountUsageSection: React.FC<{
                   </tbody>
                 </table>
               </div>
-            )}
+            ) : null}
           </div>
         </section>
       </div>
@@ -818,9 +818,11 @@ export const AccountUsageSection: React.FC<{
             <Shield className="h-3.5 w-3.5 text-accent" />
             <h4 className="text-xs font-semibold">活跃设备会话</h4>
           </div>
-          <span className="font-code text-[10px] text-fg-muted">
-            {myAuthSessions.length} 个活跃
-          </span>
+          {myAuthSessions.length > 0 && (
+            <span className="font-code text-[10px] text-fg-muted">
+              {myAuthSessions.length} 个活跃
+            </span>
+          )}
         </div>
 
         {sessionError && (
@@ -829,11 +831,7 @@ export const AccountUsageSection: React.FC<{
           </div>
         )}
 
-        {myAuthSessions.length === 0 ? (
-          <div className="text-[11px] text-fg-muted">
-            暂无活跃登录刷新会话。
-          </div>
-        ) : (
+        {myAuthSessions.length > 0 && (
           <div className="space-y-2">
             {myAuthSessions.map((sess) => {
               const isCurrent = Boolean(currentSessionId && sess.id === currentSessionId);

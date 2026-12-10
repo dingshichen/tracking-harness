@@ -12,7 +12,7 @@ export async function collectDomTelemetry(page) {
     const conversation = document.querySelector('[data-testid="main-conversation-column"]');
     const conversationRect = conversation ? conversation.getBoundingClientRect() : null;
     const composer = document.querySelector(
-      '[data-testid="composer-input"], textarea[placeholder="输入 / 查看快捷命令"]'
+      '[data-testid="composer-input"], textarea[placeholder="输入消息..."]'
     );
     const composerRect = composer ? composer.getBoundingClientRect() : null;
     const hitAtComposerCenter = composerRect
@@ -373,7 +373,7 @@ export async function assertLiveTodoDocked(page) {
       hasProgress: /\d+\/\d+/.test(text),
       hasForbiddenHeading: text.includes("实时执行计划"),
       collapsedByDefault: el.querySelector("[data-todo-list]") === null,
-      nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="输入 / 查看快捷命令"]') !== null
+      nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="输入消息..."]') !== null
     };
   });
   if (

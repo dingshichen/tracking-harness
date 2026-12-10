@@ -497,7 +497,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       expect(screen.getByRole("button", { name: "添加上下文" })).toBeTruthy();
       expect(screen.queryByTestId("composer-attach-btn")).toBeNull();
       expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe(
-        "输入 / 查看快捷命令"
+        "输入消息..."
       );
     } finally {
       useHarnessStore.setState({

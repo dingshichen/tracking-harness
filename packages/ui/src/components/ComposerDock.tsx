@@ -368,9 +368,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ? "当前网络已离线，恢复连接后可继续发送..."
             : isAwaitingInterrupt
               ? "请先处理上方的待确认提示..."
-              : isCloudImSession
-                ? "输入消息..."
-                : "输入 / 查看快捷命令";
+              : "输入消息...";
 
   const modelGroups = useMemo(
     () => buildModelGroups(enabledModels, settings?.providers),

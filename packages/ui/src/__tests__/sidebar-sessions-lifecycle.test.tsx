@@ -93,7 +93,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     expect(within(menu).getByText("打开全局设置")).toBeTruthy();
 
     // 2. 输入框右键应展示中文编辑菜单并可执行全选/复制/清空
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "Hello Context Menu" } });
     textarea.setSelectionRange(0, 5);
     const inputAllowed = fireEvent.contextMenu(textarea, { clientX: 300, clientY: 600 });

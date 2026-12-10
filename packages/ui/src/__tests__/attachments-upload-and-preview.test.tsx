@@ -343,7 +343,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     // 5. 按 Escape 收起目录挂载条并归还焦点到主输入框
     fireEvent.keyDown(folderInput, { key: "Escape" });
     expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
-    const composerTextarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+    const composerTextarea = screen.getByPlaceholderText("输入消息...");
     expect(document.activeElement).toBe(composerTextarea);
 
     // 6. 再次打开并提交有效目录，成功后关闭输入条并弹出轻提示
@@ -1129,6 +1129,7 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     });
     const overlay = await screen.findByTestId("conversation-drop-overlay");
     expect(overlay.textContent).toContain("释放以添加附件");
+    expect(overlay.textContent).not.toContain("支持图片与常规文件");
     expect(column.getAttribute("data-drag-active")).toBe("true");
     expect(composerRoot.getAttribute("data-drag-active")).toBe("true");
 

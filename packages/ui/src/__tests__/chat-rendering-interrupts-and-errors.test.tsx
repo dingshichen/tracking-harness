@@ -2069,7 +2069,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(within(screen.getByTestId("session-error-card")).getByText("Gateway timeout (504)")).toBeTruthy();
 
     // 2. 通过 Composer UI 点击发送失败：输入文字与附件条均自动保留
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "Retry sending with attachment" } });
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
 
@@ -2077,7 +2077,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       expect(call).toHaveBeenCalledTimes(2);
     });
     await waitFor(() => {
-      expect((screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement).value).toBe(
+      expect((screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement).value).toBe(
         "Retry sending with attachment"
       );
     });
@@ -2322,7 +2322,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
     let sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
 
     // 1. 无文本且无附件时按钮禁用
     expect(sendButton.disabled).toBe(true);

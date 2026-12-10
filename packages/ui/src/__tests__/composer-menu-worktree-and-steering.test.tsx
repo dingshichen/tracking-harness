@@ -148,7 +148,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const conversationCol = screen.getByTestId("main-conversation-column");
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+    const textarea = screen.getByPlaceholderText("输入消息...");
 
     // 1. 打开 + 菜单：Portal 必须位于 document.body，不在带有 overflow-hidden 的 main-conversation-column 内
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
@@ -257,7 +257,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+    const textarea = screen.getByPlaceholderText("输入消息...");
 
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -356,7 +356,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
 
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
-      const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+      const textarea = screen.getByPlaceholderText("输入消息...");
 
       fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -410,7 +410,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
 
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
-      const textarea = screen.getByPlaceholderText("输入 / 查看快捷命令");
+      const textarea = screen.getByPlaceholderText("输入消息...");
 
       fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       fireEvent.keyDown(textarea, { key: "ArrowDown" });

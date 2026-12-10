@@ -113,7 +113,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         const fileInput = desktopPage.locator('input[aria-label="上传文件或图片"]');
         const attachBar = desktopPage.locator('[data-testid="composer-attachments-bar"]');
         const sendBtn = desktopPage.locator('button[aria-label="发送消息"]');
-        const textarea = desktopPage.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        const textarea = desktopPage.locator('textarea[placeholder="输入消息..."]');
 
         // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送（发送后才创建会话 +1）
         await fileInput.setInputFiles([
@@ -970,10 +970,10 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         // 3) 一键应用无参 Prompt 到输入框并关闭弹窗
         await capPanel.getByTestId("mcp-prompt-fill-stub-rich-e2e-summarize_release").click();
         await dialog.waitFor({ state: "hidden", timeout: 5_000 });
-        const composerInput = desktopPage.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        const composerInput = desktopPage.locator('textarea[placeholder="输入消息..."]');
         await desktopPage.waitForFunction(
           () => {
-            const el = document.querySelector('textarea[placeholder="输入 / 查看快捷命令"]');
+            const el = document.querySelector('textarea[placeholder="输入消息..."]');
             return el instanceof HTMLTextAreaElement && el.value.includes("MCP Resources 与 Prompts");
           },
           { timeout: 5_000 }
@@ -1030,7 +1030,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         if (await newChatBtn.isVisible().catch(() => false)) {
           await newChatBtn.click().catch(() => {});
         }
-        const composerInput = desktopPage.locator('textarea[placeholder="输入 / 查看快捷命令"]');
+        const composerInput = desktopPage.locator('textarea[placeholder="输入消息..."]');
         if (await composerInput.isVisible().catch(() => false)) {
           await composerInput.fill("").catch(() => {});
         }

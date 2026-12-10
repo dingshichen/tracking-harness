@@ -277,13 +277,6 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
                             >
                               {item.title || item.url}
                             </a>
-                            {typeof item.score === "number" && (
-                              <span
-                                className="font-code shrink-0 text-[10px] text-fg-muted"
-                              >
-                                相关度 {item.score.toFixed(2)}
-                              </span>
-                            )}
                           </div>
                           {host && (
                             <div className="font-code truncate text-[10px] text-fg-muted">

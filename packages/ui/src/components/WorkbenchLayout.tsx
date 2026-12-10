@@ -1533,7 +1533,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                         <Upload className="h-5 w-5" aria-hidden="true" />
                       </span>
                       <div className="text-sm font-medium text-fg">释放以添加附件</div>
-                      <div className="text-xs text-fg-secondary">支持图片与常规文件</div>
                     </div>
                   </div>
                 )}
