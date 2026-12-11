@@ -609,6 +609,7 @@ export class OrgUserService {
     actor: { userId: string; email: string; sourceIp?: string }
   ): Promise<OrgMemberSummary> {
     let wasDisabled = false;
+    let passwordWasReset = false;
 
     const updated = await this.db.transaction(async (tx) => {
       const currentRes = await tx.query<MemberRow>(
@@ -665,6 +666,7 @@ export class OrgUserService {
           const hashed = await hashPassword(patch.resetPassword);
           params.push(hashed);
           sets.push(`password_hash = $${params.length}`);
+          passwordWasReset = true;
         }
         params.push(targetUserId);
         await tx.query(`UPDATE cc_users SET ${sets.join(", ")} WHERE id = $${params.length}`, params);
@@ -688,7 +690,7 @@ export class OrgUserService {
         );
       }
 
-      if (wasDisabled) {
+      if (wasDisabled || passwordWasReset) {
         await this.authService.revokeAllUserSessions(
           targetUserId,
           { userId: actor.userId, email: actor.email, orgId, sourceIp: actor.sourceIp },
