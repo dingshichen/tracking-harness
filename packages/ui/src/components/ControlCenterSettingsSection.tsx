@@ -40,9 +40,6 @@ export const ControlCenterProvidersSection: React.FC<{
               <Shield className="h-3.5 w-3.5 text-accent" />
               <span>组织托管模型</span>
             </h3>
-            <p className="mt-0.5 text-[11px] text-fg-secondary">
-              由所属组织统一提供并计量。API Key 加密托管于中控系统，所有请求均通过中控网关路由。
-            </p>
           </div>
           {myUsageDashboard && (
             <button
@@ -60,13 +57,7 @@ export const ControlCenterProvidersSection: React.FC<{
         </div>
 
         {orgModels.length === 0 ? (
-          <div
-            className="rounded-xl px-3.5 py-3 text-[11px] bg-sidebar border border-dashed border-strong text-fg-muted"
-          >
-            {isLocalDaemon
-              ? "暂未向你分配组织模型，请联系组织管理员发布模型，或在下方添加本地直连自定义供应商。"
-              : "暂未向你分配组织模型，请联系组织管理员发布模型。"}
-          </div>
+          <p className="text-[11px] text-fg-muted">暂无组织模型</p>
         ) : (
           <div className="space-y-1.5">
             {orgModels.map((m) => {
@@ -137,9 +128,6 @@ export const ControlCenterProvidersSection: React.FC<{
                 <Globe className="h-3.5 w-3.5 text-accent" />
                 <span>组织联网工具</span>
               </h3>
-              <p className="mt-0.5 text-[11px] text-fg-secondary">
-                由组织中控统一配置并代理执行网页搜索与抓取，无需本地配置任何密钥。
-              </p>
             </div>
             <span
               className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-medium border border-subtle ${effectiveCatalog.webTools.enabled ? "bg-accent-soft" : "bg-sidebar"} ${effectiveCatalog.webTools.enabled ? "text-accent" : "text-fg-muted"}`}

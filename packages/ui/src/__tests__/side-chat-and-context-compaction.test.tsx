@@ -275,11 +275,8 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     );
 
     const sideDrawer = screen.getByLabelText("侧边对话抽屉");
-    expect(
-      within(sideDrawer).getByText(
-        /暂未配置(?:可用|已启用的)模型，请先在设置中添加供应商并启用模型。/
-      )
-    ).toBeTruthy();
+    expect(within(sideDrawer).getByText("暂未配置可用模型")).toBeTruthy();
+    expect(within(sideDrawer).queryByText(/请先在设置中添加供应商并启用模型/)).toBeNull();
 
     const sideInput = within(sideDrawer).getByRole("textbox", {
       name: "输入侧边追问"
@@ -296,15 +293,12 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
     expect(sideInput.value).toBe("Verify without model");
 
-    // 云端模式下显示组织模型专属引导文案
+    // 云端模式下同样保持简短状态，不出现联系管理员或设置教程文案 (#494)
     act(() => {
       useHarnessStore.setState({ executionMode: "cloud" });
     });
-    expect(
-      within(sideDrawer).getByText(
-        "当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。"
-      )
-    ).toBeTruthy();
+    expect(within(sideDrawer).getByText("暂未配置可用模型")).toBeTruthy();
+    expect(within(sideDrawer).queryByText(/请联系管理员发布模型/)).toBeNull();
 
     // 点击 Open Settings 直达设置弹窗并聚焦到供应商分区
     fireEvent.click(within(sideDrawer).getByRole("button", { name: "打开设置" }));
@@ -942,9 +936,25 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     // 3. 在 Composer 输入 /compact <focus> 应执行 session.compact 而非发送普通消息
     const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
     fireEvent.change(composerInput, { target: { value: "/" } });
-    expect(screen.getByRole("button", { name: /^\/compact 压缩历史对话为摘要$/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^\/side 打开侧边对话$/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^\/mode auto 切换执行模式为「自动」$/ })).toBeTruthy();
+    const slashPalette = screen.getByTestId("composer-slash-palette");
+    expect(within(slashPalette).getByRole("button", { name: /^\/compact 压缩历史对话为摘要$/ })).toBeTruthy();
+    expect(within(slashPalette).getByRole("button", { name: /^\/side 打开侧边对话$/ })).toBeTruthy();
+    // #536: /mode 系列主文案显示中文模式名，不裸露原始英文枚举，且输入中文/英文均可筛选
+    expect(within(slashPalette).getByTestId("slash-mode-item-auto").textContent).toContain("自动");
+    expect(within(slashPalette).getByTestId("slash-mode-item-manual").textContent).toContain("手动确认");
+    expect(within(slashPalette).getByTestId("slash-mode-item-accept_edits").textContent).toContain("自动接受编辑");
+    expect(within(slashPalette).getByTestId("slash-mode-item-plan").textContent).toContain("规划");
+    expect(within(slashPalette).getByTestId("slash-mode-item-bypass_permissions").textContent).toContain("跳过权限");
+    expect(slashPalette.textContent).not.toContain("accept_edits");
+    expect(slashPalette.textContent).not.toContain("bypass_permissions");
+
+    // 按中文关键词筛选 /mode 并点击执行
+    fireEvent.change(composerInput, { target: { value: "/mode 规划" } });
+    const filteredPalette = screen.getByTestId("composer-slash-palette");
+    expect(within(filteredPalette).getByTestId("slash-mode-item-plan")).toBeTruthy();
+    expect(within(filteredPalette).queryByTestId("slash-mode-item-auto")).toBeNull();
+    fireEvent.click(within(filteredPalette).getByTestId("slash-mode-item-plan"));
+    expect(composerInput.value).toBe("");
 
     fireEvent.change(composerInput, { target: { value: "/compact Keep TS contracts" } });
     fireEvent.keyDown(composerInput, { key: "Enter", code: "Enter" });

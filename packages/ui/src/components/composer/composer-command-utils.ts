@@ -14,16 +14,23 @@ export function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
   return out;
 }
 
-export const SLASH_COMMANDS = [
-  { cmd: "/new", desc: "开启新对话" },
-  { cmd: "/compact", desc: "压缩历史对话为摘要" },
-  { cmd: "/side ", desc: "打开侧边对话" },
-  { cmd: "/mode auto", desc: "切换执行模式为「自动」" },
-  { cmd: "/mode manual", desc: "切换执行模式为「手动确认」" },
-  { cmd: "/mode accept_edits", desc: "切换执行模式为「自动接受编辑」" },
-  { cmd: "/mode plan", desc: "切换执行模式为「规划」" },
-  { cmd: "/mode bypass_permissions", desc: "切换执行模式为「跳过权限」" },
-  { cmd: "/routines", desc: "打开后台例行任务管理" }
+export interface SlashCommandDef {
+  cmd: string;
+  label?: string;
+  desc: string;
+  group?: "general" | "mode";
+}
+
+export const SLASH_COMMANDS: SlashCommandDef[] = [
+  { cmd: "/new", desc: "开启新对话", group: "general" },
+  { cmd: "/compact", desc: "压缩历史对话为摘要", group: "general" },
+  { cmd: "/side ", desc: "打开侧边对话", group: "general" },
+  { cmd: "/routines", desc: "打开后台例行任务管理", group: "general" },
+  { cmd: "/mode auto", label: "自动", desc: "切换权限模式", group: "mode" },
+  { cmd: "/mode manual", label: "手动确认", desc: "切换权限模式", group: "mode" },
+  { cmd: "/mode accept_edits", label: "自动接受编辑", desc: "切换权限模式", group: "mode" },
+  { cmd: "/mode plan", label: "规划", desc: "切换权限模式", group: "mode" },
+  { cmd: "/mode bypass_permissions", label: "跳过权限", desc: "切换权限模式", group: "mode" }
 ];
 
 export const MODE_SLASH_RE =
@@ -45,7 +52,7 @@ export const PLUS_ITEMS = ["files", "folder", "slash", "connectors", "plugins"] 
 export type PlusItem = (typeof PLUS_ITEMS)[number];
 
 export type SlashPaletteItem =
-  | { kind: "command"; key: string; cmd: string; desc: string }
+  | { kind: "command"; key: string; cmd: string; label?: string; group?: "general" | "mode"; desc: string }
   | { kind: "skill"; key: string; skillId: string; displayName?: string; cmd: string; desc: string };
 
 export interface AtCandidateItem {

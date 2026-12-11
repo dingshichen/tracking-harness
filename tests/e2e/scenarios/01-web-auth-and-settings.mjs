@@ -295,7 +295,7 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
       const sideGuideDrawer = page.locator('aside[aria-label="侧边对话抽屉"]');
       await sideGuideDrawer.waitFor({ state: "visible", timeout: 5_000 });
       await sideGuideDrawer
-        .getByText("当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。")
+        .getByText("暂未配置可用模型")
         .waitFor({ state: "visible", timeout: 5_000 });
       const guideInput = sideGuideDrawer.locator('input[aria-label="输入侧边追问"]');
       await guideInput.fill("Probe side chat without model");
@@ -320,6 +320,10 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
       await sideGuideDrawer.locator('button[aria-label="收起侧边对话"]').click();
       await sideGuideDrawer.waitFor({ state: "hidden", timeout: 3_000 });
 
+      const modelSetupCtaCount = await page.locator('button[aria-label="前往设置配置模型"]').count();
+      if (modelSetupCtaCount !== 1) {
+        throw new Error(`无可用模型时首屏应仅保留 1 个配置模型入口，实际: ${modelSetupCtaCount}`);
+      }
       await page.locator('[data-welcome-model-setup] button[aria-label="前往设置配置模型"]').click();
       await page.locator('div[role="dialog"][aria-label="设置"]').waitFor({ state: "visible" });
 

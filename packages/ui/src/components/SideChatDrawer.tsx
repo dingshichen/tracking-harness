@@ -27,8 +27,6 @@ export const SideChatDrawer: React.FC<{
     sideChatLoading,
     sideChatModelWarning,
     settings,
-    authStatus,
-    executionMode,
     setModalOpen,
     openSettings,
     sendSideChat,
@@ -305,9 +303,7 @@ export const SideChatDrawer: React.FC<{
           className="mx-2.5 mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-accent-soft border border-accent text-fg"
         >
           <span className="min-w-0 leading-snug">
-            {authStatus === "authenticated" && executionMode === "cloud"
-              ? "当前暂未分配可用的组织模型，请联系管理员发布模型或打开设置查看。"
-              : "暂未配置已启用的模型，请先在设置中添加供应商并启用模型。"}
+            暂未配置可用模型
           </span>
           <Button
             variant="primary"

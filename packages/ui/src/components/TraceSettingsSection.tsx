@@ -175,21 +175,13 @@ export const TraceSettingsSection: React.FC<{
               {formatTraceLevelLabel(isFullEnabled ? "full" : "summary")}
             </Badge>
           </div>
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            默认常驻「轻量摘要」（记录模型调用次数、耗时、首字延迟、Token 与工具结果预览）；开启「深度追踪」后额外记录完整提示词栈与完整工具输入输出。
-          </p>
         </div>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Card variant="sidebar" padding="sm" className="space-y-3">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-fg">开启深度追踪</div>
-              <div className="mt-0.5 text-[11px] text-fg-muted">
-                记录完整系统提示词、对话消息栈、工具定义与完整工具返回值，并写入本地滚动追踪日志。
-              </div>
-            </div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0 text-xs font-medium text-fg">开启深度追踪</div>
             <Switch
               checked={isFullEnabled}
               disabled={busy}
@@ -228,12 +220,7 @@ export const TraceSettingsSection: React.FC<{
           )}
 
           <div className="flex items-center justify-between gap-3 border-t border-subtle pt-2.5">
-            <div className="min-w-0">
-              <div className="text-[11px] font-medium text-fg">同步输出详情至服务控制台</div>
-              <div className="text-[10.5px] text-fg-muted">
-                开启深度追踪时，同步将完整载荷打印到服务端标准输出。
-              </div>
-            </div>
+            <div className="min-w-0 text-[11px] font-medium text-fg">同步输出详情至服务控制台</div>
             <Switch
               checked={Boolean(policy.echoDetailToStdout)}
               disabled={busy}
@@ -256,7 +243,7 @@ export const TraceSettingsSection: React.FC<{
               </span>
             </div>
             <p className="text-[11px] text-fg-muted">
-              累计 {runCount} 轮执行记录 · {fullSpanCount} 个节点含完整提示词/结果；超出上限时自动按时间顺序清理最旧详细载荷，永久保留耗时与次数骨架。
+              累计 {runCount} 轮执行记录 · {fullSpanCount} 个详细节点
             </p>
             {traceStorageStats?.traceLogPath && (
               <div

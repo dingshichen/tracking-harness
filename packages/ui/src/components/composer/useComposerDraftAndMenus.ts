@@ -257,12 +257,20 @@ export function useComposerDraftAndMenus({
 
   const slashItems = useMemo<SlashPaletteItem[]>(() => {
     if (!slashMode) return [];
-    const builtinItems: SlashPaletteItem[] = SLASH_COMMANDS.filter((c) =>
-      c.cmd.startsWith(inputValue)
-    ).map((c) => ({
+    const normalizedInput = inputValue.toLowerCase();
+    const builtinItems: SlashPaletteItem[] = SLASH_COMMANDS.filter((c) => {
+      if (c.cmd.toLowerCase().startsWith(normalizedInput)) return true;
+      if (c.group === "mode" && normalizedInput.startsWith("/mode ")) {
+        const modeQuery = normalizedInput.slice(6).trim();
+        return Boolean(modeQuery && c.label?.includes(modeQuery));
+      }
+      return false;
+    }).map((c) => ({
       kind: "command" as const,
       key: `cmd:${c.cmd}`,
       cmd: c.cmd,
+      ...(c.label ? { label: c.label } : {}),
+      group: c.group ?? "general",
       desc: c.desc
     }));
     if (/\s/.test(inputValue)) {
