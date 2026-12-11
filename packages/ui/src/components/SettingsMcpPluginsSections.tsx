@@ -1796,9 +1796,7 @@ export const SettingsMcpSection: React.FC<{
 
             {kvRows.length === 0 ? (
               <div className="text-[11px] text-fg-muted">
-                {isEnvMode
-                  ? "暂未配置环境变量。敏感值（Token / Key / Secret）在重新加载时会自动脱敏。"
-                  : "暂未配置 HTTP 请求头。Authorization 与 API Key 请求头在重新加载时会自动脱敏。"}
+                {isEnvMode ? "暂未配置环境变量" : "暂未配置 HTTP 请求头"}
               </div>
             ) : (
               <div className="space-y-1.5">

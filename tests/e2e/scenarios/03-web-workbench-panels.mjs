@@ -1033,9 +1033,13 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
 
       const clearSideBtn = sideDrawer.locator('button[aria-label="清空侧边对话"]');
       await clearSideBtn.click();
-      await sideDrawer
-        .getByText("随时发起临时查证或追问，不会干扰当前主任务线程。")
-        .waitFor({ state: "visible", timeout: 3_000 });
+      await page.waitForFunction(
+        () => {
+          const list = document.querySelector('[data-testid="side-chat-messages"]');
+          return Boolean(list && list.children.length === 0);
+        },
+        { timeout: 3_000 }
+      );
       if ((await clearSideBtn.count()) !== 0) {
         throw new Error("点击 Clear side chat 后未隐藏清空按钮");
       }

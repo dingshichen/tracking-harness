@@ -301,9 +301,11 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
       await guideInput.fill("Probe side chat without model");
       await guideInput.press("Enter");
       await page.waitForTimeout(150);
-      const emptyVisible = await sideGuideDrawer
-        .getByText("随时发起临时查证或追问，不会干扰当前主任务线程。")
-        .isVisible();
+      const emptyMessageCount = await sideGuideDrawer
+        .getByTestId("side-chat-messages")
+        .locator("> *")
+        .count();
+      const emptyVisible = emptyMessageCount === 0;
       const hasProbeBubble = (await sideGuideDrawer.getByText("Probe side chat without model").count()) > 0;
       const draftPreserved = await guideInput.inputValue();
       if (!emptyVisible || hasProbeBubble || draftPreserved !== "Probe side chat without model") {

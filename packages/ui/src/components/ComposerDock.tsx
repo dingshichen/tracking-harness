@@ -347,13 +347,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       : activeSessionStatus === "awaiting_takeover"
         ? "takeover"
         : "clarification");
-  const slashHintSuffix = isCloudImSession ? "" : "斜杠命令（/）仍可使用。";
   const awaitingNoticeText =
     awaitingKind === "approval"
-      ? `等待你在上方批准工具执行后继续。${slashHintSuffix}`
+      ? "等待你在上方批准工具执行后继续。"
       : awaitingKind === "takeover"
-        ? `请先在接管画面完成验证或登录，再交还继续。${slashHintSuffix}`
-        : `等待你在上方回答澄清问题后继续。${slashHintSuffix}`;
+        ? "请先在接管画面完成验证或登录，再交还继续。"
+        : "等待你在上方回答澄清问题后继续。";
   const composerPlaceholder = isSessionReadOnly
     ? ""
     : isAwaitingInterrupt && awaitingKind === "takeover"
