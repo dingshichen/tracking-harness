@@ -903,7 +903,8 @@ export const RpcMethodSchemas = {
   "usage.localSummary": {
     params: z
       .object({
-        range: z.enum(["today", "7d", "30d"]).default("30d")
+        range: z.enum(["today", "7d", "30d"]).default("30d"),
+        timezone: z.string().optional()
       })
       .optional(),
     result: LocalUsageSummarySchema

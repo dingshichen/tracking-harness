@@ -183,7 +183,10 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
         await page.locator('button[title="打开/关闭文件浏览"]').click();
         await filesPane.waitFor({ state: "visible", timeout: 5_000 });
       }
-      await page.locator('button[title="打开/关闭 Diff 审查"]').click();
+      // Issue #475：核对 Diff 审查切换按钮的无障碍名称为「打开/关闭 Diff 审查」而非字符「±」
+      const diffToggleByRole = page.getByRole("button", { name: "打开/关闭 Diff 审查" });
+      await diffToggleByRole.waitFor({ state: "visible", timeout: 5_000 });
+      await diffToggleByRole.click();
       await diffPane.waitFor({ state: "visible", timeout: 8_000 });
       await leftNav.waitFor({ state: "hidden", timeout: 5_000 });
       await filesPane.waitFor({ state: "visible", timeout: 3_000 });
@@ -721,7 +724,10 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       await setWorkbenchTheme(page, "light");
       // 打开 File Explorer 并关闭 Diff / Terminal，验证无需手动刷新即可看到刚写入的文件
       await page.locator('button[title="打开/关闭文件浏览"]').click();
-      await page.locator('button[title="打开/关闭 Diff 审查"]').click();
+      // Issue #475：核对 Diff 审查切换按钮的无障碍名称为「打开/关闭 Diff 审查」而非字符「±」
+      const diffToggleByRole = page.getByRole("button", { name: "打开/关闭 Diff 审查" });
+      await diffToggleByRole.waitFor({ state: "visible", timeout: 5_000 });
+      await diffToggleByRole.click();
       await page.keyboard.press("Control+`");
 
       const fileExplorer = page.locator('section[aria-label="文件浏览"]');

@@ -913,8 +913,8 @@ async function executeRpcMethod(
       return { closed };
     }
     case "usage.localSummary": {
-      const p = (params as { range?: "today" | "7d" | "30d" } | undefined) ?? {};
-      return engine.getLocalUsageSummary(p.range ?? "30d");
+      const p = (params as { range?: "today" | "7d" | "30d"; timezone?: string } | undefined) ?? {};
+      return engine.getLocalUsageSummary(p.range ?? "30d", p.timezone);
     }
     case "usage.localHeatmap": {
       const p = (params as { timezone?: string } | undefined) ?? {};

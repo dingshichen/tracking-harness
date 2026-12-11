@@ -7,6 +7,7 @@ import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js
 import type { AuditService } from "../services/audit-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
+import { applyOutputTokenCap, estimateLlmRequestBudget } from "./quota-estimator.js";
 import { extractUsageFromJsonObject, SseUsageAccumulator } from "./usage-extractor.js";
 
 export interface LlmProxyDeps {
@@ -97,14 +98,27 @@ function buildUpstreamUrl(
 }
 
 function prepareOutboundBody(
-  protocol: LlmProviderId,
+  protocol: Exclude<LlmProviderId, "mock">,
   wildcardPath: string,
-  rawBody: unknown
+  rawBody: unknown,
+  effectiveMaxOutputTokens?: number | null
 ): { body?: string | Uint8Array; isStreamingRequest: boolean } {
   if (rawBody === undefined || rawBody === null) {
     return { isStreamingRequest: false };
   }
   if (typeof rawBody === "string" || Buffer.isBuffer(rawBody)) {
+    if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
+      try {
+        const parsed = JSON.parse(typeof rawBody === "string" ? rawBody : rawBody.toString("utf8"));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const obj = { ...(parsed as Record<string, unknown>) };
+          applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
+          return { body: JSON.stringify(obj), isStreamingRequest: obj.stream === true };
+        }
+      } catch {
+        // 非 JSON 原样透传
+      }
+    }
     return { body: rawBody, isStreamingRequest: false };
   }
   if (typeof rawBody === "object") {
@@ -125,6 +139,9 @@ function prepareOutboundBody(
       if (isStream && !obj.stream_options) {
         obj.stream_options = { include_usage: true };
       }
+    }
+    if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
+      applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
     }
     return { body: JSON.stringify(obj), isStreamingRequest: isStream };
   }
@@ -196,10 +213,16 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     const sourceIp = extractClientIp(req);
 
     const requestId = newId("llmr");
+    const method = req.method.toUpperCase();
+    const hasBody = method !== "GET" && method !== "HEAD";
+    const budgetEstimate = hasBody
+      ? estimateLlmRequestBudget(protocol, req.body, resolved.model.maxOutputTokens)
+      : { estimatedInputTokens: 1, requestedMaxOutputTokens: null, desiredOutputTokens: 1 };
 
-    // 中控网关仅代理组织托管模型，强制执行硬配额校验并写入企业合规审计日志
+    // 中控网关仅代理组织托管模型，放行前于事务内原子校验并预留硬配额，防止并发与单次大请求突破硬上限
+    let reservation: Awaited<ReturnType<QuotaUsageService["reserveQuota"]>>;
     try {
-      await deps.quotaUsageService.assertWithinQuota({
+      reservation = await deps.quotaUsageService.reserveQuota({
         requestId,
         orgId: tokenClaims.orgId,
         userId: tokenClaims.userId,
@@ -210,7 +233,11 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         providerType: protocol,
         modelKey: resolved.model.modelKey,
         billingSource,
-        callSource
+        callSource,
+        estimatedInputTokens: budgetEstimate.estimatedInputTokens,
+        desiredOutputTokens: budgetEstimate.desiredOutputTokens,
+        inputPricePerMtok: resolved.model.inputPricePerMtok,
+        outputPricePerMtok: resolved.model.outputPricePerMtok
       });
     } catch (err) {
       const httpErr = err instanceof HttpError ? err : null;
@@ -241,239 +268,87 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       throw err;
     }
 
-    const rawQueryIndex = req.url.indexOf("?");
-    const rawQueryString = rawQueryIndex >= 0 ? req.url.slice(rawQueryIndex + 1) : "";
-    const targetUrl = buildUpstreamUrl(
-      protocol,
-      resolved.provider.baseUrl,
-      wildcard,
-      rawQueryString
-    );
-
-    const outboundHeaders = new Headers();
-    for (const [k, v] of Object.entries(req.headers)) {
-      const lower = k.toLowerCase();
-      if (HOP_BY_HOP_HEADERS.has(lower) || lower.startsWith("x-harness-")) continue;
-      if (typeof v === "string") {
-        outboundHeaders.set(k, v);
-      } else if (Array.isArray(v)) {
-        outboundHeaders.set(k, v.join(", "));
-      }
-    }
-
-    const apiKey = resolved.apiKey;
-    if (!apiKey && !resolved.provider.baseUrl) {
-      throw new HttpError(
-        400,
-        "MISSING_UPSTREAM_KEY",
-        `Provider "${resolved.provider.name}" has no configured API key.`
-      );
-    }
-
-    if (protocol === "anthropic") {
-      if (apiKey) outboundHeaders.set("x-api-key", apiKey);
-      if (!outboundHeaders.has("anthropic-version")) {
-        outboundHeaders.set("anthropic-version", "2023-06-01");
-      }
-    } else if (protocol === "google-genai") {
-      if (apiKey) outboundHeaders.set("x-goog-api-key", apiKey);
-    } else if (apiKey) {
-      outboundHeaders.set("authorization", `Bearer ${apiKey}`);
-    }
-
-    const method = req.method.toUpperCase();
-    const hasBody = method !== "GET" && method !== "HEAD";
-    const { body } = hasBody
-      ? prepareOutboundBody(protocol, wildcard, req.body)
-      : { body: undefined };
-    if (hasBody && body && !outboundHeaders.has("content-type")) {
-      outboundHeaders.set("content-type", "application/json");
-    }
-
-    const startedAt = Date.now();
-    let upstream: Response;
+    let usageSettled = false;
     try {
-      upstream = await fetchImpl(targetUrl, {
-        method,
-        headers: outboundHeaders,
-        body
-      });
-    } catch (err) {
-      const latencyMs = Math.max(1, Date.now() - startedAt);
-      await deps.quotaUsageService.recordUsage({
-        requestId,
-        orgId: tokenClaims.orgId,
-        userId: tokenClaims.userId,
-        workspaceId: tokenClaims.workspaceId,
-        sessionId,
-        runId,
-        providerId: resolved.provider.id,
-        modelId: resolved.model.id,
-        providerType: protocol,
-        modelKey: resolved.model.modelKey,
-        billingSource,
-        callSource,
-        inputTokens: 0,
-        outputTokens: 0,
-        latencyMs,
-        ttftMs: null,
-        httpStatus: 502,
-        status: "error",
-        errorCode: "UPSTREAM_FETCH_ERROR"
-      });
-      await deps.auditService
-        ?.record({
-          orgId: tokenClaims.orgId,
-          actorUserId: tokenClaims.userId,
-          action: "llm.invoke",
-          targetType: "llm_model",
-          targetId: resolved.model.id,
-          sourceIp,
-          result: "failed",
-          detail: {
-            requestId,
-            workspaceId: tokenClaims.workspaceId,
-            sessionId,
-            runId,
-            ephemeral: isEphemeral,
-            providerId: resolved.provider.id,
-            providerType: protocol,
-            modelKey: resolved.model.modelKey,
-            billingSource,
-            callSource,
-            latencyMs,
-            httpStatus: 502,
-            errorCode: "UPSTREAM_FETCH_ERROR"
-          }
-        })
-        .catch(() => {});
-      throw new HttpError(
-        502,
-        "UPSTREAM_FETCH_ERROR",
-        err instanceof Error ? err.message : String(err)
+      const rawQueryIndex = req.url.indexOf("?");
+      const rawQueryString = rawQueryIndex >= 0 ? req.url.slice(rawQueryIndex + 1) : "";
+      const targetUrl = buildUpstreamUrl(
+        protocol,
+        resolved.provider.baseUrl,
+        wildcard,
+        rawQueryString
       );
-    }
 
-    const contentType = upstream.headers.get("content-type") ?? "";
-    const isSse = contentType.toLowerCase().includes("text/event-stream");
-
-    if (upstream.ok && isSse && upstream.body) {
-      const forwardHeaders: Record<string, string> = {};
-      upstream.headers.forEach((value, key) => {
-        const lower = key.toLowerCase();
-        if (lower === "content-length" || lower === "transfer-encoding" || lower === "content-encoding") {
-          return;
+      const outboundHeaders = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lower = k.toLowerCase();
+        if (HOP_BY_HOP_HEADERS.has(lower) || lower.startsWith("x-harness-")) continue;
+        if (typeof v === "string") {
+          outboundHeaders.set(k, v);
+        } else if (Array.isArray(v)) {
+          outboundHeaders.set(k, v.join(", "));
         }
-        forwardHeaders[key] = value;
-      });
-      forwardHeaders["cache-control"] = "no-cache, no-transform";
-      forwardHeaders["x-accel-buffering"] = "no";
-      req.raw.socket?.setNoDelay?.(true);
-      reply.raw.writeHead(upstream.status, forwardHeaders);
-      reply.raw.flushHeaders?.();
+      }
 
-      const accumulator = new SseUsageAccumulator(protocol);
-      const reader = upstream.body.getReader();
-      let streamFailed = false;
-      let clientDisconnected = false;
-      let streamFinished = false;
-      let ttftMs: number | null = null;
+      const apiKey = resolved.apiKey;
+      if (!apiKey && !resolved.provider.baseUrl) {
+        throw new HttpError(
+          400,
+          "MISSING_UPSTREAM_KEY",
+          `Provider "${resolved.provider.name}" has no configured API key.`
+        );
+      }
 
-      const onResponseClose = () => {
-        if (!streamFinished && !reply.raw.writableEnded) {
-          clientDisconnected = true;
-          streamFailed = true;
-          void reader.cancel().catch(() => {});
+      if (protocol === "anthropic") {
+        if (apiKey) outboundHeaders.set("x-api-key", apiKey);
+        if (!outboundHeaders.has("anthropic-version")) {
+          outboundHeaders.set("anthropic-version", "2023-06-01");
         }
-      };
-      const onResponseError = () => {
-        if (!streamFinished) {
-          streamFailed = true;
-          void reader.cancel().catch(() => {});
-        }
-      };
-      reply.raw.on("close", onResponseClose);
-      reply.raw.on("error", onResponseError);
+      } else if (protocol === "google-genai") {
+        if (apiKey) outboundHeaders.set("x-goog-api-key", apiKey);
+      } else if (apiKey) {
+        outboundHeaders.set("authorization", `Bearer ${apiKey}`);
+      }
 
+      const { body } = hasBody
+        ? prepareOutboundBody(protocol, wildcard, req.body, reservation.effectiveMaxOutputTokens)
+        : { body: undefined };
+      if (hasBody && body && !outboundHeaders.has("content-type")) {
+        outboundHeaders.set("content-type", "application/json");
+      }
+
+      const startedAt = Date.now();
+      let upstream: Response;
       try {
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value && value.byteLength > 0) {
-            if (ttftMs === null) {
-              ttftMs = Math.max(1, Date.now() - startedAt);
-            }
-            accumulator.feed(value);
-            if (clientDisconnected || reply.raw.destroyed || reply.raw.writableEnded) {
-              streamFailed = true;
-              break;
-            }
-            reply.raw.write(Buffer.from(value));
-          }
-        }
-      } catch {
-        streamFailed = true;
-      } finally {
-        streamFinished = true;
-        reply.raw.off("close", onResponseClose);
-        if (streamFailed) {
-          void reader.cancel().catch(() => {});
-        }
-        try {
-          if (!reply.raw.writableEnded && !reply.raw.destroyed) {
-            reply.raw.end();
-          }
-        } catch {
-          // 忽略已断开连接的收尾错误，确保后续用量记账与审计不中断
-        }
-        reply.raw.off("error", onResponseError);
-        const usage = accumulator.finish();
-        const sseError = accumulator.getStreamError();
-        const isError = streamFailed || sseError !== null;
-        const errorCode = streamFailed ? "STREAM_INTERRUPTED" : (sseError?.code ?? null);
+        upstream = await fetchImpl(targetUrl, {
+          method,
+          headers: outboundHeaders,
+          body
+        });
+      } catch (err) {
         const latencyMs = Math.max(1, Date.now() - startedAt);
-        logGatewayTrace({
+        await deps.quotaUsageService.recordUsage({
           requestId,
+          orgId: tokenClaims.orgId,
+          userId: tokenClaims.userId,
+          workspaceId: tokenClaims.workspaceId,
           sessionId,
           runId,
-          protocol,
+          providerId: resolved.provider.id,
+          modelId: resolved.model.id,
+          providerType: protocol,
           modelKey: resolved.model.modelKey,
-          status: isError ? "error" : "ok",
-          httpStatus: upstream.status,
-          errorCode,
+          billingSource,
+          callSource,
+          inputTokens: 0,
+          outputTokens: 0,
           latencyMs,
-          ttftMs,
-          inputTokens: usage.inputTokens,
-          cachedInputTokens: usage.cachedInputTokens,
-          outputTokens: usage.outputTokens
+          ttftMs: null,
+          httpStatus: 502,
+          status: "error",
+          errorCode: "UPSTREAM_FETCH_ERROR"
         });
-        await deps.quotaUsageService
-          .recordUsage({
-            requestId,
-            orgId: tokenClaims.orgId,
-            userId: tokenClaims.userId,
-            workspaceId: tokenClaims.workspaceId,
-            sessionId,
-            runId,
-            providerId: resolved.provider.id,
-            modelId: resolved.model.id,
-            providerType: protocol,
-            modelKey: resolved.model.modelKey,
-            billingSource,
-            callSource,
-            inputTokens: usage.inputTokens,
-            outputTokens: usage.outputTokens,
-            cachedInputTokens: usage.cachedInputTokens,
-            reasoningTokens: usage.reasoningTokens,
-            inputPricePerMtok: resolved.model.inputPricePerMtok,
-            outputPricePerMtok: resolved.model.outputPricePerMtok,
-            latencyMs,
-            ttftMs,
-            httpStatus: upstream.status,
-            status: isError ? "error" : "ok",
-            errorCode
-          })
-          .catch(() => {});
+        usageSettled = true;
         await deps.auditService
           ?.record({
             orgId: tokenClaims.orgId,
@@ -482,7 +357,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             targetType: "llm_model",
             targetId: resolved.model.id,
             sourceIp,
-            result: isError ? "failed" : "success",
+            result: "failed",
             detail: {
               requestId,
               workspaceId: tokenClaims.workspaceId,
@@ -494,131 +369,295 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               modelKey: resolved.model.modelKey,
               billingSource,
               callSource,
-              inputTokens: usage.inputTokens,
-              outputTokens: usage.outputTokens,
               latencyMs,
-              ttftMs,
-              httpStatus: upstream.status,
-              ...(errorCode ? { errorCode } : {}),
-              ...(sseError?.message ? { errorMessage: sseError.message.slice(0, 300) } : {})
+              httpStatus: 502,
+              errorCode: "UPSTREAM_FETCH_ERROR"
             }
           })
           .catch(() => {});
+        throw new HttpError(
+          502,
+          "UPSTREAM_FETCH_ERROR",
+          err instanceof Error ? err.message : String(err)
+        );
       }
-      return reply;
-    }
 
-    // 非流式或错误响应
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    const latencyMs = Math.max(1, Date.now() - startedAt);
+      const contentType = upstream.headers.get("content-type") ?? "";
+      const isSse = contentType.toLowerCase().includes("text/event-stream");
 
-    let extracted = {
-      inputTokens: 0,
-      outputTokens: 0,
-      cachedInputTokens: 0,
-      reasoningTokens: 0
-    };
-    if (upstream.ok && contentType.toLowerCase().includes("application/json")) {
-      try {
-        const json = JSON.parse(buf.toString("utf8"));
-        const parsed = extractUsageFromJsonObject(protocol, json);
-        if (parsed) {
-          extracted = {
-            inputTokens: parsed.inputTokens ?? 0,
-            outputTokens: parsed.outputTokens ?? 0,
-            cachedInputTokens: parsed.cachedInputTokens ?? 0,
-            reasoningTokens: parsed.reasoningTokens ?? 0
-          };
+      if (upstream.ok && isSse && upstream.body) {
+        const forwardHeaders: Record<string, string> = {};
+        upstream.headers.forEach((value, key) => {
+          const lower = key.toLowerCase();
+          if (lower === "content-length" || lower === "transfer-encoding" || lower === "content-encoding") {
+            return;
+          }
+          forwardHeaders[key] = value;
+        });
+        forwardHeaders["cache-control"] = "no-cache, no-transform";
+        forwardHeaders["x-accel-buffering"] = "no";
+        req.raw.socket?.setNoDelay?.(true);
+        reply.raw.writeHead(upstream.status, forwardHeaders);
+        reply.raw.flushHeaders?.();
+
+        const accumulator = new SseUsageAccumulator(protocol);
+        const reader = upstream.body.getReader();
+        let streamFailed = false;
+        let clientDisconnected = false;
+        let streamFinished = false;
+        let ttftMs: number | null = null;
+
+        const onResponseClose = () => {
+          if (!streamFinished && !reply.raw.writableEnded) {
+            clientDisconnected = true;
+            streamFailed = true;
+            void reader.cancel().catch(() => {});
+          }
+        };
+        const onResponseError = () => {
+          if (!streamFinished) {
+            streamFailed = true;
+            void reader.cancel().catch(() => {});
+          }
+        };
+        reply.raw.on("close", onResponseClose);
+        reply.raw.on("error", onResponseError);
+
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              if (ttftMs === null) {
+                ttftMs = Math.max(1, Date.now() - startedAt);
+              }
+              accumulator.feed(value);
+              if (clientDisconnected || reply.raw.destroyed || reply.raw.writableEnded) {
+                streamFailed = true;
+                break;
+              }
+              reply.raw.write(Buffer.from(value));
+            }
+          }
+        } catch {
+          streamFailed = true;
+        } finally {
+          streamFinished = true;
+          reply.raw.off("close", onResponseClose);
+          if (streamFailed) {
+            void reader.cancel().catch(() => {});
+          }
+          try {
+            if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+              reply.raw.end();
+            }
+          } catch {
+            // 忽略已断开连接的收尾错误，确保后续用量记账与审计不中断
+          }
+          reply.raw.off("error", onResponseError);
+          const usage = accumulator.finish();
+          const sseError = accumulator.getStreamError();
+          const isError = streamFailed || sseError !== null;
+          const errorCode = streamFailed ? "STREAM_INTERRUPTED" : (sseError?.code ?? null);
+          const latencyMs = Math.max(1, Date.now() - startedAt);
+          logGatewayTrace({
+            requestId,
+            sessionId,
+            runId,
+            protocol,
+            modelKey: resolved.model.modelKey,
+            status: isError ? "error" : "ok",
+            httpStatus: upstream.status,
+            errorCode,
+            latencyMs,
+            ttftMs,
+            inputTokens: usage.inputTokens,
+            cachedInputTokens: usage.cachedInputTokens,
+            outputTokens: usage.outputTokens
+          });
+          await deps.quotaUsageService
+            .recordUsage({
+              requestId,
+              orgId: tokenClaims.orgId,
+              userId: tokenClaims.userId,
+              workspaceId: tokenClaims.workspaceId,
+              sessionId,
+              runId,
+              providerId: resolved.provider.id,
+              modelId: resolved.model.id,
+              providerType: protocol,
+              modelKey: resolved.model.modelKey,
+              billingSource,
+              callSource,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cachedInputTokens: usage.cachedInputTokens,
+              reasoningTokens: usage.reasoningTokens,
+              inputPricePerMtok: resolved.model.inputPricePerMtok,
+              outputPricePerMtok: resolved.model.outputPricePerMtok,
+              latencyMs,
+              ttftMs,
+              httpStatus: upstream.status,
+              status: isError ? "error" : "ok",
+              errorCode
+            })
+            .then(() => {
+              usageSettled = true;
+            })
+            .catch(() => {});
+          await deps.auditService
+            ?.record({
+              orgId: tokenClaims.orgId,
+              actorUserId: tokenClaims.userId,
+              action: "llm.invoke",
+              targetType: "llm_model",
+              targetId: resolved.model.id,
+              sourceIp,
+              result: isError ? "failed" : "success",
+              detail: {
+                requestId,
+                workspaceId: tokenClaims.workspaceId,
+                sessionId,
+                runId,
+                ephemeral: isEphemeral,
+                providerId: resolved.provider.id,
+                providerType: protocol,
+                modelKey: resolved.model.modelKey,
+                billingSource,
+                callSource,
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                latencyMs,
+                ttftMs,
+                httpStatus: upstream.status,
+                ...(errorCode ? { errorCode } : {}),
+                ...(sseError?.message ? { errorMessage: sseError.message.slice(0, 300) } : {})
+              }
+            })
+            .catch(() => {});
         }
-      } catch {
-        // 忽略无效 JSON
+        return reply;
       }
-    }
 
-    logGatewayTrace({
-      requestId,
-      sessionId,
-      runId,
-      protocol,
-      modelKey: resolved.model.modelKey,
-      status: upstream.ok ? "ok" : "error",
-      httpStatus: upstream.status,
-      latencyMs,
-      ttftMs: null,
-      inputTokens: extracted.inputTokens,
-      cachedInputTokens: extracted.cachedInputTokens,
-      outputTokens: extracted.outputTokens
-    });
+      // 非流式或错误响应
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      const latencyMs = Math.max(1, Date.now() - startedAt);
 
-    await deps.quotaUsageService
-      .recordUsage({
+      let extracted = {
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedInputTokens: 0,
+        reasoningTokens: 0
+      };
+      if (upstream.ok && contentType.toLowerCase().includes("application/json")) {
+        try {
+          const json = JSON.parse(buf.toString("utf8"));
+          const parsed = extractUsageFromJsonObject(protocol, json);
+          if (parsed) {
+            extracted = {
+              inputTokens: parsed.inputTokens ?? 0,
+              outputTokens: parsed.outputTokens ?? 0,
+              cachedInputTokens: parsed.cachedInputTokens ?? 0,
+              reasoningTokens: parsed.reasoningTokens ?? 0
+            };
+          }
+        } catch {
+          // 忽略无效 JSON
+        }
+      }
+
+      logGatewayTrace({
         requestId,
-        orgId: tokenClaims.orgId,
-        userId: tokenClaims.userId,
-        workspaceId: tokenClaims.workspaceId,
         sessionId,
         runId,
-        providerId: resolved.provider.id,
-        modelId: resolved.model.id,
-        providerType: protocol,
+        protocol,
         modelKey: resolved.model.modelKey,
-        billingSource,
-        callSource,
-        inputTokens: extracted.inputTokens,
-        outputTokens: extracted.outputTokens,
-        cachedInputTokens: extracted.cachedInputTokens,
-        reasoningTokens: extracted.reasoningTokens,
-        inputPricePerMtok: resolved.model.inputPricePerMtok,
-        outputPricePerMtok: resolved.model.outputPricePerMtok,
+        status: upstream.ok ? "ok" : "error",
+        httpStatus: upstream.status,
         latencyMs,
         ttftMs: null,
-        httpStatus: upstream.status,
-        status: upstream.ok ? "ok" : "error",
-        errorCode: upstream.ok ? null : `UPSTREAM_HTTP_${upstream.status}`
-      })
-      .catch(() => {});
-    await deps.auditService
-      ?.record({
-        orgId: tokenClaims.orgId,
-        actorUserId: tokenClaims.userId,
-        action: "llm.invoke",
-        targetType: "llm_model",
-        targetId: resolved.model.id,
-        sourceIp,
-        result: upstream.ok ? "success" : "failed",
-        detail: {
+        inputTokens: extracted.inputTokens,
+        cachedInputTokens: extracted.cachedInputTokens,
+        outputTokens: extracted.outputTokens
+      });
+
+      await deps.quotaUsageService
+        .recordUsage({
           requestId,
+          orgId: tokenClaims.orgId,
+          userId: tokenClaims.userId,
           workspaceId: tokenClaims.workspaceId,
           sessionId,
           runId,
-          ephemeral: isEphemeral,
           providerId: resolved.provider.id,
+          modelId: resolved.model.id,
           providerType: protocol,
           modelKey: resolved.model.modelKey,
           billingSource,
           callSource,
           inputTokens: extracted.inputTokens,
           outputTokens: extracted.outputTokens,
+          cachedInputTokens: extracted.cachedInputTokens,
+          reasoningTokens: extracted.reasoningTokens,
+          inputPricePerMtok: resolved.model.inputPricePerMtok,
+          outputPricePerMtok: resolved.model.outputPricePerMtok,
           latencyMs,
+          ttftMs: null,
           httpStatus: upstream.status,
-          ...(!upstream.ok ? { errorCode: `UPSTREAM_HTTP_${upstream.status}` } : {})
+          status: upstream.ok ? "ok" : "error",
+          errorCode: upstream.ok ? null : `UPSTREAM_HTTP_${upstream.status}`
+        })
+        .then(() => {
+          usageSettled = true;
+        })
+        .catch(() => {});
+      await deps.auditService
+        ?.record({
+          orgId: tokenClaims.orgId,
+          actorUserId: tokenClaims.userId,
+          action: "llm.invoke",
+          targetType: "llm_model",
+          targetId: resolved.model.id,
+          sourceIp,
+          result: upstream.ok ? "success" : "failed",
+          detail: {
+            requestId,
+            workspaceId: tokenClaims.workspaceId,
+            sessionId,
+            runId,
+            ephemeral: isEphemeral,
+            providerId: resolved.provider.id,
+            providerType: protocol,
+            modelKey: resolved.model.modelKey,
+            billingSource,
+            callSource,
+            inputTokens: extracted.inputTokens,
+            outputTokens: extracted.outputTokens,
+            latencyMs,
+            httpStatus: upstream.status,
+            ...(!upstream.ok ? { errorCode: `UPSTREAM_HTTP_${upstream.status}` } : {})
+          }
+        })
+        .catch(() => {});
+
+      upstream.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (
+          lower === "content-length" ||
+          lower === "transfer-encoding" ||
+          lower === "content-encoding"
+        ) {
+          return;
         }
-      })
-      .catch(() => {});
+        reply.header(key, value);
+      });
 
-    upstream.headers.forEach((value, key) => {
-      const lower = key.toLowerCase();
-      if (
-        lower === "content-length" ||
-        lower === "transfer-encoding" ||
-        lower === "content-encoding"
-      ) {
-        return;
+      return reply.status(upstream.status).send(buf);
+    } finally {
+      if (reservation.reserved && !usageSettled) {
+        await deps.quotaUsageService.releaseQuotaReservation(requestId).catch(() => {});
       }
-      reply.header(key, value);
-    });
-
-    return reply.status(upstream.status).send(buf);
+    }
   };
 
   app.all("/llm/:protocol/:modelId/*", handler);

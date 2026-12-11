@@ -31,6 +31,7 @@ import {
   clearAllSessionBuckets,
   clearCloudSessionBuckets
 } from "../../utils/session-memory-cache.js";
+import { getBrowserTimeZone } from "../../utils/usage-heatmap.js";
 import type {
   HarnessStoreSlice
 } from "../types.js";
@@ -692,9 +693,10 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
     const { controlCenterClient, myUsageRange } = get();
     if (!controlCenterClient.getAccessToken()) return;
     const range = myUsageRange ?? "30d";
+    const tz = getBrowserTimeZone();
     const usagePromise =
       typeof controlCenterClient.getMyUsage === "function"
-        ? controlCenterClient.getMyUsage(range).catch(() => null)
+        ? controlCenterClient.getMyUsage(range, tz).catch(() => null)
         : Promise.resolve(null);
     const quotasPromise =
       typeof controlCenterClient.getMyQuotas === "function"

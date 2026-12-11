@@ -80,6 +80,16 @@ export interface PersistedAdminSession {
 
 const ADMIN_SESSION_STORAGE_KEY = "tracking-harness:admin-cc-session";
 
+function resolveBrowserTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && tz.trim()) return tz.trim();
+  } catch {
+    // 回退 UTC
+  }
+  return "UTC";
+}
+
 export class AdminApiError extends Error {
   readonly status: number;
   readonly code?: string;
@@ -419,10 +429,14 @@ export class AdminControlCenterClient {
   }
 
   getMyUsage(
-    range: "today" | "7d" | "30d" = "30d"
+    range: "today" | "7d" | "30d" = "30d",
+    tz?: string
   ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
+    const qs = new URLSearchParams({ range });
+    const resolvedTz = tz?.trim() || resolveBrowserTimeZone();
+    if (resolvedTz) qs.set("tz", resolvedTz);
     return this.rawRequest<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }>(
-      `/api/me/usage?range=${range}`,
+      `/api/me/usage?${qs.toString()}`,
       { method: "GET" }
     );
   }
@@ -473,8 +487,10 @@ export class AdminControlCenterClient {
   }
 
   // --- 概览与组织策略 ---
-  getOverview(): Promise<AdminOverviewStats> {
-    return this.rawRequest<AdminOverviewStats>("/api/admin/overview", { method: "GET" });
+  getOverview(tz?: string): Promise<AdminOverviewStats> {
+    const resolvedTz = tz?.trim() || resolveBrowserTimeZone();
+    const qs = resolvedTz ? `?tz=${encodeURIComponent(resolvedTz)}` : "";
+    return this.rawRequest<AdminOverviewStats>(`/api/admin/overview${qs}`, { method: "GET" });
   }
 
   getOrganization(): Promise<OrganizationSummary> {
@@ -993,6 +1009,7 @@ export class AdminControlCenterClient {
     range?: "today" | "7d" | "30d" | "custom";
     from?: string;
     to?: string;
+    tz?: string;
     userId?: string;
     workspaceId?: string;
   }): Promise<UsageDashboardStats> {
@@ -1000,6 +1017,8 @@ export class AdminControlCenterClient {
     if (params?.range) qs.set("range", params.range);
     if (params?.from) qs.set("from", params.from);
     if (params?.to) qs.set("to", params.to);
+    const resolvedTz = params?.tz?.trim() || resolveBrowserTimeZone();
+    if (resolvedTz) qs.set("tz", resolvedTz);
     if (params?.userId) qs.set("userId", params.userId);
     if (params?.workspaceId) qs.set("workspaceId", params.workspaceId);
     const suffix = qs.toString() ? `?${qs.toString()}` : "";

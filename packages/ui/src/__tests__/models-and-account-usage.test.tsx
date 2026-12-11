@@ -775,6 +775,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
 
     expect(within(dialog).getByTestId("heatmap-kpi-cost").textContent).toBe("$0.16");
     expect(within(dialog).getByTestId("heatmap-kpi-real-tokens").textContent).toBe("5.1k");
+    expect(within(dialog).getByTestId("usage-quotas-timezone").textContent).toBe("按 UTC 周期统计");
     expect(within(dialog).getByTestId("quota-card-monthly-org").textContent).toContain("已用 15%");
     const localCard = within(dialog).getByTestId("local-direct-usage-card");
     expect(localCard.textContent).toContain("Local Llama");
@@ -792,7 +793,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     const heatmapCallsBeforeRange = getHeatmapSpy.mock.calls.length;
     fireEvent.click(within(dialog).getByTestId("usage-range-today"));
     await waitFor(() => {
-      expect(getUsageSpy).toHaveBeenCalledWith("today");
+      expect(getUsageSpy).toHaveBeenCalledWith("today", expect.any(String));
       expect(within(dialog).getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-org");
     });
     expect(getQuotasSpy.mock.calls.length).toBe(quotasCallsBeforeRange);
@@ -1277,7 +1278,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
 
     fireEvent.click(screen.getByTestId("usage-range-7d"));
     await waitFor(() => {
-      expect(getUsageSpy).toHaveBeenCalledWith("7d");
+      expect(getUsageSpy).toHaveBeenCalledWith("7d", expect.any(String));
       expect(screen.getByTestId("gateway-models-section").textContent).toContain("GPT-5 7D");
     });
   });
@@ -1562,7 +1563,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     // 2. 切换「今日」后同步更新模型表与请求列表，标题条数与行数均为 2
     fireEvent.click(screen.getByTestId("usage-range-today"));
     await waitFor(() => {
-      expect(getUsageSpy).toHaveBeenCalledWith("today");
+      expect(getUsageSpy).toHaveBeenCalledWith("today", expect.any(String));
       expect(screen.getByTestId("gateway-usage-logs-count").textContent).toBe("最近 2 条");
     });
     expect(logsCard.querySelectorAll("tbody tr").length).toBe(2);

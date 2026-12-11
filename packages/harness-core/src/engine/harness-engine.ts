@@ -791,8 +791,11 @@ export class HarnessEngine {
     return this.contextService.getBaselineContextPreview(input);
   }
 
-  getLocalUsageSummary(range: "today" | "7d" | "30d" = "30d"): Promise<LocalUsageSummary> {
-    return this.usageAndTraceService.getLocalUsageSummary(range);
+  getLocalUsageSummary(
+    range: "today" | "7d" | "30d" = "30d",
+    timezone?: string
+  ): Promise<LocalUsageSummary> {
+    return this.usageAndTraceService.getLocalUsageSummary(range, timezone);
   }
 
   getLocalUsageHeatmap(timezone?: string): Promise<LocalUsageHeatmap> {

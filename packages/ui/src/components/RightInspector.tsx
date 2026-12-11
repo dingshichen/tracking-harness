@@ -540,11 +540,12 @@ export const RightInspector: React.FC<{
           <button
             type="button"
             title="打开/关闭 Diff 审查"
+            aria-label="打开/关闭 Diff 审查"
             aria-pressed={diffActive}
             onClick={() => togglePanel("diff")}
             className={`rounded-lg px-1.5 py-1 font-code text-xs font-medium transition hover:bg-hover ${diffActive ? "bg-active" : "bg-transparent"} ${diffActive ? "text-fg" : "text-fg-secondary"}`}
           >
-            ±
+            <span aria-hidden="true">±</span>
           </button>
           {!(executionMode === "cloud" && isBotOrGroupSession(activeSession)) && (
             <button

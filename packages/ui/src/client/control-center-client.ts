@@ -423,9 +423,12 @@ export class ControlCenterClient {
   }
 
   async getMyUsage(
-    range: "today" | "7d" | "30d" = "30d"
+    range: "today" | "7d" | "30d" = "30d",
+    tz?: string
   ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
-    return this.request(`/api/me/usage?range=${range}`);
+    const qs = new URLSearchParams({ range });
+    if (tz) qs.set("tz", tz);
+    return this.request(`/api/me/usage?${qs.toString()}`);
   }
 
   async getMyUsageHeatmap(tz?: string): Promise<UsageHeatmapResponse> {

@@ -126,11 +126,11 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     try {
       const fetchMyUsage =
         typeof controlCenterClient.getMyUsage === "function"
-          ? controlCenterClient.getMyUsage(targetRange)
+          ? controlCenterClient.getMyUsage(targetRange, tz)
           : Promise.resolve({ dashboard: createEmptyUsageDashboard(targetRange), logs: [] });
       const fetchLocalSummary =
         executionMode === "local-daemon" && connected
-          ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
+          ? client.call("usage.localSummary", { range: targetRange, timezone: tz }).catch(() => null)
           : Promise.resolve(null);
 
       const [meRes, usageRes, heatmapRes, quotasRes, sessionsRes, localUsageRes, localHeatmapRes] =
@@ -198,6 +198,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     const { controlCenterClient, client, executionMode, connected } = get();
     if (!controlCenterClient.getAccessToken()) return;
     const targetRange = range ?? get().myUsageRange ?? "30d";
+    const tz = getBrowserTimeZone();
     const detailsReqSeq = ++storeRuntime.accountUsageDetailsReqSeq;
     set({
       myUsageRange: targetRange,
@@ -207,10 +208,10 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     try {
       const [usageRes, localUsageRes] = await Promise.all([
         typeof controlCenterClient.getMyUsage === "function"
-          ? controlCenterClient.getMyUsage(targetRange)
+          ? controlCenterClient.getMyUsage(targetRange, tz)
           : Promise.resolve({ dashboard: createEmptyUsageDashboard(targetRange), logs: [] }),
         executionMode === "local-daemon" && connected
-          ? client.call("usage.localSummary", { range: targetRange }).catch(() => null)
+          ? client.call("usage.localSummary", { range: targetRange, timezone: tz }).catch(() => null)
           : Promise.resolve(null)
       ]);
       if (detailsReqSeq !== storeRuntime.accountUsageDetailsReqSeq) return;
