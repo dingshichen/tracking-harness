@@ -304,8 +304,9 @@ export const RightInspector: React.FC<{
     : !rawHostLabel || rawHostLabel === "This computer"
       ? "本机"
       : rawHostLabel;
+  const hasActiveSession = Boolean(activeSessionId || activeEphemeralSession);
   const hostDisplayTitle = isCloudSandbox
-    ? [hostDisplayLabel, environment?.sandboxId]
+    ? [hostDisplayLabel, hasActiveSession ? environment?.sandboxId : undefined]
         .filter(Boolean)
         .join(" · ")
     : environment?.platform

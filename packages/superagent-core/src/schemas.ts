@@ -96,13 +96,14 @@ export const SaReportSchema = z.object({
   deliverables: z
     .array(
       z.object({
-        path: z.string().min(1).max(500),
-        deliverable_id: z.string().min(1).max(120).optional(),
-        title: z.string().min(1).max(200).optional()
+        path: z.string().min(1).max(500).describe("已写入磁盘的交付文件路径（相对当前任务目录或 /work/<shortName>/...）"),
+        deliverable_id: z.string().min(1).max(120).optional().describe("同一交付物跨版本修订时复用的稳定标识"),
+        title: z.string().min(1).max(200).optional().describe("展示在资料库中的可选标题")
       })
     )
     .max(20)
     .optional()
+    .describe("state='ready' 时本任务产出给用户查看或打开的文件列表；凡用户要求创建/写入的文件均应在此申报")
 });
 
 /** sa_handback：Worker 把超出范围的消息交回 Router。 */

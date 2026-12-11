@@ -510,7 +510,7 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
 
       fireEvent.click(within(panelB).getByTestId("im-right-tab-library"));
       const libB = within(panelB).getByTestId("im-library-list");
-      expect(libB.textContent).toBe("");
+      expect(within(libB).getByTestId("im-library-empty").textContent).toBe("暂无文件");
       expect(panelB.textContent).not.toContain("显示在这里");
 
       // 4) 切换到群聊 1：详情仅显示群头像和群名称，绝不把 Bot 职责贴到群上；资料库只显示群文件；切到群聊 2 立即切换不串台
@@ -542,7 +542,7 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
       expect(within(panelG2).getByTestId("im-detail-name").textContent).toBe("合同评审群");
       expect(within(panelG2).queryByTestId("im-detail-instructions")).toBeNull();
       fireEvent.click(within(panelG2).getByTestId("im-right-tab-library"));
-      expect(within(panelG2).getByTestId("im-library-list").textContent).toBe("");
+      expect(within(panelG2).getByTestId("im-library-empty").textContent).toBe("暂无文件");
     } finally {
       Object.defineProperty(window, "innerWidth", {
         configurable: true,
@@ -1234,6 +1234,145 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
     } finally {
       useHarnessStore.setState({
         refreshSessionTickets: prevState.refreshSessionTickets
+      });
+    }
+  });
+
+  it("shows empty state in Bot library and syncs newly produced bot.txt from session.get when opening library (#473)", async () => {
+    const prevState = useHarnessStore.getState();
+    const dmSession: SessionSummary = {
+      id: "sess_bot_473",
+      title: "测试助手",
+      kind: "bot_dm",
+      botId: "bot_473",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 2,
+      createdAt: "2026-12-08T11:00:00.000Z",
+      updatedAt: "2026-12-08T11:05:00.000Z"
+    };
+    const botDetail: BotDetail = {
+      id: "bot_473",
+      name: "测试助手",
+      dmSessionId: dmSession.id,
+      instructions: "负责测试文件写入",
+      memoryContent: "",
+      isOwner: true,
+      avatar: { kind: "preset", presetId: "spark", color: "ocean" },
+      createdAt: "2026-12-08T11:00:00.000Z",
+      updatedAt: "2026-12-08T11:05:00.000Z"
+    };
+    let serverLibraryFiles: SessionDetail["libraryFiles"] = [];
+
+    const callSpy = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.get") {
+        return {
+          session: dmSession,
+          events: [],
+          todos: [],
+          diffs: [],
+          artifacts: [],
+          botProfile: {
+            id: botDetail.id,
+            name: botDetail.name,
+            instructions: botDetail.instructions
+          },
+          libraryFiles: serverLibraryFiles
+        };
+      }
+      if (method === "workspace.previewFile") {
+        return {
+          path: String(params?.path ?? "/work/write-bot-txt/bot.txt"),
+          name: "bot.txt",
+          kind: "text",
+          mimeType: "text/plain",
+          sizeBytes: 7,
+          textContent: "bot-ok\n"
+        };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      rightInspectorOpen: true,
+      imRightPanelTab: "library",
+      sessions: [dmSession],
+      activeSessionId: dmSession.id,
+      bots: [botDetail],
+      activeSessionBotProfile: { ...botDetail, sessionId: dmSession.id },
+      artifacts: [],
+      sessionLibraryFiles: [],
+      sessionLibrarySessionId: dmSession.id,
+      imLibraryPreviewArtifactId: null,
+      imLibraryPreviewFile: null,
+      sessionTickets: [],
+      client: {
+        call: callSpy,
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    try {
+      render(<BotGroupRightPanel platformBridge={defaultBridge} />);
+      // 1. 尚无文件时显示简洁空态「暂无文件」，不再整栏空白
+      expect(screen.getByTestId("im-library-empty").textContent).toBe("暂无文件");
+
+      // 2. 任务完成后后端已落库 /work/write-bot-txt/bot.txt，即使实时流未先推到前端，
+      //    资料库刷新也能同步补齐并可点击预览文件内容
+      serverLibraryFiles = [
+        {
+          fileId: "file_bot_txt_473",
+          path: "/work/write-bot-txt/bot.txt",
+          name: "bot.txt",
+          category: "file",
+          botId: "bot_473",
+          mimeType: "text/plain",
+          sizeBytes: 7,
+          deliveryRole: "final",
+          source: "bot_produced",
+          createdAt: "2026-12-08T11:06:00.000Z"
+        }
+      ];
+      act(() => {
+        useHarnessStore.setState({
+          sessionTickets: [
+            {
+              ticketId: "tkt_473",
+              botId: "bot_473",
+              botName: "测试助手",
+              sessionId: dmSession.id,
+              title: "写入 bot.txt",
+              shortName: "write-bot-txt",
+              state: "person/review",
+              strength: "explicit",
+              canRetry: false,
+              ended: { at: "2026-12-08T11:06:01.000Z", by: "executor", outcome: "completed" },
+              preview: "已写入 bot.txt",
+              createdAt: "2026-12-08T11:05:30.000Z",
+              updatedAt: "2026-12-08T11:06:01.000Z"
+            }
+          ]
+        });
+      });
+
+      const fileItem = await screen.findByText("bot.txt");
+      expect(screen.queryByTestId("im-library-empty")).toBeNull();
+      fireEvent.click(fileItem);
+      expect(await screen.findByTestId("im-library-file-preview")).toBeTruthy();
+      expect(await screen.findByText("bot-ok")).toBeTruthy();
+    } finally {
+      useHarnessStore.setState({
+        client: prevState.client,
+        artifacts: prevState.artifacts,
+        sessionLibraryFiles: prevState.sessionLibraryFiles,
+        sessionLibrarySessionId: prevState.sessionLibrarySessionId,
+        imLibraryPreviewArtifactId: null,
+        imLibraryPreviewFile: null,
+        sessionTickets: prevState.sessionTickets
       });
     }
   });

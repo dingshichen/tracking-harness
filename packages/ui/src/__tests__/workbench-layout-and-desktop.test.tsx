@@ -1781,6 +1781,112 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
     expect(within(rightInspector).queryByTestId("environment-workspace-label")).toBeNull();
   });
 
+  it("云端工作台点击新建对话时清除上一会话的沙箱 ID，右侧悬停标题仅显示云端沙箱 (#474)", async () => {
+    const now = new Date().toISOString();
+    const prevClient = useHarnessStore.getState().client;
+    useHarnessStore.setState({
+      init: vi.fn(async () => {}),
+      bootstrapControlCenter: vi.fn(async () => {}),
+      connected: true,
+      authStatus: "authenticated",
+      executionMode: "cloud",
+      leftSidebarOpen: true,
+      rightInspectorOpen: true,
+      currentUser: {
+        id: "u-474",
+        email: "tester@tracking-harness.local",
+        displayName: "测试成员",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      activeOrg: {
+        id: "org-474",
+        name: "测试组织",
+        slug: "test-org",
+        status: "active",
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["manual", "auto", "plan", "accept_edits"],
+        maxSandboxes: 10,
+        maxRunningSandboxes: 5,
+        maxRunningSessionSpaces: 5,
+        maxRetainedSessionSpaces: 10,
+        sessionSpaceRetentionDays: 30,
+        sandboxImage: "tracking-harness/sandbox:latest",
+        systemInstructionsPrefix: "",
+        createdAt: now,
+        updatedAt: now
+      },
+      sessions: [
+        {
+          id: "csp_sess_d3c3adcaa85c4554",
+          title: "已有云端会话",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 2,
+          createdAt: now,
+          updatedAt: now
+        }
+      ],
+      activeSessionId: "csp_sess_d3c3adcaa85c4554",
+      environment: {
+        hostLabel: "云端沙箱",
+        mode: "sandbox",
+        platform: "linux",
+        workspaceRoots: ["/workspace"],
+        activeRoot: "/workspace",
+        sandboxId: "th-sandbox-csp_sess_d3c3adcaa85c4554",
+        gitBranch: "feature/stale",
+        gitDirtyCount: 3,
+        vncAvailable: false
+      },
+      client: {
+        call: vi.fn(async () => ({})),
+        subscribe: () => () => {},
+        getBaseUrl: () => "http://127.0.0.1:17721"
+      } as unknown as ReturnType<typeof useHarnessStore.getState>["client"]
+    });
+
+    const webBridge = createBrowserPlatformBridge({
+      isDesktop: false,
+      platform: "web",
+      runtimeMode: "cloud",
+      defaultControlCenterUrl: "http://127.0.0.1:17721",
+      requireControlCenterAuth: true
+    });
+
+    try {
+      render(<WorkbenchLayout platformBridge={webBridge} />);
+      const rightInspector = screen.getByLabelText("右侧检查器");
+      const hostLabel = within(rightInspector).getByTestId("environment-host-label");
+      expect(hostLabel.textContent).toBe("云端沙箱");
+      expect(hostLabel.getAttribute("title")).toBe("云端沙箱 · th-sandbox-csp_sess_d3c3adcaa85c4554");
+
+      await act(async () => {
+        await useHarnessStore.getState().createNewSession();
+      });
+
+      expect(useHarnessStore.getState().activeSessionId).toBeNull();
+      expect(useHarnessStore.getState().environment?.sandboxId).toBeUndefined();
+      expect(useHarnessStore.getState().environment?.gitBranch).toBeUndefined();
+      expect(hostLabel.textContent).toBe("云端沙箱");
+      expect(hostLabel.getAttribute("title")).toBe("云端沙箱");
+
+      // 即使外部状态意外残留旧 sandboxId，无活跃会话时组件自身也不得拼入上一会话的沙箱 ID
+      act(() => {
+        useHarnessStore.setState((s) => ({
+          environment: s.environment
+            ? { ...s.environment, sandboxId: "th-sandbox-csp_sess_d3c3adcaa85c4554" }
+            : null
+        }));
+      });
+      expect(hostLabel.getAttribute("title")).toBe("云端沙箱");
+    } finally {
+      useHarnessStore.setState({ client: prevClient });
+    }
+  });
+
   it("Desktop Local Daemon 模式下 LeftSidebar 双行展示 Local Daemon，RightInspector 保留 This computer 与本地路径 (#124)", () => {
     const now = new Date().toISOString();
     useHarnessStore.setState({
