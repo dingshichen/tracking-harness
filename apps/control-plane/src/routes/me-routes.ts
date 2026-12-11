@@ -272,9 +272,13 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
   app.get("/api/me/usage", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     const query = (req.query ?? {}) as { range?: "today" | "7d" | "30d" | "custom"; from?: string; to?: string };
+    const range: "today" | "7d" | "30d" | "custom" =
+      query.range === "today" || query.range === "7d" || query.range === "30d" || query.range === "custom"
+        ? query.range
+        : "30d";
     const [dashboard, logs] = await Promise.all([
       deps.quotaUsageService.getUsageDashboard(ctx.activeOrg.id, {
-        range: query.range ?? "30d",
+        range,
         from: query.from,
         to: query.to,
         userId: ctx.user.id
@@ -282,6 +286,9 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       deps.quotaUsageService.listUsageLogs({
         orgId: ctx.activeOrg.id,
         userId: ctx.user.id,
+        range,
+        from: query.from,
+        to: query.to,
         limit: 50
       })
     ]);
