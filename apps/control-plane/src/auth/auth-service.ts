@@ -485,20 +485,6 @@ export class AuthService {
       throw new HttpError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
 
-    if (userRow.status !== "active") {
-      await this.audit.record({
-        actorUserId: userRow.id,
-        actorEmail: email,
-        action: "auth.login",
-        targetType: "user",
-        targetId: userRow.id,
-        sourceIp: meta.sourceIp,
-        result: "denied",
-        detail: { reason: "user_disabled" }
-      });
-      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
-    }
-
     const ok = await verifyPassword(input.password, userRow.password_hash);
     if (!ok) {
       await this.audit.record({
@@ -512,6 +498,20 @@ export class AuthService {
         detail: { reason: "wrong_password" }
       });
       throw new HttpError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
+    }
+
+    if (userRow.status !== "active") {
+      await this.audit.record({
+        actorUserId: userRow.id,
+        actorEmail: email,
+        action: "auth.login",
+        targetType: "user",
+        targetId: userRow.id,
+        sourceIp: meta.sourceIp,
+        result: "denied",
+        detail: { reason: "user_disabled" }
+      });
+      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
     }
 
     const memberships = await this.loadUserMemberships(userRow.id);
