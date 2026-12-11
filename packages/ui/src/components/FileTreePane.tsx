@@ -10,6 +10,7 @@ import {
   Maximize2,
   Paperclip,
   RefreshCw,
+  RotateCcw,
   X
 } from "lucide-react";
 import {
@@ -17,6 +18,7 @@ import {
   type WorkspaceFilePreviewResult,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
+import { Button } from "../primitives/index.js";
 import { resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   formatUploadFailureReason,
@@ -467,10 +469,18 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
           ) : previewError ? (
             <div
               data-testid="file-tree-preview-error"
-              className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center text-[11px] text-danger"
+              className="flex flex-1 flex-col items-center justify-center gap-2 px-3 text-center text-[11px] text-danger"
             >
               <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="break-words">{previewError}</span>
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => void handleSelectFile(previewPath)}
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                <span>重试</span>
+              </Button>
             </div>
           ) : previewResult?.kind === "image" ? (
             imageDataUrl && !previewImgError ? (
@@ -493,12 +503,22 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
               </div>
             ) : (
               <div
-                data-testid="file-tree-preview-unsupported"
-                className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center text-[11px] text-fg-secondary"
+                data-testid="file-tree-preview-image-error"
+                className="flex flex-1 flex-col items-center justify-center gap-2 px-3 text-center text-[11px] text-fg-secondary"
               >
-                <AlertCircle className="h-4 w-4 text-fg-muted" aria-hidden="true" />
-                <span className="font-medium text-fg">暂不支持预览</span>
-                <span className="text-fg-muted">图片内容异常，暂不支持预览。</span>
+                <AlertCircle className="h-4 w-4 text-danger" aria-hidden="true" />
+                <div className="space-y-0.5">
+                  <div className="font-medium text-fg">图片预览失败</div>
+                  <div className="text-fg-muted">图片内容无法加载或解码。</div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => void handleSelectFile(previewPath)}
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>重试</span>
+                </Button>
               </div>
             )
           ) : previewResult?.kind === "text" ? (

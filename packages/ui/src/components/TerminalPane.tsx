@@ -378,7 +378,10 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
     ? (activeTerminalIdBySession[activeSessionId] ?? tabs[0]?.id ?? null)
     : null;
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
-  const connectionStatus: TerminalConnectionStatus = activeTab?.status ?? "disconnected";
+  const connectionStatus: TerminalConnectionStatus | null =
+    activeSessionId && activeTab ? activeTab.status : null;
+  const showHeaderConnectionStatus =
+    connectionStatus === "connecting" || connectionStatus === "disconnected";
 
   useEffect(() => {
     heightRef.current = height;
@@ -795,17 +798,19 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <span
-            role="status"
-            aria-label={`终端连接：${STATUS_LABELS[connectionStatus]}`}
-            className="flex items-center gap-1.5 text-[11px] text-fg-muted"
-          >
+          {showHeaderConnectionStatus && connectionStatus && (
             <span
-              data-testid="terminal-connection-dot"
-              className={`h-1.5 w-1.5 rounded-full ${getStatusDotClass(connectionStatus)}`}
-            />
-            {STATUS_LABELS[connectionStatus]}
-          </span>
+              role="status"
+              aria-label={`终端连接：${STATUS_LABELS[connectionStatus]}`}
+              className="flex items-center gap-1.5 text-[11px] text-fg-muted"
+            >
+              <span
+                data-testid="terminal-connection-dot"
+                className={`h-1.5 w-1.5 rounded-full ${getStatusDotClass(connectionStatus)}`}
+              />
+              {STATUS_LABELS[connectionStatus]}
+            </span>
+          )}
 
           {activeSessionId && activeTab && connectionStatus === "disconnected" && (
             <button

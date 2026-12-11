@@ -744,18 +744,13 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                     </div>
                   </div>
 
-                  {provModels.length === 0 ? (
-                    <div className="rounded-lg bg-elevated px-3 py-2.5 text-center text-[11px] text-fg-muted">
-                      {discovered.length > 0
-                        ? "已发现模型"
-                        : "已添加模型"}
-                    </div>
-                  ) : filteredModels.length === 0 ? (
-                    <div className="py-2 text-center text-[11px] text-fg-muted">
-                      没有匹配的模型
-                    </div>
-                  ) : (
-                    <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                  {provModels.length > 0 &&
+                    (filteredModels.length === 0 ? (
+                      <div className="py-2 text-center text-[11px] text-fg-muted">
+                        没有匹配的模型
+                      </div>
+                    ) : (
+                      <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
                       {filteredModels.map((m) => {
                         const isEnabled = m.enabled !== false;
                         const isActive = settings.activeModelId === m.id;
@@ -865,8 +860,8 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                           </div>
                         );
                       })}
-                    </div>
-                  )}
+                      </div>
+                    ))}
                 </div>
               )}
             </div>

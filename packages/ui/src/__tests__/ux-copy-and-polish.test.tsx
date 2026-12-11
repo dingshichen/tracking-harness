@@ -974,15 +974,20 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
 
     render(<ControlCenterProvidersSection />);
     const card = screen.getByTestId("local-provider-local_prov_416");
-    // 1. 不常驻内联新增模型输入框，且密钥已脱敏显示
+    // 1. 不常驻内联新增模型输入框，且密钥已脱敏显示；空列表区域保持安静不重复渲染错标文案 (#508)
     expect(within(card).queryByPlaceholderText(/手动输入模型 ID/)).toBeNull();
     expect(within(card).getByText("已添加模型 (0)")).toBeTruthy();
+    expect(within(card).queryByText("已添加模型")).toBeNull();
+    expect(within(card).queryByText("已发现模型")).toBeNull();
 
-    // 2. 点击「获取模型」仅拉取候选列表，不把未选中模型写入 settings.models
+    // 2. 点击「获取模型」仅拉取候选列表，不把未选中模型写入 settings.models，且空已添加列表不写成「已发现模型」(#508)
     fireEvent.click(within(card).getByRole("button", { name: "获取 Relay OpenAI 模型" }));
     const tray = await within(card).findByTestId("discovered-models-tray-local_prov_416");
     expect(within(tray).getByTestId("discovered-model-chip-local_prov_416-gpt-4o")).toBeTruthy();
     expect(within(tray).getByTestId("discovered-model-chip-local_prov_416-gpt-4.1-mini")).toBeTruthy();
+    expect(within(card).getByText("已添加模型 (0)")).toBeTruthy();
+    expect(within(card).queryByText("已添加模型")).toBeNull();
+    expect(within(card).queryByText("已发现模型")).toBeNull();
     expect(useHarnessStore.getState().settings?.models ?? []).toHaveLength(0);
 
     // 3. 点击候选模型芯片将其添加到已添加列表并自动激活

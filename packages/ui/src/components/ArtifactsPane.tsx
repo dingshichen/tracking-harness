@@ -80,7 +80,10 @@ export const ArtifactsPane: React.FC = () => {
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileImgFailed, setFileImgFailed] = useState(false);
-  const [fileReloadNonce, setFileReloadNonce] = useState(0);
+  const [fileRetry, setFileRetry] = useState<{
+    target: typeof activeArtifactFile;
+    nonce: number;
+  } | null>(null);
   const ctxMenu = useOptionalContextMenu();
   const paneRef = useRef<HTMLElement>(null);
   const forwardBtnRef = useRef<HTMLButtonElement>(null);
@@ -135,7 +138,8 @@ export const ArtifactsPane: React.FC = () => {
     }
 
     let cancelled = false;
-    const initial = activeArtifactFile.initialData ?? null;
+    const isRetry = Boolean(fileRetry && fileRetry.target === activeArtifactFile);
+    const initial = isRetry ? null : (activeArtifactFile.initialData ?? null);
     setFileImgFailed(false);
     setFileError(null);
 
@@ -154,7 +158,7 @@ export const ArtifactsPane: React.FC = () => {
       path: activeArtifactFile.path,
       sessionId: effectiveSessionId,
       maxLines: 1000,
-      bypassCache: fileReloadNonce > 0
+      bypassCache: isRetry
     })
       .then((res) => {
         if (cancelled) return;
@@ -188,7 +192,7 @@ export const ArtifactsPane: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeArtifactFile, client, effectiveSessionId, fileReloadNonce]);
+  }, [activeArtifactFile, client, effectiveSessionId, fileRetry]);
 
   useLayoutEffect(() => {
     if (!hasActive) {
@@ -414,7 +418,12 @@ export const ArtifactsPane: React.FC = () => {
               <Button
                 variant="secondary"
                 size="xs"
-                onClick={() => setFileReloadNonce((n) => n + 1)}
+                onClick={() =>
+                  setFileRetry((prev) => ({
+                    target: activeArtifactFile,
+                    nonce: (prev?.nonce ?? 0) + 1
+                  }))
+                }
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>重试</span>
@@ -434,11 +443,26 @@ export const ArtifactsPane: React.FC = () => {
             ) : (
               <div
                 data-testid="file-preview-image-error"
-                className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-2 px-4 py-8 text-center"
+                className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-3 px-4 py-8 text-center"
               >
-                <AlertCircle className="h-6 w-6 text-fg-muted" aria-hidden="true" />
-                <div className="text-sm font-medium text-fg">暂不支持预览</div>
-                <div className="text-xs text-fg-secondary">图片内容异常，暂不支持预览。</div>
+                <AlertCircle className="h-6 w-6 text-danger" aria-hidden="true" />
+                <div className="space-y-1">
+                  <div className="text-sm font-medium text-fg">图片预览失败</div>
+                  <div className="text-xs text-fg-secondary">图片内容无法加载或解码。</div>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() =>
+                    setFileRetry((prev) => ({
+                      target: activeArtifactFile,
+                      nonce: (prev?.nonce ?? 0) + 1
+                    }))
+                  }
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>重试</span>
+                </Button>
               </div>
             )
           ) : filePreview?.kind === "text" ? (

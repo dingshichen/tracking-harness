@@ -759,10 +759,13 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       // 终端：真实 PTY 随面板尺寸重排，浅/深主题材质一致，支持拖拽调高及清屏
       const terminal = page.locator('section[aria-label="终端"]');
       await terminal.waitFor({ state: "visible", timeout: 5_000 });
-      await terminal.locator('span[role="status"][aria-label="终端连接：已连接"]').waitFor({
+      await terminal.locator('[role="tab"][aria-selected="true"] [aria-label$=": 已连接"]').waitFor({
         state: "visible",
         timeout: 8_000
       });
+      if ((await terminal.locator('span[role="status"]').count()) !== 0) {
+        throw new Error("终端已正常连接时顶栏不应常驻连接状态文本 (#512)");
+      }
       await page.waitForTimeout(300);
       const readTerminalTelemetry = () => terminal.evaluate((pane) => {
         const viewport = pane.querySelector(".xterm-viewport");
@@ -880,7 +883,7 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
         undefined,
         { timeout: 5_000 }
       );
-      await terminal.locator('span[role="status"][aria-label="终端连接：已连接"]').waitFor({
+      await terminal.locator('[role="tab"][aria-selected="true"] [aria-label$=": 已连接"]').waitFor({
         state: "visible",
         timeout: 8_000
       });
@@ -950,7 +953,7 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
         undefined,
         { timeout: 5_000 }
       );
-      await terminal.locator('span[role="status"][aria-label="终端连接：已连接"]').waitFor({
+      await terminal.locator('[role="tab"][aria-selected="true"] [aria-label$=": 已连接"]').waitFor({
         state: "visible",
         timeout: 3_000
       });

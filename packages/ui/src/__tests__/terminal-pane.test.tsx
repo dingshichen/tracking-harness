@@ -187,7 +187,8 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       sockets[0]!.readyState = MockWebSocket.OPEN;
       sockets[0]!.onopen?.();
     });
-    expect(screen.getByRole("status", { name: "终端连接：已连接" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByLabelText("终端 1: 已连接")).toBeTruthy();
     expect(sockets[0]!.send).toHaveBeenCalledWith(JSON.stringify({ type: "resize", cols: 80, rows: 24 }));
 
     act(() => {
@@ -410,7 +411,8 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       sockets[1]!.readyState = MockWebSocket.OPEN;
       sockets[1]!.onopen?.();
     });
-    expect(screen.getByRole("status", { name: "终端连接：已连接" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByLabelText("终端 2: 已连接")).toBeTruthy();
 
     // 各标签独立写入输出且互不丢失，让 Terminal 1 断开后状态独立呈现
     act(() => {
@@ -421,13 +423,15 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     });
     expect(terminalMocks.terminals[0]!.write).toHaveBeenCalledWith("alpha-buffer-line\r\n");
     expect(terminalMocks.terminals[1]!.write).toHaveBeenCalledWith("beta-buffer-line\r\n");
-    // 当前激活为 Terminal 2，仍为 Connected，而 Terminal 1 独立显示 Disconnected
-    expect(screen.getByRole("status", { name: "终端连接：已连接" })).toBeTruthy();
+    // 当前激活为 Terminal 2，正常已连接时顶栏不常驻「已连接」，各标签圆点仍独立区分状态
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByLabelText("终端 2: 已连接")).toBeTruthy();
     expect(screen.getByLabelText("终端 1: 已断开")).toBeTruthy();
 
-    // 切换回 Terminal 1：不销毁 Terminal 2 的 WebSocket 与缓冲，且状态切换为 Disconnected
+    // 切换回 Terminal 1：不销毁 Terminal 2 的 WebSocket 与缓冲，且顶栏显示已断开与重连入口
     fireEvent.click(screen.getByRole("tab", { name: /终端 1/ }));
     expect(screen.getByRole("status", { name: "终端连接：已断开" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重连终端" })).toBeTruthy();
     expect(sockets[1]!.close).not.toHaveBeenCalled();
 
     // 双击 Terminal 2 重命名（含 IME isComposing 保护）
@@ -453,5 +457,33 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     );
     expect(screen.queryByRole("tab", { name: /Dev Server/ })).toBeNull();
     expect(screen.getByRole("tab", { name: /终端 1/ })).toBeTruthy();
+  });
+
+  it("没有会话或尚无终端标签时，顶栏不显示「已断开」(#512)", () => {
+    useHarnessStore.setState({
+      activeSessionId: null,
+      terminalTabsBySession: {},
+      activeTerminalIdBySession: {}
+    });
+
+    const { rerender } = render(<TerminalPane />);
+    expect(screen.getByText("请先选择或新建一个会话以打开终端。")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText("已断开")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重连终端" })).toBeNull();
+
+    // 已有会话但终端标签尚未同步出来（空列表）
+    useHarnessStore.setState({
+      activeSessionId: "sess-empty-tabs",
+      terminalTabsBySession: { "sess-empty-tabs": [] },
+      activeTerminalIdBySession: {},
+      syncSessionTerminals: vi.fn(async () => {}) as never
+    });
+    rerender(<TerminalPane />);
+    expect(screen.getByText("暂无活跃终端标签页。")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "新建终端" }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByText("已断开")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重连终端" })).toBeNull();
   });
 });
