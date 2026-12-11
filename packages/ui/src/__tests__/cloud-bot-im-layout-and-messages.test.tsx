@@ -17,6 +17,8 @@ import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { ChatThread } from "../components/ChatThread.js";
 import { ComposerDock } from "../components/ComposerDock.js";
+import { ImMessageTextPart } from "../components/chat-thread/MessagePrimitives.js";
+import { formatReplySnippet, sanitizeImBotDisplayText } from "../components/chat-thread/chat-thread-helpers.js";
 import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import { defaultBridge, baseSettings, registerCloudBotWorkbenchHooks } from "./helpers/cloud-bot-workbench-helpers.js";
@@ -1651,5 +1653,33 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
         composerReplyTarget: null
       });
     }
+  });
+
+  it("清洗云端 Bot 气泡与引用条中的内部工具名、截断 JSON 与重复前缀 (#538)", () => {
+    const rawArtifact =
+      '已完成：已完成操作（emit_artifact）：{"artifactId":"art_1f2f4b89-1234","title":"周报看板","kind":"ht';
+    const rawWrite =
+      "已完成：已完成操作（write_file）：Successfully wrote to '/work/task-221791/weekly-brief.md'";
+    const rawUnknown = '已完成：已完成操作（execute）：{"exitCode":0,"stdout":"ok';
+
+    expect(sanitizeImBotDisplayText(rawArtifact)).toBe("已生成「周报看板」");
+    expect(sanitizeImBotDisplayText(rawWrite)).toBe("已写入 weekly-brief.md");
+    expect(sanitizeImBotDisplayText(rawUnknown)).toBe("已处理完成");
+
+    // 引用条与气泡复用同一清洗摘要，不出现内部工具名、截断 JSON 与重复前缀
+    expect(formatReplySnippet(rawArtifact)).toBe("已生成「周报看板」");
+    expect(formatReplySnippet(rawWrite)).toBe("已写入 weekly-brief.md");
+    expect(formatReplySnippet(rawUnknown)).toBe("已处理完成");
+
+    render(
+      <div>
+        <ImMessageTextPart text={rawArtifact} />
+        <ImMessageTextPart text={rawWrite} />
+      </div>
+    );
+    const proseBlocks = screen.getAllByTestId("im-message-prose");
+    expect(proseBlocks[0]!.textContent).toBe("已生成「周报看板」");
+    expect(proseBlocks[1]!.textContent).toBe("已写入 weekly-brief.md");
+    expect(document.body.textContent).not.toMatch(/emit_artifact|write_file|artifactId|已完成：已完成操作/);
   });
 });

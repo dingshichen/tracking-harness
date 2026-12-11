@@ -477,9 +477,14 @@ export const CustomizeSkillsSection: React.FC<{
                         {sk.tokensEstimate} Token
                       </span>
                     </div>
-                    <div className="mt-1 break-words text-[11px] text-fg-secondary">
-                      {sk.description}
-                    </div>
+                    {sk.description?.trim() && (
+                      <div
+                        data-testid={`skill-description-${sk.id}`}
+                        className="mt-1 line-clamp-2 break-words text-[11px] text-fg-secondary"
+                      >
+                        {sk.description}
+                      </div>
+                    )}
                     {effectiveAllowedTools && effectiveAllowedTools.length > 0 && (
                       <div
                         data-testid={`skill-allowed-tools-${sk.id}`}

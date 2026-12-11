@@ -1374,7 +1374,34 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     expect(logsCard.textContent).not.toContain("最近 0 条");
     expect(logsCard.textContent).not.toContain("暂无记录");
 
-    // 选中热力图某一天且当日没有请求时，不显示「0 条」与「当日暂无请求」
+    // #540: 零用量时隐藏 53 周空热力图，仅展示单行安静空态
+    expect(screen.getByTestId("usage-heatmap-empty").textContent).toContain("暂无用量记录");
+
+    // 注入一条更早日期的用量使热力图可见，再选中今日（当日仍无请求）验证不显示「0 条」与「当日暂无请求」
+    const yesterdayDate = new Date(Date.now() - 86_400_000);
+    const yesterdayKey = `${yesterdayDate.getFullYear()}-${String(yesterdayDate.getMonth() + 1).padStart(2, "0")}-${String(yesterdayDate.getDate()).padStart(2, "0")}`;
+    act(() => {
+      useHarnessStore.setState({
+        myUsageHeatmap: {
+          timezone: "Asia/Shanghai",
+          earliestDate: yesterdayKey,
+          days: [
+            {
+              date: yesterdayKey,
+              requests: 1,
+              inputTokens: 100,
+              outputTokens: 50,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 150,
+              realTokens: 150,
+              costUsd: 0.01
+            }
+          ]
+        }
+      });
+    });
+
     fireEvent.click(screen.getByTestId(`heatmap-cell-${todayKey}`));
     await waitFor(() => {
       expect(getLogsByDateSpy).toHaveBeenCalledWith(todayKey, expect.any(String), 100);

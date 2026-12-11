@@ -197,8 +197,56 @@ export function formatImDayDividerLabel(isoOrDate?: string | Date): string {
   return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
+const IM_RAW_TOOL_SUMMARY_RE =
+  /^(?:已完成[：:]\s*)?(?:已完成操作|已执行工具)\s*[（(]([a-zA-Z0-9_.:-]+)[）)]\s*[：:]\s*(.*)$/s;
+
+/**
+ * 清洗云端 Bot IM 气泡与引用条文本，消除重复前缀、内部工具名与截断 JSON 载荷，
+ * 保证面向用户的消息流与引用摘要展示口径一致。
+ *
+ * @author ding.shichen
+ */
+export function sanitizeImBotDisplayText(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return "";
+
+  const normalized = trimmed.replace(/^已完成[：:]\s*(?=已完成)/, "");
+  const toolMatch = normalized.match(IM_RAW_TOOL_SUMMARY_RE);
+  if (toolMatch) {
+    const toolName = (toolMatch[1] ?? "").trim().toLowerCase();
+    const payload = (toolMatch[2] ?? "").trim();
+
+    if (toolName === "emit_artifact") {
+      const titleMatch = payload.match(/"title"\s*:\s*"([^"]+)"/);
+      const title = titleMatch?.[1]?.trim();
+      return title ? `已生成「${title}」` : "已生成产物";
+    }
+
+    if (toolName === "write_file" || toolName === "edit_file" || toolName === "deliver_file") {
+      const pathMatch =
+        payload.match(/['"`]([^'"`\n]+)['"`]/) ??
+        payload.match(/(?:\/[^\s，。；,;]+)+/);
+      const rawPath = pathMatch?.[1] ?? pathMatch?.[0] ?? "";
+      const cleanPath = rawPath
+        .replace(/\\/g, "/")
+        .replace(/^\/work\/task-[^/]+(?:\/|$)/i, "/")
+        .replace(/^\/+/, "")
+        .trim();
+      const fileName = cleanPath.split("/").filter(Boolean).pop() ?? "";
+      return fileName ? `已写入 ${fileName}` : "已更新文件";
+    }
+
+    if (!payload || payload.startsWith("{") || payload.startsWith("[")) {
+      return "已处理完成";
+    }
+    return payload;
+  }
+
+  return normalized;
+}
+
 export function formatReplySnippet(rawText: string, attachments?: AttachmentRef[]): string {
-  const cleaned = rawText.replace(/\s+/g, " ").trim();
+  const cleaned = sanitizeImBotDisplayText(rawText).replace(/\s+/g, " ").trim();
   if (cleaned) {
     return cleaned.length > 120 ? `${cleaned.slice(0, 120)}...` : cleaned;
   }

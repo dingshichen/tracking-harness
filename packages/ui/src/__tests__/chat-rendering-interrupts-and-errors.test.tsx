@@ -593,7 +593,7 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
       expect(useHarnessStore.getState().pendingInterrupt).toBeNull();
     });
 
-    // 4. 验证 Takeover 卡片同样具备提交中防重与成功后关闭行为
+    // 4. 验证 Takeover 卡片同样具备提交中防重与成功后关闭行为（#537 交还继续由右栏统一承担，卡片保留打开与取消）
     act(() => {
       useHarnessStore.setState({
         pendingInterrupt: {
@@ -608,15 +608,12 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
       });
     });
 
-    const resumeBtn = screen.getByRole("button", {
-      name: "交还继续"
-    }) as HTMLButtonElement;
+    expect(screen.queryByRole("button", { name: "交还继续" })).toBeNull();
     const abortBtn = screen.getByRole("button", { name: "取消接管" }) as HTMLButtonElement;
 
-    fireEvent.click(resumeBtn);
-    fireEvent.click(resumeBtn);
+    fireEvent.click(abortBtn);
+    fireEvent.click(abortBtn);
     expect(fakeCall).toHaveBeenCalledTimes(3);
-    expect(resumeBtn.disabled).toBe(true);
     expect(abortBtn.disabled).toBe(true);
 
     await act(async () => {

@@ -1448,4 +1448,94 @@ describe("cloud bot unified file/attachment cards, library sync & final delivera
       });
     }
   });
+
+  it("Bot 资料库剥离 /work/task-* 沙箱内部工作目录，保持与产物及附件一致的展示口径 (#539)", () => {
+    const origClient = useHarnessStore.getState().client;
+    const botDmSession: SessionSummary = {
+      id: "sess_bot_lib_539",
+      title: "周报助手",
+      kind: "bot_dm",
+      botId: "bot_539",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/workspace",
+      lastSeq: 0,
+      createdAt: "2026-12-11T08:00:00.000Z",
+      updatedAt: "2026-12-11T08:01:00.000Z"
+    };
+
+    try {
+      useHarnessStore.setState({
+        client: {
+          call: vi.fn().mockResolvedValue({})
+        } as unknown as ReturnType<typeof useHarnessStore.getState>["client"],
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        rightInspectorOpen: true,
+        imRightPanelTab: "library",
+        sessions: [botDmSession],
+        activeSessionId: botDmSession.id,
+        sessionLibrarySessionId: botDmSession.id,
+        artifacts: [
+          {
+            artifactId: "art_539",
+            title: "周报看板",
+            kind: "html",
+            content: "<h1>board</h1>",
+            version: 1,
+            deliveryRole: "final",
+            deliverableId: "deliv_539_board",
+            createdAt: "2026-12-11T08:00:30.000Z"
+          }
+        ],
+        sessionLibraryFiles: [
+          {
+            fileId: "file_539_1",
+            path: "/work/task-221791/weekly-brief.md",
+            name: "weekly-brief.md",
+            category: "file",
+            deliveryRole: "final",
+            createdAt: "2026-12-11T08:00:40.000Z"
+          },
+          {
+            fileId: "file_539_2",
+            path: "/work/task-221791/reports/q4-summary.md",
+            name: "q4-summary.md",
+            category: "file",
+            deliveryRole: "final",
+            createdAt: "2026-12-11T08:00:50.000Z"
+          },
+          {
+            fileId: "file_539_3",
+            path: "/chat-attachments/att-1/input.csv",
+            name: "input.csv",
+            category: "file",
+            deliveryRole: "final",
+            createdAt: "2026-12-11T08:00:20.000Z"
+          }
+        ]
+      });
+
+      render(<BotGroupRightPanel platformBridge={defaultBridge} />);
+      const libList = screen.getByTestId("im-library-list");
+      expect(libList.textContent).toContain("weekly-brief.md");
+      expect(libList.textContent).toContain("q4-summary.md");
+      expect(libList.textContent).toContain("reports/q4-summary.md");
+      expect(libList.textContent).toContain("周报看板");
+      expect(libList.textContent).toContain("input.csv");
+      expect(libList.textContent).not.toContain("/work/task-");
+    } finally {
+      useHarnessStore.setState({
+        client: origClient,
+        executionMode: "local-daemon",
+        authStatus: "unauthenticated",
+        rightInspectorOpen: false,
+        sessions: [],
+        activeSessionId: null,
+        sessionLibrarySessionId: null,
+        sessionLibraryFiles: [],
+        artifacts: []
+      });
+    }
+  });
 });

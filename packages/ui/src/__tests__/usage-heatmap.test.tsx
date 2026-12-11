@@ -526,4 +526,58 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
       expect(getHeatmapSpy).toHaveBeenCalled();
     });
   });
+
+  it("近 53 周区间内指标全为 0 时隐藏热力图网格与图例，仅渲染单行安静空态并保留 KPI 条 (#540)", () => {
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      myUsageHeatmap: {
+        timezone: "Asia/Shanghai",
+        earliestDate: null,
+        days: []
+      },
+      localUsageHeatmap: null,
+      selectedHeatmapDate: null,
+      accountUsageLoading: false
+    });
+
+    const { rerender } = render(<UsageHeatmapSection todayKey="2026-12-06" />);
+
+    expect(screen.getByTestId("usage-overview-kpis")).toBeTruthy();
+    expect(screen.getByTestId("heatmap-kpi-requests").textContent).toBe("0");
+    expect(screen.getByTestId("usage-heatmap-empty").textContent).toContain("暂无用量记录");
+    expect(screen.queryByTestId("heatmap-segment-0")).toBeNull();
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(screen.queryByText("少")).toBeNull();
+    expect(screen.queryByText("多")).toBeNull();
+
+    // 存在任意一天用量数据时恢复热力图网格与图例
+    act(() => {
+      useHarnessStore.setState({
+        myUsageHeatmap: {
+          timezone: "Asia/Shanghai",
+          earliestDate: "2026-12-06",
+          days: [
+            {
+              date: "2026-12-06",
+              requests: 1,
+              inputTokens: 100,
+              outputTokens: 50,
+              cachedInputTokens: 0,
+              reasoningTokens: 0,
+              totalTokens: 150,
+              realTokens: 150,
+              costUsd: 0.01
+            }
+          ]
+        }
+      });
+    });
+
+    rerender(<UsageHeatmapSection todayKey="2026-12-06" />);
+    expect(screen.queryByTestId("usage-heatmap-empty")).toBeNull();
+    expect(screen.getByTestId("heatmap-segment-0")).toBeTruthy();
+    expect(screen.getByRole("grid")).toBeTruthy();
+    expect(screen.getByText("少")).toBeTruthy();
+    expect(screen.getByText("多")).toBeTruthy();
+  });
 });

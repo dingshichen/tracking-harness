@@ -899,8 +899,10 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
       });
     });
     render(<PendingInterruptCard platformBridge={bridge} />);
-    expect(screen.getByRole("button", { name: "接手桌面" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "交还继续" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开接管画面" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "取消接管" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "接手桌面" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "交还继续" })).toBeNull();
     expect(document.body.textContent).not.toMatch(/Agent|沙箱桌面/);
   });
 
