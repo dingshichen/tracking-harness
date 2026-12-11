@@ -1928,7 +1928,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
 
         if (method === "session.export") {
-          const detail = await orch.chatSessions.getChatSessionDetail(
+          const detail = await orch.chatSessions.getChatSessionDetailForExport(
             ctx.activeOrg.id,
             ctx.user.id,
             targetSessionId

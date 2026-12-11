@@ -356,6 +356,49 @@ export class ChatEventStore {
   }
 
   /**
+   * 按序号升序分页读取会话中对指定用户可见的全部事件（尊重单方历史清空水位，避免截断长对话）。
+   * @author ding.shichen
+   */
+  async readAllVisible(
+    sessionId: string,
+    viewerUserId?: string,
+    minExclusiveSeq = 0,
+    batchSize = 1000
+  ): Promise<HarnessEventEnvelope[]> {
+    const safeBatch = Math.min(1000, Math.max(1, Math.floor(batchSize)));
+    let cursorSeq = Math.max(0, Math.floor(minExclusiveSeq));
+    const collected: HarnessEventEnvelope[] = [];
+
+    while (true) {
+      const res = await this.db.query<ChatEventRow>(
+        `SELECT session_id, seq, run_id, message_id, thread_root_id, timestamp, event_json
+         FROM cc_chat_events
+         WHERE session_id = $1 AND seq > $2
+         ORDER BY seq ASC
+         LIMIT $3`,
+        [sessionId, cursorSeq, safeBatch]
+      );
+      if (res.rows.length === 0) {
+        break;
+      }
+      for (const row of res.rows) {
+        const env = this.rowToEnvelope(row);
+        if (!env) continue;
+        if (!viewerUserId || isEventVisibleToUser(env, viewerUserId)) {
+          collected.push(env);
+        }
+      }
+      const lastSeq = Number(res.rows[res.rows.length - 1]!.seq);
+      if (!Number.isFinite(lastSeq) || lastSeq <= cursorSeq || res.rows.length < safeBatch) {
+        break;
+      }
+      cursorSeq = lastSeq;
+    }
+
+    return this.hydrateSenders(collected);
+  }
+
+  /**
    * 按需读取会话中涉及文件或附件引用的可见事件（bot.file.produced 与携带 attachments 的消息），
    * 避免普通文本消息超过单次分页上限时截断文件归属与校验记录。
    * @author ding.shichen

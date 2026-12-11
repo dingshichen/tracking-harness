@@ -1191,24 +1191,76 @@ export class ChatSessionService {
     limit = 300,
     includeSeq?: number
   ): Promise<SessionDetail> {
+    return this.loadChatSessionDetail(orgId, userId, sessionId, {
+      afterSeq,
+      limit,
+      includeSeq,
+      markAsRead: true,
+      loadAllEvents: false
+    });
+  }
+
+  /**
+   * 以只读方式加载完整会话详情用于导出：
+   * - 不清除当前用户的未读标记，保留 summary 中的真实 isUnread 状态；
+   * - 分页读取该用户可见的全部历史事件（仍尊重单方清空水位），不截断在最近 300 条。
+   * @author ding.shichen
+   */
+  async getChatSessionDetailForExport(
+    orgId: string,
+    userId: string,
+    sessionId: string
+  ): Promise<SessionDetail> {
+    return this.loadChatSessionDetail(orgId, userId, sessionId, {
+      afterSeq: 0,
+      limit: 300,
+      markAsRead: false,
+      loadAllEvents: true
+    });
+  }
+
+  private async loadChatSessionDetail(
+    orgId: string,
+    userId: string,
+    sessionId: string,
+    options: {
+      afterSeq: number;
+      limit: number;
+      includeSeq?: number;
+      markAsRead: boolean;
+      loadAllEvents: boolean;
+    }
+  ): Promise<SessionDetail> {
     const row = await this.assertChatOrSpaceAccess(sessionId, { userId, orgId });
     const clearedBeforeSeq = await this.getParticipantClearedBeforeSeq(sessionId, userId);
-    await this.db
-      .query(
-        `UPDATE cc_session_participants
-         SET is_unread = FALSE
-         WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
-        [sessionId, userId]
-      )
-      .catch(() => {});
+    if (options.markAsRead) {
+      await this.db
+        .query(
+          `UPDATE cc_session_participants
+           SET is_unread = FALSE
+           WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+          [sessionId, userId]
+        )
+        .catch(() => {});
+    }
 
     const [summary, eventResult, ticketBundle, botProfile] = await Promise.all([
       this.buildChatSessionSummary(row, userId),
-      afterSeq > 0
+      options.loadAllEvents
         ? this.eventStore
-            .readAfter(sessionId, afterSeq, userId, limit, clearedBeforeSeq)
+            .readAllVisible(sessionId, userId, clearedBeforeSeq)
             .then((events) => ({ events, hasMore: false }))
-        : this.eventStore.readRecent(sessionId, limit, userId, clearedBeforeSeq, includeSeq),
+        : options.afterSeq > 0
+          ? this.eventStore
+              .readAfter(sessionId, options.afterSeq, userId, options.limit, clearedBeforeSeq)
+              .then((events) => ({ events, hasMore: false }))
+          : this.eventStore.readRecent(
+              sessionId,
+              options.limit,
+              userId,
+              clearedBeforeSeq,
+              options.includeSeq
+            ),
       row.kind !== "user_dm" && this.hooks.listSessionTickets
         ? this.hooks.listSessionTickets(sessionId, userId)
         : Promise.resolve({ tickets: [] as BotTicketCard[], pendingAttentions: [] as BotTicketAttention[] }),
@@ -1271,7 +1323,7 @@ export class ChatSessionService {
     };
 
     return {
-      session: { ...summary, isUnread: false },
+      session: options.markAsRead ? { ...summary, isUnread: false } : summary,
       events: eventResult.events,
       todos: [],
       diffs: [],
