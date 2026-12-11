@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import {
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
@@ -10,7 +10,7 @@ import {
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select } from "@tracking-harness/ui/primitives";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
@@ -265,75 +265,80 @@ export const PolicyView: React.FC<{
               {canWrite && (
                 <div className="flex shrink-0 items-center gap-2">
                   {isDirty && (
-                    <button
+                    <Button
                       type="button"
+                      variant="secondary"
+                      size="md"
                       disabled={saving}
                       data-testid="policy-discard-btn"
                       onClick={handleDiscard}
-                      className="flex items-center gap-1.5 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 font-medium text-fg hover:bg-hover disabled:opacity-50"
+                      className="gap-1.5 font-normal"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>放弃修改</span>
-                    </button>
+                    </Button>
                   )}
-                  <button
+                  <Button
                     type="submit"
+                    variant="primary"
+                    size="md"
                     disabled={saving || !isDirty}
-                    className="flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 font-medium text-on-solid transition-opacity disabled:opacity-45"
+                    className="gap-1.5"
                   >
                     <Save className="h-3.5 w-3.5" />
                     <span>{saving ? "保存中..." : "保存组织策略"}</span>
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
           </div>
 
+          <PanelCard title="基本信息" data-testid="policy-section-basic">
+            <div className="max-w-md">
+              <label
+                htmlFor="org-policy-name"
+                className="mb-1 block font-medium text-fg-secondary"
+              >
+                组织名称
+              </label>
+              <Input
+                id="org-policy-name"
+                type="text"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+          </PanelCard>
+
           <PanelCard title="权限与工具" data-testid="policy-section-permissions">
             <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="org-policy-name"
-                    className="mb-1 block font-medium text-fg-secondary"
-                  >
-                    组织名称
-                  </label>
-                  <input
-                    id="org-policy-name"
-                    type="text"
-                    disabled={!canWrite}
-                    value={name}
-                    onChange={(e) => {
-                                        setName(e.target.value);
-                    }}
-                    className="w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="org-policy-default-mode"
-                    className="mb-1 block font-medium text-fg-secondary"
-                  >
-                    默认权限模式
-                  </label>
-                  <Select
-                    id="org-policy-default-mode"
-                    aria-label="默认权限模式"
-                    surface="composer"
-                    controlSize="md"
-                    fullWidth
-                    disabled={!canWrite}
-                    value={effectiveDefaultMode}
-                    onValueChange={(val) => {
-                                        setDefaultMode(val as PermissionMode);
-                    }}
-                    options={visibleAllowedModes.map((m) => ({
-                      value: m,
-                      label: formatPermissionModeLabel(m)
-                    }))}
-                  />
-                </div>
+              <div className="max-w-md">
+                <label
+                  htmlFor="org-policy-default-mode"
+                  className="mb-1 block font-medium text-fg-secondary"
+                >
+                  默认权限模式
+                </label>
+                <Select
+                  id="org-policy-default-mode"
+                  aria-label="默认权限模式"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled={!canWrite}
+                  value={effectiveDefaultMode}
+                  onValueChange={(val) => {
+                    setDefaultMode(val as PermissionMode);
+                  }}
+                  options={visibleAllowedModes.map((m) => ({
+                    value: m,
+                    label: formatPermissionModeLabel(m)
+                  }))}
+                />
               </div>
 
               <div>
@@ -346,23 +351,37 @@ export const PolicyView: React.FC<{
                     const checked = allowedModes.includes(m);
                     const label = formatPermissionModeLabel(m);
                     const activeClass = meta.dangerous
-                      ? "bg-status-danger-bg text-danger border-danger/30"
-                      : "bg-accent-soft text-accent border-subtle";
+                      ? "bg-status-danger-bg text-danger border-danger/50"
+                      : "bg-accent-soft text-accent border-accent";
                     return (
                       <button
                         key={m}
                         type="button"
+                        role="checkbox"
+                        aria-checked={checked}
                         disabled={!canWrite}
                         title={meta.description}
                         data-testid={`policy-mode-toggle-${m}`}
                         onClick={() => toggleAllowedMode(m)}
-                        className={`rounded-xl px-3 py-1.5 font-medium disabled:opacity-60 border ${
+                        className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
                           checked
                             ? activeClass
-                            : "bg-sidebar text-fg-secondary hover:bg-hover border-subtle"
+                            : "border-subtle bg-composer text-fg-secondary hover:border-strong hover:bg-hover"
                         }`}
                       >
-                        {checked ? `✓ ${label}` : label}
+                        <span
+                          aria-hidden="true"
+                          className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                            checked
+                              ? meta.dangerous
+                                ? "border-danger bg-danger text-on-solid"
+                                : "border-accent bg-accent text-on-solid"
+                              : "border-strong bg-elevated"
+                          }`}
+                        >
+                          {checked && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                        <span>{label}</span>
                       </button>
                     );
                   })}
@@ -415,13 +434,16 @@ export const PolicyView: React.FC<{
                 {canWrite && (
                   <div className="space-y-2">
                     <div className="flex gap-2">
-                      <input
+                      <Input
                         id="org-denied-tools-input"
                         data-testid="policy-denied-tools-input"
                         type="text"
+                        surface="composer"
+                        controlSize="md"
+                        fullWidth
                         value={toolPatternDraft}
                         onChange={(e) => {
-                                                setToolPatternDraft(e.target.value);
+                          setToolPatternDraft(e.target.value);
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
@@ -430,17 +452,19 @@ export const PolicyView: React.FC<{
                           }
                         }}
                         placeholder="输入工具名或通配符，例如 execute、delete、mcp__danger_*"
-                        className="font-code min-w-0 flex-1 rounded-xl px-3 py-1.5 outline-none bg-composer border border-subtle"
+                        className="font-code min-w-0 flex-1"
                       />
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="md"
                         data-testid="policy-denied-tools-add-btn"
                         onClick={() => addDeniedToolPattern(toolPatternDraft)}
-                        className="flex shrink-0 items-center gap-1 rounded-xl bg-sidebar px-3 py-1.5 font-medium text-fg hover:bg-hover border border-subtle"
+                        className="shrink-0 gap-1"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>添加规则</span>
-                      </button>
+                      </Button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <span className="text-fg-muted">快捷添加：</span>
@@ -479,12 +503,14 @@ export const PolicyView: React.FC<{
               >
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                   <span className="text-sm font-semibold text-fg">资源与保留</span>
-                  <span
-                    data-testid="policy-section-resources-summary"
-                    className="font-code text-[11px] font-normal text-fg-muted"
-                  >
-                    {resourcesSummary}
-                  </span>
+                  {!resourcesOpen && (
+                    <span
+                      data-testid="policy-section-resources-summary"
+                      className="font-code text-[11px] font-normal text-fg-muted"
+                    >
+                      {resourcesSummary}
+                    </span>
+                  )}
                 </div>
                 {resourcesOpen ? (
                   <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
@@ -506,16 +532,19 @@ export const PolicyView: React.FC<{
                   >
                     最大同时运行会话空间数
                   </label>
-                  <input
+                  <Input
                     id="org-policy-max-running"
                     type="number"
                     min={1}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={maxRunning}
                     onChange={(e) => {
                       setMaxRunning(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
                 <div>
@@ -525,16 +554,19 @@ export const PolicyView: React.FC<{
                   >
                     最大保留会话空间数
                   </label>
-                  <input
+                  <Input
                     id="org-policy-max-sandboxes"
                     type="number"
                     min={1}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={maxSandboxes}
                     onChange={(e) => {
                       setMaxSandboxes(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
                 <div>
@@ -544,16 +576,19 @@ export const PolicyView: React.FC<{
                   >
                     会话空间保留天数
                   </label>
-                  <input
+                  <Input
                     id="org-policy-retention-days"
                     type="number"
                     min={1}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={retentionDays}
                     onChange={(e) => {
                       setRetentionDays(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
                 <div>
@@ -563,17 +598,20 @@ export const PolicyView: React.FC<{
                   >
                     闲置自动停止（分钟）
                   </label>
-                  <input
+                  <Input
                     id="org-policy-idle-timeout-minutes"
                     type="number"
                     min={5}
                     max={10080}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={idleTimeoutMinutes}
                     onChange={(e) => {
                       setIdleTimeoutMinutes(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
               </div>
@@ -594,12 +632,14 @@ export const PolicyView: React.FC<{
               >
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                   <span className="text-sm font-semibold text-fg">高级</span>
-                  <span
-                    data-testid="policy-section-advanced-summary"
-                    className="font-code text-[11px] font-normal text-fg-muted"
-                  >
-                    {advancedSummary}
-                  </span>
+                  {!advancedOpen && (
+                    <span
+                      data-testid="policy-section-advanced-summary"
+                      className="font-code text-[11px] font-normal text-fg-muted"
+                    >
+                      {advancedSummary}
+                    </span>
+                  )}
                 </div>
                 {advancedOpen ? (
                   <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
@@ -618,15 +658,18 @@ export const PolicyView: React.FC<{
                   >
                     默认沙箱容器镜像
                   </label>
-                  <input
+                  <Input
                     id="org-policy-sandbox-image"
                     type="text"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={sandboxImage}
                     onChange={(e) => {
                       setSandboxImage(e.target.value);
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
 

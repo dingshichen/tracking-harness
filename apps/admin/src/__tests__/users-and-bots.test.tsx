@@ -116,10 +116,11 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     });
     const nav = screen.getByLabelText("中控台导航");
 
-    // 1) WorkspacesView: 删除会话空间两步确认、取消复位、挂起期间按钮禁用防双击、失败显 alert、成功执行
+    // 1) WorkspacesView: 运维操作收纳进「更多」菜单，删除会话空间两步确认、取消复位、挂起期间按钮禁用防双击、失败显 alert、成功执行 (#563)
     fireEvent.click(within(nav).getByText("会话空间"));
     const wsRow = await screen.findByTestId("admin-workspace-row-sess-space-1");
-    fireEvent.click(within(wsRow).getByRole("button", { name: "删除会话空间 Default Cloud Session" }));
+    fireEvent.click(within(wsRow).getByTestId("admin-workspace-more-sess-space-1"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除会话空间 Default Cloud Session" }));
     expect(deleteSessionSpaceSpy).not.toHaveBeenCalled();
     expect(within(wsRow).getByTestId("workspace-delete-confirm-sess-space-1")).toBeTruthy();
 
@@ -127,18 +128,17 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(within(wsRow).queryByTestId("workspace-delete-confirm-sess-space-1")).toBeNull();
     expect(deleteSessionSpaceSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(within(wsRow).getByRole("button", { name: "删除会话空间 Default Cloud Session" }));
+    fireEvent.click(within(wsRow).getByTestId("admin-workspace-more-sess-space-1"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除会话空间 Default Cloud Session" }));
     wsDef = createDeferred<{ deleted: boolean }>();
     const wsConfirmBtn = within(wsRow).getByRole("button", { name: "确认删除会话空间 Default Cloud Session" }) as HTMLButtonElement;
     const wsCancelBtn = within(wsRow).getByRole("button", { name: "取消" }) as HTMLButtonElement;
-    const wsStopBtn = within(wsRow).getByRole("button", { name: "停止" }) as HTMLButtonElement;
     fireEvent.click(wsConfirmBtn);
     fireEvent.click(wsConfirmBtn);
     expect(deleteSessionSpaceSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(wsConfirmBtn.disabled).toBe(true);
       expect(wsCancelBtn.disabled).toBe(true);
-      expect(wsStopBtn.disabled).toBe(true);
     });
     wsDef.reject(new Error("Workspace volume busy"));
     await waitFor(() => {
@@ -170,7 +170,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(deleteModelSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(modConfirmBtn.disabled).toBe(true);
-      expect((within(modelRow).getByRole("button", { name: "停用" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((within(modelRow).getByRole("switch", { name: "停用模型 GPT-4o Enterprise" }) as HTMLButtonElement).disabled).toBe(true);
     });
     modDef.reject(new Error("Model delete denied"));
     await waitFor(() => {
@@ -542,7 +542,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     await screen.findByTestId("admin-bot-row-bot-1");
 
     // 查看宽屏二级详情页：展示职责且无编辑框，返回列表后继续操作
-    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情排障" }));
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情" }));
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
     expect(within(profilePanel).getByText("负责核对发布清单与变更记录。")).toBeTruthy();
     expect(within(profilePanel).queryByText(/可见范围|分享|全组织|指定成员/)).toBeNull();
@@ -615,7 +615,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(screen.queryByRole("button", { name: /停用 Bot/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /启用 Bot/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /删除 Bot/ })).toBeNull();
-    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情排障" }));
+    fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情" }));
     const auditorProfile = await screen.findByTestId("admin-bot-profile-panel");
     await within(auditorProfile).findByText("负责核对发布清单与变更记录。");
     expect(within(auditorProfile).queryByRole("button", { name: /在资料页|停止沙箱|重启沙箱|中止 Router/ })).toBeNull();
@@ -743,7 +743,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     await screen.findByText("Bot 名单 · 共 1 条");
     fireEvent.click(
       within(screen.getByTestId("admin-bot-row-bot-quiet-376")).getByRole("button", {
-        name: "详情排障"
+        name: "详情"
       })
     );
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");

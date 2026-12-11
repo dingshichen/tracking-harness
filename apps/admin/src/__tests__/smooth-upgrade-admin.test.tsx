@@ -158,6 +158,7 @@ describe("Admin smooth upgrade UI & client resilience", () => {
     );
 
     expect(await screen.findByTestId("admin-rollout-summary")).toBeTruthy();
+    expect(screen.getByTestId("admin-rollout-summary").textContent).not.toContain("槽位");
     expect(screen.getByText("对话运行中")).toBeTruthy();
     expect(screen.getByTestId("admin-sandbox-rollout-btn")).toBeTruthy();
 
@@ -168,6 +169,8 @@ describe("Admin smooth upgrade UI & client resilience", () => {
     const toastViewport = await screen.findByTestId("admin-toast-viewport");
     expect(toastViewport.textContent).toContain("已平滑升级 1 个空闲空间");
 
+    // 运维操作收纳在「更多」菜单中 (#563)
+    fireEvent.click(screen.getByTestId("admin-workspace-more-sess_busy"));
     fireEvent.click(screen.getByTestId("admin-workspace-upgrade-sess_busy"));
     await waitFor(() => {
       expect(upgradeSessionSpace).toHaveBeenCalledWith("sess_busy");
@@ -178,7 +181,7 @@ describe("Admin smooth upgrade UI & client resilience", () => {
 
     cleanup();
 
-    // 2. 只读审计员视角：可见版本进度，但所有升级操作按钮自动裁剪
+    // 2. 只读审计员视角：可见版本进度，但所有升级与写操作按钮自动裁剪
     render(
       <AdminToastProvider>
         <WorkspacesView client={mockClient} canWrite={false} onInspectRuntime={() => {}} />
@@ -186,6 +189,6 @@ describe("Admin smooth upgrade UI & client resilience", () => {
     );
     expect(await screen.findByTestId("admin-rollout-summary")).toBeTruthy();
     expect(screen.queryByTestId("admin-sandbox-rollout-btn")).toBeNull();
-    expect(screen.queryByTestId("admin-workspace-upgrade-sess_busy")).toBeNull();
+    expect(screen.queryByTestId("admin-workspace-more-sess_busy")).toBeNull();
   });
 });

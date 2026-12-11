@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowUpRight,
   Power,
   PowerOff,
   RefreshCw,
@@ -29,7 +30,6 @@ import {
 } from "../utils/labels.js";
 import {
   PanelCard,
-  StatCard,
   StatusBadge,
   TablePagination,
   formatDateTime,
@@ -573,67 +573,100 @@ export const BotsView: React.FC<{
       </div>
 
       {/* 顶部运行态概览指标卡片 */}
-      {showOverviewCards && overview && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="admin-bots-overview-cards">
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode("bots");
-              setRuntimeFilter("working");
-              setPage(1);
-              void loadBots(1, query, ownerFilter, statusFilter, "working");
-            }}
-            className="text-left transition-opacity hover:opacity-90"
-          >
-            <StatCard
-              label="工作中 / 启用 Bot"
-              value={`${overview.workingBots} / ${overview.activeBots}`}
-              hint={
-                overview.disabledBots > 0
-                  ? `共 ${overview.totalBots} 只 · 已停用 ${overview.disabledBots} 只`
-                  : `共 ${overview.totalBots} 只`
+      {showOverviewCards && overview && (() => {
+        const isWorkingActive = viewMode === "bots" && runtimeFilter === "working";
+        const isActiveTicketsActive = viewMode === "tickets" && ticketStateGroup === "active";
+        const isAttentionTicketsActive = viewMode === "tickets" && ticketStateGroup === "attention";
+        const isAlertActive =
+          (viewMode === "tickets" && ticketStateGroup === "error") ||
+          (viewMode === "bots" && runtimeFilter === "error");
+
+        const cards = [
+          {
+            key: "working",
+            label: "工作中 / 启用 Bot",
+            value: `${overview.workingBots} / ${overview.activeBots}`,
+            hint:
+              overview.disabledBots > 0
+                ? `共 ${overview.totalBots} 只 · 已停用 ${overview.disabledBots} 只`
+                : `共 ${overview.totalBots} 只`,
+            valueClass: overview.workingBots > 0 ? "text-status-accent-fg" : "text-fg",
+            active: isWorkingActive,
+            onClick: () => {
+              if (isWorkingActive) {
+                setRuntimeFilter("all");
+                setPage(1);
+                void loadBots(1, query, ownerFilter, statusFilter, "all");
+              } else {
+                setViewMode("bots");
+                setRuntimeFilter("working");
+                setPage(1);
+                void loadBots(1, query, ownerFilter, statusFilter, "working");
               }
-              tone={overview.workingBots > 0 ? "accent" : "default"}
-            />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode("tickets");
-              setTicketStateGroup("active");
-              setTicketsPage(1);
-              void loadTickets(1, ticketQuery, ticketBotFilter, "active");
-            }}
-            className="text-left transition-opacity hover:opacity-90"
-          >
-            <StatCard
-              label="进行中任务"
-              value={overview.runningTickets + overview.queuedTickets}
-              hint={`执行中 ${overview.runningTickets} · 排队中 ${overview.queuedTickets}`}
-              tone={overview.runningTickets > 0 ? "accent" : "default"}
-            />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode("tickets");
-              setTicketStateGroup("attention");
-              setTicketsPage(1);
-              void loadTickets(1, ticketQuery, ticketBotFilter, "attention");
-            }}
-            className="text-left transition-opacity hover:opacity-90"
-          >
-            <StatCard
-              label="待你回答 / 待验收"
-              value={overview.attentionTickets}
-              hint={overview.attentionTickets > 0 ? "点击查看待处理任务" : undefined}
-              tone={overview.attentionTickets > 0 ? "warn" : "default"}
-            />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (overview.errorTickets > 0) {
+            }
+          },
+          {
+            key: "active-tickets",
+            label: "进行中任务",
+            value: overview.runningTickets + overview.queuedTickets,
+            hint: `执行中 ${overview.runningTickets} · 排队中 ${overview.queuedTickets}`,
+            valueClass: overview.runningTickets > 0 ? "text-status-accent-fg" : "text-fg",
+            active: isActiveTicketsActive,
+            onClick: () => {
+              if (isActiveTicketsActive) {
+                setTicketStateGroup("all");
+                setTicketsPage(1);
+                void loadTickets(1, ticketQuery, ticketBotFilter, "all");
+              } else {
+                setViewMode("tickets");
+                setTicketStateGroup("active");
+                setTicketsPage(1);
+                void loadTickets(1, ticketQuery, ticketBotFilter, "active");
+              }
+            }
+          },
+          {
+            key: "attention-tickets",
+            label: "待你回答 / 待验收",
+            value: overview.attentionTickets,
+            hint: overview.attentionTickets > 0 ? "点击查看待处理任务" : "暂无待处理任务",
+            valueClass: overview.attentionTickets > 0 ? "text-status-warn-fg" : "text-fg",
+            active: isAttentionTicketsActive,
+            onClick: () => {
+              if (isAttentionTicketsActive) {
+                setTicketStateGroup("all");
+                setTicketsPage(1);
+                void loadTickets(1, ticketQuery, ticketBotFilter, "all");
+              } else {
+                setViewMode("tickets");
+                setTicketStateGroup("attention");
+                setTicketsPage(1);
+                void loadTickets(1, ticketQuery, ticketBotFilter, "attention");
+              }
+            }
+          },
+          {
+            key: "alerts",
+            label: "异常 Bot / 故障告警",
+            value: `${overview.errorBots + overview.offlineBots} / ${overview.errorTickets + overview.failedEffects}`,
+            hint:
+              totalAlertCount > 0
+                ? `异常任务 ${overview.errorTickets} · 失败队列 ${overview.failedEffects}`
+                : "运行正常",
+            valueClass: totalAlertCount > 0 ? "text-danger" : "text-status-success-fg",
+            active: isAlertActive,
+            onClick: () => {
+              if (isAlertActive) {
+                if (viewMode === "tickets") {
+                  setTicketStateGroup("all");
+                  setTicketsPage(1);
+                  void loadTickets(1, ticketQuery, ticketBotFilter, "all");
+                } else {
+                  setRuntimeFilter("all");
+                  setPage(1);
+                  void loadBots(1, query, ownerFilter, statusFilter, "all");
+                }
+              } else if (overview.errorTickets > 0) {
                 setViewMode("tickets");
                 setTicketStateGroup("error");
                 setTicketsPage(1);
@@ -644,22 +677,50 @@ export const BotsView: React.FC<{
                 setPage(1);
                 void loadBots(1, query, ownerFilter, statusFilter, "error");
               }
-            }}
-            className="text-left transition-opacity hover:opacity-90"
-          >
-            <StatCard
-              label="异常 Bot / 故障告警"
-              value={`${overview.errorBots + overview.offlineBots} / ${overview.errorTickets + overview.failedEffects}`}
-              hint={
-                totalAlertCount > 0
-                  ? `异常任务 ${overview.errorTickets} · 失败队列 ${overview.failedEffects}`
-                  : "运行正常"
-              }
-              tone={totalAlertCount > 0 ? "danger" : "success"}
-            />
-          </button>
-        </div>
-      )}
+            }
+          }
+        ];
+
+        return (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4" data-testid="admin-bots-overview-cards">
+            {cards.map((card) => (
+              <button
+                key={card.key}
+                type="button"
+                aria-pressed={card.active}
+                data-active={card.active ? "true" : "false"}
+                data-testid={`bots-kpi-card-${card.key}`}
+                onClick={card.onClick}
+                className={`group flex h-full cursor-pointer flex-col justify-between rounded-2xl border p-4 text-left transition ${
+                  card.active
+                    ? "border-accent bg-accent-soft/25 shadow-sm"
+                    : "border-subtle bg-elevated hover:border-accent/50 hover:bg-hover/40"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
+                  <span className="truncate">{card.label}</span>
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className={`h-3.5 w-3.5 shrink-0 transition ${
+                      card.active
+                        ? "text-accent"
+                        : "text-fg-muted group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+                    }`}
+                  />
+                </div>
+                <div
+                  className={`font-code mt-1.5 text-2xl font-semibold tracking-tight ${card.valueClass}`}
+                >
+                  {card.value}
+                </div>
+                <div className="mt-1 text-[11px] text-fg-muted">
+                  {card.active ? "当前已筛选 · 再次点击重置" : card.hint}
+                </div>
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       {/* 双视角切换 */}
       <div
@@ -909,29 +970,30 @@ export const BotsView: React.FC<{
                                   setPage(1);
                                   void loadBots(1, query, b.ownerUserId, statusFilter, runtimeFilter);
                                 }}
-                                className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
+                                className="font-code inline-flex cursor-pointer items-center gap-1 rounded-full border border-subtle bg-sidebar px-2 py-0.5 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
                               >
-                                {b.ownerBotCount}
+                                <span>{b.ownerBotCount}</span>
+                                <ArrowUpRight className="h-3 w-3 opacity-75" aria-hidden="true" />
                               </button>
                             </td>
-                            <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                            <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] text-fg-secondary">
                               {formatDateTime(b.createdAt)}
                             </td>
-                            <td className="py-2.5">
-                              <div className="flex items-center gap-1.5">
+                            <td className="py-2.5 whitespace-nowrap">
+                              <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                                 <Button
-                                  variant="ghost"
+                                  variant="secondary"
                                   size="xs"
                                   onClick={() => void openBotDetail(b)}
-                                  className="bg-sidebar px-2.5 font-normal text-fg"
+                                  className="shrink-0 whitespace-nowrap font-normal"
                                 >
-                                  详情排障
+                                  详情
                                 </Button>
                                 {canWrite && (
                                   <>
                                     {b.status === "active" ? (
                                       <Button
-                                        variant="ghost"
+                                        variant="secondary"
                                         size="xs"
                                         disabled={rowBusy}
                                         aria-label={`停用 Bot ${b.name}`}
@@ -941,19 +1003,19 @@ export const BotsView: React.FC<{
                                             action: "disable"
                                           })
                                         }
-                                        className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
+                                        className="shrink-0 gap-1 whitespace-nowrap font-normal text-danger hover:border-danger/40"
                                       >
                                         <PowerOff className="h-3 w-3" />
                                         <span>停用</span>
                                       </Button>
                                     ) : (
                                       <Button
-                                        variant="ghost"
+                                        variant="secondary"
                                         size="xs"
                                         disabled={rowBusy}
                                         aria-label={`启用 Bot ${b.name}`}
                                         onClick={() => void handleEnable(b)}
-                                        className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
+                                        className="shrink-0 gap-1 whitespace-nowrap font-normal text-status-success-fg hover:text-status-success-fg"
                                       >
                                         <Power className="h-3 w-3" />
                                         <span>启用</span>
@@ -970,7 +1032,7 @@ export const BotsView: React.FC<{
                                           action: "delete"
                                         })
                                       }
-                                      className="gap-1 whitespace-nowrap font-normal"
+                                      className="shrink-0 gap-1 whitespace-nowrap font-normal"
                                     >
                                       <Trash2 className="h-3 w-3" />
                                       <span>删除</span>
@@ -1224,24 +1286,24 @@ export const BotsView: React.FC<{
                           <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
                             {formatDateTime(t.updatedAt)}
                           </td>
-                          <td className="py-2.5">
-                            <div className="flex items-center gap-1.5">
+                          <td className="py-2.5 whitespace-nowrap">
+                            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                               <Button
-                                variant="ghost"
+                                variant="secondary"
                                 size="xs"
                                 onClick={() => void openTicketDetail(t.botId, t.ticketId)}
-                                className="bg-sidebar px-2 font-normal text-fg"
+                                className="shrink-0 whitespace-nowrap font-normal"
                               >
                                 排查
                               </Button>
                               {canWrite && !t.ended && (
                                 <Button
-                                  variant="ghost"
+                                  variant="secondary"
                                   size="xs"
                                   disabled={rowBusy}
                                   aria-label={`停止任务 ${t.title}`}
                                   onClick={() => void handleStopTicket(t)}
-                                  className="gap-1 bg-sidebar px-2 font-normal text-warn hover:bg-warn/10"
+                                  className="shrink-0 gap-1 whitespace-nowrap font-normal text-status-warn-fg"
                                 >
                                   <StopCircle className="h-3 w-3" />
                                   <span>停止</span>
@@ -1249,12 +1311,12 @@ export const BotsView: React.FC<{
                               )}
                               {canWrite && t.canRetry && t.botStatus === "active" && (
                                 <Button
-                                  variant="ghost"
+                                  variant="secondary"
                                   size="xs"
                                   disabled={rowBusy}
                                   aria-label={`重试任务 ${t.title}`}
                                   onClick={() => void handleRetryTicket(t)}
-                                  className="gap-1 bg-sidebar px-2 font-normal text-accent"
+                                  className="shrink-0 gap-1 whitespace-nowrap font-normal text-accent"
                                 >
                                   <RotateCcw className="h-3 w-3" />
                                   <span>重试</span>

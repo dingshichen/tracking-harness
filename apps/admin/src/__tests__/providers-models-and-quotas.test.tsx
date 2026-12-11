@@ -216,7 +216,6 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect(within(quotaForm).getByText("USD")).toBeTruthy();
     expect(readCustomSelectOptions(targetIdSelect)[0]?.text).toBe("Acme Corp");
     expect(readCustomSelectOptions(targetIdSelect)[0]?.text).not.toContain("org-1");
-    expect(within(screen.getByTestId("admin-quotas-usage-view")).getAllByText("Acme Corp").length).toBeGreaterThanOrEqual(2);
 
     // 切换为 user 与 model 维度时自动提供可读下拉选项并提交正确 ID
     selectCustomSelectOption(targetTypeSelect, "user");
@@ -227,7 +226,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
     const modelTargetSelect = within(quotaForm).getByLabelText("目标对象") as HTMLButtonElement;
     expect(readCustomSelectOptions(modelTargetSelect).some((o) => o.text.includes("GPT-4o Enterprise"))).toBe(true);
     selectCustomSelectOption(modelTargetSelect, "m-1");
-    fireEvent.click(within(quotaForm).getByRole("button", { name: "新增配额" }));
+    fireEvent.click(within(quotaForm).getByRole("button", { name: "确认新增" }));
 
     await waitFor(() => {
       expect(upsertQuotaSpy).toHaveBeenCalledWith(
@@ -240,7 +239,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
       );
     });
 
-    // 4) 审计日志：使用 .slim-scroll 容器、单元格完整 title 与点击展开格式化 JSON
+    // 4) 审计日志：使用 .slim-scroll 容器、简洁按钮摘要、展开结构化键值与可折叠原始 JSON (#568)
     fireEvent.click(within(nav).getByText("审计日志"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-audit-logs-view")).toBeTruthy();
@@ -250,12 +249,14 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect(tableContainer.classList.contains("slim-scroll")).toBe(true);
 
     const detailToggle = screen.getByTestId("audit-detail-toggle-aud-1");
-    expect(detailToggle.getAttribute("title")).toBe('{"scope":"org"}');
+    expect(detailToggle.textContent).not.toContain('{"scope":"org"}');
     expect(detailToggle.getAttribute("aria-expanded")).toBe("false");
 
     fireEvent.click(detailToggle);
     expect(detailToggle.getAttribute("aria-expanded")).toBe("true");
     const expandedRow = screen.getByTestId("audit-detail-row-aud-1");
+    expect(within(expandedRow).getByTestId("audit-detail-kv-aud-1").textContent).toContain("org");
+    fireEvent.click(within(expandedRow).getByTestId("audit-detail-raw-toggle-aud-1"));
     expect(expandedRow.textContent).toContain('"scope": "org"');
     const pre = expandedRow.querySelector("pre");
     expect(pre?.classList.contains("slim-scroll")).toBe(true);
@@ -576,10 +577,11 @@ describe("apps/admin providers, model catalog & quotas", () => {
         botRouterReasoningEffort: "low",
         botMaxWorkers: 6
       });
-      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 运行模型")).toBeTruthy();
-      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 调度模型")).toBeTruthy();
-      expect(within(botModelCard).getByText("推理：最高")).toBeTruthy();
-      expect(within(botModelCard).getByText("并发上限：6")).toBeTruthy();
+      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 执行")).toBeTruthy();
+      expect(within(screen.getByTestId("admin-model-row-mod-bot-a")).getByText("Bot 调度")).toBeTruthy();
+      // Bot 运行模型卡片头部不再渲染重复配置值胶囊 (#560)
+      expect(within(botModelCard).queryByText("推理：最高")).toBeNull();
+      expect(within(botModelCard).queryByText("并发上限：6")).toBeNull();
     });
 
     // 审计员仅只读查看，不可保存

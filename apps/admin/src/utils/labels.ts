@@ -357,14 +357,21 @@ export function formatBusyReasonLabel(reason: string): string {
       return "对话运行中";
     case "bot_invoke":
       return "Bot 执行中";
+    case "llm_stream":
+      return "模型生成中";
     case "pending_interrupt":
       return "等待人工处理";
     case "pty":
+    case "terminal_active":
       return "终端活跃";
+    case "tool_run":
+      return "工具执行中";
+    case "browser_active":
+      return "浏览器活跃";
     case "idle_grace_wait":
       return "空闲静默等待";
     default:
-      return reason;
+      return /^[a-z0-9_.:-]+$/i.test(reason) ? "任务处理中" : reason;
   }
 }
 
@@ -385,8 +392,24 @@ export function formatAdminBotHealthIssueLabel(issue: string): string {
       return "掉线";
     case "error":
       return "异常";
+    case "sandbox_unreachable":
+      return "沙箱不可达";
+    case "sandbox_stopped":
+      return "沙箱已停止";
+    case "sandbox_error":
+      return "沙箱异常";
+    case "router_offline":
+      return "调度离线";
+    case "router_error":
+      return "调度异常";
+    case "delivery_failed":
+      return "投递失败";
+    case "effect_failed":
+      return "队列失败";
+    case "degraded":
+      return "运行降级";
     default:
-      return issue;
+      return /^[a-z0-9_.:-]+$/i.test(issue) ? "运行异常" : issue;
   }
 }
 
@@ -610,4 +633,250 @@ export function formatBotRoutineStatusLabel(status: string): string {
     default:
       return status;
   }
+}
+
+export interface AuditActionCategoryOption {
+  id: string;
+  label: string;
+  prefixes: string[];
+}
+
+export const AUDIT_ACTION_CATEGORIES: AuditActionCategoryOption[] = [
+  { id: "all", label: "全部动作分类", prefixes: [] },
+  { id: "auth", label: "认证与会话", prefixes: ["auth."] },
+  { id: "users", label: "成员与角色", prefixes: ["user.", "admin.users."] },
+  {
+    id: "models",
+    label: "模型与供应商",
+    prefixes: ["provider.", "model.", "model_catalog.", "admin.providers.", "admin.models."]
+  },
+  {
+    id: "policy",
+    label: "安全策略",
+    prefixes: ["org.", "organization.", "mcp_catalog.", "mcp_oauth."]
+  },
+  { id: "bots", label: "Bot", prefixes: ["bot.", "group.", "user_dm."] },
+  {
+    id: "spaces",
+    label: "会话空间",
+    prefixes: [
+      "session_space.",
+      "workspace.",
+      "sandbox.",
+      "runtime.",
+      "routine.",
+      "session.",
+      "cloud_session.",
+      "vnc.",
+      "share.",
+      "cloud_connection."
+    ]
+  },
+  { id: "quotas", label: "配额", prefixes: ["quota.", "llm."] },
+  { id: "web_tools", label: "联网工具", prefixes: ["web_tool."] }
+];
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "auth.bootstrap": "初始化组织与管理员",
+  "auth.login": "登录账号",
+  "auth.logout": "退出登录",
+  "auth.refresh.reuse_detected": "检测到令牌重放异常",
+  "auth.sso.authorize": "签发单点登录授权",
+  "auth.sso.exchange": "换取单点登录令牌",
+  "auth.session.revoke": "吊销登录会话",
+  "auth.session.revoke_all": "吊销全部登录会话",
+  "user.create": "创建组织成员",
+  "user.update": "更新成员角色或状态",
+  "user.profile.update": "更新个人资料",
+  "user.password.change": "修改登录密码",
+  "org.update": "更新组织安全策略",
+  "organization.policy.update": "更新组织安全策略",
+  "organization.update": "更新组织配置",
+  "provider.org.create": "新增组织供应商",
+  "provider.org.update": "更新组织供应商",
+  "provider.org.delete": "删除组织供应商",
+  "provider.personal.create": "新增个人供应商",
+  "provider.personal.update": "更新个人供应商",
+  "provider.personal.delete": "删除个人供应商",
+  "admin.providers.create": "新增组织供应商",
+  "admin.providers.update": "更新组织供应商",
+  "admin.providers.delete": "删除组织供应商",
+  "model.org.upsert": "保存组织模型配置",
+  "model.org.delete": "删除组织模型",
+  "model.personal.upsert": "保存个人模型配置",
+  "model.personal.delete": "删除个人模型",
+  "admin.models.upsert": "保存组织模型配置",
+  "admin.models.delete": "删除组织模型",
+  "model_catalog.sync": "同步模型元数据目录",
+  "quota.upsert": "保存配额规则",
+  "quota.delete": "删除配额规则",
+  "llm.invoke": "模型网关调用",
+  "web_tool.config.update": "更新联网工具策略",
+  "web_tool.provider.create": "新增联网供应商",
+  "web_tool.provider.update": "更新联网供应商",
+  "web_tool.provider.delete": "删除联网供应商",
+  "web_tool.provider.check": "检测联网供应商连通性",
+  "mcp_catalog.create": "新增推荐 MCP 连接器",
+  "mcp_catalog.update": "更新推荐 MCP 连接器",
+  "mcp_catalog.delete": "删除推荐 MCP 连接器",
+  "mcp_oauth.start": "发起 MCP OAuth 授权",
+  "mcp_oauth.complete": "完成 MCP OAuth 授权",
+  "mcp_oauth.refresh": "刷新 MCP OAuth 令牌",
+  "mcp_oauth.revoke": "撤销 MCP OAuth 授权",
+  "bot.create": "创建 Bot",
+  "bot.update": "更新 Bot 配置",
+  "bot.delete": "删除 Bot",
+  "bot.enable": "启用 Bot",
+  "bot.disable": "停用 Bot",
+  "bot.runtime.inspect": "巡检 Bot 运行状态",
+  "bot.ticket.inspect": "查看 Bot 工单详情",
+  "bot.ticket.stop": "停止 Bot 工单",
+  "bot.ticket.retry": "重试 Bot 工单",
+  "bot.effect.retry": "重试 Bot 队列任务",
+  "bot.effect.discard": "丢弃 Bot 队列任务",
+  "bot.sandbox.stop": "停止 Bot 沙箱",
+  "bot.sandbox.restart": "重启 Bot 沙箱",
+  "bot.router.stop": "中止 Bot Router",
+  "user_dm.create": "创建成员私聊",
+  "user_dm.delete_history": "清理私聊历史",
+  "group.create": "创建群聊",
+  "group.delete": "解散群聊",
+  "workspace.create": "创建工作区",
+  "workspace.rename": "重命名工作区",
+  "workspace.delete": "删除工作区",
+  "sandbox.stop": "停止沙箱",
+  "sandbox.restart": "重启沙箱",
+  "sandbox.rollout.start": "启动沙箱滚动升级",
+  "session_space.stop": "停止会话空间",
+  "session_space.restart": "重启会话空间",
+  "session_space.delete": "删除会话空间",
+  "session_space.upgrade": "平滑升级会话空间",
+  "session_space.auto_stop": "自动休眠会话空间",
+  "session_space.purge_expired": "清理过期会话空间",
+  "session.ephemeral.create": "创建临时会话",
+  "session.ephemeral.auto_cleanup": "清理临时会话",
+  "session.control.takeover": "接管会话控制",
+  "session.takeover.resolve": "结束会话接管",
+  "cloud_session.deeplink.denied": "拒绝会话深链访问",
+  "vnc.takeover.connect": "连接浏览器接管画面",
+  "runtime.session_space.inspect": "巡检会话空间运行数据",
+  "runtime.workspace.inspect": "巡检工作区运行数据",
+  "runtime.session.inspect": "查看会话消息回放",
+  "runtime.session.abort": "中止运行中会话",
+  "runtime.session.archive": "归档会话",
+  "runtime.session.delete": "删除会话",
+  "routine.rotate_secret": "轮换例行任务密钥",
+  "share.create": "创建组织分享",
+  "share.view": "查看组织分享",
+  "share.revoke": "撤销组织分享",
+  "cloud_connection.oauth.start": "发起云端连接授权",
+  "cloud_connection.oauth.complete": "完成云端连接授权",
+  "cloud_connection.pat.connect": "绑定云端访问令牌",
+  "cloud_connection.disconnect": "断开云端连接"
+};
+
+export function formatAuditActionLabel(action: string): string {
+  const mapped = AUDIT_ACTION_LABELS[action];
+  if (mapped) return mapped;
+  if (action.startsWith("admin.providers.")) return "管理组织供应商";
+  if (action.startsWith("admin.models.")) return "管理组织模型";
+  if (action.startsWith("provider.")) return "管理模型供应商";
+  if (action.startsWith("model.")) return "管理模型配置";
+  if (action.startsWith("organization.") || action.startsWith("org.")) return "更新组织配置";
+  if (action.startsWith("auth.")) return "认证与会话操作";
+  if (action.startsWith("user.")) return "成员账号操作";
+  if (action.startsWith("bot.")) return "Bot 运维操作";
+  if (action.startsWith("session_space.") || action.startsWith("workspace.") || action.startsWith("sandbox.")) {
+    return "会话空间运维操作";
+  }
+  if (action.startsWith("quota.")) return "配额规则操作";
+  if (action.startsWith("web_tool.")) return "联网工具操作";
+  if (action.startsWith("runtime.")) return "运行数据巡检操作";
+  if (action.startsWith("mcp_")) return "MCP 连接器操作";
+  return action;
+}
+
+export function formatAuditTargetTypeLabel(targetType: string): string {
+  switch (targetType) {
+    case "organization":
+    case "org":
+      return "组织";
+    case "user":
+    case "member":
+      return "成员";
+    case "auth_session":
+    case "session":
+      return "会话";
+    case "sso_auth_code":
+      return "单点登录授权码";
+    case "provider":
+    case "llm_provider":
+      return "供应商";
+    case "model":
+    case "llm_model":
+      return "模型";
+    case "model_catalog":
+      return "模型目录";
+    case "quota":
+    case "quota_rule":
+      return "配额规则";
+    case "bot":
+      return "Bot";
+    case "bot_ticket":
+      return "Bot 工单";
+    case "bot_effect":
+      return "Bot 队列";
+    case "session_space":
+      return "会话空间";
+    case "workspace":
+      return "工作区";
+    case "sandbox":
+      return "沙箱";
+    case "routine":
+      return "例行任务";
+    case "web_tool_provider":
+      return "联网供应商";
+    case "web_tool_config":
+      return "联网策略";
+    case "mcp_catalog":
+      return "MCP 连接器";
+    case "share":
+      return "组织分享";
+    default:
+      return targetType;
+  }
+}
+
+const AUDIT_DETAIL_KEY_LABELS: Record<string, string> = {
+  changedFields: "变更字段",
+  reason: "原因",
+  role: "角色",
+  status: "状态",
+  email: "邮箱",
+  name: "名称",
+  displayName: "姓名",
+  providerId: "供应商 ID",
+  providerType: "协议类型",
+  modelId: "模型 ID",
+  modelKey: "模型标识",
+  botId: "Bot ID",
+  ticketId: "工单 ID",
+  sessionId: "会话 ID",
+  workspaceId: "工作区 ID",
+  targetType: "目标类型",
+  targetId: "目标对象",
+  period: "周期",
+  maxCostUsd: "费用上限（USD）",
+  maxTokens: "Token 上限",
+  error: "错误信息",
+  message: "说明",
+  clientType: "客户端类型",
+  deviceLabel: "设备标识",
+  revokedSessions: "吊销会话数",
+  count: "数量",
+  latencyMs: "耗时（ms）"
+};
+
+export function formatAuditDetailKeyLabel(key: string): string {
+  return AUDIT_DETAIL_KEY_LABELS[key] ?? key;
 }

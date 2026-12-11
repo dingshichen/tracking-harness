@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  Check,
   ChevronDown,
   ChevronRight,
-  Globe,
   KeyRound,
   Link2,
   Loader2,
@@ -31,7 +31,7 @@ import {
   type WebToolsProviderType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Card, Input, Select, Switch } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import {
   formatWebToolCredentialSourceLabel,
   formatWebToolLogStatusLabel,
@@ -44,7 +44,7 @@ import {
   formatUsd,
   InlineConfirmAction,
   PanelCard,
-  StatCard,
+  SegmentedControl,
   StatusBadge,
   TableEmptyState,
   TablePagination,
@@ -450,16 +450,13 @@ export const WebToolsView: React.FC<{
   return (
     <div className="space-y-4" data-testid="web-tools-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="flex items-center gap-2 text-lg font-semibold">
-          <Globe className="h-5 w-5 text-accent" />
-          <span>联网工具配置</span>
-        </h1>
+        <h1 className="font-editorial text-xl font-semibold">联网工具</h1>
         <Button
-          variant="ghost"
+          variant="secondary"
           size="md"
           onClick={() => void loadAll()}
           disabled={loading}
-          className="border border-subtle px-3 py-1.5 font-normal text-fg"
+          className="px-3 py-1.5 font-normal"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           <span>刷新</span>
@@ -478,8 +475,55 @@ export const WebToolsView: React.FC<{
       {/* 1. 组织总控与路由策略 */}
       <PanelCard
         title="组织联网策略与路由"
+        actions={
+          canWrite ? (
+            <div
+              data-testid="web-tools-policy-status-bar"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {isConfigDirty && (
+                <>
+                  <StatusBadge tone="warn" label="存在未保存变更" />
+                  <span data-testid="web-tools-config-unsaved-notice" className="sr-only">
+                    存在未保存变更
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="discard-web-tools-config-btn"
+                    onClick={() => applyConfigToForm(savedConfig)}
+                    className="gap-1 font-normal"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>放弃更改</span>
+                  </Button>
+                </>
+              )}
+              <Button
+                type="submit"
+                form="web-tools-policy-form"
+                variant="primary"
+                size="sm"
+                disabled={savingConfig || !isConfigDirty}
+                data-testid="save-web-tools-config-btn"
+              >
+                {savingConfig ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                <span>{savingConfig ? "保存中..." : "保存配置"}</span>
+              </Button>
+            </div>
+          ) : undefined
+        }
       >
-        <form onSubmit={(e) => void handleSaveConfig(e)} className="space-y-4">
+        <form
+          id="web-tools-policy-form"
+          onSubmit={(e) => void handleSaveConfig(e)}
+          className="space-y-4"
+        >
           <div className="grid gap-3 md:grid-cols-3">
             <div
               data-testid="web-tools-enabled-toggle"
@@ -630,68 +674,96 @@ export const WebToolsView: React.FC<{
           {(enabledSearchProviders.length > 1 || enabledFetchProviders.length > 1) && (
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1.5 text-xs">
-                <div className="font-medium">搜索故障回退供应商（可选，按主供应商失效时顺序尝试）</div>
+                <div className="font-medium">搜索故障回退供应商</div>
                 <div className="flex flex-wrap gap-2">
                   {enabledSearchProviders
                     .filter((p) => p.id !== config.defaultSearchProviderId)
                     .map((p) => {
                       const checked = config.fallbackSearchProviderIds.includes(p.id);
                       return (
-                        <label
+                        <button
                           key={p.id}
-                          className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ${
-                            canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-                          } border ${checked ? "bg-accent-soft" : "bg-composer"} ${checked ? "border-accent" : "border-subtle"}`}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          disabled={!canWrite}
+                          onClick={() => {
+                            if (!canWrite) return;
+                            setConfig((prev) => ({
+                              ...prev,
+                              fallbackSearchProviderIds: checked
+                                ? prev.fallbackSearchProviderIds.filter((id) => id !== p.id)
+                                : [...prev.fallbackSearchProviderIds, p.id]
+                            }));
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] transition ${
+                            canWrite ? "cursor-pointer hover:border-accent/60" : "cursor-default opacity-75"
+                          } ${
+                            checked
+                              ? "border-accent bg-accent-soft text-accent font-medium"
+                              : "border-subtle bg-composer text-fg-secondary"
+                          }`}
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={!canWrite}
-                            onChange={(e) => {
-                                          setConfig((prev) => ({
-                                ...prev,
-                                fallbackSearchProviderIds: e.target.checked
-                                  ? [...prev.fallbackSearchProviderIds, p.id]
-                                  : prev.fallbackSearchProviderIds.filter((id) => id !== p.id)
-                              }));
-                            }}
-                          />
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                              checked
+                                ? "border-accent bg-accent text-on-solid"
+                                : "border-strong bg-elevated"
+                            }`}
+                          >
+                            {checked && <Check className="h-2.5 w-2.5" />}
+                          </span>
                           <span>{p.name}</span>
-                        </label>
+                        </button>
                       );
                     })}
                 </div>
               </div>
 
               <div className="space-y-1.5 text-xs">
-                <div className="font-medium">抓取故障回退供应商（可选，按主供应商失效时顺序尝试）</div>
+                <div className="font-medium">抓取故障回退供应商</div>
                 <div className="flex flex-wrap gap-2">
                   {enabledFetchProviders
                     .filter((p) => p.id !== config.defaultFetchProviderId)
                     .map((p) => {
                       const checked = config.fallbackFetchProviderIds.includes(p.id);
                       return (
-                        <label
+                        <button
                           key={p.id}
-                          className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ${
-                            canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-                          } border ${checked ? "bg-accent-soft" : "bg-composer"} ${checked ? "border-accent" : "border-subtle"}`}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          disabled={!canWrite}
+                          onClick={() => {
+                            if (!canWrite) return;
+                            setConfig((prev) => ({
+                              ...prev,
+                              fallbackFetchProviderIds: checked
+                                ? prev.fallbackFetchProviderIds.filter((id) => id !== p.id)
+                                : [...prev.fallbackFetchProviderIds, p.id]
+                            }));
+                          }}
+                          className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] transition ${
+                            canWrite ? "cursor-pointer hover:border-accent/60" : "cursor-default opacity-75"
+                          } ${
+                            checked
+                              ? "border-accent bg-accent-soft text-accent font-medium"
+                              : "border-subtle bg-composer text-fg-secondary"
+                          }`}
                         >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={!canWrite}
-                            onChange={(e) => {
-                                          setConfig((prev) => ({
-                                ...prev,
-                                fallbackFetchProviderIds: e.target.checked
-                                  ? [...prev.fallbackFetchProviderIds, p.id]
-                                  : prev.fallbackFetchProviderIds.filter((id) => id !== p.id)
-                              }));
-                            }}
-                          />
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                              checked
+                                ? "border-accent bg-accent text-on-solid"
+                                : "border-strong bg-elevated"
+                            }`}
+                          >
+                            {checked && <Check className="h-2.5 w-2.5" />}
+                          </span>
                           <span>{p.name}</span>
-                        </label>
+                        </button>
                       );
                     })}
                 </div>
@@ -741,12 +813,14 @@ export const WebToolsView: React.FC<{
                 >
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                     <span className="font-medium text-fg">高级参数</span>
-                    <span
-                      data-testid="web-tools-advanced-summary"
-                      className="font-code text-[11px] text-fg-muted"
-                    >
-                      {advancedSummary}
-                    </span>
+                    {!advancedOpen && (
+                      <span
+                        data-testid="web-tools-advanced-summary"
+                        className="font-code text-[11px] text-fg-muted"
+                      >
+                        {advancedSummary}
+                      </span>
+                    )}
                   </div>
                   {advancedOpen ? (
                     <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
@@ -884,58 +958,6 @@ export const WebToolsView: React.FC<{
             );
           })()}
 
-          <div
-            data-testid="web-tools-policy-status-bar"
-            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-xs transition-colors bg-sidebar border ${
-              canWrite && isConfigDirty ? "border-accent" : "border-subtle"
-            }`}
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              {canWrite && isConfigDirty ? (
-                <>
-                  <StatusBadge tone="warn" label="存在未保存变更" />
-                  <span data-testid="web-tools-config-unsaved-notice" className="text-fg-secondary">
-                    策略草稿尚未保存，点击右侧「保存配置」后同步下发
-                  </span>
-                </>
-              ) : null}
-            </div>
-
-            {canWrite && (
-              <div className="flex shrink-0 items-center gap-2">
-                {isConfigDirty && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="md"
-                    data-testid="discard-web-tools-config-btn"
-                    onClick={() => {
-                      applyConfigToForm(savedConfig);
-                        }}
-                    className="bg-transparent px-3 py-1.5 font-normal"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    <span>放弃更改</span>
-                  </Button>
-                )}
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={savingConfig || !isConfigDirty}
-                  data-testid="save-web-tools-config-btn"
-                  className="py-1.5"
-                >
-                  {savingConfig ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5" />
-                  )}
-                  <span>{savingConfig ? "保存中..." : "保存配置"}</span>
-                </Button>
-              </div>
-            )}
-          </div>
         </form>
       </PanelCard>
 
@@ -1019,24 +1041,29 @@ export const WebToolsView: React.FC<{
 
               <label className="space-y-1 text-xs">
                 <span className="font-medium">展示名称</span>
-                <input
+                <Input
                   type="text"
                   required
+                  surface="elevated"
+                  controlSize="md"
+                  fullWidth
                   value={pName}
                   onChange={(e) => setPName(e.target.value)}
                   placeholder="例如：DeepSeek 官方联网搜索"
-                  className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               </label>
 
               <label className="space-y-1 text-xs">
                 <span className="font-medium">接口 Base URL</span>
-                <input
+                <Input
                   type="text"
+                  surface="elevated"
+                  controlSize="md"
+                  fullWidth
                   value={pBaseUrl}
                   onChange={(e) => setPBaseUrl(e.target.value)}
                   placeholder={selectedCatalogMeta?.defaultBaseUrl || "https://api.deepseek.com"}
-                  className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
+                  className="font-code"
                 />
               </label>
             </div>
@@ -1116,15 +1143,18 @@ export const WebToolsView: React.FC<{
                   >
                     独立 API Key
                   </label>
-                  <input
+                  <Input
                     id="web-tool-provider-api-key"
                     aria-label="独立 API Key"
                     type="password"
                     autoComplete="new-password"
+                    surface="elevated"
+                    controlSize="md"
+                    fullWidth
                     value={pApiKey}
                     onChange={(e) => setPApiKey(e.target.value)}
                     placeholder={editingId ? "留空保留现有密钥，填写则覆盖更新" : "输入 sk-... API Key"}
-                    className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
+                    className="font-code"
                   />
                 </div>
               )}
@@ -1137,14 +1167,17 @@ export const WebToolsView: React.FC<{
                   >
                     服务端环境变量名
                   </label>
-                  <input
+                  <Input
                     id="web-tool-provider-api-key-env"
                     aria-label="服务端环境变量名"
                     type="text"
+                    surface="elevated"
+                    controlSize="md"
+                    fullWidth
                     value={pApiKeyEnv}
                     onChange={(e) => setPApiKeyEnv(e.target.value)}
                     placeholder="例如：DEEPSEEK_API_KEY"
-                    className="font-code w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
+                    className="font-code"
                   />
                 </div>
               )}
@@ -1153,40 +1186,46 @@ export const WebToolsView: React.FC<{
             <div className="grid gap-3 md:grid-cols-2">
               <label className="space-y-1 text-xs">
                 <span className="font-medium">备注（可选）</span>
-                <input
+                <Input
                   type="text"
+                  surface="elevated"
+                  controlSize="md"
+                  fullWidth
                   value={pRemark}
                   onChange={(e) => setPRemark(e.target.value)}
                   placeholder="说明用途、限额或环境"
-                  className="w-full rounded-xl px-3 py-2 text-xs bg-elevated border border-subtle"
                 />
               </label>
-              <label className="flex items-end gap-2 pb-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={pEnabled}
-                  onChange={(e) => setPEnabled(e.target.checked)}
-                />
-                <span>保存后立即启用</span>
-              </label>
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-fg">
+                  <Switch
+                    checked={pEnabled}
+                    onCheckedChange={setPEnabled}
+                    aria-label="保存后立即启用"
+                  />
+                  <span>保存后立即启用</span>
+                </label>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2">
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="md"
                 onClick={resetProviderForm}
-                className="rounded-xl px-3 py-1.5 text-xs hover:bg-hover border border-subtle"
               >
                 取消
-              </button>
-              <button
+              </Button>
+              <Button
                 type="submit"
+                variant="primary"
+                size="md"
                 disabled={submittingProvider}
-                className="inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-medium text-on-solid disabled:opacity-50 bg-accent"
               >
                 {submittingProvider && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 <span>{editingId ? "保存修改" : "确认添加"}</span>
-              </button>
+              </Button>
             </div>
           </form>
         )}
@@ -1204,49 +1243,57 @@ export const WebToolsView: React.FC<{
               const checkRes = checkResults[item.id];
               const isDefaultSearch = savedConfig.defaultSearchProviderId === item.id;
               const isDefaultFetch = savedConfig.defaultFetchProviderId === item.id;
+              const capabilityNames: string[] = [];
+              if (meta?.supportsSearch) capabilityNames.push("搜索");
+              if (meta?.supportsFetch) capabilityNames.push("抓取");
+              const defaultRoles: string[] = [];
+              if (isDefaultSearch && isDefaultFetch) {
+                defaultRoles.push("默认路由");
+              } else {
+                if (isDefaultSearch) defaultRoles.push("默认搜索");
+                if (isDefaultFetch) defaultRoles.push("默认抓取");
+              }
+              const subMetaParts: string[] = [];
+              if (capabilityNames.length > 0) subMetaParts.push(capabilityNames.join("、"));
+              if (defaultRoles.length > 0) subMetaParts.push(defaultRoles.join("、"));
+              subMetaParts.push(formatWebToolCredentialSourceLabel(item.credentialSource));
+              if (item.credentialSource === "linked_llm_provider" && item.linkedLlmProviderName) {
+                subMetaParts.push(`关联：${item.linkedLlmProviderName}`);
+              }
+              if (item.apiKeyMasked) subMetaParts.push(item.apiKeyMasked);
+              if (item.apiKeyEnv) subMetaParts.push(`env:${item.apiKeyEnv}`);
+              if (item.baseUrl) subMetaParts.push(item.baseUrl);
+              if (item.lastCheckStatus) {
+                subMetaParts.push(
+                  `最近检测：${item.lastCheckStatus === "ok" ? "正常" : "异常"}${
+                    item.lastCheckLatencyMs != null ? ` (${item.lastCheckLatencyMs}ms)` : ""
+                  }`
+                );
+              }
+
               return (
                 <div
                   key={item.id}
                   data-testid={`web-tool-provider-row-${item.id}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-3.5 py-3 bg-sidebar border border-subtle"
+                  className={`flex items-center justify-between gap-3 rounded-xl border border-subtle bg-sidebar px-3.5 py-3 ${
+                    item.enabled ? "" : "opacity-65"
+                  }`}
                 >
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold">{item.name}</span>
+                      <span className="text-xs font-semibold text-fg">{item.name}</span>
                       <StatusBadge
-                        tone="accent"
+                        tone="neutral"
                         label={formatWebToolProviderTypeLabel(item.type)}
                       />
-                      <StatusBadge
-                        tone={item.enabled ? "success" : "neutral"}
-                        label={item.enabled ? "已启用" : "已禁用"}
-                      />
-                      {meta?.supportsSearch && <StatusBadge tone="neutral" label="网页搜索" />}
-                      {meta?.supportsFetch && <StatusBadge tone="neutral" label="网页抓取" />}
-                      {isDefaultSearch && <StatusBadge tone="accent" label="默认搜索" />}
-                      {isDefaultFetch && <StatusBadge tone="accent" label="默认抓取" />}
+                      {!item.enabled && <StatusBadge tone="neutral" label="已停用" />}
                     </div>
 
                     <div
-                      className="flex flex-wrap items-center gap-3 text-[11px] text-fg-secondary"
+                      className="font-code truncate text-[11px] text-fg-secondary"
+                      title={subMetaParts.join(" · ")}
                     >
-                      <span>{formatWebToolCredentialSourceLabel(item.credentialSource)}</span>
-                      {item.credentialSource === "linked_llm_provider" && item.linkedLlmProviderName && (
-                        <span>关联：{item.linkedLlmProviderName}</span>
-                      )}
-                      {item.apiKeyMasked && (
-                        <span className="font-code">{item.apiKeyMasked}</span>
-                      )}
-                      {item.apiKeyEnv && (
-                        <span className="font-code">env:{item.apiKeyEnv}</span>
-                      )}
-                      {item.baseUrl && <span className="font-code">{item.baseUrl}</span>}
-                      {item.lastCheckStatus && (
-                        <span>
-                          最近检测：{item.lastCheckStatus === "ok" ? "正常" : "异常"}
-                          {item.lastCheckLatencyMs != null ? ` (${item.lastCheckLatencyMs}ms)` : ""}
-                        </span>
-                      )}
+                      {subMetaParts.join(" · ")}
                     </div>
 
                     {checkRes && (
@@ -1261,45 +1308,50 @@ export const WebToolsView: React.FC<{
                   </div>
 
                   {canWrite && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
+                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         onClick={() => void handleCheckProvider(item.id)}
                         disabled={isBusy(`check:${item.id}`)}
-                        className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
+                        className="gap-1 whitespace-nowrap font-normal"
                       >
                         {isBusy(`check:${item.id}`) ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3 w-3 animate-spin" />
                         ) : (
-                          <Activity className="h-3.5 w-3.5" />
+                          <Activity className="h-3 w-3" />
                         )}
                         <span>测速</span>
-                      </button>
+                      </Button>
 
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         onClick={() => void handleToggleProvider(item)}
                         disabled={isBusy(`toggle:${item.id}`)}
-                        className="rounded-xl px-2.5 py-1.5 text-xs hover:bg-hover disabled:opacity-50 border border-subtle"
+                        className="whitespace-nowrap font-normal"
                       >
                         {item.enabled ? "停用" : "启用"}
-                      </button>
+                      </Button>
 
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         onClick={() => openEditForm(item)}
                         aria-label={`编辑 ${item.name}`}
                         title={`编辑 ${item.name}`}
-                        className="rounded-xl p-1.5 hover:bg-hover border border-subtle"
+                        className="gap-1 whitespace-nowrap font-normal"
                       >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
+                        <Pencil className="h-3 w-3" />
+                        <span>编辑</span>
+                      </Button>
 
                       <InlineConfirmAction
                         confirming={confirmDeleteId === item.id}
                         busy={isBusy(`delete:${item.id}`)}
                         triggerAriaLabel={`删除 ${item.name}`}
                         triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                        triggerClassName="px-1.5"
                         confirmLabel="确认删除"
                         confirmAriaLabel={`确认删除 ${item.name}`}
                         onRequestConfirm={() => setConfirmDeleteId(item.id)}
@@ -1319,45 +1371,61 @@ export const WebToolsView: React.FC<{
       <PanelCard
         title={formatPaginatedTitle("联网调用统计与近期明细", usageTotal)}
         actions={
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: "today", label: "今日" },
-                { id: "7d", label: "近 7 天" },
-                { id: "30d", label: "近 30 天" }
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => void handleRangeChange(opt.id)}
-                className={`rounded-xl px-2.5 py-1 text-xs border border-subtle ${usageRange === opt.id ? "bg-accent-soft" : "bg-composer"} ${usageRange === opt.id ? "text-accent" : "text-fg-secondary"}`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            size="xs"
+            ariaLabel="联网调用统计时间范围"
+            testId="web-tools-range-segmented"
+            value={usageRange}
+            onChange={(next) => void handleRangeChange(next)}
+            options={[
+              { value: "today", label: "今日" },
+              { value: "7d", label: "近 7 天" },
+              { value: "30d", label: "近 30 天" }
+            ]}
+          />
         }
       >
         {usageStats && (
-          <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <StatCard
-              label="总调用次数"
-              value={usageStats.totalRequests}
-              hint={`搜索 ${usageStats.searchRequests} 次 · 抓取 ${usageStats.fetchRequests} 次`}
-            />
-            <StatCard
-              label="调用成功率"
-              value={`${Math.round(usageStats.successRate * 100)}%`}
-              hint={`策略拦截 ${usageStats.deniedCount} · 失败 ${usageStats.errorCount}`}
-              tone={usageStats.errorCount > 0 ? "warn" : "success"}
-            />
-            <StatCard label="平均响应延迟" value={`${usageStats.avgLatencyMs}ms`} />
-            <StatCard
-              label="估算调用费用"
-              value={formatUsd(usageStats.estimatedCostUsd)}
-              tone="accent"
-            />
+          <div
+            data-testid="web-tools-stats-strip"
+            className="mb-4 grid grid-cols-2 divide-y divide-subtle overflow-hidden rounded-xl border border-subtle bg-sidebar lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+          >
+            <div className="flex flex-col justify-between p-3.5">
+              <div className="text-xs font-medium text-fg-secondary">总调用次数</div>
+              <div className="font-code mt-1.5 text-xl font-semibold tracking-tight text-fg">
+                {usageStats.totalRequests}
+              </div>
+              <div className="mt-1 text-[11px] text-fg-muted">
+                搜索 {usageStats.searchRequests} 次 · 抓取 {usageStats.fetchRequests} 次
+              </div>
+            </div>
+            <div className="flex flex-col justify-between p-3.5">
+              <div className="text-xs font-medium text-fg-secondary">调用成功率</div>
+              <div
+                className={`font-code mt-1.5 text-xl font-semibold tracking-tight ${
+                  usageStats.errorCount > 0 ? "text-status-warn-fg" : "text-status-success-fg"
+                }`}
+              >
+                {Math.round(usageStats.successRate * 100)}%
+              </div>
+              <div className="mt-1 text-[11px] text-fg-muted">
+                策略拦截 {usageStats.deniedCount} · 失败 {usageStats.errorCount}
+              </div>
+            </div>
+            <div className="flex flex-col justify-between p-3.5">
+              <div className="text-xs font-medium text-fg-secondary">平均响应延迟</div>
+              <div className="font-code mt-1.5 text-xl font-semibold tracking-tight text-fg">
+                {usageStats.avgLatencyMs}ms
+              </div>
+              <div className="mt-1 text-[11px] text-fg-muted">所选时段均值</div>
+            </div>
+            <div className="flex flex-col justify-between p-3.5">
+              <div className="text-xs font-medium text-fg-secondary">估算调用费用</div>
+              <div className="font-code mt-1.5 text-xl font-semibold tracking-tight text-status-accent-fg">
+                {formatUsd(usageStats.estimatedCostUsd)}
+              </div>
+              <div className="mt-1 text-[11px] text-fg-muted">按供应商单价估算</div>
+            </div>
           </div>
         )}
 

@@ -4,10 +4,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   Bot,
+  Check,
   Compass,
+  Copy,
   Cpu,
   Feather,
   ListChecks,
+  MoreHorizontal,
   Orbit,
   Power,
   PowerOff,
@@ -17,8 +20,7 @@ import {
   Square,
   StopCircle,
   Terminal,
-  Trash2,
-  X
+  Trash2
 } from "lucide-react";
 import {
   formatRoutineTimezoneLabel,
@@ -27,9 +29,10 @@ import {
   type AdminBotSummary,
   type AdminBotTicketDetail,
   type AdminBotTicketItem,
-  type BotAvatar
+  type BotAvatar,
+  type ControlModelSummary
 } from "@tracking-harness/protocol";
-import { Button, Select, Switch } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Select, Switch } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatAdminBotHealthIssueLabel,
@@ -52,6 +55,7 @@ import {
   getBotTicketStateTone
 } from "../utils/labels.js";
 import {
+  AdminModal,
   PanelCard,
   StatCard,
   StatusBadge,
@@ -174,57 +178,54 @@ export const BotTicketDetailPanel: React.FC<{
   onRetryEffect,
   onDiscardEffect
 }) => {
-  if (!loading && !detail) return null;
+  const isOpen = loading || Boolean(detail);
+  if (!isOpen) return null;
 
   const isEnded = Boolean(detail?.ended);
   return (
-    <PanelCard
+    <AdminModal
+      open={isOpen}
       data-testid="admin-bot-ticket-detail-panel"
+      maxWidthClass="max-w-3xl"
       title={detail ? `任务排障详情 · ${detail.title}` : "任务排障详情"}
-      actions={
-        <div className="flex items-center gap-1.5">
-          {canWrite && detail && !isEnded && onStop && (
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={busy}
-              aria-label={`停止任务 ${detail.title}`}
-              onClick={() => onStop(detail)}
-              className="gap-1 bg-sidebar px-2.5 font-normal text-warn hover:bg-warn/10"
-            >
-              <StopCircle className="h-3 w-3" />
-              <span>停止任务</span>
-            </Button>
-          )}
-          {canWrite && detail && detail.canRetry && detail.botStatus === "active" && onRetry && (
-            <Button
-              variant="ghost"
-              size="xs"
-              disabled={busy}
-              aria-label={`重试任务 ${detail.title}`}
-              onClick={() => onRetry(detail)}
-              className="gap-1 bg-sidebar px-2.5 font-normal text-accent hover:bg-hover"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>重试任务</span>
-            </Button>
-          )}
-          <button
-            type="button"
-            aria-label="关闭任务排障详情"
-            onClick={onClose}
-            className="rounded-lg px-2 py-1 text-xs text-fg-secondary hover:bg-hover hover:text-fg"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      }
+      subtitle={detail ? `${detail.botName} · ${detail.shortName}` : undefined}
+      onClose={onClose}
     >
       {loading && !detail ? (
-        <div className="py-4 text-xs text-fg-muted">加载任务详情中...</div>
+        <div className="py-8 text-center text-xs text-fg-muted">加载任务详情中...</div>
       ) : (
         detail && (
           <div className="space-y-4 text-xs">
+            {canWrite && ((!isEnded && onStop) || (detail.canRetry && detail.botStatus === "active" && onRetry)) && (
+              <div className="flex flex-wrap items-center justify-end gap-1.5 border-b border-subtle pb-3">
+                {!isEnded && onStop && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy}
+                    aria-label={`停止任务 ${detail.title}`}
+                    onClick={() => onStop(detail)}
+                    className="gap-1 whitespace-nowrap font-normal text-status-warn-fg"
+                  >
+                    <StopCircle className="h-3 w-3" />
+                    <span>停止任务</span>
+                  </Button>
+                )}
+                {detail.canRetry && detail.botStatus === "active" && onRetry && (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    disabled={busy}
+                    aria-label={`重试任务 ${detail.title}`}
+                    onClick={() => onRetry(detail)}
+                    className="gap-1 whitespace-nowrap font-normal text-accent"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>重试任务</span>
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <div className="text-[11px] text-fg-muted">任务状态</div>
@@ -480,7 +481,7 @@ export const BotTicketDetailPanel: React.FC<{
           </div>
         )
       )}
-    </PanelCard>
+    </AdminModal>
   );
 };
 
@@ -541,6 +542,8 @@ export const BotDetailView: React.FC<{
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
   const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<"disable" | "delete" | null>(null);
+  const [orgModels, setOrgModels] = useState<ControlModelSummary[]>([]);
+  const [copiedSpaceId, setCopiedSpaceId] = useState(false);
 
   const reqSeqRef = useRef(0);
   const ticketReqSeqRef = useRef(0);
@@ -592,6 +595,12 @@ export const BotDetailView: React.FC<{
     setPendingConfirm(null);
     setActiveTab(initialTab);
     void loadDetail(false);
+    if (typeof client.listModels === "function") {
+      void client
+        .listModels()
+        .then((list) => setOrgModels(Array.isArray(list) ? list : []))
+        .catch(() => {});
+    }
     if (initialTicketId) {
       setActiveTab("tickets");
       void openTicketDetail(initialTicketId);
@@ -877,7 +886,7 @@ export const BotDetailView: React.FC<{
             {/* 顶部 4 指标概览 */}
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <StatCard
-                label="沙箱与 Router 状态"
+                label="沙箱状态"
                 value={formatSandboxStatusLabel(detail.runtime.sandboxStatus)}
                 hint={detail.runtime.routerRunning ? "Router 正在评估" : "Router 待命"}
                 tone={
@@ -889,22 +898,22 @@ export const BotDetailView: React.FC<{
                 }
               />
               <StatCard
-                label="进行中 / 活跃任务"
-                value={`${detail.runtime.workingTicketCount + detail.runtime.queuedTicketCount} / ${detail.runtime.activeTicketCount}`}
+                label="进行中任务"
+                value={detail.runtime.workingTicketCount + detail.runtime.queuedTicketCount}
                 hint={
                   detail.runtime.attentionTicketCount > 0
-                    ? `待处理：${detail.runtime.attentionTicketCount} 条`
-                    : `最大并发槽位：${detail.runtimeConfig.maxWorkers}`
+                    ? `活跃 ${detail.runtime.activeTicketCount} · 待处理 ${detail.runtime.attentionTicketCount}`
+                    : `活跃 ${detail.runtime.activeTicketCount} · 并发上限 ${detail.runtimeConfig.maxWorkers}`
                 }
                 tone={detail.runtime.workingTicketCount > 0 ? "accent" : "default"}
               />
               <StatCard
-                label="异常任务 / 失败队列"
-                value={`${detail.runtime.errorTicketCount} / ${detail.runtime.failedEffectCount}`}
+                label="异常告警"
+                value={detail.runtime.errorTicketCount + detail.runtime.failedEffectCount}
                 hint={
                   detail.runtime.droppedOutboxCount > 0
-                    ? `丢弃消息：${detail.runtime.droppedOutboxCount} 条`
-                    : `队列待处理：${detail.runtime.pendingEffectCount} 条`
+                    ? `异常任务 ${detail.runtime.errorTicketCount} · 失败队列 ${detail.runtime.failedEffectCount} · 丢弃 ${detail.runtime.droppedOutboxCount}`
+                    : `异常任务 ${detail.runtime.errorTicketCount} · 失败队列 ${detail.runtime.failedEffectCount}`
                 }
                 tone={
                   detail.runtime.errorTicketCount > 0 || detail.runtime.failedEffectCount > 0
@@ -913,9 +922,9 @@ export const BotDetailView: React.FC<{
                 }
               />
               <StatCard
-                label="沙箱诊断 / 例行任务"
-                value={detail.sandboxDiagnostics.reachable ? "在线" : "离线"}
-                hint={`启用例行任务：${detail.runtime.activeRoutineCount} 条`}
+                label="例行任务"
+                value={detail.runtime.activeRoutineCount}
+                hint={`诊断服务：${detail.sandboxDiagnostics.reachable ? "在线" : "离线"}`}
                 tone={detail.sandboxDiagnostics.reachable ? "success" : "default"}
               />
             </div>
@@ -974,35 +983,41 @@ export const BotDetailView: React.FC<{
             </div>
 
             {/* Tab 1: 概览与资料 */}
-            {activeTab === "overview" && (
+            {activeTab === "overview" && (() => {
+              const resolveModelLabel = (rawId: string | null | undefined): { display: string; raw: string } => {
+                if (!rawId) return { display: "默认", raw: "默认" };
+                const matched = orgModels.find(
+                  (m) => m.id === rawId || m.modelKey === rawId
+                );
+                if (matched) {
+                  return { display: matched.label, raw: matched.modelKey };
+                }
+                const shortName = rawId.includes("/") ? rawId.split("/").pop() || rawId : rawId;
+                return { display: shortName, raw: rawId };
+              };
+              const routerModel = resolveModelLabel(detail.runtimeConfig.routerModelId);
+              const workerModel = resolveModelLabel(detail.runtimeConfig.workerModelId);
+
+              const handleCopySpaceId = async () => {
+                try {
+                  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(detail.runtimeSpaceId);
+                  }
+                  setCopiedSpaceId(true);
+                  toast.success("已复制运行空间 ID");
+                  window.setTimeout(() => setCopiedSpaceId(false), 1800);
+                } catch {
+                  toast.error("复制失败，请手动选中复制");
+                }
+              };
+
+              return (
               <div className="space-y-4" data-testid="admin-bot-profile-panel">
                 <PanelCard
                   title="基础资料与运行配置"
                   actions={
                     canWrite ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          disabled={busy.isBusy("router:stop")}
-                          aria-label={`中止 Router ${detail.profile.name}`}
-                          onClick={() => void handleStopRouter()}
-                          className="gap-1 font-normal"
-                        >
-                          <Square className="h-3 w-3" />
-                          <span>中止 Router</span>
-                        </Button>
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          disabled={busy.isBusy("sandbox:stop")}
-                          aria-label={`停止沙箱 ${detail.profile.name}`}
-                          onClick={() => void handleStopSandbox()}
-                          className="gap-1 font-normal"
-                        >
-                          <StopCircle className="h-3 w-3" />
-                          <span>停止沙箱</span>
-                        </Button>
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
                         {detail.profile.status === "active" && (
                           <Button
                             variant="secondary"
@@ -1010,48 +1025,82 @@ export const BotDetailView: React.FC<{
                             disabled={busy.isBusy("sandbox:restart")}
                             aria-label={`重启沙箱 ${detail.profile.name}`}
                             onClick={() => void handleRestartSandbox()}
-                            className="gap-1 font-normal"
+                            className="gap-1 whitespace-nowrap font-normal"
                           >
                             <RotateCcw className="h-3 w-3" />
                             <span>重启沙箱</span>
                           </Button>
                         )}
-                        {detail.profile.status === "active" ? (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={busy.isBusy(botId)}
-                            aria-label={`在资料页停用 Bot ${detail.profile.name}`}
-                            onClick={() => setPendingConfirm("disable")}
-                            className="gap-1 bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
-                          >
-                            <PowerOff className="h-3 w-3" />
-                            <span>停用</span>
-                          </Button>
-                        ) : (
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            disabled={busy.isBusy(botId)}
-                            aria-label={`在资料页启用 Bot ${detail.profile.name}`}
-                            onClick={() => void handleEnable()}
-                            className="gap-1 bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
-                          >
-                            <Power className="h-3 w-3" />
-                            <span>启用</span>
-                          </Button>
-                        )}
-                        <Button
-                          variant="danger"
+                        <DropdownButton
+                          variant="secondary"
                           size="xs"
-                          disabled={busy.isBusy(botId)}
-                          aria-label={`在资料页删除 Bot ${detail.profile.name}`}
-                          onClick={() => setPendingConfirm("delete")}
-                          className="gap-1 font-normal"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>删除</span>
-                        </Button>
+                          hideChevron
+                          placement="bottom-end"
+                          data-testid="bot-detail-more-actions"
+                          menuTestId="bot-detail-more-actions-menu"
+                          aria-label={`更多操作 ${detail.profile.name}`}
+                          menuAriaLabel={`Bot ${detail.profile.name} 更多操作`}
+                          triggerClassName="gap-1 whitespace-nowrap font-normal"
+                          icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                          label="更多操作"
+                          groups={[
+                            {
+                              id: "runtime-ops",
+                              label: "运行控制",
+                              items: [
+                                {
+                                  id: "stop-router",
+                                  label: "中止 Router",
+                                  ariaLabel: `中止 Router ${detail.profile.name}`,
+                                  icon: <Square className="h-3.5 w-3.5" />,
+                                  disabled: busy.isBusy("router:stop"),
+                                  onSelect: () => void handleStopRouter()
+                                },
+                                {
+                                  id: "stop-sandbox",
+                                  label: "停止沙箱",
+                                  ariaLabel: `停止沙箱 ${detail.profile.name}`,
+                                  icon: <StopCircle className="h-3.5 w-3.5" />,
+                                  disabled: busy.isBusy("sandbox:stop"),
+                                  onSelect: () => void handleStopSandbox()
+                                }
+                              ]
+                            },
+                            {
+                              id: "lifecycle-ops",
+                              label: "状态与危险操作",
+                              items: [
+                                detail.profile.status === "active"
+                                  ? {
+                                      id: "disable-bot",
+                                      label: "停用 Bot",
+                                      ariaLabel: `在资料页停用 Bot ${detail.profile.name}`,
+                                      icon: <PowerOff className="h-3.5 w-3.5" />,
+                                      tone: "danger" as const,
+                                      disabled: busy.isBusy(botId),
+                                      onSelect: () => setPendingConfirm("disable")
+                                    }
+                                  : {
+                                      id: "enable-bot",
+                                      label: "启用 Bot",
+                                      ariaLabel: `在资料页启用 Bot ${detail.profile.name}`,
+                                      icon: <Power className="h-3.5 w-3.5" />,
+                                      disabled: busy.isBusy(botId),
+                                      onSelect: () => void handleEnable()
+                                    },
+                                {
+                                  id: "delete-bot",
+                                  label: "删除 Bot",
+                                  ariaLabel: `在资料页删除 Bot ${detail.profile.name}`,
+                                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                                  tone: "danger" as const,
+                                  disabled: busy.isBusy(botId),
+                                  onSelect: () => setPendingConfirm("delete")
+                                }
+                              ]
+                            }
+                          ]}
+                        />
                       </div>
                     ) : undefined
                   }
@@ -1064,23 +1113,50 @@ export const BotDetailView: React.FC<{
                         {detail.profile.ownerEmail} · 共 {detail.profile.ownerBotCount} 只 Bot
                       </div>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[11px] text-fg-muted">运行空间 ID / 策略版本</div>
-                      <div className="font-code mt-1 truncate text-[11px] text-fg" title={detail.runtimeSpaceId}>
-                        {detail.runtimeSpaceId}
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <span
+                          className="font-code min-w-0 truncate text-[11px] text-fg"
+                          title={detail.runtimeSpaceId}
+                        >
+                          {detail.runtimeSpaceId}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="复制运行空间 ID"
+                          title="复制运行空间 ID"
+                          onClick={() => void handleCopySpaceId()}
+                          className="shrink-0 rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg"
+                        >
+                          {copiedSpaceId ? (
+                            <Check className="h-3 w-3 text-status-success-fg" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                        </button>
                       </div>
                       <div className="text-[11px] text-fg-muted">
                         策略 {detail.runtimeConfig.policyVersion} · 个人连接
                         {detail.allowOwnerConnections ? "允许" : "关闭"}
                       </div>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[11px] text-fg-muted">Router / Worker 模型</div>
-                      <div className="font-code mt-1 text-[11px] text-fg">
-                        Router：{detail.runtimeConfig.routerModelId || "默认"}
+                      <div
+                        className="mt-1 truncate text-xs text-fg"
+                        title={`Router：${routerModel.raw}`}
+                      >
+                        <span className="text-[11px] text-fg-muted">Router：</span>
+                        <span className="font-medium">{routerModel.display}</span>
                       </div>
-                      <div className="font-code text-[11px] text-fg-muted">
-                        Worker：{detail.runtimeConfig.workerModelId || "默认"}（并发上限 {detail.runtimeConfig.maxWorkers}）
+                      <div
+                        className="truncate text-[11px] text-fg-secondary"
+                        title={`Worker：${workerModel.raw}`}
+                      >
+                        <span className="text-fg-muted">Worker：</span>
+                        <span>{workerModel.display}</span>
+                        <span className="text-fg-muted">（并发上限 {detail.runtimeConfig.maxWorkers}）</span>
                       </div>
                     </div>
                     <div>
@@ -1125,7 +1201,8 @@ export const BotDetailView: React.FC<{
                   )}
                 </PanelCard>
               </div>
-            )}
+              );
+            })()}
 
             {/* Tab 2: 任务工单 */}
             {activeTab === "tickets" && (
@@ -1215,36 +1292,36 @@ export const BotDetailView: React.FC<{
                                 <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
                                   {formatDateTime(t.updatedAt)}
                                 </td>
-                                <td className="py-2.5">
-                                  <div className="flex items-center gap-1.5">
+                                <td className="py-2.5 whitespace-nowrap">
+                                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                                     <Button
-                                      variant="ghost"
+                                      variant="secondary"
                                       size="xs"
                                       onClick={() => void openTicketDetail(t.ticketId)}
-                                      className="bg-sidebar px-2 font-normal text-fg"
+                                      className="shrink-0 whitespace-nowrap font-normal"
                                     >
                                       排查
                                     </Button>
                                     {canWrite && !t.ended && (
                                       <Button
-                                        variant="ghost"
+                                        variant="secondary"
                                         size="xs"
                                         disabled={rowBusy}
                                         aria-label={`停止任务 ${t.title}`}
                                         onClick={() => void handleStopTicket(t)}
-                                        className="bg-sidebar px-2 font-normal text-warn hover:bg-warn/10"
+                                        className="shrink-0 whitespace-nowrap font-normal text-status-warn-fg"
                                       >
                                         停止
                                       </Button>
                                     )}
                                     {canWrite && t.canRetry && detail.profile.status === "active" && (
                                       <Button
-                                        variant="ghost"
+                                        variant="secondary"
                                         size="xs"
                                         disabled={rowBusy}
                                         aria-label={`重试任务 ${t.title}`}
                                         onClick={() => void handleRetryTicket(t)}
-                                        className="bg-sidebar px-2 font-normal text-accent"
+                                        className="shrink-0 whitespace-nowrap font-normal text-accent"
                                       >
                                         重试
                                       </Button>

@@ -297,8 +297,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     });
 
     const filterInput = screen.getByLabelText("按动作过滤审计日志") as HTMLInputElement;
-    expect(filterInput.parentElement?.className).toContain("w-72");
-    expect(filterInput.parentElement?.className).toContain("sm:w-80");
+    expect(filterInput.parentElement?.className).toContain("w-64");
     expect(screen.queryByTestId("audit-action-filter-clear")).toBeNull();
 
     fireEvent.change(filterInput, { target: { value: "auth" } });
@@ -761,11 +760,12 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
         orgName="Acme"
       />
     );
-    await screen.findByText("近期网关调用流水 · 共 35 条");
+    await screen.findByText("网关调用流水（近 7 天） · 共 35 条");
     const quotaPagination = screen.getByTestId("usage-logs-pagination");
     fireEvent.click(within(quotaPagination).getByRole("button", { name: "下一页" }));
     await waitFor(() => {
       expect(listUsageLogsSpy).toHaveBeenLastCalledWith({
+        range: "7d",
         limit: 20,
         offset: 20
       });
@@ -775,6 +775,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     fireEvent.submit(logsQueryInput.closest("form")!);
     await waitFor(() => {
       expect(listUsageLogsSpy).toHaveBeenLastCalledWith({
+        range: "7d",
         limit: 20,
         offset: 0,
         query: "gpt-4o"
