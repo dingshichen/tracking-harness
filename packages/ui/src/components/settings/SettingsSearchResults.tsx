@@ -92,9 +92,6 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
           <div className="text-xs font-medium text-fg">
             未找到与“{cleanQuery}”相关的设置项
           </div>
-          <p className="text-[11px] text-fg-muted">
-            可尝试搜索「主题」「字号」「压缩」「归档」「权限」「独立工作区」「{isCloudMode ? "连接" : "连接器"}」「插件」「配额」。
-          </p>
           <button
             type="button"
             onClick={onClearSearch}

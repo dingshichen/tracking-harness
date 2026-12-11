@@ -987,5 +987,118 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
       }
     });
 
+    // 3g. 设置搜索无结果安静空态（#493）：去除「可尝试搜索」建议词，保留空态提示、返回按钮与正常检索
+    await runScenario(scenarios, "03g-settings-search-empty", async () => {
+      const dialog = page.locator('div[role="dialog"][aria-label="设置"]');
+      const restoreWorkbenchPanels = async ({ strict = false } = {}) => {
+        await closeAnyModal(page).catch(() => {});
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 }).catch(() => {});
+        await page.setViewportSize({ width: 1440, height: 900 }).catch(() => {});
+        await page.waitForTimeout(150);
+        const expandLeftBtn = page.getByRole("button", { name: "展开左侧导航栏", exact: true });
+        if (await expandLeftBtn.isVisible().catch(() => false)) {
+          await expandLeftBtn.click().catch(() => {});
+        }
+        const expandRightBtn = page.getByRole("button", { name: "展开右侧检查器", exact: true });
+        if (await expandRightBtn.isVisible().catch(() => false)) {
+          await expandRightBtn.click().catch(() => {});
+        }
+        if (strict) {
+          await page.locator('aside[aria-label="左侧导航栏"] [data-testid="sidebar-account-trigger"]').waitFor({
+            state: "visible",
+            timeout: 5_000
+          });
+          await page.getByTestId("inspector-context-toggle").waitFor({ state: "visible", timeout: 5_000 });
+          await setWorkbenchTheme(page, "light");
+        } else {
+          await setWorkbenchTheme(page, "light", { onlyIfVisible: true }).catch(() => {});
+        }
+      };
+
+      try {
+        await page.locator('button[title="设置"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+
+        const searchInput = dialog.getByTestId("settings-search-input");
+        await searchInput.fill("不存在的设置项xyz");
+        const emptyBox = dialog.getByTestId("settings-search-empty");
+        await emptyBox.waitFor({ state: "visible", timeout: 5_000 });
+
+        const emptyTextCompact = (await emptyBox.innerText()).replace(/\s+/g, "");
+        if (
+          emptyTextCompact !== "未找到与“不存在的设置项xyz”相关的设置项返回设置分类" ||
+          emptyTextCompact.includes("可尝试搜索")
+        ) {
+          throw new Error(`03g 设置搜索无结果空态文案不符合预期 (#493): ${emptyTextCompact}`);
+        }
+
+        const dialogTelemetry = await collectDomTelemetry(page);
+        if (dialogTelemetry.horizontalOverflowPx > 0 || dialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`03g 浅色模式弹窗遥测异常: ${JSON.stringify(dialogTelemetry)}`);
+        }
+        const lightScreenshot = await snap(page, "03g-settings-search-empty-light.png");
+
+        // 点击「返回设置分类」清空搜索；输入有效关键词正常展示结果
+        await emptyBox.getByRole("button", { name: "返回设置分类" }).click();
+        await dialog.getByTestId("settings-search-results").waitFor({ state: "hidden", timeout: 3_000 });
+        if ((await searchInput.inputValue()) !== "") {
+          throw new Error("03g 点击「返回设置分类」后搜索框未清空");
+        }
+        await searchInput.fill("主题");
+        await dialog.getByTestId("settings-search-hit-appearance-theme").waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-search-reset-btn").click();
+        await dialog.getByTestId("settings-search-results").waitFor({ state: "hidden", timeout: 3_000 });
+
+        // 切换深色主题复核设置搜索无结果空态
+        await closeAnyModal(page);
+        await dialog.waitFor({ state: "hidden", timeout: 3_000 });
+        await setWorkbenchTheme(page, "dark");
+        await page.waitForTimeout(200);
+
+        await page.locator('button[title="设置"]').click();
+        await dialog.waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.getByTestId("settings-search-input").fill("不存在的设置项xyz");
+        await dialog.getByTestId("settings-search-empty").waitFor({ state: "visible", timeout: 5_000 });
+        const darkEmptyCompact = (await dialog.getByTestId("settings-search-empty").innerText()).replace(/\s+/g, "");
+        if (
+          darkEmptyCompact !== "未找到与“不存在的设置项xyz”相关的设置项返回设置分类" ||
+          darkEmptyCompact.includes("可尝试搜索")
+        ) {
+          throw new Error(`03g 深色模式空态文案不符合预期 (#493): ${darkEmptyCompact}`);
+        }
+        const darkDialogTelemetry = await collectDomTelemetry(page);
+        if (
+          !darkDialogTelemetry.darkTheme ||
+          darkDialogTelemetry.horizontalOverflowPx > 0 ||
+          darkDialogTelemetry.unlabeledVisibleButtonsCount > 0
+        ) {
+          throw new Error(`03g 深色模式弹窗遥测异常: ${JSON.stringify(darkDialogTelemetry)}`);
+        }
+        const darkScreenshot = await snap(page, "03g-settings-search-empty-dark.png");
+
+        // 1024px 视口响应式检查（在截图后执行，退出时恢复 1440px 并重新展开左右面板）
+        await page.setViewportSize({ width: 1024, height: 768 });
+        await page.waitForTimeout(150);
+        const compactDialogTelemetry = await collectDomTelemetry(page);
+        if (compactDialogTelemetry.horizontalOverflowPx > 0 || compactDialogTelemetry.unlabeledVisibleButtonsCount > 0) {
+          throw new Error(`03g 1024px 视口弹窗遥测异常: ${JSON.stringify(compactDialogTelemetry)}`);
+        }
+
+        await restoreWorkbenchPanels({ strict: true });
+        await page.waitForTimeout(150);
+        const telemetry = await collectDomTelemetry(page);
+        return {
+          lightScreenshot,
+          darkScreenshot,
+          telemetry,
+          dialogTelemetry,
+          compactDialogTelemetry,
+          darkDialogTelemetry
+        };
+      } finally {
+        await restoreWorkbenchPanels();
+      }
+    });
+
     // 4. 流式对话 + Composer 扩展浮层
 }
