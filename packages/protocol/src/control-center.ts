@@ -1271,6 +1271,7 @@ export const MyQuotaStatusItemSchema = z.object({
   targetType: z.enum(["org", "user"]),
   targetId: z.string(),
   period: QuotaPeriodSchema,
+  periodTimeZone: z.string().optional(),
   usedCostUsd: z.number().nonnegative(),
   maxCostUsd: z.number().nullable().optional(),
   usedTokens: z.number().int().nonnegative(),

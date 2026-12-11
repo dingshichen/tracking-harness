@@ -103,8 +103,9 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.get("/api/admin/overview", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
+    const q = (req.query ?? {}) as { tz?: string };
     const [overview, botsSummary] = await Promise.all([
-      deps.quotaUsageService.getAdminOverview(ctx.activeOrg.id),
+      deps.quotaUsageService.getAdminOverview(ctx.activeOrg.id, { timezone: q.tz }),
       deps.botAdminRuntimeService
         ? deps.botAdminRuntimeService.getBotsOverview(ctx.activeOrg.id).catch(() => undefined)
         : Promise.resolve(undefined)
@@ -920,10 +921,18 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       range?: "today" | "7d" | "30d" | "custom";
       from?: string;
       to?: string;
+      tz?: string;
       userId?: string;
       workspaceId?: string;
     };
-    return deps.quotaUsageService.getUsageDashboard(ctx.activeOrg.id, q);
+    return deps.quotaUsageService.getUsageDashboard(ctx.activeOrg.id, {
+      range: q.range,
+      from: q.from,
+      to: q.to,
+      timezone: q.tz,
+      userId: q.userId,
+      workspaceId: q.workspaceId
+    });
   });
 
   app.get("/api/admin/usage/logs", async (req) => {

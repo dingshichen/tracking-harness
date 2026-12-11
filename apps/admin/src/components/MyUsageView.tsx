@@ -116,7 +116,17 @@ export const MyUsageView: React.FC<{
         </div>
       )}
 
-      <PanelCard title="配额使用进度">
+      <PanelCard
+        title="配额使用进度"
+        actions={
+          <span
+            data-testid="portal-quotas-timezone"
+            className="font-code text-[11px] text-fg-muted"
+          >
+            按 {quotas[0]?.periodTimeZone || "UTC"} 周期统计
+          </span>
+        }
+      >
         {quotas.length === 0 ? null : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {quotas.map((q) => {

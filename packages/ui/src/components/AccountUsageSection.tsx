@@ -536,7 +536,15 @@ export const AccountUsageSection: React.FC<{
             data-setting-anchor="usage-quotas"
             className={`space-y-3 ${anchorClass("usage-quotas")}`}
           >
-            <h3 className="text-xs font-semibold text-fg-secondary">配额</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-fg-secondary">配额</h3>
+              <span
+                data-testid="usage-quotas-timezone"
+                className="font-code text-[10.5px] text-fg-muted"
+              >
+                按 {activeQuotas[0]?.periodTimeZone || "UTC"} 周期统计
+              </span>
+            </div>
             <div className="grid grid-cols-1 gap-x-8 gap-y-3.5 sm:grid-cols-2">
               {activeQuotas.map(renderQuotaCard)}
             </div>

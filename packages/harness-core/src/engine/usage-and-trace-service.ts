@@ -171,11 +171,12 @@ export class UsageAndTraceService {
    * @author ding.shichen
    */
   async getLocalUsageSummary(
-    range: "today" | "7d" | "30d" = "30d"
+    range: "today" | "7d" | "30d" = "30d",
+    timezone?: string
   ): Promise<LocalUsageSummary> {
     await this.localUsageWriteQueue;
     const now = new Date();
-    const tz = resolveLocalTimeZone();
+    const tz = resolveLocalTimeZone(timezone);
     const todayKey = formatDateKeyInTimeZone(now, tz);
     const daysBack = range === "today" ? 0 : range === "7d" ? 6 : 29;
     const fromKey = shiftDateKey(todayKey, -daysBack);

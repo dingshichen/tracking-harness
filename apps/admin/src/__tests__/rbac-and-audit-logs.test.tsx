@@ -470,6 +470,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "刷新个人用量" }));
     expect(await screen.findByText("个人配额")).toBeTruthy();
+    expect(screen.getByTestId("portal-quotas-timezone").textContent).toBe("按 UTC 周期统计");
     expect(screen.getByText("80%")).toBeTruthy();
     expect(screen.getByText("Token：8.0K / 10.0K")).toBeTruthy();
     expect(getMyUsage.mock.calls).toEqual([["30d"], ["30d"]]);

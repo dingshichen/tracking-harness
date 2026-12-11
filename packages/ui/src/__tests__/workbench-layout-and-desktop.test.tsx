@@ -2388,4 +2388,39 @@ describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接�
     expect(wtPathEl.className).toContain("min-w-0");
     expect(wtPathEl.className).toContain("truncate");
   });
+
+  it("Issue #475: Diff 审查切换按钮无障碍名称为「打开/关闭 Diff 审查」而非「±」，且保留视觉字形与 aria-pressed", () => {
+    const now = new Date().toISOString();
+    useHarnessStore.setState({
+      rightInspectorOpen: true,
+      openPanels: [],
+      activeArtifactId: null,
+      activeSessionId: "sess-diff-a11y-475",
+      sessions: [
+        {
+          id: "sess-diff-a11y-475",
+          title: "Diff A11y",
+          status: "idle",
+          permissionMode: "auto",
+          workspaceRoot: "/workspace",
+          lastSeq: 0,
+          createdAt: now,
+          updatedAt: now
+        }
+      ]
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<RightInspector platformBridge={bridge} />);
+
+    const diffBtn = screen.getByRole("button", { name: "打开/关闭 Diff 审查" });
+    expect(diffBtn).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "±" })).toBeNull();
+    expect(diffBtn.textContent?.trim()).toBe("±");
+    expect(diffBtn.getAttribute("title")).toBe("打开/关闭 Diff 审查");
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(diffBtn);
+    expect(diffBtn.getAttribute("aria-pressed")).toBe("true");
+  });
 });

@@ -16,7 +16,7 @@ import type {
   UsageLogRecord,
   UsageTotals
 } from "@tracking-harness/protocol";
-import type { ControlPlaneDatabase } from "../db/client.js";
+import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
 import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableNum, toNum } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
@@ -109,8 +109,7 @@ function mapUsageLogRow(row: UsageLogRow): UsageLogRecord {
   };
 }
 
-function periodStartIso(period: QuotaPeriod): string {
-  const now = new Date();
+function periodStartIso(period: QuotaPeriod, now = new Date()): string {
   if (period === "daily") {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0)).toISOString();
   }
@@ -118,20 +117,92 @@ function periodStartIso(period: QuotaPeriod): string {
 }
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DEFAULT_QUOTA_RESERVATION_TTL_SEC = 900;
 
 type UsageTimeRange = "today" | "7d" | "30d" | "custom";
 
+function getTimeZoneDateTimeParts(
+  date: Date,
+  timeZone: string
+): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date);
+
+  const read = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((p) => p.type === type)?.value ?? 0);
+  const rawHour = read("hour");
+  return {
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: rawHour === 24 ? 0 : rawHour,
+    minute: read("minute"),
+    second: read("second")
+  };
+}
+
+function getTimeZoneOffsetMs(utcDate: Date, timeZone: string): number {
+  const { year, month, day, hour, minute, second } = getTimeZoneDateTimeParts(utcDate, timeZone);
+  const asUtcMs = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  const baseMs = Math.floor(utcDate.getTime() / 1000) * 1000;
+  return asUtcMs - baseMs;
+}
+
+function zonedMidnightToUtcDate(year: number, month: number, day: number, timeZone: string): Date {
+  const safeTz = resolveSafeTimeZone(timeZone);
+  const guessUtcMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  if (safeTz === "UTC") {
+    return new Date(guessUtcMs);
+  }
+  const offset1 = getTimeZoneOffsetMs(new Date(guessUtcMs), safeTz);
+  const candidate1 = guessUtcMs - offset1;
+  const offset2 = getTimeZoneOffsetMs(new Date(candidate1), safeTz);
+  return new Date(guessUtcMs - offset2);
+}
+
 /**
- * 统一解析用量统计与请求明细的时间范围窗口，确保模型聚合与请求列表使用完全一致的起止边界。
+ * 计算给定时刻在目标 IANA 时区下当天 00:00:00 对应的 UTC 时间戳，与热力图和按日日志使用同一日界。
  * @author ding.shichen
  */
-function resolveUsageTimeWindow(opts: {
+export function startOfDayInTimeZone(now: Date, timeZone?: string | null): Date {
+  const safeTz = resolveSafeTimeZone(timeZone);
+  if (safeTz === "UTC") {
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+  }
+  const { year, month, day } = getTimeZoneDateTimeParts(now, safeTz);
+  return zonedMidnightToUtcDate(year, month, day, safeTz);
+}
+
+function startOfMonthInTimeZone(now: Date, timeZone?: string | null): Date {
+  const safeTz = resolveSafeTimeZone(timeZone);
+  if (safeTz === "UTC") {
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
+  }
+  const { year, month } = getTimeZoneDateTimeParts(now, safeTz);
+  return zonedMidnightToUtcDate(year, month, 1, safeTz);
+}
+
+/**
+ * 统一解析用量统计与请求明细的时间范围窗口，确保模型聚合、请求列表与热力图按同一时区日界计算。
+ * @author ding.shichen
+ */
+export function resolveUsageTimeWindow(opts: {
   range?: UsageTimeRange;
   from?: string;
   to?: string;
+  timezone?: string;
   now?: Date;
-}): { range: UsageTimeRange; fromIso: string; toIso: string } {
+}): { range: UsageTimeRange; fromIso: string; toIso: string; timezone: string } {
   const range: UsageTimeRange = opts.range ?? "7d";
+  const timezone = resolveSafeTimeZone(opts.timezone);
   const now = opts.now ?? new Date();
   const toDate = opts.to ? new Date(opts.to) : now;
   if (Number.isNaN(toDate.getTime())) {
@@ -145,7 +216,7 @@ function resolveUsageTimeWindow(opts: {
       throw new HttpError(400, "VALIDATION_ERROR", "起始时间参数无效。");
     }
   } else if (range === "today") {
-    fromDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0));
+    fromDate = startOfDayInTimeZone(now, timezone);
   } else if (range === "30d") {
     fromDate = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
   } else {
@@ -155,7 +226,8 @@ function resolveUsageTimeWindow(opts: {
   return {
     range,
     fromIso: fromDate.toISOString(),
-    toIso: toDate.toISOString()
+    toIso: toDate.toISOString(),
+    timezone
   };
 }
 
@@ -184,6 +256,36 @@ export function resolveSafeTimeZone(raw?: string | null): string {
   } catch {
     return "UTC";
   }
+}
+
+export interface QuotaReservationInput {
+  requestId: string;
+  orgId: string;
+  userId: string;
+  workspaceId: string;
+  sessionId?: string | null;
+  providerId: string;
+  modelId: string;
+  providerType: LlmProviderId;
+  modelKey: string;
+  billingSource: BillingSource;
+  callSource: "interactive" | "routine";
+  /** 请求估算的输入 Token 数（至少 1） */
+  estimatedInputTokens?: number;
+  /** 请求期望的最大输出 Token 数（显式 max_tokens 或模型上限） */
+  desiredOutputTokens?: number;
+  inputPricePerMtok?: number;
+  outputPricePerMtok?: number;
+  /** 预留超时秒数（防进程异常退出导致配额永久占用） */
+  reservationTtlSec?: number;
+}
+
+export interface QuotaReservationResult {
+  reserved: boolean;
+  reservedTokens: number;
+  reservedCostUsd: number;
+  /** 当剩余硬配额低于请求期望输出上限时，返回收敛后的安全输出上限供网关限幅 */
+  effectiveMaxOutputTokens: number | null;
 }
 
 export interface RecordUsageInput {
@@ -261,6 +363,7 @@ export class QuotaUsageService {
         targetType: rule.targetType === "user" ? "user" : "org",
         targetId: rule.targetId,
         period: rule.period,
+        periodTimeZone: "UTC",
         usedCostUsd: usage.usedCostUsd,
         maxCostUsd: rule.maxCostUsd,
         usedTokens: usage.usedTokens,
@@ -347,87 +450,240 @@ export class QuotaUsageService {
   }
 
   /**
-   * 在模型调用前执行硬配额校验：仅组织托管模型受组织配额限制，个人 BYOK 直接放行。
+   * 在模型调用前于数据库事务内原子执行硬配额校验与额度预留（SELECT ... FOR UPDATE 锁住匹配规则）：
+   * - 仅组织托管模型受组织配额限制，个人 BYOK 直接放行；
+   * - 同时计入已落库用量与在途预留（cc_llm_quota_reservations），防止并发请求基于同一快照突破硬上限；
+   * - 单次请求的输入估算 + 最小输出（1 Token）超出剩余额度时立即以 402 QUOTA_EXCEEDED 拒绝；
+   * - 剩余额度不足以满足请求期望输出上限时，按剩余额度预留并返回 effectiveMaxOutputTokens 供出站限幅。
    * @author ding.shichen
    */
-  async assertWithinQuota(input: {
-    requestId: string;
-    orgId: string;
-    userId: string;
-    workspaceId: string;
-    sessionId?: string | null;
-    providerId: string;
-    modelId: string;
-    providerType: LlmProviderId;
-    modelKey: string;
-    billingSource: BillingSource;
-    callSource: "interactive" | "routine";
-  }): Promise<void> {
+  async reserveQuota(input: QuotaReservationInput): Promise<QuotaReservationResult> {
     if (input.billingSource === "personal_byok") {
-      return;
+      return {
+        reserved: false,
+        reservedTokens: 0,
+        reservedCostUsd: 0,
+        effectiveMaxOutputTokens: null
+      };
     }
 
-    const rulesRes = await this.db.query<QuotaRow>(
-      `SELECT * FROM cc_quotas
-       WHERE org_id = $1
-         AND enabled = TRUE
-         AND (
-           (target_type = 'org' AND target_id = $1)
-           OR (target_type = 'user' AND target_id = $2)
-           OR (target_type = 'model' AND target_id = $3)
-         )`,
-      [input.orgId, input.userId, input.modelId]
-    );
+    const estimatedInputTokens = Math.max(1, Math.floor(input.estimatedInputTokens ?? 1));
+    const desiredOutputTokens = Math.max(1, Math.floor(input.desiredOutputTokens ?? 1));
+    const inPrice = Math.max(0, input.inputPricePerMtok ?? 0);
+    const outPrice = Math.max(0, input.outputPricePerMtok ?? 0);
+    const ttlSec = Math.max(30, Math.floor(input.reservationTtlSec ?? DEFAULT_QUOTA_RESERVATION_TTL_SEC));
 
-    for (const row of rulesRes.rows) {
-      const rule = mapQuotaRow(row);
-      const usage = await this.measureQuotaUsage(rule);
-      const tokenExceeded =
-        rule.maxTotalTokens !== null &&
-        rule.maxTotalTokens !== undefined &&
-        usage.usedTokens >= rule.maxTotalTokens;
-      const costExceeded =
-        rule.maxCostUsd !== null &&
-        rule.maxCostUsd !== undefined &&
-        usage.usedCostUsd >= rule.maxCostUsd;
+    type TxDecision =
+      | { allowed: true; result: QuotaReservationResult }
+      | {
+          allowed: false;
+          rule: QuotaRule;
+          tokenExceeded: boolean;
+          usedTokens: number;
+          usedCostUsd: number;
+          requiredTokens: number;
+          requiredCostUsd: number;
+        };
 
-      if (tokenExceeded || costExceeded) {
-        await this.recordUsage({
-          requestId: input.requestId,
-          orgId: input.orgId,
-          userId: input.userId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          providerId: input.providerId,
-          modelId: input.modelId,
-          providerType: input.providerType,
-          modelKey: input.modelKey,
-          billingSource: input.billingSource,
-          callSource: input.callSource,
-          inputTokens: 0,
-          outputTokens: 0,
-          latencyMs: 0,
-          httpStatus: 402,
-          status: "quota_rejected",
-          errorCode: "QUOTA_EXCEEDED"
-        });
-        throw new HttpError(
-          402,
-          "QUOTA_EXCEEDED",
-          `QUOTA_EXCEEDED: ${rule.period} ${rule.targetType} quota limit reached (${tokenExceeded ? `${usage.usedTokens}/${rule.maxTotalTokens} tokens` : `$${usage.usedCostUsd.toFixed(4)}/$${rule.maxCostUsd}`}).`
-        );
+    const decision = await this.db.transaction<TxDecision>(async (tx) => {
+      const rulesRes = await tx.query<QuotaRow>(
+        `SELECT * FROM cc_quotas
+         WHERE org_id = $1
+           AND enabled = TRUE
+           AND (
+             (target_type = 'org' AND target_id = $1)
+             OR (target_type = 'user' AND target_id = $2)
+             OR (target_type = 'model' AND target_id = $3)
+           )
+         ORDER BY id ASC
+         FOR UPDATE`,
+        [input.orgId, input.userId, input.modelId]
+      );
+
+      if (rulesRes.rows.length === 0) {
+        return {
+          allowed: true,
+          result: {
+            reserved: false,
+            reservedTokens: 0,
+            reservedCostUsd: 0,
+            effectiveMaxOutputTokens: null
+          }
+        };
       }
+
+      // 惰性清理已过期的在途预留，防止异常崩溃残留占用额度
+      await tx.query(
+        "DELETE FROM cc_llm_quota_reservations WHERE org_id = $1 AND expires_at <= NOW()",
+        [input.orgId]
+      );
+
+      let allowedMaxOutputTokens = Number.POSITIVE_INFINITY;
+      const estimatedInputCostUsd = (estimatedInputTokens * inPrice) / 1_000_000;
+      const minRequiredTokens = estimatedInputTokens + 1;
+      const minRequiredCostUsd = (estimatedInputTokens * inPrice + outPrice) / 1_000_000;
+
+      for (const row of rulesRes.rows) {
+        const rule = mapQuotaRow(row);
+        const committed = await this.measureQuotaUsage(rule, tx);
+        const inFlight = await this.measureInFlightReservations(rule, tx);
+        const usedTokens = committed.usedTokens + inFlight.reservedTokens;
+        const usedCostUsd = committed.usedCostUsd + inFlight.reservedCostUsd;
+
+        if (rule.maxTotalTokens !== null && rule.maxTotalTokens !== undefined) {
+          const remainingTokens = rule.maxTotalTokens - usedTokens;
+          if (remainingTokens <= 0 || remainingTokens < minRequiredTokens) {
+            return {
+              allowed: false,
+              rule,
+              tokenExceeded: true,
+              usedTokens,
+              usedCostUsd,
+              requiredTokens: minRequiredTokens,
+              requiredCostUsd: minRequiredCostUsd
+            };
+          }
+          const maxOutputByTokens = remainingTokens - estimatedInputTokens;
+          allowedMaxOutputTokens = Math.min(allowedMaxOutputTokens, maxOutputByTokens);
+        }
+
+        if (rule.maxCostUsd !== null && rule.maxCostUsd !== undefined) {
+          const remainingCostUsd = rule.maxCostUsd - usedCostUsd;
+          if (remainingCostUsd <= 0 || minRequiredCostUsd > remainingCostUsd + 1e-9) {
+            return {
+              allowed: false,
+              rule,
+              tokenExceeded: false,
+              usedTokens,
+              usedCostUsd,
+              requiredTokens: minRequiredTokens,
+              requiredCostUsd: minRequiredCostUsd
+            };
+          }
+          if (outPrice > 0) {
+            const maxOutputByCost = Math.floor(
+              ((remainingCostUsd - estimatedInputCostUsd) * 1_000_000) / outPrice + 1e-9
+            );
+            if (maxOutputByCost < 1) {
+              return {
+                allowed: false,
+                rule,
+                tokenExceeded: false,
+                usedTokens,
+                usedCostUsd,
+                requiredTokens: minRequiredTokens,
+                requiredCostUsd: minRequiredCostUsd
+              };
+            }
+            allowedMaxOutputTokens = Math.min(allowedMaxOutputTokens, maxOutputByCost);
+          }
+        }
+      }
+
+      const cappedOutput =
+        Number.isFinite(allowedMaxOutputTokens) && allowedMaxOutputTokens < desiredOutputTokens
+          ? Math.max(1, Math.floor(allowedMaxOutputTokens))
+          : null;
+      const reservedOutputTokens = cappedOutput ?? desiredOutputTokens;
+      const reservedTokens = estimatedInputTokens + reservedOutputTokens;
+      const reservedCostUsd = Number(
+        ((estimatedInputTokens * inPrice + reservedOutputTokens * outPrice) / 1_000_000).toFixed(6)
+      );
+
+      await tx.query(
+        `INSERT INTO cc_llm_quota_reservations
+         (request_id, org_id, user_id, workspace_id, model_id, billing_source, reserved_tokens, reserved_cost_usd, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + ($9::int * INTERVAL '1 second'))
+         ON CONFLICT (request_id) DO UPDATE SET
+           reserved_tokens = EXCLUDED.reserved_tokens,
+           reserved_cost_usd = EXCLUDED.reserved_cost_usd,
+           expires_at = EXCLUDED.expires_at`,
+        [
+          input.requestId,
+          input.orgId,
+          input.userId,
+          input.workspaceId,
+          input.modelId,
+          input.billingSource,
+          reservedTokens,
+          reservedCostUsd,
+          ttlSec
+        ]
+      );
+
+      return {
+        allowed: true,
+        result: {
+          reserved: true,
+          reservedTokens,
+          reservedCostUsd,
+          effectiveMaxOutputTokens: cappedOutput
+        }
+      };
+    });
+
+    if (!decision.allowed) {
+      const { rule, tokenExceeded, usedTokens, usedCostUsd } = decision;
+      await this.recordUsage({
+        requestId: input.requestId,
+        orgId: input.orgId,
+        userId: input.userId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        providerId: input.providerId,
+        modelId: input.modelId,
+        providerType: input.providerType,
+        modelKey: input.modelKey,
+        billingSource: input.billingSource,
+        callSource: input.callSource,
+        inputTokens: 0,
+        outputTokens: 0,
+        latencyMs: 0,
+        httpStatus: 402,
+        status: "quota_rejected",
+        errorCode: "QUOTA_EXCEEDED"
+      });
+      throw new HttpError(
+        402,
+        "QUOTA_EXCEEDED",
+        `QUOTA_EXCEEDED: ${rule.period} ${rule.targetType} quota limit reached (${tokenExceeded ? `${usedTokens}/${rule.maxTotalTokens} tokens` : `$${usedCostUsd.toFixed(4)}/$${rule.maxCostUsd}`}).`
+      );
     }
+
+    return decision.result;
   }
 
-  private async measureQuotaUsage(rule: QuotaRule): Promise<{ usedTokens: number; usedCostUsd: number }> {
-    const startIso = periodStartIso(rule.period);
-    let filterCol = "org_id";
-    if (rule.targetType === "user") filterCol = "user_id";
-    else if (rule.targetType === "workspace") filterCol = "workspace_id";
-    else if (rule.targetType === "model") filterCol = "model_id";
+  /**
+   * 兼容既有调用入口：执行原子配额校验与预留。
+   * @author ding.shichen
+   */
+  async assertWithinQuota(input: QuotaReservationInput): Promise<void> {
+    await this.reserveQuota(input);
+  }
 
-    const res = await this.db.query<{ sum_tokens: unknown; sum_cost: unknown }>(
+  /**
+   * 显式释放未完成记账的在途配额预留（如调用上游前发生本地异常）。
+   * @author ding.shichen
+   */
+  async releaseQuotaReservation(requestId: string): Promise<void> {
+    await this.db.query("DELETE FROM cc_llm_quota_reservations WHERE request_id = $1", [requestId]);
+  }
+
+  private resolveRuleFilterCol(rule: QuotaRule): string {
+    if (rule.targetType === "user") return "user_id";
+    if (rule.targetType === "workspace") return "workspace_id";
+    if (rule.targetType === "model") return "model_id";
+    return "org_id";
+  }
+
+  private async measureQuotaUsage(
+    rule: QuotaRule,
+    runner: PgQueryable = this.db
+  ): Promise<{ usedTokens: number; usedCostUsd: number }> {
+    const startIso = periodStartIso(rule.period);
+    const filterCol = this.resolveRuleFilterCol(rule);
+
+    const res = await runner.query<{ sum_tokens: unknown; sum_cost: unknown }>(
       `SELECT COALESCE(SUM(total_tokens), 0)::bigint AS sum_tokens,
               COALESCE(SUM(cost_usd), 0)::numeric AS sum_cost
        FROM cc_llm_usage_logs
@@ -445,6 +701,27 @@ export class QuotaUsageService {
     };
   }
 
+  private async measureInFlightReservations(
+    rule: QuotaRule,
+    runner: PgQueryable = this.db
+  ): Promise<{ reservedTokens: number; reservedCostUsd: number }> {
+    const filterCol = this.resolveRuleFilterCol(rule);
+    const res = await runner.query<{ sum_tokens: unknown; sum_cost: unknown }>(
+      `SELECT COALESCE(SUM(reserved_tokens), 0)::bigint AS sum_tokens,
+              COALESCE(SUM(reserved_cost_usd), 0)::numeric AS sum_cost
+       FROM cc_llm_quota_reservations
+       WHERE org_id = $1
+         AND ${filterCol} = $2
+         AND billing_source = 'org'
+         AND expires_at > NOW()`,
+      [rule.orgId, rule.targetId]
+    );
+    return {
+      reservedTokens: toNum(res.rows[0]?.sum_tokens),
+      reservedCostUsd: toNum(res.rows[0]?.sum_cost)
+    };
+  }
+
   async recordUsage(input: RecordUsageInput): Promise<UsageLogRecord> {
     const inputTokens = Math.max(0, Math.floor(input.inputTokens));
     const outputTokens = Math.max(0, Math.floor(input.outputTokens));
@@ -459,47 +736,50 @@ export class QuotaUsageService {
     );
 
     const id = newId("ul");
-    const res = await this.db.query<UsageLogRow>(
-      `INSERT INTO cc_llm_usage_logs
-       (id, request_id, org_id, user_id, workspace_id, session_id, run_id, provider_id, model_id,
-        provider_type, model_key, billing_source, call_source, input_tokens, output_tokens,
-        cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
-       ON CONFLICT (request_id) DO NOTHING
-       RETURNING *`,
-      [
-        id,
-        input.requestId,
-        input.orgId,
-        input.userId,
-        input.workspaceId,
-        input.sessionId ?? null,
-        input.runId ?? null,
-        input.providerId,
-        input.modelId,
-        input.providerType,
-        input.modelKey,
-        input.billingSource,
-        input.callSource,
-        inputTokens,
-        outputTokens,
-        cached,
-        reasoning,
-        totalTokens,
-        costUsd,
-        Math.max(0, Math.floor(input.latencyMs)),
-        input.ttftMs !== undefined && input.ttftMs !== null ? Math.max(0, Math.floor(input.ttftMs)) : null,
-        input.httpStatus,
-        input.status,
-        input.errorCode ?? null
-      ]
-    );
-    if (res.rows[0]) return mapUsageLogRow(res.rows[0]);
-    const existing = await this.db.query<UsageLogRow>(
-      "SELECT * FROM cc_llm_usage_logs WHERE request_id = $1",
-      [input.requestId]
-    );
-    return mapUsageLogRow(existing.rows[0]!);
+    return this.db.transaction(async (tx) => {
+      const res = await tx.query<UsageLogRow>(
+        `INSERT INTO cc_llm_usage_logs
+         (id, request_id, org_id, user_id, workspace_id, session_id, run_id, provider_id, model_id,
+          provider_type, model_key, billing_source, call_source, input_tokens, output_tokens,
+          cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+         ON CONFLICT (request_id) DO NOTHING
+         RETURNING *`,
+        [
+          id,
+          input.requestId,
+          input.orgId,
+          input.userId,
+          input.workspaceId,
+          input.sessionId ?? null,
+          input.runId ?? null,
+          input.providerId,
+          input.modelId,
+          input.providerType,
+          input.modelKey,
+          input.billingSource,
+          input.callSource,
+          inputTokens,
+          outputTokens,
+          cached,
+          reasoning,
+          totalTokens,
+          costUsd,
+          Math.max(0, Math.floor(input.latencyMs)),
+          input.ttftMs !== undefined && input.ttftMs !== null ? Math.max(0, Math.floor(input.ttftMs)) : null,
+          input.httpStatus,
+          input.status,
+          input.errorCode ?? null
+        ]
+      );
+      await tx.query("DELETE FROM cc_llm_quota_reservations WHERE request_id = $1", [input.requestId]);
+      if (res.rows[0]) return mapUsageLogRow(res.rows[0]);
+      const existing = await tx.query<UsageLogRow>(
+        "SELECT * FROM cc_llm_usage_logs WHERE request_id = $1",
+        [input.requestId]
+      );
+      return mapUsageLogRow(existing.rows[0]!);
+    });
   }
 
   async listUsageLogs(query: {
@@ -514,6 +794,7 @@ export class QuotaUsageService {
     range?: UsageTimeRange;
     from?: string;
     to?: string;
+    now?: Date;
     limit?: number;
     offset?: number;
   }): Promise<{ items: UsageLogRecord[]; total: number }> {
@@ -552,7 +833,9 @@ export class QuotaUsageService {
       const { fromIso, toIso } = resolveUsageTimeWindow({
         range: query.range,
         from: query.from,
-        to: query.to
+        to: query.to,
+        timezone: query.timezone,
+        now: query.now
       });
       params.push(fromIso, toIso);
       clauses.push(
@@ -620,14 +903,23 @@ export class QuotaUsageService {
       range?: UsageTimeRange;
       from?: string;
       to?: string;
+      timezone?: string;
       userId?: string;
       workspaceId?: string;
+      now?: Date;
     } = {}
   ): Promise<UsageDashboardStats> {
-    const { range, fromIso, toIso: toIsoStr } = resolveUsageTimeWindow({
+    const {
+      range,
+      fromIso,
+      toIso: toIsoStr,
+      timezone
+    } = resolveUsageTimeWindow({
       range: opts.range ?? "7d",
       from: opts.from,
-      to: opts.to
+      to: opts.to,
+      timezone: opts.timezone,
+      now: opts.now
     });
 
     const clauses = [
@@ -648,6 +940,8 @@ export class QuotaUsageService {
     const whereSql = `WHERE ${clauses.join(" AND ")}`;
 
     const totals = await this.aggregateTotals(whereSql, params);
+    const byDayParams = [...params, timezone];
+    const tzParam = `$${byDayParams.length}`;
 
     const [byUserRes, byModelRes, byDayRes] = await Promise.all([
       this.db.query<{ key: string; label: string; requests: unknown; total_tokens: unknown; cost_usd: unknown }>(
@@ -676,15 +970,15 @@ export class QuotaUsageService {
         params
       ),
       this.db.query<{ key: string; requests: unknown; total_tokens: unknown; cost_usd: unknown }>(
-        `SELECT TO_CHAR(DATE_TRUNC('day', l.created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS key,
+        `SELECT TO_CHAR((l.created_at AT TIME ZONE ${tzParam}::text)::date, 'YYYY-MM-DD') AS key,
                 COUNT(*)::int AS requests,
                 COALESCE(SUM(l.total_tokens), 0)::bigint AS total_tokens,
                 COALESCE(SUM(l.cost_usd), 0)::numeric AS cost_usd
          FROM cc_llm_usage_logs l
          ${whereSql}
-         GROUP BY DATE_TRUNC('day', l.created_at AT TIME ZONE 'UTC')
+         GROUP BY (l.created_at AT TIME ZONE ${tzParam}::text)::date
          ORDER BY key ASC`,
-        params
+        byDayParams
       )
     ]);
 
@@ -811,9 +1105,10 @@ export class QuotaUsageService {
     };
   }
 
-  async getAdminOverview(orgId: string): Promise<AdminOverviewStats> {
-    const todayStart = periodStartIso("daily");
-    const monthStart = periodStartIso("monthly");
+  async getAdminOverview(orgId: string, opts: { timezone?: string } = {}): Promise<AdminOverviewStats> {
+    const now = new Date();
+    const todayStart = startOfDayInTimeZone(now, opts.timezone).toISOString();
+    const monthStart = startOfMonthInTimeZone(now, opts.timezone).toISOString();
 
     const [usersRes, sessRes, wsRes, todayUsage, monthUsage, healthRes, quotas] = await Promise.all([
       this.db.query<{ active_cnt: unknown; total_cnt: unknown }>(
