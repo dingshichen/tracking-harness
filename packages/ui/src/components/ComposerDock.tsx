@@ -7,7 +7,7 @@ import React, {
 } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
-import { Paperclip } from "lucide-react";
+import { Paperclip, Plus } from "lucide-react";
 import {
   getEnabledModels,
   normalizePermissionMode,
@@ -1035,9 +1035,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   setSubMenuFocused(false);
                 }
               }}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover bg-elevated border border-subtle text-fg"
             >
-              +
+              <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
 

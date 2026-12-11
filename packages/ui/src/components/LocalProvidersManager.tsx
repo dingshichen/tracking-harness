@@ -100,7 +100,6 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     modelCatalogSyncing,
     loadModelCatalog,
     syncModelCatalog,
-    setActiveModel,
     upsertProvider,
     deleteProvider,
     toggleProviderEnabled,
@@ -753,7 +752,6 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                       <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
                       {filteredModels.map((m) => {
                         const isEnabled = m.enabled !== false;
-                        const isActive = settings.activeModelId === m.id;
                         const effortOptions: ReasoningEffort[] =
                           m.supportedReasoningEfforts && m.supportedReasoningEfforts.length > 0
                             ? m.supportedReasoningEfforts
@@ -791,47 +789,28 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                             </label>
 
                             <div className="flex shrink-0 items-center gap-1.5">
-                              {isEnabled && (
-                                <>
-                                  {m.supportsReasoning && (
-                                    <Select
-                                      aria-label={`${m.model} 推理深度`}
-                                      surface="sidebar"
-                                      controlSize="xs"
-                                      alignWidth="content"
-                                      value={
-                                        effortOptions.includes(m.reasoningEffort)
-                                          ? m.reasoningEffort
-                                          : effortOptions[effortOptions.length - 1]
-                                      }
-                                      onValueChange={(val) =>
-                                        void updateModelConfig(m.id, {
-                                          reasoningEffort: val as ReasoningEffort
-                                        })
-                                      }
-                                      className="py-0.5"
-                                      options={effortOptions.map((eff) => ({
-                                        value: eff,
-                                        label: formatReasoningEffortLabel(eff)
-                                      }))}
-                                    />
-                                  )}
-                                  {isActive ? (
-                                    <span className="flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent">
-                                      <Check className="h-2.5 w-2.5" />
-                                      <span>使用中</span>
-                                    </span>
-                                  ) : (
-                                    <Button
-                                      variant="ghost"
-                                      size="xs"
-                                      onClick={() => void setActiveModel(m.id)}
-                                      className="px-1.5 py-0.5 text-[10px] font-normal"
-                                    >
-                                      使用
-                                    </Button>
-                                  )}
-                                </>
+                              {isEnabled && m.supportsReasoning && (
+                                <Select
+                                  aria-label={`${m.model} 推理深度`}
+                                  surface="sidebar"
+                                  controlSize="xs"
+                                  alignWidth="content"
+                                  value={
+                                    effortOptions.includes(m.reasoningEffort)
+                                      ? m.reasoningEffort
+                                      : effortOptions[effortOptions.length - 1]
+                                  }
+                                  onValueChange={(val) =>
+                                    void updateModelConfig(m.id, {
+                                      reasoningEffort: val as ReasoningEffort
+                                    })
+                                  }
+                                  className="py-0.5"
+                                  options={effortOptions.map((eff) => ({
+                                    value: eff,
+                                    label: formatReasoningEffortLabel(eff)
+                                  }))}
+                                />
                               )}
 
                               <button

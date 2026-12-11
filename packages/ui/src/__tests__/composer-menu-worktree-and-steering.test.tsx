@@ -150,8 +150,13 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     const conversationCol = screen.getByTestId("main-conversation-column");
     const textarea = screen.getByPlaceholderText("输入消息...");
 
-    // 1. 打开 + 菜单：Portal 必须位于 document.body，不在带有 overflow-hidden 的 main-conversation-column 内
-    fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
+    // 1. 打开 + 菜单：按钮应使用居中的 SVG 图标而非文本字符 "+"，且 Portal 必须位于 document.body
+    const plusBtn = screen.getByRole("button", { name: "添加上下文" });
+    expect(plusBtn.textContent).toBe("");
+    const plusSvg = plusBtn.querySelector("svg");
+    expect(plusSvg).toBeTruthy();
+    expect(plusSvg?.getAttribute("class")).toContain("h-4 w-4");
+    fireEvent.click(plusBtn);
     const plusMenu = screen.getByTestId("composer-plus-menu");
     expect(document.body.contains(plusMenu)).toBe(true);
     expect(conversationCol.contains(plusMenu)).toBe(false);
