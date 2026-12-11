@@ -210,7 +210,10 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.click(screen.getByTestId("settings-nav-mcp"));
     fireEvent.click(screen.getByRole("button", { name: "添加连接器" }));
 
-    // 空名称拦截
+    // 空名称拦截，同时确认空环境变量列表不展示自动脱敏讲解 (#501)
+    expect(screen.getByText("暂未配置环境变量")).toBeTruthy();
+    expect(screen.queryByText(/自动脱敏/)).toBeNull();
+    expect(screen.getByRole("button", { name: "添加 MCP 环境变量" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe("连接器名称不能为空。");
     expect(call).not.toHaveBeenCalled();
@@ -223,8 +226,11 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     );
     expect(call).not.toHaveBeenCalled();
 
-    // streamable_http 缺 URL / 非 http(s):// 拦截
+    // streamable_http 缺 URL / 非 http(s):// 拦截，同时确认空请求头列表不展示自动脱敏讲解 (#501)
     selectCustomSelectOption(screen.getByLabelText("MCP 传输方式"), "streamable_http");
+    expect(screen.getByText("暂未配置 HTTP 请求头")).toBeTruthy();
+    expect(screen.queryByText(/自动脱敏/)).toBeNull();
+    expect(screen.getByRole("button", { name: "添加 MCP 请求头" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "保存连接器" }));
     expect(screen.getByTestId("mcp-form-error").textContent).toBe(
       "HTTP / SSE 传输方式必须填写服务器 URL。"

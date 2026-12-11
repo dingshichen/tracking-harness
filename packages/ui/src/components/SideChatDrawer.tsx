@@ -229,10 +229,6 @@ export const SideChatDrawer: React.FC<{
         </div>
       </header>
 
-      <div className="px-3.5 py-1.5 text-[11px] text-fg-muted bg-sidebar">
-        只读继承主线程上下文，追问内容不会写入主对话历史。
-      </div>
-
       <div
         ref={listRef}
         data-testid="side-chat-messages"
@@ -261,11 +257,7 @@ export const SideChatDrawer: React.FC<{
         }}
         className="slim-scroll flex-1 space-y-2.5 overflow-y-auto p-3.5 text-xs"
       >
-        {sideChatMessages.length === 0 ? (
-          <div className="py-12 text-center text-fg-muted">
-            随时发起临时查证或追问，不会干扰当前主任务线程。
-          </div>
-        ) : (
+        {sideChatMessages.length === 0 ? null : (
           sideChatMessages.map((m) => (
             <div
               key={m.id}

@@ -107,6 +107,49 @@ describe("TraceSettingsSection and TraceInspectorPane UI", () => {
     expect(openSettings).toHaveBeenCalledWith("trace");
   });
 
+  it("omits the span click hint when active run has no spans or is still loading (#511)", () => {
+    const emptyRun: TraceRunSummary = {
+      runId: "run_empty_511",
+      sessionId: "sess_511",
+      traceLevel: "summary",
+      status: "completed",
+      userPromptPreview: "Empty run",
+      startedAt: "2026-11-30T10:00:00.000Z",
+      completedAt: "2026-11-30T10:00:01.000Z",
+      totalDurationMs: 1000,
+      activeDurationMs: 1000,
+      waitDurationMs: 0,
+      llmCallCount: 0,
+      llmDurationMs: 0,
+      toolCallCount: 0,
+      toolDurationMs: 0,
+      payloadBytes: 0
+    };
+
+    useHarnessStore.setState({
+      activeSessionId: "sess_511",
+      settings: makeTestSettings(false),
+      traceRuns: [emptyRun],
+      traceSpansByRunId: { run_empty_511: [] },
+      selectedTraceRunId: "run_empty_511",
+      traceLoadingRunId: null,
+      selectTraceRun: vi.fn().mockResolvedValue(undefined),
+      loadTraceRuns: vi.fn().mockResolvedValue(undefined)
+    });
+
+    const { rerender } = render(<TraceInspectorPane />);
+    expect(screen.getByText("暂无步骤明细")).toBeTruthy();
+    expect(screen.queryByText(/点击上方任一执行节点查看详情/)).toBeNull();
+    expect(screen.queryByTestId("trace-span-inspector")).toBeNull();
+
+    act(() => {
+      useHarnessStore.setState({ traceLoadingRunId: "run_empty_511" });
+    });
+    rerender(<TraceInspectorPane />);
+    expect(screen.getByText("正在加载执行步骤...")).toBeTruthy();
+    expect(screen.queryByText(/点击上方任一执行节点查看详情/)).toBeNull();
+  });
+
   it("renders execution waterfall and lazy-loads full prompt details on demand", async () => {
     const run: TraceRunSummary = {
       runId: "run_ui_1",

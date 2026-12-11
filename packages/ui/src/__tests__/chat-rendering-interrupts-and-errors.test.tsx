@@ -2860,10 +2860,10 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 引导条与输入框占位符提示等待上方确认
-    expect(screen.getByTestId("composer-interrupt-guard").textContent).toContain(
-      "等待你在上方回答澄清问题后继续"
-    );
+    // 1. 引导条与输入框占位符提示等待上方确认，不再追加「斜杠命令（/）仍可使用」(#500)
+    const interruptGuard = screen.getByTestId("composer-interrupt-guard");
+    expect(interruptGuard.textContent).toBe("等待你在上方回答澄清问题后继续。");
+    expect(interruptGuard.textContent).not.toContain("斜杠命令");
     const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
     expect(textarea.placeholder).toBe("请先处理上方的待确认提示...");
     const sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;

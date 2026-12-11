@@ -1284,8 +1284,12 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     const skipPinnedCheckbox = screen.getByTestId("auto-archive-skip-pinned-checkbox") as HTMLInputElement;
     const saveBtn = screen.getByTestId("save-auto-archive-btn") as HTMLButtonElement;
     const resetBtn = screen.getByTestId("reset-auto-archive-btn") as HTMLButtonElement;
+    const autoArchiveSection = screen.getByTestId("settings-auto-archive-section");
 
     expect(resetBtn.textContent).toBe("恢复默认归档");
+    expect(autoArchiveSection.textContent).not.toContain("自动移入已归档列表");
+    expect(autoArchiveSection.textContent).not.toContain("取消归档后会刷新活跃时间");
+    expect(autoArchiveSection.textContent).not.toContain("允许范围");
 
     fireEvent.change(daysInput, { target: { value: "0" } });
     expect(screen.getByTestId("auto-archive-days-error")).toBeTruthy();

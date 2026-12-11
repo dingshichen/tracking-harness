@@ -430,11 +430,7 @@ export const TraceInspectorPane: React.FC = () => {
 
           {/* 4. 节点深度检查器（下半区） */}
           <div className="slim-scroll min-h-0 flex-1 overflow-y-auto p-3">
-            {!selectedSpan ? (
-              <div className="py-8 text-center text-[11px] text-fg-muted">
-                点击上方任一执行节点查看详情
-              </div>
-            ) : (
+            {selectedSpan && (
               <div className="space-y-3" data-testid="trace-span-inspector">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-1.5">

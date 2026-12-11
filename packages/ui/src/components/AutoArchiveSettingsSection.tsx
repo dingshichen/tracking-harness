@@ -148,9 +148,6 @@ export const AutoArchiveSettingsSection: React.FC<{
             <Archive className="h-3.5 w-3.5 text-accent" />
             <span>自动归档策略</span>
           </h3>
-          <p className="mt-0.5 text-[11px] text-fg-secondary">
-            超过指定天数无活动的普通对话将在启动或策略保存时自动移入已归档列表，临时会话不参与归档。
-          </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button
@@ -179,7 +176,7 @@ export const AutoArchiveSettingsSection: React.FC<{
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Card variant="sidebar" padding="sm" className="space-y-2">
-          <label className="flex cursor-pointer items-start gap-2.5">
+          <label className="flex cursor-pointer items-center gap-2.5">
             <input
               type="checkbox"
               data-testid="auto-archive-enabled-toggle"
@@ -188,15 +185,10 @@ export const AutoArchiveSettingsSection: React.FC<{
                 setEnabledDraft(e.target.checked);
                 if (feedback) setFeedback(null);
               }}
-              className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+              className="h-3.5 w-3.5 shrink-0 accent-accent"
             />
-            <span className="min-w-0">
-              <span className="block text-xs font-medium text-fg">
-                超过指定天数无活动自动归档
-              </span>
-              <span className="mt-0.5 block text-[11px] text-fg-muted">
-                开启后可随时在侧栏「已归档」中恢复对话，取消归档后会刷新活跃时间避免立即再次归档。
-              </span>
+            <span className="min-w-0 text-xs font-medium text-fg">
+              超过指定天数无活动自动归档
             </span>
           </label>
 
@@ -251,10 +243,6 @@ export const AutoArchiveSettingsSection: React.FC<{
               </span>
             </div>
           </div>
-          <p className="mt-1.5 text-[11px] text-fg-muted">
-            允许范围：{MIN_AUTO_ARCHIVE_DAYS}–{MAX_AUTO_ARCHIVE_DAYS} 天（默认{" "}
-            {DEFAULT_AUTO_ARCHIVE_DAYS} 天）。
-          </p>
           {!isDaysValid && (
             <div
               data-testid="auto-archive-days-error"

@@ -998,4 +998,50 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
       expect(screen.getByTestId("context-sub-summary").textContent).toContain("预留 15k (15%)");
     });
   });
+
+  it("keeps SideChatDrawer header and empty message list quiet without redundant copy (#509)", () => {
+    useHarnessStore.setState({
+      sideChatOpen: true,
+      sideChatMessages: [],
+      sideChatLoading: false,
+      sideChatModelWarning: false,
+      activeSessionId: "sess-quiet-509",
+      settings: {
+        activeModelId: "p-sc::mock-echo",
+        providers: [{ id: "p-sc", name: "Mock Provider", type: "mock", enabled: true, baseUrl: "" }],
+        models: [
+          {
+            id: "p-sc::mock-echo",
+            providerId: "p-sc",
+            provider: "mock",
+            model: "mock-echo",
+            label: "Mock Echo",
+            enabled: true,
+            reasoningEffort: "high",
+            contextWindowTokens: 128_000,
+            maxOutputTokens: 16_384,
+            temperature: 0.2,
+            fallbackModels: []
+          }
+        ],
+        systemInstructions: "",
+        permissionMode: "auto",
+        autocompactThresholdRatio: 0.82,
+        autocompactBufferRatio: 0.15,
+        mcpServers: [],
+        plugins: [],
+        disabledSkillIds: [],
+        disabledMemoryPaths: [],
+        activeGatewayId: "local-daemon",
+        gateways: []
+      }
+    });
+
+    render(<SideChatDrawer />);
+
+    expect(screen.getByTestId("side-chat-title").textContent).toBe("侧边对话");
+    expect(screen.queryByText(/只读继承主线程上下文/)).toBeNull();
+    expect(screen.queryByText(/随时发起临时查证或追问/)).toBeNull();
+    expect(screen.getByTestId("side-chat-messages").children.length).toBe(0);
+  });
 });
