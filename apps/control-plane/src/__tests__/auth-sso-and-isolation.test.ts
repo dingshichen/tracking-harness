@@ -1254,6 +1254,143 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
     expect(dayLogs.items.map((i) => i.requestId)).toEqual(["req-hm-1"]);
   }, 20_000);
 
+  it("/api/me/usage 根据 range (today / 7d / 30d / custom) 同步过滤请求列表，且不干扰 /api/me/usage/logs 按日查询 (#492)", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-492-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: "range-owner@acme.dev",
+          displayName: "Range Owner",
+          password: "AdminPassword123!",
+          orgName: "Range Org"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const peerRes = await fetch(`${baseUrl}/api/admin/users`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        email: "range-peer@acme.dev",
+        displayName: "Range Peer",
+        password: "MemberPassword123!",
+        orgRole: "member"
+      })
+    });
+    expect(peerRes.status).toBe(201);
+    const peerMember = (await peerRes.json()) as { userId: string };
+
+    const now = new Date();
+    const todayStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0);
+    const todayTs = new Date(Math.max(todayStartMs, now.getTime() - 1000)).toISOString();
+    const threeDaysAgoTs = new Date(todayStartMs - 2 * 24 * 3600 * 1000 - 3600 * 1000).toISOString();
+    const fifteenDaysAgoTs = new Date(now.getTime() - 15 * 24 * 3600 * 1000).toISOString();
+    const fortyFiveDaysAgoTs = new Date(now.getTime() - 45 * 24 * 3600 * 1000).toISOString();
+
+    await cp.db.query(
+      `INSERT INTO cc_llm_usage_logs
+       (id, request_id, org_id, user_id, workspace_id, provider_id, model_id, provider_type, model_key, billing_source, call_source,
+        input_tokens, output_tokens, cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, http_status, status, created_at)
+       VALUES
+         ('r492-today', 'req-492-today', $1, $2, 'ws-1', 'p1', 'm-today', 'openai', 'gpt-today', 'org', 'interactive', 100, 50, 0, 0, 150, 0.01, 100, 200, 'ok', $4),
+         ('r492-today-quota', 'req-492-today-quota', $1, $2, 'ws-1', 'p1', 'm-today', 'openai', 'gpt-today-rejected', 'org', 'interactive', 0, 0, 0, 0, 0, 0, 12, 402, 'quota_rejected', $4),
+         ('r492-3d', 'req-492-3d', $1, $2, 'ws-1', 'p1', 'm-3d', 'openai', 'gpt-3d', 'org', 'interactive', 200, 100, 0, 0, 300, 0.02, 110, 200, 'ok', $5),
+         ('r492-15d', 'req-492-15d', $1, $2, 'ws-1', 'p1', 'm-15d', 'openai', 'gpt-15d', 'org', 'interactive', 300, 100, 0, 0, 400, 0.03, 120, 200, 'ok', $6),
+         ('r492-45d', 'req-492-45d', $1, $2, 'ws-1', 'p1', 'm-45d', 'openai', 'gpt-45d', 'org', 'interactive', 400, 100, 0, 0, 500, 0.04, 130, 200, 'ok', $7),
+         ('r492-peer-today', 'req-492-peer-today', $1, $3, 'ws-1', 'p1', 'm-peer', 'openai', 'gpt-peer-secret', 'org', 'interactive', 900, 100, 0, 0, 1000, 0.1, 100, 200, 'ok', $4)`,
+      [boot.activeOrg.id, boot.user.id, peerMember.userId, todayTs, threeDaysAgoTs, fifteenDaysAgoTs, fortyFiveDaysAgoTs]
+    );
+
+    // 1. range=today: dashboard.byModel 仅含今日可计费模型，logs 仅含本人今日正常与 quota_rejected 记录
+    const todayRes = await fetch(`${baseUrl}/api/me/usage?range=today`, {
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    expect(todayRes.status).toBe(200);
+    const todayData = (await todayRes.json()) as {
+      dashboard: UsageDashboardStats;
+      logs: Array<{ requestId: string; modelKey: string }>;
+    };
+    expect(todayData.dashboard.byModel.map((m) => m.label)).toEqual(["gpt-today"]);
+    expect(new Set(todayData.logs.map((l) => l.requestId))).toEqual(
+      new Set(["req-492-today", "req-492-today-quota"])
+    );
+
+    // 2. range=7d: 包含今日与 3 天前，不含 15 天前、45 天前或他人记录
+    const sevenDaysRes = await fetch(`${baseUrl}/api/me/usage?range=7d`, {
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    expect(sevenDaysRes.status).toBe(200);
+    const sevenDaysData = (await sevenDaysRes.json()) as {
+      dashboard: UsageDashboardStats;
+      logs: Array<{ requestId: string }>;
+    };
+    expect(new Set(sevenDaysData.logs.map((l) => l.requestId))).toEqual(
+      new Set(["req-492-today", "req-492-today-quota", "req-492-3d"])
+    );
+    expect(new Set(sevenDaysData.dashboard.byModel.map((m) => m.label))).toEqual(
+      new Set(["gpt-today", "gpt-3d"])
+    );
+
+    // 3. range=30d: 包含今日、3 天前、15 天前，不含 45 天前
+    const thirtyDaysRes = await fetch(`${baseUrl}/api/me/usage?range=30d`, {
+      headers: { Authorization: `Bearer ${boot.accessToken}` }
+    });
+    expect(thirtyDaysRes.status).toBe(200);
+    const thirtyDaysData = (await thirtyDaysRes.json()) as {
+      dashboard: UsageDashboardStats;
+      logs: Array<{ requestId: string }>;
+    };
+    expect(new Set(thirtyDaysData.logs.map((l) => l.requestId))).toEqual(
+      new Set(["req-492-today", "req-492-today-quota", "req-492-3d", "req-492-15d"])
+    );
+    expect(new Set(thirtyDaysData.dashboard.byModel.map((m) => m.label))).toEqual(
+      new Set(["gpt-today", "gpt-3d", "gpt-15d"])
+    );
+
+    // 4. range=custom: dashboard 与 logs 均按自定义时间窗口过滤
+    const customFrom = new Date(now.getTime() - 20 * 24 * 3600 * 1000).toISOString();
+    const customTo = new Date(now.getTime() - 10 * 24 * 3600 * 1000).toISOString();
+    const customRes = await fetch(
+      `${baseUrl}/api/me/usage?range=custom&from=${encodeURIComponent(customFrom)}&to=${encodeURIComponent(customTo)}`,
+      { headers: { Authorization: `Bearer ${boot.accessToken}` } }
+    );
+    expect(customRes.status).toBe(200);
+    const customData = (await customRes.json()) as {
+      dashboard: UsageDashboardStats;
+      logs: Array<{ requestId: string }>;
+    };
+    expect(customData.dashboard.byModel.map((m) => m.label)).toEqual(["gpt-15d"]);
+    expect(customData.logs.map((l) => l.requestId)).toEqual(["req-492-15d"]);
+
+    // 5. 按日热力图明细接口仍独立返回 45 天前当日记录
+    const oldDateKey = fortyFiveDaysAgoTs.slice(0, 10);
+    const oldDateRes = await fetch(
+      `${baseUrl}/api/me/usage/logs?date=${oldDateKey}&tz=UTC`,
+      { headers: { Authorization: `Bearer ${boot.accessToken}` } }
+    );
+    expect(oldDateRes.status).toBe(200);
+    const oldDateData = (await oldDateRes.json()) as {
+      items: Array<{ requestId: string }>;
+      total: number;
+    };
+    expect(oldDateData.total).toBe(1);
+    expect(oldDateData.items.map((i) => i.requestId)).toEqual(["req-492-45d"]);
+  }, 20_000);
+
   it("applies 0029_auth_refresh_token_rotation.sql statically, idempotently, and backfills existing sessions (#458)", async () => {
     const migrationsDir = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),

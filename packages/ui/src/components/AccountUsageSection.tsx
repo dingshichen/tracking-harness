@@ -718,13 +718,16 @@ export const AccountUsageSection: React.FC<{
               <div className="flex items-center gap-2">
                 {(selectedHeatmapDate
                   ? selectedDateLogsLoading || displayedLogs.length > 0
-                  : myUsageLogs.length > 0) && (
-                  <span className="font-code text-[10.5px] text-fg-muted">
+                  : displayedLogs.length > 0) && (
+                  <span
+                    data-testid="gateway-usage-logs-count"
+                    className="font-code text-[10.5px] text-fg-muted"
+                  >
                     {selectedHeatmapDate
                       ? selectedDateLogsLoading
                         ? "加载中..."
                         : `${displayedLogs.length} 条`
-                      : `最近 ${myUsageLogs.length} 条`}
+                      : `最近 ${displayedLogs.length} 条`}
                   </span>
                 )}
                 {selectedHeatmapDate && (

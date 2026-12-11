@@ -119,6 +119,46 @@ function periodStartIso(period: QuotaPeriod): string {
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+type UsageTimeRange = "today" | "7d" | "30d" | "custom";
+
+/**
+ * 统一解析用量统计与请求明细的时间范围窗口，确保模型聚合与请求列表使用完全一致的起止边界。
+ * @author ding.shichen
+ */
+function resolveUsageTimeWindow(opts: {
+  range?: UsageTimeRange;
+  from?: string;
+  to?: string;
+  now?: Date;
+}): { range: UsageTimeRange; fromIso: string; toIso: string } {
+  const range: UsageTimeRange = opts.range ?? "7d";
+  const now = opts.now ?? new Date();
+  const toDate = opts.to ? new Date(opts.to) : now;
+  if (Number.isNaN(toDate.getTime())) {
+    throw new HttpError(400, "VALIDATION_ERROR", "结束时间参数无效。");
+  }
+
+  let fromDate: Date;
+  if (range === "custom" && opts.from) {
+    fromDate = new Date(opts.from);
+    if (Number.isNaN(fromDate.getTime())) {
+      throw new HttpError(400, "VALIDATION_ERROR", "起始时间参数无效。");
+    }
+  } else if (range === "today") {
+    fromDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0));
+  } else if (range === "30d") {
+    fromDate = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
+  } else {
+    fromDate = new Date(now.getTime() - 7 * 24 * 3600 * 1000);
+  }
+
+  return {
+    range,
+    fromIso: fromDate.toISOString(),
+    toIso: toDate.toISOString()
+  };
+}
+
 /**
  * 计入配额与用量汇总的流水筛选条件：
  * 正常完成（status = 'ok'）始终计入；
@@ -471,6 +511,9 @@ export class QuotaUsageService {
     query?: string;
     date?: string;
     timezone?: string;
+    range?: UsageTimeRange;
+    from?: string;
+    to?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: UsageLogRecord[]; total: number }> {
@@ -505,6 +548,33 @@ export class QuotaUsageService {
       clauses.push(
         `l.created_at >= ((${dateParam}::text)::date::timestamp AT TIME ZONE ${tzParam}::text) AND l.created_at < (((${dateParam}::text)::date + INTERVAL '1 day')::timestamp AT TIME ZONE ${tzParam}::text)`
       );
+    } else if (query.range) {
+      const { fromIso, toIso } = resolveUsageTimeWindow({
+        range: query.range,
+        from: query.from,
+        to: query.to
+      });
+      params.push(fromIso, toIso);
+      clauses.push(
+        `l.created_at >= $${params.length - 1}::timestamptz AND l.created_at <= $${params.length}::timestamptz`
+      );
+    } else {
+      if (query.from) {
+        const fromDate = new Date(query.from);
+        if (Number.isNaN(fromDate.getTime())) {
+          throw new HttpError(400, "VALIDATION_ERROR", "起始时间参数无效。");
+        }
+        params.push(fromDate.toISOString());
+        clauses.push(`l.created_at >= $${params.length}::timestamptz`);
+      }
+      if (query.to) {
+        const toDate = new Date(query.to);
+        if (Number.isNaN(toDate.getTime())) {
+          throw new HttpError(400, "VALIDATION_ERROR", "结束时间参数无效。");
+        }
+        params.push(toDate.toISOString());
+        clauses.push(`l.created_at <= $${params.length}::timestamptz`);
+      }
     }
     if (query.query?.trim()) {
       params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
@@ -547,30 +617,18 @@ export class QuotaUsageService {
   async getUsageDashboard(
     orgId: string,
     opts: {
-      range?: "today" | "7d" | "30d" | "custom";
+      range?: UsageTimeRange;
       from?: string;
       to?: string;
       userId?: string;
       workspaceId?: string;
     } = {}
   ): Promise<UsageDashboardStats> {
-    const range = opts.range ?? "7d";
-    const now = new Date();
-    let fromDate: Date;
-    let toDate: Date = opts.to ? new Date(opts.to) : now;
-
-    if (range === "custom" && opts.from) {
-      fromDate = new Date(opts.from);
-    } else if (range === "today") {
-      fromDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0));
-    } else if (range === "30d") {
-      fromDate = new Date(now.getTime() - 30 * 24 * 3600 * 1000);
-    } else {
-      fromDate = new Date(now.getTime() - 7 * 24 * 3600 * 1000);
-    }
-
-    const fromIso = fromDate.toISOString();
-    const toIsoStr = toDate.toISOString();
+    const { range, fromIso, toIso: toIsoStr } = resolveUsageTimeWindow({
+      range: opts.range ?? "7d",
+      from: opts.from,
+      to: opts.to
+    });
 
     const clauses = [
       "l.org_id = $1",
