@@ -622,6 +622,9 @@ describe("Control Center auth, BYOK providers & workspace sidebar", () => {
       const webSection = screen.getByTestId("control-center-providers-section");
       expect(within(webSection).getByTestId("org-model-item-org-m-1")).toBeTruthy();
       expect(within(webSection).getByText("GPT-4o Corp")).toBeTruthy();
+      // 组织托管模型在设置页仅做只读展示，不提供「使用」切换按钮或「使用中」徽章
+      expect(within(webSection).queryByRole("button", { name: "使用" })).toBeNull();
+      expect(within(webSection).queryByText("使用中")).toBeNull();
       expect(within(webSection).queryByTestId("local-custom-providers-section")).toBeNull();
       expect(within(webSection).queryByRole("button", { name: /Add Custom Provider/i })).toBeNull();
 

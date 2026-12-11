@@ -999,7 +999,9 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
       expect(within(card).getByLabelText("启用自定义模型 gpt-4o")).toBeTruthy();
     });
     expect(within(card).queryByLabelText("启用自定义模型 gpt-4.1-mini")).toBeNull();
-    expect(within(card).getByText("使用中")).toBeTruthy();
+    // 设置页「模型与供应商」仅展示模型配置，不渲染切换使用的按钮或「使用中」标签（切换统一在对话输入栏完成）
+    expect(within(card).queryByRole("button", { name: "使用" })).toBeNull();
+    expect(within(card).queryByText("使用中")).toBeNull();
 
     // 4. 点击「+ 新增模型」通过弹窗添加自定义模型
     fireEvent.click(within(card).getByTestId("provider-add-model-btn-local_prov_416"));

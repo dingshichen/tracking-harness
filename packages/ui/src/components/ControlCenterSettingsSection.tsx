@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, ChevronRight, Globe, Shield } from "lucide-react";
+import { ChevronRight, Globe, Shield } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { ModelCapabilityBadges } from "./ModelMetadataPanel.js";
 import { LocalProvidersManager } from "./LocalProvidersManager.js";
@@ -19,8 +19,7 @@ export const ControlCenterProvidersSection: React.FC<{
     settings,
     effectiveCatalog,
     myUsageDashboard,
-    openSettings,
-    setActiveModel
+    openSettings
   } = useHarnessStore();
 
   const isLocalDaemon = executionMode === "local-daemon";
@@ -60,57 +59,38 @@ export const ControlCenterProvidersSection: React.FC<{
           <p className="text-[11px] text-fg-muted">暂无组织模型</p>
         ) : (
           <div className="space-y-1.5">
-            {orgModels.map((m) => {
-              const isActive = settings?.activeModelId === m.id;
-              return (
-                <div
-                  key={m.id}
-                  data-testid={`org-model-item-${m.id}`}
-                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-sidebar border border-subtle"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate font-medium">{m.label}</span>
-                      <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                      >
-                        {m.providerName} · 组织网关
-                      </span>
-                    </div>
-                    <div className="font-code truncate text-[10px] text-fg-muted">
-                      {m.modelKey}
-                      {m.supportsReasoning ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
-                    </div>
-                    <div className="mt-1">
-                      <ModelCapabilityBadges
-                        supportsVision={m.supportsVision}
-                        contextWindowTokens={m.contextWindowTokens}
-                        maxOutputTokens={m.maxOutputTokens}
-                        supportsReasoning={m.supportsReasoning}
-                        supportedReasoningEfforts={m.supportedReasoningEfforts}
-                        catalogModelId={m.catalogModelId}
-                      />
-                    </div>
-                  </div>
-                  {isActive ? (
+            {orgModels.map((m) => (
+              <div
+                key={m.id}
+                data-testid={`org-model-item-${m.id}`}
+                className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 bg-sidebar border border-subtle"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium">{m.label}</span>
                     <span
-                      className="flex shrink-0 items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium bg-accent-soft text-accent"
+                      className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
                     >
-                      <Check className="h-3 w-3" />
-                      <span>使用中</span>
+                      {m.providerName} · 组织网关
                     </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void setActiveModel(m.id)}
-                      className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] hover:bg-hover bg-elevated text-fg-secondary"
-                    >
-                      使用
-                    </button>
-                  )}
+                  </div>
+                  <div className="font-code truncate text-[10px] text-fg-muted">
+                    {m.modelKey}
+                    {m.supportsReasoning ? ` · ${formatReasoningEffortLabel(m.reasoningEffort)}` : ""}
+                  </div>
+                  <div className="mt-1">
+                    <ModelCapabilityBadges
+                      supportsVision={m.supportsVision}
+                      contextWindowTokens={m.contextWindowTokens}
+                      maxOutputTokens={m.maxOutputTokens}
+                      supportsReasoning={m.supportsReasoning}
+                      supportedReasoningEfforts={m.supportedReasoningEfforts}
+                      catalogModelId={m.catalogModelId}
+                    />
+                  </div>
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
         )}
       </section>
