@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import {
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
@@ -95,6 +95,8 @@ export const PolicyView: React.FC<{
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resourcesOpen, setResourcesOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const toast = useAdminToast();
 
   const applyOrgSnapshot = (data: OrganizationSummary) => {
@@ -220,9 +222,16 @@ export const PolicyView: React.FC<{
     ? defaultMode
     : (visibleAllowedModes[0] ?? "auto");
 
+  const resourcesSummary = `运行上限 ${maxRunning} · 保留上限 ${maxSandboxes} · 保留 ${retentionDays} 天 · 闲置 ${idleTimeoutMinutes} 分钟`;
+  const trimmedImage = sandboxImage.trim();
+  const trimmedPrefix = prefix.trim();
+  const advancedSummary = `沙箱镜像 ${trimmedImage || "未配置"} · ${
+    trimmedPrefix ? `已配置前置提示词（${trimmedPrefix.length} 字）` : "未配置前置提示词"
+  }`;
+
   return (
     <div className="space-y-4" data-testid="admin-policy-view">
-      <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
+      {!org && <h1 className="font-editorial text-xl font-semibold">安全策略</h1>}
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
@@ -232,27 +241,28 @@ export const PolicyView: React.FC<{
 
       {org && (
         <form onSubmit={(e) => void handleSave(e)} className="space-y-4 text-xs">
-          {canWrite && (
+          <div className="sticky top-0 z-20 -mx-1 bg-canvas px-1 py-1">
             <div
-              className="sticky top-0 z-20 -mx-1 px-1 py-1 bg-canvas"
+              data-testid="policy-save-bar"
+              className={
+                canWrite && isDirty
+                  ? "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent bg-elevated px-4 py-2.5 shadow-popover transition-colors"
+                  : "flex flex-wrap items-center justify-between gap-3 py-0.5 transition-colors"
+              }
             >
-              <div
-                data-testid="policy-save-bar"
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 transition-colors bg-elevated border ${
-                  isDirty ? "border-accent shadow-popover" : "border-subtle shadow-xs"
-                }`}
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  {isDirty ? (
-                    <>
-                      <StatusBadge tone="warn" label="存在未保存变更" />
-                      <span data-testid="policy-unsaved-notice" className="text-fg-secondary">
-                        策略草稿尚未保存，点击右侧「保存组织策略」后同步生效
-                      </span>
-                    </>
-                  ) : null}
-                </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+                <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
+                {canWrite && isDirty && (
+                  <>
+                    <StatusBadge tone="warn" label="存在未保存变更" />
+                    <span data-testid="policy-unsaved-notice" className="text-fg-secondary">
+                      策略草稿尚未保存，点击右侧「保存组织策略」后同步生效
+                    </span>
+                  </>
+                )}
+              </div>
 
+              {canWrite && (
                 <div className="flex shrink-0 items-center gap-2">
                   {isDirty && (
                     <button
@@ -260,7 +270,7 @@ export const PolicyView: React.FC<{
                       disabled={saving}
                       data-testid="policy-discard-btn"
                       onClick={handleDiscard}
-                      className="flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-medium hover:bg-hover disabled:opacity-50 bg-sidebar text-fg border border-subtle"
+                      className="flex items-center gap-1.5 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 font-medium text-fg hover:bg-hover disabled:opacity-50"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       <span>放弃修改</span>
@@ -269,17 +279,17 @@ export const PolicyView: React.FC<{
                   <button
                     type="submit"
                     disabled={saving || !isDirty}
-                    className="flex items-center gap-1.5 rounded-xl px-4 py-1.5 font-medium text-on-solid transition-opacity disabled:opacity-45 bg-accent"
+                    className="flex items-center gap-1.5 rounded-xl bg-accent px-4 py-1.5 font-medium text-on-solid transition-opacity disabled:opacity-45"
                   >
                     <Save className="h-3.5 w-3.5" />
                     <span>{saving ? "保存中..." : "保存组织策略"}</span>
                   </button>
                 </div>
-              </div>
+              )}
             </div>
-          )}
+          </div>
 
-          <PanelCard title="组织全局安全基线">
+          <PanelCard title="权限与工具" data-testid="policy-section-permissions">
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <div>
@@ -452,8 +462,43 @@ export const PolicyView: React.FC<{
                   </div>
                 )}
               </div>
+            </div>
+          </PanelCard>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4">
+          <PanelCard
+            data-testid="policy-section-resources"
+            headerNoMargin={!resourcesOpen}
+            header={
+              <button
+                type="button"
+                data-testid="policy-section-resources-toggle"
+                aria-expanded={resourcesOpen}
+                aria-controls="policy-section-resources-panel"
+                onClick={() => setResourcesOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-3 text-left"
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-sm font-semibold text-fg">资源与保留</span>
+                  <span
+                    data-testid="policy-section-resources-summary"
+                    className="font-code text-[11px] font-normal text-fg-muted"
+                  >
+                    {resourcesSummary}
+                  </span>
+                </div>
+                {resourcesOpen ? (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                )}
+              </button>
+            }
+          >
+            {resourcesOpen && (
+              <div
+                id="policy-section-resources-panel"
+                className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-4"
+              >
                 <div>
                   <label
                     htmlFor="org-policy-max-running"
@@ -468,9 +513,9 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={maxRunning}
                     onChange={(e) => {
-                                        setMaxRunning(Number(e.target.value));
+                      setMaxRunning(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -487,9 +532,9 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={maxSandboxes}
                     onChange={(e) => {
-                                        setMaxSandboxes(Number(e.target.value));
+                      setMaxSandboxes(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -506,9 +551,9 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={retentionDays}
                     onChange={(e) => {
-                                        setRetentionDays(Number(e.target.value));
+                      setRetentionDays(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
                   />
                 </div>
                 <div>
@@ -528,50 +573,84 @@ export const PolicyView: React.FC<{
                     onChange={(e) => {
                       setIdleTimeoutMinutes(Number(e.target.value));
                     }}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
                   />
                 </div>
               </div>
+            )}
+          </PanelCard>
 
-              <div>
-                <label
-                  htmlFor="org-policy-sandbox-image"
-                  className="mb-1 block font-medium text-fg-secondary"
-                >
-                  默认沙箱容器镜像
-                </label>
-                <input
-                  id="org-policy-sandbox-image"
-                  type="text"
-                  disabled={!canWrite}
-                  value={sandboxImage}
-                  onChange={(e) => {
-                    setSandboxImage(e.target.value);
-                  }}
-                  className="font-code w-full rounded-xl px-3 py-2 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                />
-              </div>
+          <PanelCard
+            data-testid="policy-section-advanced"
+            headerNoMargin={!advancedOpen}
+            header={
+              <button
+                type="button"
+                data-testid="policy-section-advanced-toggle"
+                aria-expanded={advancedOpen}
+                aria-controls="policy-section-advanced-panel"
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-3 text-left"
+              >
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                  <span className="text-sm font-semibold text-fg">高级</span>
+                  <span
+                    data-testid="policy-section-advanced-summary"
+                    className="font-code text-[11px] font-normal text-fg-muted"
+                  >
+                    {advancedSummary}
+                  </span>
+                </div>
+                {advancedOpen ? (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                )}
+              </button>
+            }
+          >
+            {advancedOpen && (
+              <div id="policy-section-advanced-panel" className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="org-policy-sandbox-image"
+                    className="mb-1 block font-medium text-fg-secondary"
+                  >
+                    默认沙箱容器镜像
+                  </label>
+                  <input
+                    id="org-policy-sandbox-image"
+                    type="text"
+                    disabled={!canWrite}
+                    value={sandboxImage}
+                    onChange={(e) => {
+                      setSandboxImage(e.target.value);
+                    }}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                  />
+                </div>
 
-              <div>
-                <label
-                  htmlFor="org-policy-system-prefix"
-                  className="mb-1 block font-medium text-fg-secondary"
-                >
-                  组织强制前置系统提示词约束
-                </label>
-                <textarea
-                  id="org-policy-system-prefix"
-                  rows={4}
-                  disabled={!canWrite}
-                  value={prefix}
-                  onChange={(e) => {
-                                    setPrefix(e.target.value);
-                  }}
-                  placeholder="例如：始终遵守公司安全红线，禁止外发未授权源码..."
-                  className="w-full rounded-xl p-3 outline-none disabled:opacity-60 bg-composer border border-subtle"
-                />
+                <div>
+                  <label
+                    htmlFor="org-policy-system-prefix"
+                    className="mb-1 block font-medium text-fg-secondary"
+                  >
+                    组织强制前置系统提示词约束
+                  </label>
+                  <textarea
+                    id="org-policy-system-prefix"
+                    rows={4}
+                    disabled={!canWrite}
+                    value={prefix}
+                    onChange={(e) => {
+                      setPrefix(e.target.value);
+                    }}
+                    placeholder="例如：始终遵守公司安全红线，禁止外发未授权源码..."
+                    className="w-full rounded-xl border border-subtle bg-composer p-3 outline-none disabled:opacity-60"
+                  />
+                </div>
               </div>
-            </div>
+            )}
           </PanelCard>
         </form>
       )}

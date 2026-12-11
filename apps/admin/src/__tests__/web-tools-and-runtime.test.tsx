@@ -319,6 +319,11 @@ describe("apps/admin web tools, runtime & overview", () => {
       expect(chip.className).toContain("cursor-pointer");
     }
 
+    // 展开高级参数分区后核对 6 项输入均绑定 bg-composer 表面令牌 (#557)
+    const advancedToggle = within(view).getByTestId("web-tools-advanced-toggle");
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(advancedToggle);
+    expect(advancedToggle.getAttribute("aria-expanded")).toBe("true");
     for (const labelRe of [
       /默认返回条数/,
       /默认本地化地区\/IP/,
@@ -376,13 +381,14 @@ describe("apps/admin web tools, runtime & overview", () => {
     fireEvent.click(addBtn);
     expect(within(view).getByText("添加联网供应商")).toBeTruthy();
 
-    // 管理员态 3 个策略开关保持 cursor-pointer
-    for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
-      const checkbox = within(view).getByLabelText(labelRe) as HTMLInputElement;
-      const labelEl = checkbox.closest("label");
-      expect(labelEl?.className).toContain("cursor-pointer");
-      expect(labelEl?.className).not.toContain("cursor-default");
-      expect(labelEl?.className).not.toContain("opacity-75");
+    // 管理员态 3 个策略开关保持 cursor-pointer (#552 使用 Switch 原语)
+    for (const testId of ["web-tools-enabled-toggle", "web-tools-search-toggle", "web-tools-fetch-toggle"]) {
+      const cardEl = within(view).getByTestId(testId);
+      const sw = within(cardEl).getByRole("switch") as HTMLButtonElement;
+      expect(sw.disabled).toBe(false);
+      expect(cardEl.className).toContain("cursor-pointer");
+      expect(cardEl.className).not.toContain("cursor-default");
+      expect(cardEl.className).not.toContain("opacity-75");
     }
 
     // 3. auditor 只读模式下 3 个开关与回退芯片切换为 cursor-default opacity-75 且写操作不可见
@@ -420,13 +426,13 @@ describe("apps/admin web tools, runtime & overview", () => {
     await screen.findByTestId("web-tool-provider-row-wtp-ds-1");
     expect(auditorView.innerHTML).not.toContain("--bg-surface");
 
-    for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
-      const checkbox = within(auditorView).getByLabelText(labelRe) as HTMLInputElement;
-      const labelEl = checkbox.closest("label");
-      expect(checkbox.disabled).toBe(true);
-      expect(labelEl?.className).toContain("cursor-default");
-      expect(labelEl?.className).toContain("opacity-75");
-      expect(labelEl?.className).not.toContain("cursor-pointer");
+    for (const testId of ["web-tools-enabled-toggle", "web-tools-search-toggle", "web-tools-fetch-toggle"]) {
+      const cardEl = within(auditorView).getByTestId(testId);
+      const sw = within(cardEl).getByRole("switch") as HTMLButtonElement;
+      expect(sw.disabled).toBe(true);
+      expect(cardEl.className).toContain("cursor-default");
+      expect(cardEl.className).toContain("opacity-75");
+      expect(cardEl.className).not.toContain("cursor-pointer");
     }
 
     const auditorFallbackChips = within(auditorView)
@@ -552,13 +558,13 @@ describe("apps/admin web tools, runtime & overview", () => {
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("联网工具"));
     const view = await screen.findByTestId("web-tools-view");
 
-    // 1. 总开关关闭时：两个子开关具备禁用视觉降阶（opacity-60 + cursor-not-allowed）与提示
+    // 1. 总开关关闭时：两个子开关使用 Switch (role="switch")，具备禁用视觉降阶（opacity-60 + cursor-not-allowed）与提示 (#552)
     const searchToggleCard = await within(view).findByTestId("web-tools-search-toggle");
     const fetchToggleCard = within(view).getByTestId("web-tools-fetch-toggle");
-    const searchCheckbox = within(searchToggleCard).getByRole("checkbox") as HTMLInputElement;
-    const fetchCheckbox = within(fetchToggleCard).getByRole("checkbox") as HTMLInputElement;
-    expect(searchCheckbox.disabled).toBe(true);
-    expect(fetchCheckbox.disabled).toBe(true);
+    const searchSwitch = within(searchToggleCard).getByRole("switch", { name: "开放网页搜索" }) as HTMLButtonElement;
+    const fetchSwitch = within(fetchToggleCard).getByRole("switch", { name: "开放网页抓取" }) as HTMLButtonElement;
+    expect(searchSwitch.disabled).toBe(true);
+    expect(fetchSwitch.disabled).toBe(true);
     expect(searchToggleCard.className).toContain("opacity-60");
     expect(searchToggleCard.className).toContain("cursor-not-allowed");
     expect(fetchToggleCard.className).toContain("opacity-60");
@@ -572,10 +578,10 @@ describe("apps/admin web tools, runtime & overview", () => {
     const saveCfgBtn = within(statusBar).getByTestId("save-web-tools-config-btn") as HTMLButtonElement;
     expect(saveCfgBtn.disabled).toBe(true);
 
-    const enableCheckbox = within(view).getByLabelText(/启用组织联网工具/) as HTMLInputElement;
-    fireEvent.click(enableCheckbox);
-    expect(searchCheckbox.disabled).toBe(false);
-    expect(fetchCheckbox.disabled).toBe(false);
+    const enableSwitch = within(view).getByRole("switch", { name: "启用组织联网工具" }) as HTMLButtonElement;
+    fireEvent.click(enableSwitch);
+    expect(searchSwitch.disabled).toBe(false);
+    expect(fetchSwitch.disabled).toBe(false);
     expect(searchToggleCard.className).toContain("cursor-pointer");
     expect(searchToggleCard.className).not.toContain("opacity-60");
     expect(searchToggleCard.textContent).not.toContain("需先启用组织联网工具");
@@ -585,9 +591,9 @@ describe("apps/admin web tools, runtime & overview", () => {
     fireEvent.click(within(statusBar).getByTestId("discard-web-tools-config-btn"));
     expect(within(statusBar).queryByTestId("web-tools-config-unsaved-notice")).toBeNull();
     expect(within(statusBar).queryByText("已同步")).toBeNull();
-    expect(searchCheckbox.disabled).toBe(true);
+    expect(searchSwitch.disabled).toBe(true);
 
-    fireEvent.click(enableCheckbox);
+    fireEvent.click(enableSwitch);
     fireEvent.click(saveCfgBtn);
     await waitFor(() => {
       expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存并同步");
@@ -695,11 +701,11 @@ describe("apps/admin web tools, runtime & overview", () => {
     expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
     expect(within(within(auditorView).getByTestId("web-tools-policy-status-bar")).queryByText("已同步")).toBeNull();
 
-    for (const labelRe of [/启用组织联网工具/, /开放网页搜索/, /开放网页抓取/]) {
-      const checkbox = within(auditorView).getByLabelText(labelRe) as HTMLInputElement;
-      const labelEl = checkbox.closest("label");
-      expect(checkbox.disabled).toBe(true);
-      expect(labelEl?.className).toContain("cursor-default");
+    for (const testId of ["web-tools-enabled-toggle", "web-tools-search-toggle", "web-tools-fetch-toggle"]) {
+      const cardEl = within(auditorView).getByTestId(testId);
+      const sw = within(cardEl).getByRole("switch") as HTMLButtonElement;
+      expect(sw.disabled).toBe(true);
+      expect(cardEl.className).toContain("cursor-default");
     }
   });
 

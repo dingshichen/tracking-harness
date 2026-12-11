@@ -1,9 +1,11 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   useShallow
 } from "zustand/react/shallow";
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Plug,
   SlidersHorizontal,
   X
@@ -21,6 +23,9 @@ import {
 import {
   isTicketActivelyRunning
 } from "../../utils/superagent-labels.js";
+import {
+  formatSessionErrorDisplay
+} from "../../utils/session-error.js";
 
 /**
  * 云端 Bot 对话与群聊中的实时思考/执行状态栏（聚合 Router 状态与进行中的 Worker 工单）。
@@ -160,60 +165,95 @@ export const SessionErrorCard: React.FC = () => {
   const sessionError = useHarnessStore((s) => s.sessionError);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearSessionError = useHarnessStore((s) => s.clearSessionError);
+  const [detailOpen, setDetailOpen] = useState(false);
+
+  useEffect(() => {
+    setDetailOpen(false);
+  }, [sessionError?.code, sessionError?.message]);
 
   if (!sessionError) return null;
 
-  const isSendFailure = sessionError.code === "SEND_MESSAGE_ERROR";
-  const titleText = isSendFailure ? "发送消息失败" : "执行失败";
-  const guidanceText = isSendFailure
-    ? "请检查网关连接或模型设置后重新发送。"
-    : "请核对供应商凭据或模型设置，或直接发送消息重试。";
+  const formatted = formatSessionErrorDisplay(sessionError);
 
   return (
     <div
       role="alert"
       data-testid="session-error-card"
-      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl px-4 py-3 text-xs bg-diff-del-bg border border-diff-del-fg text-fg"
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl border border-diff-del-fg bg-diff-del-bg px-4 py-3 text-xs text-fg"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <AlertTriangle
             className="mt-0.5 h-4 w-4 shrink-0 text-diff-del-fg"
             aria-hidden="true"
           />
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-semibold text-diff-del-fg">
-                {titleText}
+                {formatted.title}
               </span>
-              {sessionError.code && (
-                <span
-                  data-testid="session-error-code"
-                  className="font-code rounded-md px-1.5 py-0.5 text-[10px] font-medium bg-elevated border border-subtle text-fg-secondary"
-                >
-                  {sessionError.code}
-                </span>
-              )}
             </div>
             <p
               data-testid="session-error-message"
               className="break-words text-[12.5px] leading-relaxed text-fg"
             >
-              {sessionError.message}
+              {formatted.summary}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <span className="text-[11px] text-fg-secondary">
-                {guidanceText}
+                {formatted.guidance}
               </span>
               <button
                 type="button"
                 onClick={() => openSettings("providers")}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-hover bg-elevated border border-strong text-fg"
+                className="inline-flex items-center gap-1 rounded-lg border border-strong bg-elevated px-2 py-1 text-[11px] font-medium text-fg transition hover:bg-hover"
               >
                 <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                 <span>打开设置</span>
               </button>
+              {formatted.hasDetail && (
+                <button
+                  type="button"
+                  data-testid="session-error-detail-toggle"
+                  aria-expanded={detailOpen}
+                  onClick={() => setDetailOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-fg-secondary transition hover:bg-hover hover:text-fg"
+                >
+                  {detailOpen ? (
+                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>详情</span>
+                </button>
+              )}
             </div>
+            {detailOpen && formatted.hasDetail && (
+              <div
+                data-testid="session-error-detail"
+                className="mt-2 space-y-1.5 rounded-xl border border-subtle bg-elevated/85 px-3 py-2 text-[11px] text-fg-secondary"
+              >
+                {formatted.detailCode && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-fg-muted">错误码：</span>
+                    <code
+                      data-testid="session-error-code"
+                      className="font-code rounded bg-sidebar px-1.5 py-0.5 text-[10.5px] text-fg"
+                    >
+                      {formatted.detailCode}
+                    </code>
+                  </div>
+                )}
+                {formatted.detailMessage && (
+                  <pre
+                    data-testid="session-error-raw-message"
+                    className="font-code max-h-36 overflow-auto whitespace-pre-wrap break-all text-[10.5px] leading-relaxed text-fg-secondary"
+                  >
+                    {formatted.detailMessage}
+                  </pre>
+                )}
+              </div>
+            )}
           </div>
         </div>
         <button
@@ -221,7 +261,7 @@ export const SessionErrorCard: React.FC = () => {
           aria-label="关闭错误提示"
           title="关闭错误提示"
           onClick={clearSessionError}
-          className="shrink-0 rounded-lg p-1 transition hover:bg-hover text-fg-secondary"
+          className="shrink-0 rounded-lg p-1 text-fg-secondary transition hover:bg-hover"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>

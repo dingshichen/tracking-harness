@@ -195,12 +195,17 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect(screen.getByRole("button", { name: "浅色" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
 
-    // 3) 配额与用量：验证全部字段可见 label、USD 单位与目标对象选择器
+    // 3) 配额与用量：有规则时表单默认收起，点开「新增配额」后验证全部字段可见 label、USD 单位与目标对象选择器
     const nav = screen.getByLabelText("中控台导航");
     fireEvent.click(within(nav).getByText("配额与用量"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
     });
+    const addQuotaBtn = screen.getByTestId("admin-quotas-add-btn");
+    expect(addQuotaBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("quota-create-form")).toBeNull();
+    fireEvent.click(addQuotaBtn);
+    expect(addQuotaBtn.getAttribute("aria-expanded")).toBe("true");
 
     const quotaForm = screen.getByTestId("quota-create-form");
     const targetTypeSelect = within(quotaForm).getByLabelText("目标维度") as HTMLButtonElement;
@@ -209,8 +214,9 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect(within(quotaForm).getByLabelText("费用上限 (USD)")).toBeTruthy();
     expect(within(quotaForm).getByLabelText("Token 上限")).toBeTruthy();
     expect(within(quotaForm).getByText("USD")).toBeTruthy();
-    expect(readCustomSelectOptions(targetIdSelect)[0]?.text).toContain("Acme Corp");
-    expect(within(screen.getByTestId("admin-quotas-usage-view")).getByText("Acme Corp")).toBeTruthy();
+    expect(readCustomSelectOptions(targetIdSelect)[0]?.text).toBe("Acme Corp");
+    expect(readCustomSelectOptions(targetIdSelect)[0]?.text).not.toContain("org-1");
+    expect(within(screen.getByTestId("admin-quotas-usage-view")).getAllByText("Acme Corp").length).toBeGreaterThanOrEqual(2);
 
     // 切换为 user 与 model 维度时自动提供可读下拉选项并提交正确 ID
     selectCustomSelectOption(targetTypeSelect, "user");

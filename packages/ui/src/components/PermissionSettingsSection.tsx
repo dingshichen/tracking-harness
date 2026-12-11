@@ -74,8 +74,18 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
     ask: "",
     deny: ""
   });
+  const [activeBucket, setActiveBucket] = useState<ToolPermissionDecision | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "warning" | "error"; text: string } | null>(null);
+
+  const configuredPatterns = useMemo(
+    () => new Set([...rules.allow, ...rules.ask, ...rules.deny]),
+    [rules]
+  );
+  const availableSuggestions = useMemo(
+    () => SUGGESTED_PATTERNS.filter((pattern) => !configuredPatterns.has(pattern)),
+    [configuredPatterns]
+  );
 
   if (!settings) return null;
 
@@ -238,6 +248,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
         <div className="space-y-2.5">
           {RULE_BUCKETS.map((bucket) => {
             const list = rules[bucket.key];
+            const isQuickAddOpen = activeBucket === bucket.key && availableSuggestions.length > 0;
             return (
               <Card
                 key={bucket.key}
@@ -246,7 +257,22 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                 padding="none"
                 className="space-y-2 rounded-lg p-2.5"
               >
-                <span className="block text-xs font-medium">{bucket.title}</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="block text-xs font-medium">{bucket.title}</span>
+                  {availableSuggestions.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid={`tool-rule-quick-toggle-${bucket.key}`}
+                      aria-expanded={isQuickAddOpen}
+                      onClick={() =>
+                        setActiveBucket((cur) => (cur === bucket.key ? null : bucket.key))
+                      }
+                      className="rounded px-1.5 py-0.5 text-[10.5px] text-fg-muted transition hover:bg-hover hover:text-fg"
+                    >
+                      {isQuickAddOpen ? "收起建议" : "常用工具"}
+                    </button>
+                  )}
+                </div>
 
                 {list.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
@@ -278,6 +304,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                     aria-label={`${bucket.title}工具匹配模式`}
                     placeholder="工具名称"
                     value={drafts[bucket.key]}
+                    onFocus={() => setActiveBucket(bucket.key)}
                     onChange={(e) =>
                       setDrafts((prev) => ({ ...prev, [bucket.key]: e.target.value }))
                     }
@@ -304,19 +331,24 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                   </Button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                  {SUGGESTED_PATTERNS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={busy || list.includes(preset)}
-                      onClick={() => void handleAddRule(bucket.key, preset)}
-                      className="font-code rounded px-1.5 py-0.5 transition hover:bg-hover disabled:opacity-40 text-fg-secondary"
-                    >
-                      +{preset}
-                    </button>
-                  ))}
-                </div>
+                {isQuickAddOpen && (
+                  <div
+                    data-testid={`tool-rule-suggestions-${bucket.key}`}
+                    className="flex flex-wrap items-center gap-1 text-[10px]"
+                  >
+                    {availableSuggestions.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleAddRule(bucket.key, preset)}
+                        className="font-code rounded px-1.5 py-0.5 text-fg-secondary transition hover:bg-hover disabled:opacity-40"
+                      >
+                        +{preset}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </Card>
             );
           })}

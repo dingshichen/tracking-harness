@@ -123,9 +123,15 @@ export async function findSidebarSessionButton(page, sessionId) {
 
 
 export async function closeAnyModal(page) {
-  const closeBtn = page.locator('button[aria-label="关闭弹窗"], div[role="dialog"] header button').first();
-  if (await closeBtn.isVisible().catch(() => false)) {
-    await closeBtn.click().catch(() => {});
+  const labeledClose = page.locator('button[aria-label="关闭弹窗"]').first();
+  if (await labeledClose.isVisible().catch(() => false)) {
+    await labeledClose.click().catch(() => {});
+    await page.waitForTimeout(150);
+    return;
+  }
+  const fallbackClose = page.locator('div[role="dialog"] header button').last();
+  if (await fallbackClose.isVisible().catch(() => false)) {
+    await fallbackClose.click().catch(() => {});
     await page.waitForTimeout(150);
   }
 }

@@ -103,7 +103,7 @@ export const MyUsageView: React.FC<{
             hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
           />
           <StatCard
-            label="组织托管费用"
+            label="组织支出"
             value={formatUsd(dashboard.totals.orgCostUsd)}
             hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
             tone="accent"
@@ -127,7 +127,11 @@ export const MyUsageView: React.FC<{
           </span>
         }
       >
-        {quotas.length === 0 ? null : (
+        {quotas.length === 0 ? (
+          <div data-testid="my-usage-quotas-empty" className="py-3 text-xs text-fg-muted">
+            暂未配置配额规则
+          </div>
+        ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {quotas.map((q) => {
               const pct = Math.min(100, Math.round(q.utilizationRatio * 100));
@@ -186,7 +190,11 @@ export const MyUsageView: React.FC<{
       {dashboard && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <PanelCard title="按模型统计">
-            {dashboard.byModel.length === 0 ? null : (
+            {dashboard.byModel.length === 0 ? (
+              <div data-testid="my-usage-by-model-empty" className="py-3 text-xs text-fg-muted">
+                暂无模型用量记录
+              </div>
+            ) : (
               <div className="space-y-2">
                 {dashboard.byModel.map((item) => (
                   <div
@@ -210,7 +218,11 @@ export const MyUsageView: React.FC<{
           </PanelCard>
 
           <PanelCard title="按工作区统计">
-            {dashboard.byWorkspace.length === 0 ? null : (
+            {dashboard.byWorkspace.length === 0 ? (
+              <div data-testid="my-usage-by-workspace-empty" className="py-3 text-xs text-fg-muted">
+                暂无工作区用量记录
+              </div>
+            ) : (
               <div className="space-y-2">
                 {dashboard.byWorkspace.map((item) => (
                   <div
@@ -236,7 +248,11 @@ export const MyUsageView: React.FC<{
       )}
 
       <PanelCard title="近期个人调用流水">
-        {logs.length === 0 ? null : (
+        {logs.length === 0 ? (
+          <div data-testid="my-usage-logs-empty" className="py-3 text-xs text-fg-muted">
+            暂无调用记录
+          </div>
+        ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>

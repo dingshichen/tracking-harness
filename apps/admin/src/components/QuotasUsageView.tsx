@@ -70,6 +70,8 @@ export const QuotasUsageView: React.FC<{
   const [maxCostUsd, setMaxCostUsd] = useState("100");
   const [maxTotalTokens, setMaxTotalTokens] = useState("");
   const [saving, setSaving] = useState(false);
+  const [formOpen, setFormOpen] = useState(false);
+  const initialFormResolvedRef = useRef(false);
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
   const quotaBusy = useBusyGuard();
 
@@ -135,6 +137,12 @@ export const QuotasUsageView: React.FC<{
         client.listModels().catch(() => [] as ControlModelSummary[])
       ]);
       setQuotas(qList);
+      if (!initialFormResolvedRef.current) {
+        initialFormResolvedRef.current = true;
+        if (canWrite && qList.length === 0) {
+          setFormOpen(true);
+        }
+      }
       setDashboard(dash);
       if (seq === logsReqSeqRef.current) {
         applyUsageLogsResult(logRows);
@@ -160,10 +168,22 @@ export const QuotasUsageView: React.FC<{
     }
   }, [orgId, targetType]);
 
+  useEffect(() => {
+    if (!formOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        setFormOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [formOpen]);
+
   const targetOptions = useMemo(() => {
     if (targetType === "org") {
       return orgId
-        ? [{ value: orgId, label: orgName ? `${orgName} (${orgId})` : `当前组织 (${orgId})` }]
+        ? [{ value: orgId, label: orgName || "当前组织" }]
         : [];
     }
     if (targetType === "user") {
@@ -190,19 +210,19 @@ export const QuotasUsageView: React.FC<{
     }
   };
 
-  const resolveQuotaTargetDisplay = (rule: QuotaRule): { primary: string; secondary?: string } => {
-    if (rule.targetType === "org" && rule.targetId === orgId && orgName) {
-      return { primary: orgName, secondary: rule.targetId };
+  const resolveQuotaTargetDisplay = (rule: QuotaRule): { primary: string; title?: string } => {
+    if (rule.targetType === "org" && rule.targetId === orgId) {
+      return { primary: orgName || "当前组织", title: rule.targetId };
     }
     if (rule.targetType === "user") {
       const matched = users.find((u) => u.userId === rule.targetId);
-      if (matched) return { primary: `${matched.displayName} (${matched.email})`, secondary: rule.targetId };
+      if (matched) return { primary: `${matched.displayName} (${matched.email})`, title: rule.targetId };
     }
     if (rule.targetType === "model") {
       const matched = models.find((m) => m.id === rule.targetId);
-      if (matched) return { primary: `${matched.label} (${matched.modelKey})`, secondary: rule.targetId };
+      if (matched) return { primary: `${matched.label} (${matched.modelKey})`, title: rule.targetId };
     }
-    return { primary: rule.targetId };
+    return { primary: rule.targetId, title: rule.targetId };
   };
 
   const targetPlaceholder =
@@ -227,6 +247,7 @@ export const QuotasUsageView: React.FC<{
         enabled: true
       });
       await load();
+      setFormOpen(false);
       toast.success(`已保存${formatQuotaTargetTypeLabel(targetType)}${formatQuotaPeriodLabel(period)}配额规则`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -301,7 +322,7 @@ export const QuotasUsageView: React.FC<{
             hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
           />
           <StatCard
-            label="组织托管支出"
+            label="组织支出"
             value={formatUsd(dashboard.totals.orgCostUsd)}
             hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
             tone="accent"
@@ -317,11 +338,38 @@ export const QuotasUsageView: React.FC<{
       <PanelCard
         title={`配额规则 (${quotas.length})`}
         subtitle="支持针对组织、成员、模型设置每日或每月费用及 Token 上限"
+        actions={
+          canWrite ? (
+            <Button
+              variant={formOpen ? "secondary" : "primary"}
+              size="md"
+              disabled={saving}
+              onClick={() => setFormOpen((prev) => !prev)}
+              aria-expanded={formOpen}
+              aria-controls="quota-create-form"
+              data-testid="admin-quotas-add-btn"
+              className="gap-1 px-3 py-1.5"
+            >
+              {formOpen ? (
+                <>
+                  <X className="h-3.5 w-3.5" />
+                  <span>收起表单</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>新增配额</span>
+                </>
+              )}
+            </Button>
+          ) : undefined
+        }
       >
-        {canWrite && (
+        {canWrite && formOpen && (
           <form
+            id="quota-create-form"
             onSubmit={(e) => void handleSaveQuota(e)}
-            className="mb-4 grid grid-cols-1 items-end gap-3 md:grid-cols-12"
+            className="mb-4 grid grid-cols-1 items-end gap-3 rounded-xl border border-subtle bg-sidebar/40 p-3 md:grid-cols-12"
             data-testid="quota-create-form"
           >
             <div className="space-y-1 md:col-span-3">
@@ -371,6 +419,7 @@ export const QuotasUsageView: React.FC<{
               {targetOptions.length > 0 && !customTargetMode ? (
                 <Select
                   id="quota-target-id"
+                  title={targetId || undefined}
                   surface="composer"
                   controlSize="md"
                   fullWidth
@@ -496,53 +545,56 @@ export const QuotasUsageView: React.FC<{
           </form>
         )}
 
-        <div className="space-y-2">
-          {quotas.map((q) => {
-            const targetDisplay = resolveQuotaTargetDisplay(q);
-            const busy = quotaBusy.isBusy(q.id);
-            return (
-              <div
-                key={q.id}
-                data-testid={`admin-quota-row-${q.id}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
-                  <span className="font-medium">{targetDisplay.primary}</span>
-                  {targetDisplay.secondary && (
-                    <span className="font-code text-[11px] text-fg-muted">
-                      {targetDisplay.secondary}
+        {quotas.length === 0 ? (
+          <div data-testid="admin-quotas-empty" className="py-3 text-xs text-fg-muted">
+            暂未配置配额规则
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {quotas.map((q) => {
+              const targetDisplay = resolveQuotaTargetDisplay(q);
+              const busy = quotaBusy.isBusy(q.id);
+              return (
+                <div
+                  key={q.id}
+                  data-testid={`admin-quota-row-${q.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
+                    <span className="font-medium" title={targetDisplay.title}>
+                      {targetDisplay.primary}
                     </span>
+                    <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
+                    <span className="text-fg-secondary">
+                      费用上限: {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"} ·
+                      Token 上限:{" "}
+                      {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
+                        ? formatTokens(q.maxTotalTokens)
+                        : "不限"}
+                    </span>
+                  </div>
+                  {canWrite && (
+                    <InlineConfirmAction
+                      confirming={confirmDeleteQuotaId === q.id}
+                      busy={busy}
+                      triggerAriaLabel={`删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
+                      triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                      triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
+                      confirmLabel="确认删除"
+                      confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
+                      confirmIcon={<Trash2 className="h-3 w-3" />}
+                      testId={`quota-delete-confirm-${q.id}`}
+                      onRequestConfirm={() => setConfirmDeleteQuotaId(q.id)}
+                      onConfirm={() => void handleDeleteQuota(q.id)}
+                      onCancel={() => setConfirmDeleteQuotaId(null)}
+                    />
                   )}
-                  <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
-                  <span className="text-fg-secondary">
-                    费用上限: {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"} ·
-                    Token 上限:{" "}
-                    {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
-                      ? formatTokens(q.maxTotalTokens)
-                      : "不限"}
-                  </span>
                 </div>
-                {canWrite && (
-                  <InlineConfirmAction
-                    confirming={confirmDeleteQuotaId === q.id}
-                    busy={busy}
-                    triggerAriaLabel={`删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
-                    triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                    triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
-                    confirmLabel="确认删除"
-                    confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
-                    confirmIcon={<Trash2 className="h-3 w-3" />}
-                    testId={`quota-delete-confirm-${q.id}`}
-                    onRequestConfirm={() => setConfirmDeleteQuotaId(q.id)}
-                    onConfirm={() => void handleDeleteQuota(q.id)}
-                    onCancel={() => setConfirmDeleteQuotaId(null)}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </PanelCard>
 
       <PanelCard title={formatPaginatedTitle("近期网关调用流水", logsTotal)}>

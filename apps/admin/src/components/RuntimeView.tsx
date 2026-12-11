@@ -456,24 +456,16 @@ export const RuntimeView: React.FC<{
                         {r.prompt.slice(0, 120)}
                       </div>
                     </div>
-                    {canWrite && (
-                      r.webhookEnabled ? (
-                        <button
-                          type="button"
-                          disabled={rotatingRoutineId === r.id}
-                          onClick={() => void handleRotateSecret(r.id)}
-                          className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
-                        >
-                          <Key className="h-3 w-3" />
-                          <span>轮换 Webhook 密钥</span>
-                        </button>
-                      ) : (
-                        <span
-                          className="rounded-lg px-2.5 py-1 text-[11px] text-fg-muted bg-elevated"
-                        >
-                          未启用 Webhook（不可轮换密钥）
-                        </span>
-                      )
+                    {canWrite && r.webhookEnabled && (
+                      <button
+                        type="button"
+                        disabled={rotatingRoutineId === r.id}
+                        onClick={() => void handleRotateSecret(r.id)}
+                        className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                      >
+                        <Key className="h-3 w-3" />
+                        <span>轮换 Webhook 密钥</span>
+                      </button>
                     )}
                   </div>
                 ))}

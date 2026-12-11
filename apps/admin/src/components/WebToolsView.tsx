@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ChevronDown,
+  ChevronRight,
   Globe,
   KeyRound,
   Link2,
@@ -29,7 +31,7 @@ import {
   type WebToolsProviderType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Card, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, Card, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import {
   formatWebToolCredentialSourceLabel,
   formatWebToolLogStatusLabel,
@@ -108,6 +110,7 @@ export const WebToolsView: React.FC<{
 
   const [allowDomainsInput, setAllowDomainsInput] = useState("");
   const [denyDomainsInput, setDenyDomainsInput] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -478,109 +481,99 @@ export const WebToolsView: React.FC<{
       >
         <form onSubmit={(e) => void handleSaveConfig(e)} className="space-y-4">
           <div className="grid gap-3 md:grid-cols-3">
-            <label
-              className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-xs ${
+            <div
+              data-testid="web-tools-enabled-toggle"
+              onClick={(e) => {
+                if (!canWrite || (e.target as HTMLElement).closest("button")) return;
+                setConfig((p) => ({ ...p, enabled: !p.enabled }));
+              }}
+              className={`flex items-center justify-between gap-3 rounded-xl border border-subtle px-3 py-2.5 text-xs ${
                 canWrite ? "cursor-pointer" : "cursor-default opacity-75"
-              } border border-subtle`}
+              }`}
             >
-              <div>
+              <div className="min-w-0">
                 <div className="font-medium">启用组织联网工具</div>
                 <div className="text-[11px] text-fg-muted">
                   关闭后所有工作区均不挂载联网工具
                 </div>
               </div>
-              <input
-                type="checkbox"
+              <Switch
                 checked={config.enabled}
                 disabled={!canWrite}
-                onChange={(e) => {
-                  setConfig((p) => ({ ...p, enabled: e.target.checked }));
+                aria-label="启用组织联网工具"
+                data-testid="web-tools-enabled-switch"
+                onCheckedChange={(checked) => {
+                  setConfig((p) => ({ ...p, enabled: checked }));
                 }}
               />
-            </label>
+            </div>
 
             <div
               data-testid="web-tools-search-toggle"
               aria-disabled={!canWrite || !config.enabled || undefined}
-              className={`flex flex-col justify-center rounded-xl text-xs border border-subtle ${
+              onClick={(e) => {
+                if (!canWrite || !config.enabled || (e.target as HTMLElement).closest("button")) return;
+                setConfig((p) => ({ ...p, searchEnabled: !p.searchEnabled }));
+              }}
+              className={`flex flex-col justify-center rounded-xl border border-subtle text-xs ${
                 !canWrite
-                  ? "cursor-default"
+                  ? "cursor-default opacity-75"
                   : config.enabled
                     ? "cursor-pointer"
                     : "cursor-not-allowed bg-sidebar opacity-60"
               }`}
             >
-              <label
-                className={`flex items-center justify-between gap-2 px-3 py-2.5 ${
-                  !canWrite
-                    ? "cursor-default opacity-75"
-                    : config.enabled
-                      ? "cursor-pointer"
-                      : "cursor-not-allowed"
-                }`}
-              >
-                <div>
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0">
                   <div className="font-medium">开放网页搜索</div>
                   <div className="font-code text-[11px] text-fg-muted">
-                    web_search
+                    {config.enabled ? "web_search" : "web_search · 需先启用组织联网工具"}
                   </div>
                 </div>
-                <input
-                  type="checkbox"
+                <Switch
                   checked={config.searchEnabled}
                   disabled={!canWrite || !config.enabled}
-                  onChange={(e) => {
-                      setConfig((p) => ({ ...p, searchEnabled: e.target.checked }));
+                  aria-label="开放网页搜索"
+                  data-testid="web-tools-search-switch"
+                  onCheckedChange={(checked) => {
+                    setConfig((p) => ({ ...p, searchEnabled: checked }));
                   }}
                 />
-              </label>
-              {!config.enabled && (
-                <div className="-mt-1.5 px-3 pb-2 text-[11px] text-fg-muted">
-                  需先启用组织联网工具
-                </div>
-              )}
+              </div>
             </div>
 
             <div
               data-testid="web-tools-fetch-toggle"
               aria-disabled={!canWrite || !config.enabled || undefined}
-              className={`flex flex-col justify-center rounded-xl text-xs border border-subtle ${
+              onClick={(e) => {
+                if (!canWrite || !config.enabled || (e.target as HTMLElement).closest("button")) return;
+                setConfig((p) => ({ ...p, fetchEnabled: !p.fetchEnabled }));
+              }}
+              className={`flex flex-col justify-center rounded-xl border border-subtle text-xs ${
                 !canWrite
-                  ? "cursor-default"
+                  ? "cursor-default opacity-75"
                   : config.enabled
                     ? "cursor-pointer"
                     : "cursor-not-allowed bg-sidebar opacity-60"
               }`}
             >
-              <label
-                className={`flex items-center justify-between gap-2 px-3 py-2.5 ${
-                  !canWrite
-                    ? "cursor-default opacity-75"
-                    : config.enabled
-                      ? "cursor-pointer"
-                      : "cursor-not-allowed"
-                }`}
-              >
-                <div>
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0">
                   <div className="font-medium">开放网页抓取</div>
                   <div className="font-code text-[11px] text-fg-muted">
-                    web_fetch
+                    {config.enabled ? "web_fetch" : "web_fetch · 需先启用组织联网工具"}
                   </div>
                 </div>
-                <input
-                  type="checkbox"
+                <Switch
                   checked={config.fetchEnabled}
                   disabled={!canWrite || !config.enabled}
-                  onChange={(e) => {
-                      setConfig((p) => ({ ...p, fetchEnabled: e.target.checked }));
+                  aria-label="开放网页抓取"
+                  data-testid="web-tools-fetch-switch"
+                  onCheckedChange={(checked) => {
+                    setConfig((p) => ({ ...p, fetchEnabled: checked }));
                   }}
                 />
-              </label>
-              {!config.enabled && (
-                <div className="-mt-1.5 px-3 pb-2 text-[11px] text-fg-muted">
-                  需先启用组织联网工具
-                </div>
-              )}
+              </div>
             </div>
           </div>
 
@@ -706,124 +699,190 @@ export const WebToolsView: React.FC<{
             </div>
           )}
 
-          <div className="grid gap-3 md:grid-cols-4">
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">默认返回条数</span>
-              <Input
-                type="number"
-                min={1}
-                max={50}
-                value={config.defaultSearchCount}
-                disabled={!canWrite}
-                onChange={(e) => {
-                  setConfig((p) => ({
-                    ...p,
-                    defaultSearchCount: Math.min(50, Math.max(1, Number(e.target.value) || 10))
-                  }));
-                }}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-              />
-            </label>
+          {(() => {
+            const allowCount = parseLineOrCommaList(allowDomainsInput).length;
+            const denyCount = parseLineOrCommaList(denyDomainsInput).length;
+            const summaryParts: string[] = [];
+            if (config.defaultSearchCount !== DEFAULT_ORG_WEB_TOOLS_SETTINGS.defaultSearchCount) {
+              summaryParts.push(`返回 ${config.defaultSearchCount} 条`);
+            }
+            if (config.defaultLocalization.trim()) {
+              summaryParts.push(`地区 ${config.defaultLocalization.trim()}`);
+            }
+            if (config.maxFetchContentChars !== DEFAULT_ORG_WEB_TOOLS_SETTINGS.maxFetchContentChars) {
+              summaryParts.push(`上限 ${config.maxFetchContentChars} 字符`);
+            }
+            if (config.timeoutMs !== DEFAULT_ORG_WEB_TOOLS_SETTINGS.timeoutMs) {
+              summaryParts.push(`超时 ${config.timeoutMs} ms`);
+            }
+            if (allowCount > 0) {
+              summaryParts.push(`白名单 ${allowCount} 项`);
+            }
+            if (denyCount > 0) {
+              summaryParts.push(`黑名单 ${denyCount} 项`);
+            }
+            const advancedSummary =
+              summaryParts.length > 0
+                ? summaryParts.join(" · ")
+                : `默认（返回 ${config.defaultSearchCount} 条 · 超时 ${config.timeoutMs} ms）`;
 
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">默认本地化地区/IP</span>
-              <Input
-                type="text"
-                value={config.defaultLocalization}
-                disabled={!canWrite}
-                placeholder="可选，留空按默认"
-                onChange={(e) => {
-                  setConfig((p) => ({ ...p, defaultLocalization: e.target.value }));
-                }}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-              />
-            </label>
+            return (
+              <div
+                data-testid="web-tools-advanced-section"
+                className="rounded-xl border border-subtle bg-sidebar/40"
+              >
+                <button
+                  type="button"
+                  data-testid="web-tools-advanced-toggle"
+                  aria-expanded={advancedOpen}
+                  aria-controls="web-tools-advanced-panel"
+                  onClick={() => setAdvancedOpen((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-xs transition hover:bg-hover/60"
+                >
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                    <span className="font-medium text-fg">高级参数</span>
+                    <span
+                      data-testid="web-tools-advanced-summary"
+                      className="font-code text-[11px] text-fg-muted"
+                    >
+                      {advancedSummary}
+                    </span>
+                  </div>
+                  {advancedOpen ? (
+                    <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+                  )}
+                </button>
 
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">单页最大返回字符数</span>
-              <Input
-                type="number"
-                min={1000}
-                max={200000}
-                step={1000}
-                value={config.maxFetchContentChars}
-                disabled={!canWrite}
-                onChange={(e) => {
-                  setConfig((p) => ({
-                    ...p,
-                    maxFetchContentChars: Math.min(
-                      200000,
-                      Math.max(1000, Number(e.target.value) || 40000)
-                    )
-                  }));
-                }}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-              />
-            </label>
+                {advancedOpen && (
+                  <div
+                    id="web-tools-advanced-panel"
+                    className="space-y-4 border-t border-subtle px-3.5 py-3.5"
+                  >
+                    <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium">默认返回条数</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={config.defaultSearchCount}
+                          disabled={!canWrite}
+                          onChange={(e) => {
+                            setConfig((p) => ({
+                              ...p,
+                              defaultSearchCount: Math.min(50, Math.max(1, Number(e.target.value) || 10))
+                            }));
+                          }}
+                          surface="composer"
+                          controlSize="md"
+                          fullWidth
+                        />
+                      </label>
 
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">请求超时（毫秒）</span>
-              <Input
-                type="number"
-                min={2000}
-                max={120000}
-                step={1000}
-                value={config.timeoutMs}
-                disabled={!canWrite}
-                onChange={(e) => {
-                  setConfig((p) => ({
-                    ...p,
-                    timeoutMs: Math.min(120000, Math.max(2000, Number(e.target.value) || 20000))
-                  }));
-                }}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-              />
-            </label>
-          </div>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium">默认本地化地区/IP</span>
+                        <Input
+                          type="text"
+                          value={config.defaultLocalization}
+                          disabled={!canWrite}
+                          placeholder="可选，留空按默认"
+                          onChange={(e) => {
+                            setConfig((p) => ({ ...p, defaultLocalization: e.target.value }));
+                          }}
+                          surface="composer"
+                          controlSize="md"
+                          fullWidth
+                        />
+                      </label>
 
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">允许抓取域名白名单（可选，逗号或换行分隔）</span>
-              <Input
-                type="text"
-                value={allowDomainsInput}
-                disabled={!canWrite}
-                placeholder="例如：*.deepseek.com, docs.github.com（留空不限制）"
-                onChange={(e) => {
-                  setAllowDomainsInput(e.target.value);
-                }}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-                className="font-code"
-              />
-            </label>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium">单页最大返回字符数</span>
+                        <Input
+                          type="number"
+                          min={1000}
+                          max={200000}
+                          step={1000}
+                          value={config.maxFetchContentChars}
+                          disabled={!canWrite}
+                          onChange={(e) => {
+                            setConfig((p) => ({
+                              ...p,
+                              maxFetchContentChars: Math.min(
+                                200000,
+                                Math.max(1000, Number(e.target.value) || 40000)
+                              )
+                            }));
+                          }}
+                          surface="composer"
+                          controlSize="md"
+                          fullWidth
+                        />
+                      </label>
 
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">禁止抓取域名黑名单（黑名单优先，内置自动拦截内网与元数据地址）</span>
-              <Input
-                type="text"
-                value={denyDomainsInput}
-                disabled={!canWrite}
-                placeholder="例如：*.internal.corp, blocked-site.com"
-                onChange={(e) => {
-                  setDenyDomainsInput(e.target.value);
-                }}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-                className="font-code"
-              />
-            </label>
-          </div>
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium">请求超时（毫秒）</span>
+                        <Input
+                          type="number"
+                          min={2000}
+                          max={120000}
+                          step={1000}
+                          value={config.timeoutMs}
+                          disabled={!canWrite}
+                          onChange={(e) => {
+                            setConfig((p) => ({
+                              ...p,
+                              timeoutMs: Math.min(120000, Math.max(2000, Number(e.target.value) || 20000))
+                            }));
+                          }}
+                          surface="composer"
+                          controlSize="md"
+                          fullWidth
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid gap-3 md:grid-cols-2">
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium">允许抓取域名白名单（可选，逗号或换行分隔）</span>
+                        <Input
+                          type="text"
+                          value={allowDomainsInput}
+                          disabled={!canWrite}
+                          placeholder="例如：*.deepseek.com, docs.github.com（留空不限制）"
+                          onChange={(e) => {
+                            setAllowDomainsInput(e.target.value);
+                          }}
+                          surface="composer"
+                          controlSize="md"
+                          fullWidth
+                          className="font-code"
+                        />
+                      </label>
+
+                      <label className="space-y-1 text-xs">
+                        <span className="font-medium">禁止抓取域名黑名单（黑名单优先，内置自动拦截内网与元数据地址）</span>
+                        <Input
+                          type="text"
+                          value={denyDomainsInput}
+                          disabled={!canWrite}
+                          placeholder="例如：*.internal.corp, blocked-site.com"
+                          onChange={(e) => {
+                            setDenyDomainsInput(e.target.value);
+                          }}
+                          surface="composer"
+                          controlSize="md"
+                          fullWidth
+                          className="font-code"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div
             data-testid="web-tools-policy-status-bar"
@@ -1132,7 +1191,13 @@ export const WebToolsView: React.FC<{
           </form>
         )}
 
-            {providers.length === 0 ? null : (
+            {providers.length === 0 ? (
+              !formOpen ? (
+                <div className="py-3 text-xs text-fg-muted">
+                  暂未配置联网供应商
+                </div>
+              ) : null
+            ) : (
           <div className="space-y-2.5">
             {providers.map((item) => {
               const meta = WEB_TOOLS_PROVIDER_CATALOG.find((c) => c.type === item.type);

@@ -188,6 +188,7 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(screen.queryByLabelText("允许成员在云端沙箱使用目录外自定义 MCP")).toBeNull();
     expect(screen.queryByText(/允许自定义|仅限组织目录/)).toBeNull();
 
+    fireEvent.click(screen.getByTestId("policy-section-advanced-toggle"));
     const prefixInput = screen.getByLabelText("组织强制前置系统提示词约束");
     fireEvent.change(prefixInput, { target: { value: "严格遵守组织安全基线" } });
     fireEvent.click(screen.getByRole("button", { name: "保存组织策略" }));
@@ -300,7 +301,8 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["manual", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("manual");
 
-    // 4. 修改系统前置提示词并保存，验证右上角通知弹出且脏态归零
+    // 4. 展开高级分区修改系统前置提示词并保存，验证右上角通知弹出且脏态归零
+    fireEvent.click(within(policyView).getByTestId("policy-section-advanced-toggle"));
     fireEvent.change(within(policyView).getByLabelText("组织强制前置系统提示词约束"), {
       target: { value: "严格遵守组织安全红线" }
     });
@@ -489,10 +491,11 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(within(nav).getByText("会话空间")).toBeTruthy();
     expect(within(nav).getByText("我的模型与策略")).toBeTruthy();
 
-    // 1. PolicyView: 三项会话空间限额且不含 "最大工作区总数"
+    // 1. PolicyView: 展开「资源与保留」后核对三项会话空间限额且不含 "最大工作区总数"
     fireEvent.click(within(nav).getByText("安全策略"));
     const policyView = await screen.findByTestId("admin-policy-view");
     expect(policyView.textContent).not.toContain("最大工作区总数");
+    fireEvent.click(within(policyView).getByTestId("policy-section-resources-toggle"));
     expect(within(policyView).getByLabelText("最大同时运行会话空间数")).toBeTruthy();
     expect(within(policyView).getByLabelText("最大保留会话空间数")).toBeTruthy();
     expect(within(policyView).getByLabelText("会话空间保留天数")).toBeTruthy();
@@ -521,9 +524,13 @@ describe("apps/admin security policy & MCP catalog", () => {
       );
     });
 
-    // 2. QuotasUsageView: 目标维度仅包含 组织 / 成员 / 模型，不含 工作区
+    // 2. QuotasUsageView: 有规则时默认收起新增表单，点击「新增配额」展开后核对目标维度不含工作区
     fireEvent.click(within(nav).getByText("配额与用量"));
     const quotasView = await screen.findByTestId("admin-quotas-usage-view");
+    const addQuotaBtn = await within(quotasView).findByTestId("admin-quotas-add-btn");
+    if (addQuotaBtn.getAttribute("aria-expanded") !== "true") {
+      fireEvent.click(addQuotaBtn);
+    }
     const targetTypeTrigger = within(quotasView).getByLabelText("目标维度");
     const targetTypeOpts = readCustomSelectOptions(targetTypeTrigger);
     expect(targetTypeOpts.map((o) => o.value)).toEqual(["org", "user", "model"]);
