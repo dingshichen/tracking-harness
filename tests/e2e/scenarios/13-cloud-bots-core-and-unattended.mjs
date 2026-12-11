@@ -355,8 +355,9 @@ export async function runCloudBotsCoreAndUnattendedScenarios(ctx) {
         }
         await wPage27.locator('[data-testid="im-right-tab-library"]').click();
         const emptyLibText27 = (await wPage27.locator('[data-testid="im-library-list"]').textContent()) || "";
-        if (emptyLibText27.trim() !== "") {
-          throw new Error(`27 空资料库应保持干净留白，不应写说明文案 (#287): ${emptyLibText27}`);
+        const emptyLibNode27 = (await wPage27.locator('[data-testid="im-library-empty"]').textContent()) || "";
+        if (emptyLibNode27.trim() !== "暂无文件" || emptyLibText27.includes("显示在这里")) {
+          throw new Error(`27 空资料库应展示简洁空态「暂无文件」且不含冗余旁白 (#473): ${emptyLibText27}`);
         }
         await sendPrompt(wPage27, "[bot-artifact:html:周报看板]");
         await wPage27.waitForFunction(

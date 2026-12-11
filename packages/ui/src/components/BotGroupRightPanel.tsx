@@ -299,8 +299,9 @@ export const BotGroupRightPanel: React.FC<{
       const id = ++requestId;
       void client.call("session.get", { sessionId: librarySessionId, limit: 1000 }).then((detail) => {
         if (cancelled || id !== requestId || !Array.isArray(detail.libraryFiles)) return;
-        const livePaths = new Set(detail.libraryFiles.map((file) => normalizeLibraryFilePath(file.path)));
-        // 只移除这次快照中有产出事件、却未通过服务端核验的文件。
+        const serverFiles = collapseLatestFinalFiles(detail.libraryFiles);
+        const livePaths = new Set(serverFiles.map((file) => normalizeLibraryFilePath(file.path)));
+        // 只移除这次快照中有产出事件、却未通过服务端核验的文件，同时补齐服务端新增的终稿文件。
         const missingIds = new Set<string>();
         for (const { event } of detail.events) {
           if (
@@ -311,17 +312,37 @@ export const BotGroupRightPanel: React.FC<{
             missingIds.add(event.file.fileId);
           }
         }
-        if (!missingIds.size) return;
         useHarnessStore.setState((state) => {
-          if (state.client !== client || state.sessionLibrarySessionId !== librarySessionId) return state;
-          const files = state.sessionLibraryFiles.filter((file) => !missingIds.has(file.fileId));
-          if (files.length === state.sessionLibraryFiles.length) return state;
+          if (state.client !== client || state.activeSessionId !== librarySessionId) return state;
+          const baseFiles =
+            state.sessionLibrarySessionId === librarySessionId ? state.sessionLibraryFiles : [];
+          const keptLocalFiles = missingIds.size
+            ? baseFiles.filter((file) => !missingIds.has(file.fileId))
+            : baseFiles;
+          const nextFiles = collapseLatestFinalFiles([...keptLocalFiles, ...serverFiles]);
+          const sameFiles =
+            state.sessionLibrarySessionId === librarySessionId &&
+            nextFiles.length === state.sessionLibraryFiles.length &&
+            nextFiles.every(
+              (file, idx) =>
+                file.fileId === state.sessionLibraryFiles[idx]?.fileId &&
+                normalizeLibraryFilePath(file.path) ===
+                  normalizeLibraryFilePath(state.sessionLibraryFiles[idx]?.path ?? "")
+            );
+          if (sameFiles) return state;
           const preview = state.imLibraryPreviewFile;
-          const previewRemoved = preview && state.sessionLibraryFiles.some(
-            (file) => file.path === preview.path && missingIds.has(file.fileId)
-          );
+          const previewRemoved =
+            preview &&
+            baseFiles.some(
+              (file) => file.path === preview.path && missingIds.has(file.fileId)
+            ) &&
+            !nextFiles.some(
+              (file) =>
+                normalizeLibraryFilePath(file.path) === normalizeLibraryFilePath(preview.path)
+            );
           return {
-            sessionLibraryFiles: files,
+            sessionLibraryFiles: nextFiles,
+            sessionLibrarySessionId: librarySessionId,
             ...(previewRemoved ? { imLibraryPreviewFile: null } : {})
           };
         });
@@ -1251,6 +1272,13 @@ export const BotGroupRightPanel: React.FC<{
                     </div>
                   )}
                 </div>
+              </div>
+            ) : libraryItems.length === 0 ? (
+              <div
+                data-testid="im-library-list"
+                className="flex min-h-[160px] flex-col items-center justify-center px-3 py-8 text-center text-xs text-fg-muted"
+              >
+                <span data-testid="im-library-empty">暂无文件</span>
               </div>
             ) : (
               <div data-testid="im-library-list" className="space-y-0.5">

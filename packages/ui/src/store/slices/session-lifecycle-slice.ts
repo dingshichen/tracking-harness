@@ -59,6 +59,33 @@ import {
   syncPresetMcpConnectors
 } from "../helpers/auth-and-takeover-helpers.js";
 
+/**
+ * 在云端模式下离开具体会话进入未发送草稿态时，清除上一会话专属的沙箱容器 ID 与 Git 信息，
+ * 避免右侧「运行环境」悬停提示继续显示已离开会话的沙箱 ID。
+ * @author ding.shichen
+ */
+function clearCloudDraftEnvironment(
+  env: EnvironmentInfo | null,
+  isCloudSandbox: boolean
+): EnvironmentInfo | null {
+  if (!isCloudSandbox || !env) return env;
+  const {
+    sandboxId: _sandboxId,
+    gitBranch: _gitBranch,
+    gitDirtyCount: _gitDirtyCount,
+    gitRepoRoot: _gitRepoRoot,
+    ...rest
+  } = env;
+  return {
+    ...rest,
+    hostLabel: "云端沙箱",
+    mode: "sandbox",
+    workspaceRoots: [],
+    activeRoot: "",
+    vncAvailable: false
+  };
+}
+
 type SessionLifecycleSliceKeys =
   | "currentSessionId"
   | "sessions"
@@ -227,11 +254,17 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         .catch(() => {});
     }
     if (startEpoch !== storeRuntime.serverEpoch) return;
-    set((s) => ({
-      ...EMPTY_ACTIVE_SESSION_STATE,
-      composerDraftEpoch: s.composerDraftEpoch + 1,
-      pendingSessionIsEphemeral: false
-    }));
+    set((s) => {
+      const isCloudSandbox =
+        s.environment?.mode === "sandbox" ||
+        (s.executionMode === "cloud" && (s.authStatus === "authenticated" || Boolean(s.currentUser)));
+      return {
+        ...EMPTY_ACTIVE_SESSION_STATE,
+        environment: clearCloudDraftEnvironment(s.environment, isCloudSandbox),
+        composerDraftEpoch: s.composerDraftEpoch + 1,
+        pendingSessionIsEphemeral: false
+      };
+    });
     showToast("已结束临时会话并彻底清理本地记录");
     const fallback = sessions.find((item) => !item.isArchived && !item.isEphemeral);
     if (fallback) {
@@ -313,6 +346,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             })
           : s.sessionDrafts,
       ...EMPTY_ACTIVE_SESSION_STATE,
+      environment: clearCloudDraftEnvironment(s.environment, isCloudSandbox),
       composerDraftEpoch: s.composerDraftEpoch + 1,
       openPanels: s.browserAutoOpenedForTakeover
         ? s.openPanels.filter((p) => p !== "browser")
@@ -1129,6 +1163,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         storeRuntime.clearActiveSubscription();
         set((s) => ({
           ...EMPTY_ACTIVE_SESSION_STATE,
+          environment: clearCloudDraftEnvironment(s.environment, isCloudSandbox),
           pendingSessionWorkspaceRoot: preservedRoot,
           composerDraftEpoch: s.composerDraftEpoch + 1,
           sessionDrafts: writeSessionDraft(s.sessionDrafts, sessionId, {
@@ -1267,6 +1302,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       ...(deletingActive
         ? {
             ...EMPTY_ACTIVE_SESSION_STATE,
+            environment: clearCloudDraftEnvironment(s.environment, isCloudSandbox),
             pendingSessionWorkspaceRoot: preservedRoot,
             composerDraftEpoch: s.composerDraftEpoch + 1
           }

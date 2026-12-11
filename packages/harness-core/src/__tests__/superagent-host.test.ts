@@ -798,4 +798,195 @@ describe("SuperagentAgentHost", () => {
       "/work/ux-inspiration-push/work/ux-inspiration-push/history.md"
     ]);
   });
+
+  it("infers real deliverable files from sa_report ready summary when no explicit final deliverable was emitted and flushes pending file facts first (#473)", async () => {
+    const store = new Map<string, string>([
+      ["/workspace/work/write-bot-txt/bot.txt", "bot-ok\n"],
+      ["/workspace/work/write-bot-txt/MEMORY.md", "# internal memory"],
+      ["/workspace/work/write-bot-txt/draft.md", "# scratch draft"]
+    ]);
+    const makeFs = (rootPath: string): IFileSystemDriver => {
+      const toKey = (p: string) => {
+        const clean = p.replaceAll("\\", "/").replace(/^\/+/, "");
+        return path.posix.join(rootPath.replaceAll("\\", "/"), clean);
+      };
+      return {
+        id: "mem-fs-473",
+        getRootPath: () => rootPath,
+        withRootPath: (nextRoot: string) => makeFs(nextRoot),
+        exists: async (p: string) => store.has(toKey(p)),
+        stat: async (p: string) => {
+          const key = toKey(p);
+          const content = store.get(key);
+          if (content === undefined) {
+            const err = new Error(`ENOENT: ${key}`) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          return {
+            path: p.startsWith("/") ? p : `/${p}`,
+            name: path.posix.basename(key),
+            isDir: false,
+            size: Buffer.byteLength(content, "utf8"),
+            modifiedAt: new Date().toISOString()
+          };
+        },
+        read: async (p: string) => store.get(toKey(p)) ?? "",
+        readRaw: async (p: string) => {
+          const content = store.get(toKey(p));
+          if (content === undefined) {
+            const err = new Error(`ENOENT: ${p}`) as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }
+          const now = new Date().toISOString();
+          return { content: content.split("\n"), createdAt: now, modifiedAt: now };
+        },
+        write: async (p: string, content: string) => {
+          const norm = p.startsWith("/") ? p : `/${p}`;
+          store.set(toKey(norm), content);
+          return { path: norm };
+        },
+        edit: async () => ({ error: "unused" }),
+        lsInfo: async () => [],
+        globInfo: async () => [],
+        grepRaw: async () => [],
+        delete: async () => {}
+      } as unknown as IFileSystemDriver;
+    };
+    const driver = {
+      ...createFakeDriver(),
+      fs: makeFs("/workspace")
+    } as unknown as IHarnessDriver;
+
+    // 1. 未显式申报 deliverables 也无显式 final 交付时，自动从 summary 提取磁盘存在的 bot.txt，
+    //    并过滤掉 URL、不存在的文件与受排除的 MEMORY.md。
+    const callToolSpy = vi.fn(
+      async (_cb: SuperagentCallbackConfig, _req: SuperagentToolCallRequest) => ({ reported: true })
+    );
+    const toolsNoFinal = createWorkerTools({
+      callback: baseCallback,
+      ticketId: "tkt_473_infer",
+      assignmentId: "asg_473_infer",
+      sessionId: "sa-worker-tkt_473_infer",
+      workDirRelative: "work/write-bot-txt",
+      client: {
+        callTool: callToolSpy,
+        emitFact: vi.fn(async () => {})
+      } as never,
+      driver,
+      bgJobs: new SuperagentBackgroundJobManager(),
+      runSubagent: async () => "",
+      onJobComplete: () => {},
+      hasExplicitFinalDeliverable: () => false,
+      onReportSubmitted: () => {}
+    });
+    const saReportInfer = toolsNoFinal.find((t) => t.name === "sa_report")!;
+    await saReportInfer.invoke({
+      state: "ready",
+      summary:
+        "已写入 `bot.txt` 并用 `cat work/write-bot-txt/bot.txt` 核对内容；参考 https://example.com/fake.txt，忽略 missing.txt 与 MEMORY.md。"
+    });
+    expect(callToolSpy).toHaveBeenCalledTimes(1);
+    expect(callToolSpy.mock.calls[0]?.[1]).toMatchObject({
+      tool: "sa_report",
+      args: {
+        state: "ready",
+        deliverables: [{ path: "/work/write-bot-txt/bot.txt" }]
+      }
+    });
+
+    // 2. 若本轮已有显式 final 交付物，则不从 summary 自动晋升中间草稿 draft.md（保护 #388 语义）
+    callToolSpy.mockClear();
+    const toolsWithFinal = createWorkerTools({
+      callback: baseCallback,
+      ticketId: "tkt_473_explicit",
+      assignmentId: "asg_473_explicit",
+      sessionId: "sa-worker-tkt_473_explicit",
+      workDirRelative: "work/write-bot-txt",
+      client: {
+        callTool: callToolSpy,
+        emitFact: vi.fn(async () => {})
+      } as never,
+      driver,
+      bgJobs: new SuperagentBackgroundJobManager(),
+      runSubagent: async () => "",
+      onJobComplete: () => {},
+      hasExplicitFinalDeliverable: () => true,
+      onReportSubmitted: () => {}
+    });
+    const saReportExplicit = toolsWithFinal.find((t) => t.name === "sa_report")!;
+    await saReportExplicit.invoke({
+      state: "ready",
+      summary: "已完成最终交付，过程草稿保留在 draft.md。"
+    });
+    expect(callToolSpy).toHaveBeenCalledTimes(1);
+    expect((callToolSpy.mock.calls[0]?.[1]?.args as { deliverables?: unknown }).deliverables).toBeUndefined();
+
+    // 3. SuperagentAgentHost 端到端：write_file 触发慢速 intermediate 回调后立即 sa_report(ready)，
+    //    确保 intermediate 回调先落完再发 sa_report（且自动附带 deliverables），避免事件乱序覆盖终稿
+    const sequence: string[] = [];
+    let reportedArgs: Record<string, unknown> | undefined;
+    const mailbox = new SteeringMailbox();
+    const host = new SuperagentAgentHost({
+      driver,
+      mailbox,
+      callbackClient: {
+        callTool: async (_cb: SuperagentCallbackConfig, req: SuperagentToolCallRequest) => {
+          sequence.push(`tool:${req.tool}`);
+          if (req.tool === "sa_report") {
+            reportedArgs = req.args;
+          }
+          return { reported: true };
+        },
+        emitFact: async (_cb: SuperagentCallbackConfig, fact: SuperagentFactEvent) => {
+          if (fact.fact === "worker.file.produced") {
+            await new Promise((r) => setTimeout(r, 30));
+            sequence.push(`fact:${fact.fact}:${fact.file.deliveryRole ?? "intermediate"}`);
+          }
+        }
+      } as never,
+      resolveModelForSession: async () => ({
+        model: new DeterministicMockChatModel({ modelName: "mock-worker" }),
+        contextWindowTokens: 128_000
+      }),
+      buildWorkerAgent: async (input) => ({
+        invoke: async () => {
+          input.onFileWritten?.({
+            path: "/bot.txt",
+            sizeBytes: 7,
+            deliveryRole: "intermediate"
+          });
+          const reportTool = input.extraTools.find((t) => t.name === "sa_report")!;
+          await reportTool.invoke({
+            state: "ready",
+            summary: "已写入 work/write-bot-txt/bot.txt，内容为 bot-ok。"
+          });
+          return { messages: [] };
+        }
+      })
+    });
+
+    await host.launchWorker({
+      botId: "bot_473_order",
+      ticketId: "tkt_473_order",
+      assignmentId: "asg_473_order",
+      sessionId: "sa-worker-tkt_473_order",
+      shortName: "write-bot-txt",
+      title: "写入 bot.txt",
+      messageId: "msg_473_order",
+      text: JSON.stringify({ ticket_id: "tkt_473_order", trigger: { trigger_id: "trg_473", text: "写入 bot.txt" } }),
+      callback: baseCallback
+    });
+    await waitUntil(() => host.getActiveCount() === 0, 5000);
+
+    expect(sequence).toEqual([
+      "fact:worker.file.produced:intermediate",
+      "tool:sa_report"
+    ]);
+    expect(reportedArgs).toMatchObject({
+      state: "ready",
+      deliverables: [{ path: "/work/write-bot-txt/bot.txt" }]
+    });
+  });
 });

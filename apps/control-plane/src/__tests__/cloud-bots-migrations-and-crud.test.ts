@@ -1108,4 +1108,84 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
       )
     ).toBe(true);
   }, 40_000);
+
+  it("prunes unattached bot avatar drafts per uploader to at most 10 without touching bound avatars or other users (#460)", async () => {
+    const { baseUrl, db, alice, bob } = await setupSuperagentCluster();
+
+    const uploadDraft = async (token: string): Promise<BotAvatarUploadResponse> => {
+      const res = await fetch(`${baseUrl}/api/bot-avatars`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          contentBase64: SAMPLE_PNG_BASE64,
+          mimeType: "image/png"
+        })
+      });
+      expect(res.status).toBe(200);
+      return (await res.json()) as BotAvatarUploadResponse;
+    };
+
+    // 1. Alice 先上传并绑定一张头像到真实 Bot，确保已绑定头像绝不受草稿修剪影响
+    const boundUpload = await uploadDraft(alice.accessToken);
+    const { bot } = await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+      name: "头像保留助手",
+      instructions: "验证已绑定头像不受草稿修剪影响",
+      avatar: { kind: "upload", avatarId: boundUpload.avatarId }
+    });
+    expect(bot.avatar?.kind).toBe("upload");
+
+    // 2. Bob 上传 1 张未绑定草稿，验证按上传者隔离不受 Alice 修剪影响
+    const bobDraft = await uploadDraft(bob.accessToken);
+
+    // 3. Alice 连续上传 15 张未绑定草稿（按顺序隔开时间戳，保证淘汰顺序可断言）
+    const aliceDrafts: BotAvatarUploadResponse[] = [];
+    for (let i = 0; i < 15; i += 1) {
+      const uploaded = await uploadDraft(alice.accessToken);
+      aliceDrafts.push(uploaded);
+      await db.query("UPDATE cc_bot_avatars SET created_at = $1 WHERE id = $2", [
+        new Date(Date.now() - (20 - i) * 1000).toISOString(),
+        uploaded.avatarId
+      ]);
+    }
+
+    // 4. 数据库校验：Alice 未绑定草稿严格封顶 10 条；已绑定头像与 Bob 草稿均完好
+    const aliceUnattached = await db.query<{ id: string }>(
+      `SELECT id FROM cc_bot_avatars
+       WHERE owner_user_id = $1 AND bot_id IS NULL
+       ORDER BY created_at ASC`,
+      [alice.user.id]
+    );
+    expect(aliceUnattached.rows).toHaveLength(10);
+    const remainingIds = new Set(aliceUnattached.rows.map((r) => r.id));
+    for (const evicted of aliceDrafts.slice(0, 5)) {
+      expect(remainingIds.has(evicted.avatarId)).toBe(false);
+    }
+    for (const kept of aliceDrafts.slice(5)) {
+      expect(remainingIds.has(kept.avatarId)).toBe(true);
+    }
+
+    // 5. 接口可访问性校验：最早被淘汰草稿 404，最新草稿、已绑定头像与 Bob 草稿均 200
+    const evictedRes = await fetch(`${baseUrl}${aliceDrafts[0]!.url}`, {
+      headers: { Authorization: `Bearer ${alice.accessToken}` }
+    });
+    expect(evictedRes.status).toBe(404);
+
+    const latestRes = await fetch(`${baseUrl}${aliceDrafts[aliceDrafts.length - 1]!.url}`, {
+      headers: { Authorization: `Bearer ${alice.accessToken}` }
+    });
+    expect(latestRes.status).toBe(200);
+
+    const boundRes = await fetch(`${baseUrl}${boundUpload.url}`, {
+      headers: { Authorization: `Bearer ${alice.accessToken}` }
+    });
+    expect(boundRes.status).toBe(200);
+
+    const bobDraftRes = await fetch(`${baseUrl}${bobDraft.url}`, {
+      headers: { Authorization: `Bearer ${bob.accessToken}` }
+    });
+    expect(bobDraftRes.status).toBe(200);
+  }, 30_000);
 });

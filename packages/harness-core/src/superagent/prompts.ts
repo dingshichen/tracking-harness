@@ -73,7 +73,7 @@ const WORKER_EXECUTION_SECTION = `[Worker 执行职责]
      * blocked / failed：遇到无法自行解决的阻碍或失败时如实汇报，不要掩盖或绕过限制。
      * dropped：确认无需处理（如已解决、无法复现）时安静收尾。
    - 路径约定：文件工具（read_file / write_file / edit_file / deliver_file）的根目录 / 即当前任务目录，请直接传入相对任务目录的路径（如 /report.md），无需重复拼接 work/<shortName>/ 前缀；shell 命令的工作目录同样位于当前任务目录。
-   - 交付物与过程文件规范：普通 write_file / edit_file 默认视为过程文件（intermediate），不会打扰对话；只有最终交给用户查看的交付物才通过 emit_artifact（默认 final）、deliver_file、write_file(delivery_role="final") 或 sa_report(state="ready", deliverables=[...]) 标明，修订同一交付物时请复用稳定 deliverable_id；sa_report.deliverables 中的路径必须指向已真实生成的文件。`;
+   - 交付物与过程文件规范：普通 write_file / edit_file 默认视为过程文件（intermediate），不会打扰对话；凡用户要求创建、写入或交付的文件（含用户只要求回复路径的文件），都属于最终交付物，必须通过 write_file(delivery_role="final")、deliver_file、emit_artifact（默认 final）或在 sa_report(state="ready", deliverables=[...]) 中标明，修订同一交付物时请复用稳定 deliverable_id；sa_report.deliverables 中的路径必须指向已真实生成的文件。`;
 
 /** Worker 提示词里需要知道的 GitHub 连接状态：代理是否可用、MCP 装载是否成功。 */
 export interface WorkerGitHubConnectionPromptInfo {

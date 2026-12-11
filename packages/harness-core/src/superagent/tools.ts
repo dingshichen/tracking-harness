@@ -146,6 +146,62 @@ export async function resolveWorkerDeliverablePath(
   return { error: `交付物文件 ${rawPath} 不存在或无法读取，请先写入文件或核对路径后再调用 sa_report。` };
 }
 
+const URL_STRIP_RE = /(?:https?|ftp|mailto):\/\/\S+|mailto:\S+/gi;
+const BACKTICK_SPAN_RE = /`([^`\r\n]{1,300})`/g;
+const PATH_TOKEN_RE =
+  /(?:(?:\.{1,2}|\/)?(?:[\u4e00-\u9fa5A-Za-z0-9_.-]+\/)+[\u4e00-\u9fa5A-Za-z0-9_.-]+|(?:\.{1,2}\/|\/)?[\u4e00-\u9fa5A-Za-z0-9_-][\u4e00-\u9fa5A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]{0,11})/g;
+const LEADING_PUNCT_RE = /^[("'“‘「『【（<\[,:;]+/;
+const TRAILING_PUNCT_RE = /[)"'”’」』】）>\],:;。，！？!?]+$/;
+
+function sanitizeSummaryPathCandidate(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(LEADING_PUNCT_RE, "")
+    .replace(TRAILING_PUNCT_RE, "")
+    .replace(/^\.\//, "");
+  if (!cleaned || cleaned.length > 300) return null;
+  if (cleaned.includes("..") || cleaned.includes("://")) return null;
+  if (/^\d+(?:\.\d+)+$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+/**
+ * 从 Worker 的 ready 汇报摘要中提取潜在文件路径候选（自动剔除 URL 与标点）。
+ * 所有候选均须经过 `resolveWorkerDeliverablePath` 的真实磁盘核验与排除目录过滤。
+ * @author ding.shichen
+ */
+export function extractCandidateDeliverablePathsFromSummary(summary: string): string[] {
+  const stripped = summary.replace(URL_STRIP_RE, " ");
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string) => {
+    const cleaned = sanitizeSummaryPathCandidate(raw);
+    if (!cleaned || seen.has(cleaned)) return;
+    seen.add(cleaned);
+    candidates.push(cleaned);
+  };
+
+  for (const match of stripped.matchAll(BACKTICK_SPAN_RE)) {
+    const inner = match[1]?.trim();
+    if (!inner) continue;
+    if (!/\s/.test(inner)) {
+      push(inner);
+      continue;
+    }
+    for (const part of inner.split(/\s+/)) {
+      for (const token of part.matchAll(PATH_TOKEN_RE)) {
+        if (token[0]) push(token[0]);
+      }
+    }
+  }
+
+  for (const match of stripped.matchAll(PATH_TOKEN_RE)) {
+    if (match[0]) push(match[0]);
+  }
+
+  return candidates;
+}
+
 /**
  * Router 与 Worker 工具集定义。所有领域变更均经由回调客户端发往中控 Engine（唯一写者）。
  * @author ding.shichen
@@ -265,6 +321,8 @@ export function createWorkerTools(deps: {
   bgJobs: SuperagentBackgroundJobManager;
   runSubagent: (prompt: string, signal: AbortSignal) => Promise<string>;
   onJobComplete: (completion: BackgroundJobCompletion) => void;
+  onBeforeReport?: () => Promise<void>;
+  hasExplicitFinalDeliverable?: () => boolean;
   onReportSubmitted: () => void;
   signal?: AbortSignal;
   onToolCall?: (trace: SuperagentToolCallTrace) => void;
@@ -315,6 +373,7 @@ export function createWorkerTools(deps: {
     }),
     tool(
       async (args) => {
+        await deps.onBeforeReport?.();
         let nextArgs = args;
         if (args.state === "ready" && args.deliverables?.length) {
           const resolvedDeliverables: NonNullable<typeof args.deliverables> = [];
@@ -343,6 +402,33 @@ export function createWorkerTools(deps: {
             ...args,
             deliverables: resolvedDeliverables
           };
+        } else if (
+          args.state === "ready" &&
+          (!args.deliverables || args.deliverables.length === 0) &&
+          !deps.hasExplicitFinalDeliverable?.()
+        ) {
+          // 兜底：若 Worker 完成任务时未显式申报 deliverables 也未发过 final 交付物，
+          // 则从 summary 中提取真实存在且非排除名单的文件路径补齐交付，避免用户点名要的文件缺失于资料库。
+          const inferred: NonNullable<typeof args.deliverables> = [];
+          const seenPaths = new Set<string>();
+          for (const candidate of extractCandidateDeliverablePathsFromSummary(args.summary)) {
+            if (inferred.length >= 20) break;
+            const resolved = await resolveWorkerDeliverablePath(
+              deps.driver,
+              deps.workDirRelative,
+              candidate
+            );
+            if (!("error" in resolved) && !seenPaths.has(resolved.path)) {
+              seenPaths.add(resolved.path);
+              inferred.push({ path: resolved.path });
+            }
+          }
+          if (inferred.length > 0) {
+            nextArgs = {
+              ...args,
+              deliverables: inferred
+            };
+          }
         }
         const res = await invoke("sa_report", nextArgs);
         deps.onReportSubmitted();
@@ -351,7 +437,7 @@ export function createWorkerTools(deps: {
       {
         name: "sa_report",
         description:
-          "向 Router 汇报当前任务状态（progress/ready/blocked/failed/dropped），可选提交需人拍板的 human_action 问题。",
+          "向 Router 汇报当前任务状态（progress/ready/blocked/failed/dropped）；state='ready' 时若产出了交给用户的文件请通过 deliverables 申报真实路径，可选提交需人拍板的 human_action 问题。",
         schema: SaReportSchema
       }
     ),
