@@ -76,8 +76,15 @@ describe("TraceSettingsSection and TraceInspectorPane UI", () => {
     });
 
     render(<TraceSettingsSection />);
+    const traceSection = screen.getByTestId("settings-trace-section");
     expect(screen.getByTestId("trace-mode-badge").textContent).toBe("轻量摘要");
     expect(screen.getByTestId("trace-storage-usage-text").textContent).toContain("2.0 MB");
+    // #498: 正文不堆叠模式说明书、开关说明或清理规则旁白
+    expect(traceSection.textContent).not.toContain("默认常驻「轻量摘要」");
+    expect(traceSection.textContent).not.toContain("记录完整系统提示词");
+    expect(traceSection.textContent).not.toContain("同步将完整载荷打印到服务端标准输出");
+    expect(traceSection.textContent).not.toContain("超出上限时自动");
+    expect(traceSection.textContent).toContain("累计 4 轮执行记录");
 
     fireEvent.click(screen.getByTestId("trace-full-toggle"));
     await waitFor(() => {

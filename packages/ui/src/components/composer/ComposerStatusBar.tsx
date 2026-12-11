@@ -9,7 +9,7 @@ import type {
   ReasoningEffort,
   SessionSummary
 } from "@tracking-harness/protocol";
-import { Button, Select } from "../../primitives/index.js";
+import { Select } from "../../primitives/index.js";
 import type { SettingsSection } from "../../store/useHarnessStore.js";
 import { formatReasoningEffortLabel } from "../../utils/labels.js";
 import { useOptionalContextMenu } from "../ContextMenu.js";
@@ -176,17 +176,7 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
         )}
       </div>
 
-      {enabledModels.length === 0 ? (
-        <Button
-          variant="ghost"
-          size="xs"
-          aria-label="前往设置配置模型"
-          onClick={() => openSettings("providers")}
-          className="rounded-md px-1.5 py-0.5 font-normal text-accent hover:text-accent"
-        >
-          前往设置配置模型
-        </Button>
-      ) : (
+      {enabledModels.length > 0 && (
         <Select
           variant="ghost"
           hideChevron

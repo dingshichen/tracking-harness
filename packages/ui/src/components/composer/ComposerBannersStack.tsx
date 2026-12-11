@@ -597,10 +597,24 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
         className="slim-scroll absolute bottom-16 left-10 z-30 max-h-72 w-96 max-w-[calc(100%-2.5rem)] overflow-y-auto rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
       >
         {slashItems.map((c, i) => {
+          const prev = i > 0 ? slashItems[i - 1] : undefined;
+          const isModeCommand = c.kind === "command" && c.group === "mode";
+          const isFirstMode =
+            isModeCommand && (prev?.kind !== "command" || prev.group !== "mode");
           const isFirstSkill =
-            c.kind === "skill" && (i === 0 || slashItems[i - 1]?.kind !== "skill");
+            c.kind === "skill" && prev?.kind !== "skill";
+          const primaryText = c.kind === "command" ? (c.label ?? c.cmd.trim()) : c.cmd;
           return (
             <React.Fragment key={c.key}>
+              {isFirstMode && (
+                <>
+                  {i > 0 && <div className="my-1 border-t border-subtle" />}
+                  <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-medium text-fg-muted">
+                    <span>权限模式</span>
+                    <span className="font-code opacity-80">/mode</span>
+                  </div>
+                </>
+              )}
               {isFirstSkill && (
                 <>
                   {i > 0 && <div className="my-1 border-t border-subtle" />}
@@ -611,7 +625,13 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
               )}
               <button
                 type="button"
-                data-testid={c.kind === "skill" ? `slash-skill-item-${c.skillId}` : undefined}
+                data-testid={
+                  c.kind === "skill"
+                    ? `slash-skill-item-${c.skillId}`
+                    : isModeCommand
+                      ? `slash-mode-item-${c.cmd.split(/\s+/)[1]}`
+                      : undefined
+                }
                 onClick={() => void handleSlashExecute(c)}
                 className={itemCls(
                   "slash",
@@ -619,8 +639,12 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                   "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left"
                 )}
               >
-                <span className="font-code shrink-0 truncate font-medium max-w-[48%]">
-                  {c.cmd}
+                <span
+                  className={`${isModeCommand ? "" : "font-code"} shrink-0 whitespace-nowrap font-medium ${
+                    c.kind === "skill" ? "max-w-[55%] truncate" : ""
+                  }`}
+                >
+                  {primaryText}
                 </span>
                 <span className="min-w-0 truncate text-[11px] text-fg-muted">
                   {c.kind === "skill" && c.displayName ? `${c.displayName} · ${c.desc}` : c.desc}

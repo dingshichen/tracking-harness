@@ -449,17 +449,21 @@ describe("packages/ui Workbench", () => {
           updatedAt: new Date().toISOString()
         }
       ],
-      activeSessionId: "sess-ui-2"
+      activeSessionId: "sess-ui-2",
+      messages: []
     });
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型，底部保留简洁配置入口
+    // 1. 初始没有启用模型：聊天对话框不应列出硬编码模型，底部状态栏不重复显示「前往设置配置模型」，仅保留欢迎卡单一配置入口 (#535)
     expect(screen.queryByLabelText("当前模型")).toBeNull();
     const composerDock = screen.getByTestId("composer-dock");
-    const configureBtn = within(composerDock).getByLabelText("前往设置配置模型");
+    expect(within(composerDock).queryByLabelText("前往设置配置模型")).toBeNull();
+    const welcomeModelSetup = screen.getByRole("region", { name: "模型配置引导" });
+    const configureBtn = within(welcomeModelSetup).getByLabelText("前往设置配置模型");
     expect(configureBtn).toBeTruthy();
+    expect(screen.getAllByLabelText("前往设置配置模型")).toHaveLength(1);
 
     // 2. 打开 Settings 弹窗，添加 provider 并点击保存并获取模型
     fireEvent.click(configureBtn);

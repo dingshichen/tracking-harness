@@ -1175,4 +1175,54 @@ describe("Issues #519-#523: 工作台空态与重复提示文案精简", () => {
     rerender(<BuiltInBrowserPane platformBridge={bridge} />);
     expect(within(screen.getByTestId("takeover-vnc-disconnected")).getByText("网关连接超时 (504)")).toBeTruthy();
   });
+
+  it("#499: 组织托管模型与组织联网工具标题下不常驻说明，无组织模型时不使用虚线框讲去找管理员", () => {
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      authStatus: "authenticated",
+      connected: true,
+      settings: null,
+      effectiveCatalog: {
+        models: [],
+        webTools: {
+          enabled: true,
+          searchEnabled: true,
+          searchProviderName: "Tavily",
+          fetchEnabled: false,
+          defaultSearchCount: 5,
+          maxFetchContentChars: 12_000
+        },
+        policy: {
+          defaultPermissionMode: "auto",
+          allowedPermissionModes: ["auto", "manual", "plan", "accept_edits"],
+          systemInstructionsPrefix: ""
+        },
+        defaultModelId: ""
+      },
+      myUsageDashboard: {
+        days: 30,
+        totals: {
+          orgTokens: 1200,
+          personalByokTokens: 0,
+          totalTokens: 1200,
+          requestCount: 3,
+          orgCostUsd: 0.02
+        },
+        byModel: [],
+        daily: []
+      } as never
+    });
+
+    render(<ControlCenterProvidersSection />);
+    const section = screen.getByTestId("control-center-providers-section");
+    expect(section.textContent).toContain("组织托管模型");
+    expect(section.textContent).toContain("组织联网工具");
+    expect(section.textContent).toContain("暂无组织模型");
+    expect(section.textContent).not.toContain("由所属组织统一提供并计量");
+    expect(section.textContent).not.toContain("请联系组织管理员发布模型");
+    expect(section.textContent).not.toContain("由组织中控统一配置并代理执行网页搜索与抓取");
+    expect(section.querySelector(".border-dashed")).toBeNull();
+    expect(screen.getByTestId("providers-org-usage-pill")).toBeTruthy();
+    expect(screen.getByTestId("org-web-tools-summary").textContent).toContain("已启用");
+  });
 });

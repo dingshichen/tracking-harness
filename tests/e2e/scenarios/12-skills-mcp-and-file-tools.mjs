@@ -225,6 +225,15 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         await composer21.fill("/");
         const slashPalette = dPage21.locator('[data-testid="composer-slash-palette"]');
         await slashPalette.waitFor({ state: "visible", timeout: 5_000 });
+        const slashPaletteText = (await slashPalette.textContent()) ?? "";
+        if (
+          slashPaletteText.includes("accept_edits") ||
+          slashPaletteText.includes("bypass_permissions") ||
+          !slashPaletteText.includes("自动接受编辑") ||
+          !slashPaletteText.includes("跳过权限")
+        ) {
+          throw new Error(`21 斜杠命令面板 /mode 项未中文化或裸露原始英文枚举: ${slashPaletteText}`);
+        }
         const readonlySlashBtn = slashPalette.locator('[data-testid="slash-skill-item-e2e-readonly-skill"]');
         await readonlySlashBtn.waitFor({ state: "visible", timeout: 5_000 });
         await slashPalette.locator('[data-testid="slash-skill-item-e2e-open-skill"]').waitFor({ state: "visible", timeout: 5_000 });
