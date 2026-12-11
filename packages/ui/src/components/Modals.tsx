@@ -1042,6 +1042,7 @@ export const RoutinesModal: React.FC = () => {
     triggerRoutine
   } = useHarnessStore();
   const [editingRoutine, setEditingRoutine] = useState<RoutineDefinition | null>(null);
+  const [userFormOpen, setUserFormOpen] = useState<boolean | null>(null);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
@@ -1065,6 +1066,8 @@ export const RoutinesModal: React.FC = () => {
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const secretCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const formOpen = Boolean(editingRoutine) || (userFormOpen ?? routines.length === 0);
+
   const resetFormState = () => {
     setEditingRoutine(null);
     setName("");
@@ -1074,10 +1077,11 @@ export const RoutinesModal: React.FC = () => {
     setCronError(null);
   };
 
-  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关、编辑状态、一次性密钥与提示信息，避免再次打开时串态
+  // 组件常驻挂载，弹窗关闭后重置 Webhook 开关、编辑状态、一次性密钥、表单展开覆盖态与提示信息，避免再次打开时串态 (#555)
   useEffect(() => {
     if (!routinesModalOpen) {
       resetFormState();
+      setUserFormOpen(null);
       setFeedback(null);
       setActionError(null);
       setCopiedId(null);
@@ -1115,7 +1119,21 @@ export const RoutinesModal: React.FC = () => {
     setCronError(null);
     setFeedback(null);
     setActionError(null);
+    setUserFormOpen(true);
     queueMicrotask(() => nameInputRef.current?.focus());
+  };
+
+  const handleToggleCreateForm = () => {
+    if (formOpen) {
+      resetFormState();
+      setUserFormOpen(false);
+      setFeedback(null);
+    } else {
+      resetFormState();
+      setUserFormOpen(true);
+      setFeedback(null);
+      queueMicrotask(() => nameInputRef.current?.focus());
+    }
   };
 
   const handleSubmit = async () => {
@@ -1175,6 +1193,7 @@ export const RoutinesModal: React.FC = () => {
         setCopiedSecret(false);
       }
       resetFormState();
+      setUserFormOpen(false);
       setFeedback({ ok: true, text: isEditing ? "例行任务已更新。" : "例行任务已添加。" });
     } catch (err) {
       setFeedback({
@@ -1290,10 +1309,43 @@ export const RoutinesModal: React.FC = () => {
   const activeTimezoneLabel = formatRoutineTimezoneLabel(activeScheduleTimezone);
 
   return (
-    <ModalBackdrop title="后台例行任务与自动化" onClose={handleClose}>
+    <ModalBackdrop
+      title="后台例行任务与自动化"
+      onClose={handleClose}
+      headerActions={
+        <button
+          type="button"
+          data-testid="routine-toggle-form-btn"
+          aria-expanded={formOpen}
+          aria-controls="routine-editor-form"
+          disabled={savingForm}
+          onClick={handleToggleCreateForm}
+          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
+            formOpen
+              ? "border border-subtle bg-sidebar text-fg-secondary hover:bg-hover"
+              : "bg-accent text-on-solid hover:opacity-90"
+          }`}
+        >
+          {formOpen ? (
+            <>
+              <X className="h-3.5 w-3.5" />
+              <span>收起表单</span>
+            </>
+          ) : (
+            <>
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建例行任务</span>
+            </>
+          )}
+        </button>
+      }
+    >
       <div className="space-y-4">
+        {formOpen && (
         <div
-          className="space-y-2 rounded-xl p-3 bg-sidebar border border-subtle"
+          id="routine-editor-form"
+          data-testid="routine-editor-form"
+          className="space-y-2 rounded-xl border border-subtle bg-sidebar p-3"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="font-semibold">{editingRoutine ? "编辑例行任务" : "创建例行任务"}</div>
@@ -1415,20 +1467,19 @@ export const RoutinesModal: React.FC = () => {
                   {feedback.text}
                 </span>
               )}
-              {editingRoutine && (
-                <button
-                  type="button"
-                  aria-label="取消编辑例行任务"
-                  disabled={savingForm}
-                  onClick={() => {
-                    resetFormState();
-                    setFeedback(null);
-                  }}
-                  className="rounded-lg px-2.5 py-1.5 text-xs transition hover:bg-hover disabled:opacity-50 text-fg-secondary"
-                >
-                  取消
-                </button>
-              )}
+              <button
+                type="button"
+                aria-label={editingRoutine ? "取消编辑例行任务" : "取消新建例行任务"}
+                disabled={savingForm}
+                onClick={() => {
+                  resetFormState();
+                  setUserFormOpen(false);
+                  setFeedback(null);
+                }}
+                className="rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary transition hover:bg-hover disabled:opacity-50"
+              >
+                取消
+              </button>
               <button
                 type="button"
                 disabled={savingForm}
@@ -1448,6 +1499,29 @@ export const RoutinesModal: React.FC = () => {
             </div>
           </div>
         </div>
+        )}
+
+        {!formOpen && feedback && (
+          <div
+            role={feedback.ok ? "status" : "alert"}
+            data-testid="routine-feedback-banner"
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+              feedback.ok
+                ? "border-subtle bg-sidebar text-fg-secondary"
+                : "border-diff-del-fg bg-diff-del-bg text-diff-del-fg"
+            }`}
+          >
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              aria-label="关闭例行任务提示"
+              onClick={() => setFeedback(null)}
+              className="shrink-0 rounded p-0.5 hover:bg-hover"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {issuedSecret && (
           <div

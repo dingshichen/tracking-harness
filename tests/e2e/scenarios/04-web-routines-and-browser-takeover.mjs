@@ -76,7 +76,10 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           throw new Error(`Routine 列表行未显示提示词摘要: ${morningPrompt}`);
         }
 
-        // 2) 显式勾选 Webhook 再创建一条 Routine：列表显示 webhook on 标记、一次性密钥卡片、Webhook URL 与提示词摘要，且表单重置为未勾选
+        // 2) 创建成功后表单自动收起 (#555)，点开「新建例行任务」并显式勾选 Webhook 再创建一条 Routine
+        await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await dialog.locator('[data-testid="routine-toggle-form-btn"]').click();
+        await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "visible", timeout: 5_000 });
         await webhookCheckbox.check();
         await dialog.locator('input[aria-label="例行任务名称"]').fill("E2E Webhook Triggered");
         await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Trigger CI check on external POST");
@@ -97,9 +100,14 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         if (!webhookPrompt.includes("Trigger CI check on external POST")) {
           throw new Error(`Webhook Routine 列表行未显示提示词摘要: ${webhookPrompt}`);
         }
+        // 成功添加后表单自动收起，重开时 Enable Webhook Trigger 应重置为默认不勾选 (#555)
+        await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await dialog.locator('[data-testid="routine-toggle-form-btn"]').click();
         if (await webhookCheckbox.isChecked()) {
           throw new Error("成功添加 Routine 后，Enable Webhook Trigger 应重置为默认不勾选");
         }
+        await dialog.locator('[data-testid="routine-toggle-form-btn"]').click();
+        await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "hidden", timeout: 5_000 });
 
         const routineListRes = await fetch(`${controlPlaneUrl}/rpc`, {
           method: "POST",
@@ -279,6 +287,11 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await page.locator('aside[aria-label="左侧导航栏"] button:has-text("例行任务")').click();
         const dialog = page.locator('div[role="dialog"][aria-label="后台例行任务与自动化"]');
         await dialog.waitFor({ state: "visible", timeout: 8_000 });
+        const toggleFormBtn10b = dialog.locator('[data-testid="routine-toggle-form-btn"]');
+        if ((await toggleFormBtn10b.getAttribute("aria-expanded")) !== "true") {
+          await toggleFormBtn10b.click();
+          await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
         if (await dialog.getByLabel("启用 Webhook 触发").isChecked()) {
           throw new Error("非法 Cron 场景打开 Routines 弹窗时，Enable Webhook Trigger 应默认不勾选");
         }
@@ -1785,18 +1798,31 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await errCard.waitFor({ state: "visible", timeout: 15_000 });
         const errCardInfo = await errCard.evaluate((el) => ({
           role: el.getAttribute("role"),
-          code: el.querySelector('[data-testid="session-error-code"]')?.textContent?.trim() ?? "",
-          message: el.querySelector('[data-testid="session-error-message"]')?.textContent?.trim() ?? ""
+          hasCodeBeforeExpand: Boolean(el.querySelector('[data-testid="session-error-code"]')),
+          message: el.querySelector('[data-testid="session-error-message"]')?.textContent?.trim() ?? "",
+          fullText: el.textContent ?? ""
         }));
         if (
           errCardInfo.role !== "alert" ||
-          errCardInfo.code !== "ENGINE_EXECUTION_ERROR" ||
-          (!errCardInfo.message.includes("Missing API key") &&
-            !errCardInfo.message.includes("no configured API key") &&
-            !errCardInfo.message.includes("MISSING_UPSTREAM_KEY"))
+          errCardInfo.hasCodeBeforeExpand ||
+          !errCardInfo.message.includes("模型供应商未配置 API Key") ||
+          errCardInfo.fullText.includes("ENGINE_EXECUTION_ERROR") ||
+          errCardInfo.fullText.includes("MISSING_UPSTREAM_KEY") ||
+          errCardInfo.fullText.includes('Provider "')
         ) {
-          throw new Error(`SessionErrorCard 渲染内容异常: ${JSON.stringify(errCardInfo)}`);
+          throw new Error(`SessionErrorCard 主文案应仅展示可读中文并折叠原始报文 (#548): ${JSON.stringify(errCardInfo)}`);
         }
+        // 展开「详情」核对原始错误码与上游报文可见，验证后收起保持默认简洁态截图
+        const detailToggleBtn = errCard.locator('[data-testid="session-error-detail-toggle"]');
+        await detailToggleBtn.click();
+        const detailPanel = errCard.locator('[data-testid="session-error-detail"]');
+        await detailPanel.waitFor({ state: "visible", timeout: 3_000 });
+        const detailText = (await detailPanel.textContent()) ?? "";
+        if (!detailText.includes("MISSING_UPSTREAM_KEY") && !detailText.includes("no configured API key")) {
+          throw new Error(`SessionErrorCard 详情展开后未包含原始报文 (#548): ${detailText}`);
+        }
+        await detailToggleBtn.click();
+        await detailPanel.waitFor({ state: "hidden", timeout: 3_000 });
 
         // 重新确保失败过程行与步骤展开便于在双主题截图中同时核验错误细节与会话告警卡片
         if ((await errActivityBar.locator('[data-testid="agent-activity-toggle"]').getAttribute("aria-expanded")) !== "true") {
@@ -1884,12 +1910,23 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await sendPrompt(page, "Keep draft and attachment on RPC failure");
         await page.waitForFunction(
           () => {
-            const code = document.querySelector('[data-testid="session-error-code"]')?.textContent?.trim();
             const msg = document.querySelector('[data-testid="session-error-message"]')?.textContent?.trim();
-            return code === "SEND_MESSAGE_ERROR" && Boolean(msg?.includes("Simulated gateway timeout (504)"));
+            return Boolean(msg?.includes("模型服务响应超时"));
           },
           null,
           { timeout: 10_000 }
+        );
+        // 展开「详情」核对 SEND_MESSAGE_ERROR 与原始超时报文可见 (#548)
+        const sendErrDetailToggle = errCard.locator('[data-testid="session-error-detail-toggle"]');
+        await sendErrDetailToggle.click();
+        await page.waitForFunction(
+          () => {
+            const code = document.querySelector('[data-testid="session-error-code"]')?.textContent?.trim();
+            const raw = document.querySelector('[data-testid="session-error-raw-message"]')?.textContent?.trim();
+            return code === "SEND_MESSAGE_ERROR" && Boolean(raw?.includes("Simulated gateway timeout (504)"));
+          },
+          null,
+          { timeout: 5_000 }
         );
         const composerRetained = await page.evaluate(() => {
           const textarea = document.querySelector('textarea[placeholder="输入消息..."]');
@@ -2071,7 +2108,7 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           await page.waitForTimeout(150);
         }
 
-        // 1) 自动归档策略配置（浅色 + 深色主题校验与截图）
+        // 1) 自动归档策略配置（默认折叠 + 展开配置 + 浅/深色主题校验与截图，#556）
         await page.locator('button[title="设置"]').click();
         const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
@@ -2079,6 +2116,10 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         const autoArchiveSection = settingsDialog.getByTestId("settings-auto-archive-section");
         await autoArchiveSection.scrollIntoViewIfNeeded();
         await autoArchiveSection.waitFor({ state: "visible", timeout: 5_000 });
+        const autoArchiveToggle = autoArchiveSection.getByTestId("settings-auto-archive-toggle");
+        if ((await autoArchiveToggle.getAttribute("aria-expanded")) !== "true") {
+          await autoArchiveToggle.click();
+        }
 
         const daysInput = autoArchiveSection.getByTestId("auto-archive-days-input");
         const enabledToggle = autoArchiveSection.getByTestId("auto-archive-enabled-toggle");

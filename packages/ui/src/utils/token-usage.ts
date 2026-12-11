@@ -151,11 +151,7 @@ export function formatTokenCount(n: number): string {
   return Math.floor(n).toLocaleString("zh-CN");
 }
 
-export function formatUsdAmount(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return "$0.00";
-  if (usd < 0.01) return `$${usd.toFixed(4)}`;
-  return `$${usd.toFixed(2)}`;
-}
+export { formatUsdAmount } from "@tracking-harness/protocol";
 
 export function formatUsageDateTime(iso?: string | null): string {
   if (!iso) return "—";

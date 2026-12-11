@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { formatUsdAmount } from "@tracking-harness/protocol";
 import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 
 /**
@@ -183,8 +184,7 @@ export function formatTokens(n: number | null | undefined): string {
 }
 
 export function formatUsd(n: number | null | undefined): string {
-  if (n === null || n === undefined) return "$0.0000";
-  return `$${n.toFixed(4)}`;
+  return formatUsdAmount(n);
 }
 
 export function formatDateTime(iso: string | null | undefined): string {

@@ -284,11 +284,16 @@ export const UsageHeatmapSection: React.FC<{
                 <span className="font-medium text-fg">
                   {formatZhCalendarDate(seg.startDate)} – {formatZhCalendarDate(seg.endDate)}
                 </span>
-                <span className="font-code text-[11px] text-fg-secondary">
-                  {formatTokenCount(seg.summary.totalTokens)} Token ·{" "}
-                  {seg.summary.requests.toLocaleString("zh-CN")} 次请求 ·{" "}
-                  {formatUsdAmount(seg.summary.costUsd)}
-                </span>
+                {segments.length > 1 && (
+                  <span
+                    data-testid={`heatmap-segment-summary-${seg.index}`}
+                    className="font-code text-[11px] text-fg-secondary"
+                  >
+                    {formatTokenCount(seg.summary.totalTokens)} Token ·{" "}
+                    {seg.summary.requests.toLocaleString("zh-CN")} 次请求 ·{" "}
+                    {formatUsdAmount(seg.summary.costUsd)}
+                  </span>
+                )}
               </div>
             </div>
 

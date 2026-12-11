@@ -88,8 +88,10 @@ describe("UI web tools display and settings", () => {
     expect(searchCard.textContent).toContain("DeepSeek 官方联网搜索");
     expect(fetchCard.textContent).toContain("网页抓取");
     expect(fetchCard.textContent).toContain("DeepSeek 官方联网搜索");
-    expect(screen.getAllByText("+web_search").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("+web_fetch").length).toBeGreaterThanOrEqual(1);
+    // 聚焦或点击某个桶的「常用工具」后仅在该桶展示一组快捷添加标签 (#549)
+    fireEvent.click(screen.getByTestId("tool-rule-quick-toggle-allow"));
+    expect(screen.getAllByText("+web_search")).toHaveLength(1);
+    expect(screen.getAllByText("+web_fetch")).toHaveLength(1);
   });
 
   it("renders separate disabled web tool cards without text sticking in ControlCenterProvidersSection (#163)", () => {

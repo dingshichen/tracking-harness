@@ -1392,8 +1392,14 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
 
     const alertCard = await screen.findByTestId("session-error-card");
     expect(alertCard.getAttribute("role")).toBe("alert");
+    // 主文案展示中文可读原因，不裸露内部错误码；展开「详情」后可查看错误码与原始报文 (#548)
+    expect(within(alertCard).getByTestId("session-error-message").textContent).toBe(
+      "模型鉴权失败，请检查 API Key 或访问权限"
+    );
+    expect(within(alertCard).queryByTestId("session-error-code")).toBeNull();
+    fireEvent.click(within(alertCard).getByTestId("session-error-detail-toggle"));
     expect(within(alertCard).getByTestId("session-error-code").textContent).toBe("ENGINE_EXECUTION_ERROR");
-    expect(within(alertCard).getByTestId("session-error-message").textContent).toBe("Invalid API key (401)");
+    expect(within(alertCard).getByTestId("session-error-raw-message").textContent).toBe("Invalid API key (401)");
 
     // 点击 Open Settings 非侵入式引导进入设置弹窗
     fireEvent.click(within(alertCard).getByRole("button", { name: /打开设置/ }));
@@ -1426,6 +1432,10 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     });
     const replayAlert = await screen.findByTestId("session-error-card");
     expect(within(replayAlert).getByTestId("session-error-message").textContent).toBe(
+      "模型服务请求过于频繁，请稍后重试"
+    );
+    fireEvent.click(within(replayAlert).getByTestId("session-error-detail-toggle"));
+    expect(within(replayAlert).getByTestId("session-error-raw-message").textContent).toBe(
       "Rate limit exceeded (429)"
     );
 
@@ -2063,7 +2073,12 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       message: "Gateway timeout (504)"
     });
     expect(within(screen.getByTestId("composer-attachments-bar")).getByText("diagnostic-log.txt")).toBeTruthy();
-    expect(within(screen.getByTestId("session-error-card")).getByText("Gateway timeout (504)")).toBeTruthy();
+    const sendErrCard = screen.getByTestId("session-error-card");
+    expect(within(sendErrCard).getByTestId("session-error-message").textContent).toBe(
+      "模型服务响应超时，请稍后重试"
+    );
+    fireEvent.click(within(sendErrCard).getByTestId("session-error-detail-toggle"));
+    expect(within(sendErrCard).getByTestId("session-error-raw-message").textContent).toBe("Gateway timeout (504)");
 
     // 2. 通过 Composer UI 点击发送失败：输入文字与附件条均自动保留
     const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;

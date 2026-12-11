@@ -303,6 +303,13 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await adminPage.locator('[data-testid="admin-quotas-usage-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await assertSingleActiveNav("配额与用量");
         await adminPage.locator('button[aria-label="刷新配额与用量"] svg.animate-spin').waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+        // #554 规则存在时默认收起表单；按需点击「新增配额」按钮展开表单进行校验
+        const quotaToggleBtn = adminPage.locator('[data-testid="admin-quotas-add-btn"]');
+        const wasQuotaFormOpen = (await quotaToggleBtn.getAttribute("aria-expanded")) === "true";
+        if (!wasQuotaFormOpen) {
+          await quotaToggleBtn.click();
+          await adminPage.locator('[data-testid="quota-create-form"]').waitFor({ state: "visible", timeout: 5_000 });
+        }
         const quotaFormCheck = await adminPage.evaluate(() => {
           const form = document.querySelector('[data-testid="quota-create-form"]');
           if (!form) return { found: false };
@@ -327,9 +334,14 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           missingQuotaLabels.length > 0 ||
           quotaFormText.includes("工作区") ||
           !quotaFormCheck.hasUsdUnit ||
-          !quotaFormCheck.selectedTargetLabel.includes(e2eCredentials.orgName)
+          quotaFormCheck.selectedTargetLabel !== e2eCredentials.orgName ||
+          quotaFormCheck.selectedTargetLabel.includes("org_")
         ) {
-          throw new Error(`配额表单标签、USD 单位或可读目标选择异常 (#92/#246): ${JSON.stringify(quotaFormCheck)}`);
+          throw new Error(`配额表单标签、USD 单位或组织目标净化校验异常 (#92/#246/#544): ${JSON.stringify(quotaFormCheck)}`);
+        }
+        if (!wasQuotaFormOpen) {
+          await quotaToggleBtn.click();
+          await adminPage.locator('[data-testid="quota-create-form"]').waitFor({ state: "hidden", timeout: 5_000 });
         }
         await assertAdminViewTelemetry("Quotas");
         const providersQuotasShot = await snap(adminPage, "16c-admin-providers-quotas.png");
@@ -344,6 +356,9 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           destructiveConfirmShot = await snap(adminPage, "16i-admin-destructive-confirm.png");
           await quotaConfirm.cancel();
         } else {
+          if ((await quotaToggleBtn.getAttribute("aria-expanded")) !== "true") {
+            await quotaToggleBtn.click();
+          }
           await adminPage.locator("#quota-max-cost-usd").fill("500");
           await adminPage.locator('[data-testid="quota-create-form"] button[type="submit"]').click();
           const createdQuotaDelBtn = adminPage.locator('button[aria-label^="删除配额规则 "]').first();
@@ -412,9 +427,18 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           el.scrollTop = 0;
         });
 
-        // #103 & #135 & #246 验证组织禁用工具黑名单、会话空间限额策略及 /api/me/catalog 同步
+        // #103 & #135 & #246 & #553 验证安全策略三组分组（后两组默认折叠）、禁用工具黑名单与会话空间限额策略
         await adminPage.locator('[data-testid="admin-policy-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').waitFor({ state: "visible", timeout: 10_000 });
+        const resourcesToggle = adminPage.locator('[data-testid="policy-section-resources-toggle"]');
+        const advancedToggle = adminPage.locator('[data-testid="policy-section-advanced-toggle"]');
+        if (
+          (await resourcesToggle.getAttribute("aria-expanded")) !== "false" ||
+          (await advancedToggle.getAttribute("aria-expanded")) !== "false"
+        ) {
+          throw new Error("Admin 安全策略页「资源与保留」「高级」分组应默认折叠 (#553)");
+        }
+        await resourcesToggle.click();
         const policyText246 = (await adminPage.locator('[data-testid="admin-policy-view"]').textContent()) ?? "";
         if (
           !policyText246.includes("最大同时运行会话空间数") ||
@@ -424,6 +448,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         ) {
           throw new Error(`Admin 安全策略页应展示会话空间配额并移除最大工作区总数 (#246): ${policyText246.slice(0, 300)}`);
         }
+        await resourcesToggle.click();
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').fill("execute, mcp__danger_*");
         await adminPage.locator('[data-testid="policy-denied-tools-add-btn"]').click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
@@ -505,6 +530,9 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         }
         if ((await morningAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) !== 0) {
           throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook Secret 按钮");
+        }
+        if (((await morningAdminRow.textContent()) ?? "").includes("未启用 Webhook（不可轮换密钥）")) {
+          throw new Error("未启用 Webhook 的 Routine 不应再重复渲染灰色说明胶囊 (#551)");
         }
         if ((await morningAdminRow.getByText("0 9 * * *（北京时间）", { exact: true }).count()) === 0) {
           throw new Error("中控运行巡检页 Routine 应展示 0 9 * * *（北京时间） 徽章");
@@ -624,7 +652,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
 
             return {
               ok:
-                mainControls.length >= 8 &&
+                mainControls.length >= 2 &&
                 transparentMain.length === 0 &&
                 sameAsCardMain.length === 0 &&
                 rangeBtns.length === 2 &&
@@ -653,11 +681,15 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           if (!root) return { ok: false, reason: "missing web-tools-view" };
           const searchToggle = root.querySelector('[data-testid="web-tools-search-toggle"]');
           const fetchToggle = root.querySelector('[data-testid="web-tools-fetch-toggle"]');
+          const switchCount = root.querySelectorAll('button[role="switch"]').length;
+          const advToggle = root.querySelector('[data-testid="web-tools-advanced-toggle"]');
           const statusBar = root.querySelector('[data-testid="web-tools-policy-status-bar"]');
           const unsavedNotice = root.querySelector('[data-testid="web-tools-config-unsaved-notice"]');
           const emptyBox = root.querySelector('[data-testid="web-tool-providers-empty"]');
           return {
             ok: true,
+            switchCount,
+            advExpanded: advToggle?.getAttribute("aria-expanded") ?? null,
             searchCursor: searchToggle ? getComputedStyle(searchToggle).cursor : "",
             searchOpacity: searchToggle ? Number(getComputedStyle(searchToggle).opacity) : 1,
             searchText: searchToggle?.textContent ?? "",
@@ -672,6 +704,8 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         });
         if (
           !webToolsPreFormCheck.ok ||
+          webToolsPreFormCheck.switchCount < 3 ||
+          webToolsPreFormCheck.advExpanded !== "false" ||
           webToolsPreFormCheck.searchCursor !== "not-allowed" ||
           webToolsPreFormCheck.fetchCursor !== "not-allowed" ||
           webToolsPreFormCheck.searchOpacity >= 0.8 ||
@@ -683,7 +717,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           webToolsPreFormCheck.emptyBoxExists ||
           webToolsPreFormCheck.viewText.includes("Search & Fetch")
         ) {
-          throw new Error(`联网工具页总开关关闭态或空态校验失败 (#161): ${JSON.stringify(webToolsPreFormCheck)}`);
+          throw new Error(`联网工具页总开关关闭态、Switch 原语或高级参数折叠校验失败 (#161/#552/#557): ${JSON.stringify(webToolsPreFormCheck)}`);
         }
         await assertAdminViewTelemetry("WebTools Light");
         await adminPage.locator('[data-testid="add-web-tool-provider-btn"]').click();
@@ -1200,17 +1234,19 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         throw new Error("auditor 角色在联网工具页不应看到「新增联网供应商」或「保存配置」写按钮 (#154)");
       }
       const auditorWebToolsSwitchCheck = await rbacPage.evaluate(() => {
-        const labels = ["启用组织联网工具", "开放网页搜索", "开放网页抓取"];
-        return labels.map((text) => {
-          const el = Array.from(document.querySelectorAll('[data-testid="web-tools-view"] label')).find((lbl) =>
-            lbl.textContent?.includes(text)
-          );
-          const input = el?.querySelector('input[type="checkbox"]');
+        const items = [
+          { testId: "web-tools-enabled-toggle", text: "启用组织联网工具" },
+          { testId: "web-tools-search-toggle", text: "开放网页搜索" },
+          { testId: "web-tools-fetch-toggle", text: "开放网页抓取" }
+        ];
+        return items.map(({ testId, text }) => {
+          const el = document.querySelector(`[data-testid="web-tools-view"] [data-testid="${testId}"]`);
+          const sw = el?.querySelector('button[role="switch"]');
           return {
             text,
-            found: Boolean(el),
+            found: Boolean(el && sw),
             cursor: el ? getComputedStyle(el).cursor : "",
-            disabled: input instanceof HTMLInputElement ? input.disabled : false
+            disabled: sw instanceof HTMLButtonElement ? sw.disabled : false
           };
         });
       });

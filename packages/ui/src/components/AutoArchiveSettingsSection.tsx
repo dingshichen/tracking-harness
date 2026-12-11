@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Archive, Loader2 } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
 import {
   DEFAULT_AUTO_ARCHIVE_DAYS,
   MAX_AUTO_ARCHIVE_DAYS,
@@ -20,11 +20,32 @@ export const AutoArchiveSettingsSection: React.FC<{
   daysInputRef?: React.RefObject<HTMLInputElement | null>;
   embedded?: boolean;
   highlightedAnchor?: string | null;
-}> = ({ sectionRef, daysInputRef, embedded = false, highlightedAnchor = null }) => {
+  collapsible?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (next: boolean) => void;
+}> = ({
+  sectionRef,
+  daysInputRef,
+  embedded = false,
+  highlightedAnchor = null,
+  collapsible = false,
+  expanded,
+  onExpandedChange
+}) => {
   const { settings, settingsModalOpen, updateSettings } = useHarnessStore();
   const savedEnabled = Boolean(settings?.autoArchivePolicy?.enabled);
   const savedDays = normalizeAutoArchiveDays(settings?.autoArchivePolicy?.inactiveDays);
   const savedSkipPinned = settings?.autoArchivePolicy?.skipPinned ?? true;
+
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const isExpanded = !collapsible ? true : (expanded ?? internalExpanded);
+  const setExpandedState = (next: boolean) => {
+    if (onExpandedChange) {
+      onExpandedChange(next);
+    } else {
+      setInternalExpanded(next);
+    }
+  };
 
   const [enabledDraft, setEnabledDraft] = useState(savedEnabled);
   const [daysDraft, setDaysDraft] = useState(String(savedDays));
@@ -130,6 +151,10 @@ export const AutoArchiveSettingsSection: React.FC<{
     }
   };
 
+  const statusSummary = savedEnabled
+    ? `已开启 · ${savedDays} 天${savedSkipPinned ? " · 跳过置顶" : ""}`
+    : `已关闭 · ${savedDays} 天`;
+
   return (
     <section
       ref={sectionRef}
@@ -142,39 +167,98 @@ export const AutoArchiveSettingsSection: React.FC<{
           : "space-y-3 pt-4 outline-none border-t border-subtle"
       } ${highlightedAnchor === "session-auto-archive" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Archive className="h-3.5 w-3.5 text-accent" />
-            <span>自动归档策略</span>
-          </h3>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            variant="secondary"
-            size="xs"
-            data-testid="reset-auto-archive-btn"
-            disabled={busy || isDefault}
-            onClick={() => void handleResetDefaults()}
-            className="px-2.5 py-1.5 text-fg-secondary disabled:opacity-45"
+      {collapsible ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            data-testid="settings-auto-archive-toggle"
+            aria-expanded={isExpanded}
+            aria-controls="settings-auto-archive-panel"
+            onClick={() => setExpandedState(!isExpanded)}
+            className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg py-0.5 text-left transition hover:opacity-85"
           >
-            恢复默认归档
-          </Button>
-          <Button
-            variant="primary"
-            size="xs"
-            data-testid="save-auto-archive-btn"
-            disabled={busy || !hasChanges || !isDaysValid}
-            onClick={() => void handleSave()}
-            className="px-3 py-1.5 disabled:opacity-45"
-          >
-            {busy && <Loader2 className="h-3 w-3 animate-spin" />}
-            <span>保存归档策略</span>
-          </Button>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold text-fg">
+                <Archive className="h-3.5 w-3.5 text-accent" />
+                <span>自动归档策略</span>
+              </h3>
+              <span
+                data-testid="settings-auto-archive-summary"
+                className="text-[11px] font-normal text-fg-muted"
+              >
+                {statusSummary}
+              </span>
+            </div>
+            {isExpanded ? (
+              <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+            )}
+          </button>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+              <Archive className="h-3.5 w-3.5 text-accent" />
+              <span>自动归档策略</span>
+            </h3>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="reset-auto-archive-btn"
+              disabled={busy || isDefault}
+              onClick={() => void handleResetDefaults()}
+              className="px-2.5 py-1.5 text-fg-secondary disabled:opacity-45"
+            >
+              恢复默认归档
+            </Button>
+            <Button
+              variant="primary"
+              size="xs"
+              data-testid="save-auto-archive-btn"
+              disabled={busy || !hasChanges || !isDaysValid}
+              onClick={() => void handleSave()}
+              className="px-3 py-1.5 disabled:opacity-45"
+            >
+              {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+              <span>保存归档策略</span>
+            </Button>
+          </div>
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {isExpanded && (
+        <div id="settings-auto-archive-panel" className="space-y-3">
+          {collapsible && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="reset-auto-archive-btn"
+                disabled={busy || isDefault}
+                onClick={() => void handleResetDefaults()}
+                className="px-2.5 py-1.5 text-fg-secondary disabled:opacity-45"
+              >
+                恢复默认归档
+              </Button>
+              <Button
+                variant="primary"
+                size="xs"
+                data-testid="save-auto-archive-btn"
+                disabled={busy || !hasChanges || !isDaysValid}
+                onClick={() => void handleSave()}
+                className="px-3 py-1.5 disabled:opacity-45"
+              >
+                {busy && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>保存归档策略</span>
+              </Button>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Card variant="sidebar" padding="sm" className="space-y-2">
           <label className="flex cursor-pointer items-center gap-2.5">
             <input
@@ -263,6 +347,8 @@ export const AutoArchiveSettingsSection: React.FC<{
           }`}
         >
           {feedback.text}
+        </div>
+      )}
         </div>
       )}
     </section>

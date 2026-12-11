@@ -165,11 +165,12 @@ describe("packages/ui form state sync & feedback", () => {
       })
     );
 
-    // 清空 Cron 作为手动例行任务也应放行并传 undefined
+    // 创建成功后表单自动收起 (#555)，再次点开「新建例行任务」并清空 Cron 作为手动例行任务应放行并传 undefined
+    fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
     fireEvent.change(screen.getByLabelText("例行任务名称"), {
       target: { value: "Manual Routine" }
     });
-    fireEvent.change(cronInput, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Cron 表达式"), { target: { value: "" } });
     fireEvent.change(screen.getByLabelText("例行任务提示词"), {
       target: { value: "Manual run" }
     });
@@ -217,7 +218,8 @@ describe("packages/ui form state sync & feedback", () => {
         })
       );
 
-      // 勾选后通过关闭按钮关闭再打开，应重置为未勾选
+      // 首次提交后表单自动收起 (#555)，重新展开后勾选并通过关闭按钮关闭再打开，应重置为未勾选
+      fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
       fireEvent.click(getWebhookCheckbox());
       expect(getWebhookCheckbox().checked).toBe(true);
       fireEvent.click(screen.getByLabelText("关闭弹窗"));
@@ -239,7 +241,7 @@ describe("packages/ui form state sync & feedback", () => {
       });
       expect(getWebhookCheckbox().checked).toBe(false);
 
-      // 显式勾选并提交后，payload 的 webhookEnabled 为 true 且表单复选框恢复默认关闭
+      // 显式勾选并提交后，payload 的 webhookEnabled 为 true；提交后自动收起，重新展开后复选框恢复默认关闭
       fireEvent.click(getWebhookCheckbox());
       expect(getWebhookCheckbox().checked).toBe(true);
       fireEvent.change(screen.getByLabelText("例行任务名称"), {
@@ -260,6 +262,8 @@ describe("packages/ui form state sync & feedback", () => {
           webhookEnabled: true
         })
       );
+      expect(screen.queryByTestId("routine-editor-form")).toBeNull();
+      fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
       expect(getWebhookCheckbox().checked).toBe(false);
     } finally {
       useHarnessStore.setState({ upsertRoutine: realUpsertRoutine });
@@ -294,6 +298,9 @@ describe("packages/ui form state sync & feedback", () => {
     });
 
     render(<RoutinesModal />);
+    // 已有例行任务时表单默认收起 (#555)，点开「新建例行任务」后可核对时区标注
+    expect(screen.queryByTestId("routine-editor-form")).toBeNull();
+    fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
     expect(screen.getByTestId("routine-cron-timezone").textContent).toBe("北京时间");
 
     const offRow = within(screen.getByTestId("routine-item-r-cron-only"));
@@ -452,12 +459,12 @@ describe("packages/ui form state sync & feedback", () => {
         expect(screen.getByText("例行任务已更新。")).toBeTruthy();
       });
 
-      // 4) 编辑模式 Cancel 重置表单；恢复启用并检验操作失败时以 role="alert" 提示
+      // 4) 编辑模式 Cancel 重置并收起表单 (#555)；恢复启用并检验操作失败时以 role="alert" 提示
       const updatedRow = within(screen.getByTestId("routine-item-rtn-edit-1"));
       fireEvent.click(updatedRow.getByRole("button", { name: "编辑例行任务 Release Gate v2" }));
       expect(screen.getByText("编辑例行任务")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "取消编辑例行任务" }));
-      expect(screen.getByText("创建例行任务")).toBeTruthy();
+      expect(screen.queryByTestId("routine-editor-form")).toBeNull();
 
       fireEvent.click(updatedRow.getByRole("button", { name: "启用例行任务 Release Gate v2" }));
       await waitFor(() => {
@@ -526,7 +533,8 @@ describe("packages/ui form state sync & feedback", () => {
       fireEvent.click(screen.getByTestId("routine-dismiss-webhook-secret-btn"));
       expect(screen.queryByTestId("routine-webhook-secret-banner")).toBeNull();
 
-      // 再次触发生成密钥后关闭弹窗并重开，不应残留旧密钥卡片
+      // 再次展开新建表单触发生成密钥后关闭弹窗并重开，不应残留旧密钥卡片
+      fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
       fireEvent.click(screen.getByLabelText("启用 Webhook 触发"));
       fireEvent.change(screen.getByLabelText("例行任务名称"), {
         target: { value: "Secret Reset Job" }
@@ -716,22 +724,22 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
     fireEvent.click(routinesBtn);
 
     const dialog = screen.getByRole("dialog", { name: "后台例行任务与自动化" });
-    const closeBtn = within(dialog).getByRole("button", { name: "关闭弹窗" });
+    const toggleFormBtn = within(dialog).getByTestId("routine-toggle-form-btn");
     const routineNameInput = within(dialog).getByLabelText("例行任务名称");
     const addRoutineBtn = within(dialog).getByRole("button", { name: "添加例行任务" });
 
     expect(document.activeElement).toBe(routineNameInput);
 
-    // 首控件（header 关闭按钮）按 Shift+Tab 回绕到尾控件（Add Routine）
-    closeBtn.focus();
+    // 首控件（header 表单切换按钮）按 Shift+Tab 回绕到尾控件（添加例行任务）
+    toggleFormBtn.focus();
     fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(addRoutineBtn);
 
-    // 尾控件按 Tab 回绕到首控件（Close modal），连续循环不逃逸
+    // 尾控件按 Tab 回绕到首控件（header 表单切换按钮），连续循环不逃逸
     for (let i = 0; i < 6; i++) {
       fireEvent.keyDown(window, { key: "Tab" });
       expect(dialog.contains(document.activeElement)).toBe(true);
-      expect(document.activeElement).toBe(closeBtn);
+      expect(document.activeElement).toBe(toggleFormBtn);
 
       fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
       expect(dialog.contains(document.activeElement)).toBe(true);

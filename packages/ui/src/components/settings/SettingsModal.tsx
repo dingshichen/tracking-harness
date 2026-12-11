@@ -66,6 +66,9 @@ export const SettingsModal: React.FC = () => {
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
   const [pendingAnchorId, setPendingAnchorId] = useState<string | null>(null);
   const [highlightedAnchor, setHighlightedAnchor] = useState<string | null>(null);
+  // 「对话与上下文」低频/专家分区折叠状态：同一会话内重开设置弹窗时记忆 (#556)
+  const [autoArchiveExpanded, setAutoArchiveExpanded] = useState(false);
+  const [traceExpanded, setTraceExpanded] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const contentScrollRef = useRef<HTMLDivElement>(null);
@@ -135,10 +138,18 @@ export const SettingsModal: React.FC = () => {
       compactionSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       thresholdSliderRef.current?.focus();
     } else if (settingsFocusSection === "autoArchive") {
+      if (!autoArchiveExpanded) {
+        setAutoArchiveExpanded(true);
+        return;
+      }
       clearSettingsFocusSection();
       autoArchiveSectionRef.current?.scrollIntoView?.({ block: "nearest" });
       autoArchiveDaysInputRef.current?.focus();
     } else if (settingsFocusSection === "trace") {
+      if (!traceExpanded) {
+        setTraceExpanded(true);
+        return;
+      }
       clearSettingsFocusSection();
       traceSectionRef.current?.scrollIntoView?.({ block: "center" });
       traceSectionRef.current?.focus();
@@ -168,6 +179,8 @@ export const SettingsModal: React.FC = () => {
     activeMenu,
     isControlCenterMode,
     hasSettings,
+    autoArchiveExpanded,
+    traceExpanded,
     clearSettingsFocusSection
   ]);
 
@@ -260,6 +273,11 @@ export const SettingsModal: React.FC = () => {
 
   const handleSelectSearchHit = (hit: SettingsSearchHit) => {
     setSearchQuery("");
+    if (hit.anchorId === "session-auto-archive") {
+      setAutoArchiveExpanded(true);
+    } else if (hit.anchorId === "session-trace") {
+      setTraceExpanded(true);
+    }
     setActiveMenu(hit.menuId);
     setPendingAnchorId(hit.anchorId ?? null);
   };
@@ -339,11 +357,17 @@ export const SettingsModal: React.FC = () => {
               sectionRef={autoArchiveSectionRef}
               daysInputRef={autoArchiveDaysInputRef}
               embedded
+              collapsible
+              expanded={autoArchiveExpanded}
+              onExpandedChange={setAutoArchiveExpanded}
               highlightedAnchor={highlightedAnchor}
             />
             <TraceSettingsSection
               sectionRef={traceSectionRef}
               embedded
+              collapsible
+              expanded={traceExpanded}
+              onExpandedChange={setTraceExpanded}
               highlightedAnchor={highlightedAnchor}
             />
           </div>

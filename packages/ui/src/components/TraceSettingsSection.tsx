@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Activity, Loader2, Trash2 } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, Loader2, Trash2 } from "lucide-react";
 import {
   DEFAULT_TRACE_AUTO_RESET_HOURS,
   DEFAULT_TRACE_MAX_STORAGE_MB,
@@ -21,7 +21,17 @@ export const TraceSettingsSection: React.FC<{
   sectionRef?: React.RefObject<HTMLElement | null>;
   embedded?: boolean;
   highlightedAnchor?: string | null;
-}> = ({ sectionRef, embedded = false, highlightedAnchor = null }) => {
+  collapsible?: boolean;
+  expanded?: boolean;
+  onExpandedChange?: (next: boolean) => void;
+}> = ({
+  sectionRef,
+  embedded = false,
+  highlightedAnchor = null,
+  collapsible = false,
+  expanded,
+  onExpandedChange
+}) => {
   const {
     settings,
     settingsModalOpen,
@@ -30,6 +40,16 @@ export const TraceSettingsSection: React.FC<{
     loadTraceStorageStats,
     clearTracePayloads
   } = useHarnessStore();
+
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const isExpanded = !collapsible ? true : (expanded ?? internalExpanded);
+  const setExpandedState = (next: boolean) => {
+    if (onExpandedChange) {
+      onExpandedChange(next);
+    } else {
+      setInternalExpanded(next);
+    }
+  };
 
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -147,6 +167,21 @@ export const TraceSettingsSection: React.FC<{
   const fullSpanCount = traceStorageStats?.fullSpanCount ?? 0;
   const runCount = traceStorageStats?.runCount ?? 0;
 
+  const traceModeLabel = formatTraceLevelLabel(isFullEnabled ? "full" : "summary");
+  const autoResetLabel =
+    policy.autoResetHours === 0
+      ? "保持开启"
+      : policy.autoResetHours === 2
+        ? "2 小时后自动关闭"
+        : policy.autoResetHours === 168
+          ? "7 天后自动关闭"
+          : "24 小时后自动关闭";
+  const traceSummaryExtra = isFullEnabled
+    ? autoResetLabel
+    : payloadBytes > 0
+      ? `已用 ${formatBytesCompact(payloadBytes)}`
+      : null;
+
   return (
     <section
       ref={sectionRef}
@@ -159,25 +194,64 @@ export const TraceSettingsSection: React.FC<{
           : "space-y-3 pt-4 outline-none border-t border-subtle"
       } ${highlightedAnchor === "session-trace" ? "rounded-xl p-2 -mx-2 ring-2 ring-accent/50 transition" : ""}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+      {collapsible ? (
+        <button
+          type="button"
+          data-testid="settings-trace-toggle"
+          aria-expanded={isExpanded}
+          aria-controls="settings-trace-panel"
+          onClick={() => setExpandedState(!isExpanded)}
+          className="flex w-full items-center justify-between gap-3 rounded-lg py-0.5 text-left transition hover:opacity-85"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-fg">
               <Activity className="h-3.5 w-3.5 text-accent" />
               <span>执行追踪与分析</span>
             </h3>
-            <Badge
-              tone={isFullEnabled ? "accent" : "neutral"}
-              size="xs"
-              pill
-              data-testid="trace-mode-badge"
+            <span
+              data-testid="settings-trace-summary"
+              className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-fg-muted"
             >
-              {formatTraceLevelLabel(isFullEnabled ? "full" : "summary")}
-            </Badge>
+              <Badge
+                tone={isFullEnabled ? "accent" : "neutral"}
+                size="xs"
+                pill
+                data-testid="trace-mode-badge"
+              >
+                {traceModeLabel}
+              </Badge>
+              {traceSummaryExtra && <span>· {traceSummaryExtra}</span>}
+            </span>
+          </div>
+          {isExpanded ? (
+            <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+          )}
+        </button>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+                <Activity className="h-3.5 w-3.5 text-accent" />
+                <span>执行追踪与分析</span>
+              </h3>
+              <Badge
+                tone={isFullEnabled ? "accent" : "neutral"}
+                size="xs"
+                pill
+                data-testid="trace-mode-badge"
+              >
+                {traceModeLabel}
+              </Badge>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
+      {isExpanded && (
+      <div id="settings-trace-panel" className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Card variant="sidebar" padding="sm" className="space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -285,6 +359,8 @@ export const TraceSettingsSection: React.FC<{
         >
           {feedback.text}
         </div>
+      )}
+      </div>
       )}
     </section>
   );

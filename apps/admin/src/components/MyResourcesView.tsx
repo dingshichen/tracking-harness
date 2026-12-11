@@ -86,7 +86,14 @@ export const MyResourcesView: React.FC<{
                 </div>
               ))}
             </div>
-          ) : null}
+          ) : (
+            <div
+              data-testid="my-resources-models-empty"
+              className="py-3 text-xs text-fg-muted"
+            >
+              {loading && !catalog ? "加载中..." : "暂未获得组织模型授权"}
+            </div>
+          )}
         </PanelCard>
 
         <PanelCard title="组织安全策略摘要">
@@ -130,7 +137,11 @@ export const MyResourcesView: React.FC<{
                 </div>
               )}
             </div>
-          ) : null}
+          ) : (
+            <div className="py-3 text-xs text-fg-muted">
+              {loading ? "加载中..." : "暂无组织安全策略信息"}
+            </div>
+          )}
         </PanelCard>
       </div>
     </div>

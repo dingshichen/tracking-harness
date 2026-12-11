@@ -82,14 +82,14 @@ export const OverviewView: React.FC<{
               tone={errorSpacesCount > 0 ? "danger" : "success"}
             />
             <StatCard
-              label="今日用量 (Token / 费用)"
+              label="今日 Token 用量"
               value={formatTokens(data.todayUsage.totalTokens)}
               hint={`请求 ${data.todayUsage.requests} 次 · 组织支出 ${formatUsd(data.todayUsage.orgCostUsd)}`}
             />
             <StatCard
-              label="本月累计用量"
+              label="本月 Token 用量"
               value={formatTokens(data.monthUsage.totalTokens)}
-              hint={`组织花费 ${formatUsd(data.monthUsage.orgCostUsd)}`}
+              hint={`组织支出 ${formatUsd(data.monthUsage.orgCostUsd)}`}
             />
           </div>
 
@@ -187,7 +187,12 @@ export const OverviewView: React.FC<{
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <PanelCard title="模型调用">
               {data.modelHealth.length === 0 ? (
-                <div data-testid="admin-overview-model-health-empty" className="py-3" />
+                <div
+                  data-testid="admin-overview-model-health-empty"
+                  className="py-3 text-xs text-fg-muted"
+                >
+                  暂无调用记录
+                </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -225,7 +230,14 @@ export const OverviewView: React.FC<{
             </PanelCard>
 
             <PanelCard title="配额使用预警">
-              {data.quotaWarnings.length === 0 ? null : (
+              {data.quotaWarnings.length === 0 ? (
+                <div
+                  data-testid="admin-overview-quota-warnings-empty"
+                  className="py-3 text-xs text-fg-muted"
+                >
+                  配额使用正常
+                </div>
+              ) : (
                 <div className="space-y-2.5">
                   {data.quotaWarnings.map((w) => {
                     const pct = Math.round(w.utilizationRatio * 100);

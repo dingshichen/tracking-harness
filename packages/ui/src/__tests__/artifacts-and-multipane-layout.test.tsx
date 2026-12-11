@@ -1278,6 +1278,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
 
     render(<SettingsModal />);
     fireEvent.click(screen.getByTestId("settings-nav-session"));
+    fireEvent.click(screen.getByTestId("settings-auto-archive-toggle"));
 
     const daysInput = screen.getByTestId("auto-archive-days-input") as HTMLInputElement;
     const enabledToggle = screen.getByTestId("auto-archive-enabled-toggle") as HTMLInputElement;
