@@ -598,4 +598,44 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     expect(within(dialog).getByTestId("view-density-option-normal").textContent?.trim()).toBe("标准");
     expect(within(dialog).getByTestId("view-density-option-verbose").textContent?.trim()).toBe("详细");
   });
+
+  it("设置搜索无结果时不显示「可尝试搜索」建议词，仅保留空态提示与返回按钮 (#493)", () => {
+    useHarnessStore.setState({
+      platformBridge: createBrowserPlatformBridge({ isDesktop: false, platform: "web" }),
+      authStatus: "unauthenticated",
+      currentUser: null,
+      executionMode: "local-daemon",
+      settings: createTestSettings(),
+      settingsModalOpen: true,
+      refreshCustomizeAssets: vi.fn(async () => {})
+    });
+
+    const { rerender } = render(<SettingsModal />);
+    const dialog = screen.getByRole("dialog", { name: "设置" });
+    const searchInput = within(dialog).getByTestId("settings-search-input") as HTMLInputElement;
+
+    fireEvent.change(searchInput, { target: { value: "不存在的设置项xyz" } });
+    const emptyBox = within(dialog).getByTestId("settings-search-empty");
+    expect(emptyBox.textContent).toBe("未找到与“不存在的设置项xyz”相关的设置项返回设置分类");
+    expect(emptyBox.textContent).not.toContain("可尝试搜索");
+    expect(within(emptyBox).getByRole("button", { name: "返回设置分类" })).toBeTruthy();
+
+    // 云端模式下同样保持安静空态，不展示建议搜索词
+    act(() => {
+      useHarnessStore.setState({ executionMode: "cloud", authStatus: "authenticated" });
+    });
+    rerender(<SettingsModal />);
+    const cloudEmptyBox = within(dialog).getByTestId("settings-search-empty");
+    expect(cloudEmptyBox.textContent).toBe("未找到与“不存在的设置项xyz”相关的设置项返回设置分类");
+    expect(cloudEmptyBox.textContent).not.toContain("可尝试搜索");
+
+    // 点击「返回设置分类」清空搜索并恢复设置内容
+    fireEvent.click(within(cloudEmptyBox).getByRole("button", { name: "返回设置分类" }));
+    expect(searchInput.value).toBe("");
+    expect(within(dialog).queryByTestId("settings-search-results")).toBeNull();
+
+    // 命中设置项时结果列表保持正常
+    fireEvent.change(searchInput, { target: { value: "主题" } });
+    expect(within(dialog).getByTestId("settings-search-hit-appearance-theme")).toBeTruthy();
+  });
 });
