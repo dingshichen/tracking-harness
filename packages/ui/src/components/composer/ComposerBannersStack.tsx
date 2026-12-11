@@ -226,7 +226,10 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
       )}
 
       {/* Pending Interrupt Guidance Strip */}
-      {isAwaitingInterrupt && !isRunning && (!isRemoteReadOnly || awaitingKind === "takeover") && (
+      {isAwaitingInterrupt &&
+        !isRunning &&
+        (!isRemoteReadOnly || awaitingKind === "takeover") &&
+        !(awaitingKind === "takeover" && showBrowser) && (
         <div
           role="status"
           data-testid="composer-interrupt-guard"

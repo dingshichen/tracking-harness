@@ -904,23 +904,35 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
           throw new Error(`用量概览 KPI 应单行 4 项排开: ${JSON.stringify(kpiRowCheck)}`);
         }
 
-        // 验证点击热力日期单元格仅切换请求列表为「当日请求」，无高亮横幅，清除后恢复「请求列表」
-        const lastHeatCell = dialog.locator('[data-testid^="heatmap-cell-"]').last();
-        await lastHeatCell.waitFor({ state: "visible", timeout: 5_000 });
-        await lastHeatCell.click();
-        await dialog.locator('[data-testid="clear-heatmap-date-btn"]').waitFor({ state: "visible", timeout: 5_000 });
-        const logsTitleOnDate = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
-        if (!logsTitleOnDate.includes("当日请求")) {
-          throw new Error(`点击热力日期后请求标题应为「当日请求」，实际: "${logsTitleOnDate}"`);
-        }
-        if ((await dialog.locator('[data-testid="heatmap-selected-date-banner"]').count()) > 0) {
-          throw new Error("点击热力日期后不应渲染高亮筛选横幅 (#478)");
-        }
-        await dialog.locator('[data-testid="clear-heatmap-date-btn"]').click();
-        await dialog.locator('[data-testid="clear-heatmap-date-btn"]').waitFor({ state: "hidden", timeout: 3_000 });
-        const logsTitleCleared = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
-        if (logsTitleCleared !== "请求列表") {
-          throw new Error(`清除日期后请求标题应恢复「请求列表」，实际: "${logsTitleCleared}"`);
+        // 验证零用量时收敛为安静单行空态 (#540)；存在用量数据时点击热力单元格切换「当日请求」
+        const emptyHeatmap = dialog.locator('[data-testid="usage-heatmap-empty"]');
+        const isZeroUsageEmpty = await emptyHeatmap.isVisible().catch(() => false);
+        if (isZeroUsageEmpty) {
+          const emptyText = (await emptyHeatmap.innerText()).trim();
+          if (!emptyText.includes("暂无用量记录")) {
+            throw new Error(`零用量热力图空态文案异常，实际: "${emptyText}"`);
+          }
+          if ((await dialog.locator('[data-testid^="heatmap-cell-"]').count()) > 0) {
+            throw new Error("零用量时不应渲染 53 周热力图网格 (#540)");
+          }
+        } else {
+          const lastHeatCell = dialog.locator('[data-testid^="heatmap-cell-"]').last();
+          await lastHeatCell.waitFor({ state: "visible", timeout: 5_000 });
+          await lastHeatCell.click();
+          await dialog.locator('[data-testid="clear-heatmap-date-btn"]').waitFor({ state: "visible", timeout: 5_000 });
+          const logsTitleOnDate = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
+          if (!logsTitleOnDate.includes("当日请求")) {
+            throw new Error(`点击热力日期后请求标题应为「当日请求」，实际: "${logsTitleOnDate}"`);
+          }
+          if ((await dialog.locator('[data-testid="heatmap-selected-date-banner"]').count()) > 0) {
+            throw new Error("点击热力日期后不应渲染高亮筛选横幅 (#478)");
+          }
+          await dialog.locator('[data-testid="clear-heatmap-date-btn"]').click();
+          await dialog.locator('[data-testid="clear-heatmap-date-btn"]').waitFor({ state: "hidden", timeout: 3_000 });
+          const logsTitleCleared = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
+          if (logsTitleCleared !== "请求列表") {
+            throw new Error(`清除日期后请求标题应恢复「请求列表」，实际: "${logsTitleCleared}"`);
+          }
         }
 
         // 验证请求列表标题条数与表格实际行数严格一致 (#492)

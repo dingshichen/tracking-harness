@@ -18,6 +18,7 @@ import {
   LinkifiedText,
   MarkdownContent
 } from "../MarkdownContent.js";
+import { sanitizeImBotDisplayText } from "./chat-thread-helpers.js";
 
 export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!text.trim()) return null;
@@ -37,13 +38,14 @@ export const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
 };
 
 export const ImMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
-  if (!text.trim()) return null;
+  const displayText = sanitizeImBotDisplayText(text);
+  if (!displayText) return null;
   return (
     <div
       data-testid="im-message-prose"
       className="leading-relaxed text-fg text-chat-user"
     >
-      <MarkdownContent content={text} />
+      <MarkdownContent content={displayText} />
     </div>
   );
 };

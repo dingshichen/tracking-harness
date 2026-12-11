@@ -196,10 +196,11 @@ export const UserMessageRow: React.FC = () => {
     return storeMessage?.replyPreview?.senderName || "原消息";
   })();
   const refSnippet = showQuotedRef
-    ? storeMessage?.replyPreview?.snippet ||
-      (referencedMsg
+    ? storeMessage?.replyPreview?.snippet
+      ? formatReplySnippet(storeMessage.replyPreview.snippet)
+      : referencedMsg
         ? formatReplySnippet(referencedMsg.text, referencedMsg.attachments)
-        : "查看原消息")
+        : "查看原消息"
     : "";
 
   return (

@@ -1319,22 +1319,24 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
       await useHarnessStore.getState().selectSession(remoteClosedTakeoverSession.id, true);
     });
 
-    // 1. 侧边栏显示「待接管」（不出现「未开放接管」），隐藏观察者拦截条，输入区呈等待人工处理引导态
+    // 1. 侧边栏显示「待接管」（不出现「未开放接管」），隐藏观察者拦截条；#537 右栏已展开时隐藏底部重复说明条与占位符教学文案
     const statusBadge = screen.getByTestId(`session-status-badge-${remoteClosedTakeoverSession.id}`);
     expect(statusBadge.textContent).toContain("待接管");
     expect(statusBadge.textContent).not.toContain("未开放接管");
     expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
-    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe(
-      "请先处理上方的待确认提示..."
-    );
+    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe("");
 
-    // 2. 仅收起接管面板不得提交 resumeTakeover，重新展开后仍可点击「我已完成，交还 Agent」
+    // 2. 仅收起接管面板不得提交 resumeTakeover，重新展开后仍可点击「交还继续」；#537 全屏仅右栏存在唯一「交还继续」
     await waitFor(() => {
       expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
     });
+    expect(screen.queryByTestId("composer-interrupt-guard")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "交还继续" })).toHaveLength(1);
+    expect(screen.queryByTestId("takeover-card-open-pane-btn")).toBeNull();
     fireEvent.click(screen.getByTestId("takeover-close-pane-btn"));
     expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
     expect(useHarnessStore.getState().pendingInterrupt?.kind).toBe("takeover");
+    expect(screen.getByTestId("composer-interrupt-guard").textContent).toContain("等待人工接管");
 
     fireEvent.click(screen.getByTestId("composer-reopen-takeover-btn"));
     await waitFor(() => {

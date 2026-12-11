@@ -103,6 +103,8 @@ export const UsageHeatmapSection: React.FC<{
   );
 
   const { kpis, segments, hasOlderHistory } = viewModel;
+  const hasAnyUsage =
+    kpis.requests > 0 || kpis.totalTokens > 0 || kpis.realTokens > 0 || kpis.costUsd > 0;
 
   const selectedCell = useMemo(() => {
     if (!selectedHeatmapDate) return null;
@@ -245,7 +247,31 @@ export const UsageHeatmapSection: React.FC<{
         </div>
       </div>
 
-      {/* 3. 热力图网格 */}
+      {/* 3. 热力图网格（零用量时收敛为单行安静空态） */}
+      {!hasAnyUsage ? (
+        <div
+          data-testid="usage-heatmap-empty"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar/40 px-3.5 py-3 text-xs text-fg-muted"
+        >
+          <span>暂无用量记录</span>
+          {(hasOlderHistory || expanded) && (
+            <button
+              type="button"
+              data-testid="heatmap-expand-toggle"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              <span>{expanded ? "收起更早历史" : "更早历史"}</span>
+              {expanded ? (
+                <ChevronUp className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
+              )}
+            </button>
+          )}
+        </div>
+      ) : (
       <div className="space-y-3.5">
         {segments.map((seg) => (
           <div
@@ -436,6 +462,7 @@ export const UsageHeatmapSection: React.FC<{
           </div>
         </div>
       </div>
+      )}
     </section>
   );
 };

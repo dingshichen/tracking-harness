@@ -609,14 +609,18 @@ export class DeterministicMockChatModel extends BaseChatModel {
           };
         }
         if (this.boundToolNames.includes("sa_report")) {
-          const cleanOutput =
+          const cleanReadOutput =
             toolName === "read_file"
               ? fullToolOutput
                   .replace(/^@@[^\n]*@@\n?/, "")
                   .replace(/^\d+\t/gm, "")
                   .trim()
                   .slice(0, 120)
-              : toolOutput.slice(0, 120);
+              : "";
+          const workerSummary =
+            toolName === "read_file"
+              ? `读取附件：${cleanReadOutput}`
+              : summarizeMockWorkerToolResult(toolName, toolOutput, fullToolOutput);
           return {
             content: "",
             toolCalls: [
@@ -624,16 +628,13 @@ export class DeterministicMockChatModel extends BaseChatModel {
                 name: "sa_report",
                 args: {
                   state: "ready",
-                  summary:
-                    toolName === "read_file"
-                      ? `读取附件：${cleanOutput}`
-                      : `已完成操作（${toolName}）：${cleanOutput}`
+                  summary: workerSummary
                 }
               }
             ]
           };
         }
-        return { content: `已完成：${toolOutput.slice(0, 120)}` };
+        return { content: summarizeMockWorkerToolResult(toolName, toolOutput, fullToolOutput) };
       }
       const steerNote =
         turnSteerDirectives.length > 0
@@ -1306,12 +1307,18 @@ export class DeterministicMockChatModel extends BaseChatModel {
                 }
               });
             } else if (repState === "ready" || ticket.state === "completed") {
+              const trimmedSummary = summary.trim();
+              const replyText = /^(?:已(?:完成|生成|写入|更新|处理|采纳|提交|交付|发送|创建|删除|修改))/.test(
+                trimmedSummary
+              )
+                ? trimmedSummary
+                : `已完成：${trimmedSummary.slice(0, 70)}`;
               extraToolCalls.push({
                 name: "sa_reply",
                 args: {
                   purpose: "result",
                   ticket_id: ticket.ticket_id,
-                  text: `已完成：${summary.slice(0, 70)}`
+                  text: replyText
                 }
               });
             }
@@ -1655,6 +1662,57 @@ export class DeterministicMockChatModel extends BaseChatModel {
       content: `Acknowledged${steeringNote}: "${prompt}".\n\nRunning on **Deterministic Mock Agent** (${this.modelName}). Configure Anthropic, OpenAI, Google Gemini, or DeepSeek credentials in Settings to invoke live models.`
     };
   }
+}
+
+/**
+ * 将 Mock Worker 工具执行输出归纳为面向用户的中文一句话摘要，避免向云端 Bot 对话暴露内部工具名或截断 JSON。
+ *
+ * @author ding.shichen
+ */
+function summarizeMockWorkerToolResult(
+  toolName: string,
+  toolOutput: string,
+  fullToolOutput: string
+): string {
+  const normalizedTool = toolName.trim().toLowerCase();
+  const source = (fullToolOutput || toolOutput || "").trim();
+
+  if (normalizedTool === "emit_artifact") {
+    let title = "";
+    try {
+      const parsed = JSON.parse(source) as { title?: unknown };
+      if (typeof parsed?.title === "string") {
+        title = parsed.title.trim();
+      }
+    } catch {
+      const m = source.match(/"title"\s*:\s*"([^"]+)"/);
+      if (m?.[1]) title = m[1].trim();
+    }
+    return title ? `已生成「${title}」` : "已生成产物";
+  }
+
+  if (
+    normalizedTool === "write_file" ||
+    normalizedTool === "edit_file" ||
+    normalizedTool === "deliver_file"
+  ) {
+    const pathMatch =
+      source.match(/['"`]([^'"`\n]+)['"`]/) ??
+      source.match(/(?:\/[^\s，。；,;]+)+/);
+    const rawPath = pathMatch?.[1] ?? pathMatch?.[0] ?? "";
+    const cleanPath = rawPath
+      .replace(/\\/g, "/")
+      .replace(/^\/work\/task-[^/]+(?:\/|$)/i, "/")
+      .replace(/^\/+/, "")
+      .trim();
+    const fileName = cleanPath.split("/").filter(Boolean).pop() ?? "";
+    return fileName ? `已写入 ${fileName}` : "已更新文件";
+  }
+
+  if (!source || source.startsWith("{") || source.startsWith("[")) {
+    return "已处理完成";
+  }
+  return source.slice(0, 120);
 }
 
 /** 继续导出工具类型，避免测试和调用方再从 LangChain 深层路径引入。 */

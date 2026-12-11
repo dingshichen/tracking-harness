@@ -1667,6 +1667,9 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
 
     const skillCard = screen.getByTestId("skill-item-example-skill");
     expect(skillCard.textContent).toContain("示例技能");
+    // #541 Skill 描述默认最多两行截断，保持卡片高度稳定
+    const skillDesc = screen.getByTestId("skill-description-example-skill");
+    expect(skillDesc.className).toContain("line-clamp-2");
 
     // 右侧检查器上下文资产清单也展示 frontmatter name
     fireEvent.click(screen.getByTestId("inspector-context-toggle"));

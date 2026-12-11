@@ -351,12 +351,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     awaitingKind === "approval"
       ? "等待你在上方批准工具执行后继续。"
       : awaitingKind === "takeover"
-        ? "请先在接管画面完成验证或登录，再交还继续。"
+        ? "等待人工接管"
         : "等待你在上方回答澄清问题后继续。";
   const composerPlaceholder = isSessionReadOnly
     ? ""
     : isAwaitingInterrupt && awaitingKind === "takeover"
-      ? "请先处理上方的待确认提示..."
+      ? ""
       : controlRole === "taken_over"
         ? "已在其他设备被接管，请先重新接管此会话..."
         : controlRole === "observer"

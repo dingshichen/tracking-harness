@@ -350,7 +350,14 @@ export const TakeoverCard: React.FC<{
   storeError: string | null;
   readOnly?: boolean;
   onSubmit: (resolution: "resumed" | "aborted") => Promise<void>;
-}> = ({ interrupt, platformBridge, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
+}> = ({
+  interrupt,
+  platformBridge: _platformBridge,
+  storeSubmitting,
+  storeError,
+  readOnly = false,
+  onSubmit
+}) => {
   const openPanels = useHarnessStore((s) => s.openPanels);
   const activeArtifactId = useHarnessStore((s) => s.activeArtifactId);
   const openBrowserPanel = useHarnessStore((s) => s.openBrowserPanel);
@@ -365,8 +372,6 @@ export const TakeoverCard: React.FC<{
       ? interrupt.screenshotBase64
       : `data:image/png;base64,${interrupt.screenshotBase64}`
     : null;
-  const canOpenExternal =
-    Boolean(platformBridge.openExternalUrl) && /^https?:\/\//i.test(interrupt.url.trim());
 
   return (
     <div
@@ -417,29 +422,14 @@ export const TakeoverCard: React.FC<{
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant="soft"
-            size="sm"
-            data-testid="takeover-card-open-pane-btn"
-            onClick={() => openBrowserPanel("browser")}
-          >
-            {showBrowser ? "查看接管画面" : "打开接管画面"}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid="takeover-card-open-desktop-btn"
-            onClick={() => openBrowserPanel("desktop")}
-          >
-            接手桌面
-          </Button>
-          {canOpenExternal && (
+          {!showBrowser && (
             <Button
-              variant="ghost"
+              variant="soft"
               size="sm"
-              onClick={() => void platformBridge.openExternalUrl?.(interrupt.url)}
+              data-testid="takeover-card-open-pane-btn"
+              onClick={() => openBrowserPanel(interrupt.target === "desktop" ? "desktop" : "browser")}
             >
-              外部浏览器打开
+              打开接管画面
             </Button>
           )}
         </div>
@@ -452,14 +442,6 @@ export const TakeoverCard: React.FC<{
             onClick={() => void runAction("aborted", () => onSubmit("aborted"))}
           >
             取消接管
-          </InterruptActionButton>
-          <InterruptActionButton
-            variant="primary"
-            disabled={isSubmitting || readOnly}
-            loading={submittingAction === "resumed"}
-            onClick={() => void runAction("resumed", () => onSubmit("resumed"))}
-          >
-            交还继续
           </InterruptActionButton>
         </div>
       </div>

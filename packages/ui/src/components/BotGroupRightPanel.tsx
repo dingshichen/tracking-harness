@@ -64,10 +64,42 @@ function extractLibraryFileName(filePath: string): string {
   return parts[parts.length - 1] ?? filePath;
 }
 
+/**
+ * 格式化资料库文件条目的相对副标题与提示标题，剥离 `/work/task-<id>` 等沙箱内部工作目录，
+ * 使上传附件、结构化产物与交付文件保持统一展示口径。
+ *
+ * @author ding.shichen
+ */
+function resolveLibraryFileDisplay(
+  normPath: string,
+  fileName: string
+): { subtitle?: string; tooltip?: string } {
+  if (
+    normPath.startsWith("/chat-attachments/") ||
+    normPath.startsWith("/.tracking-harness/uploads/")
+  ) {
+    return { subtitle: undefined, tooltip: fileName };
+  }
+  const workTaskMatch = normPath.match(/^\/work\/task-[^/]+(?:\/(.*))?$/i);
+  if (workTaskMatch) {
+    const rel = (workTaskMatch[1] ?? "").replace(/^\/+/, "");
+    if (!rel || rel === fileName) {
+      return { subtitle: undefined, tooltip: fileName };
+    }
+    return { subtitle: rel, tooltip: rel };
+  }
+  const rel = normPath.replace(/^\/+/, "");
+  if (!rel || normPath === `/${fileName}`) {
+    return { subtitle: undefined, tooltip: fileName };
+  }
+  return { subtitle: rel, tooltip: rel };
+}
+
 interface LibraryEntryItem {
   key: string;
   title: string;
   subtitle?: string;
+  tooltip?: string;
   category: SessionLibraryCategory;
   iconName: string;
   mimeType?: string;
@@ -511,17 +543,14 @@ export const BotGroupRightPanel: React.FC<{
       const normPath = normalizeLibraryFilePath(file.path);
       if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
       if (artifactPaths.has(normPath)) continue;
+      const fileDisplay = resolveLibraryFileDisplay(normPath, file.name);
       items.push({
         key: `file:${resolveFileDeliverableKey(file)}`,
         title: file.name,
         iconName: file.name,
         mimeType: file.mimeType,
-        subtitle:
-          normPath !== `/${file.name}` &&
-          !normPath.startsWith("/chat-attachments/") &&
-          !normPath.startsWith("/.tracking-harness/uploads/")
-            ? normPath
-            : undefined,
+        subtitle: fileDisplay.subtitle,
+        tooltip: fileDisplay.tooltip,
         category: file.category,
         createdAtMs: Date.parse(file.createdAt) || 0,
         forwardSource: {
@@ -1291,6 +1320,7 @@ export const BotGroupRightPanel: React.FC<{
                       type="button"
                       data-testid="im-library-item"
                       data-library-category={item.category}
+                      title={item.tooltip ?? item.title}
                       onClick={item.onOpen}
                       className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left"
                     >
