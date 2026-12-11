@@ -856,7 +856,20 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         await dialog.locator('[data-testid="settings-nav-usage"]').click();
         await dialog.locator('[data-testid="usage-heatmap-section"]').waitFor({ state: "visible", timeout: 5_000 });
         await dialog.locator('[data-testid="heatmap-kpi-real-tokens"]').waitFor({ state: "visible", timeout: 5_000 });
+        await dialog.locator('[data-testid="usage-range-today"]').click();
+        await dialog.locator('[data-testid="usage-range-today"][aria-pressed="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="usage-range-7d"]')?.hasAttribute("disabled"),
+          undefined,
+          { timeout: 5_000 }
+        );
         await dialog.locator('[data-testid="usage-range-7d"]').click();
+        await dialog.locator('[data-testid="usage-range-7d"][aria-pressed="true"]').waitFor({ state: "visible", timeout: 5_000 });
+        await page.waitForFunction(
+          () => !document.querySelector('[data-testid="usage-range-30d"]')?.hasAttribute("disabled"),
+          undefined,
+          { timeout: 5_000 }
+        );
         await dialog.locator('[data-testid="usage-range-30d"]').click();
         await dialog.locator('[data-testid="usage-range-30d"][aria-pressed="true"]').waitFor({ state: "visible", timeout: 5_000 });
         await dialog.getByText("同步中...").waitFor({ state: "hidden", timeout: 8_000 }).catch(() => {});
@@ -908,6 +921,21 @@ export async function runWebAuthAndSettingsScenarios(ctx) {
         const logsTitleCleared = (await dialog.locator('[data-testid="gateway-usage-logs-title"]').innerText()).trim();
         if (logsTitleCleared !== "请求列表") {
           throw new Error(`清除日期后请求标题应恢复「请求列表」，实际: "${logsTitleCleared}"`);
+        }
+
+        // 验证请求列表标题条数与表格实际行数严格一致 (#492)
+        const renderedLogRows = await dialog.locator('[data-testid="gateway-usage-logs-card"] tbody tr').count();
+        const logsCountLocator = dialog.locator('[data-testid="gateway-usage-logs-count"]');
+        const logsCountVisible = await logsCountLocator.isVisible().catch(() => false);
+        if (renderedLogRows > 0) {
+          const logsCountText = (await logsCountLocator.innerText()).trim();
+          const expectedCountText = `最近 ${renderedLogRows} 条`;
+          if (!logsCountVisible || logsCountText !== expectedCountText) {
+            throw new Error(`请求列表标题条数应等于实际行数 (${expectedCountText})，实际: "${logsCountText}"`);
+          }
+        } else if (logsCountVisible) {
+          const unexpectedCountText = (await logsCountLocator.innerText()).trim();
+          throw new Error(`请求列表为空时不应对外展示条数标签，实际: "${unexpectedCountText}"`);
         }
 
         const dialogTelemetry = await collectDomTelemetry(page);

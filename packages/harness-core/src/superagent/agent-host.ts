@@ -201,6 +201,8 @@ interface WorkerSessionState {
   settling: boolean;
   settleTimer?: ReturnType<typeof setTimeout>;
   hadReportInTurn: boolean;
+  hasExplicitFinalDeliverableInTurn: boolean;
+  pendingFactPromises: Set<Promise<void>>;
   lastAssistantText: string;
   lastError?: string;
   lastErrorAt?: string;
@@ -547,6 +549,8 @@ export class SuperagentAgentHost {
       running: false,
       settling: false,
       hadReportInTurn: false,
+      hasExplicitFinalDeliverableInTurn: false,
+      pendingFactPromises: new Set<Promise<void>>(),
       lastAssistantText: ""
     };
     state.tokenResolver = this.createWorkerTokenResolver(state);
@@ -1089,6 +1093,7 @@ export class SuperagentAgentHost {
           const controller = new AbortController();
           state.controller = controller;
           state.hadReportInTurn = false;
+          state.hasExplicitFinalDeliverableInTurn = false;
           const runId = `sa_wrk_${crypto.randomBytes(6).toString("hex")}`;
 
           let built: BuiltWorkerAgent | undefined;
@@ -1175,6 +1180,12 @@ export class SuperagentAgentHost {
                 return extractTextContent(res.content);
               },
               onJobComplete,
+              onBeforeReport: async () => {
+                if (state.pendingFactPromises.size > 0) {
+                  await Promise.allSettled([...state.pendingFactPromises]);
+                }
+              },
+              hasExplicitFinalDeliverable: () => state.hasExplicitFinalDeliverableInTurn,
               onReportSubmitted: () => {
                 state.hadReportInTurn = true;
               },
@@ -1212,13 +1223,20 @@ export class SuperagentAgentHost {
               callSource: "interactive",
               runId,
               onArtifactEmitted: (artifact) => {
-                void this.callbackClient
+                if (artifact.deliveryRole !== "intermediate") {
+                  state.hasExplicitFinalDeliverableInTurn = true;
+                }
+                const p = this.callbackClient
                   .emitFact(state.callback, {
                     fact: "worker.artifact.emitted",
                     ticketId: state.ticketId,
                     artifact
                   })
-                  .catch(() => {});
+                  .catch(() => {})
+                  .finally(() => {
+                    state.pendingFactPromises.delete(p);
+                  });
+                state.pendingFactPromises.add(p);
               },
               onFileWritten: (info) => {
                 const rawNorm = normalizeLibraryFilePath(info.path);
@@ -1230,10 +1248,13 @@ export class SuperagentAgentHost {
                   `${workPrefix}${rawNorm.startsWith("/") ? rawNorm : `/${rawNorm}`}`
                 );
                 if (!norm || isExcludedLibraryFilePath(norm)) return;
+                if (info.deliveryRole === "final") {
+                  state.hasExplicitFinalDeliverableInTurn = true;
+                }
                 const baseName = norm.split("/").pop() || norm;
                 const displayName = info.title?.trim() || baseName;
                 const mimeType = inferMimeTypeFromFilename(baseName);
-                void this.callbackClient
+                const p = this.callbackClient
                   .emitFact(state.callback, {
                     fact: "worker.file.produced",
                     ticketId: state.ticketId,
@@ -1249,7 +1270,11 @@ export class SuperagentAgentHost {
                       createdAt: new Date().toISOString()
                     }
                   })
-                  .catch(() => {});
+                  .catch(() => {})
+                  .finally(() => {
+                    state.pendingFactPromises.delete(p);
+                  });
+                state.pendingFactPromises.add(p);
               }
             });
 

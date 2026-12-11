@@ -23,6 +23,7 @@ import {
   BOT_AVATAR_DECLARED_MIMES,
   BOT_AVATAR_ID_RE,
   BOT_AVATAR_MAX_BYTES,
+  BOT_AVATAR_MAX_UNATTACHED_DRAFTS,
   BOT_AVATAR_PRESET_SET,
   buildBotAvatarUrl,
   detectBotAvatarMime,
@@ -147,11 +148,31 @@ export class BotDirectoryService {
     }
 
     const avatarId = `avt_${crypto.randomBytes(16).toString("hex")}`;
-    await this.db.query(
-      `INSERT INTO cc_bot_avatars (id, org_id, owner_user_id, bot_id, mime_type, byte_size, data_base64)
-       VALUES ($1, $2, $3, NULL, $4, $5, $6)`,
-      [avatarId, orgId, owner.userId, detectedMime, buffer.length, buffer.toString("base64")]
-    );
+    const keepOlderDrafts = Math.max(0, BOT_AVATAR_MAX_UNATTACHED_DRAFTS - 1);
+    await this.db.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO cc_bot_avatars (id, org_id, owner_user_id, bot_id, mime_type, byte_size, data_base64)
+         VALUES ($1, $2, $3, NULL, $4, $5, $6)`,
+        [avatarId, orgId, owner.userId, detectedMime, buffer.length, buffer.toString("base64")]
+      );
+      await tx.query(
+        `DELETE FROM cc_bot_avatars
+         WHERE org_id = $1
+           AND owner_user_id = $2
+           AND bot_id IS NULL
+           AND id <> $3
+           AND id NOT IN (
+             SELECT id FROM cc_bot_avatars
+             WHERE org_id = $1
+               AND owner_user_id = $2
+               AND bot_id IS NULL
+               AND id <> $3
+             ORDER BY created_at DESC, id DESC
+             LIMIT $4
+           )`,
+        [orgId, owner.userId, avatarId, keepOlderDrafts]
+      );
+    });
     return {
       avatarId,
       url: buildBotAvatarUrl(avatarId),

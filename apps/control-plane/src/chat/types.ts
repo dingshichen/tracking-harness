@@ -84,6 +84,7 @@ export interface ChatEventRow extends Record<string, unknown> {
 }
 
 export const BOT_AVATAR_MAX_BYTES = 2 * 1024 * 1024;
+export const BOT_AVATAR_MAX_UNATTACHED_DRAFTS = 10;
 export const BOT_AVATAR_ID_RE = /^avt_[a-zA-Z0-9_-]{8,80}$/;
 export const USER_AVATAR_ID_RE = /^uavt_[a-zA-Z0-9_-]{8,80}$/;
 export const BOT_AVATAR_PRESET_SET = new Set<string>(BOT_AVATAR_PRESET_IDS);

@@ -1411,4 +1411,177 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     expect(sessionsSection.textContent).toContain("1 个活跃");
     expect(screen.getByTestId("auth-session-sess-active-517").textContent).toContain("Workstation Chrome");
   });
+
+  it("Issue #492: 请求列表标题条数与实际截断行数一致，切换时间范围并支持与热力图单日联动恢复", async () => {
+    const now = new Date().toISOString();
+    const todayKey = now.slice(0, 10);
+    const makeLog = (id: string, modelKey: string) => ({
+      id,
+      requestId: `req-${id}`,
+      orgId: "org-1",
+      userId: "u-492",
+      workspaceId: "ws-1",
+      providerId: "p-1",
+      modelId: "m-1",
+      providerType: "openai" as const,
+      modelKey,
+      billingSource: "org" as const,
+      callSource: "interactive" as const,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedInputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 150,
+      costUsd: 0.01,
+      latencyMs: 80,
+      httpStatus: 200,
+      status: "ok" as const,
+      createdAt: now
+    });
+
+    const initialLogs25 = Array.from({ length: 25 }, (_, idx) =>
+      makeLog(`log-30d-${idx + 1}`, `gpt-30d-model-${idx + 1}`)
+    );
+    const todayLogs2 = [
+      makeLog("log-today-1", "gpt-today-only-1"),
+      makeLog("log-today-2", "gpt-today-only-2")
+    ];
+    const dayLogs3 = [
+      makeLog("log-day-1", "gpt-heatmap-day-1"),
+      makeLog("log-day-2", "gpt-heatmap-day-2"),
+      makeLog("log-day-3", "gpt-heatmap-day-3")
+    ];
+
+    const getUsageSpy = vi
+      .spyOn(ControlCenterClient.prototype, "getMyUsage")
+      .mockResolvedValue({
+        dashboard: {
+          range: "today",
+          from: now,
+          to: now,
+          totals: {
+            requests: 2,
+            inputTokens: 200,
+            outputTokens: 100,
+            totalTokens: 300,
+            costUsd: 0.02,
+            orgCostUsd: 0.02,
+            personalByokCostUsd: 0,
+            orgTokens: 300,
+            personalByokTokens: 0
+          },
+          byUser: [],
+          byModel: [
+            {
+              key: "openai:gpt-today-only-1",
+              label: "GPT-Today",
+              requests: 2,
+              totalTokens: 300,
+              costUsd: 0.02
+            }
+          ],
+          byWorkspace: [],
+          byDay: []
+        },
+        logs: todayLogs2
+      });
+    const getLogsByDateSpy = vi
+      .spyOn(ControlCenterClient.prototype, "getMyUsageLogsByDate")
+      .mockResolvedValue({ items: dayLogs3, total: dayLogs3.length });
+
+    const ccClient = useHarnessStore.getState().controlCenterClient;
+    ccClient.setTokens("jwt-492", "rt-492");
+
+    useHarnessStore.setState({
+      executionMode: "cloud",
+      myUsageRange: "30d",
+      currentUser: {
+        id: "u-492",
+        email: "u492@acme.dev",
+        displayName: "U492",
+        platformRole: "user",
+        status: "active",
+        createdAt: now
+      },
+      myQuotas: [],
+      myUsageHeatmap: {
+        timezone: "UTC",
+        earliestDate: todayKey,
+        days: [
+          {
+            date: todayKey,
+            requests: 3,
+            inputTokens: 300,
+            outputTokens: 150,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            totalTokens: 450,
+            realTokens: 450,
+            costUsd: 0.03
+          }
+        ]
+      },
+      myUsageDashboard: {
+        range: "30d",
+        from: now,
+        to: now,
+        totals: {
+          requests: 25,
+          inputTokens: 2500,
+          outputTokens: 1250,
+          totalTokens: 3750,
+          costUsd: 0.25,
+          orgCostUsd: 0.25,
+          personalByokCostUsd: 0,
+          orgTokens: 3750,
+          personalByokTokens: 0
+        },
+        byUser: [],
+        byModel: [
+          {
+            key: "openai:gpt-30d-old",
+            label: "GPT-30D-Old",
+            requests: 25,
+            totalTokens: 3750,
+            costUsd: 0.25
+          }
+        ],
+        byWorkspace: [],
+        byDay: []
+      },
+      myUsageLogs: initialLogs25
+    });
+
+    render(<AccountUsageSection mode="usage" />);
+
+    // 1. 超过 20 条截断时，标题右侧显示「最近 20 条」且与表格实际行数严格一致
+    const logsCard = screen.getByTestId("gateway-usage-logs-card");
+    expect(screen.getByTestId("gateway-usage-logs-count").textContent).toBe("最近 20 条");
+    expect(logsCard.querySelectorAll("tbody tr").length).toBe(20);
+
+    // 2. 切换「今日」后同步更新模型表与请求列表，标题条数与行数均为 2
+    fireEvent.click(screen.getByTestId("usage-range-today"));
+    await waitFor(() => {
+      expect(getUsageSpy).toHaveBeenCalledWith("today");
+      expect(screen.getByTestId("gateway-usage-logs-count").textContent).toBe("最近 2 条");
+    });
+    expect(logsCard.querySelectorAll("tbody tr").length).toBe(2);
+    expect(screen.getByTestId("gateway-models-section").textContent).toContain("GPT-Today");
+    expect(screen.getByTestId("gateway-models-section").textContent).not.toContain("GPT-30D-Old");
+    expect(logsCard.textContent).not.toContain("gpt-30d-model-1");
+
+    // 3. 点击热力图某一天展示「当日请求」与 3 条明细；清除后回到当前「今日」范围的 2 条请求
+    fireEvent.click(screen.getByTestId(`heatmap-cell-${todayKey}`));
+    await waitFor(() => {
+      expect(getLogsByDateSpy).toHaveBeenCalledWith(todayKey, expect.any(String), 100);
+      expect(screen.getByTestId("gateway-usage-logs-title").textContent).toContain("当日请求");
+      expect(screen.getByTestId("gateway-usage-logs-count").textContent).toBe("3 条");
+    });
+    expect(logsCard.querySelectorAll("tbody tr").length).toBe(3);
+
+    fireEvent.click(screen.getByTestId("clear-heatmap-date-btn"));
+    expect(screen.getByTestId("gateway-usage-logs-title").textContent).toBe("请求列表");
+    expect(screen.getByTestId("gateway-usage-logs-count").textContent).toBe("最近 2 条");
+    expect(logsCard.querySelectorAll("tbody tr").length).toBe(2);
+  });
 });
