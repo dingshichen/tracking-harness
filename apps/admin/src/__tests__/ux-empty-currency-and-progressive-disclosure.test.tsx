@@ -163,8 +163,24 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     };
     const quotasStore: QuotaRule[] = [existingQuota];
     const upsertQuotaSpy = vi.fn(async (input) => {
+      const existingIdx = quotasStore.findIndex(
+        (q) =>
+          q.targetType === input.targetType &&
+          q.targetId === input.targetId &&
+          q.period === input.period
+      );
+      if (existingIdx >= 0) {
+        const updated: QuotaRule = {
+          ...quotasStore[existingIdx]!,
+          maxCostUsd: input.maxCostUsd ?? null,
+          maxTotalTokens: input.maxTotalTokens ?? null,
+          updatedAt: now
+        };
+        quotasStore[existingIdx] = updated;
+        return updated;
+      }
       const created: QuotaRule = {
-        id: "q-created-554",
+        id: `q-created-${quotasStore.length + 1}`,
         orgId: "org_ffc87e120c147ed",
         targetType: input.targetType,
         targetId: input.targetId,
@@ -207,31 +223,50 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     expect(within(view).getByText("组织支出")).toBeTruthy();
     expect(within(view).queryByText("组织托管支出")).toBeNull();
 
-    // 有规则时默认收起新增表单
+    // 有规则时默认不打开弹窗
     const toggleBtn = within(view).getByTestId("admin-quotas-add-btn");
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
-    expect(within(view).queryByTestId("quota-create-form")).toBeNull();
+    expect(screen.queryByTestId("quota-create-form")).toBeNull();
 
-    // 展开表单后，目标对象下拉只展示组织名，不拼接内部 ID
+    // 点击「新增配额」弹出 AdminModal，目标对象下拉只展示组织名，不拼接内部 ID
     fireEvent.click(toggleBtn);
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
-    const form = within(view).getByTestId("quota-create-form");
+    const form = screen.getByTestId("quota-create-form");
     const targetSelect = within(form).getByLabelText("目标对象") as HTMLButtonElement;
     expect(readCustomSelectOptions(targetSelect).map(({ value, text }) => ({ value, text }))).toEqual([
       { value: "org_ffc87e120c147ed", text: "E2E Organization" }
     ]);
 
-    // 提交创建后自动收起表单
-    fireEvent.click(within(form).getByRole("button", { name: "新增配额" }));
+    // 提交创建后自动关闭弹窗
+    fireEvent.click(within(form).getByRole("button", { name: "确认新增" }));
     await waitFor(() => {
       expect(upsertQuotaSpy).toHaveBeenCalledTimes(1);
-      expect(within(view).queryByTestId("quota-create-form")).toBeNull();
+      expect(screen.queryByTestId("quota-create-form")).toBeNull();
     });
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
 
+    // 点击行内「编辑」按钮可在弹窗中修改上限并直接调用 upsertQuota (#564)
+    fireEvent.click(within(row).getByTestId("quota-edit-btn-q-org-544"));
+    const editForm = screen.getByTestId("quota-create-form");
+    const costInput = within(editForm).getByLabelText("费用上限 (USD)") as HTMLInputElement;
+    expect(costInput.value).toBe("100");
+    fireEvent.change(costInput, { target: { value: "800" } });
+    fireEvent.click(within(editForm).getByRole("button", { name: "保存上限" }));
+    await waitFor(() => {
+      expect(upsertQuotaSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetType: "org",
+          targetId: "org_ffc87e120c147ed",
+          period: "monthly",
+          maxCostUsd: 800
+        })
+      );
+      expect(screen.queryByTestId("quota-create-form")).toBeNull();
+    });
+
     unmount();
 
-    // 无规则空态时表单默认展开
+    // 无规则空态时不自动弹窗遮挡视口，显示简洁空态
     const emptyClient = makeMockAdminClient({
       listQuotas: vi.fn(async () => [])
     });
@@ -245,10 +280,8 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
         />
       </AdminToastProvider>
     );
-    await waitFor(() => {
-      expect(screen.getByTestId("quota-create-form")).toBeTruthy();
-      expect(screen.getByTestId("admin-quotas-add-btn").getAttribute("aria-expanded")).toBe("true");
-    });
+    expect(await screen.findByTestId("admin-quotas-empty")).toBeTruthy();
+    expect(screen.queryByTestId("quota-create-form")).toBeNull();
   });
 
   it("hides duplicate disabled-webhook pill in RuntimeView while keeping rotate button for enabled webhooks (#551)", async () => {
@@ -317,7 +350,7 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     );
 
     const disabledRow = await screen.findByTestId("admin-routine-item-rtn-disabled-wh");
-    expect(disabledRow.textContent).toContain("Webhook 未启用");
+    expect(disabledRow.textContent).not.toContain("Webhook 未启用");
     expect(disabledRow.textContent).not.toContain("未启用 Webhook（不可轮换密钥）");
     expect(within(disabledRow).queryByRole("button", { name: "轮换 Webhook 密钥" })).toBeNull();
 
@@ -373,17 +406,21 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     );
     expect(within(view).getByTestId("policy-section-advanced-summary").textContent).toContain("未配置前置提示词");
 
-    // 展开编辑后摘要实时更新并可统一保存
+    // 展开态立即隐藏头部摘要避免重复，编辑后折叠恢复展示更新后的摘要 (#568)
     fireEvent.click(resToggle);
     expect(resToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(view).queryByTestId("policy-section-resources-summary")).toBeNull();
     fireEvent.change(within(view).getByLabelText("最大同时运行会话空间数"), { target: { value: "8" } });
+    fireEvent.click(resToggle);
     expect(within(view).getByTestId("policy-section-resources-summary").textContent).toContain("运行上限 8");
 
     fireEvent.click(advToggle);
     expect(advToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(view).queryByTestId("policy-section-advanced-summary")).toBeNull();
     fireEvent.change(within(view).getByLabelText("组织强制前置系统提示词约束"), {
       target: { value: "禁止泄露凭据" }
     });
+    fireEvent.click(advToggle);
     expect(within(view).getByTestId("policy-section-advanced-summary").textContent).toContain("已配置前置提示词");
 
     expect(saveBar.className).toContain("border-accent");
@@ -460,10 +497,12 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     expect(summaryText).toContain("白名单 2 项");
     expect(summaryText).toContain("黑名单 1 项");
 
-    // 展开高级参数修改超时后触发 isDirty 并可保存
+    // 展开高级参数时隐藏摘要避免重复，修改后折叠恢复更新摘要并触发 isDirty
     fireEvent.click(advToggle);
     expect(advToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(view).queryByTestId("web-tools-advanced-summary")).toBeNull();
     fireEvent.change(within(view).getByLabelText("请求超时（毫秒）"), { target: { value: "30000" } });
+    fireEvent.click(advToggle);
     expect(within(view).getByTestId("web-tools-advanced-summary").textContent).toContain("超时 30000 ms");
     expect(within(view).getByTestId("web-tools-config-unsaved-notice")).toBeTruthy();
 

@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import type {
   BillingSource,
   ControlModelSummary,
   OrgMemberSummary,
   QuotaPeriod,
   QuotaRule,
-  QuotaTargetType,
   UsageDashboardStats,
   UsageLogRecord
 } from "@tracking-harness/protocol";
@@ -19,8 +18,10 @@ import {
   formatQuotaTargetTypeLabel
 } from "../utils/labels.js";
 import {
+  AdminModal,
   InlineConfirmAction,
   PanelCard,
+  SegmentedControl,
   StatCard,
   StatusBadge,
   TableEmptyState,
@@ -36,8 +37,14 @@ import { useAdminToast } from "./AdminToast.js";
 
 const LOGS_PAGE_SIZE = 20;
 
+const RANGE_LABELS: Record<"today" | "7d" | "30d", string> = {
+  today: "今日",
+  "7d": "近 7 天",
+  "30d": "近 30 天"
+};
+
 /**
- * 额度规则与用量明细视图：配额规则治理（仅作用于组织模型，个人 BYOK 隔离豁免）、组织与个人 BYOK 用量拆分与流水筛选。
+ * 额度规则与用量明细视图：配额规则列对齐表格与弹窗新增/编辑、统一时间区间作用域与友好模型名展示。
  * @author ding.shichen
  */
 export const QuotasUsageView: React.FC<{
@@ -63,6 +70,8 @@ export const QuotasUsageView: React.FC<{
   const toast = useAdminToast();
   const logsReqSeqRef = useRef(0);
 
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<QuotaRule | null>(null);
   const [targetType, setTargetType] = useState<"org" | "user" | "model">("org");
   const [targetId, setTargetId] = useState(orgId);
   const [customTargetMode, setCustomTargetMode] = useState(false);
@@ -70,8 +79,6 @@ export const QuotasUsageView: React.FC<{
   const [maxCostUsd, setMaxCostUsd] = useState("100");
   const [maxTotalTokens, setMaxTotalTokens] = useState("");
   const [saving, setSaving] = useState(false);
-  const [formOpen, setFormOpen] = useState(false);
-  const initialFormResolvedRef = useRef(false);
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
   const quotaBusy = useBusyGuard();
 
@@ -87,13 +94,15 @@ export const QuotasUsageView: React.FC<{
     nextPage = logsPage,
     nextQuery = logsQuery,
     nextBilling = billingFilter,
-    nextStatus = statusFilter
+    nextStatus = statusFilter,
+    nextRange: "today" | "7d" | "30d" = range
   ) => {
     const seq = ++logsReqSeqRef.current;
     setLogsLoading(true);
     setError(null);
     try {
       const logRows = await client.listUsageLogs({
+        range: nextRange,
         limit: LOGS_PAGE_SIZE,
         offset: (nextPage - 1) * LOGS_PAGE_SIZE,
         ...(nextBilling ? { billingSource: nextBilling } : {}),
@@ -127,6 +136,7 @@ export const QuotasUsageView: React.FC<{
         client.listQuotas(),
         client.getUsageDashboard({ range: nextRange }),
         client.listUsageLogs({
+          range: nextRange,
           limit: LOGS_PAGE_SIZE,
           offset: (nextPage - 1) * LOGS_PAGE_SIZE,
           ...(nextBilling ? { billingSource: nextBilling } : {}),
@@ -137,12 +147,6 @@ export const QuotasUsageView: React.FC<{
         client.listModels().catch(() => [] as ControlModelSummary[])
       ]);
       setQuotas(qList);
-      if (!initialFormResolvedRef.current) {
-        initialFormResolvedRef.current = true;
-        if (canWrite && qList.length === 0) {
-          setFormOpen(true);
-        }
-      }
       setDashboard(dash);
       if (seq === logsReqSeqRef.current) {
         applyUsageLogsResult(logRows);
@@ -162,29 +166,24 @@ export const QuotasUsageView: React.FC<{
   }, []);
 
   useEffect(() => {
-    if (targetType === "org") {
+    if (!editingRule && targetType === "org") {
       setTargetId(orgId);
       setCustomTargetMode(false);
     }
-  }, [orgId, targetType]);
+  }, [orgId, targetType, editingRule]);
 
-  useEffect(() => {
-    if (!formOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
-      if (e.key === "Escape") {
-        setFormOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [formOpen]);
+  const modelLabelByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of models) {
+      if (m.modelKey && m.label) map.set(m.modelKey, m.label);
+      if (m.id && m.label) map.set(m.id, m.label);
+    }
+    return map;
+  }, [models]);
 
   const targetOptions = useMemo(() => {
     if (targetType === "org") {
-      return orgId
-        ? [{ value: orgId, label: orgName || "当前组织" }]
-        : [];
+      return orgId ? [{ value: orgId, label: orgName || "当前组织" }] : [];
     }
     if (targetType === "user") {
       return users.map((u) => ({
@@ -225,6 +224,36 @@ export const QuotasUsageView: React.FC<{
     return { primary: rule.targetId, title: rule.targetId };
   };
 
+  const openCreateModal = () => {
+    setEditingRule(null);
+    setTargetType("org");
+    setTargetId(orgId);
+    setCustomTargetMode(false);
+    setPeriod("monthly");
+    setMaxCostUsd("100");
+    setMaxTotalTokens("");
+    setModalOpen(true);
+  };
+
+  const openEditModal = (rule: QuotaRule) => {
+    setEditingRule(rule);
+    setTargetType(rule.targetType === "user" || rule.targetType === "model" ? rule.targetType : "org");
+    setTargetId(rule.targetId);
+    setCustomTargetMode(false);
+    setPeriod(rule.period);
+    setMaxCostUsd(rule.maxCostUsd !== null && rule.maxCostUsd !== undefined ? String(rule.maxCostUsd) : "");
+    setMaxTotalTokens(
+      rule.maxTotalTokens !== null && rule.maxTotalTokens !== undefined ? String(rule.maxTotalTokens) : ""
+    );
+    setModalOpen(true);
+  };
+
+  const closeModal = () => {
+    if (saving) return;
+    setModalOpen(false);
+    setEditingRule(null);
+  };
+
   const targetPlaceholder =
     targetType === "user"
       ? "输入用户 ID（如 usr_...）"
@@ -238,17 +267,28 @@ export const QuotasUsageView: React.FC<{
     setSaving(true);
     setError(null);
     try {
+      const nextTargetType: "org" | "user" | "model" =
+        editingRule && editingRule.targetType !== "workspace"
+          ? editingRule.targetType
+          : targetType;
+      const nextTargetId = editingRule ? editingRule.targetId : targetId.trim() || orgId;
+      const nextPeriod = editingRule ? editingRule.period : period;
       await client.upsertQuota({
-        targetType,
-        targetId: targetId.trim() || orgId,
-        period,
+        targetType: nextTargetType,
+        targetId: nextTargetId,
+        period: nextPeriod,
         maxCostUsd: maxCostUsd.trim() ? Number(maxCostUsd) : null,
         maxTotalTokens: maxTotalTokens.trim() ? Number(maxTotalTokens) : null,
         enabled: true
       });
       await load();
-      setFormOpen(false);
-      toast.success(`已保存${formatQuotaTargetTypeLabel(targetType)}${formatQuotaPeriodLabel(period)}配额规则`);
+      setModalOpen(false);
+      setEditingRule(null);
+      toast.success(
+        editingRule
+          ? `已更新${formatQuotaTargetTypeLabel(nextTargetType)}${formatQuotaPeriodLabel(nextPeriod)}配额上限`
+          : `已保存${formatQuotaTargetTypeLabel(nextTargetType)}${formatQuotaPeriodLabel(nextPeriod)}配额规则`
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg);
@@ -273,26 +313,28 @@ export const QuotasUsageView: React.FC<{
     });
   };
 
+  const handleRangeChange = (nextRange: "today" | "7d" | "30d") => {
+    setRange(nextRange);
+    setLogsPage(1);
+    void load(nextRange, billingFilter, 1, logsQuery, statusFilter);
+  };
+
   return (
     <div className="space-y-4" data-testid="admin-quotas-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">配额与用量看板</h1>
         <div className="flex items-center gap-2">
-          {(["today", "7d", "30d"] as const).map((r) => (
-            <Button
-              key={r}
-              variant={range === r ? "soft" : "secondary"}
-              size="md"
-              aria-pressed={range === r}
-              onClick={() => {
-                setRange(r);
-                void load(r, billingFilter);
-              }}
-              className="border border-subtle px-3 py-1.5"
-            >
-              {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
-            </Button>
-          ))}
+          <SegmentedControl
+            ariaLabel="配额与用量统计时间范围"
+            testId="quotas-range-segmented"
+            value={range}
+            onChange={handleRangeChange}
+            options={[
+              { value: "today", label: "今日" },
+              { value: "7d", label: "近 7 天" },
+              { value: "30d", label: "近 30 天" }
+            ]}
+          />
           <Button
             variant="secondary"
             size="md"
@@ -337,272 +379,121 @@ export const QuotasUsageView: React.FC<{
 
       <PanelCard
         title={`配额规则 (${quotas.length})`}
-        subtitle="支持针对组织、成员、模型设置每日或每月费用及 Token 上限"
         actions={
           canWrite ? (
             <Button
-              variant={formOpen ? "secondary" : "primary"}
+              variant="primary"
               size="md"
               disabled={saving}
-              onClick={() => setFormOpen((prev) => !prev)}
-              aria-expanded={formOpen}
-              aria-controls="quota-create-form"
+              aria-expanded={modalOpen}
+              onClick={openCreateModal}
               data-testid="admin-quotas-add-btn"
               className="gap-1 px-3 py-1.5"
             >
-              {formOpen ? (
-                <>
-                  <X className="h-3.5 w-3.5" />
-                  <span>收起表单</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>新增配额</span>
-                </>
-              )}
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增配额</span>
             </Button>
           ) : undefined
         }
       >
-        {canWrite && formOpen && (
-          <form
-            id="quota-create-form"
-            onSubmit={(e) => void handleSaveQuota(e)}
-            className="mb-4 grid grid-cols-1 items-end gap-3 rounded-xl border border-subtle bg-sidebar/40 p-3 md:grid-cols-12"
-            data-testid="quota-create-form"
-          >
-            <div className="space-y-1 md:col-span-3">
-              <label
-                htmlFor="quota-target-type"
-                className="block text-[11px] font-medium text-fg-secondary"
-              >
-                目标维度
-              </label>
-              <Select
-                id="quota-target-type"
-                surface="composer"
-                controlSize="md"
-                fullWidth
-                value={targetType}
-                onValueChange={(val) => handleTargetTypeChange(val as "org" | "user" | "model")}
-                className="px-2.5"
-                options={[
-                  { value: "org", label: "组织" },
-                  { value: "user", label: "成员" },
-                  { value: "model", label: "模型" }
-                ]}
-              />
-            </div>
-
-            <div className="space-y-1 md:col-span-6">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="quota-target-id"
-                  className="block text-[11px] font-medium text-fg-secondary"
-                >
-                  目标对象
-                </label>
-                {customTargetMode && targetOptions.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomTargetMode(false);
-                      setTargetId(targetOptions[0]?.value ?? "");
-                    }}
-                    className="text-[11px] underline-offset-2 hover:underline text-status-accent-fg"
-                  >
-                    返回列表选择
-                  </button>
-                )}
-              </div>
-              {targetOptions.length > 0 && !customTargetMode ? (
-                <Select
-                  id="quota-target-id"
-                  title={targetId || undefined}
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={targetId}
-                  onValueChange={(val) => {
-                    if (val === "__custom__") {
-                      setCustomTargetMode(true);
-                      setTargetId("");
-                    } else {
-                      setTargetId(val);
-                    }
-                  }}
-                  className="px-2.5"
-                  options={[
-                    ...targetOptions,
-                    ...(targetType !== "org" ? [{ value: "__custom__", label: "手动输入 ID..." }] : [])
-                  ]}
-                />
-              ) : (
-                <input
-                  id="quota-target-id"
-                  type="text"
-                  placeholder={targetPlaceholder}
-                  value={targetId}
-                  onChange={(e) => setTargetId(e.target.value)}
-                  required
-                  className="font-code w-full rounded-xl px-2.5 py-2 text-xs outline-none bg-composer border border-subtle"
-                />
-              )}
-            </div>
-
-            <div className="space-y-1 md:col-span-3">
-              <label
-                htmlFor="quota-period"
-                className="block text-[11px] font-medium text-fg-secondary"
-              >
-                周期
-              </label>
-              <Select
-                id="quota-period"
-                surface="composer"
-                controlSize="md"
-                fullWidth
-                value={period}
-                onValueChange={(val) => setPeriod(val as QuotaPeriod)}
-                className="px-2.5"
-                options={[
-                  { value: "monthly", label: "每月" },
-                  { value: "daily", label: "每日" }
-                ]}
-              />
-            </div>
-
-            <div className="space-y-1 md:col-span-4">
-              <label
-                htmlFor="quota-max-cost-usd"
-                className="block text-[11px] font-medium text-fg-secondary"
-              >
-                费用上限 (USD)
-              </label>
-              <div
-                className="flex items-center rounded-xl px-2.5 py-2 bg-composer border border-subtle"
-              >
-                <span className="font-code mr-1.5 text-xs text-fg-muted">
-                  $
-                </span>
-                <input
-                  id="quota-max-cost-usd"
-                  type="number"
-                  step="any"
-                  min="0"
-                  placeholder="例如 100"
-                  value={maxCostUsd}
-                  onChange={(e) => setMaxCostUsd(e.target.value)}
-                  className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
-                />
-                <span
-                  className="font-code ml-1.5 shrink-0 text-[11px] font-medium text-fg-muted"
-                >
-                  USD
-                </span>
-              </div>
-            </div>
-
-            <div className="space-y-1 md:col-span-5">
-              <label
-                htmlFor="quota-max-tokens"
-                className="block text-[11px] font-medium text-fg-secondary"
-              >
-                Token 上限
-              </label>
-              <div
-                className="flex items-center rounded-xl px-2.5 py-2 bg-composer border border-subtle"
-              >
-                <input
-                  id="quota-max-tokens"
-                  type="number"
-                  min="0"
-                  placeholder="留空表示不限（可选）"
-                  value={maxTotalTokens}
-                  onChange={(e) => setMaxTotalTokens(e.target.value)}
-                  className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
-                />
-                <span className="font-code ml-1.5 shrink-0 text-[11px] text-fg-muted">
-                  Token
-                </span>
-              </div>
-            </div>
-
-            <div className="md:col-span-3">
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                fullWidth
-                disabled={saving}
-                className="gap-1 whitespace-nowrap px-3"
-              >
-                <Plus className="h-3.5 w-3.5 shrink-0" />
-                <span>新增配额</span>
-              </Button>
-            </div>
-          </form>
-        )}
-
         {quotas.length === 0 ? (
           <div data-testid="admin-quotas-empty" className="py-3 text-xs text-fg-muted">
             暂未配置配额规则
           </div>
         ) : (
-          <div className="space-y-2">
-            {quotas.map((q) => {
-              const targetDisplay = resolveQuotaTargetDisplay(q);
-              const busy = quotaBusy.isBusy(q.id);
-              return (
-                <div
-                  key={q.id}
-                  data-testid={`admin-quota-row-${q.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
-                    <span className="font-medium" title={targetDisplay.title}>
-                      {targetDisplay.primary}
-                    </span>
-                    <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
-                    <span className="text-fg-secondary">
-                      费用上限: {q.maxCostUsd !== null && q.maxCostUsd !== undefined ? formatUsd(q.maxCostUsd) : "不限"} ·
-                      Token 上限:{" "}
-                      {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
-                        ? formatTokens(q.maxTotalTokens)
-                        : "不限"}
-                    </span>
-                  </div>
+          <div className="slim-scroll overflow-x-auto">
+            <table className="w-full text-left text-xs" data-testid="admin-quotas-table">
+              <thead>
+                <tr className="border-b border-subtle text-fg-muted">
+                  <th className="py-2 pr-3 font-medium">目标对象</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">周期</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">费用上限</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">Token 上限</th>
                   {canWrite && (
-                    <InlineConfirmAction
-                      confirming={confirmDeleteQuotaId === q.id}
-                      busy={busy}
-                      triggerAriaLabel={`删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
-                      triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                      triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
-                      confirmLabel="确认删除"
-                      confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
-                      confirmIcon={<Trash2 className="h-3 w-3" />}
-                      testId={`quota-delete-confirm-${q.id}`}
-                      onRequestConfirm={() => setConfirmDeleteQuotaId(q.id)}
-                      onConfirm={() => void handleDeleteQuota(q.id)}
-                      onCancel={() => setConfirmDeleteQuotaId(null)}
-                    />
+                    <th className="whitespace-nowrap py-2 text-right font-medium">操作</th>
                   )}
-                </div>
-              );
-            })}
+                </tr>
+              </thead>
+              <tbody>
+                {quotas.map((q) => {
+                  const targetDisplay = resolveQuotaTargetDisplay(q);
+                  const busy = quotaBusy.isBusy(q.id);
+                  return (
+                    <tr
+                      key={q.id}
+                      data-testid={`admin-quota-row-${q.id}`}
+                      className="border-b border-subtle"
+                    >
+                      <td className="py-2.5 pr-3">
+                        <div className="flex items-center gap-2">
+                          <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
+                          <span className="font-medium text-fg" title={targetDisplay.title}>
+                            {targetDisplay.primary}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap py-2.5 pr-3">
+                        <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2.5 pr-3 text-right tabular-nums text-fg">
+                        {q.maxCostUsd !== null && q.maxCostUsd !== undefined
+                          ? formatUsd(q.maxCostUsd)
+                          : "不限"}
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2.5 pr-3 text-right tabular-nums text-fg-secondary">
+                        {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
+                          ? formatTokens(q.maxTotalTokens)
+                          : "不限"}
+                      </td>
+                      {canWrite && (
+                        <td className="whitespace-nowrap py-2.5 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              disabled={busy}
+                              data-testid={`quota-edit-btn-${q.id}`}
+                              aria-label={`编辑配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
+                              onClick={() => openEditModal(q)}
+                              className="gap-1 whitespace-nowrap font-normal"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              <span>编辑</span>
+                            </Button>
+                            <InlineConfirmAction
+                              confirming={confirmDeleteQuotaId === q.id}
+                              busy={busy}
+                              triggerAriaLabel={`删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
+                              triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
+                              triggerClassName="px-1.5"
+                              confirmLabel="确认删除"
+                              confirmAriaLabel={`确认删除配额规则 ${targetDisplay.primary}（${formatQuotaPeriodLabel(q.period)}）`}
+                              confirmIcon={<Trash2 className="h-3 w-3" />}
+                              testId={`quota-delete-confirm-${q.id}`}
+                              onRequestConfirm={() => setConfirmDeleteQuotaId(q.id)}
+                              onConfirm={() => void handleDeleteQuota(q.id)}
+                              onCancel={() => setConfirmDeleteQuotaId(null)}
+                            />
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </PanelCard>
 
-      <PanelCard title={formatPaginatedTitle("近期网关调用流水", logsTotal)}>
+      <PanelCard
+        title={formatPaginatedTitle(`网关调用流水（${RANGE_LABELS[range]}）`, logsTotal)}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             setLogsPage(1);
-            void loadLogs(1, logsQuery, billingFilter, statusFilter);
+            void loadLogs(1, logsQuery, billingFilter, statusFilter, range);
           }}
           className="mb-3 flex flex-wrap items-center gap-2"
         >
@@ -625,7 +516,7 @@ export const QuotasUsageView: React.FC<{
                 onClick={() => {
                   setLogsQuery("");
                   setLogsPage(1);
-                  void loadLogs(1, "", billingFilter, statusFilter);
+                  void loadLogs(1, "", billingFilter, statusFilter, range);
                 }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -643,7 +534,7 @@ export const QuotasUsageView: React.FC<{
               const next = val as "" | BillingSource;
               setBillingFilter(next);
               setLogsPage(1);
-              void loadLogs(1, logsQuery, next, statusFilter);
+              void loadLogs(1, logsQuery, next, statusFilter, range);
             }}
             options={[
               { value: "", label: "全部计费来源" },
@@ -661,7 +552,7 @@ export const QuotasUsageView: React.FC<{
               const next = val as "" | "ok" | "error" | "quota_rejected";
               setStatusFilter(next);
               setLogsPage(1);
-              void loadLogs(1, logsQuery, billingFilter, next);
+              void loadLogs(1, logsQuery, billingFilter, next, range);
             }}
             options={[
               { value: "", label: "全部状态" },
@@ -686,42 +577,55 @@ export const QuotasUsageView: React.FC<{
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">用户</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">来源</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">模型</th>
-                  <th className="whitespace-nowrap py-2 pr-3 font-medium">Token (入/出)</th>
-                  <th className="whitespace-nowrap py-2 pr-3 font-medium">费用</th>
-                  <th className="whitespace-nowrap py-2 font-medium">状态</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">Token (入/出)</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">费用</th>
+                  <th className="whitespace-nowrap py-2 text-right font-medium">状态</th>
                 </tr>
               </thead>
               <tbody>
-                {logs.map((l) => (
-                  <tr key={l.id} className="border-b border-subtle">
-                    <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
-                    <td className="py-2 pr-3">
-                      <div
-                        className="font-code max-w-[160px] truncate text-[11px]"
-                        title={l.userEmail || l.userId}
-                      >
-                        {l.userEmail || l.userId}
-                      </div>
-                    </td>
-                    <td className="whitespace-nowrap py-2 pr-3">
-                      <StatusBadge
-                        tone={l.billingSource === "org" ? "accent" : "neutral"}
-                        label={formatBillingSourceLabel(l.billingSource)}
-                      />
-                    </td>
-                    <td className="font-code whitespace-nowrap py-2 pr-3 text-[11px]">{l.modelKey}</td>
-                    <td className="font-code whitespace-nowrap py-2 pr-3 text-[11px]">
-                      {l.inputTokens} / {l.outputTokens}
-                    </td>
-                    <td className="font-code whitespace-nowrap py-2 pr-3 text-[11px]">{formatUsd(l.costUsd)}</td>
-                    <td className="whitespace-nowrap py-2">
-                      <StatusBadge
-                        tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
-                        label={formatLlmLogStatusLabel(l.status)}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {logs.map((l) => {
+                  const friendlyModelName =
+                    modelLabelByKey.get(l.modelId) ?? modelLabelByKey.get(l.modelKey) ?? l.modelKey;
+                  return (
+                    <tr key={l.id} className="border-b border-subtle">
+                      <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
+                      <td className="py-2 pr-3">
+                        <div
+                          className="font-code max-w-[160px] truncate text-[11px]"
+                          title={l.userEmail || l.userId}
+                        >
+                          {l.userEmail || l.userId}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-3">
+                        <StatusBadge
+                          tone={l.billingSource === "org" ? "accent" : "neutral"}
+                          label={formatBillingSourceLabel(l.billingSource)}
+                        />
+                      </td>
+                      <td className="py-2 pr-3">
+                        <div
+                          className="max-w-[200px] truncate text-xs font-medium text-fg"
+                          title={l.modelKey}
+                        >
+                          {friendlyModelName}
+                        </div>
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
+                        {l.inputTokens} / {l.outputTokens}
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
+                        {formatUsd(l.costUsd)}
+                      </td>
+                      <td className="whitespace-nowrap py-2 text-right">
+                        <StatusBadge
+                          tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
+                          label={formatLlmLogStatusLabel(l.status)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -735,10 +639,205 @@ export const QuotasUsageView: React.FC<{
           loading={loading || logsLoading}
           onPageChange={(nextPage) => {
             setLogsPage(nextPage);
-            void loadLogs(nextPage, logsQuery, billingFilter, statusFilter);
+            void loadLogs(nextPage, logsQuery, billingFilter, statusFilter, range);
           }}
         />
       </PanelCard>
+
+      {canWrite && (
+        <AdminModal
+          open={modalOpen}
+          data-testid="quota-editor-modal"
+          title={editingRule ? "编辑配额规则" : "新增配额规则"}
+          subtitle={
+            editingRule
+              ? `${formatQuotaTargetTypeLabel(editingRule.targetType)} · ${resolveQuotaTargetDisplay(editingRule).primary} · ${formatQuotaPeriodLabel(editingRule.period)}`
+              : undefined
+          }
+          onClose={closeModal}
+        >
+          <form
+            id="quota-create-form"
+            onSubmit={(e) => void handleSaveQuota(e)}
+            className="space-y-4"
+            data-testid="quota-create-form"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="quota-target-type"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  目标维度
+                </label>
+                <Select
+                  id="quota-target-type"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled={Boolean(editingRule)}
+                  value={targetType}
+                  onValueChange={(val) => handleTargetTypeChange(val as "org" | "user" | "model")}
+                  options={[
+                    { value: "org", label: "组织" },
+                    { value: "user", label: "成员" },
+                    { value: "model", label: "模型" }
+                  ]}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="quota-period"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  周期
+                </label>
+                <Select
+                  id="quota-period"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled={Boolean(editingRule)}
+                  value={period}
+                  onValueChange={(val) => setPeriod(val as QuotaPeriod)}
+                  options={[
+                    { value: "monthly", label: "每月" },
+                    { value: "daily", label: "每日" }
+                  ]}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="quota-target-id"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  目标对象
+                </label>
+                {!editingRule && customTargetMode && targetOptions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomTargetMode(false);
+                      setTargetId(targetOptions[0]?.value ?? "");
+                    }}
+                    className="text-[11px] text-status-accent-fg underline-offset-2 hover:underline"
+                  >
+                    返回列表选择
+                  </button>
+                )}
+              </div>
+              {editingRule ? (
+                <Input
+                  id="quota-target-id"
+                  type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled
+                  value={resolveQuotaTargetDisplay(editingRule).primary}
+                />
+              ) : targetOptions.length > 0 && !customTargetMode ? (
+                <Select
+                  id="quota-target-id"
+                  title={targetId || undefined}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={targetId}
+                  onValueChange={(val) => {
+                    if (val === "__custom__") {
+                      setCustomTargetMode(true);
+                      setTargetId("");
+                    } else {
+                      setTargetId(val);
+                    }
+                  }}
+                  options={[
+                    ...targetOptions,
+                    ...(targetType !== "org" ? [{ value: "__custom__", label: "手动输入 ID..." }] : [])
+                  ]}
+                />
+              ) : (
+                <Input
+                  id="quota-target-id"
+                  type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  placeholder={targetPlaceholder}
+                  value={targetId}
+                  onChange={(e) => setTargetId(e.target.value)}
+                  required
+                  className="font-code"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="quota-max-cost-usd"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  费用上限 (USD)
+                </label>
+                <div className="flex items-center rounded-xl border border-subtle bg-composer px-2.5 py-2">
+                  <span className="font-code mr-1.5 text-xs text-fg-muted">$</span>
+                  <input
+                    id="quota-max-cost-usd"
+                    type="number"
+                    step="any"
+                    min="0"
+                    placeholder="例如 100（留空不限）"
+                    value={maxCostUsd}
+                    onChange={(e) => setMaxCostUsd(e.target.value)}
+                    className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
+                  />
+                  <span className="font-code ml-1.5 shrink-0 text-[11px] font-medium text-fg-muted">
+                    USD
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="quota-max-tokens"
+                  className="block text-[11px] font-medium text-fg-secondary"
+                >
+                  Token 上限
+                </label>
+                <div className="flex items-center rounded-xl border border-subtle bg-composer px-2.5 py-2">
+                  <input
+                    id="quota-max-tokens"
+                    type="number"
+                    min="0"
+                    placeholder="留空表示不限"
+                    value={maxTotalTokens}
+                    onChange={(e) => setMaxTotalTokens(e.target.value)}
+                    className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
+                  />
+                  <span className="font-code ml-1.5 shrink-0 text-[11px] text-fg-muted">
+                    Token
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+              <Button type="button" variant="secondary" size="md" onClick={closeModal} disabled={saving}>
+                取消
+              </Button>
+              <Button type="submit" variant="primary" size="md" disabled={saving}>
+                <span>{saving ? "保存中..." : editingRule ? "保存上限" : "确认新增"}</span>
+              </Button>
+            </div>
+          </form>
+        </AdminModal>
+      )}
     </div>
   );
 };

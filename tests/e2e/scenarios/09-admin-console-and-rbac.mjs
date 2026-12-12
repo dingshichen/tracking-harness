@@ -162,8 +162,16 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await nav.getByText("用户与角色").click();
         await adminPage.locator('[data-testid="admin-users-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-user-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.getByText(/成员列表 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('[data-testid="users-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
+        const usersTitleText = (await adminPage.getByText(/成员列表 · 共 \d+ 条/).textContent()) ?? "";
+        const usersCountMatch = usersTitleText.match(/共 (\d+) 条/);
+        const usersTotalCount = usersCountMatch ? Number(usersCountMatch[1]) : 0;
+        if (usersTotalCount <= 20) {
+          if ((await adminPage.locator('[data-testid="users-pagination"]').count()) !== 0) {
+            throw new Error(`16 Users 单页数据 (${usersTotalCount}) 不应渲染分页器 (#569)`);
+          }
+        } else {
+          await adminPage.locator('[data-testid="users-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
+        }
         await assertAdminViewTelemetry("Users");
         const usersDisableConfirm = await assertInlineConfirmFlow(
           "Users Disable",
@@ -204,26 +212,31 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
           .locator('button:has-text("在线会话")')
           .click();
-        await adminPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('[data-testid="user-sessions-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
-        if ((await adminPage.locator('button[aria-label^="强踢吊销会话 "]').count()) > 0) {
+        const sessionsModal = adminPage.locator('[data-testid="admin-user-sessions-modal"]');
+        await sessionsModal.waitFor({ state: "visible", timeout: 10_000 });
+        await sessionsModal.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+        if ((await sessionsModal.locator('button[aria-label^="强踢吊销会话 "]').count()) > 0) {
           const sessionConfirm = await assertInlineConfirmFlow(
             "Users Session Revoke",
-            adminPage.locator('button[aria-label^="强踢吊销会话 "]'),
+            sessionsModal.locator('button[aria-label^="强踢吊销会话 "]'),
             '[data-testid^="session-revoke-confirm-"]',
             /确认吊销/
           );
           await sessionConfirm.cancel();
         }
+        await adminPage.keyboard.press("Escape");
+        await sessionsModal.waitFor({ state: "hidden", timeout: 5_000 });
 
-        await adminPage
+        const botCountLoc = adminPage
           .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
-          .locator('[data-testid^="user-bot-count-"]')
-          .waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage
-          .locator('[data-testid^="admin-user-row-"]', { hasText: e2eCredentials.email })
-          .locator('[data-testid^="user-bot-count-"]')
-          .click();
+          .locator('[data-testid^="user-bot-count-"]');
+        await botCountLoc.waitFor({ state: "visible", timeout: 10_000 });
+        const botCountTag = await botCountLoc.evaluate((el) => el.tagName);
+        if (botCountTag === "BUTTON") {
+          await botCountLoc.click();
+        } else {
+          await nav.getByRole("button", { name: "Bot", exact: true }).click();
+        }
         await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await assertSingleActiveNav("Bot");
         await assertAdminViewTelemetry("Bots");
@@ -233,13 +246,15 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           await adminPage
             .locator('[data-testid^="admin-bot-row-"]')
             .first()
-            .getByRole("button", { name: "查看资料" })
+            .getByRole("button", { name: "详情" })
             .click();
           await adminPage.locator('[data-testid="admin-bot-profile-panel"]').waitFor({ state: "visible", timeout: 10_000 });
           const profileText = (await adminPage.locator('[data-testid="admin-bot-profile-panel"]').textContent()) || "";
           if (profileText.includes("未填写")) {
             throw new Error(`16 Bot 资料不应展示「未填写」(#376): ${profileText}`);
           }
+          await adminPage.getByRole("button", { name: "返回 Bot 列表" }).click();
+          await adminPage.locator('[data-testid^="admin-bot-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
           const botDeleteConfirm = await assertInlineConfirmFlow(
             "Bots Delete",
             adminPage.locator('button[aria-label^="删除 Bot "]'),
@@ -270,13 +285,14 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Workspaces");
-        const wsDeleteConfirm = await assertInlineConfirmFlow(
-          "Workspaces Delete",
-          adminPage.locator('button[aria-label^="删除会话空间 "]'),
-          '[data-testid^="workspace-delete-confirm-"]',
-          /确认删除/
-        );
-        await wsDeleteConfirm.cancel();
+        await adminPage.locator('[data-testid^="admin-workspace-more-"]').first().click();
+        const wsDeleteMenuItem = adminPage.locator('[role="menuitem"][aria-label^="删除会话空间 "]').first();
+        await wsDeleteMenuItem.waitFor({ state: "visible", timeout: 5_000 });
+        await wsDeleteMenuItem.click();
+        const wsConfirmBox = adminPage.locator('[data-testid^="workspace-delete-confirm-"]').first();
+        await wsConfirmBox.waitFor({ state: "visible", timeout: 5_000 });
+        await wsConfirmBox.getByRole("button", { name: "取消" }).click();
+        await wsConfirmBox.waitFor({ state: "hidden", timeout: 5_000 });
 
         await nav.getByText("供应商与模型").click();
         await adminPage.locator('[data-testid="admin-providers-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -340,7 +356,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           throw new Error(`配额表单标签、USD 单位或组织目标净化校验异常 (#92/#246/#544): ${JSON.stringify(quotaFormCheck)}`);
         }
         if (!wasQuotaFormOpen) {
-          await quotaToggleBtn.click();
+          await adminPage.keyboard.press("Escape");
           await adminPage.locator('[data-testid="quota-create-form"]').waitFor({ state: "hidden", timeout: 5_000 });
         }
         await assertAdminViewTelemetry("Quotas");
@@ -408,7 +424,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         const initialDefaultModeLabel = modeLabelMap[initialDefaultMode] ?? initialDefaultMode;
         const activeModeBtn = adminPage
           .locator('[data-testid="admin-policy-view"]')
-          .getByRole("button", { name: `✓ ${initialDefaultModeLabel}`, exact: true });
+          .getByRole("checkbox", { name: initialDefaultModeLabel, exact: true });
         await activeModeBtn.click();
         await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
         const linkedOptions = (await readCustomOptions(adminPage, defaultModeSelect)).map((o) => o.label);
@@ -525,8 +541,8 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         const webhookAdminRow = adminPage.locator('[data-testid^="admin-routine-item-"]', { hasText: "E2E Webhook Triggered" });
         await morningAdminRow.waitFor({ state: "visible", timeout: 5_000 });
         await webhookAdminRow.waitFor({ state: "visible", timeout: 5_000 });
-        if ((await morningAdminRow.getByText("Webhook 未启用", { exact: true }).count()) === 0) {
-          throw new Error("未启用 Webhook 的 Routine 应显示 Webhook 未启用 徽章");
+        if ((await morningAdminRow.getByText("Webhook 未启用", { exact: true }).count()) !== 0) {
+          throw new Error("未启用 Webhook 的 Routine 不应再显示 Webhook 未启用 噪音徽章 (#567)");
         }
         if ((await morningAdminRow.locator('button:has-text("轮换 Webhook 密钥")').count()) !== 0) {
           throw new Error("未启用 Webhook 的 Routine 不应暴露 轮换 Webhook Secret 按钮");
@@ -534,8 +550,8 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         if (((await morningAdminRow.textContent()) ?? "").includes("未启用 Webhook（不可轮换密钥）")) {
           throw new Error("未启用 Webhook 的 Routine 不应再重复渲染灰色说明胶囊 (#551)");
         }
-        if ((await morningAdminRow.getByText("0 9 * * *（北京时间）", { exact: true }).count()) === 0) {
-          throw new Error("中控运行巡检页 Routine 应展示 0 9 * * *（北京时间） 徽章");
+        if (!(((await morningAdminRow.textContent()) ?? "").includes("0 9 * * *（北京时间）"))) {
+          throw new Error("中控运行巡检页 Routine 应展示 0 9 * * *（北京时间） 调度信息");
         }
         if ((await webhookAdminRow.getByText("Webhook 已启用", { exact: true }).count()) === 0) {
           throw new Error("已启用 Webhook 的 Routine 应显示 Webhook 已启用 徽章");
@@ -601,12 +617,15 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
               })
               .map((el) => `${el.tagName}:${el.getAttribute("placeholder") || ""}`);
 
-            const rangeBtns = Array.from(root.querySelectorAll("button")).filter(
-              (btn) => ["今日", "近 7 天"].includes(btn.textContent?.trim() ?? "") && isVisible(btn)
-            );
-            const transparentRangeBtns = rangeBtns
-              .filter((btn) => isTransparent(getComputedStyle(btn).backgroundColor))
-              .map((btn) => btn.textContent?.trim() ?? "");
+            const rangeContainer = root.querySelector('[data-testid="web-tools-range-segmented"]');
+            const rangeBtns = rangeContainer
+              ? Array.from(rangeContainer.querySelectorAll("button")).filter(
+                  (btn) => ["今日", "近 7 天", "近 30 天"].includes(btn.textContent?.trim() ?? "") && isVisible(btn)
+                )
+              : [];
+            const rangeContainerTransparent = rangeContainer
+              ? isTransparent(getComputedStyle(rangeContainer).backgroundColor)
+              : true;
 
             const form = root.querySelector('[data-testid="web-tool-provider-form"]');
             let formInfo = { present: Boolean(form) };
@@ -655,13 +674,13 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
                 mainControls.length >= 2 &&
                 transparentMain.length === 0 &&
                 sameAsCardMain.length === 0 &&
-                rangeBtns.length === 2 &&
-                transparentRangeBtns.length === 0,
+                rangeBtns.length === 3 &&
+                !rangeContainerTransparent,
               mainControlsCount: mainControls.length,
               transparentMain,
               sameAsCardMain,
               rangeBtnsCount: rangeBtns.length,
-              transparentRangeBtns,
+              rangeContainerTransparent,
               formInfo
             };
           }, expectFormOpen);
@@ -772,8 +791,14 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await nav.getByText("审计日志").click();
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.getByText(/审计事件流 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
+        const auditTitleText = (await adminPage.getByText(/审计事件流 · 共 \d+ 条/).textContent()) ?? "";
+        const auditCountMatch = auditTitleText.match(/共 (\d+) 条/);
+        const auditTotalCount = auditCountMatch ? Number(auditCountMatch[1]) : 0;
+        if (auditTotalCount > 20) {
+          await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
+        } else if ((await adminPage.locator('[data-testid="audit-logs-pagination"]').count()) !== 0) {
+          throw new Error(`16 Audit 单页数据 (${auditTotalCount}) 不应渲染分页器 (#569)`);
+        }
         await adminPage.waitForTimeout(200);
 
         // #116 校验深色模式下非激活菜单项、主题按钮及顶部查询按钮 :hover 背景变化
@@ -885,7 +910,6 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid="audit-logs-table-container"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.getByText(/审计事件流 · 共 \d+ 条/).waitFor({ state: "visible", timeout: 10_000 });
-        await adminPage.locator('[data-testid="audit-logs-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
 
         await adminPage.setViewportSize({ width: 1024, height: 768 });
         await adminPage.waitForTimeout(200);
@@ -898,37 +922,37 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           const actorCell = document.querySelector('[data-testid="audit-logs-table-container"] tbody tr td:nth-child(2) > div');
           const toggleRect = toggle ? toggle.getBoundingClientRect() : null;
           const actorRect = actorCell ? actorCell.getBoundingClientRect() : null;
-          const span = toggle?.querySelector("span");
+          const toggleText = toggle?.textContent?.trim() ?? "";
           return {
             hasSlimScroll: Boolean(container?.classList.contains("slim-scroll")),
             containerOverflowPx: container ? Math.max(0, container.scrollWidth - container.clientWidth) : -1,
-            toggleHasTitle: Boolean(toggle?.getAttribute("title")?.startsWith("{")),
+            toggleHasRawJsonText: toggleText.startsWith("{"),
             toggleClipsOutsideCard: Boolean(toggleRect && cardRect && toggleRect.right > cardRect.right + 1),
-            toggleUsesEllipsis: span ? getComputedStyle(span).textOverflow === "ellipsis" : false,
             actorLineHeightPx: actorRect ? Math.round(actorRect.height) : 0
           };
         });
         if (
           !compactAuditCheck.hasSlimScroll ||
           compactAuditCheck.containerOverflowPx > 1 ||
-          !compactAuditCheck.toggleHasTitle ||
+          compactAuditCheck.toggleHasRawJsonText ||
           compactAuditCheck.toggleClipsOutsideCard ||
-          !compactAuditCheck.toggleUsesEllipsis ||
           compactAuditCheck.actorLineHeightPx > 28
         ) {
-          throw new Error(`1024px 紧凑屏审计表存在裁切或折行异常 (#92): ${JSON.stringify(compactAuditCheck)}`);
+          throw new Error(`1024px 紧凑屏审计表存在裁切、折行或 raw JSON 按钮文本异常 (#92/#568): ${JSON.stringify(compactAuditCheck)}`);
         }
         const compactShot = await snap(adminPage, "16f-admin-compact-1024.png");
 
-        // 点击首行摘要详情按钮，验证可展开完整格式化 JSON 且无横向溢出
+        // 点击首行摘要详情按钮，验证展开结构化键值表与可折叠原始 JSON 且无横向溢出 (#568)
         const firstDetailToggle = adminPage.locator('[data-testid^="audit-detail-toggle-"]').first();
         if (await firstDetailToggle.isVisible().catch(() => false)) {
           await firstDetailToggle.click();
           const expandedDetail = adminPage.locator('[data-testid^="audit-detail-row-"]').first();
           await expandedDetail.waitFor({ state: "visible", timeout: 5_000 });
+          await expandedDetail.locator('[data-testid^="audit-detail-kv-"]').waitFor({ state: "visible", timeout: 5_000 });
+          await expandedDetail.locator('[data-testid^="audit-detail-raw-toggle-"]').click();
           const expandedText = (await expandedDetail.textContent()) || "";
           if (!expandedText.includes("{")) {
-            throw new Error(`展开审计详情后未显示格式化 JSON: ${expandedText}`);
+            throw new Error(`展开原始 JSON 后未显示格式化 JSON: ${expandedText}`);
           }
           await assertAdminViewTelemetry("Compact 1024 Detail Expanded");
           await firstDetailToggle.click();
@@ -1182,12 +1206,16 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         .locator('[data-testid^="admin-user-row-"]', { hasText: auditorCreds.email })
         .locator('button:has-text("在线会话")')
         .click();
-      await rbacPage.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
+      const auditorSessionsModal = rbacPage.locator('[data-testid="admin-user-sessions-modal"]');
+      await auditorSessionsModal.waitFor({ state: "visible", timeout: 10_000 });
+      await auditorSessionsModal.locator('[data-testid^="admin-user-session-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
       if (
-        (await rbacPage.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0
+        (await auditorSessionsModal.locator('button[aria-label^="强踢吊销会话 "], [data-testid^="session-revoke-confirm-"]').count()) !== 0
       ) {
         throw new Error("auditor 角色在用户会话面板不应看到强踢吊销或确认控件 (#123)");
       }
+      await rbacPage.keyboard.press("Escape");
+      await auditorSessionsModal.waitFor({ state: "hidden", timeout: 5_000 });
       await nav.getByRole("button", { name: "Bot", exact: true }).click();
       await rbacPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
       if (

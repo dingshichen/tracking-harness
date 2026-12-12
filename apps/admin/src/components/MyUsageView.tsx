@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type {
+  EffectiveCatalogResponse,
   MyQuotaStatusItem,
   UsageDashboardStats,
   UsageLogRecord
@@ -10,6 +11,7 @@ import { Button } from "@tracking-harness/ui/primitives";
 import { formatLlmLogStatusLabel } from "../utils/labels.js";
 import {
   PanelCard,
+  SegmentedControl,
   StatCard,
   StatusBadge,
   formatDateTime,
@@ -28,6 +30,7 @@ export const MyUsageView: React.FC<{
   const [dashboard, setDashboard] = useState<UsageDashboardStats | null>(null);
   const [logs, setLogs] = useState<UsageLogRecord[]>([]);
   const [quotas, setQuotas] = useState<MyQuotaStatusItem[]>([]);
+  const [catalog, setCatalog] = useState<EffectiveCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,13 +38,17 @@ export const MyUsageView: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [usageRes, quotaList] = await Promise.all([
+      const [usageRes, quotaList, catRes] = await Promise.all([
         client.getMyUsage(nextRange),
-        client.getMyQuotas().catch(() => [])
+        client.getMyQuotas().catch(() => []),
+        typeof client.getMyCatalog === "function"
+          ? client.getMyCatalog().catch(() => null)
+          : Promise.resolve(null)
       ]);
       setDashboard(usageRes.dashboard);
       setLogs(usageRes.logs ?? []);
       setQuotas(quotaList);
+      if (catRes) setCatalog(catRes);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -54,26 +61,38 @@ export const MyUsageView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const modelLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of catalog?.models ?? []) {
+      if (m.id && m.label) map.set(m.id, m.label);
+      if (m.modelKey && m.label) map.set(m.modelKey, m.label);
+    }
+    return map;
+  }, [catalog]);
+
+  const resolveFriendlyModelName = (keyOrId: string, fallback?: string): string => {
+    return modelLabelMap.get(keyOrId) ?? (fallback ? modelLabelMap.get(fallback) : undefined) ?? fallback ?? keyOrId;
+  };
+
   return (
     <div className="space-y-4" data-testid="portal-my-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">我的用量与配额</h1>
         <div className="flex items-center gap-2">
-          {(["today", "7d", "30d"] as const).map((r) => (
-            <Button
-              key={r}
-              variant={range === r ? "soft" : "secondary"}
-              size="md"
-              aria-pressed={range === r}
-              onClick={() => {
-                setRange(r);
-                void load(r);
-              }}
-              className="border border-subtle px-3 py-1.5"
-            >
-              {r === "today" ? "今日" : r === "7d" ? "近 7 天" : "近 30 天"}
-            </Button>
-          ))}
+          <SegmentedControl
+            ariaLabel="个人用量统计时间范围"
+            testId="my-usage-range-segmented"
+            value={range}
+            onChange={(next) => {
+              setRange(next);
+              void load(next);
+            }}
+            options={[
+              { value: "today", label: "今日" },
+              { value: "7d", label: "近 7 天" },
+              { value: "30d", label: "近 30 天" }
+            ]}
+          />
           <Button
             variant="secondary"
             size="md"
@@ -94,27 +113,35 @@ export const MyUsageView: React.FC<{
         </div>
       )}
 
-      {dashboard && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="我的请求总数" value={dashboard.totals.requests} />
-          <StatCard
-            label="总消耗 Token"
-            value={formatTokens(dashboard.totals.totalTokens)}
-            hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
-          />
-          <StatCard
-            label="组织支出"
-            value={formatUsd(dashboard.totals.orgCostUsd)}
-            hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
-            tone="accent"
-          />
-          <StatCard
-            label="涉及模型数"
-            value={dashboard.byModel.length}
-            hint={`活跃工作区 ${dashboard.byWorkspace.length} 个`}
-          />
-        </div>
-      )}
+      {dashboard && (() => {
+        const hasByok = dashboard.totals.personalByokTokens > 0;
+        const orgSpendHint = hasByok
+          ? `组织模型 ${formatTokens(dashboard.totals.orgTokens)}`
+          : dashboard.totals.requests > 0
+            ? `均耗 ${formatTokens(Math.round(dashboard.totals.totalTokens / dashboard.totals.requests))} · 均价 ${formatUsd(dashboard.totals.orgCostUsd / dashboard.totals.requests)} / 次`
+            : "暂无调用";
+        return (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <StatCard label="我的请求总数" value={dashboard.totals.requests} />
+            <StatCard
+              label="总消耗 Token"
+              value={formatTokens(dashboard.totals.totalTokens)}
+              hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
+            />
+            <StatCard
+              label="组织支出"
+              value={formatUsd(dashboard.totals.orgCostUsd)}
+              hint={orgSpendHint}
+              tone="accent"
+            />
+            <StatCard
+              label="涉及模型数"
+              value={dashboard.byModel.length}
+              hint={`活跃工作区 ${dashboard.byWorkspace.length} 个`}
+            />
+          </div>
+        );
+      })()}
 
       <PanelCard
         title="配额使用进度"
@@ -196,23 +223,28 @@ export const MyUsageView: React.FC<{
               </div>
             ) : (
               <div className="space-y-2">
-                {dashboard.byModel.map((item) => (
-                  <div
-                    key={item.key}
-                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs bg-sidebar"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-code truncate font-medium">{item.label}</div>
-                      <div className="text-[11px] text-fg-muted">
-                        {item.requests} 次请求
+                {dashboard.byModel.map((item) => {
+                  const displayModel = resolveFriendlyModelName(item.key, item.label);
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-sidebar px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-fg" title={item.key}>
+                          {displayModel}
+                        </div>
+                        <div className="text-[11px] text-fg-muted">
+                          {item.requests} 次请求
+                        </div>
+                      </div>
+                      <div className="font-code shrink-0 text-right text-[11px] tabular-nums">
+                        <div>{formatTokens(item.totalTokens)} Token</div>
+                        <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
                       </div>
                     </div>
-                    <div className="font-code text-right text-[11px]">
-                      <div>{formatTokens(item.totalTokens)} Token</div>
-                      <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </PanelCard>
@@ -257,32 +289,43 @@ export const MyUsageView: React.FC<{
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="text-fg-muted border-b border-subtle">
-                  <th className="py-2 pr-3 font-medium">时间</th>
-                  <th className="py-2 pr-3 font-medium">模型</th>
-                  <th className="py-2 pr-3 font-medium">Token (入/出)</th>
-                  <th className="py-2 pr-3 font-medium">费用</th>
-                  <th className="py-2 pr-3 font-medium">耗时</th>
-                  <th className="py-2 font-medium">状态</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">时间</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">模型</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">Token (入/出)</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">费用</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">耗时</th>
+                  <th className="whitespace-nowrap py-2 text-right font-medium">状态</th>
                 </tr>
               </thead>
               <tbody>
-                {logs.map((l) => (
-                  <tr key={l.id} className="border-b border-subtle">
-                    <td className="py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
-                    <td className="font-code py-2 pr-3 text-[11px]">{l.modelKey}</td>
-                    <td className="font-code py-2 pr-3 text-[11px]">
-                      {l.inputTokens} / {l.outputTokens}
-                    </td>
-                    <td className="font-code py-2 pr-3 text-[11px]">{formatUsd(l.costUsd)}</td>
-                    <td className="font-code py-2 pr-3 text-[11px]">{l.latencyMs}ms</td>
-                    <td className="py-2">
-                      <StatusBadge
-                        tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
-                        label={formatLlmLogStatusLabel(l.status)}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {logs.map((l) => {
+                  const displayModel = resolveFriendlyModelName(l.modelId, l.modelKey);
+                  return (
+                    <tr key={l.id} className="border-b border-subtle">
+                      <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
+                      <td className="py-2 pr-3">
+                        <div className="max-w-[200px] truncate text-xs font-medium text-fg" title={l.modelKey}>
+                          {displayModel}
+                        </div>
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
+                        {l.inputTokens} / {l.outputTokens}
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
+                        {formatUsd(l.costUsd)}
+                      </td>
+                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
+                        {l.latencyMs}ms
+                      </td>
+                      <td className="whitespace-nowrap py-2 text-right">
+                        <StatusBadge
+                          tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
+                          label={formatLlmLogStatusLabel(l.status)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
