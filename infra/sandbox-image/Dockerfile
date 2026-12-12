@@ -47,6 +47,9 @@ RUN pnpm --filter @tracking-harness/superagent-core build \
  && pnpm --filter @tracking-harness/driver-sandbox build \
  && pnpm --filter @tracking-harness/harness-server build \
  && pnpm --filter @tracking-harness/harness-server deploy --prod --legacy /prod/harness-server
+# ponytail: deploy --legacy 不给 workspace 包链外部依赖；pnpm 自己链上之后删掉这步
+COPY infra/sandbox-image/link-deployed-deps.mjs /tmp/link-deployed-deps.mjs
+RUN node /tmp/link-deployed-deps.mjs /app /prod/harness-server
 
 # ==============================================================================
 # 可选兼容目标：带完整 X11/VNC 与本地 Chromium 的桌面镜像（--target runtime-desktop）
@@ -91,9 +94,7 @@ ENV PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000
 WORKDIR /app
 COPY --from=builder /prod/harness-server /app/packages/harness-server
 RUN mkdir -p /workspace /data/memories /data/skills /data/browser-profile /var/log/supervisor /ms-playwright \
- && node -e 'const fs=require("fs"),{chromium}=require("/app/packages/harness-server/node_modules/playwright"); process.exit(fs.existsSync(chromium.executablePath()) ? 0 : 1);' \
-    || node /app/packages/harness-server/node_modules/playwright/cli.js install chromium \
- && node -e 'const fs=require("fs"),{chromium}=require("/app/packages/harness-server/node_modules/playwright"); if(!fs.existsSync(chromium.executablePath())){console.error("Missing Chromium:",chromium.executablePath());process.exit(1);}'
+ && node -e 'const fs=require("fs"),path=require("path"),{createRequire}=require("module"),{execFileSync}=require("child_process"); const dir=path.dirname(createRequire("/app/packages/harness-server/node_modules/@tracking-harness/driver-sandbox/package.json").resolve("playwright/package.json")); const bin=path.join(dir,"cli.js"); if(!fs.existsSync(require(dir).chromium.executablePath())) execFileSync(process.execPath,[bin,"install","chromium"],{stdio:"inherit"}); if(!fs.existsSync(require(dir).chromium.executablePath())){console.error("Missing Chromium:",require(dir).chromium.executablePath());process.exit(1);}'
 COPY infra/sandbox-image/supervisord.conf /etc/supervisor/conf.d/tracking-harness.conf
 COPY infra/sandbox-image/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
