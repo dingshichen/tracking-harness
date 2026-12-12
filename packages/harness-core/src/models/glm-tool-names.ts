@@ -49,6 +49,10 @@ export class GlmChatCompletions extends ChatOpenAICompletions {
       const encoded = { ...message };
       if ("name" in encoded && typeof encoded.name === "string") encoded.name = encode(encoded.name);
       if (encoded.role === "assistant" && encoded.tool_calls) {
+        // 智谱把带 name、正文为 "" 的工具回放报成 tools[0].function.name 缺失；空正文要变成 null
+        if (encoded.content === "" || (Array.isArray(encoded.content) && encoded.content.length === 0)) {
+          encoded.content = null;
+        }
         encoded.tool_calls = encoded.tool_calls.map((call) => call.type === "function"
           ? { ...call, function: { ...call.function, name: encode(call.function.name) } }
           : call);

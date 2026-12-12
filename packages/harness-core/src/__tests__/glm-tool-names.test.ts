@@ -1,4 +1,4 @@
-import { HumanMessage, ToolMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -55,5 +55,38 @@ describe("GLM 工具名称兼容", () => {
     expect(reply).toBe("完成");
     expect(calls[1]!.names).toEqual(calls[0]!.names);
     expect(calls[1]!.history).toEqual([calls[0]!.names[0], calls[0]!.names[0]]);
+  });
+
+  it("回放带名字的空正文工具调用时把 content 置为 null", async () => {
+    let assistantContent: unknown = "missing";
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: unknown }>;
+      };
+      assistantContent = body.messages.find((message) => message.role === "assistant")?.content;
+      const chunk = `data: ${JSON.stringify({ id: "test", choices: [{ index: 0, delta: { role: "assistant", content: "完成" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
+      return new Response(chunk, { headers: { "content-type": "text/event-stream" } });
+    });
+    const model = createChatModel({
+      id: "glm-test", provider: "openai", model: "glm-5.3-flash", label: "GLM", enabled: true,
+      baseUrl: "https://relay.example/v1", apiKey: "test", reasoningEffort: "off", contextWindowTokens: 128_000,
+      maxOutputTokens: 4096, temperature: 0.2, fallbackModels: []
+    }, { fetchImpl });
+    const bound = model.bindTools!([
+      tool(async () => "ok", { name: "read_file", description: "Test tool", schema: z.object({}) })
+    ]);
+    const assistant = new AIMessage({
+      content: "",
+      name: "tracking-harness-agent",
+      tool_calls: [{ id: "call_1", name: "read_file", args: {}, type: "tool_call" }]
+    });
+    let reply = "";
+    for await (const chunk of await bound.stream([
+      new HumanMessage("继续"),
+      assistant,
+      new ToolMessage({ name: "read_file", tool_call_id: "call_1", content: "ok" })
+    ])) reply += chunk.text;
+    expect(reply).toBe("完成");
+    expect(assistantContent).toBeNull();
   });
 });
