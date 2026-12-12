@@ -9,6 +9,36 @@ type Completion = OpenAIClient.Chat.Completions.ChatCompletion;
 const VALID_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /**
+ * 智谱把「有 properties、但没有 additionalProperties / $schema / required」的参数报成 tools[0].function.name 缺失。
+ * 嵌套对象同样会被拒，所以每一层对象都要补上。
+ */
+function glmSchema(schema: unknown): unknown {
+  if (!schema || typeof schema !== "object") return schema;
+  if (Array.isArray(schema)) return schema.map(glmSchema);
+  const obj = { ...(schema as Record<string, unknown>) };
+  if (obj.properties && typeof obj.properties === "object" && !Array.isArray(obj.properties)) {
+    if (obj.additionalProperties === undefined) obj.additionalProperties = false;
+    obj.properties = Object.fromEntries(
+      Object.entries(obj.properties as Record<string, unknown>).map(([key, value]) => [key, glmSchema(value)])
+    );
+  }
+  for (const key of ["items", "additionalProperties", "not", "contains"] as const) {
+    if (obj[key] && typeof obj[key] === "object") obj[key] = glmSchema(obj[key]);
+  }
+  for (const key of ["anyOf", "oneOf", "allOf", "prefixItems"] as const) {
+    if (Array.isArray(obj[key])) obj[key] = (obj[key] as unknown[]).map(glmSchema);
+  }
+  return obj;
+}
+
+function glmParameters(parameters: unknown): Record<string, unknown> {
+  if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) {
+    return { type: "object", properties: {} };
+  }
+  return glmSchema(parameters) as Record<string, unknown>;
+}
+
+/**
  * 智谱接口只接受有限字符的工具名。
  * 这里只在发请求和收回结果时做双向改名，权限、审批和工作流继续使用原名。
  */
@@ -25,23 +55,31 @@ export class GlmChatCompletions extends ChatOpenAICompletions {
     const aliases = new Map<string, string>();
     const originals = new Map<string, string>();
     const reserved = new Set(request.tools?.flatMap((tool) => tool.type === "function" ? [tool.function.name] : []));
-    const encode = (name: string): string => {
-      if (VALID_NAME.test(name)) return name;
-      const existing = aliases.get(name);
+    const encode = (name: unknown): string => {
+      const text = typeof name === "string" ? name : "";
+      if (VALID_NAME.test(text)) return text;
+      const existing = aliases.get(text);
       if (existing !== undefined) return existing;
-      const prefix = name.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 39);
+      const prefix = text.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 39);
       let salt = 0;
       let alias: string;
       do {
-        const hash = createHash("sha256").update(JSON.stringify([name, salt++])).digest("hex").slice(0, 24);
+        const hash = createHash("sha256").update(JSON.stringify([text, salt++])).digest("hex").slice(0, 24);
         alias = `${prefix}_${hash}`;
       } while (reserved.has(alias) || originals.has(alias));
-      aliases.set(name, alias);
-      originals.set(alias, name);
+      aliases.set(text, alias);
+      originals.set(alias, text);
       return alias;
     };
     const tools = request.tools?.map((tool) => tool.type === "function"
-      ? { ...tool, function: { ...tool.function, name: encode(tool.function.name) } }
+      ? {
+          ...tool,
+          function: {
+            ...tool.function,
+            name: encode(tool.function.name),
+            parameters: glmParameters(tool.function.parameters)
+          }
+        }
       : tool);
     const offeredNames = new Map(originals);
     const decode = (name: string) => offeredNames.get(name) ?? name;

@@ -89,4 +89,44 @@ describe("GLM 工具名称兼容", () => {
     expect(reply).toBe("完成");
     expect(assistantContent).toBeNull();
   });
+
+  it("给智谱会拒收的嵌套参数补上 additionalProperties", async () => {
+    let parameters: {
+      additionalProperties?: boolean;
+      properties?: { filter?: { additionalProperties?: boolean } };
+    } | undefined;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        tools: Array<{ function: { parameters: typeof parameters } }>;
+      };
+      parameters = body.tools[0]?.function.parameters;
+      const chunk = `data: ${JSON.stringify({ id: "test", choices: [{ index: 0, delta: { role: "assistant", content: "完成" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
+      return new Response(chunk, { headers: { "content-type": "text/event-stream" } });
+    });
+    const model = createChatModel({
+      id: "glm-test", provider: "openai", model: "glm-5.3-flash", label: "GLM", enabled: true,
+      baseUrl: "https://relay.example/v1", apiKey: "test", reasoningEffort: "off", contextWindowTokens: 128_000,
+      maxOutputTokens: 4096, temperature: 0.2, fallbackModels: []
+    }, { fetchImpl });
+    const bound = model.bindTools!([
+      {
+        type: "function",
+        function: {
+          name: "ls",
+          description: "list",
+          parameters: {
+            type: "object",
+            properties: {
+              filter: { type: "object", properties: { name: { type: "string" } } }
+            }
+          }
+        }
+      } as never
+    ]);
+    let reply = "";
+    for await (const chunk of await bound.stream([new HumanMessage("列一下")])) reply += chunk.text;
+    expect(reply).toBe("完成");
+    expect(parameters?.additionalProperties).toBe(false);
+    expect(parameters?.properties?.filter?.additionalProperties).toBe(false);
+  });
 });
