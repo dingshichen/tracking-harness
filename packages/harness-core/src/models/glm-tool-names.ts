@@ -1,4 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
+import type { BaseMessage } from "@langchain/core/messages";
+import type { ChatModelStreamEvent } from "@langchain/core/language_models/event";
+import type { ChatGenerationChunk, ChatResult } from "@langchain/core/outputs";
 import { ChatOpenAICompletions, type OpenAIClient } from "@langchain/openai";
 
 type StreamingRequest = OpenAIClient.Chat.ChatCompletionCreateParamsStreaming;
@@ -38,11 +43,51 @@ function glmParameters(parameters: unknown): Record<string, unknown> {
   return glmSchema(parameters) as Record<string, unknown>;
 }
 
+const reasoningSlot = new AsyncLocalStorage<Array<string | undefined>>();
+
+/** 只保留非空的思考正文，按原消息下标对齐。智谱开启 reasoning_effort 后，工具回放缺这段会报成工具名缺失。 */
+function reasoningByMessage(messages: BaseMessage[]): Array<string | undefined> {
+  return messages.map((message) => {
+    const text = message.additional_kwargs?.reasoning_content;
+    return typeof text === "string" && text.trim() ? text : undefined;
+  });
+}
+
 /**
  * 智谱接口只接受有限字符的工具名。
  * 这里只在发请求和收回结果时做双向改名，权限、审批和工作流继续使用原名。
  */
 export class GlmChatCompletions extends ChatOpenAICompletions {
+  /** 工具回放发出前，把上一轮思考正文放回请求。转换函数会丢掉 additional_kwargs。 */
+  override _generate(
+    messages: BaseMessage[],
+    options: this["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): Promise<ChatResult> {
+    reasoningSlot.enterWith(reasoningByMessage(messages));
+    return super._generate(messages, options, runManager);
+  }
+
+  /** 流式事件协议同样会自己组请求，入口也要带上思考正文。 */
+  override async *_streamChatModelEvents(
+    messages: BaseMessage[],
+    options: this["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): AsyncGenerator<ChatModelStreamEvent> {
+    reasoningSlot.enterWith(reasoningByMessage(messages));
+    yield* super._streamChatModelEvents(messages, options, runManager);
+  }
+
+  /** 普通流式输出和上面同一套思考正文。 */
+  override async *_streamResponseChunks(
+    messages: BaseMessage[],
+    options: this["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): AsyncGenerator<ChatGenerationChunk> {
+    reasoningSlot.enterWith(reasoningByMessage(messages));
+    yield* super._streamResponseChunks(messages, options, runManager);
+  }
+
   /** 流式请求发出前改写工具名，收回工具调用时再还原。 */
   override completionWithRetry(request: StreamingRequest, options?: OpenAIClient.RequestOptions): Promise<AsyncIterable<Chunk>>;
   /** 非流式请求使用同一套工具名改写和还原。 */
@@ -83,14 +128,13 @@ export class GlmChatCompletions extends ChatOpenAICompletions {
       : tool);
     const offeredNames = new Map(originals);
     const decode = (name: string) => offeredNames.get(name) ?? name;
-    const messages = request.messages.map((message) => {
-      const encoded = { ...message };
+    const carried = reasoningSlot.getStore();
+    const messages = request.messages.map((message, index) => {
+      const encoded = { ...message } as typeof message & { reasoning_content?: string };
+      const reasoning = carried && carried.length === request.messages.length ? carried[index] : undefined;
+      if (encoded.role === "assistant" && reasoning) encoded.reasoning_content = reasoning;
       if ("name" in encoded && typeof encoded.name === "string") encoded.name = encode(encoded.name);
       if (encoded.role === "assistant" && encoded.tool_calls) {
-        // 智谱把带 name、正文为 "" 的工具回放报成 tools[0].function.name 缺失；空正文要变成 null
-        if (encoded.content === "" || (Array.isArray(encoded.content) && encoded.content.length === 0)) {
-          encoded.content = null;
-        }
         encoded.tool_calls = encoded.tool_calls.map((call) => call.type === "function"
           ? { ...call, function: { ...call.function, name: encode(call.function.name) } }
           : call);

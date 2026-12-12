@@ -57,19 +57,19 @@ describe("GLM 工具名称兼容", () => {
     expect(calls[1]!.history).toEqual([calls[0]!.names[0], calls[0]!.names[0]]);
   });
 
-  it("回放带名字的空正文工具调用时把 content 置为 null", async () => {
-    let assistantContent: unknown = "missing";
+  it("空正文保持空字符串，并把上一轮思考正文放回工具回放", async () => {
+    let assistantMessage: { content?: unknown; reasoning_content?: string } | undefined;
     const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as {
-        messages: Array<{ role: string; content: unknown }>;
+        messages: Array<{ role: string; content?: unknown; reasoning_content?: string }>;
       };
-      assistantContent = body.messages.find((message) => message.role === "assistant")?.content;
+      assistantMessage = body.messages.find((message) => message.role === "assistant");
       const chunk = `data: ${JSON.stringify({ id: "test", choices: [{ index: 0, delta: { role: "assistant", content: "完成" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
       return new Response(chunk, { headers: { "content-type": "text/event-stream" } });
     });
     const model = createChatModel({
       id: "glm-test", provider: "openai", model: "glm-5.3-flash", label: "GLM", enabled: true,
-      baseUrl: "https://relay.example/v1", apiKey: "test", reasoningEffort: "off", contextWindowTokens: 128_000,
+      baseUrl: "https://relay.example/v1", apiKey: "test", reasoningEffort: "high", contextWindowTokens: 128_000,
       maxOutputTokens: 4096, temperature: 0.2, fallbackModels: []
     }, { fetchImpl });
     const bound = model.bindTools!([
@@ -78,7 +78,8 @@ describe("GLM 工具名称兼容", () => {
     const assistant = new AIMessage({
       content: "",
       name: "tracking-harness-agent",
-      tool_calls: [{ id: "call_1", name: "read_file", args: {}, type: "tool_call" }]
+      tool_calls: [{ id: "call_1", name: "read_file", args: {}, type: "tool_call" }],
+      additional_kwargs: { reasoning_content: "先查一下再回答" }
     });
     let reply = "";
     for await (const chunk of await bound.stream([
@@ -87,7 +88,8 @@ describe("GLM 工具名称兼容", () => {
       new ToolMessage({ name: "read_file", tool_call_id: "call_1", content: "ok" })
     ])) reply += chunk.text;
     expect(reply).toBe("完成");
-    expect(assistantContent).toBeNull();
+    expect(assistantMessage?.content).toBe("");
+    expect(assistantMessage?.reasoning_content).toBe("先查一下再回答");
   });
 
   it("给智谱会拒收的嵌套参数补上 additionalProperties", async () => {
