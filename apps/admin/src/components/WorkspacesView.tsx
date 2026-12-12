@@ -28,6 +28,7 @@ import {
   formatUpgradeStateLabel
 } from "../utils/labels.js";
 import {
+  InlineConfirmAction,
   PanelCard,
   StatusBadge,
   TableEmptyState,
