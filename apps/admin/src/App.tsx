@@ -45,8 +45,9 @@ import {
   DropdownButton,
   ThemePreferenceMenuGroup
 } from "@tracking-harness/ui/primitives";
+import { formatOrgRoleLabel } from "./utils/labels.js";
 import { AdminLoginView } from "./components/AdminLoginView.js";
-import { AdminToastProvider } from "./components/AdminToast.js";
+import { AdminToastProvider, useAdminToast } from "./components/AdminToast.js";
 import { AuditLogsView } from "./components/AuditLogsView.js";
 import { BotsView } from "./components/BotsView.js";
 import { MyProfileView } from "./components/MyProfileView.js";
@@ -154,7 +155,9 @@ const AdminPortalRoot: React.FC<{
   initialClient?: AdminControlCenterClient;
   onSsoRedirect?: (targetUrl: string) => void;
 }> = ({ initialClient, onSsoRedirect }) => {
+  const toast = useAdminToast();
   const [ccUrl] = useState(resolveDefaultAdminControlCenterUrl);
+  const [switchingOrgId, setSwitchingOrgId] = useState<string | null>(null);
   const [authState, setAuthState] = useState<"checking" | "unauthenticated" | "authenticated">("checking");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [activeOrg, setActiveOrg] = useState<OrganizationSummary | null>(null);
@@ -348,12 +351,27 @@ const AdminPortalRoot: React.FC<{
     }
   };
 
-  const handleSwitchOrganization = async (orgId: string) => {
+  const handleSwitchOrganization = async (orgId: string, notify = false) => {
     const saved = loadPersistedAdminSession();
     if (!saved?.refreshToken) return;
-    const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
-    setBotOwnerFilter(null);
-    applyTokens(nextTokens);
+    setSwitchingOrgId(orgId);
+    try {
+      const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
+      setBotOwnerFilter(null);
+      setBotsInitialTarget(null);
+      setInspectWorkspaceId(null);
+      applyTokens(nextTokens);
+      if (notify) {
+        toast.success(`已切换至组织「${nextTokens.activeOrg.name}」`);
+      }
+    } catch (err) {
+      if (notify) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+    } finally {
+      setSwitchingOrgId(null);
+    }
   };
 
   if (authState === "checking" || ssoAuthorizing) {
@@ -516,20 +534,57 @@ const AdminPortalRoot: React.FC<{
         className="flex w-48 shrink-0 flex-col justify-between p-2.5 xl:w-64 xl:p-3 bg-sidebar border-r border-subtle"
       >
         <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
-          <div
-            data-testid="admin-sidebar-brand"
-            title={activeOrg?.name ?? "未命名组织"}
-            className="flex items-center gap-2.5 px-2 pt-1"
-          >
-            <div
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent"
+          {organizations.length > 1 ? (
+            <DropdownButton
+              data-testid="admin-sidebar-brand"
+              menuTestId="sidebar-org-switcher-menu"
+              title={`切换组织：${activeOrg?.name ?? "未命名组织"}`}
+              aria-label={`切换组织，当前组织：${activeOrg?.name ?? "未命名组织"}`}
+              menuAriaLabel="切换所属组织"
+              variant="ghost"
+              size="sm"
+              fullWidth
+              disabled={switchingOrgId !== null}
+              placement="bottom-start"
+              matchTriggerWidth
+              triggerClassName="justify-between gap-2 px-2 py-1.5 text-left text-fg"
+              items={organizations.map((org) => ({
+                id: org.orgId,
+                label: org.orgName,
+                description: formatOrgRoleLabel(org.role),
+                selected: org.orgId === activeOrg?.id,
+                disabled: org.orgId === activeOrg?.id || switchingOrgId !== null,
+                testId: `sidebar-org-option-${org.orgId}`,
+                onSelect: () => {
+                  void handleSwitchOrganization(org.orgId, true).catch(() => {});
+                }
+              }))}
             >
-              <Shield className="h-4 w-4" />
+              <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                  <Shield className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
+                  {activeOrg?.name ?? "未命名组织"}
+                </span>
+              </span>
+            </DropdownButton>
+          ) : (
+            <div
+              data-testid="admin-sidebar-brand"
+              title={activeOrg?.name ?? "未命名组织"}
+              className="flex items-center gap-2.5 px-2 pt-1"
+            >
+              <div
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent"
+              >
+                <Shield className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
+                {activeOrg?.name ?? "未命名组织"}
+              </div>
             </div>
-            <div className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
-              {activeOrg?.name ?? "未命名组织"}
-            </div>
-          </div>
+          )}
 
           <nav aria-label="中控台导航" className="space-y-4">
             <div className="space-y-1">
@@ -627,7 +682,7 @@ const AdminPortalRoot: React.FC<{
               organizations={organizations}
               currentSessionId={currentSessionId}
               onUserUpdated={(next) => setUser(next)}
-              onSwitchOrganization={handleSwitchOrganization}
+              onSwitchOrganization={(orgId) => handleSwitchOrganization(orgId, false)}
             />
           )}
           {currentTab === "my-resources" && <MyResourcesView client={client} />}

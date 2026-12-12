@@ -8,7 +8,7 @@ import type {
   OrgRole
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
 import {
   PanelCard,
@@ -287,127 +287,122 @@ export const MyProfileView: React.FC<{
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* 编辑个人资料 */}
-        <PanelCard title="基本信息">
-          <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-3">
-            <div>
-              <label
-                htmlFor="my-profile-email"
-                className="mb-1 block text-[11px] font-medium text-fg-secondary"
-              >
-                登录邮箱
-              </label>
-              <Input
-                id="my-profile-email"
-                type="email"
-                value={user.email}
-                disabled
-                surface="sidebar"
-                controlSize="md"
-                fullWidth
-                className="font-code opacity-70"
-              />
+        <PanelCard title="基本信息" className="flex flex-col">
+          <form
+            onSubmit={(e) => void handleSaveProfile(e)}
+            className="flex flex-1 flex-col justify-between gap-4"
+          >
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="my-profile-display-name"
+                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
+                >
+                  显示名称
+                </label>
+                <Input
+                  id="my-profile-display-name"
+                  aria-label="个人显示名称"
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                />
+              </div>
             </div>
 
             <div>
-              <label
-                htmlFor="my-profile-display-name"
-                className="mb-1 block text-[11px] font-medium text-fg-secondary"
-              >
-                显示名称
-              </label>
-              <Input
-                id="my-profile-display-name"
-                aria-label="个人显示名称"
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-              />
+              <Button type="submit" variant="primary" size="md" disabled={savingProfile} className="px-4">
+                {savingProfile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                <span>保存资料</span>
+              </Button>
             </div>
-
-            <Button type="submit" variant="primary" size="md" disabled={savingProfile} className="px-4">
-              {savingProfile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-              <span>保存资料</span>
-            </Button>
           </form>
         </PanelCard>
 
         {/* 修改密码 */}
-        <PanelCard title="修改登录密码">
-          <form onSubmit={(e) => void handleChangePassword(e)} className="space-y-2.5">
-            <div>
-              <label
-                htmlFor="my-current-password"
-                className="mb-1 block text-[11px] font-medium text-fg-secondary"
-              >
-                当前密码
+        <PanelCard title="修改登录密码" className="flex flex-col">
+          <form
+            onSubmit={(e) => void handleChangePassword(e)}
+            className="flex flex-1 flex-col justify-between gap-4"
+          >
+            <div className="space-y-2.5">
+              <div>
+                <label
+                  htmlFor="my-current-password"
+                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
+                >
+                  当前密码
+                </label>
+                <Input
+                  id="my-current-password"
+                  aria-label="当前密码"
+                  type="password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="my-new-password"
+                    className="mb-1 block text-[11px] font-medium text-fg-secondary"
+                  >
+                    新密码（至少 8 位）
+                  </label>
+                  <Input
+                    id="my-new-password"
+                    aria-label="新密码"
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="my-confirm-password"
+                    className="mb-1 block text-[11px] font-medium text-fg-secondary"
+                  >
+                    确认新密码
+                  </label>
+                  <Input
+                    id="my-confirm-password"
+                    aria-label="确认新密码"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                  />
+                </div>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-fg-secondary">
+                <Switch
+                  checked={revokeOtherSessions}
+                  onCheckedChange={setRevokeOtherSessions}
+                  aria-label="修改后强制下线其他所有登录设备"
+                />
+                <span>修改后强制下线其他所有登录设备</span>
               </label>
-              <Input
-                id="my-current-password"
-                aria-label="当前密码"
-                type="password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                surface="composer"
-                controlSize="md"
-                fullWidth
-              />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label
-                  htmlFor="my-new-password"
-                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
-                >
-                  新密码（至少 8 位）
-                </label>
-                <Input
-                  id="my-new-password"
-                  aria-label="新密码"
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="my-confirm-password"
-                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
-                >
-                  确认新密码
-                </label>
-                <Input
-                  id="my-confirm-password"
-                  aria-label="确认新密码"
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                />
-              </div>
+            <div>
+              <Button type="submit" variant="primary" size="md" disabled={savingPassword} className="px-4">
+                {savingPassword ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                <span>更新密码</span>
+              </Button>
             </div>
-
-            <label className="flex items-center gap-2 text-xs text-fg-secondary">
-              <input
-                type="checkbox"
-                checked={revokeOtherSessions}
-                onChange={(e) => setRevokeOtherSessions(e.target.checked)}
-              />
-              <span>修改后强制下线其他所有登录设备</span>
-            </label>
-
-            <Button type="submit" variant="primary" size="md" disabled={savingPassword} className="px-4">
-              {savingPassword ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-              <span>更新密码</span>
-            </Button>
           </form>
         </PanelCard>
       </div>
@@ -515,15 +510,17 @@ export const MyProfileView: React.FC<{
                     </div>
                   </div>
                   {!isRevoked && !isCurrent && (
-                    <button
+                    <Button
                       type="button"
+                      variant="danger"
+                      size="xs"
                       disabled={sessionBusy.isBusy(s.id)}
                       onClick={() => void handleRevokeSession(s.id)}
-                      className="flex items-center gap-1 rounded-lg bg-danger/10 px-2.5 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-50"
+                      className="gap-1 whitespace-nowrap font-normal"
                     >
                       <LogOut className="h-3 w-3" />
                       <span>下线</span>
-                    </button>
+                    </Button>
                   )}
                 </div>
               );

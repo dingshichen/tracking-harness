@@ -979,6 +979,10 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       billingSource?: string;
       status?: string;
       query?: string;
+      range?: string;
+      from?: string;
+      to?: string;
+      tz?: string;
       limit?: string;
       offset?: string;
     };
@@ -986,6 +990,10 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       q.billingSource === "org" || q.billingSource === "personal_byok" ? q.billingSource : undefined;
     const status =
       q.status === "ok" || q.status === "error" || q.status === "quota_rejected" ? q.status : undefined;
+    const range =
+      q.range === "today" || q.range === "7d" || q.range === "30d" || q.range === "custom"
+        ? q.range
+        : undefined;
     return deps.quotaUsageService.listUsageLogs({
       orgId: ctx.activeOrg.id,
       userId: q.userId,
@@ -993,6 +1001,10 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       billingSource,
       status,
       query: q.query,
+      range,
+      from: q.from,
+      to: q.to,
+      timezone: q.tz,
       limit: q.limit !== undefined ? Number(q.limit) : undefined,
       offset: q.offset !== undefined ? Number(q.offset) : undefined
     });
@@ -1127,6 +1139,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const q = (req.query ?? {}) as {
       actorUserId?: string;
       action?: string;
+      actionPrefixes?: string;
       targetType?: string;
       result?: "success" | "denied" | "failed";
       from?: string;
@@ -1134,10 +1147,17 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       limit?: string;
       offset?: string;
     };
+    const actionPrefixes = q.actionPrefixes
+      ? q.actionPrefixes
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : undefined;
     return deps.auditService.list({
       orgId: ctx.activeOrg.id,
       actorUserId: q.actorUserId,
       action: q.action,
+      actionPrefixes,
       targetType: q.targetType,
       result: q.result,
       from: q.from,

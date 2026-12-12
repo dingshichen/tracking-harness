@@ -1,5 +1,16 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Archive, Check, Copy, Key, RefreshCw, StopCircle, Trash2, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Archive,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Key,
+  RefreshCw,
+  StopCircle,
+  Trash2,
+  X
+} from "lucide-react";
 import {
   formatRoutineTimezoneLabel,
   type CloudSessionSpaceRuntimeDetail,
@@ -14,16 +25,82 @@ import {
   formatSessionStatusLabel
 } from "../utils/labels.js";
 import {
+  AdminModal,
   InlineConfirmAction,
   PanelCard,
+  SegmentedControl,
   StatusBadge,
   formatBytes,
   formatDateTime
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 
+type ReplayEventCategory = "all" | "message" | "tool" | "error";
+
+function classifyReplayEvent(event: Record<string, unknown>): Exclude<ReplayEventCategory, "all"> | "other" {
+  const type = String(event.type ?? "").toLowerCase();
+  if (type.includes("error") || type.includes("fail")) return "error";
+  if (type.includes("tool") || type.includes("approval")) return "tool";
+  if (
+    type.includes("message") ||
+    type.includes("token") ||
+    type.includes("text") ||
+    type.includes("prompt") ||
+    type.includes("user") ||
+    type.includes("assistant")
+  ) {
+    return "message";
+  }
+  return "other";
+}
+
+function summarizeReplayEvent(event: Record<string, unknown>): {
+  badgeLabel: string;
+  badgeTone: "neutral" | "accent" | "warn" | "danger" | "success";
+  summary: string;
+} {
+  const category = classifyReplayEvent(event);
+  const type = String(event.type ?? "event");
+  const candidateText =
+    (typeof event.message === "string" && event.message) ||
+    (typeof event.error === "string" && event.error) ||
+    (typeof event.content === "string" && event.content) ||
+    (typeof event.text === "string" && event.text) ||
+    (typeof event.delta === "string" && event.delta) ||
+    (typeof event.toolName === "string" && `调用工具 ${event.toolName}`) ||
+    (typeof event.name === "string" && event.name) ||
+    "";
+
+  if (category === "error") {
+    return {
+      badgeLabel: "错误",
+      badgeTone: "danger",
+      summary: candidateText || type
+    };
+  }
+  if (category === "tool") {
+    return {
+      badgeLabel: "工具调用",
+      badgeTone: "accent",
+      summary: candidateText || type
+    };
+  }
+  if (category === "message") {
+    return {
+      badgeLabel: "对话消息",
+      badgeTone: "success",
+      summary: candidateText || type
+    };
+  }
+  return {
+    badgeLabel: type,
+    badgeTone: "neutral",
+    summary: candidateText || `${Object.keys(event).length} 项字段`
+  };
+}
+
 /**
- * 会话空间运行数据巡检视图：经由中控执行网关内部 Token 代理 RPC 查询独立容器 SQLite 存储、会话消息、例行任务及 Webhook 密钥轮换。
+ * 会话空间运行数据巡检视图：支持可搜索空间切换、结构化弹窗回放审计、降噪例行任务展示及 Webhook 密钥轮换。
  * @author ding.shichen
  */
 export const RuntimeView: React.FC<{
@@ -35,6 +112,8 @@ export const RuntimeView: React.FC<{
   const [selectedSessionId, setSelectedSessionId] = useState(initialWorkspaceId ?? "");
   const [detail, setDetail] = useState<CloudSessionSpaceRuntimeDetail | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
+  const [replayCategory, setReplayCategory] = useState<ReplayEventCategory>("all");
+  const [expandedEventSeqs, setExpandedEventSeqs] = useState<Record<number, boolean>>({});
   const [rotatedSecret, setRotatedSecret] = useState<string | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
@@ -50,6 +129,8 @@ export const RuntimeView: React.FC<{
     setLoading(true);
     setError(null);
     setSessionDetail(null);
+    setReplayCategory("all");
+    setExpandedEventSeqs({});
     setRotatedSecret(null);
     setCopiedSecret(false);
     setConfirmDeleteSessionId(null);
@@ -124,6 +205,8 @@ export const RuntimeView: React.FC<{
     if (!sessionId) return;
     try {
       const res = await client.inspectCloudSessionDetail(sessionId);
+      setReplayCategory("all");
+      setExpandedEventSeqs({});
       setSessionDetail(res);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -171,6 +254,14 @@ export const RuntimeView: React.FC<{
     setCopiedSecret(false);
   };
 
+  const filteredReplayEvents = useMemo(() => {
+    if (!sessionDetail) return [];
+    if (replayCategory === "all") return sessionDetail.events;
+    return sessionDetail.events.filter(
+      (ev) => classifyReplayEvent(ev.event as unknown as Record<string, unknown>) === replayCategory
+    );
+  }, [sessionDetail, replayCategory]);
+
   const isLocalMode =
     detail?.health?.mode === "local" || detail?.space?.sandboxImage === "local-process";
   const dbPathLabel =
@@ -186,15 +277,20 @@ export const RuntimeView: React.FC<{
             surface="elevated"
             controlSize="md"
             alignWidth="content"
+            searchable
+            searchPlaceholder="搜索空间标题、成员姓名或邮箱..."
+            searchAriaLabel="搜索会话空间"
+            searchEmptyText="未找到匹配的会话空间"
             value={selectedSessionId}
             onValueChange={(val) => {
               setSelectedSessionId(val);
               void inspectSpace(val);
             }}
-            className="py-1.5"
+            className="max-w-xs py-1.5"
             options={spaces.map((sp) => ({
               value: sp.sessionId,
-              label: `${sp.title} (${sp.ownerEmail || sp.ownerUserId})`
+              label: `${sp.title} (${sp.ownerEmail || sp.ownerUserId})`,
+              searchKeywords: `${sp.title} ${sp.ownerDisplayName ?? ""} ${sp.ownerEmail ?? ""} ${sp.ownerUserId} ${sp.sessionId}`
             }))}
           />
           <Button
@@ -232,35 +328,35 @@ export const RuntimeView: React.FC<{
             </code>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
               data-testid="runtime-copy-rotated-secret-btn"
               onClick={() => void handleCopyRotatedSecret()}
-              className="flex items-center gap-1 rounded-lg border border-subtle bg-sidebar px-2 py-1 text-[11px] hover:bg-hover"
+              className="gap-1 font-normal"
             >
               {copiedSecret ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
               <span>{copiedSecret ? "已复制" : "复制密钥"}</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
               data-testid="runtime-dismiss-rotated-secret-btn"
               aria-label="隐藏并清除已轮换的 Webhook 密钥"
               title="隐藏密钥"
               onClick={handleDismissRotatedSecret}
-              className="flex items-center gap-1 rounded-lg border border-subtle bg-sidebar px-2 py-1 text-[11px] hover:bg-hover"
+              className="gap-1 font-normal"
             >
               <X className="h-3 w-3" />
               <span>隐藏</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {detail && (
         <>
-          <PanelCard
-            title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}
-          >
+          <PanelCard title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}>
             <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
               <div>
                 <div className="text-fg-muted">
@@ -321,7 +417,7 @@ export const RuntimeView: React.FC<{
                 {detail.sessions.map((s) => (
                   <div
                     key={s.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-center gap-2 font-medium">
@@ -334,41 +430,44 @@ export const RuntimeView: React.FC<{
                         />
                         {s.isArchived && <StatusBadge tone="neutral" label="已归档" />}
                       </div>
-                      <div className="font-code text-[11px] text-fg-muted">
+                      <div className="font-code mt-0.5 text-[11px] text-fg-muted">
                         ID: {s.id} · 序号: {s.lastSeq} · 更新于 {formatDateTime(s.updatedAt)}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
+                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         onClick={() => void handleInspectSession(s.id)}
-                        className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover"
+                        className="whitespace-nowrap font-normal"
                       >
                         查看消息 ({s.lastSeq})
-                      </button>
+                      </Button>
                       {canWrite && (
                         <>
                           {s.status === "running" && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="xs"
                               disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "abort")}
-                              className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] text-warn hover:bg-warn/10 disabled:opacity-50"
+                              className="gap-1 whitespace-nowrap font-normal text-status-warn-fg"
                             >
                               <StopCircle className="h-3 w-3" />
                               <span>中止</span>
-                            </button>
+                            </Button>
                           )}
                           {!s.isArchived && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="xs"
                               disabled={busySessionId === s.id}
                               onClick={() => void handleSessionAction(s.id, "archive")}
-                              className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                              className="gap-1 whitespace-nowrap font-normal"
                             >
                               <Archive className="h-3 w-3" />
                               <span>归档</span>
-                            </button>
+                            </Button>
                           )}
                           <InlineConfirmAction
                             confirming={confirmDeleteSessionId === s.id}
@@ -393,37 +492,6 @@ export const RuntimeView: React.FC<{
             )}
           </PanelCard>
 
-          {sessionDetail && (
-            <PanelCard
-              title={`会话回放审计 · ${sessionDetail.session.title}`}
-              actions={
-                <button
-                  type="button"
-                  onClick={() => setSessionDetail(null)}
-                  className="rounded-lg px-2.5 py-1 text-xs hover:bg-hover"
-                >
-                  关闭
-                </button>
-              }
-            >
-              <div className="max-h-72 space-y-1.5 overflow-y-auto text-xs">
-                {sessionDetail.events.map((ev) => (
-                  <div
-                    key={ev.seq}
-                    className="rounded-lg px-2.5 py-1.5 bg-sidebar"
-                  >
-                    <span className="font-code mr-2 text-[11px] text-accent">
-                      #{ev.seq} [{ev.event.type}]
-                    </span>
-                    <span className="font-code text-[11px] text-fg-secondary">
-                      {JSON.stringify(ev.event).slice(0, 220)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </PanelCard>
-          )}
-
           <PanelCard title={`自动化例行任务 (${detail.routines.length})`}>
             {detail.routines.length === 0 ? (
               <div className="py-4 text-xs text-fg-muted">
@@ -435,37 +503,39 @@ export const RuntimeView: React.FC<{
                   <div
                     key={r.id}
                     data-testid={`admin-routine-item-${r.id}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs ${
+                      r.enabled ? "" : "opacity-65"
+                    }`}
                   >
-                    <div>
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2 font-medium">
-                        <span>{r.name}</span>
+                        <span className="text-fg">{r.name}</span>
                         <StatusBadge tone={r.enabled ? "success" : "neutral"} label={r.enabled ? "启用" : "停用"} />
-                        <StatusBadge
-                          tone={r.webhookEnabled ? "accent" : "neutral"}
-                          label={r.webhookEnabled ? "Webhook 已启用" : "Webhook 未启用"}
-                        />
-                        {r.scheduleCron && (
-                          <StatusBadge
-                            tone="accent"
-                            label={`${r.scheduleCron}（${formatRoutineTimezoneLabel(r.scheduleTimezone)}）`}
-                          />
+                        {r.webhookEnabled && (
+                          <StatusBadge tone="accent" label="Webhook 已启用" />
                         )}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-fg-secondary">
-                        {r.prompt.slice(0, 120)}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-fg-secondary">
+                        {r.scheduleCron && (
+                          <span className="font-code text-fg-muted">
+                            {r.scheduleCron}（{formatRoutineTimezoneLabel(r.scheduleTimezone)}）
+                          </span>
+                        )}
+                        {r.scheduleCron && r.prompt && <span className="text-fg-muted">·</span>}
+                        <span className="truncate">{r.prompt.slice(0, 120)}</span>
                       </div>
                     </div>
                     {canWrite && r.webhookEnabled && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         disabled={rotatingRoutineId === r.id}
                         onClick={() => void handleRotateSecret(r.id)}
-                        className="flex items-center gap-1 rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                        className="shrink-0 gap-1 whitespace-nowrap font-normal"
                       >
                         <Key className="h-3 w-3" />
                         <span>轮换 Webhook 密钥</span>
-                      </button>
+                      </Button>
                     )}
                   </div>
                 ))}
@@ -474,6 +544,96 @@ export const RuntimeView: React.FC<{
           </PanelCard>
         </>
       )}
+
+      <AdminModal
+        open={Boolean(sessionDetail)}
+        data-testid="runtime-session-replay-modal"
+        maxWidthClass="max-w-3xl"
+        title={sessionDetail ? `会话回放审计 · ${sessionDetail.session.title}` : "会话回放审计"}
+        subtitle={
+          sessionDetail
+            ? `共 ${sessionDetail.events.length} 条事件 · ID: ${sessionDetail.session.id}`
+            : undefined
+        }
+        onClose={() => setSessionDetail(null)}
+      >
+        {sessionDetail && (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SegmentedControl
+                size="xs"
+                ariaLabel="按事件类型筛选回放"
+                testId="runtime-replay-filter"
+                value={replayCategory}
+                onChange={setReplayCategory}
+                options={[
+                  { value: "all", label: `全部 (${sessionDetail.events.length})` },
+                  { value: "message", label: "对话消息" },
+                  { value: "tool", label: "工具调用" },
+                  { value: "error", label: "错误" }
+                ]}
+              />
+              <span className="text-[11px] text-fg-muted">点击任意条目展开完整负载</span>
+            </div>
+
+            {filteredReplayEvents.length === 0 ? (
+              <div className="py-6 text-center text-xs text-fg-muted">暂无匹配的事件记录</div>
+            ) : (
+              <div className="space-y-1.5">
+                {filteredReplayEvents.map((ev) => {
+                  const eventObj = ev.event as unknown as Record<string, unknown>;
+                  const meta = summarizeReplayEvent(eventObj);
+                  const isOpen = Boolean(expandedEventSeqs[ev.seq]);
+                  return (
+                    <div
+                      key={ev.seq}
+                      data-testid={`runtime-replay-event-${ev.seq}`}
+                      className="rounded-xl border border-subtle bg-sidebar"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpandedEventSeqs((prev) => ({ ...prev, [ev.seq]: !prev[ev.seq] }))
+                        }
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-hover/60"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span className="font-code shrink-0 text-[11px] text-fg-muted">
+                            #{ev.seq}
+                          </span>
+                          <StatusBadge tone={meta.badgeTone} label={meta.badgeLabel} />
+                          <span className="font-code shrink-0 text-[11px] text-fg-muted">
+                            {ev.event.type}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-fg-secondary">
+                            {meta.summary}
+                          </span>
+                        </div>
+                        {isOpen ? (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
+                        )}
+                      </button>
+                      {isOpen && (
+                        <div className="border-t border-subtle px-3 py-2">
+                          <pre
+                            data-testid={`runtime-replay-event-payload-${ev.seq}`}
+                            className="slim-scroll font-code max-h-64 overflow-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed text-fg"
+                          >
+                            {JSON.stringify(ev.event, null, 2)}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </AdminModal>
     </div>
   );
 };

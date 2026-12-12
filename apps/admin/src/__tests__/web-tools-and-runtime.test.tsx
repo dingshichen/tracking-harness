@@ -310,14 +310,16 @@ describe("apps/admin web tools, runtime & overview", () => {
 
     const fallbackChips = within(view)
       .getAllByText("DeepSeek 备用节点")
-      .map((el) => el.closest("label"))
-      .filter((el): el is HTMLLabelElement => Boolean(el));
+      .map((el) => el.closest('button[role="checkbox"]'))
+      .filter((el): el is HTMLButtonElement => Boolean(el));
     expect(fallbackChips).toHaveLength(2);
     for (const chip of fallbackChips) {
       expect(chip.classList).toContain("bg-composer");
       expect(chip.style.backgroundColor).toBe("");
       expect(chip.className).toContain("cursor-pointer");
     }
+    // 全视图不再残留原生 checkbox (#562)
+    expect(view.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
 
     // 展开高级参数分区后核对 6 项输入均绑定 bg-composer 表面令牌 (#557)
     const advancedToggle = within(view).getByTestId("web-tools-advanced-toggle");
@@ -340,11 +342,12 @@ describe("apps/admin web tools, runtime & overview", () => {
     const rowEl = within(view).getByTestId("web-tool-provider-row-wtp-ds-1");
     expect(rowEl.classList).toContain("bg-sidebar");
     expect(rowEl.style.backgroundColor).toBe("");
-    const todayBtn = within(view).getByRole("button", { name: "今日" });
-    expect(todayBtn.classList).toContain("bg-composer");
+    // 时间区间切换使用统一 SegmentedControl (#562 #569)
+    const rangeSegmented = within(view).getByTestId("web-tools-range-segmented");
+    expect(rangeSegmented.classList).toContain("bg-sidebar");
+    const todayBtn = within(rangeSegmented).getByRole("button", { name: "今日" });
     expect(todayBtn.style.backgroundColor).toBe("");
-    const sevenDaysBtn = within(view).getByRole("button", { name: "近 7 天" });
-    expect(sevenDaysBtn.classList).toContain("bg-composer");
+    const sevenDaysBtn = within(rangeSegmented).getByRole("button", { name: "近 7 天" });
     expect(sevenDaysBtn.style.backgroundColor).toBe("");
 
     // 2. 新增与编辑表单表面令牌、关闭按钮 title、IME 保护与 Escape 收起
@@ -437,8 +440,8 @@ describe("apps/admin web tools, runtime & overview", () => {
 
     const auditorFallbackChips = within(auditorView)
       .getAllByText("DeepSeek 备用节点")
-      .map((el) => el.closest("label"))
-      .filter((el): el is HTMLLabelElement => Boolean(el));
+      .map((el) => el.closest('button[role="checkbox"]'))
+      .filter((el): el is HTMLButtonElement => Boolean(el));
     expect(auditorFallbackChips).toHaveLength(2);
     for (const chip of auditorFallbackChips) {
       expect(chip.className).toContain("cursor-default");
@@ -699,7 +702,7 @@ describe("apps/admin web tools, runtime & overview", () => {
     expect(within(auditorView).queryByTestId("web-tool-providers-empty")).toBeNull();
     expect(within(auditorView).queryByTestId("add-web-tool-provider-btn")).toBeNull();
     expect(within(auditorView).queryByTestId("save-web-tools-config-btn")).toBeNull();
-    expect(within(within(auditorView).getByTestId("web-tools-policy-status-bar")).queryByText("已同步")).toBeNull();
+    expect(within(auditorView).queryByTestId("web-tools-policy-status-bar")).toBeNull();
 
     for (const testId of ["web-tools-enabled-toggle", "web-tools-search-toggle", "web-tools-fetch-toggle"]) {
       const cardEl = within(auditorView).getByTestId(testId);

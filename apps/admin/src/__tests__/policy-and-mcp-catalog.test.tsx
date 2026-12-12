@@ -141,7 +141,8 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(screen.queryByText("默认权限模式")).toBeNull();
 
     initial.resolve({ models: [], policy });
-    expect(await screen.findByText("默认权限模式")).toBeTruthy();
+    expect(await screen.findByText("允许权限模式")).toBeTruthy();
+    expect(screen.getByText("自动（默认）")).toBeTruthy();
     expect(screen.getByText("已授权的组织模型")).toBeTruthy();
     expect(screen.queryByText(/暂未分配可用组织模型/)).toBeNull();
     expect(screen.queryByText(/组织强制禁用工具|未配置强制禁用工具/)).toBeNull();
@@ -297,7 +298,7 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["auto", "manual", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("auto");
 
-    fireEvent.click(within(policyView).getByRole("button", { name: "✓ 自动" }));
+    fireEvent.click(within(policyView).getByTestId("policy-mode-toggle-auto"));
     expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["manual", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("manual");
 
@@ -371,10 +372,11 @@ describe("apps/admin security policy & MCP catalog", () => {
     });
     const nav = screen.getByLabelText("中控台导航");
 
-    // 先验证 WorkspacesView 的 Escape 取消确认态
+    // 先验证 WorkspacesView 的 Escape 取消确认态（从「更多」菜单触发删除，#563）
     fireEvent.click(within(nav).getByText("会话空间"));
     const wsRow = await screen.findByTestId("admin-workspace-row-sess-space-1");
-    fireEvent.click(within(wsRow).getByRole("button", { name: "删除会话空间 Default Cloud Session" }));
+    fireEvent.click(within(wsRow).getByTestId("admin-workspace-more-sess-space-1"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除会话空间 Default Cloud Session" }));
     expect(within(wsRow).getByTestId("workspace-delete-confirm-sess-space-1")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(within(wsRow).queryByTestId("workspace-delete-confirm-sess-space-1")).toBeNull();
@@ -524,17 +526,17 @@ describe("apps/admin security policy & MCP catalog", () => {
       );
     });
 
-    // 2. QuotasUsageView: 有规则时默认收起新增表单，点击「新增配额」展开后核对目标维度不含工作区
+    // 2. QuotasUsageView: 点击「新增配额」弹出 AdminModal，核对目标维度不含工作区 (#564)
     fireEvent.click(within(nav).getByText("配额与用量"));
     const quotasView = await screen.findByTestId("admin-quotas-usage-view");
     const addQuotaBtn = await within(quotasView).findByTestId("admin-quotas-add-btn");
-    if (addQuotaBtn.getAttribute("aria-expanded") !== "true") {
-      fireEvent.click(addQuotaBtn);
-    }
-    const targetTypeTrigger = within(quotasView).getByLabelText("目标维度");
+    fireEvent.click(addQuotaBtn);
+    const quotaModal = await screen.findByTestId("quota-editor-modal");
+    const targetTypeTrigger = within(quotaModal).getByLabelText("目标维度");
     const targetTypeOpts = readCustomSelectOptions(targetTypeTrigger);
     expect(targetTypeOpts.map((o) => o.value)).toEqual(["org", "user", "model"]);
     expect(targetTypeOpts.some((o) => o.text.includes("工作区"))).toBe(false);
+    fireEvent.keyDown(window, { key: "Escape" });
 
     // 3. MyResourcesView: 不包含工作区列表与创建表单
     fireEvent.click(within(nav).getByText("我的模型与策略"));

@@ -1037,6 +1037,10 @@ export class AdminControlCenterClient {
     billingSource?: BillingSource;
     status?: "ok" | "error" | "quota_rejected";
     query?: string;
+    range?: "today" | "7d" | "30d" | "custom";
+    from?: string;
+    to?: string;
+    tz?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: UsageLogRecord[]; total: number }> {
@@ -1046,6 +1050,15 @@ export class AdminControlCenterClient {
     if (params?.billingSource) qs.set("billingSource", params.billingSource);
     if (params?.status) qs.set("status", params.status);
     if (params?.query?.trim()) qs.set("query", params.query.trim());
+    if (params?.range) {
+      qs.set("range", params.range);
+      const resolvedTz = params.tz?.trim() || resolveBrowserTimeZone();
+      if (resolvedTz) qs.set("tz", resolvedTz);
+    } else if (params?.tz?.trim()) {
+      qs.set("tz", params.tz.trim());
+    }
+    if (params?.from) qs.set("from", params.from);
+    if (params?.to) qs.set("to", params.to);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
@@ -1104,6 +1117,7 @@ export class AdminControlCenterClient {
   listAuditLogs(params?: {
     actorUserId?: string;
     action?: string;
+    actionPrefixes?: string[];
     targetType?: string;
     result?: "success" | "denied" | "failed";
     limit?: number;
@@ -1112,6 +1126,9 @@ export class AdminControlCenterClient {
     const qs = new URLSearchParams();
     if (params?.actorUserId) qs.set("actorUserId", params.actorUserId);
     if (params?.action) qs.set("action", params.action);
+    if (params?.actionPrefixes && params.actionPrefixes.length > 0) {
+      qs.set("actionPrefixes", params.actionPrefixes.join(","));
+    }
     if (params?.targetType) qs.set("targetType", params.targetType);
     if (params?.result) qs.set("result", params.result);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));

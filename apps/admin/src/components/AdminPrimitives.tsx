@@ -139,7 +139,8 @@ export const StatCard: React.FC<{
   value: string | number;
   hint?: string;
   tone?: "default" | "accent" | "success" | "warn" | "danger";
-}> = ({ label, value, hint, tone = "default" }) => {
+  className?: string;
+}> = ({ label, value, hint, tone = "default", className = "" }) => {
   const colorMap: Record<NonNullable<typeof tone>, string> = {
     default: "text-fg",
     accent: "text-status-accent-fg",
@@ -149,7 +150,7 @@ export const StatCard: React.FC<{
   };
 
   return (
-    <Card variant="elevated" padding="md">
+    <Card variant="elevated" padding="md" className={className}>
       <div className="text-xs font-medium text-fg-secondary">
         {label}
       </div>
@@ -167,6 +168,71 @@ export const StatCard: React.FC<{
   );
 };
 
+export interface SegmentedControlOption<T extends string> {
+  value: T;
+  label: React.ReactNode;
+  testId?: string;
+  disabled?: boolean;
+}
+
+/**
+ * 中控台统一分段控制器：用于时间区间切换、视角切换等单选分组。
+ * @author ding.shichen
+ */
+export function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+  size = "sm",
+  ariaLabel,
+  className = "",
+  testId
+}: {
+  value: T;
+  options: Array<SegmentedControlOption<T>>;
+  onChange: (next: T) => void;
+  size?: "xs" | "sm";
+  ariaLabel?: string;
+  className?: string;
+  testId?: string;
+}) {
+  const sizeClass = size === "xs" ? "px-2.5 py-1 text-[11px]" : "px-3 py-1 text-xs";
+  return (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      data-testid={testId}
+      className={`inline-flex items-center rounded-xl border border-subtle bg-sidebar p-0.5 ${className}`.trim()}
+    >
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            disabled={opt.disabled}
+            aria-pressed={active}
+            data-testid={opt.testId}
+            data-active={active ? "true" : "false"}
+            onClick={() => {
+              if (!opt.disabled && !active) {
+                onChange(opt.value);
+              }
+            }}
+            className={`inline-flex items-center justify-center gap-1 rounded-[10px] whitespace-nowrap transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${sizeClass} ${
+              active
+                ? "bg-elevated font-medium text-fg shadow-sm"
+                : "text-fg-secondary hover:text-fg"
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export const StatusBadge: React.FC<{
   tone: "neutral" | "success" | "warn" | "danger" | "accent";
   label: string;
@@ -181,6 +247,31 @@ export function formatTokens(n: number | null | undefined): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
   return String(n);
+}
+
+/**
+ * 格式化模型上下文窗口或最大输出 Token（>= 1,000,000 显示 1M / 1.5M，>= 1,000 显示 200K）。
+ * @author ding.shichen
+ */
+export function formatContextWindow(tokens: number | null | undefined): string {
+  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) {
+    return "—";
+  }
+  if (tokens >= 1_000_000) {
+    const millions = tokens / 1_000_000;
+    const formatted = Number.isInteger(millions)
+      ? String(millions)
+      : String(Number(millions.toFixed(1)));
+    return `${formatted}M`;
+  }
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000;
+    const formatted = Number.isInteger(thousands)
+      ? String(thousands)
+      : String(Math.round(thousands));
+    return `${formatted}K`;
+  }
+  return String(Math.round(tokens));
 }
 
 export function formatUsd(n: number | null | undefined): string {
@@ -394,6 +485,9 @@ export const TablePagination: React.FC<{
   }
 
   const totalPages = hasKnownTotal ? Math.max(1, Math.ceil(total / pageSize)) : null;
+  if (totalPages !== null && totalPages <= 1 && page <= 1) {
+    return null;
+  }
   const disablePrev = loading || page <= 1;
   const disableNext =
     loading || (totalPages !== null ? page >= totalPages : itemCount < pageSize);

@@ -19,6 +19,7 @@ export interface AuditListQuery {
   orgId?: string;
   actorUserId?: string;
   action?: string;
+  actionPrefixes?: string[];
   targetType?: string;
   result?: "success" | "denied" | "failed";
   from?: string;
@@ -110,6 +111,18 @@ export class AuditService {
     if (query.actorUserId) pushCond("actor_user_id = ?", query.actorUserId);
     if (query.action?.trim()) {
       pushCond("action ILIKE ? ESCAPE '\\'", `%${escapeSqlLikePattern(query.action.trim())}%`);
+    }
+    const cleanPrefixes = (query.actionPrefixes ?? [])
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0)
+      .slice(0, 16);
+    if (cleanPrefixes.length > 0) {
+      const orParts: string[] = [];
+      for (const prefix of cleanPrefixes) {
+        params.push(`${escapeSqlLikePattern(prefix)}%`);
+        orParts.push(`action ILIKE $${params.length} ESCAPE '\\'`);
+      }
+      clauses.push(`(${orParts.join(" OR ")})`);
     }
     if (query.targetType) pushCond("target_type = ?", query.targetType);
     if (query.result) pushCond("result = ?", query.result);

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ArrowUpRight, RefreshCw } from "lucide-react";
 import type { AdminOverviewStats } from "@tracking-harness/protocol";
 import { Button } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
@@ -100,86 +100,104 @@ export const OverviewView: React.FC<{
               actions={
                 onNavigateBots ? (
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="xs"
                     onClick={() => onNavigateBots({ viewMode: "bots", runtimeFilter: "all" })}
-                    className="bg-sidebar px-2.5 font-normal text-accent"
+                    className="gap-1 font-normal"
                   >
-                    管理 Bot
+                    <span>管理 Bot</span>
+                    <ArrowUpRight className="h-3 w-3 text-fg-muted" />
                   </Button>
                 ) : undefined
               }
             >
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <button
-                  type="button"
-                  disabled={!onNavigateBots}
-                  onClick={() => onNavigateBots?.({ viewMode: "bots", runtimeFilter: "working" })}
-                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
-                >
-                  <StatCard
-                    label="工作中 / 启用 Bot"
-                    value={`${data.botsSummary.workingBots} / ${data.botsSummary.activeBots}`}
-                    hint={`共 ${data.botsSummary.totalBots} 只`}
-                    tone={data.botsSummary.workingBots > 0 ? "accent" : "default"}
-                  />
-                </button>
-                <button
-                  type="button"
-                  disabled={!onNavigateBots}
-                  onClick={() => onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "active" })}
-                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
-                >
-                  <StatCard
-                    label="进行中任务"
-                    value={data.botsSummary.runningTickets + data.botsSummary.queuedTickets}
-                    hint={`执行中 ${data.botsSummary.runningTickets} · 排队中 ${data.botsSummary.queuedTickets}`}
-                    tone={data.botsSummary.runningTickets > 0 ? "accent" : "default"}
-                  />
-                </button>
-                <button
-                  type="button"
-                  disabled={!onNavigateBots}
-                  onClick={() => onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "attention" })}
-                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
-                >
-                  <StatCard
-                    label="待你回答 / 待验收"
-                    value={data.botsSummary.attentionTickets}
-                    tone={data.botsSummary.attentionTickets > 0 ? "warn" : "default"}
-                  />
-                </button>
-                <button
-                  type="button"
-                  disabled={!onNavigateBots}
-                  onClick={() =>
-                    onNavigateBots?.(
-                      data.botsSummary!.errorTickets > 0
-                        ? { viewMode: "tickets", ticketStateGroup: "error" }
-                        : { viewMode: "bots", runtimeFilter: "error" }
-                    )
-                  }
-                  className="text-left transition-opacity hover:opacity-90 disabled:cursor-default"
-                >
-                  <StatCard
-                    label="异常 Bot / 故障告警"
-                    value={`${data.botsSummary.errorBots + data.botsSummary.offlineBots} / ${data.botsSummary.errorTickets + data.botsSummary.failedEffects}`}
-                    hint={
+              <div className="grid grid-cols-2 divide-y divide-subtle overflow-hidden rounded-xl border border-subtle bg-sidebar lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+                {[
+                  {
+                    key: "working",
+                    label: "工作中 / 启用 Bot",
+                    value: `${data.botsSummary.workingBots} / ${data.botsSummary.activeBots}`,
+                    hint: `共 ${data.botsSummary.totalBots} 只`,
+                    tone:
+                      data.botsSummary.workingBots > 0 ? "text-status-accent-fg" : "text-fg",
+                    onClick: () => onNavigateBots?.({ viewMode: "bots", runtimeFilter: "working" })
+                  },
+                  {
+                    key: "active-tickets",
+                    label: "进行中任务",
+                    value: data.botsSummary.runningTickets + data.botsSummary.queuedTickets,
+                    hint: `执行中 ${data.botsSummary.runningTickets} · 排队中 ${data.botsSummary.queuedTickets}`,
+                    tone:
+                      data.botsSummary.runningTickets > 0 ? "text-status-accent-fg" : "text-fg",
+                    onClick: () =>
+                      onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "active" })
+                  },
+                  {
+                    key: "attention-tickets",
+                    label: "待你回答 / 待验收",
+                    value: data.botsSummary.attentionTickets,
+                    hint:
+                      data.botsSummary.attentionTickets > 0
+                        ? "点击查看待处理任务"
+                        : "暂无待处理任务",
+                    tone:
+                      data.botsSummary.attentionTickets > 0 ? "text-status-warn-fg" : "text-fg",
+                    onClick: () =>
+                      onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "attention" })
+                  },
+                  {
+                    key: "alerts",
+                    label: "异常 Bot / 故障告警",
+                    value: `${data.botsSummary.errorBots + data.botsSummary.offlineBots} / ${data.botsSummary.errorTickets + data.botsSummary.failedEffects}`,
+                    hint:
                       data.botsSummary.errorTickets + data.botsSummary.failedEffects > 0
                         ? `异常任务 ${data.botsSummary.errorTickets} · 失败队列 ${data.botsSummary.failedEffects}`
-                        : "运行正常"
-                    }
-                    tone={
+                        : "运行正常",
+                    tone:
                       data.botsSummary.errorBots +
                         data.botsSummary.offlineBots +
                         data.botsSummary.errorTickets +
                         data.botsSummary.failedEffects >
                       0
-                        ? "danger"
-                        : "success"
-                    }
-                  />
-                </button>
+                        ? "text-danger"
+                        : "text-status-success-fg",
+                    onClick: () =>
+                      onNavigateBots?.(
+                        data.botsSummary!.errorTickets > 0
+                          ? { viewMode: "tickets", ticketStateGroup: "error" }
+                          : { viewMode: "bots", runtimeFilter: "error" }
+                      )
+                  }
+                ].map((metric) => (
+                  <button
+                    key={metric.key}
+                    type="button"
+                    disabled={!onNavigateBots}
+                    data-testid={`overview-bot-metric-${metric.key}`}
+                    onClick={metric.onClick}
+                    className={`group flex h-full flex-col justify-between p-3.5 text-left transition ${
+                      onNavigateBots
+                        ? "cursor-pointer hover:bg-hover/70"
+                        : "cursor-default"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
+                      <span className="truncate">{metric.label}</span>
+                      {onNavigateBots && (
+                        <ArrowUpRight
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+                        />
+                      )}
+                    </div>
+                    <div
+                      className={`font-code mt-2 text-2xl font-semibold tracking-tight ${metric.tone}`}
+                    >
+                      {metric.value}
+                    </div>
+                    <div className="mt-1.5 text-[11px] text-fg-muted">{metric.hint}</div>
+                  </button>
+                ))}
               </div>
             </PanelCard>
           )}

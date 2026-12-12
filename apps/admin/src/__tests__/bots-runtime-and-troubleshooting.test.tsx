@@ -384,7 +384,7 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     expect(within(botRow).getByText("异常")).toBeTruthy();
     expect(within(botRow).getByText(/Sandbox HTTP 503/)).toBeTruthy();
 
-    // 3. 切到「全部任务 / 异常」视角并展开任务排障详情
+    // 3. 切到「全部任务 / 异常」视角并弹窗展开任务排障详情，Esc 关闭 (#566)
     fireEvent.click(screen.getByTestId("bots-view-tab-tickets"));
     const errRow = await screen.findByTestId("admin-ticket-row-tkt-err-1");
     fireEvent.click(within(errRow).getByRole("button", { name: "排查" }));
@@ -395,25 +395,31 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     expect(within(ticketPanel).getByTestId("ticket-delivery-error-box").textContent).toContain(
       "Sandbox HTTP 503"
     );
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByTestId("admin-bot-ticket-detail-panel")).toBeNull());
 
     // 切回按 Bot 查看并进入二级详情页
     fireEvent.click(screen.getByTestId("bots-view-tab-bots"));
     fireEvent.click(
       within(await screen.findByTestId("admin-bot-row-bot-ops-1")).getByRole("button", {
-        name: "详情排障"
+        name: "详情"
       })
     );
 
-    // 4. Tab 1：概览与资料（含长期记忆与沙箱/Router 运维动作）
+    // 4. Tab 1：概览与资料（操作分层收纳：重启沙箱 + 更多操作菜单，#566）
     const detailView = await screen.findByTestId("admin-bot-detail-view");
     expect(within(detailView).getByTestId("admin-bot-profile-memory").textContent).toContain(
       "优先核对中控配额"
     );
-    fireEvent.click(within(detailView).getByRole("button", { name: "中止 Router 发布巡检官" }));
-    await waitFor(() => expect(stopRouterSpy).toHaveBeenCalledWith("bot-ops-1"));
     fireEvent.click(within(detailView).getByRole("button", { name: "重启沙箱 发布巡检官" }));
     await waitFor(() => expect(restartSandboxSpy).toHaveBeenCalledWith("bot-ops-1"));
-    fireEvent.click(within(detailView).getByRole("button", { name: "停止沙箱 发布巡检官" }));
+
+    fireEvent.click(within(detailView).getByTestId("bot-detail-more-actions"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "中止 Router 发布巡检官" }));
+    await waitFor(() => expect(stopRouterSpy).toHaveBeenCalledWith("bot-ops-1"));
+
+    fireEvent.click(within(detailView).getByTestId("bot-detail-more-actions"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "停止沙箱 发布巡检官" }));
     await waitFor(() => expect(stopSandboxSpy).toHaveBeenCalledWith("bot-ops-1"));
 
     // 5. Tab 2：任务工单（停止运行中任务 + 重试失败任务）
@@ -464,7 +470,7 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     fireEvent.click(within(nav).getByRole("button", { name: "Bot" }));
     fireEvent.click(
       within(await screen.findByTestId("admin-bot-row-bot-ops-1")).getByRole("button", {
-        name: "详情排障"
+        name: "详情"
       })
     );
 
@@ -472,6 +478,7 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     expect(within(detailView).getByTestId("admin-bot-profile-memory").textContent).toContain(
       "优先核对中控配额"
     );
+    expect(within(detailView).queryByTestId("bot-detail-more-actions")).toBeNull();
     expect(within(detailView).queryByRole("button", { name: /停止沙箱|重启沙箱|中止 Router/ })).toBeNull();
 
     fireEvent.click(within(detailView).getByTestId("bot-detail-tab-queues"));

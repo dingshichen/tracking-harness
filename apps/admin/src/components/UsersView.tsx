@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Plus, RefreshCw, ShieldAlert, UserCheck, UserX, X } from "lucide-react";
+import { ArrowUpRight, Plus, RefreshCw, ShieldAlert, UserCheck, UserX, X } from "lucide-react";
 import type {
   AuthSessionSummary,
   OrgMemberSummary,
@@ -14,6 +14,7 @@ import {
   formatUserStatusLabel
 } from "../utils/labels.js";
 import {
+  AdminModal,
   InlineConfirmAction,
   PanelCard,
   StatusBadge,
@@ -30,7 +31,7 @@ const USER_PAGE_SIZE = 20;
 const SESSION_PAGE_SIZE = 10;
 
 /**
- * 用户与登录会话治理视图：新增用户、角色调整、立即启停用户（吊销会话及停止沙箱）、活跃登录终端管理。
+ * 用户与登录会话治理视图：弹窗新建用户、角色调整、立即启停用户（吊销会话及停止沙箱）、弹窗式活跃登录终端管理。
  * @author ding.shichen
  */
 export const UsersView: React.FC<{
@@ -178,6 +179,11 @@ export const UsersView: React.FC<{
     await loadUserSessions(member, 1, "", "");
   };
 
+  const closeCreateModal = () => {
+    if (saving) return;
+    setCreateOpen(false);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
@@ -273,7 +279,7 @@ export const UsersView: React.FC<{
             <Button
               variant="primary"
               size="md"
-              onClick={() => setCreateOpen((v) => !v)}
+              onClick={() => setCreateOpen(true)}
               className="px-3 py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -287,59 +293,6 @@ export const UsersView: React.FC<{
         <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
           {error}
         </div>
-      )}
-
-      {createOpen && canWrite && (
-        <PanelCard title="创建组织用户">
-          <form onSubmit={(e) => void handleCreate(e)} className="grid grid-cols-1 gap-3 md:grid-cols-4">
-            <input
-              type="email"
-              aria-label="新用户邮箱"
-              placeholder="邮箱 (user@company.com)"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-            />
-            <input
-              type="text"
-              aria-label="新用户显示名"
-              placeholder="显示名"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              required
-              className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-            />
-            <input
-              type="password"
-              aria-label="新用户初始密码"
-              placeholder="初始密码 (至少8位)"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={8}
-              className="rounded-xl px-3 py-2 text-xs outline-none bg-composer border border-subtle"
-            />
-            <div className="flex gap-2">
-              <Select
-                aria-label="新用户组织角色"
-                surface="composer"
-                controlSize="md"
-                value={orgRole}
-                onValueChange={(val) => setOrgRole(val as OrgRole)}
-                className="flex-1 px-2.5"
-                options={[
-                  { value: "member", label: "普通成员" },
-                  { value: "auditor", label: "审计员（只读）" },
-                  { value: "org_admin", label: "组织管理员" }
-                ]}
-              />
-              <Button type="submit" variant="primary" size="md" disabled={saving} className="px-4">
-                {saving ? "创建中..." : "确认创建"}
-              </Button>
-            </div>
-          </form>
-        </PanelCard>
       )}
 
       <PanelCard title={formatPaginatedTitle("成员列表", usersTotal)}>
@@ -433,7 +386,7 @@ export const UsersView: React.FC<{
                   <th className="py-2 pr-3 font-medium">状态</th>
                   <th className="py-2 pr-3 font-medium">Bot</th>
                   <th className="py-2 pr-3 font-medium">最近登录</th>
-                  <th className="py-2 font-medium">操作</th>
+                  <th className="py-2 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -441,7 +394,8 @@ export const UsersView: React.FC<{
                   const rowBusy = userBusy.isBusy(u.userId);
                   const confirmingDisable =
                     canWrite && u.userStatus === "active" && confirmDisableUserId === u.userId;
-                  const activeBotCount = u.activeBotCount ?? u.botCount ?? 0;
+                  const botCount = u.botCount ?? 0;
+                  const activeBotCount = u.activeBotCount ?? botCount;
                   return (
                     <React.Fragment key={u.id}>
                       <tr
@@ -449,7 +403,7 @@ export const UsersView: React.FC<{
                         className="border-b border-subtle"
                       >
                         <td className="py-2.5 pr-3">
-                          <div className="font-medium">{u.displayName}</div>
+                          <div className="font-medium text-fg">{u.displayName}</div>
                           <div className="font-code text-[11px] text-fg-muted">
                             {u.email}
                           </div>
@@ -488,56 +442,60 @@ export const UsersView: React.FC<{
                           />
                         </td>
                         <td className="py-2.5 pr-3">
-                          {onInspectUserBots ? (
+                          {onInspectUserBots && botCount > 0 ? (
                             <button
                               type="button"
                               data-testid={`user-bot-count-${u.userId}`}
-                              aria-label={`查看 ${u.displayName} 的 Bot（${u.botCount ?? 0}）`}
+                              aria-label={`查看 ${u.displayName} 的 Bot（${botCount}）`}
                               onClick={() => onInspectUserBots(u)}
-                              className="font-code rounded-md px-1.5 py-0.5 text-xs text-fg hover:bg-hover hover:text-accent"
+                              className="font-code inline-flex cursor-pointer items-center gap-1 rounded-full border border-subtle bg-sidebar px-2 py-0.5 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
                             >
-                              {u.botCount ?? 0}
+                              <span>{botCount}</span>
+                              <ArrowUpRight className="h-3 w-3 opacity-75" aria-hidden="true" />
                             </button>
                           ) : (
-                            <span data-testid={`user-bot-count-${u.userId}`} className="font-code text-xs text-fg">
-                              {u.botCount ?? 0}
+                            <span
+                              data-testid={`user-bot-count-${u.userId}`}
+                              className="font-code text-xs text-fg-muted"
+                            >
+                              {botCount > 0 ? botCount : "—"}
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                        <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] text-fg-secondary">
                           {formatDateTime(u.lastLoginAt)}
                         </td>
-                        <td className="py-2.5">
-                          <div className="flex items-center gap-1.5">
+                        <td className="py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
                             <Button
-                              variant="ghost"
+                              variant="secondary"
                               size="xs"
                               onClick={() => void openSessions(u)}
-                              className="bg-sidebar px-2.5 font-normal text-fg"
+                              className="shrink-0 whitespace-nowrap font-normal"
                             >
                               在线会话
                             </Button>
                             {canWrite && (
                               u.userStatus === "active" ? (
                                 <Button
-                                  variant="ghost"
+                                  variant="secondary"
                                   size="xs"
                                   disabled={rowBusy}
                                   aria-label={`禁用成员 ${u.displayName}`}
                                   onClick={() => setConfirmDisableUserId(u.userId)}
-                                  className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-danger hover:bg-hover"
+                                  className="shrink-0 gap-1 whitespace-nowrap font-normal text-danger hover:border-danger/40"
                                 >
                                   <UserX className="h-3 w-3" />
                                   <span>禁用</span>
                                 </Button>
                               ) : (
                                 <Button
-                                  variant="ghost"
+                                  variant="secondary"
                                   size="xs"
                                   disabled={rowBusy}
                                   aria-label={`启用成员 ${u.displayName}`}
                                   onClick={() => void handleToggleStatus(u)}
-                                  className="gap-1 whitespace-nowrap bg-sidebar px-2.5 font-normal text-status-success-fg hover:text-status-success-fg"
+                                  className="shrink-0 gap-1 whitespace-nowrap font-normal text-status-success-fg hover:text-status-success-fg"
                                 >
                                   <UserCheck className="h-3 w-3" />
                                   <span>启用</span>
@@ -606,142 +564,231 @@ export const UsersView: React.FC<{
         />
       </PanelCard>
 
-      {selectedUser && (
-        <PanelCard
-          title={formatPaginatedTitle(
-            `登录会话 · ${selectedUser.displayName} (${selectedUser.email})`,
-            sessionsTotal
-          )}
-          actions={
-            <button
-              type="button"
-              onClick={() => setSelectedUser(null)}
-              className="rounded-lg px-2.5 py-1 text-xs hover:bg-hover"
-            >
-              关闭
-            </button>
-          }
+      {canWrite && (
+        <AdminModal
+          open={createOpen}
+          data-testid="admin-create-user-modal"
+          title="创建组织用户"
+          onClose={closeCreateModal}
         >
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              setSessionPage(1);
-              void loadUserSessions(selectedUser, 1, sessionQuery, sessionStatusFilter);
-            }}
-            className="mb-3 flex flex-wrap items-center gap-2"
-          >
-            <div className="relative w-64 max-w-full sm:w-72">
-              <Input
-                type="text"
-                aria-label="搜索成员登录设备或 IP"
-                placeholder="搜索设备或 IP"
-                value={sessionQuery}
-                onChange={(e) => setSessionQuery(e.target.value)}
+          <form onSubmit={(e) => void handleCreate(e)} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor="create-user-email" className="block text-[11px] font-medium text-fg-secondary">
+                  邮箱
+                </label>
+                <Input
+                  id="create-user-email"
+                  type="email"
+                  aria-label="新用户邮箱"
+                  placeholder="user@company.com"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="create-user-display-name" className="block text-[11px] font-medium text-fg-secondary">
+                  显示名
+                </label>
+                <Input
+                  id="create-user-display-name"
+                  type="text"
+                  aria-label="新用户显示名"
+                  placeholder="显示名"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="create-user-password" className="block text-[11px] font-medium text-fg-secondary">
+                  初始密码
+                </label>
+                <Input
+                  id="create-user-password"
+                  type="password"
+                  aria-label="新用户初始密码"
+                  placeholder="至少 8 位"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  minLength={8}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="create-user-role" className="block text-[11px] font-medium text-fg-secondary">
+                  组织角色
+                </label>
+                <Select
+                  id="create-user-role"
+                  aria-label="新用户组织角色"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={orgRole}
+                  onValueChange={(val) => setOrgRole(val as OrgRole)}
+                  options={[
+                    { value: "member", label: "普通成员" },
+                    { value: "auditor", label: "审计员（只读）" },
+                    { value: "org_admin", label: "组织管理员" }
+                  ]}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+              <Button type="button" variant="secondary" size="md" onClick={closeCreateModal} disabled={saving}>
+                取消
+              </Button>
+              <Button type="submit" variant="primary" size="md" disabled={saving}>
+                {saving ? "创建中..." : "确认创建"}
+              </Button>
+            </div>
+          </form>
+        </AdminModal>
+      )}
+
+      <AdminModal
+        open={Boolean(selectedUser)}
+        data-testid="admin-user-sessions-modal"
+        maxWidthClass="max-w-2xl"
+        title={
+          selectedUser
+            ? formatPaginatedTitle(`登录会话 · ${selectedUser.displayName}`, sessionsTotal)
+            : "登录会话"
+        }
+        subtitle={selectedUser?.email}
+        onClose={() => setSelectedUser(null)}
+      >
+        {selectedUser && (
+          <div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSessionPage(1);
+                void loadUserSessions(selectedUser, 1, sessionQuery, sessionStatusFilter);
+              }}
+              className="mb-3 flex flex-wrap items-center gap-2"
+            >
+              <div className="relative min-w-48 flex-1">
+                <Input
+                  type="text"
+                  aria-label="搜索成员登录设备或 IP"
+                  placeholder="搜索设备或 IP"
+                  value={sessionQuery}
+                  onChange={(e) => setSessionQuery(e.target.value)}
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  className={`pl-3 ${sessionQuery ? "pr-7" : "pr-3"}`}
+                />
+                {sessionQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空成员会话搜索"
+                    onClick={() => {
+                      setSessionQuery("");
+                      setSessionPage(1);
+                      void loadUserSessions(selectedUser, 1, "", sessionStatusFilter);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <Select
+                aria-label="按成员会话状态筛选"
                 surface="composer"
                 controlSize="md"
-                fullWidth
-                className={`pl-3 ${sessionQuery ? "pr-7" : "pr-3"}`}
+                alignWidth="content"
+                value={sessionStatusFilter}
+                onValueChange={(val) => {
+                  const next = val as "" | "active" | "revoked";
+                  setSessionStatusFilter(next);
+                  setSessionPage(1);
+                  void loadUserSessions(selectedUser, 1, sessionQuery, next);
+                }}
+                options={[
+                  { value: "", label: "全部状态" },
+                  { value: "active", label: "有效" },
+                  { value: "revoked", label: "已吊销" }
+                ]}
               />
-              {sessionQuery && (
-                <button
-                  type="button"
-                  aria-label="清空成员会话搜索"
-                  onClick={() => {
-                    setSessionQuery("");
-                    setSessionPage(1);
-                    void loadUserSessions(selectedUser, 1, "", sessionStatusFilter);
-                  }}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-            <Select
-              aria-label="按成员会话状态筛选"
-              surface="composer"
-              controlSize="md"
-              alignWidth="content"
-              value={sessionStatusFilter}
-              onValueChange={(val) => {
-                const next = val as "" | "active" | "revoked";
-                setSessionStatusFilter(next);
-                setSessionPage(1);
-                void loadUserSessions(selectedUser, 1, sessionQuery, next);
-              }}
-              options={[
-                { value: "", label: "全部状态" },
-                { value: "active", label: "有效" },
-                { value: "revoked", label: "已吊销" }
-              ]}
-            />
-            <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
-              查询
-            </Button>
-          </form>
+              <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+                查询
+              </Button>
+            </form>
 
-          {sessionsLoading && sessions.length === 0 ? (
-            <div className="py-4 text-xs text-fg-muted">
-              加载会话中...
-            </div>
-          ) : sessions.length === 0 ? (
-            <TableEmptyState />
-          ) : (
-            <div className="space-y-2">
-              {sessions.map((s) => (
-                <div
-                  key={s.id}
-                  data-testid={`admin-user-session-row-${s.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar border border-subtle"
-                >
-                  <div>
-                    <div className="flex items-center gap-2 font-medium">
-                      <span>{s.deviceLabel}</span>
-                      <StatusBadge
-                        tone={s.revokedAt ? "danger" : "success"}
-                        label={s.revokedAt ? "已吊销" : "有效"}
+            {sessionsLoading && sessions.length === 0 ? (
+              <div className="py-6 text-center text-xs text-fg-muted">加载会话中...</div>
+            ) : sessions.length === 0 ? (
+              <TableEmptyState />
+            ) : (
+              <div className="space-y-2">
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    data-testid={`admin-user-session-row-${s.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 font-medium">
+                        <span className="truncate">{s.deviceLabel}</span>
+                        <StatusBadge
+                          tone={s.revokedAt ? "danger" : "success"}
+                          label={s.revokedAt ? "已吊销" : "有效"}
+                        />
+                      </div>
+                      <div className="font-code mt-0.5 text-[11px] text-fg-muted">
+                        IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期:{" "}
+                        {formatDateTime(s.expiresAt)}
+                      </div>
+                    </div>
+                    {canWrite && !s.revokedAt && (
+                      <InlineConfirmAction
+                        confirming={confirmRevokeSessionId === s.id}
+                        busy={sessionBusy.isBusy(s.id)}
+                        triggerLabel="强踢吊销"
+                        triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
+                        triggerIcon={<ShieldAlert className="h-3 w-3" />}
+                        confirmLabel="确认吊销"
+                        confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
+                        confirmIcon={<ShieldAlert className="h-3 w-3" />}
+                        testId={`session-revoke-confirm-${s.id}`}
+                        onRequestConfirm={() => setConfirmRevokeSessionId(s.id)}
+                        onConfirm={() => void handleRevokeSession(s.id)}
+                        onCancel={() => setConfirmRevokeSessionId(null)}
                       />
-                    </div>
-                    <div className="font-code text-[11px] text-fg-muted">
-                      IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期:{" "}
-                      {formatDateTime(s.expiresAt)}
-                    </div>
+                    )}
                   </div>
-                  {canWrite && !s.revokedAt && (
-                    <InlineConfirmAction
-                      confirming={confirmRevokeSessionId === s.id}
-                      busy={sessionBusy.isBusy(s.id)}
-                      triggerLabel="强踢吊销"
-                      triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
-                      triggerIcon={<ShieldAlert className="h-3 w-3" />}
-                      triggerClassName="flex items-center gap-1 whitespace-nowrap rounded-lg bg-danger/10 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger/20 disabled:opacity-50"
-                      confirmLabel="确认吊销"
-                      confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
-                      confirmIcon={<ShieldAlert className="h-3 w-3" />}
-                      testId={`session-revoke-confirm-${s.id}`}
-                      onRequestConfirm={() => setConfirmRevokeSessionId(s.id)}
-                      onConfirm={() => void handleRevokeSession(s.id)}
-                      onCancel={() => setConfirmRevokeSessionId(null)}
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-          <TablePagination
-            testId="user-sessions-pagination"
-            page={sessionPage}
-            pageSize={SESSION_PAGE_SIZE}
-            total={sessionsTotal}
-            itemCount={sessions.length}
-            loading={sessionsLoading}
-            onPageChange={(nextPage) => {
-              setSessionPage(nextPage);
-              void loadUserSessions(selectedUser, nextPage, sessionQuery, sessionStatusFilter);
-            }}
-          />
-        </PanelCard>
-      )}
+                ))}
+              </div>
+            )}
+            <TablePagination
+              testId="user-sessions-pagination"
+              page={sessionPage}
+              pageSize={SESSION_PAGE_SIZE}
+              total={sessionsTotal}
+              itemCount={sessions.length}
+              loading={sessionsLoading}
+              onPageChange={(nextPage) => {
+                setSessionPage(nextPage);
+                void loadUserSessions(selectedUser, nextPage, sessionQuery, sessionStatusFilter);
+              }}
+            />
+          </div>
+        )}
+      </AdminModal>
     </div>
   );
 };

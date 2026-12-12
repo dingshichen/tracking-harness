@@ -7,7 +7,7 @@ import {
   formatPermissionModeLabel,
   formatReasoningEffortLabel
 } from "../utils/labels.js";
-import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { PanelCard, StatusBadge, formatContextWindow } from "./AdminPrimitives.js";
 
 /**
  * 面向所有登录用户的「我的可用组织模型与安全策略」自助视图。
@@ -81,7 +81,7 @@ export const MyResourcesView: React.FC<{
                     </div>
                   </div>
                   <div className="font-code shrink-0 text-[11px] text-fg-secondary">
-                    {Math.round(m.contextWindowTokens / 1000)}K · 推理：{formatReasoningEffortLabel(m.reasoningEffort)}
+                    {formatContextWindow(m.contextWindowTokens)} · 推理：{formatReasoningEffortLabel(m.reasoningEffort)}
                   </div>
                 </div>
               ))}
@@ -99,19 +99,26 @@ export const MyResourcesView: React.FC<{
         <PanelCard title="组织安全策略摘要">
           {catalog ? (
             <div className="space-y-2.5 text-xs">
-              <div className="flex items-center justify-between rounded-xl px-3 py-2 bg-sidebar">
-                <span className="flex items-center gap-1.5 text-fg-secondary">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sidebar px-3 py-2.5">
+                <span className="flex shrink-0 items-center gap-1.5 text-fg-secondary">
                   <Shield className="h-3.5 w-3.5 text-accent" />
-                  <span>默认权限模式</span>
+                  <span>允许权限模式</span>
                 </span>
-                <StatusBadge tone="accent" label={formatPermissionModeLabel(catalog.policy.defaultPermissionMode)} />
-              </div>
-              <div className="flex items-center justify-between rounded-xl px-3 py-2 bg-sidebar">
-                <span className="text-fg-secondary">允许权限模式</span>
-                <div className="flex flex-wrap gap-1">
-                  {catalog.policy.allowedPermissionModes.map((mode) => (
-                    <StatusBadge key={mode} tone="neutral" label={formatPermissionModeLabel(mode)} />
-                  ))}
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {catalog.policy.allowedPermissionModes.map((mode) => {
+                    const isDefault = mode === catalog.policy.defaultPermissionMode;
+                    return (
+                      <StatusBadge
+                        key={mode}
+                        tone={isDefault ? "accent" : "neutral"}
+                        label={
+                          isDefault
+                            ? `${formatPermissionModeLabel(mode)}（默认）`
+                            : formatPermissionModeLabel(mode)
+                        }
+                      />
+                    );
+                  })}
                 </div>
               </div>
               {deniedTools?.length ? (

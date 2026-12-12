@@ -29,14 +29,22 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, DropdownButton, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import {
   formatCatalogSyncStatusLabel,
   formatModelVisibilityLabel,
   formatProviderTypeLabel,
   formatReasoningEffortLabel
 } from "../utils/labels.js";
-import { AdminModal, InlineConfirmAction, PanelCard, StatusBadge, formatDateTime, useBusyGuard } from "./AdminPrimitives.js";
+import {
+  AdminModal,
+  InlineConfirmAction,
+  PanelCard,
+  StatusBadge,
+  formatContextWindow,
+  formatDateTime,
+  useBusyGuard
+} from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
 import { OrgProviderEditorForm } from "./OrgProviderEditorForm.js";
@@ -654,47 +662,26 @@ export const ProvidersModelsView: React.FC<{
       )}
 
       <PanelCard
-        title="Bot 运行模型"
         data-testid="admin-bot-model-card"
-        actions={
-          <div className="flex flex-wrap items-center gap-1.5">
-            {isConfiguredBotModelInvalid ? (
+        header={
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="whitespace-nowrap text-sm font-semibold">Bot 运行模型</h2>
+            {isConfiguredBotModelInvalid && (
               <StatusBadge tone="warn" label="当前指定的执行模型已停用，请重新选择" />
-            ) : configuredBotModel ? (
-              <StatusBadge
-                tone="accent"
-                label={`执行：${configuredBotModel.providerName} · ${configuredBotModel.label}`}
-              />
-            ) : (
-              <StatusBadge tone="neutral" label="执行：未指定" />
             )}
-            {org?.botReasoningEffort && (
-              <StatusBadge
-                tone="neutral"
-                label={`推理：${formatReasoningEffortLabel(org.botReasoningEffort)}`}
-              />
+            {isConfiguredRouterModelInvalid && (
+              <StatusBadge tone="warn" label="当前指定的调度模型已停用，请重新选择" />
             )}
-            {isConfiguredRouterModelInvalid ? (
-              <StatusBadge tone="warn" label="调度模型已停用" />
-            ) : configuredRouterModel ? (
-              <StatusBadge
-                tone="accent"
-                label={`调度：${configuredRouterModel.providerName} · ${configuredRouterModel.label}`}
-              />
-            ) : (
-              <StatusBadge tone="neutral" label="调度：跟随执行模型" />
-            )}
-            <StatusBadge tone="neutral" label={`并发上限：${org?.botMaxWorkers ?? 3}`} />
           </div>
         }
       >
-        <div className="space-y-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex w-32 shrink-0 items-center gap-1.5 text-fg-secondary">
-              <Bot className="h-4 w-4 text-accent" />
-              <span>执行模型</span>
-            </div>
-            <div className="min-w-60 flex-1">
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_240px]">
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <Bot className="h-3.5 w-3.5 text-accent" />
+                <span>执行模型</span>
+              </label>
               <Select
                 aria-label="Bot 运行模型"
                 data-testid="admin-bot-model-select"
@@ -716,48 +703,46 @@ export const ProvidersModelsView: React.FC<{
                 ]}
               />
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 text-fg-secondary">推理强度：</span>
-              <div className="w-48">
-                <Select
-                  aria-label="Bot 推理强度"
-                  data-testid="admin-bot-reasoning-effort-select"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  disabled={!canWrite || savingBotModel || !botSupportsReasoning}
-                  value={botSupportsReasoning ? botReasoningEffortDraft : ""}
-                  onValueChange={setBotReasoningEffortDraft}
-                  options={
-                    botSupportsReasoning
-                      ? [
-                          {
-                            value: "",
-                            label: effectiveBotDraftModel
-                              ? `跟随模型默认（${formatReasoningEffortLabel(effectiveBotDraftModel.reasoningEffort)}）`
-                              : "跟随模型默认"
-                          },
-                          { value: "off", label: "关闭（快速）" },
-                          ...botAllowedEfforts
-                            .filter((eff) => eff !== "off")
-                            .map((eff) => ({
-                              value: eff,
-                              label: formatReasoningEffortLabel(eff)
-                            }))
-                        ]
-                      : [{ value: "", label: "当前模型不支持深度推理" }]
-                  }
-                />
-              </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-fg-secondary">执行推理强度</label>
+              <Select
+                aria-label="Bot 推理强度"
+                data-testid="admin-bot-reasoning-effort-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingBotModel || !botSupportsReasoning}
+                value={botSupportsReasoning ? botReasoningEffortDraft : ""}
+                onValueChange={setBotReasoningEffortDraft}
+                options={
+                  botSupportsReasoning
+                    ? [
+                        {
+                          value: "",
+                          label: effectiveBotDraftModel
+                            ? `跟随模型默认（${formatReasoningEffortLabel(effectiveBotDraftModel.reasoningEffort)}）`
+                            : "跟随模型默认"
+                        },
+                        { value: "off", label: "关闭（快速）" },
+                        ...botAllowedEfforts
+                          .filter((eff) => eff !== "off")
+                          .map((eff) => ({
+                            value: eff,
+                            label: formatReasoningEffortLabel(eff)
+                          }))
+                      ]
+                    : [{ value: "", label: "当前模型不支持深度推理" }]
+                }
+              />
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex w-32 shrink-0 items-center gap-1.5 text-fg-secondary">
-              <Zap className="h-4 w-4 text-fg-muted" />
-              <span>调度模型</span>
-            </div>
-            <div className="min-w-60 flex-1">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_240px]">
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <Zap className="h-3.5 w-3.5 text-fg-muted" />
+                <span>调度模型</span>
+              </label>
               <Select
                 aria-label="Bot 调度模型"
                 data-testid="admin-bot-router-model-select"
@@ -779,45 +764,43 @@ export const ProvidersModelsView: React.FC<{
                 ]}
               />
             </div>
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 text-fg-secondary">推理强度：</span>
-              <div className="w-48">
-                <Select
-                  aria-label="Bot 调度推理强度"
-                  data-testid="admin-bot-router-reasoning-effort-select"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  disabled={!canWrite || savingBotModel || !routerSupportsReasoning}
-                  value={routerSupportsReasoning ? botRouterReasoningEffortDraft : ""}
-                  onValueChange={setBotRouterReasoningEffortDraft}
-                  options={
-                    routerSupportsReasoning
-                      ? [
-                          {
-                            value: "",
-                            label: effectiveRouterDraftModel
-                              ? `跟随模型默认（${formatReasoningEffortLabel(effectiveRouterDraftModel.reasoningEffort)}）`
-                              : "跟随模型默认"
-                          },
-                          { value: "off", label: "关闭（快速）" },
-                          ...routerAllowedEfforts
-                            .filter((eff) => eff !== "off")
-                            .map((eff) => ({
-                              value: eff,
-                              label: formatReasoningEffortLabel(eff)
-                            }))
-                        ]
-                      : [{ value: "", label: "当前模型不支持深度推理" }]
-                  }
-                />
-              </div>
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-fg-secondary">调度推理强度</label>
+              <Select
+                aria-label="Bot 调度推理强度"
+                data-testid="admin-bot-router-reasoning-effort-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingBotModel || !routerSupportsReasoning}
+                value={routerSupportsReasoning ? botRouterReasoningEffortDraft : ""}
+                onValueChange={setBotRouterReasoningEffortDraft}
+                options={
+                  routerSupportsReasoning
+                    ? [
+                        {
+                          value: "",
+                          label: effectiveRouterDraftModel
+                            ? `跟随模型默认（${formatReasoningEffortLabel(effectiveRouterDraftModel.reasoningEffort)}）`
+                            : "跟随模型默认"
+                        },
+                        { value: "off", label: "关闭（快速）" },
+                        ...routerAllowedEfforts
+                          .filter((eff) => eff !== "off")
+                          .map((eff) => ({
+                            value: eff,
+                            label: formatReasoningEffortLabel(eff)
+                          }))
+                      ]
+                    : [{ value: "", label: "当前模型不支持深度推理" }]
+                }
+              />
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-subtle pt-3">
             <div className="flex items-center gap-2.5">
-              <span className="w-32 shrink-0 text-fg-secondary">单 Bot 并行上限</span>
+              <span className="shrink-0 text-fg-secondary">单 Bot 并行上限</span>
               <div className="w-24">
                 <Input
                   type="number"
@@ -868,66 +851,79 @@ export const ProvidersModelsView: React.FC<{
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-fg-secondary">供应商显示名</label>
-                <input
+                <Input
                   type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                   aria-label="组织供应商名称"
                   placeholder="例如：公司 OpenAI 主线路"
                   value={pName}
                   onChange={(e) => setPName(e.target.value)}
                   required
-                  className="w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-fg-secondary">Base URL（可选）</label>
-                <input
+                <Input
                   type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
                   aria-label="组织供应商 Base URL"
                   placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
                   value={pBaseUrl}
                   onChange={(e) => setPBaseUrl(e.target.value)}
-                  className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  className="font-code"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="mb-1 block text-[11px] text-fg-secondary">API Key</label>
-                  <input
+                  <Input
                     type="password"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     aria-label="组织供应商 API Key"
                     placeholder="sk-..."
                     value={pApiKey}
                     onChange={(e) => setPApiKey(e.target.value)}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                    className="font-code"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-fg-secondary">或中控环境变量名</label>
-                  <input
+                  <Input
                     type="text"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     aria-label="组织供应商 API Key 环境变量"
                     placeholder="OPENAI_API_KEY"
                     value={pEnv}
                     onChange={(e) => setPEnv(e.target.value)}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                    className="font-code"
                   />
                 </div>
               </div>
               <div className="flex justify-end gap-2 md:col-span-2">
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="md"
                   onClick={() => setFormOpen(false)}
-                  className="rounded-xl px-3 py-1.5 text-xs hover:bg-hover"
                 >
                   取消
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
+                  variant="primary"
+                  size="md"
                   disabled={savingProvider}
-                  className="rounded-xl bg-accent px-4 py-1.5 text-xs font-medium text-on-solid hover:bg-accent-hover disabled:opacity-50"
                 >
                   {savingProvider ? "保存中..." : "保存供应商"}
-                </button>
+                </Button>
               </div>
             </form>
           </PanelCard>
@@ -973,102 +969,115 @@ export const ProvidersModelsView: React.FC<{
             const discovered = discoveredByProvider[prov.id] ?? [];
             const provBusy = providerBusy.isBusy(prov.id);
 
+            const metaSegments = [
+              prov.baseUrl || null,
+              prov.apiKeyMasked ? prov.apiKeyMasked : prov.apiKeyEnv ? `环境变量:${prov.apiKeyEnv}` : null,
+              prov.remark || null
+            ].filter(Boolean) as string[];
+
             return (
               <PanelCard
                 key={prov.id}
                 data-testid={`admin-provider-card-${prov.id}`}
                 headerNoMargin={!isExp}
                 header={
-                  <div
+                  <button
+                    type="button"
                     data-testid={`admin-provider-header-${prov.id}`}
-                    className="flex flex-wrap items-center gap-2 text-xs"
+                    aria-expanded={isExp}
+                    aria-label={`${isExp ? "折叠" : "展开"}供应商 ${prov.name}`}
+                    onClick={() => setExpanded((p) => ({ ...p, [prov.id]: !isExp }))}
+                    className="group -ml-1.5 flex w-full min-w-0 cursor-pointer flex-col items-start gap-1 rounded-xl px-1.5 py-1 text-left text-xs transition hover:bg-hover/60"
                   >
-                    <button
-                      type="button"
-                      aria-label={`${isExp ? "折叠" : "展开"}供应商 ${prov.name}`}
-                      onClick={() => setExpanded((p) => ({ ...p, [prov.id]: !isExp }))}
-                      className="rounded p-0.5 hover:bg-hover"
-                    >
-                      {isExp ? (
-                        <ChevronDown className="h-4 w-4" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4" />
-                      )}
-                    </button>
-                    <KeyRound className="h-3.5 w-3.5 text-accent" />
-                    <span className="font-semibold">{prov.name}</span>
-                    <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
-                    {!prov.enabled && <StatusBadge tone="neutral" label="已停用" />}
-                    {prov.apiKeyMasked && <StatusBadge tone="accent" label={prov.apiKeyMasked} />}
-                    {prov.apiKeyEnv && (
-                      <StatusBadge tone="neutral" label={`环境变量:${prov.apiKeyEnv}`} />
-                    )}
-                    {prov.baseUrl && (
-                      <span className="font-code text-[11px] text-fg-muted">{prov.baseUrl}</span>
-                    )}
-                    {prov.remark && (
-                      <span
-                        className="max-w-56 truncate text-[11px] text-fg-muted"
-                        title={prov.remark}
-                      >
-                        {prov.remark}
+                    <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+                      <span className="shrink-0 text-fg-muted group-hover:text-fg" aria-hidden="true">
+                        {isExp ? (
+                          <ChevronDown className="h-4 w-4" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
                       </span>
+                      <KeyRound className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                      <span className="font-semibold text-fg">{prov.name}</span>
+                      <StatusBadge tone="neutral" label={formatProviderTypeLabel(prov.type)} />
+                      <span className="text-[11px] text-fg-muted">{provModels.length} 个模型</span>
+                      {!prov.enabled && <StatusBadge tone="neutral" label="已停用" />}
+                      {check && (
+                        <StatusBadge
+                          tone={check.ok ? "success" : "danger"}
+                          label={check.ok ? `连通 ${check.latencyMs}ms` : check.error || "失败"}
+                        />
+                      )}
+                    </div>
+                    {metaSegments.length > 0 && (
+                      <div
+                        className="font-code flex w-full items-center gap-1.5 truncate pl-6 text-[11px] text-fg-muted"
+                        title={metaSegments.join(" · ")}
+                      >
+                        {metaSegments.map((seg, idx) => (
+                          <React.Fragment key={`${prov.id}-meta-${idx}`}>
+                            {idx > 0 && <span aria-hidden="true">·</span>}
+                            <span className="truncate">{seg}</span>
+                          </React.Fragment>
+                        ))}
+                      </div>
                     )}
-                    {check && (
-                      <StatusBadge
-                        tone={check.ok ? "success" : "danger"}
-                        label={check.ok ? `连通 ${check.latencyMs}ms` : check.error || "失败"}
-                      />
-                    )}
-                  </div>
+                  </button>
                 }
                 actions={
                   canWrite ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
+                    <div
+                      className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         disabled={provBusy}
                         onClick={() => void handleCheck(prov.id)}
-                        className="flex items-center gap-1 rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                        className="gap-1 whitespace-nowrap font-normal"
                       >
                         <Zap className="h-3 w-3" />
                         <span>测速</span>
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         disabled={provBusy}
                         onClick={() => void handleFetchModels(prov.id)}
-                        className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                        className="whitespace-nowrap font-normal"
                       >
                         拉取模型
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         data-testid={`admin-provider-toggle-btn-${prov.id}`}
                         disabled={provBusy}
                         onClick={() => void handleToggleProviderEnabled(prov)}
-                        className="rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                        className="whitespace-nowrap font-normal"
                       >
                         {prov.enabled ? "停用" : "启用"}
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
                         data-testid={`admin-provider-edit-btn-${prov.id}`}
                         aria-label={`编辑供应商 ${prov.name}`}
                         title="编辑供应商"
                         disabled={provBusy}
                         onClick={() => handleOpenEditProvider(prov)}
-                        className="flex items-center gap-1 rounded-lg bg-sidebar px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50"
+                        className="gap-1 whitespace-nowrap font-normal"
                       >
                         <Pencil className="h-3 w-3" />
                         <span>编辑</span>
-                      </button>
+                      </Button>
                       <InlineConfirmAction
                         confirming={confirmDeleteProviderId === prov.id}
                         busy={provBusy}
                         triggerAriaLabel={`删除供应商 ${prov.name}`}
                         triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                        triggerClassName="rounded-lg bg-danger/10 p-1.5 text-danger hover:bg-danger/20 disabled:opacity-50"
+                        triggerClassName="px-1.5"
                         confirmLabel="确认删除"
                         confirmAriaLabel={`确认删除供应商 ${prov.name}`}
                         confirmIcon={<Trash2 className="h-3 w-3" />}
@@ -1107,7 +1116,7 @@ export const ProvidersModelsView: React.FC<{
                                 <span>{dm.label || dm.model}</span>
                                 {dm.contextWindowTokens && (
                                   <span className="font-code opacity-70">
-                                    {Math.round(dm.contextWindowTokens / 1000)}K
+                                    {formatContextWindow(dm.contextWindowTokens)}
                                   </span>
                                 )}
                                 {dm.supportsVision && <span className="opacity-70">· 读图</span>}
@@ -1140,165 +1149,153 @@ export const ProvidersModelsView: React.FC<{
                     {provModels.length === 0 ? (
                       <div className="rounded-xl bg-sidebar px-3 py-4 text-center text-[11px] text-fg-muted">
                         {canWrite
-                          ? null
+                          ? "该供应商暂未发布模型"
                           : "该供应商暂未发布模型"}
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="divide-y divide-subtle rounded-xl border border-subtle bg-sidebar">
                         {provModels.map((m) => {
                           const modBusy = modelBusy.isBusy(m.id);
+                          const capabilityParts: string[] = [
+                            `${formatContextWindow(m.contextWindowTokens)} 上下文 / ${formatContextWindow(m.maxOutputTokens)} 输出`
+                          ];
+                          if (m.supportsVision) capabilityParts.push("读图");
+                          if (m.supportsImageGeneration) capabilityParts.push("生图");
+                          if (m.supportsVideoGeneration) capabilityParts.push("生视频");
+                          if (m.supportsReasoning) {
+                            capabilityParts.push(`推理(${formatReasoningEffortLabel(m.reasoningEffort)})`);
+                          }
+                          capabilityParts.push(
+                            `$${m.inputPricePerMtok}/$${m.outputPricePerMtok} /Mtok`
+                          );
+                          if (!canWrite) {
+                            capabilityParts.push(formatModelVisibilityLabel(m.visibility));
+                          }
+
                           return (
                             <div
                               key={m.id}
                               data-testid={`admin-model-row-${m.id}`}
-                              className="space-y-2 rounded-xl bg-sidebar px-3 py-2 text-xs"
+                              className={`flex items-center justify-between gap-4 px-3 py-2.5 text-xs ${
+                                m.enabled ? "" : "opacity-65"
+                              }`}
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="min-w-0 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2 font-medium">
-                                    <span>{m.label}</span>
-                                    <span className="font-code text-[11px] text-fg-muted">
-                                      {m.modelKey}
-                                    </span>
-                                    <StatusBadge
-                                      tone={m.enabled ? "success" : "neutral"}
-                                      label={m.enabled ? "已启用" : "已停用"}
-                                    />
-                                    {org?.botModelId === m.id && (
-                                      <StatusBadge tone="accent" label="Bot 运行模型" />
-                                    )}
-                                    {org?.botRouterModelId === m.id && (
-                                      <StatusBadge tone="accent" label="Bot 调度模型" />
-                                    )}
-                                    <StatusBadge
-                                      tone={m.supportsVision ? "accent" : "neutral"}
-                                      label={m.supportsVision ? "支持读图" : "纯文本"}
-                                    />
-                                    {m.supportsImageGeneration && (
-                                      <StatusBadge tone="accent" label="支持生图" />
-                                    )}
-                                    {m.supportsVideoGeneration && (
-                                      <StatusBadge tone="accent" label="支持生视频" />
-                                    )}
-                                    <StatusBadge
-                                      tone="neutral"
-                                      label={`上下文 ${Math.round(m.contextWindowTokens / 1000)}K`}
-                                    />
-                                    {m.supportsReasoning && (
-                                      <StatusBadge
-                                        tone="accent"
-                                        label={`推理：${formatReasoningEffortLabel(m.reasoningEffort)} (${
-                                          (m.supportedReasoningEfforts ?? []).length > 0
-                                            ? (m.supportedReasoningEfforts ?? [])
-                                                .map((eff) => formatReasoningEffortLabel(eff))
-                                                .join("/")
-                                            : "默认"
-                                        })`}
-                                      />
-                                    )}
-                                  </div>
-                                  <div className="font-code text-[11px] text-fg-secondary">
-                                    定价 ${m.inputPricePerMtok}/Mtok（输入）· ${m.outputPricePerMtok}/Mtok（输出）· 输出上限{" "}
-                                    {Math.round(m.maxOutputTokens / 1000)}K · 可见性：{formatModelVisibilityLabel(m.visibility)}
-                                    {m.catalogModelId ? ` · 关联：${m.catalogModelId}` : ""}
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2">
-                                  {canWrite && (
-                                    <>
-                                      <Button
-                                        variant="secondary"
-                                        size="xs"
-                                        disabled={modBusy}
-                                        onClick={() =>
-                                          setModelModal({ mode: "edit", provider: prov, model: m })
-                                        }
-                                        className="gap-1 border-0 font-normal"
-                                      >
-                                        <Pencil className="h-3 w-3" />
-                                        <span>编辑参数</span>
-                                      </Button>
-                                      <Select
-                                        aria-label={`${m.modelKey} 可见范围`}
-                                        surface="elevated"
-                                        controlSize="xs"
-                                        alignWidth="content"
-                                        disabled={modBusy}
-                                        value={m.visibility}
-                                        onValueChange={(val) =>
-                                          void handleUpdateModelVisibility(m, val as ModelVisibility)
-                                        }
-                                        className="border-0"
-                                        options={[
-                                          { value: "org_all", label: "全员可见" },
-                                          { value: "selected_users", label: "指定成员可见" }
-                                        ]}
-                                      />
-
-                                      {m.visibility === "selected_users" && (
-                                        <DropdownButton
-                                          aria-label={`${m.modelKey} 授权成员`}
-                                          menuAriaLabel={`${m.modelKey} 授权成员列表`}
-                                          variant="secondary"
-                                          size="xs"
-                                          closeOnSelect={false}
-                                          label={
-                                            (m.grantedUserIds?.length ?? 0) > 0
-                                              ? `已授权 ${m.grantedUserIds!.length} 人`
-                                              : "选择授权成员"
-                                          }
-                                          triggerClassName="border-0 font-normal"
-                                          items={members.map((mem) => {
-                                            const granted = m.grantedUserIds ?? [];
-                                            const isGranted = granted.includes(mem.userId);
-                                            return {
-                                              id: mem.userId,
-                                              label: mem.email,
-                                              selected: isGranted,
-                                              disabled: modBusy,
-                                              onSelect: () => {
-                                                const next = isGranted
-                                                  ? granted.filter((id) => id !== mem.userId)
-                                                  : [...granted, mem.userId];
-                                                void handleUpdateModelVisibility(
-                                                  m,
-                                                  "selected_users",
-                                                  next
-                                                );
-                                              }
-                                            };
-                                          })}
-                                        />
-                                      )}
-
-                                      <Button
-                                        variant="secondary"
-                                        size="xs"
-                                        disabled={modBusy}
-                                        onClick={() => void handleToggleModelEnabled(m)}
-                                        className="border-0 px-2.5 font-normal"
-                                      >
-                                        {m.enabled ? "停用" : "启用"}
-                                      </Button>
-                                      <InlineConfirmAction
-                                        confirming={confirmDeleteModelId === m.id}
-                                        busy={modBusy}
-                                        triggerLabel="移除"
-                                        triggerAriaLabel={`移除模型 ${m.label}`}
-                                        triggerClassName="whitespace-nowrap rounded-lg bg-danger/10 px-2 py-1 text-[11px] text-danger hover:bg-danger/20 disabled:opacity-50"
-                                        confirmLabel="确认删除"
-                                        confirmAriaLabel={`确认删除模型 ${m.label}`}
-                                        confirmIcon={<Trash2 className="h-3 w-3" />}
-                                        testId={`model-delete-confirm-${m.id}`}
-                                        onRequestConfirm={() => setConfirmDeleteModelId(m.id)}
-                                        onConfirm={() => void handleDeleteModel(m.id)}
-                                        onCancel={() => setConfirmDeleteModelId(null)}
-                                      />
-                                    </>
+                              <div className="min-w-0 flex-1 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-medium text-fg">{m.label}</span>
+                                  <span className="font-code text-[11px] text-fg-muted">
+                                    {m.modelKey}
+                                  </span>
+                                  {!m.enabled && <StatusBadge tone="neutral" label="已停用" />}
+                                  {org?.botModelId === m.id && (
+                                    <StatusBadge tone="accent" label="Bot 执行" />
+                                  )}
+                                  {org?.botRouterModelId === m.id && (
+                                    <StatusBadge tone="accent" label="Bot 调度" />
                                   )}
                                 </div>
+                                <div
+                                  className="font-code truncate text-[11px] text-fg-secondary"
+                                  title={
+                                    m.catalogModelId
+                                      ? `${capabilityParts.join(" · ")} · 关联：${m.catalogModelId}`
+                                      : capabilityParts.join(" · ")
+                                  }
+                                >
+                                  {capabilityParts.join(" · ")}
+                                </div>
                               </div>
+
+                              {canWrite && (
+                                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+                                  <Select
+                                    aria-label={`${m.modelKey} 可见范围`}
+                                    surface="elevated"
+                                    controlSize="xs"
+                                    alignWidth="content"
+                                    disabled={modBusy}
+                                    value={m.visibility}
+                                    onValueChange={(val) =>
+                                      void handleUpdateModelVisibility(m, val as ModelVisibility)
+                                    }
+                                    options={[
+                                      { value: "org_all", label: "全员可见" },
+                                      { value: "selected_users", label: "指定成员可见" }
+                                    ]}
+                                  />
+
+                                  {m.visibility === "selected_users" && (
+                                    <DropdownButton
+                                      aria-label={`${m.modelKey} 授权成员`}
+                                      menuAriaLabel={`${m.modelKey} 授权成员列表`}
+                                      variant="secondary"
+                                      size="xs"
+                                      closeOnSelect={false}
+                                      label={
+                                        (m.grantedUserIds?.length ?? 0) > 0
+                                          ? `已授权 ${m.grantedUserIds!.length} 人`
+                                          : "选择授权成员"
+                                      }
+                                      triggerClassName="whitespace-nowrap font-normal"
+                                      items={members.map((mem) => {
+                                        const granted = m.grantedUserIds ?? [];
+                                        const isGranted = granted.includes(mem.userId);
+                                        return {
+                                          id: mem.userId,
+                                          label: mem.email,
+                                          selected: isGranted,
+                                          disabled: modBusy,
+                                          onSelect: () => {
+                                            const next = isGranted
+                                              ? granted.filter((id) => id !== mem.userId)
+                                              : [...granted, mem.userId];
+                                            void handleUpdateModelVisibility(
+                                              m,
+                                              "selected_users",
+                                              next
+                                            );
+                                          }
+                                        };
+                                      })}
+                                    />
+                                  )}
+
+                                  <Switch
+                                    checked={m.enabled}
+                                    disabled={modBusy}
+                                    aria-label={`${m.enabled ? "停用" : "启用"}模型 ${m.label}`}
+                                    title={m.enabled ? "已启用，点击停用" : "已停用，点击启用"}
+                                    onCheckedChange={() => void handleToggleModelEnabled(m)}
+                                  />
+
+                                  <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    disabled={modBusy}
+                                    onClick={() =>
+                                      setModelModal({ mode: "edit", provider: prov, model: m })
+                                    }
+                                    className="gap-1 whitespace-nowrap font-normal"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    <span>编辑</span>
+                                  </Button>
+
+                                  <InlineConfirmAction
+                                    confirming={confirmDeleteModelId === m.id}
+                                    busy={modBusy}
+                                    triggerLabel="删除"
+                                    triggerAriaLabel={`移除模型 ${m.label}`}
+                                    confirmLabel="确认删除"
+                                    confirmAriaLabel={`确认删除模型 ${m.label}`}
+                                    confirmIcon={<Trash2 className="h-3 w-3" />}
+                                    testId={`model-delete-confirm-${m.id}`}
+                                    onRequestConfirm={() => setConfirmDeleteModelId(m.id)}
+                                    onConfirm={() => void handleDeleteModel(m.id)}
+                                    onCancel={() => setConfirmDeleteModelId(null)}
+                                  />
+                                </div>
+                              )}
                             </div>
                           );
                         })}
